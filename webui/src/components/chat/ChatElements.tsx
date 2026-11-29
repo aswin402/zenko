@@ -65,6 +65,12 @@ import { KokonutAIToolCalls } from '@/components/kokonutui/ai-tool-calls'
 import { AiStatus as RareAiStatus, type AiStatusState } from '@/components/rareui/ai-status'
 import { CodeBlock as RareCodeBlock } from '@/components/rareui/code-block'
 import { WebSearch as RareWebSearch } from '@/components/rareui/web-search'
+import { BeuiProDiffReviewFiles, BeuiProThinkingLoader } from '@/components/beui-pro'
+import { KobraCodeBlock } from '@/components/kobra'
+import {
+  TransitionsMatrixLoader,
+  TransitionsThinkingStates,
+} from '@/components/transitions/TransitionsPack'
 import {
   Alert,
   AlertAction,
@@ -196,6 +202,39 @@ export function LoadingStatusBar({
     const id = window.setInterval(() => setTick((t) => t + 1), 110)
     return () => window.clearInterval(id)
   }, [active, genVariant])
+
+  if (loadingStyle === 'beui_pro_thinking') {
+    return (
+      <BeuiProThinkingLoader
+        label={label}
+        elapsedLabel={elapsedLabel}
+        active={active}
+      />
+    )
+  }
+
+  if (loadingStyle === 'transitions_thinking') {
+    return (
+      <TransitionsThinkingStates
+        label={label}
+        elapsedLabel={elapsedLabel}
+      />
+    )
+  }
+
+  if (loadingStyle === 'transitions_matrix') {
+    return (
+      <div className="inline-flex items-center gap-2.5">
+        <TransitionsMatrixLoader variant="scan" rounded />
+        <ThinkingShimmer>{label}</ThinkingShimmer>
+        {elapsedLabel && (
+          <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/80">
+            {elapsedLabel}
+          </span>
+        )}
+      </div>
+    )
+  }
 
   if (loadingStyle === 'kokonut_loading') {
     return (
@@ -790,6 +829,9 @@ export function SmartToolElement({
         const diffText = tool.diff || ''
         const fallbackName =
           extractJsonField(tool.args_preview, ['path', 'file', 'target']) || tool.name
+        if (diffStyle === 'beui_pro_diff') {
+          return <BeuiProDiffReviewFiles diff={diffText} fallbackName={fallbackName} />
+        }
         if (diffStyle === 'kokonut_diff') {
           return <KokonutAIDiffReview files={unifiedDiffToKokonutFiles(diffText, fallbackName)} />
         }
@@ -1365,6 +1407,10 @@ export function MarkdownCodeBlock({
         )}
       </div>
     )
+  }
+
+  if (style === 'kobra_code') {
+    return <KobraCodeBlock code={raw} language={lang === 'code' ? 'text' : lang} />
   }
 
   if (style === 'easeui_code') {

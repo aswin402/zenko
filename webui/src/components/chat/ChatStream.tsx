@@ -4,10 +4,12 @@ import remarkGfm from 'remark-gfm'
 import {
   ArrowUpRight,
   BrainIcon,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   Edit3,
   FolderSearch,
   ListChecks,
@@ -75,6 +77,19 @@ import { AskUserCard, AskUserReceipt } from '@/components/chat/AskUserCard'
 import { DayDivider } from '@/components/assistant-ui/elements/day-separator'
 import { StreamingText } from '@/components/assistant-ui/elements/streaming-text'
 import { TodoList, type TodoStatus } from '@/components/assistant-ui/elements/todo-list'
+import { InteriorStreamingText } from '@/components/interior/streaming-text'
+import { InteriorTaskSteps } from '@/components/interior/task-steps'
+import { DissolveTaskList } from '@/components/dissolve/task-check'
+import {
+  KobraPlanCard,
+  KobraReasoningSteps,
+  KobraStreamingText,
+  KobraTaskList,
+} from '@/components/kobra'
+import {
+  TransitionsReasoningStream,
+  TransitionsStreamingText,
+} from '@/components/transitions/TransitionsPack'
 import {
   ActivityDisplay,
   ApprovalElement,
@@ -835,6 +850,24 @@ const AssistantTurnView = memo(function AssistantTurnView({
                   ]}
                 />
               </div>
+            ) : chatSlot.thinking_style === 'kobra_reasoning' &&
+              hasThinking &&
+              group.tools.length === 0 &&
+              !hasInlinePlan &&
+              group.brainstorms.length === 0 &&
+              group.decisions.length === 0 ? (
+              <KobraReasoningSteps
+                thinking={group.thinking}
+                durationLabel={thoughtLabel || undefined}
+                defaultOpen={false}
+              />
+            ) : chatSlot.thinking_style === 'transitions_reasoning' &&
+              hasThinking &&
+              group.tools.length === 0 &&
+              !hasInlinePlan &&
+              group.brainstorms.length === 0 &&
+              group.decisions.length === 0 ? (
+              <TransitionsReasoningStream text={group.thinking} height={96} />
             ) : chatSlot.thinking_style === 'inline_quote' &&
               hasThinking &&
               group.tools.length === 0 &&
@@ -871,23 +904,36 @@ const AssistantTurnView = memo(function AssistantTurnView({
                 <AgentDisclosure open={stepsOpen}>
                   <div className="mt-1 flex flex-col gap-3 border-l border-[var(--border)] pl-3.5">
                     {/* 1. Thought duration + full reasoning (borderless inside activity rail) */}
-                    {hasThinking && (
-                      <div className="flex flex-col gap-1">
-                        <div className="flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
-                          <BrainIcon size={12} style={{ color: 'var(--accent)' }} />
-                          <span>{thoughtLabel ? `Thought for ${thoughtLabel}` : 'Reasoning'}</span>
-                        </div>
-                        <CompactScrollArea autoHeight viewportClassName="max-h-56 pr-3">
-                          <div className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]">
-                            {group.thinking}
+                    {hasThinking &&
+                      (chatSlot.thinking_style === 'kobra_reasoning' ? (
+                        <KobraReasoningSteps
+                          thinking={group.thinking}
+                          durationLabel={thoughtLabel || undefined}
+                          defaultOpen={true}
+                        />
+                      ) : chatSlot.thinking_style === 'transitions_reasoning' ? (
+                        <TransitionsReasoningStream text={group.thinking} height={96} />
+                      ) : (
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
+                            <BrainIcon size={12} style={{ color: 'var(--accent)' }} />
+                            <span>{thoughtLabel ? `Thought for ${thoughtLabel}` : 'Reasoning'}</span>
                           </div>
-                        </CompactScrollArea>
-                      </div>
-                    )}
+                          <CompactScrollArea autoHeight viewportClassName="max-h-56 pr-3">
+                            <div className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]">
+                              {group.thinking}
+                            </div>
+                          </CompactScrollArea>
+                        </div>
+                      ))}
 
                     {/* 2. Plan & Todos inside Agent Activity (borderless, zero detached card) */}
                     {hasInlinePlan && (
-                      <InlinePlanActivity plan={group.plan ?? null} tasks={fallbackTasks} />
+                      <InlinePlanActivity
+                        plan={group.plan ?? null}
+                        tasks={fallbackTasks}
+                        taskListStyle={chatSlot.task_list_style}
+                      />
                     )}
 
                     {/* 3. Brainstorm Specs inside Agent Activity (borderless) */}
@@ -1110,9 +1156,11 @@ const TASK_STATUS_TO_TODO: Record<SessionTaskStatus, TodoStatus> = {
 function InlinePlanActivity({
   plan,
   tasks = [],
+  taskListStyle = 'aui_todo_list',
 }: {
   plan: ExecutionPlan | null
   tasks?: SessionTask[]
+  taskListStyle?: ComponentSlots['chat_page']['task_list_style']
 }) {
   const todoItems = useMemo(() => {
     if (tasks.length > 0) {
@@ -1146,17 +1194,53 @@ function InlinePlanActivity({
 
   if (todoItems.length === 0) return null
 
+  const title = plan?.goal || 'Tracked Plan'
+  const activeIdx = todoItems.findIndex((i) => i.status === 'active')
+  const failedIdx = todoItems.findIndex((i) => i.status === 'failed')
+  const doneCount = todoItems.filter((i) => i.status === 'done').length
+  const currentStep = failedIdx >= 0 ? failedIdx : activeIdx >= 0 ? activeIdx : doneCount
+
+  const renderPlanBody = () => {
+    switch (taskListStyle) {
+      case 'interior_task_steps':
+        return (
+          <InteriorTaskSteps
+            title={title}
+            current={currentStep}
+            failed={failedIdx >= 0}
+            steps={todoItems.map((i) => ({
+              id: i.id,
+              label: i.text,
+              meta: i.description,
+              status:
+                i.status === 'done'
+                  ? 'done'
+                  : i.status === 'active'
+                    ? 'active'
+                    : i.status === 'failed'
+                      ? 'error'
+                      : 'pending',
+            }))}
+          />
+        )
+      case 'dissolve_task_check':
+        return <DissolveTaskList title={title} items={todoItems} />
+      case 'kobra_task_list':
+        return <KobraTaskList title={title} items={todoItems} />
+      case 'kobra_plan_card':
+        return <KobraPlanCard goal={title} items={todoItems} />
+      default:
+        return <TodoList title={title} className="max-w-none" items={todoItems} />
+    }
+  }
+
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
         <ListChecks size={12} style={{ color: 'var(--accent)' }} />
         <span>Plan &amp; Todos</span>
       </div>
-      <TodoList
-        title={plan?.goal || 'Tracked Plan'}
-        className="max-w-none"
-        items={todoItems}
-      />
+      {renderPlanBody()}
     </div>
   )
 }
@@ -1390,32 +1474,43 @@ function LiveAssistantTurn({
               <AgentDisclosure open={liveOpen}>
                 <div className="flex flex-col gap-3 border-l border-[var(--border)] pl-3.5">
                   {/* 1. Live streaming reasoning (borderless inside activity rail) */}
-                  {ui.widgets.show_thinking && mergedThinking && (
-                    <div className="flex flex-col gap-1">
-                      <div className="flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
-                        <BrainIcon size={12} style={{ color: 'var(--accent)' }} />
-                        <span>Thinking · {elapsedLabel}</span>
-                      </div>
-                      <CompactScrollArea autoHeight stickToBottom viewportClassName="max-h-40 pr-3">
-                        <div className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]">
-                          {mergedThinking}
-                          {isRunning && !liveText && !runningTool && (
-                            <span
-                              aria-hidden="true"
-                              className="ml-0.5 inline-block h-3 w-1.5 animate-pulse rounded-[1px] align-middle"
-                              style={{ backgroundColor: 'var(--accent)' }}
-                            />
-                          )}
+                  {ui.widgets.show_thinking &&
+                    mergedThinking &&
+                    (chatSlot.thinking_style === 'kobra_reasoning' ? (
+                      <KobraReasoningSteps
+                        thinking={mergedThinking}
+                        durationLabel={elapsedLabel}
+                        defaultOpen={true}
+                      />
+                    ) : chatSlot.thinking_style === 'transitions_reasoning' ? (
+                      <TransitionsReasoningStream text={mergedThinking} height={96} />
+                    ) : (
+                      <div className="flex flex-col gap-1">
+                        <div className="flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
+                          <BrainIcon size={12} style={{ color: 'var(--accent)' }} />
+                          <span>Thinking · {elapsedLabel}</span>
                         </div>
-                      </CompactScrollArea>
-                    </div>
-                  )}
+                        <CompactScrollArea autoHeight stickToBottom viewportClassName="max-h-40 pr-3">
+                          <div className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]">
+                            {mergedThinking}
+                            {isRunning && !liveText && !runningTool && (
+                              <span
+                                aria-hidden="true"
+                                className="ml-0.5 inline-block h-3 w-1.5 animate-pulse rounded-[1px] align-middle"
+                                style={{ backgroundColor: 'var(--accent)' }}
+                              />
+                            )}
+                          </div>
+                        </CompactScrollArea>
+                      </div>
+                    ))}
 
                   {/* 2. Live Plan & Todos inside Agent Activity (borderless) */}
                   {hasLivePlan && (
                     <InlinePlanActivity
                       plan={persistedGroup?.plan ?? null}
                       tasks={sessionTasks}
+                      taskListStyle={chatSlot.task_list_style}
                     />
                   )}
 
@@ -1471,9 +1566,20 @@ function LiveAssistantTurn({
           </div>
         )}
 
-        {/* Live Streaming Response Words (StreamingText | BeUI | EaseUI | RareUI | Editorial) */}
+        {/* Live Streaming Response Words (Interior | Kobra | Transitions | StreamingText | BeUI | EaseUI | RareUI | Editorial) */}
         {mergedText &&
-          (chatSlot.streaming_style === 'aui_streaming_text' ? (
+          (chatSlot.streaming_style === 'interior_stream' ? (
+            <InteriorStreamingText
+              text={mergedText}
+              liveAppend={true}
+              tokensPerSecond={34}
+              showSkip={false}
+            />
+          ) : chatSlot.streaming_style === 'kobra_stream' ? (
+            <KobraStreamingText text={mergedText} streaming={isRunning} />
+          ) : chatSlot.streaming_style === 'transitions_stream' ? (
+            <TransitionsStreamingText text={mergedText} streaming={isRunning} />
+          ) : chatSlot.streaming_style === 'aui_streaming_text' ? (
             (() => {
               const { segments, wordCount } = splitIntoStreamingSegments(mergedText)
               return (
@@ -1520,6 +1626,35 @@ function LiveAssistantTurn({
           ))}
       </div>
     </div>
+  )
+}
+
+function UserMessageCopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
+  const handleCopy = () => {
+    navigator.clipboard?.writeText(text).catch(() => {})
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 1500)
+  }
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      aria-label={copied ? 'Copied prompt' : 'Copy prompt'}
+      className="inline-flex cursor-pointer items-center gap-1 transition-colors hover:text-[var(--fg)]"
+    >
+      {copied ? (
+        <>
+          <Check size={11.5} style={{ color: 'var(--accent)' }} />
+          <span className="text-[var(--fg)]">Copied</span>
+        </>
+      ) : (
+        <>
+          <Copy size={11.5} />
+          <span>Copy</span>
+        </>
+      )}
+    </button>
   )
 }
 
@@ -1838,7 +1973,8 @@ export function ChatStream({
                       </div>
                     )}
                   </div>
-                  <div className="mt-1 mr-10 flex items-center gap-2 text-[11px] text-[var(--muted)] opacity-0 transition-opacity group-hover:opacity-100 sm:mr-0">
+                  <div className="mt-1 mr-10 flex items-center gap-3 text-[11px] text-[var(--muted)] opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 sm:mr-0">
+                    <UserMessageCopyButton text={text} />
                     <button
                       type="button"
                       onClick={() => onEditBranch(ev.parent_id ?? null, text)}
@@ -1943,10 +2079,15 @@ export function ChatStream({
         />
       )}
 
-      {/* Interactive Ask-User Prompts (@assistant-ui Elements) */}
+      {/* Interactive Ask-User Prompts (@assistant-ui Elements | BeUI Pro Questionnaire | Kobra Question Card) */}
       {onResolveClarification &&
         pendingClarifications.map((item) => (
-          <AskUserCard key={item.id} item={item} onResolve={onResolveClarification} />
+          <AskUserCard
+            key={item.id}
+            item={item}
+            questionStyle={chatSlot.question_style}
+            onResolve={onResolveClarification}
+          />
         ))}
 
       {/* HITL Tool Approval Cards — PermissionGrant (Default) | BeUI ToolApproval | Compact Card */}

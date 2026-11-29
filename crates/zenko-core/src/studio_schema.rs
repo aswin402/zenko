@@ -61,6 +61,7 @@ const OPT_COMPOSER_SHELL: &[StudioOption] = &[
     StudioOption { value: "minimal_bar", label: "Minimal Bar", hint: "Clean flat dock anchored to bottom" },
     StudioOption { value: "glass_dock", label: "Glass Dock", hint: "Translucent frosted blur surface" },
     StudioOption { value: "motion_brew_prompt", label: "Motion-Brew Prompt", hint: "Animated shimmer composer with rolling placeholder & spring edge glow" },
+    StudioOption { value: "beui_pro_input", label: "BeUI Pro Agent Input", hint: "Command-deck composer with live thinking strip, crisp elevation & hairline dock" },
 ];
 
 const OPT_MODEL_PICKER: &[StudioOption] = &[
@@ -94,7 +95,8 @@ const OPT_SEND_ICON: &[StudioOption] = &[
 const OPT_CONTEXT_METER: &[StudioOption] = &[
     StudioOption { value: "progress_ring", label: "Progress Ring", hint: "Circular ring + exact token ratio" },
     StudioOption { value: "smoothui_meter", label: "SmoothUI AI Meter", hint: "SmoothUI threshold ring with hover context breakdown" },
-    StudioOption { value: "kokonut_meter", label: "KokonutUI Bayer Meter", hint: "4×4 Bayer-dithered segmented breakdown bar with Compact button" },
+    StudioOption { value: "kokonut_meter", label: "KokonutUI Bayer Meter", hint: "4×4 Bayer-dithered segmented breakdown bar with live tier inspection" },
+    StudioOption { value: "beui_pro_meter", label: "BeUI Pro Context Meter", hint: "Multi-segment arc & stacked tier capacity bar with auto-compaction marker" },
     StudioOption { value: "motion_brew_ring", label: "Motion-Brew Ring", hint: "Segmented dial indicator inspired by Motion-Brew UsageRing" },
     StudioOption { value: "linear_bar", label: "Linear Meter", hint: "Compact horizontal usage bar" },
     StudioOption { value: "compact_text", label: "Minimal Text", hint: "Monospace token count only" },
@@ -199,6 +201,8 @@ const OPT_MODEL_BADGE_STYLE: &[StudioOption] = &[
 
 const OPT_THINKING_STYLE: &[StudioOption] = &[
     StudioOption { value: "collapsible_steps", label: "Collapsible Steps", hint: "Compact 'Completed N steps' disclosure" },
+    StudioOption { value: "kobra_reasoning", label: "Kobra Reasoning Steps", hint: "Structured vertical step timeline with duration chips & live thought rail" },
+    StudioOption { value: "transitions_reasoning", label: "Transitions.dev Reasoning Stream", hint: "Masked viewport stepping reasoning lines vertically with smooth edge fades" },
     StudioOption { value: "aimran_stretchtext", label: "AIMRAN Stretchtext", hint: "Inline dotted-underlined words expand reasoning inside the sentence (no popups)" },
     StudioOption { value: "inline_quote", label: "Left Quote Rail", hint: "Minimal indented reasoning block" },
     StudioOption { value: "minimal_bar", label: "Compact Pill", hint: "Single-line subtle trace pill" },
@@ -214,6 +218,9 @@ const OPT_SCROLLER_STYLE: &[StudioOption] = &[
 
 const OPT_STREAMING_STYLE: &[StudioOption] = &[
     StudioOption { value: "beui_stream", label: "BeUI Streaming", hint: "Smooth markdown streaming container with citations" },
+    StudioOption { value: "interior_stream", label: "Interior Caret Stream", hint: "Zero-shift token reveal with collapsed inline accent caret & skip/replay" },
+    StudioOption { value: "kobra_stream", label: "Kobra Streaming Text", hint: "Smooth token-flow reveal with pulsing accent bar cursor & clean prose" },
+    StudioOption { value: "transitions_stream", label: "Transitions.dev Cross-Blur", hint: "Words condense into focus one by one through a subtle cross-blur" },
     StudioOption { value: "easeui_stream", label: "EaseUI Stream", hint: "Minimal EaseUI streaming response with animated settle actions" },
     StudioOption { value: "rareui_stream", label: "RareUI Word Blur", hint: "RareUI word-by-word sharpen stream with gliding accent caret" },
     StudioOption { value: "aui_streaming_text", label: "Word-Stream Accent", hint: "Live word-by-word accent shimmer while generating" },
@@ -222,6 +229,7 @@ const OPT_STREAMING_STYLE: &[StudioOption] = &[
 
 const OPT_EMPHASIS_STYLE: &[StudioOption] = &[
     StudioOption { value: "accent", label: "Theme Accent", hint: "Important bold words highlighted in your active theme accent color (Default)" },
+    StudioOption { value: "kobra_marker", label: "Kobra Marker", hint: "Architectural highlighter block with hairline accent underline & soft wash" },
     StudioOption { value: "accent_glow", label: "Soft Accent Pill", hint: "Subtle accent-tinted pill around important bold phrases" },
     StudioOption { value: "marker_stroke", label: "Marker Pen Stroke", hint: "Hand-drawn accent highlighter brush under key phrases" },
     StudioOption { value: "neutral_bold", label: "Neutral Bold", hint: "High-contrast monochrome bold text without accent tint" },
@@ -275,6 +283,7 @@ const OPT_ACTIVITY_STYLE: &[StudioOption] = &[
 
 const OPT_TOOLTIP_STYLE: &[StudioOption] = &[
     StudioOption { value: "accent_edge", label: "Accent Edge", hint: "Dark card with subtle accent hairline edge (Default)" },
+    StudioOption { value: "kobra_hover_card", label: "Kobra Hover Card", hint: "Elevated Kobra inspection card with crisp accent rail & shortcut keycap" },
     StudioOption { value: "skiper101_arrow", label: "Skiper101 Arrow Tooltip", hint: "Crisp outlined tooltip with directional bordered pointer arrow" },
     StudioOption { value: "skiper43_vercel", label: "Skiper43 Vercel Tooltip", hint: "Precision clip-path inverted Vercel tooltip with shortcut keycap" },
     StudioOption { value: "skecher_gooey", label: "SkecherUI Gooey Tooltip", hint: "Liquid SVG metaball droplet detaching with tactile spring physics" },
@@ -334,6 +343,9 @@ const OPT_DASHBOARD_HEATMAP_RANGE: &[StudioOption] = &[
 
 const OPT_LOADING_STYLE: &[StudioOption] = &[
     StudioOption { value: "beui_loader", label: "BeUI Motion Loader", hint: "Animated motion glyph + shimmer status" },
+    StudioOption { value: "beui_pro_thinking", label: "BeUI Pro Thinking Loader", hint: "Orbital accent ring + animated phase readout + live mono timer" },
+    StudioOption { value: "transitions_thinking", label: "Transitions.dev Thinking States", hint: "Shimmering status line swapping states vertically through subtle blur" },
+    StudioOption { value: "transitions_matrix", label: "Transitions.dev 4×4 Matrix", hint: "Precision 4×4 2px dot matrix loader with scan/orbit pulse + shimmer" },
     StudioOption { value: "kokonut_loading", label: "KokonutUI Step Rail", hint: "Animated filling step rail with wave letters & scrolling step log" },
     StudioOption { value: "easeui_pixel_loader", label: "EaseUI Pixel Loader", hint: "Independent randomized 3×3 twinkling pixel grid + timer" },
     StudioOption { value: "rareui_ai_status", label: "RareUI AI Status", hint: "Spring-morphing RareUI icon & shimmer status indicator" },
@@ -345,6 +357,7 @@ const OPT_LOADING_STYLE: &[StudioOption] = &[
 
 const OPT_DIFF_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_code_diff", label: "Code Diff", hint: "Animated unified diff with +/− gutter & stats (Default)" },
+    StudioOption { value: "beui_pro_diff", label: "BeUI Pro Diff Review Files", hint: "Multi-file collapsible diff reviewer with viewed checkmarks & +/- meters" },
     StudioOption { value: "kokonut_diff", label: "KokonutUI Diff Review", hint: "Multi-file reviewable diff with 5-block bar, Accept/Reject & Undo" },
     StudioOption { value: "aui_reviewable_diff", label: "Reviewable Diff", hint: "Interactive per-hunk Keep / Discard diff review" },
     StudioOption { value: "minimal_inline", label: "Minimal Inline", hint: "Plain monospace diff lines without header" },
@@ -359,11 +372,26 @@ const OPT_SHELL_STYLE: &[StudioOption] = &[
 
 const OPT_CODE_BLOCK_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_code_runner", label: "Code Runner", hint: "Clean code runner surface with language & copy (Default)" },
+    StudioOption { value: "kobra_code", label: "Kobra Code Block", hint: "Minimal dark/light Kobra code frame with language tag, line gutter & copy" },
     StudioOption { value: "easeui_code", label: "EaseUI Code Block", hint: "Zero-overhead EaseUI figure with syntax tokens & copy button" },
     StudioOption { value: "rareui_code", label: "RareUI Prism Code", hint: "Accent-tinted Prism syntax highlighting with animated copy" },
     StudioOption { value: "aimran_copy_cmd", label: "AIMRAN Copy Command", hint: "Compact sweep-highlight copy pill for single-line CLI snippets" },
     StudioOption { value: "minimal_code", label: "Borderless Minimal", hint: "Ultra-clean subtle top-divider code block" },
     StudioOption { value: "bordered_code", label: "Classic Bordered", hint: "Framed code block with header bar" },
+];
+
+const OPT_TASK_LIST_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_todo_list", label: "Assistant-UI Todo List", hint: "Structured live-synced SQLite Task DAG checklist (Default)" },
+    StudioOption { value: "interior_task_steps", label: "Interior TaskSteps", hint: "Zero-shift pre-mounted step list with active shimmer & spring pop checks" },
+    StudioOption { value: "dissolve_task_check", label: "Dissolve TaskCheck", hint: "Spring checkbox fill, 220ms SVG check draw, line strike & dust-dissolve feel" },
+    StudioOption { value: "kobra_task_list", label: "Kobra Task List", hint: "Architectural numbered task list with live completion progress bar" },
+    StudioOption { value: "kobra_plan_card", label: "Kobra Plan Card", hint: "Elevated Kobra plan header card with dependency badges & step verification" },
+];
+
+const OPT_QUESTION_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_question_flow", label: "Assistant-UI Prompt", hint: "Clean inline option list, recommendation & guided flow (Default)" },
+    StudioOption { value: "beui_pro_questionnaire", label: "BeUI Pro Questionnaire", hint: "Numbered interactive questionnaire card with 1-9 keycaps & progress meter" },
+    StudioOption { value: "kobra_question_card", label: "Kobra Question Card", hint: "Structured Kobra decision card with A/B/C lettered tiles & recommended tag" },
 ];
 
 const OPT_ERROR_STATE_STYLE: &[StudioOption] = &[
@@ -1410,6 +1438,42 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     unit: "",
                 }],
             },
+            StudioSubComponent {
+                id: "tasks_plans",
+                group: "Responses & Elements",
+                label: "Tasks & Plan Cards",
+                description: "Interior TaskSteps, Dissolve TaskCheck, Kobra Task List, Kobra Plan Card, or Assistant-UI TodoList.",
+                preview: "tasks_plans",
+                controls: &[StudioControl {
+                    path: "components.chat_page.task_list_style",
+                    label: "Task & Plan Presentation",
+                    description: "Controls how live SQLite Task DAG steps and ZPowers plan checklists render in chat and popovers.",
+                    kind: ControlKind::Cards,
+                    options: OPT_TASK_LIST_STYLE,
+                    min: None,
+                    max: None,
+                    step: None,
+                    unit: "",
+                }],
+            },
+            StudioSubComponent {
+                id: "questionnaires",
+                group: "Responses & Elements",
+                label: "Questionnaires",
+                description: "BeUI Pro Questionnaire, Kobra Question Card, or Assistant-UI Guided Prompt for interactive clarifications.",
+                preview: "questionnaires",
+                controls: &[StudioControl {
+                    path: "components.chat_page.question_style",
+                    label: "Questionnaire & Clarification Card",
+                    description: "Visual style for ask_user option lists, multi-step flows, and decision cards.",
+                    kind: ControlKind::Cards,
+                    options: OPT_QUESTION_STYLE,
+                    min: None,
+                    max: None,
+                    step: None,
+                    unit: "",
+                }],
+            },
         ],
     },
     StudioCategory {
@@ -1473,6 +1537,17 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         path: "components.composer.show_streaming_toggle",
                         label: "Streaming Toggle Pill",
                         description: "Interactive Streaming ON/OFF control inside composer.",
+                        kind: ControlKind::Toggle,
+                        options: &[],
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.composer.show_thinking_control",
+                        label: "Thinking Depth Selector",
+                        description: "Show Auto / Fast / Balanced / Deep / Max model reasoning control inside chat input.",
                         kind: ControlKind::Toggle,
                         options: &[],
                         min: None,
@@ -2403,6 +2478,28 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         path: "components.dashboard.show_storage_vault",
                         label: "Storage & zenko_vault",
                         description: "Disk breakdown chart and encrypted ChaCha20-Poly1305 vault inspector.",
+                        kind: ControlKind::Toggle,
+                        options: &[],
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.dashboard.show_api_keys",
+                        label: "BeUI Pro API Keys Manager",
+                        description: "Encrypted provider, web search, and gateway API key vault manager with masked previews & verification.",
+                        kind: ControlKind::Toggle,
+                        options: &[],
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.dashboard.show_usage_meter",
+                        label: "UiArc Usage Meter",
+                        description: "Precision multi-segment usage & spend arc meter tracking daily budget, KV cache, and memory headroom.",
                         kind: ControlKind::Toggle,
                         options: &[],
                         min: None,

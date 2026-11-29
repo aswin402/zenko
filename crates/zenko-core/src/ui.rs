@@ -703,6 +703,8 @@ pub struct ComposerSlotConfig {
     #[serde(default = "default_true_ui")]
     pub show_streaming_toggle: bool,
     #[serde(default = "default_true_ui")]
+    pub show_thinking_control: bool,
+    #[serde(default = "default_true_ui")]
     pub show_concise_toggle: bool,
     #[serde(default = "default_concise_button_style")]
     pub concise_button_style: String,
@@ -732,6 +734,7 @@ impl Default for ComposerSlotConfig {
             show_attach: true,
             show_policy: true,
             show_streaming_toggle: true,
+            show_thinking_control: true,
             show_concise_toggle: true,
             concise_button_style: default_concise_button_style(),
             concise_button_shape: default_concise_button_shape(),
@@ -870,6 +873,10 @@ pub struct ChatPageSlotConfig {
     pub citations_style: String,
     #[serde(default = "default_skill_badge_style")]
     pub skill_badge_style: String,
+    #[serde(default = "default_task_list_style")]
+    pub task_list_style: String,
+    #[serde(default = "default_question_style")]
+    pub question_style: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -907,6 +914,8 @@ impl Default for ChatPageSlotConfig {
             show_citations: true,
             citations_style: default_citations_style(),
             skill_badge_style: default_skill_badge_style(),
+            task_list_style: default_task_list_style(),
+            question_style: default_question_style(),
         }
     }
 }
@@ -935,6 +944,8 @@ fn default_stopped_run_style() -> String { "aui_stopped_run".into() }
 fn default_file_tree_style() -> String { "aui_file_tree".into() }
 fn default_web_search_style() -> String { "aui_web_search".into() }
 fn default_skill_badge_style() -> String { "aui_memory_chips".into() }
+fn default_task_list_style() -> String { "aui_todo_list".into() }
+fn default_question_style() -> String { "aui_question_flow".into() }
 fn default_agent_avatar_frame() -> String { "squircle".into() }
 fn default_user_avatar() -> String { "icon_user".into() }
 fn default_user_avatar_frame() -> String { "circle".into() }
@@ -962,6 +973,10 @@ pub struct DashboardSlotConfig {
     #[serde(default = "default_true_ui")]
     pub show_storage_vault: bool,
     #[serde(default = "default_true_ui")]
+    pub show_api_keys: bool,
+    #[serde(default = "default_true_ui")]
+    pub show_usage_meter: bool,
+    #[serde(default = "default_true_ui")]
     pub show_token_trends: bool,
     #[serde(default = "default_true_ui")]
     pub show_tools_table: bool,
@@ -986,6 +1001,8 @@ impl Default for DashboardSlotConfig {
             show_quota_gauges: true,
             show_heatmap: true,
             show_storage_vault: true,
+            show_api_keys: true,
+            show_usage_meter: true,
             show_token_trends: true,
             show_tools_table: true,
             show_subagents_jobs: true,
@@ -1490,10 +1507,13 @@ mod tests {
         assert_eq!(parsed.components.composer.animation_trigger, "while_working");
         assert_eq!(parsed.components.composer.beam_color_variant, "theme_accent");
         assert!(parsed.components.composer.show_concise_toggle);
+        assert!(parsed.components.composer.show_thinking_control);
         assert_eq!(parsed.components.composer.concise_button_style, "split_pill");
         assert_eq!(parsed.components.composer.concise_button_shape, "pill");
         assert_eq!(parsed.components.composer.concise_button_chrome, "bordered_filled");
         assert_eq!(parsed.components.composer.concise_button_accent, "");
+        assert_eq!(parsed.components.chat_page.task_list_style, "aui_todo_list");
+        assert_eq!(parsed.components.chat_page.question_style, "aui_question_flow");
         assert_eq!(parsed.components.chat_page.error_state_style, "aui_error_card");
         assert_eq!(parsed.components.chat_page.stopped_run_style, "aui_stopped_run");
         assert_eq!(parsed.components.chat_page.file_tree_style, "aui_file_tree");
@@ -1504,6 +1524,8 @@ mod tests {
         assert_eq!(parsed.components.dashboard.layout, "bento_grid");
         assert_eq!(parsed.components.dashboard.heatmap_shape, "rounded");
         assert!(parsed.components.dashboard.show_heatmap);
+        assert!(parsed.components.dashboard.show_api_keys);
+        assert!(parsed.components.dashboard.show_usage_meter);
         assert_eq!(parsed.surface.tooltip_style, "accent_edge");
         assert_eq!(parsed.surface.tooltip_shape, "pill");
         assert_eq!(parsed.surface.tooltip_motion, "spring");

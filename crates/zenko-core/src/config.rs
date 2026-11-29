@@ -208,6 +208,10 @@ pub struct ProviderConfig {
     pub temperature: f32,
     #[serde(default = "default_max_tokens")]
     pub max_tokens: u32,
+    /// Optional user-pinned model thinking depth (`low`=Fast, `medium`=Balanced, `high`=Deep,
+    /// `max`=Max). `None` delegates to Zenko's adaptive orchestrator (`Auto`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<crate::types::ReasoningEffort>,
 }
 
 impl Default for ProviderConfig {
@@ -228,6 +232,7 @@ impl Default for ProviderConfig {
             sticky_session_routing: true,
             temperature: default_temperature(),
             max_tokens: default_max_tokens(),
+            reasoning_effort: None,
         }
     }
 }

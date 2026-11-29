@@ -25,6 +25,8 @@ pub struct SetupSaveReq {
     auto_clarity: Option<bool>,
     #[serde(default)]
     read_less: Option<bool>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
 }
 
 pub async fn api_save_setup(
@@ -94,6 +96,13 @@ pub async fn api_save_setup(
         }
         if let Some(rl) = req.read_less {
             c.context.read_less = rl;
+        }
+        if let Some(raw_eff) = req.reasoning_effort.as_deref() {
+            let norm = raw_eff.trim().to_ascii_lowercase();
+            c.provider.reasoning_effort = match norm.as_str() {
+                "" | "auto" | "adaptive" | "default" => None,
+                other => zenko_core::ReasoningEffort::parse(other),
+            };
         }
     });
 
@@ -375,6 +384,216 @@ pub async fn api_update_context_zmode(
             "economy": cfg.economy,
         }))
         .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+// ─── Encrypted Vault API Keys Management (Dashboard @beui-pro/api-keys) ───────
+
+fn is_valid_vault_slot_name(slot: &str) -> bool {
+    let len = slot.len();
+    (1..=64).contains(&len)
+        && slot
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && slot != VAULT_KEY_WEBUI_ADMIN
+}
+
+fn build_vault_key_inventory(state: &WebState) -> Vec<Value> {
+    let cfg = state.runtime.config();
+    let stats = state.runtime.vault.stats();
+    let mut seen = std::collections::BTreeSet::<String>::new();
+    let mut rows = Vec::<Value>::new();
+
+    for p in PROVIDER_REGISTRY.iter().filter(|p| p.requires_api_key) {
+        let slot = p.vault_secret_key.to_string();
+        if !seen.insert(slot.clone()) {
+            continue;
+        }
+        let configured = state.runtime.vault.has(&slot).unwrap_or(false);
+        let masked = match configured {
+            true => state.runtime.vault.masked_preview(&slot),
+            false => None,
+        };
+        rows.push(json!({
+            "slot": slot,
+            "label": p.label,
+            "description": p.description,
+            "category": "provider",
+            "provider_id": p.id,
+            "configured": configured,
+            "active": cfg.provider.kind.eq_ignore_ascii_case(p.id),
+            "masked_preview": masked,
+        }));
+    }
+
+    for (sp, key) in WEB_SEARCH_PROVIDER_REGISTRY.iter().filter_map(|s| {
+        s.vault_secret_key
+            .filter(|k| !k.is_empty())
+            .map(|k| (s, k))
+    }) {
+        let slot = key.to_string();
+        if !seen.insert(slot.clone()) {
+            continue;
+        }
+        let configured = state.runtime.vault.has(&slot).unwrap_or(false);
+        let masked = match configured {
+            true => state.runtime.vault.masked_preview(&slot),
+            false => None,
+        };
+        rows.push(json!({
+            "slot": slot,
+            "label": sp.label,
+            "description": sp.description,
+            "category": "search",
+            "provider_id": sp.id,
+            "configured": configured,
+            "active": cfg.web_search.provider.eq_ignore_ascii_case(sp.id),
+            "masked_preview": masked,
+        }));
+    }
+
+    let gateway_slots: [(&str, &str, &str, bool); 2] = [
+        (
+            VAULT_KEY_TELEGRAM,
+            "Telegram Bot",
+            "Encrypted bot token for live Telegram gateway",
+            cfg.telegram.enabled,
+        ),
+        (
+            VAULT_KEY_WEBHOOK_SECRET,
+            "Webhook Signing Secret",
+            "HMAC-SHA256 verification key for /api/webhooks",
+            cfg.webhooks.enabled,
+        ),
+    ];
+    for (slot_str, label, desc, active) in gateway_slots {
+        let slot = slot_str.to_string();
+        if !seen.insert(slot.clone()) {
+            continue;
+        }
+        let configured = state.runtime.vault.has(&slot).unwrap_or(false);
+        let masked = match configured {
+            true => state.runtime.vault.masked_preview(&slot),
+            false => None,
+        };
+        rows.push(json!({
+            "slot": slot,
+            "label": label,
+            "description": desc,
+            "category": "gateway",
+            "provider_id": Value::Null,
+            "configured": configured,
+            "active": active,
+            "masked_preview": masked,
+        }));
+    }
+
+    for extra in stats.key_names {
+        if extra == VAULT_KEY_WEBUI_ADMIN || !seen.insert(extra.clone()) {
+            continue;
+        }
+        let masked = state.runtime.vault.masked_preview(&extra);
+        rows.push(json!({
+            "slot": extra,
+            "label": "Custom Secret",
+            "description": "User-managed encrypted vault credential (MCP / integration)",
+            "category": "custom",
+            "provider_id": Value::Null,
+            "configured": true,
+            "active": false,
+            "masked_preview": masked,
+        }));
+    }
+
+    rows
+}
+
+pub async fn api_list_vault_keys(State(state): State<WebState>) -> Response {
+    let keys = build_vault_key_inventory(&state);
+    let vault = state.runtime.vault.stats();
+    Json(json!({
+        "keys": keys,
+        "vault": vault,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct UpsertVaultKeyReq {
+    slot: String,
+    value: String,
+}
+
+pub async fn api_upsert_vault_key(
+    State(state): State<WebState>,
+    Json(req): Json<UpsertVaultKeyReq>,
+) -> Response {
+    let slot = req.slot.trim();
+    let val = req.value.trim();
+    if !is_valid_vault_slot_name(slot) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Invalid or reserved vault slot name (use 1-64 ASCII letters, digits, `_`, `-`, `.`)."})),
+        )
+            .into_response();
+    }
+    if val.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "API key value cannot be empty."})),
+        )
+            .into_response();
+    }
+    if let Err(e) = state.runtime.vault.set(slot, val) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+    if slot == VAULT_KEY_TELEGRAM {
+        state.telegram_reload.notify_one();
+    }
+    Json(json!({
+        "ok": true,
+        "slot": slot,
+        "masked_preview": state.runtime.vault.masked_preview(slot),
+        "keys": build_vault_key_inventory(&state),
+        "vault": state.runtime.vault.stats(),
+    }))
+    .into_response()
+}
+
+pub async fn api_delete_vault_key(
+    State(state): State<WebState>,
+    Path(slot): Path<String>,
+) -> Response {
+    let trimmed = slot.trim();
+    if !is_valid_vault_slot_name(trimmed) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Invalid or protected vault slot name."})),
+        )
+            .into_response();
+    }
+    match state.runtime.vault.remove(trimmed) {
+        Ok(deleted) => {
+            if trimmed == VAULT_KEY_TELEGRAM {
+                state.telegram_reload.notify_one();
+            }
+            Json(json!({
+                "ok": true,
+                "deleted": deleted,
+                "keys": build_vault_key_inventory(&state),
+                "vault": state.runtime.vault.stats(),
+            }))
+            .into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": e.to_string()})),

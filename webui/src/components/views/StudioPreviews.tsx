@@ -85,7 +85,25 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs'
 import { ThemeToggle } from '@/components/motion/theme-toggle'
 import { DataTable } from '@/components/assistant-ui/elements/data-table'
 import { DayDivider } from '@/components/assistant-ui/elements/day-separator'
+import { OptionList } from '@/components/assistant-ui/elements/option-list'
 import { StreamingText } from '@/components/assistant-ui/elements/streaming-text'
+import { TodoList } from '@/components/assistant-ui/elements/todo-list'
+import { InteriorStreamingText } from '@/components/interior/streaming-text'
+import { InteriorTaskSteps } from '@/components/interior/task-steps'
+import { DissolveTaskList } from '@/components/dissolve/task-check'
+import { BeuiProQuestionnaire } from '@/components/beui-pro'
+import {
+  KobraPlanCard,
+  KobraQuestionCard,
+  KobraReasoningSteps,
+  KobraStreamingText,
+  KobraTaskList,
+} from '@/components/kobra'
+import {
+  TransitionsReasoningStream,
+  TransitionsStreamingText,
+} from '@/components/transitions/TransitionsPack'
+import { FALLBACK_THINKING_LEVELS } from '@/components/chat/ThinkingControl'
 import { ZenkoTooltip, ZenkoTooltipBadge } from '@/components/ui/Tooltip'
 import { DashboardMiniPreview } from '@/components/views/DashboardView'
 
@@ -412,7 +430,24 @@ function StreamingPreview({ ui }: { ui: UiCustomization }) {
         </button>
       </div>
       <div key={replayCount} className="rounded-xl border border-[var(--border)]/70 bg-[var(--surface)]/55 p-4">
-        {style === 'aui_streaming_text' ? (
+        {style === 'interior_stream' ? (
+          <InteriorStreamingText
+            text="Runtime Health — Daemon is healthy at 28.4 MB VmRSS with SQLite WAL mode and zero warnings across all 8 native Rust crates."
+            tokensPerSecond={24}
+            showSkip={true}
+            label="Interior streamed response"
+          />
+        ) : style === 'kobra_stream' ? (
+          <KobraStreamingText
+            text="Runtime Health — Daemon is healthy at 28.4 MB VmRSS with SQLite WAL mode and zero warnings across all 8 native Rust crates."
+            streaming={true}
+          />
+        ) : style === 'transitions_stream' ? (
+          <TransitionsStreamingText
+            text="Runtime Health — Daemon is healthy at 28.4 MB VmRSS with SQLite WAL mode and zero warnings across all 8 native Rust crates."
+            streaming={true}
+          />
+        ) : style === 'aui_streaming_text' ? (
           <StreamingText
             segments={parsedSegments.segments}
             count={parsedSegments.wordCount}
@@ -486,6 +521,9 @@ function ComposerAnimationPreview({ ctx }: { ctx: StudioPreviewContext }) {
         zmodes={ctx.zmodes}
         zmode="balanced"
         onSelectZMode={() => {}}
+        thinkingLevels={FALLBACK_THINKING_LEVELS}
+        thinkingEffort="medium"
+        onSelectThinkingEffort={() => {}}
         configuredProviders={ctx.configuredProviders}
         models={ctx.models}
         onSelectProviderModel={() => {}}
@@ -1145,6 +1183,21 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
               ]}
             />
           </div>
+        ) : chatSlot.thinking_style === 'kobra_reasoning' ? (
+          <KobraReasoningSteps
+            durationLabel="3s"
+            defaultOpen={true}
+            thinking={
+              'Inspecting SQLite WAL page cache and verifying mimalloc allocator footprint.\n\nCross-checking all 8 workspace crates for zero unwrap calls before applying patch.'
+            }
+          />
+        ) : chatSlot.thinking_style === 'transitions_reasoning' ? (
+          <TransitionsReasoningStream
+            height={96}
+            text={
+              'Inspecting SQLite WAL page cache and verifying mimalloc allocator footprint.\nCross-checking all 8 workspace crates for zero unwrap calls.\nChecking prompt KV-cache prefix stability before emitting patch.\nValidating build and unit tests across workspace.'
+            }
+          />
         ) : chatSlot.thinking_style === 'inline_quote' ? (
           <div className="border-l-2 border-[var(--accent)]/50 pl-3.5 font-mono text-[12px] leading-relaxed text-[var(--muted)]">
             Checking SQLite WAL mode and verifying zero-regex path checks before emitting the patch.
@@ -1347,6 +1400,9 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           zmodes={ctx.zmodes}
           zmode="balanced"
           onSelectZMode={() => {}}
+          thinkingLevels={FALLBACK_THINKING_LEVELS}
+          thinkingEffort="medium"
+          onSelectThinkingEffort={() => {}}
           configuredProviders={ctx.configuredProviders}
           models={ctx.models}
           onSelectProviderModel={() => {}}
@@ -1643,6 +1699,88 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     ),
 
     dashboard_preview: () => <DashboardMiniPreview ui={ui} />,
+
+    tasks_plans: () => {
+      const taskStyle = chatSlot.task_list_style || 'aui_todo_list'
+      const sampleTasks = [
+        { id: 't1', text: 'Audit provider dialect thinking effort mapping', status: 'done' as const, description: 'verify: cargo test -p zenko-providers' },
+        { id: 't2', text: 'Wire collapsed sidebar icon capsule rail', status: 'active' as const, description: 'in progress · all 5 sidebar frames' },
+        { id: 't3', text: 'Run full workspace build and release tag', status: 'pending' as const, description: 'after: t2 · verify: just verify' },
+      ]
+      return (
+        <div className="w-full max-w-[560px]">
+          {taskStyle === 'interior_task_steps' ? (
+            <InteriorTaskSteps
+              title="Release v0.0.61 Plan"
+              current={1}
+              steps={sampleTasks.map((t) => ({
+                id: t.id,
+                label: t.text,
+                meta: t.description,
+                status: t.status === 'done' ? 'done' : t.status === 'active' ? 'active' : 'pending',
+              }))}
+            />
+          ) : taskStyle === 'dissolve_task_check' ? (
+            <DissolveTaskList
+              title="Release v0.0.61 Plan (Click any row)"
+              items={sampleTasks}
+              interactive={true}
+            />
+          ) : taskStyle === 'kobra_task_list' ? (
+            <KobraTaskList title="Release v0.0.61 Plan" items={sampleTasks} />
+          ) : taskStyle === 'kobra_plan_card' ? (
+            <KobraPlanCard goal="Release v0.0.61 Plan" items={sampleTasks} />
+          ) : (
+            <TodoList title="Release v0.0.61 Plan" items={sampleTasks} className="max-w-none" />
+          )}
+        </div>
+      )
+    },
+
+    questionnaires: () => {
+      const qStyle = chatSlot.question_style || 'aui_question_flow'
+      const sampleOpts = [
+        { id: 'balanced', label: 'Balanced Reasoning', description: 'Adaptive reasoning depth with fast turn latency.', recommended: true },
+        { id: 'deep', label: 'Deep Reasoning', description: 'Extended multi-step thinking for hard architecture edits.' },
+        { id: 'max', label: 'Max Reasoning', description: 'Full reasoning budget for complex debugging.' },
+      ]
+      return (
+        <div className="w-full max-w-[560px]">
+          {qStyle === 'beui_pro_questionnaire' ? (
+            <BeuiProQuestionnaire
+              title="Agent Clarification"
+              stepLabel="Step 1/2"
+              question="Which default thinking depth should this workspace use?"
+              context="You can override thinking depth per turn from the composer."
+              options={sampleOpts}
+              allowCustom={true}
+              onSubmit={() => ctx.onTestToast?.('Submitted questionnaire preview', 'success')}
+            />
+          ) : qStyle === 'kobra_question_card' ? (
+            <KobraQuestionCard
+              title="Decision Required"
+              question="Which default thinking depth should this workspace use?"
+              context="You can override thinking depth per turn from the composer."
+              options={sampleOpts}
+              allowCustom={true}
+              onSubmit={() => ctx.onTestToast?.('Submitted Kobra card preview', 'success')}
+            />
+          ) : (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/80 p-4">
+              <p className="mb-2 text-[13.5px] font-medium text-[var(--fg)]">
+                Which default thinking depth should this workspace use?
+              </p>
+              <OptionList
+                options={sampleOpts}
+                confirmLabel="Confirm selection"
+                className="max-w-none border-0 bg-transparent p-0"
+                onConfirm={() => ctx.onTestToast?.('Confirmed option preview', 'success')}
+              />
+            </div>
+          )}
+        </div>
+      )
+    },
 
     tabs_accordions: () => (
       <div className="flex w-full max-w-[560px] flex-col items-center gap-4">

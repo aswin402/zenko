@@ -25,6 +25,7 @@ import type {
   ConciseMode,
   ConciseModeDescriptor,
   QueuedPrompt,
+  ReasoningEffort,
   RewindMode,
   RewindReport,
   Session,
@@ -35,6 +36,7 @@ import type {
   SubagentRoleDescriptor,
   TaskKindMeta,
   ThemePresetMeta,
+  ThinkingLevelDescriptor,
   UiCustomization,
   UiProfile,
   WebSearchProviderDescriptor,
@@ -176,6 +178,7 @@ export default function App() {
   const [providers, setProviders] = useState<ProviderDescriptor[]>([])
   const [conciseModes, setConciseModes] = useState<ConciseModeDescriptor[]>([])
   const [zmodes, setZModes] = useState<ZModeDescriptor[]>([])
+  const [thinkingLevels, setThinkingLevels] = useState<ThinkingLevelDescriptor[]>([])
   const [zmodeCustomized, setZModeCustomized] = useState(false)
   const [configuredProviders, setConfiguredProviders] = useState<Record<string, boolean>>({})
   const [hasProviderKey, setHasProviderKey] = useState(false)
@@ -308,6 +311,7 @@ export default function App() {
       setProviders(data.providers || [])
       setConciseModes(data.concise_modes || [])
       setZModes(data.zmodes || [])
+      setThinkingLevels(data.thinking_levels || [])
       setZModeCustomized(Boolean(data.zmode_customized))
       setConfiguredProviders(data.configured_providers || {})
       setPendingApprovals(data.pending_approvals || [])
@@ -833,8 +837,47 @@ export default function App() {
 
   const activeZMode = (config?.context?.zmode as ZMode) || 'balanced'
   const activeConciseMode = (config?.context?.concise_mode as ConciseMode) || 'lite'
+  const activeThinkingEffort = (config?.provider?.reasoning_effort as ReasoningEffort | null | undefined) ?? null
   const readLessEnabled = config?.context?.read_less !== false
   const autoClarityEnabled = config?.context?.auto_clarity !== false
+
+  const applyThinkingEffort = async (effort: ReasoningEffort | null) => {
+    try {
+      let sid = activeSessionId
+      if (!sid) {
+        const created = await api<Session>('/api/sessions', {
+          method: 'POST',
+          body: JSON.stringify({ title: 'New Session' }),
+        })
+        setSessions((prev) => [created, ...prev])
+        activeSidRef.current = created.id
+        setActiveSessionId(created.id)
+        sid = created.id
+      }
+      const res = await api<{ ok: boolean; config?: any }>(
+        `/api/sessions/${encodeURIComponent(sid)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ reasoning_effort: effort ?? 'auto' }),
+        },
+      )
+      if (res.config) setConfig(res.config)
+      const label =
+        thinkingLevels.find((l) => l.effort === effort)?.label ||
+        (effort === 'low'
+          ? 'Fast'
+          : effort === 'medium'
+            ? 'Balanced'
+            : effort === 'high'
+              ? 'Deep'
+              : effort === 'max'
+                ? 'Max'
+                : 'Auto')
+      toast(`Thinking · ${label}`, 'info')
+    } catch (e: any) {
+      toast(e?.message || 'Failed to update thinking level', 'error')
+    }
+  }
 
   const applyZMode = async (mode: ZMode) => {
     try {
@@ -1246,6 +1289,9 @@ export default function App() {
               zmode={activeZMode}
               zmodeCustomized={zmodeCustomized}
               onSelectZMode={applyZMode}
+              thinkingLevels={thinkingLevels}
+              thinkingEffort={activeThinkingEffort}
+              onSelectThinkingEffort={applyThinkingEffort}
               configuredProviders={configuredProviders}
               models={models}
               onSelectProviderModel={async (providerId, modelId) => {
@@ -1393,6 +1439,7 @@ export default function App() {
           <DashboardView
             ui={ui}
             telemetry={telemetry}
+            dailySpendLimitUsd={Number(config?.general?.daily_spend_limit_usd ?? 5)}
             logs={logs}
             jobs={jobs}
             subagents={subagents}

@@ -226,6 +226,8 @@ pub struct UpdateSessionReq {
     model_override: Option<String>,
     permission_mode: Option<String>,
     enable_streaming: Option<bool>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
 }
 
 pub async fn api_update_session(
@@ -253,18 +255,29 @@ pub async fn api_update_session(
         }
     }
 
-    // Allow switching active provider / model / streaming directly from the Chat Composer!
-    if req.provider_kind.is_some() || req.model_override.is_some() || req.enable_streaming.is_some()
+    // Allow switching active provider / model / streaming / thinking effort directly from the Chat Composer!
+    if req.provider_kind.is_some()
+        || req.model_override.is_some()
+        || req.enable_streaming.is_some()
+        || req.reasoning_effort.is_some()
     {
         let target_kind = req.provider_kind.clone();
         let target_model = req.model_override.clone();
         let target_stream = req.enable_streaming;
+        let target_effort = req.reasoning_effort.clone();
         if let Err(e) = state.runtime.update_config(|c| {
             let kind = target_kind.as_deref().unwrap_or(&c.provider.kind).to_string();
             c.provider
                 .switch_provider(&kind, None, target_model.as_deref(), true);
             if let Some(stream_on) = target_stream {
                 c.provider.enable_streaming = stream_on;
+            }
+            if let Some(raw_eff) = target_effort.as_deref() {
+                let norm = raw_eff.trim().to_ascii_lowercase();
+                c.provider.reasoning_effort = match norm.as_str() {
+                    "" | "auto" | "adaptive" | "default" => None,
+                    other => zenko_core::ReasoningEffort::parse(other),
+                };
             }
         }) {
             return (

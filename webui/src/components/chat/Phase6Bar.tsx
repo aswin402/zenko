@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { Check, FileCode2, History, Layers, ListChecks, RotateCcw, ShieldCheck, X } from 'lucide-react'
 import { api } from '@/lib/api'
 import { TodoList, type TodoStatus } from '@/components/assistant-ui/elements/todo-list'
+import { DissolveTaskList } from '@/components/dissolve/task-check'
+import { InteriorTaskSteps } from '@/components/interior/task-steps'
+import { KobraPlanCard, KobraTaskList } from '@/components/kobra'
 import { Alert, AlertContent, AlertDescription, AlertIcon } from '@/components/motion/alert'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/motion/popover'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
@@ -428,11 +431,18 @@ export function WorkspaceToolsPopovers({
   tasks,
   zpowersRefreshKey = 0,
   popoverStyle = 'gooey',
+  taskListStyle = 'aui_todo_list',
 }: {
   sessionId: string | null
   tasks: SessionTask[]
   zpowersRefreshKey?: number
   popoverStyle?: 'gooey' | 'crisp'
+  taskListStyle?:
+    | 'aui_todo_list'
+    | 'interior_task_steps'
+    | 'dissolve_task_check'
+    | 'kobra_task_list'
+    | 'kobra_plan_card'
 }) {
   const [tasksOpen, setTasksOpen] = useState(false)
   const [zpOpen, setZpOpen] = useState(false)
@@ -660,12 +670,8 @@ export function WorkspaceToolsPopovers({
                 </button>
               </div>
               <CompactScrollArea autoHeight viewportClassName="max-h-72 pr-2.5">
-                <TodoList
-                  title="Tracked Plan"
-                  description="Live synced with .zenko/sessions/<id>/zpowers/plan.md"
-                  maxVisible={8}
-                  className="max-w-none"
-                  items={tasks.map((t) => ({
+                {(() => {
+                  const mapped = tasks.map((t) => ({
                     id: t.id,
                     text: t.title,
                     status: TASK_STATUS_TO_TODO[t.status] || 'pending',
@@ -673,8 +679,51 @@ export function WorkspaceToolsPopovers({
                       t.active_label ||
                       (t.owner_agent ? `owner: ${t.owner_agent.slice(0, 12)}` : t.description || undefined),
                     reason: t.status === 'failed' ? t.notes || t.verification_evidence || undefined : undefined,
-                  }))}
-                />
+                  }))
+                  if (taskListStyle === 'interior_task_steps') {
+                    const activeIdx = mapped.findIndex((m) => m.status === 'active')
+                    const currentIdx =
+                      activeIdx >= 0 ? activeIdx : mapped.filter((m) => m.status === 'done').length
+                    return (
+                      <InteriorTaskSteps
+                        title="Tracked Plan"
+                        current={currentIdx}
+                        failed={mapped.some((m) => m.status === 'failed')}
+                        steps={mapped.map((m) => ({
+                          id: m.id,
+                          label: m.text,
+                          meta: m.status,
+                          status:
+                            m.status === 'done'
+                              ? 'done'
+                              : m.status === 'failed'
+                                ? 'error'
+                                : m.status === 'active'
+                                  ? 'active'
+                                  : 'pending',
+                        }))}
+                      />
+                    )
+                  }
+                  if (taskListStyle === 'dissolve_task_check') {
+                    return <DissolveTaskList title="Tracked Plan" items={mapped} />
+                  }
+                  if (taskListStyle === 'kobra_task_list') {
+                    return <KobraTaskList title="Tracked Plan" items={mapped} />
+                  }
+                  if (taskListStyle === 'kobra_plan_card') {
+                    return <KobraPlanCard goal="Tracked Plan" items={mapped} />
+                  }
+                  return (
+                    <TodoList
+                      title="Tracked Plan"
+                      description="Live synced with .zenko/sessions/<id>/zpowers/plan.md"
+                      maxVisible={8}
+                      className="max-w-none"
+                      items={mapped}
+                    />
+                  )
+                })()}
               </CompactScrollArea>
             </PopoverContent>
           </Popover>

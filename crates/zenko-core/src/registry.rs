@@ -91,6 +91,61 @@ pub struct StreamingOptionDescriptor {
     pub description: &'static str,
 }
 
+/// Declarative descriptor for model thinking / reasoning effort presets (`Auto`, `Fast`,
+/// `Balanced`, `Deep`, `Max`) shared cleanly across Core, Runtime, CLI, and WebUI.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ThinkingLevelDescriptor {
+    pub id: &'static str,
+    pub effort: Option<crate::ReasoningEffort>,
+    pub label: &'static str,
+    pub short_label: &'static str,
+    pub tagline: &'static str,
+    pub description: &'static str,
+}
+
+pub const THINKING_LEVEL_REGISTRY: &[ThinkingLevelDescriptor] = &[
+    ThinkingLevelDescriptor {
+        id: "auto",
+        effort: None,
+        label: "Auto",
+        short_label: "Auto",
+        tagline: "Adaptive per turn",
+        description: "Orchestrator dynamically adjusts reasoning depth (Fast / Balanced / Deep) from live task complexity.",
+    },
+    ThinkingLevelDescriptor {
+        id: "low",
+        effort: Some(crate::ReasoningEffort::Low),
+        label: "Fast",
+        short_label: "Fast",
+        tagline: "Low latency · light thinking",
+        description: "Minimal reasoning overhead for quick replies, small edits, and fast turn-around.",
+    },
+    ThinkingLevelDescriptor {
+        id: "medium",
+        effort: Some(crate::ReasoningEffort::Medium),
+        label: "Balanced",
+        short_label: "Balanced",
+        tagline: "Everyday engineering depth",
+        description: "Steady multi-step reasoning balancing quality, speed, and token efficiency.",
+    },
+    ThinkingLevelDescriptor {
+        id: "high",
+        effort: Some(crate::ReasoningEffort::High),
+        label: "Deep",
+        short_label: "Deep",
+        tagline: "Thorough architectural reasoning",
+        description: "Extended thinking depth for multi-file refactors, root-cause debugging, and design specs.",
+    },
+    ThinkingLevelDescriptor {
+        id: "max",
+        effort: Some(crate::ReasoningEffort::Max),
+        label: "Max",
+        short_label: "Max",
+        tagline: "Maximum thinking budget",
+        description: "Highest reasoning effort (xhigh/max) and output headroom for the hardest engineering tasks.",
+    },
+];
+
 /// Dynamic model-tier selector for specialized subagent roles (zero hardcoded model IDs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

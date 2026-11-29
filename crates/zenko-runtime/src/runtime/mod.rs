@@ -1251,11 +1251,25 @@ impl AgentRuntime {
     /// Computes a safe output-token ceiling so reasoning models (which share `max_tokens` across
     /// thinking + tool JSON + final text) are never starved by a legacy 4096 cap.
     fn effective_output_budget(&self, configured: u32, model_id: &str, orchestrated: bool) -> u32 {
+        self.effective_output_budget_for_effort(configured, model_id, orchestrated, None)
+    }
+
+    fn effective_output_budget_for_effort(
+        &self,
+        configured: u32,
+        model_id: &str,
+        orchestrated: bool,
+        effort: Option<ReasoningEffort>,
+    ) -> u32 {
         let needs_reasoning_headroom =
-            orchestrated || self.resolve_supports_reasoning(model_id) != Some(false);
-        let desired = match needs_reasoning_headroom {
+            orchestrated || effort.is_some() || self.resolve_supports_reasoning(model_id) != Some(false);
+        let base = match needs_reasoning_headroom {
             true => configured.max(ORCH_REASONING_MIN_MAX_TOKENS),
             false => configured,
+        };
+        let desired = match effort {
+            Some(eff) => ((base as f64) * eff.budget_multiplier()).round().max(1024.0) as u32,
+            None => base,
         };
         match self.resolve_max_output_tokens(model_id) {
             Some(model_cap) if model_cap >= configured => desired.min(model_cap),

@@ -445,10 +445,11 @@ impl AgentRuntime {
         }
 
         let mut context_window = self.resolve_context_window(&model);
-        let mut active_max_tokens = self.effective_output_budget(
+        let mut active_max_tokens = self.effective_output_budget_for_effort(
             cfg.provider.max_tokens,
             &model,
             cfg.orchestrator.enabled && orch.triage.tier == zenko_core::ExecutionTier::Orchestrated,
+            reasoning_effort,
         );
         let active_role = opts
             .role_id
@@ -690,6 +691,12 @@ impl AgentRuntime {
                     }
                     if let Some(eff) = shift.reasoning_effort {
                         reasoning_effort = Some(eff);
+                        active_max_tokens = self.effective_output_budget_for_effort(
+                            cfg.provider.max_tokens,
+                            &model,
+                            true,
+                            reasoning_effort,
+                        );
                     }
                     if let Some(zm) = shift.zmode {
                         active_zmode = zm;

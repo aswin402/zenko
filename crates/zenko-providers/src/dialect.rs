@@ -251,7 +251,10 @@ pub fn build_request_body(dialect: ProviderDialect, req: &ChatRequest) -> Value 
                     );
                 }
                 if let Some(effort) = req.reasoning_effort {
-                    obj.insert("reasoning".into(), json!({ "effort": effort.as_str() }));
+                    obj.insert(
+                        "reasoning".into(),
+                        json!({ "effort": effort.openrouter_effort_str() }),
+                    );
                 }
             }
             ProviderDialect::MiniMax => {
@@ -265,6 +268,12 @@ pub fn build_request_body(dialect: ProviderDialect, req: &ChatRequest) -> Value 
                     && !key.trim().is_empty()
                 {
                     obj.insert("prompt_cache_key".into(), Value::String(key.clone()));
+                }
+                if let Some(effort) = req.reasoning_effort {
+                    obj.insert(
+                        "reasoning_effort".into(),
+                        Value::String(effort.openai_effort_str().into()),
+                    );
                 }
             }
         }
@@ -540,5 +549,29 @@ mod tests {
             serde_json::to_string(&active_or["tools"]).expect("ser active or tools"),
             serde_json::to_string(&synth_or["tools"]).expect("ser synth or tools"),
         );
+    }
+
+    #[test]
+    fn reasoning_effort_aliases_and_dialect_wire_mapping() {
+        use zenko_core::ReasoningEffort;
+        assert_eq!(ReasoningEffort::parse("fast"), Some(ReasoningEffort::Low));
+        assert_eq!(ReasoningEffort::parse("balanced"), Some(ReasoningEffort::Medium));
+        assert_eq!(ReasoningEffort::parse("deep"), Some(ReasoningEffort::High));
+        assert_eq!(ReasoningEffort::parse("max"), Some(ReasoningEffort::Max));
+        assert_eq!(ReasoningEffort::parse("xhigh"), Some(ReasoningEffort::Max));
+
+        let mut req = sample_request(0.2);
+        req.model = "openai/o3-mini".into();
+        req.reasoning_effort = Some(ReasoningEffort::Max);
+
+        let or_body = build_request_body(ProviderDialect::OpenRouter, &req);
+        assert_eq!(or_body["reasoning"]["effort"], Value::String("xhigh".into()));
+
+        let oai_body = build_request_body(ProviderDialect::OpenAiCompat, &req);
+        assert_eq!(oai_body["reasoning_effort"], Value::String("high".into()));
+
+        let mm_body = build_request_body(ProviderDialect::MiniMax, &req);
+        assert_eq!(mm_body["reasoning_split"], Value::Bool(true));
+        assert!(mm_body.get("reasoning_effort").is_none());
     }
 }

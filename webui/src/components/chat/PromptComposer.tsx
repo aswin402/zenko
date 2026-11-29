@@ -18,13 +18,17 @@ import type {
   PermissionMode,
   ProviderDescriptor,
   QueuedPrompt,
+  ReasoningEffort,
+  ThinkingLevelDescriptor,
   ZMode,
   ZModeDescriptor,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { ProgressRing } from '@/components/beui/ProgressRing'
 import { ZenkoIcon } from '@/components/beui/ZenkoIcon'
+import { BeuiProContextMeter } from '@/components/beui-pro'
 import { CHAT_WIDTH_CLASS } from '@/components/chat/ChatStream'
+import { ThinkingControl } from '@/components/chat/ThinkingControl'
 import { FALLBACK_ZMODES, ZModeControl } from '@/components/chat/ZModeControl'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { KokonutContextMeter } from '@/components/kokonutui/ai-context-meter'
@@ -48,6 +52,8 @@ const SHELL_VARIANT_CLASS: Record<ComponentSlots['composer']['shell_variant'], s
   glass_dock:
     'rounded-[20px] border border-[var(--border)] bg-[var(--card)]/74 px-4 pb-3 pt-3.5 backdrop-blur-md shadow-[0_16px_42px_rgba(0,0,0,0.36)] focus-within:border-[var(--accent)]/55',
   motion_brew_prompt: '',
+  beui_pro_input:
+    'rounded-[18px] border border-[var(--border)] bg-[var(--surface)]/98 px-4 pb-3 pt-3.5 shadow-[0_18px_48px_rgba(0,0,0,0.42),inset_0_1px_0_color-mix(in_srgb,var(--accent)_28%,transparent)] ring-1 ring-[var(--border)]/50 focus-within:border-[var(--accent)]/65 focus-within:ring-[var(--accent)]/25',
 }
 
 const COMPACT_SEGMENTS = 12
@@ -151,6 +157,9 @@ export const PromptComposer = memo(function PromptComposer({
   zmode = 'balanced',
   zmodeCustomized = false,
   onSelectZMode,
+  thinkingLevels = [],
+  thinkingEffort = null,
+  onSelectThinkingEffort,
   configuredProviders,
   models,
   onSelectProviderModel,
@@ -186,6 +195,9 @@ export const PromptComposer = memo(function PromptComposer({
   zmode?: ZMode
   zmodeCustomized?: boolean
   onSelectZMode?: (mode: ZMode) => Promise<void> | void
+  thinkingLevels?: readonly ThinkingLevelDescriptor[]
+  thinkingEffort?: ReasoningEffort | null
+  onSelectThinkingEffort?: (effort: ReasoningEffort | null) => Promise<void> | void
   configuredProviders: Record<string, boolean>
   models: ModelInfo[]
   onSelectProviderModel: (providerId: string, modelId: string) => void
@@ -208,6 +220,7 @@ export const PromptComposer = memo(function PromptComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [composerFocused, setComposerFocused] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
+  const [thinkingOpen, setThinkingOpen] = useState(false)
   const [policyOpen, setPolicyOpen] = useState(false)
   const [conciseOpen, setConciseOpen] = useState(false)
   const [contextOpen, setContextOpen] = useState(false)
@@ -313,6 +326,7 @@ export const PromptComposer = memo(function PromptComposer({
         onOpenChange={(next) => {
           setModelOpen(next)
           if (next) {
+            setThinkingOpen(false)
             setPolicyOpen(false)
             setConciseOpen(false)
             setContextOpen(false)
@@ -321,6 +335,27 @@ export const PromptComposer = memo(function PromptComposer({
         onSelectProviderModel={onSelectProviderModel}
         onOpenSettings={onOpenSettings}
       />
+
+      {/* Model Thinking Depth Selector (Auto / Fast / Balanced / Deep / Max) */}
+      {composerStyle.show_thinking_control !== false && (
+        <ThinkingControl
+          levels={thinkingLevels}
+          value={thinkingEffort}
+          onChange={onSelectThinkingEffort}
+          pillClass={pillClass}
+          popoverStyle={popoverStyle}
+          open={thinkingOpen}
+          onOpenChange={(next) => {
+            setThinkingOpen(next)
+            if (next) {
+              setModelOpen(false)
+              setPolicyOpen(false)
+              setConciseOpen(false)
+              setContextOpen(false)
+            }
+          }}
+        />
+      )}
 
       {/* Execution Policy Pill powered by BeUI Popover */}
       {composerStyle.show_policy && (
@@ -331,6 +366,7 @@ export const PromptComposer = memo(function PromptComposer({
               setPolicyOpen(next)
               if (next) {
                 setModelOpen(false)
+                setThinkingOpen(false)
                 setConciseOpen(false)
                 setContextOpen(false)
               }
@@ -416,6 +452,7 @@ export const PromptComposer = memo(function PromptComposer({
             setConciseOpen(next)
             if (next) {
               setModelOpen(false)
+              setThinkingOpen(false)
               setPolicyOpen(false)
               setContextOpen(false)
             }
@@ -538,6 +575,7 @@ export const PromptComposer = memo(function PromptComposer({
           setContextOpen(next)
           if (next) {
             setModelOpen(false)
+            setThinkingOpen(false)
             setPolicyOpen(false)
             setConciseOpen(false)
             if (activeSessionId) refreshContextBreakdown(activeSessionId)
@@ -559,6 +597,16 @@ export const PromptComposer = memo(function PromptComposer({
                 breakdown={smoothBreakdown}
                 warningAt={microcompactTriggerRatio}
                 dangerAt={compactionTriggerRatio}
+              />
+            </div>
+          ) : composerStyle.context_meter === 'beui_pro_meter' ? (
+            <div className="inline-flex">
+              <BeuiProContextMeter
+                used={activeContextTokens}
+                limit={contextLimit ?? 128000}
+                segments={kokonutSegments}
+                compactAt={compactionTriggerRatio}
+                chrome={meterChrome}
               />
             </div>
           ) : (

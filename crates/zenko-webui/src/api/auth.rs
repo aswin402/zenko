@@ -224,6 +224,7 @@ pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) ->
         "concise_modes": CONCISE_MODE_REGISTRY,
         "minimalism_modes": CODE_MINIMALISM_REGISTRY,
         "zmodes": ZMODE_REGISTRY,
+        "thinking_levels": THINKING_LEVEL_REGISTRY,
         "zmode_customized": cfg.is_zmode_customized(),
         "configured_providers": configured_providers,
         "pending_approvals": pending_approvals,

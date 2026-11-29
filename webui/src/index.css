@@ -595,6 +595,19 @@ html, body, #root {
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
+[data-emphasis-style="kobra_marker"] .zenko-prose strong,
+[data-emphasis-style="kobra_marker"] .zenko-prose b,
+[data-emphasis-style="kobra_marker"] [data-slot="streaming-response"] strong,
+[data-emphasis-style="kobra_marker"] [data-slot="streaming-text"] strong {
+  color: var(--fg);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-bottom: 1.5px solid var(--accent);
+  padding: 0.02em 0.28em;
+  border-radius: 4px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
 [data-emphasis-style="marker_stroke"] .zenko-prose strong,
 [data-emphasis-style="marker_stroke"] .zenko-prose b,
 [data-emphasis-style="marker_stroke"] [data-slot="streaming-response"] strong,
@@ -1453,4 +1466,186 @@ html, body, #root {
     0 0 22px color-mix(in srgb, var(--accent) 44%, transparent),
     inset 0 0 12px color-mix(in srgb, var(--accent) 18%, transparent);
   animation: zenko-beam-breathe 2.2s ease-in-out infinite;
+}
+
+
+/* ─── Transitions.dev Motion Tokens & AI Transitions (.t-*) ──────────────── */
+:root {
+  --duration-stagger: 40ms;
+  --duration-micro: 80ms;
+  --duration-quick: 150ms;
+  --duration-fast: 250ms;
+  --duration-medium: 350ms;
+  --duration-slow: 400ms;
+  --duration-very-slow: 500ms;
+  --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: ease-in-out;
+  --ease-out: ease-out;
+  --ease-linear: linear;
+  --ease-bounce: cubic-bezier(0.34, 1.36, 0.64, 1);
+
+  /* Thinking states (28) */
+  --think-hold: 2000ms;
+  --think-swap: 150ms;
+  --think-gap: 50ms;
+  --think-distance: 8px;
+  --think-blur: 2px;
+  --think-shimmer: 2000ms;
+  --think-base: var(--muted);
+  --think-highlight: var(--fg);
+  --think-ease: ease-in-out;
+
+  /* Reasoning stream (29) */
+  --reason-hold: 840ms;
+  --reason-step: 500ms;
+  --reason-lines: 2;
+  --reason-fade: 24px;
+  --reason-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Streaming text (30) */
+  --stream-gap: 60ms;
+  --stream-fade: 350ms;
+  --stream-blur: 1px;
+  --stream-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Matrix dot loader (31) */
+  --matrix-cycle: 1200ms;
+  --matrix-base: color-mix(in srgb, var(--muted) 35%, transparent);
+  --matrix-active: var(--accent);
+  --matrix-ease: ease-in-out;
+}
+
+.t-think {
+  position: relative;
+  display: inline-block;
+  text-align: left;
+}
+.t-think-sizer {
+  display: block;
+  visibility: hidden;
+  white-space: nowrap;
+}
+.t-think-text {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: block;
+  color: var(--think-base);
+  white-space: nowrap;
+  transform: translateY(0);
+  filter: blur(0);
+  opacity: 1;
+  transition:
+    transform var(--think-swap) var(--think-ease),
+    filter var(--think-swap) var(--think-ease),
+    opacity var(--think-swap) var(--think-ease);
+  will-change: transform, filter, opacity;
+}
+.t-think-text::before {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    transparent 40%,
+    var(--think-highlight) 50%,
+    transparent 60%,
+    transparent 100%
+  );
+  background-size: 400% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: t-think-shimmer var(--think-shimmer) linear infinite;
+}
+@keyframes t-think-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0% 0; }
+}
+.t-think-text.is-exit {
+  transform: translateY(calc(var(--think-distance) * -1));
+  filter: blur(var(--think-blur));
+  opacity: 0;
+}
+.t-think-text.is-enter-start {
+  transition: none;
+  transform: translateY(var(--think-distance));
+  filter: blur(var(--think-blur));
+  opacity: 0;
+}
+
+.t-reason {
+  position: relative;
+  overflow: hidden;
+}
+.t-reason-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(
+    transparent 0,
+    black var(--reason-fade),
+    black calc(100% - var(--reason-fade)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    transparent 0,
+    black var(--reason-fade),
+    black calc(100% - var(--reason-fade)),
+    transparent 100%
+  );
+}
+.t-reason-scroll {
+  position: absolute;
+  left: 0;
+  right: 0;
+  transform: translateY(0);
+  will-change: transform;
+}
+
+.t-stream-w {
+  opacity: 0;
+  filter: blur(var(--stream-blur));
+  transition:
+    opacity var(--stream-fade) var(--stream-ease),
+    filter var(--stream-fade) var(--stream-ease);
+}
+.t-stream-w.is-in {
+  opacity: 1;
+  filter: blur(0);
+}
+
+.t-matrix {
+  display: grid;
+  grid-template-columns: repeat(4, 2.5px);
+  grid-auto-rows: 2.5px;
+  gap: 2px;
+}
+.t-matrix i {
+  display: block;
+  border-radius: 0.5px;
+  background: var(--matrix-base);
+  animation: t-matrix-pulse var(--matrix-cycle) var(--matrix-ease) infinite;
+  animation-delay: calc(var(--d, 0) * 1ms);
+}
+.t-matrix i.is-gap {
+  visibility: hidden;
+  animation: none;
+}
+@keyframes t-matrix-pulse {
+  0%, 45%, 100% { background-color: var(--matrix-base); }
+  15% { background-color: var(--matrix-active); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .t-think-text { transition: none !important; transform: none !important; filter: none !important; }
+  .t-think-text::before { display: none !important; }
+  .t-reason-scroll { transition: none !important; transform: none !important; }
+  .t-stream-w { transition: none !important; filter: none !important; opacity: 1 !important; }
+  .t-matrix i { animation: none !important; }
 }

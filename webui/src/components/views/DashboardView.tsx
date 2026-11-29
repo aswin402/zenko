@@ -40,6 +40,8 @@ import { ActivityGrid } from '@/components/motion-brew/activity-grid'
 import { MixChart } from '@/components/motion-brew/mix-chart'
 import { QuotaGauge } from '@/components/motion-brew/quota-gauge'
 import { UsageRing } from '@/components/motion-brew/usage-ring'
+import { BeuiApiKeysManager } from '@/components/beui-pro/api-keys'
+import { UiArcUsageMeter } from '@/components/uiarc/usage-meter'
 import { Faq as RareFaq, type FaqItem } from '@/components/rareui/faq'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
@@ -508,6 +510,8 @@ export function DashboardMiniPreview({ ui }: { ui: UiCustomization }) {
   const recapStyle = dash.recap_style || 'motion_brew_recap'
   const showRecap = dash.show_recap_card ?? widgetKit !== 'echarts'
   const showQuota = dash.show_quota_gauges ?? widgetKit !== 'echarts'
+  const showUsageMeter = dash.show_usage_meter !== false
+  const showApiKeys = dash.show_api_keys !== false
   const showFaq = dash.show_faq ?? false
 
   const palette = useMemo(
@@ -711,6 +715,21 @@ export function DashboardMiniPreview({ ui }: { ui: UiCustomization }) {
         </div>
       )}
 
+      {showUsageMeter && (
+        <UiArcUsageMeter
+          compact
+          primaryValue="$0.42"
+          primaryCaption="of $5.00 daily"
+          primaryPct={8.4}
+          segments={[
+            { id: 'kv', label: 'KV Cache Reuse', valueLabel: '82.1%', pct: 82.1 },
+            { id: 'rss', label: 'Memory VmRSS', valueLabel: '28.4 MB', pct: 44.4, hint: '64 MB cap' },
+          ]}
+        />
+      )}
+
+      {showApiKeys && <BeuiApiKeysManager compact />}
+
       <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[var(--muted)]">
         <span>kit:{widgetKit}</span>
         <span>·</span>
@@ -741,6 +760,7 @@ export function DashboardMiniPreview({ ui }: { ui: UiCustomization }) {
 export function DashboardView({
   ui,
   telemetry,
+  dailySpendLimitUsd = 5,
   logs,
   jobs = [],
   subagents = [],
@@ -765,6 +785,7 @@ export function DashboardView({
 }: {
   ui: UiCustomization
   telemetry?: DaemonTelemetry
+  dailySpendLimitUsd?: number
   logs: LogEntry[]
   jobs?: BackgroundJob[]
   subagents?: SubagentRecord[]
@@ -815,6 +836,8 @@ export function DashboardView({
   const recapStyle = dash.recap_style || 'motion_brew_recap'
   const showRecap = dash.show_recap_card ?? widgetKit !== 'echarts'
   const showQuota = dash.show_quota_gauges ?? widgetKit !== 'echarts'
+  const showUsageMeter = dash.show_usage_meter !== false
+  const showApiKeys = dash.show_api_keys !== false
   const showFaq = dash.show_faq ?? false
 
   const loadDashboard = useCallback(async () => {
@@ -1288,6 +1311,70 @@ export function DashboardView({
                 cellShape={dash.heatmap_shape}
                 colors={[ramp[1], ramp[2], ramp[3], ramp[4]]}
                 className="zenko-mb-card w-full"
+              />
+            )}
+          </div>
+        )}
+
+        {/* 1b. UiArc Usage Meter & BeUI Pro API Keys Manager */}
+        {(showUsageMeter || showApiKeys) && (
+          <div className={cn('grid gap-5', showUsageMeter && showApiKeys ? gridTwoCol : 'grid-cols-1')}>
+            {showUsageMeter && (() => {
+              const dailySpend = activeTelemetry?.daily_cost_usd ?? 0
+              const spendCap = Math.max(0.01, dailySpendLimitUsd || 5)
+              const spendPct = Math.min(100, (dailySpend / spendCap) * 100)
+              const kvPct = Math.min(100, Math.max(0, activeTelemetry?.cache_hit_pct ?? 0))
+              const rssVal = Number(rssMb) || 0
+              const rssPct = Math.min(100, (rssVal / 64) * 100)
+              const skillTotal = Math.max(1, data?.counts.skills_total ?? 1)
+              const skillOn = data?.counts.skills_enabled ?? 0
+              return (
+                <UiArcUsageMeter
+                  primaryValue={dailySpend > 0 ? `$${dailySpend.toFixed(4)}` : `${kvPct.toFixed(0)}%`}
+                  primaryCaption={
+                    dailySpend > 0
+                      ? `of $${spendCap.toFixed(2)} daily cap`
+                      : 'KV cache efficiency'
+                  }
+                  primaryPct={dailySpend > 0 ? spendPct : kvPct}
+                  segments={[
+                    {
+                      id: 'spend',
+                      label: 'Daily Spend Budget',
+                      valueLabel: `$${dailySpend.toFixed(4)}`,
+                      hint: `$${spendCap.toFixed(2)} cap`,
+                      pct: spendPct,
+                    },
+                    {
+                      id: 'kv_cache',
+                      label: 'KV Prompt Cache Reuse',
+                      valueLabel: `${kvPct.toFixed(1)}%`,
+                      hint: `${formatCompactTokens(data?.total_cache_read_tokens ?? 0)} cached`,
+                      pct: kvPct,
+                    },
+                    {
+                      id: 'memory_rss',
+                      label: 'Daemon Memory (VmRSS)',
+                      valueLabel: `${rssMb} MB`,
+                      hint: '64 MB target',
+                      pct: rssPct,
+                    },
+                    {
+                      id: 'skills',
+                      label: 'Active Skills & Playbooks',
+                      valueLabel: `${skillOn}/${data?.counts.skills_total ?? 0}`,
+                      pct: (skillOn / skillTotal) * 100,
+                    },
+                  ]}
+                />
+              )
+            })()}
+            {showApiKeys && (
+              <BeuiApiKeysManager
+                onVaultChanged={() => {
+                  loadDashboard()
+                  onRefresh()
+                }}
               />
             )}
           </div>

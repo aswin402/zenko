@@ -4,6 +4,30 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.61] - 2026-11-30
+
+Added full-stack model thinking depth customization (`Auto` / `Fast` / `Balanced` / `Deep` / `Max`), a unified Motion-Brew collapsed left sidebar icon rail across all frame styles, one-click Copy on user chat messages, encrypted Vault API Key Manager + UIArc Usage Meter in Dashboard, and theme-native Interior, Dissolve, BeUI Pro, Kobra, and Transitions.dev component packs in Appearance Studio.
+
+### Added
+- **Model Thinking Depth Control (`Auto` / `Fast` / `Balanced` / `Deep` / `Max`):**
+  - Extended `ReasoningEffort` (`crates/zenko-core/src/types.rs`, `config.rs`, `registry.rs`) with `Max` (`xhigh` on OpenRouter, `high` on OpenAI-compatible reasoning models, `budget_multiplier` scaling for output/thinking token headroom on MiniMax and all providers) plus declarative `THINKING_LEVEL_REGISTRY`.
+  - Wired `reasoning_effort` through `zenko-providers/src/dialect.rs`, `zenko-runtime/src/orchestrator/mod.rs`, `zenko-runtime/src/runtime/{mod,turn}.rs`, `PATCH /api/sessions/{id}`, `POST /api/setup`, and `/api/bootstrap`.
+  - Added `ThinkingControl` (`webui/src/components/chat/ThinkingControl.tsx`) directly in `PromptComposer` (togglable via `components.composer.show_thinking_control`).
+- **Unified Collapsed Left Sidebar Capsule Rail (`webui/src/components/chat/Sidebar.tsx`):**
+  - Replaced the lone collapsed expand icon with a floating Motion-Brew-styled rounded icon rail (`CollapsedSidebarRail`: fox mark, expand sidebar, New Session accent icon, hairline divider, Sessions icon with live accent badge dot, bottom divider, Settings gear, and Clear Active Session) across **all** 5 sidebar frame styles (`floating_panel`, `solid_rail`, `glass_rail`, `borderless`, `motion_brew_nav`).
+- **One-Click Copy on User Prompts (`webui/src/components/chat/ChatStream.tsx`):**
+  - Added a `Copy` action button (with instant `Copied` checkmark feedback) right beside `Edit` under every user prompt message.
+- **Dashboard Encrypted API Keys Manager & Segmented Usage Meter (`crates/zenko-core/src/vault.rs`, `crates/zenko-webui/src/api/setup_gateways.rs`, `webui/src/components/beui-pro/api-keys.tsx`, `webui/src/components/uiarc/usage-meter.tsx`, `webui/src/components/views/DashboardView.tsx`):**
+  - Added `SecretVault::masked_preview` and `/api/vault/keys` (`GET`, `POST`, `DELETE`) with strict non-reversible masked previews and `VAULT_KEY_WEBUI_ADMIN` protection.
+  - Added `BeuiApiKeysManager` (live Add/Rotate/Verify/Revoke encrypted provider & gateway keys) and `UiArcUsageMeter` (precision segmented meters for Daily Spend, KV Cache Hit %, VmRSS vs. 64 MB budget, and Active Skills) to `DashboardView` + Appearance Studio preview.
+- **Theme-Native Appearance Studio Component Packs (`crates/zenko-core/src/{ui,studio_schema}.rs`, `webui/src/components/{interior,dissolve,beui-pro,kobra,transitions}/`, `webui/src/index.css`):**
+  - **Interior:** `InteriorStreamingText` (`interior_stream` with zero-shift layout, caret, reduced-motion guard, and SSE `liveAppend`) and `InteriorTaskSteps` (`interior_task_steps`).
+  - **Dissolve:** Web-native `TaskCheck` / `DissolveTaskList` (`dissolve_task_check` with spring checkbox, 220ms SVG drawn checkmark, strike-through sweep, and dust-dissolve motion).
+  - **BeUI Pro:** `BeuiProThinkingLoader` (`beui_pro_thinking`), `beui_pro_input` composer shell, autonomous `BeuiProContextMeter` (`beui_pro_meter`), `BeuiProDiffReviewFiles` (`beui_pro_diff`), and `BeuiProQuestionnaire` (`beui_pro_questionnaire`).
+  - **Kobra:** `KobraStreamingText` (`kobra_stream`), `KobraCodeBlock` (`kobra_code`), `KobraTaskList` (`kobra_task_list`), `KobraPlanCard` (`kobra_plan_card`), `KobraQuestionCard` (`kobra_question_card`), `KobraReasoningSteps` (`kobra_reasoning`), `KobraMarker` (`kobra_marker`), and `kobra_hover_card` tooltips.
+  - **Transitions.dev:** Verbatim `.t-*` CSS motion tokens + reduced-motion guards wrapped in `TransitionsThinkingStates` (`transitions_thinking`), `TransitionsMatrixLoader` (`transitions_matrix`), `TransitionsReasoningStream` (`transitions_reasoning`), and `TransitionsStreamingText` (`transitions_stream`).
+  - Added `tasks_plans` and `questionnaires` sub-components and live interactive previews in Appearance Studio (`StudioPreviews.tsx`), strictly honoring Zenko's 60/30/10 theme token discipline.
+
 ## [0.0.60] - 2026-11-29
 
 Upgraded Zenko's autonomous orchestration so every non-trivial request reliably follows a **Skills-First → Plan-First → Auto-Generated Sequential Todos → Execute 1-by-1 → ZPowers Superpowers & Iron Law Verification** discipline.

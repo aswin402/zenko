@@ -715,13 +715,18 @@ pub struct ModelInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningEffort {
+    #[serde(alias = "fast", alias = "minimal")]
     Low,
     #[default]
+    #[serde(alias = "balanced", alias = "standard")]
     Medium,
+    #[serde(alias = "deep")]
     High,
+    #[serde(alias = "xhigh", alias = "maximum", alias = "ultra")]
+    Max,
 }
 
-pub const REASONING_EFFORTS: &[&str] = &["low", "medium", "high"];
+pub const REASONING_EFFORTS: &[&str] = &["low", "medium", "high", "max"];
 
 impl ReasoningEffort {
     pub fn as_str(self) -> &'static str {
@@ -729,14 +734,54 @@ impl ReasoningEffort {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Fast",
+            Self::Medium => "Balanced",
+            Self::High => "Deep",
+            Self::Max => "Max",
+        }
+    }
+
+    /// Wire value sent to OpenRouter (`reasoning.effort`: `low` | `medium` | `high` | `xhigh`).
+    pub fn openrouter_effort_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Max => "xhigh",
+        }
+    }
+
+    /// Wire value sent to OpenAI-compatible reasoning models (`low` | `medium` | `high`).
+    pub fn openai_effort_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High | Self::Max => "high",
+        }
+    }
+
+    /// Output headroom multiplier scaling thinking + response budget across Fast/Balanced/Deep/Max.
+    pub fn budget_multiplier(self) -> f64 {
+        match self {
+            Self::Low => 0.70,
+            Self::Medium => 1.00,
+            Self::High => 1.35,
+            Self::Max => 1.75,
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "low" | "minimal" => Some(Self::Low),
+            "low" | "fast" | "minimal" => Some(Self::Low),
             "medium" | "balanced" | "standard" => Some(Self::Medium),
-            "high" | "deep" | "max" => Some(Self::High),
+            "high" | "deep" => Some(Self::High),
+            "max" | "xhigh" | "maximum" | "ultra" => Some(Self::Max),
             _ => None,
         }
     }
@@ -752,7 +797,8 @@ impl ReasoningEffort {
     pub fn escalated(self) -> Self {
         match self {
             Self::Low => Self::Medium,
-            Self::Medium | Self::High => Self::High,
+            Self::Medium => Self::High,
+            Self::High | Self::Max => Self::Max,
         }
     }
 }

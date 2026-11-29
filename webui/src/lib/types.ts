@@ -553,6 +553,7 @@ export interface ComponentSlots {
       | 'minimal_bar'
       | 'glass_dock'
       | 'motion_brew_prompt'
+      | 'beui_pro_input'
     model_picker_style: 'drilldown' | 'split_pane' | 'compact_inline' | 'rareui_picker'
     model_trigger_chrome?:
       | 'bordered_filled'
@@ -566,6 +567,7 @@ export interface ComponentSlots {
       | 'progress_ring'
       | 'smoothui_meter'
       | 'kokonut_meter'
+      | 'beui_pro_meter'
       | 'motion_brew_ring'
       | 'linear_bar'
       | 'compact_text'
@@ -597,6 +599,7 @@ export interface ComponentSlots {
     show_attach: boolean
     show_policy: boolean
     show_streaming_toggle: boolean
+    show_thinking_control?: boolean
     show_concise_toggle?: boolean
     concise_button_style?:
       | 'split_pill'
@@ -659,6 +662,8 @@ export interface ComponentSlots {
       | 'hidden'
     thinking_style:
       | 'collapsible_steps'
+      | 'kobra_reasoning'
+      | 'transitions_reasoning'
       | 'aimran_stretchtext'
       | 'inline_quote'
       | 'minimal_bar'
@@ -682,11 +687,14 @@ export interface ComponentSlots {
     scroller_style: 'beui_rail' | 'beui_scroller' | 'smooth' | 'native'
     streaming_style:
       | 'beui_stream'
+      | 'interior_stream'
+      | 'kobra_stream'
+      | 'transitions_stream'
       | 'easeui_stream'
       | 'rareui_stream'
       | 'aui_streaming_text'
       | 'editorial'
-    emphasis_style?: 'accent' | 'accent_glow' | 'marker_stroke' | 'neutral_bold'
+    emphasis_style?: 'accent' | 'kobra_marker' | 'accent_glow' | 'marker_stroke' | 'neutral_bold'
     heading_style?: 'accent' | 'accent_bar' | 'accent_underline' | 'soft_tint' | 'neutral'
     message_actions_style?: 'aui_message_actions' | 'beui_inline' | 'minimal'
     approval_style:
@@ -713,6 +721,9 @@ export interface ComponentSlots {
       | 'hidden'
     loading_style?:
       | 'beui_loader'
+      | 'beui_pro_thinking'
+      | 'transitions_thinking'
+      | 'transitions_matrix'
       | 'kokonut_loading'
       | 'easeui_pixel_loader'
       | 'rareui_ai_status'
@@ -720,10 +731,16 @@ export interface ComponentSlots {
       | 'aui_loading_dots'
       | 'aui_loading_squares'
       | 'aui_loading_rounded'
-    diff_style?: 'aui_code_diff' | 'kokonut_diff' | 'aui_reviewable_diff' | 'minimal_inline'
+    diff_style?:
+      | 'aui_code_diff'
+      | 'beui_pro_diff'
+      | 'kokonut_diff'
+      | 'aui_reviewable_diff'
+      | 'minimal_inline'
     shell_style?: 'aui_terminal_block' | 'aimran_copy_cmd' | 'aui_code_runner' | 'minimal_mono'
     code_block_style?:
       | 'aui_code_runner'
+      | 'kobra_code'
       | 'easeui_code'
       | 'rareui_code'
       | 'aimran_copy_cmd'
@@ -766,6 +783,13 @@ export interface ComponentSlots {
       | 'accent_solid'
       | 'compact_chip'
       | 'hidden'
+    task_list_style?:
+      | 'aui_todo_list'
+      | 'interior_task_steps'
+      | 'dissolve_task_check'
+      | 'kobra_task_list'
+      | 'kobra_plan_card'
+    question_style?: 'aui_question_flow' | 'beui_pro_questionnaire' | 'kobra_question_card'
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'
@@ -778,6 +802,8 @@ export interface ComponentSlots {
     show_quota_gauges?: boolean
     show_heatmap: boolean
     show_storage_vault: boolean
+    show_api_keys?: boolean
+    show_usage_meter?: boolean
     show_token_trends: boolean
     show_tools_table: boolean
     show_subagents_jobs: boolean
@@ -917,6 +943,7 @@ export interface UiCustomization {
     table_style?: 'borderless' | 'minimal' | 'striped' | 'bordered' | 'easeui_table'
     tooltip_style?:
       | 'accent_edge'
+      | 'kobra_hover_card'
       | 'skiper101_arrow'
       | 'skiper43_vercel'
       | 'skecher_gooey'
@@ -1651,6 +1678,28 @@ export interface McpServerStatus {
   last_synced_at?: string | null
 }
 
+export type ReasoningEffort = 'low' | 'medium' | 'high' | 'max'
+
+export interface ThinkingLevelDescriptor {
+  id: string
+  effort: ReasoningEffort | null
+  label: string
+  short_label: string
+  tagline: string
+  description: string
+}
+
+export interface VaultKeyEntry {
+  slot: string
+  label: string
+  description: string
+  category: 'provider' | 'search' | 'gateway' | 'custom'
+  provider_id?: string | null
+  configured: boolean
+  active: boolean
+  masked_preview?: string | null
+}
+
 export interface BootstrapResponse {
   authorized: boolean
   config?: any
@@ -1663,6 +1712,7 @@ export interface BootstrapResponse {
   providers?: ProviderDescriptor[]
   concise_modes?: ConciseModeDescriptor[]
   zmodes?: ZModeDescriptor[]
+  thinking_levels?: ThinkingLevelDescriptor[]
   zmode_customized?: boolean
   configured_providers?: Record<string, boolean>
   pending_approvals?: ApprovalRecord[]

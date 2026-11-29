@@ -5,12 +5,15 @@ import { OptionList } from '@/components/assistant-ui/elements/option-list'
 import { QuestionFlow } from '@/components/assistant-ui/elements/question-flow'
 import { RecommendationCard } from '@/components/assistant-ui/elements/recommendation-card'
 import { field as fieldSurface, inkButton, mono } from '@/components/assistant-ui/elements/surfaces'
+import { BeuiProQuestionnaire } from '@/components/beui-pro'
+import { KobraQuestionCard } from '@/components/kobra'
 import { cn } from '@/lib/utils'
 import type {
   AskUserKind,
   AskUserResolution,
   ClarificationDecisionNote,
   ClarificationRecord,
+  ComponentSlots,
 } from '@/lib/types'
 
 const CONFIDENCE_LEVEL: Record<string, 1 | 2 | 3> = {
@@ -524,19 +527,131 @@ const PROMPT_RENDERERS: Record<
   feedback: (p) => <FeedbackPrompt {...p} />,
 }
 
-/**
- * Interactive Ask-User surface dispatching declaratively across the 5 installed
- * `@assistant-ui` elements (`OptionList`, `QuestionFlow`, `RecommendationCard`,
- * `FeedbackDialog`) plus structured `data_input`.
- */
-export function AskUserCard({
+function StyledQuestionFlowPrompt({
   item,
+  questionStyle,
   onResolve,
 }: {
   item: ClarificationRecord
+  questionStyle: 'beui_pro_questionnaire' | 'kobra_question_card'
+  onResolve: (id: string, resolution: AskUserResolution) => void | Promise<void>
+}) {
+  const steps = item.steps || []
+  const [stepIdx, setStepIdx] = useState(0)
+  const [answers, setAnswers] = useState<Record<string, string[]>>({})
+  const step = steps[stepIdx]
+
+  if (!step) return <QuestionFlowPrompt item={item} onResolve={onResolve} />
+
+  const handleStepSubmit = (selectedIds: string[], customNote?: string) => {
+    const val = selectedIds.length > 0 ? selectedIds : customNote ? [customNote] : []
+    const nextAnswers = { ...answers, [step.id]: val }
+    if (stepIdx + 1 < steps.length) {
+      setAnswers(nextAnswers)
+      setStepIdx((i) => i + 1)
+    } else {
+      onResolve(item.id, {
+        selected_option_id: 'flow_completed',
+        step_answers: nextAnswers,
+        custom_answer: customNote || null,
+      })
+    }
+  }
+
+  if (questionStyle === 'kobra_question_card') {
+    return (
+      <KobraQuestionCard
+        key={step.id}
+        title={`${item.title || 'Guided Questions'} · ${stepIdx + 1}/${steps.length}`}
+        question={step.question}
+        context={step.description}
+        options={step.options}
+        multiple={isMultiSelection(step.selection_mode)}
+        allowCustom={Boolean(item.allow_custom)}
+        onSubmit={handleStepSubmit}
+      />
+    )
+  }
+
+  return (
+    <BeuiProQuestionnaire
+      key={step.id}
+      title={item.title || 'Guided Questions'}
+      stepLabel={`Step ${stepIdx + 1}/${steps.length}`}
+      question={step.question}
+      context={step.description}
+      options={step.options}
+      multiple={isMultiSelection(step.selection_mode)}
+      allowCustom={Boolean(item.allow_custom)}
+      onSubmit={handleStepSubmit}
+    />
+  )
+}
+
+/**
+ * Interactive Ask-User surface dispatching declaratively across the 5 installed
+ * `@assistant-ui` elements (`OptionList`, `QuestionFlow`, `RecommendationCard`,
+ * `FeedbackDialog`), `BeuiProQuestionnaire`, `KobraQuestionCard`, plus structured `data_input`.
+ */
+export function AskUserCard({
+  item,
+  questionStyle = 'aui_question_flow',
+  onResolve,
+}: {
+  item: ClarificationRecord
+  questionStyle?: ComponentSlots['chat_page']['question_style']
   onResolve: (id: string, resolution: AskUserResolution) => void | Promise<void>
 }) {
   const kind: AskUserKind = item.kind || 'option_list'
+
+  if (
+    kind === 'option_list' &&
+    (questionStyle === 'beui_pro_questionnaire' || questionStyle === 'kobra_question_card')
+  ) {
+    const handleOptionSubmit = (selectedIds: string[], customNote?: string) => {
+      const picked = selectedIds[0] || (customNote ? 'custom' : '')
+      onResolve(item.id, {
+        selected_option_id: picked,
+        selected_option_ids: selectedIds,
+        custom_answer: customNote || null,
+      })
+    }
+    return questionStyle === 'kobra_question_card' ? (
+      <KobraQuestionCard
+        title={item.title || KIND_HEADER.option_list.label}
+        question={item.question}
+        context={item.context}
+        options={item.options}
+        multiple={isMultiSelection(item.selection_mode)}
+        allowCustom={Boolean(item.allow_custom)}
+        onSubmit={handleOptionSubmit}
+      />
+    ) : (
+      <BeuiProQuestionnaire
+        title={item.title || KIND_HEADER.option_list.label}
+        question={item.question}
+        context={item.context}
+        options={item.options}
+        multiple={isMultiSelection(item.selection_mode)}
+        allowCustom={Boolean(item.allow_custom)}
+        onSubmit={handleOptionSubmit}
+      />
+    )
+  }
+
+  if (
+    kind === 'question_flow' &&
+    (questionStyle === 'beui_pro_questionnaire' || questionStyle === 'kobra_question_card')
+  ) {
+    return (
+      <StyledQuestionFlowPrompt
+        item={item}
+        questionStyle={questionStyle}
+        onResolve={onResolve}
+      />
+    )
+  }
+
   const render = PROMPT_RENDERERS[kind] || PROMPT_RENDERERS.option_list
   return <>{render({ item, onResolve })}</>
 }

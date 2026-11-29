@@ -179,6 +179,22 @@ impl SecretVault {
         Ok(map.contains_key(name))
     }
 
+    /// Returns a safe, non-reversible masked preview (e.g., `sk-o••••9f2a`) for UI inventory
+    /// displays. Strictly NEVER exposes full secret material.
+    pub fn masked_preview(&self, name: &str) -> Option<String> {
+        let val = self.get(name).ok().flatten()?;
+        let chars: Vec<char> = val.trim().chars().collect();
+        match chars.len() {
+            0 => None,
+            n if n < 10 => Some("••••••••".to_string()),
+            n => {
+                let prefix: String = chars.iter().take(4).collect();
+                let suffix: String = chars.iter().skip(n - 4).collect();
+                Some(format!("{prefix}••••{suffix}"))
+            }
+        }
+    }
+
     /// Returns safe read-only vault metadata (key names, count, file size, cipher).
     /// Strictly NEVER exposes secret values.
     pub fn stats(&self) -> VaultStats {
@@ -324,6 +340,23 @@ mod tests {
         let stats = vault.stats();
         assert!(!stats.encrypted, "stats must not claim encrypted without key");
         assert!(!key_path.exists(), "read-only vault ops must NEVER generate a bogus vault.key");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn masked_preview_never_exposes_full_secret() {
+        let dir = std::env::temp_dir().join(format!("zenko_vault_mask_{}", crate::new_id()));
+        let vault = SecretVault::open(dir.join("vault.enc"), dir.join("vault.key"));
+        let secret = "sk-or-v1-supersecretmiddle12349f2a";
+        vault.set("OPENROUTER_API_KEY", secret).expect("set");
+        let preview = vault.masked_preview("OPENROUTER_API_KEY").expect("preview");
+        assert_eq!(preview, "sk-o••••9f2a");
+        assert!(!preview.contains("supersecret"));
+
+        vault.set("SHORT_KEY", "abc123").expect("set short");
+        assert_eq!(vault.masked_preview("SHORT_KEY").as_deref(), Some("••••••••"));
+        assert_eq!(vault.masked_preview("MISSING_KEY"), None);
 
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -78,6 +78,11 @@ const TOOLTIP_STYLE_SPEC: Record<
     inlineStyle: { borderColor: 'color-mix(in srgb, var(--accent) 36%, var(--border))' },
     kbdClass: 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]',
   },
+  kobra_hover_card: {
+    className:
+      'rounded-[var(--radius)]! border border-[var(--border)] border-l-2! border-l-[var(--accent)]! bg-[var(--surface)]/98 px-3! py-2! text-[var(--fg)] shadow-[0_14px_34px_rgba(0,0,0,0.42)] backdrop-blur-md',
+    kbdClass: 'border-[var(--accent)]/35 bg-[var(--bg)] text-[var(--accent)]',
+  },
   skiper101_arrow: {
     className:
       'border border-[var(--border)] bg-[var(--surface)] text-[var(--fg)] shadow-[0_8px_24px_rgba(0,0,0,0.3)]',

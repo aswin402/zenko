@@ -261,6 +261,11 @@ pub fn build_router(state: WebState) -> Router {
         )
         // Setup & Gateways
         .route("/api/setup", post(api::api_save_setup))
+        .route(
+            "/api/vault/keys",
+            get(api::api_list_vault_keys).post(api::api_upsert_vault_key),
+        )
+        .route("/api/vault/keys/{slot}", delete(api::api_delete_vault_key))
         .route("/api/context/concise", patch(api::api_update_context_concise))
         .route("/api/context/zmode", patch(api::api_update_context_zmode))
         // Native Token Economy Engine

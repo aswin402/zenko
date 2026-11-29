@@ -37,6 +37,7 @@ const SHELL_RADIUS_PX: Record<ComponentSlots['composer']['shell_variant'], numbe
   minimal_bar: 12,
   glass_dock: 20,
   motion_brew_prompt: 24,
+  beui_pro_input: 18,
 }
 
 /**

@@ -46,6 +46,8 @@ import DownloadRaw from 'lucide-react/dist/esm/icons/download.js'
 import EarthRaw from 'lucide-react/dist/esm/icons/earth.js'
 import EllipsisRaw from 'lucide-react/dist/esm/icons/ellipsis.js'
 import ExternalLinkRaw from 'lucide-react/dist/esm/icons/external-link.js'
+import EyeRaw from 'lucide-react/dist/esm/icons/eye.js'
+import EyeOffRaw from 'lucide-react/dist/esm/icons/eye-off.js'
 import FileCodeRaw from 'lucide-react/dist/esm/icons/file-code.js'
 import FileCode2Raw from 'lucide-react/dist/esm/icons/file-code-2.js'
 import FilePenRaw from 'lucide-react/dist/esm/icons/file-pen.js'
@@ -53,6 +55,7 @@ import FileRaw from 'lucide-react/dist/esm/icons/file.js'
 import FileTextRaw from 'lucide-react/dist/esm/icons/file-text.js'
 import FlameRaw from 'lucide-react/dist/esm/icons/flame.js'
 import ScissorsRaw from 'lucide-react/dist/esm/icons/scissors.js'
+import FolderKanbanRaw from 'lucide-react/dist/esm/icons/folder-kanban.js'
 import FolderRaw from 'lucide-react/dist/esm/icons/folder.js'
 import FolderSearchRaw from 'lucide-react/dist/esm/icons/folder-search.js'
 import GitBranchRaw from 'lucide-react/dist/esm/icons/git-branch.js'
@@ -105,6 +108,7 @@ import TypeRaw from 'lucide-react/dist/esm/icons/type.js'
 import Undo2Raw from 'lucide-react/dist/esm/icons/undo-2.js'
 import UploadRaw from 'lucide-react/dist/esm/icons/upload.js'
 import UserRaw from 'lucide-react/dist/esm/icons/user.js'
+import WrapTextRaw from 'lucide-react/dist/esm/icons/wrap-text.js'
 import WrenchRaw from 'lucide-react/dist/esm/icons/wrench.js'
 import XRaw from 'lucide-react/dist/esm/icons/x.js'
 import ZapRaw from 'lucide-react/dist/esm/icons/zap.js'
@@ -178,6 +182,7 @@ export const BookOpenText = createThemedIcon('memory', BookOpenTextRaw)
 export const Bot = createThemedIcon('bot', BotRaw)
 export const Braces = createThemedIcon('braces', BracesRaw)
 export const BrainIcon = createThemedIcon('brain', BrainRaw)
+export const Brain = BrainIcon
 export const CalendarCheck = createThemedIcon('calendar', CalendarCheckRaw)
 export const Check = createThemedIcon('check', CheckRaw)
 export const CheckIcon = Check
@@ -202,6 +207,8 @@ export const Pencil = createThemedIcon('edit', PencilRaw)
 export const PencilLine = createThemedIcon('edit', PencilLineRaw)
 export const EllipsisIcon = createThemedIcon('ellipsis', EllipsisRaw)
 export const ExternalLink = createThemedIcon('externalLink', ExternalLinkRaw)
+export const Eye = createThemedIcon('eye', EyeRaw)
+export const EyeOff = createThemedIcon('eyeOff', EyeOffRaw)
 export const FileCode = createThemedIcon('fileCode', FileCodeRaw)
 export const FileCode2 = createThemedIcon('fileCode', FileCode2Raw)
 export const FilePen = createThemedIcon('edit', FilePenRaw)
@@ -210,6 +217,7 @@ export const FileText = createThemedIcon('fileText', FileTextRaw)
 export const Flame = createThemedIcon('zap', FlameRaw)
 export const Scissors = createThemedIcon('edit', ScissorsRaw)
 export const FolderIcon = createThemedIcon('folder', FolderRaw)
+export const FolderKanban = createThemedIcon('folder', FolderKanbanRaw)
 export const FolderSearch = createThemedIcon('folderSearch', FolderSearchRaw)
 export const GitBranch = createThemedIcon('branch', GitBranchRaw)
 export const Globe = createThemedIcon('globe', GlobeRaw)
@@ -267,6 +275,7 @@ export const Type = createThemedIcon('type', TypeRaw)
 export const Undo2 = createThemedIcon('rotateCcw', Undo2Raw)
 export const Upload = createThemedIcon('upload', UploadRaw)
 export const User = createThemedIcon('user', UserRaw)
+export const WrapText = createThemedIcon('wrapText', WrapTextRaw)
 export const Wrench = createThemedIcon('wrench', WrenchRaw)
 export const X = createThemedIcon('x', XRaw)
 export const XIcon = X

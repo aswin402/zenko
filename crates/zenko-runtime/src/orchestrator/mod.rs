@@ -103,12 +103,15 @@ pub fn prepare_turn(
         triage.recommended_model_role,
         None,
     );
-    let reasoning_effort = match cfg.orchestrator.enabled
-        && cfg.orchestrator.adaptive_effort
-        && !short_trivial_turn
-    {
-        true => Some(triage.recommended_effort),
-        false => None,
+    let reasoning_effort = match cfg.provider.reasoning_effort {
+        Some(pinned) => Some(pinned),
+        None => match cfg.orchestrator.enabled
+            && cfg.orchestrator.adaptive_effort
+            && !short_trivial_turn
+        {
+            true => Some(triage.recommended_effort),
+            false => None,
+        },
     };
 
     OrchestratorTurnPlan {

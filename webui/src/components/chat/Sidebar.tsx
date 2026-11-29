@@ -1,6 +1,7 @@
 import { memo, useMemo } from 'react'
+import { FolderKanban } from 'lucide-react'
 import { motion, AnimatePresence } from 'motion/react'
-import { EASE_DRAWER } from '@/lib/ease'
+import { EASE_DRAWER, SPRING_PRESS } from '@/lib/ease'
 import type { ActiveView, ComponentSlots, Session, UiCustomization } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { ZenkoFoxLogo } from '@/components/beui/ZenkoFoxLogo'
@@ -41,6 +42,172 @@ const SESSION_ACTIVE_CLASS: Record<ComponentSlots['left_menubar']['session_item_
   left_accent_bar: 'border-l-2 border-[var(--accent)] rounded-l-none bg-[var(--card)]/70 text-[var(--fg)] font-medium',
   bordered_card: 'border border-[var(--border)] bg-[var(--card)] text-[var(--fg)] font-medium',
   minimal_text: 'text-[var(--fg)] font-semibold',
+}
+
+const COLLAPSED_RAIL_FRAME: Record<ComponentSlots['left_menubar']['frame_style'], string> = {
+  flush_border:
+    'm-2 h-[calc(100%-16px)] rounded-[20px] border border-[var(--border)] bg-[var(--surface)]/96 shadow-[0_12px_32px_rgba(0,0,0,0.34)]',
+  floating_card:
+    'm-2.5 h-[calc(100%-20px)] rounded-[22px] border border-[var(--border)] bg-[var(--surface)]/96 shadow-[0_14px_38px_rgba(0,0,0,0.4)]',
+  compact_rail:
+    'm-2 h-[calc(100%-16px)] rounded-[18px] border border-[var(--border)] bg-[var(--surface)]/94 shadow-[0_10px_28px_rgba(0,0,0,0.3)]',
+  motion_brew_nav:
+    'm-2 h-[calc(100%-16px)] rounded-[20px] border border-[var(--border)] bg-[var(--surface)]/96 shadow-[0_12px_36px_rgba(0,0,0,0.36)]',
+  responsive_sidebar:
+    'm-2 h-[calc(100%-16px)] rounded-[20px] border border-[var(--border)] bg-[var(--surface)]/82 backdrop-blur-xl shadow-[0_12px_34px_rgba(0,0,0,0.32)]',
+}
+
+/**
+ * Motion-Brew-styled collapsed vertical icon rail rendered across ALL left menubar frame styles
+ * whenever the sidebar is hidden/collapsed (fox emblem, expand toggle, new session CTA,
+ * sessions indicator with active badge dot, settings & clear session actions).
+ */
+function CollapsedSidebarRail({
+  frameStyle,
+  sessionCount,
+  activeView,
+  ui,
+  onToggle,
+  onNewSession,
+  onOpenSettings,
+  onClearActiveSession,
+}: {
+  frameStyle: ComponentSlots['left_menubar']['frame_style']
+  sessionCount: number
+  activeView: ActiveView
+  ui: UiCustomization
+  onToggle: () => void
+  onNewSession: () => void
+  onOpenSettings: () => void
+  onClearActiveSession: () => void
+}) {
+  const railFrame = COLLAPSED_RAIL_FRAME[frameStyle] || COLLAPSED_RAIL_FRAME.motion_brew_nav
+  return (
+    <motion.aside
+      key="collapsed-rail"
+      initial={{ width: 0, opacity: 0, x: -10 }}
+      animate={{ width: 58, opacity: 1, x: 0 }}
+      exit={{ width: 0, opacity: 0, x: -10 }}
+      transition={{ duration: 0.22, ease: EASE_DRAWER }}
+      aria-label="Collapsed navigation rail"
+      className={cn(
+        'flex shrink-0 flex-col items-center overflow-hidden py-3.5',
+        railFrame,
+      )}
+    >
+      {/* Top Brand Fox Emblem */}
+      <ZenkoTooltip label="Expand Zenko sidebar" side="right">
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.92 }}
+          transition={SPRING_PRESS}
+          onClick={onToggle}
+          aria-label="Expand Zenko sidebar"
+          className="mb-3 flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl transition-colors hover:bg-[var(--card)]"
+        >
+          <ZenkoFoxLogo size={22} variant="fox" />
+        </motion.button>
+      </ZenkoTooltip>
+
+      {/* Expand Sidebar Trigger */}
+      <ZenkoTooltip label="Open sidebar" side="right">
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.92 }}
+          transition={SPRING_PRESS}
+          onClick={onToggle}
+          aria-label="Open sidebar"
+          className="mb-3 flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+        >
+          <ZenkoIcon slot="panelLeftOpen" icons={ui.icons} size={16} />
+        </motion.button>
+      </ZenkoTooltip>
+
+      {/* New Session Accent Icon Button */}
+      <ZenkoTooltip label="New Session" side="right">
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.92 }}
+          transition={SPRING_PRESS}
+          onClick={onNewSession}
+          aria-label="New Session"
+          className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-[13px] border border-[var(--border)] bg-[var(--card)]/75 text-[var(--accent)] transition-colors hover:border-[var(--accent)]/55 hover:bg-[color-mix(in_srgb,var(--accent)_10%,var(--card))]"
+        >
+          <ZenkoIcon slot="edit" icons={ui.icons} size={15.5} />
+        </motion.button>
+      </ZenkoTooltip>
+
+      {/* Hairline Divider */}
+      <div aria-hidden="true" className="my-3 h-px w-5 bg-[var(--border)]/85" />
+
+      {/* Active Sessions Stack Indicator with Live Accent Dot */}
+      <ZenkoTooltip
+        label={
+          sessionCount > 0
+            ? `Sessions (${sessionCount}) · click to expand`
+            : 'Sessions · click to expand'
+        }
+        side="right"
+      >
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.92 }}
+          transition={SPRING_PRESS}
+          onClick={onToggle}
+          aria-label={`Open sessions (${sessionCount})`}
+          className={cn(
+            'relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-[13px] transition-colors',
+            activeView === 'chat'
+              ? 'bg-[var(--card)] text-[var(--accent)] shadow-[inset_0_0_0_1px_var(--border)]'
+              : 'text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]',
+          )}
+        >
+          <FolderKanban size={17} strokeWidth={1.85} />
+          {sessionCount > 0 && (
+            <span
+              aria-hidden="true"
+              className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--surface)]"
+              style={{ backgroundColor: 'var(--accent)' }}
+            />
+          )}
+        </motion.button>
+      </ZenkoTooltip>
+
+      {/* Bottom Footer Utilities (Settings + Clear Active Session) */}
+      <div className="mt-auto flex w-full flex-col items-center gap-2 border-t border-[var(--border)]/80 pt-3">
+        <ZenkoTooltip label="Settings" side="right">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.92 }}
+            transition={SPRING_PRESS}
+            onClick={onOpenSettings}
+            aria-label="Settings"
+            className={cn(
+              'flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl transition-colors hover:bg-[var(--card)]',
+              activeView === 'setup'
+                ? 'text-[var(--accent)]'
+                : 'text-[var(--muted)] hover:text-[var(--fg)]',
+            )}
+          >
+            <ZenkoIcon slot="settings" icons={ui.icons} size={16} />
+          </motion.button>
+        </ZenkoTooltip>
+
+        <ZenkoTooltip label="Clear Active Session" side="right">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.92 }}
+            transition={SPRING_PRESS}
+            onClick={onClearActiveSession}
+            aria-label="Clear Active Session"
+            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px] border border-[var(--border)] bg-[var(--card)]/70 text-[var(--muted)] transition-colors hover:border-[var(--destructive)]/45 hover:text-[var(--fg)]"
+          >
+            <ZenkoIcon slot="trash" icons={ui.icons} size={14} />
+          </motion.button>
+        </ZenkoTooltip>
+      </div>
+    </motion.aside>
+  )
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -228,35 +395,31 @@ export const Sidebar = memo(function Sidebar({
     )
     if (inlinePreview) return respNode
     return (
-      <>
-        {!open && (
-          <div className="fixed left-4 top-4 z-30">
-            <ZenkoTooltip label="Open sidebar" side="right">
-              <button
-                type="button"
-                onClick={onToggle}
-                aria-label="Open sidebar"
-                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)]/90 text-[var(--muted)] backdrop-blur-md transition-colors hover:text-[var(--fg)]"
-              >
-                <ZenkoIcon slot="panelLeftOpen" icons={ui.icons} size={16} />
-              </button>
-            </ZenkoTooltip>
-          </div>
+      <AnimatePresence mode="wait" initial={false}>
+        {open ? (
+          <motion.div
+            key="resp-open"
+            initial={{ opacity: 0, x: -14 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -14 }}
+            transition={{ duration: 0.2, ease: EASE_DRAWER }}
+            className="flex h-full shrink-0"
+          >
+            {respNode}
+          </motion.div>
+        ) : (
+          <CollapsedSidebarRail
+            frameStyle={slot.frame_style}
+            sessionCount={rootSessions.length}
+            activeView={activeView}
+            ui={ui}
+            onToggle={onToggle}
+            onNewSession={onNewSession}
+            onOpenSettings={onOpenSettings}
+            onClearActiveSession={onClearActiveSession}
+          />
         )}
-        <AnimatePresence initial={false}>
-          {open && (
-            <motion.div
-              initial={{ opacity: 0, x: -16 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -16 }}
-              transition={{ duration: 0.22, ease: EASE_DRAWER }}
-              className="flex h-full shrink-0"
-            >
-              {respNode}
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </>
+      </AnimatePresence>
     )
   }
 
@@ -372,35 +535,31 @@ export const Sidebar = memo(function Sidebar({
     )
     if (inlinePreview) return navNode
     return (
-      <>
-        {!open && (
-          <div className="fixed left-4 top-4 z-30">
-            <ZenkoTooltip label="Open sidebar" side="right">
-              <button
-                type="button"
-                onClick={onToggle}
-                aria-label="Open sidebar"
-                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)]/90 text-[var(--muted)] backdrop-blur-md transition-colors hover:text-[var(--fg)]"
-              >
-                <ZenkoIcon slot="panelLeftOpen" icons={ui.icons} size={16} />
-              </button>
-            </ZenkoTooltip>
-          </div>
+      <AnimatePresence mode="wait" initial={false}>
+        {open ? (
+          <motion.div
+            key="mb-open"
+            initial={{ opacity: 0, x: -14 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -14 }}
+            transition={{ duration: 0.2, ease: EASE_DRAWER }}
+            className="flex h-full shrink-0 p-2"
+          >
+            {navNode}
+          </motion.div>
+        ) : (
+          <CollapsedSidebarRail
+            frameStyle={slot.frame_style}
+            sessionCount={rootSessions.length}
+            activeView={activeView}
+            ui={ui}
+            onToggle={onToggle}
+            onNewSession={onNewSession}
+            onOpenSettings={onOpenSettings}
+            onClearActiveSession={onClearActiveSession}
+          />
         )}
-        <AnimatePresence initial={false}>
-          {open && (
-            <motion.div
-              initial={{ opacity: 0, x: -16 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -16 }}
-              transition={{ duration: 0.22, ease: EASE_DRAWER }}
-              className="flex h-full shrink-0 p-2"
-            >
-              {navNode}
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </>
+      </AnimatePresence>
     )
   }
 
@@ -540,35 +699,30 @@ export const Sidebar = memo(function Sidebar({
   }
 
   return (
-    <>
-      {!open && (
-        <div className="fixed left-4 top-4 z-30">
-          <ZenkoTooltip label="Open sidebar" side="right">
-            <button
-              type="button"
-              onClick={onToggle}
-              aria-label="Open sidebar"
-              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)]/90 text-[var(--muted)] backdrop-blur-md transition-colors hover:text-[var(--fg)]"
-            >
-              <ZenkoIcon slot="panelLeftOpen" icons={ui.icons} size={16} />
-            </button>
-          </ZenkoTooltip>
-        </div>
+    <AnimatePresence mode="wait" initial={false}>
+      {open ? (
+        <motion.aside
+          key="std-open"
+          initial={{ width: 0, opacity: 0 }}
+          animate={{ width: frameWidth, opacity: 1 }}
+          exit={{ width: 0, opacity: 0 }}
+          transition={{ duration: 0.22, ease: EASE_DRAWER }}
+          className={cn('flex shrink-0 flex-col overflow-hidden', frameClass)}
+        >
+          {innerContent}
+        </motion.aside>
+      ) : (
+        <CollapsedSidebarRail
+          frameStyle={slot.frame_style}
+          sessionCount={rootSessions.length}
+          activeView={activeView}
+          ui={ui}
+          onToggle={onToggle}
+          onNewSession={onNewSession}
+          onOpenSettings={onOpenSettings}
+          onClearActiveSession={onClearActiveSession}
+        />
       )}
-
-      <AnimatePresence initial={false}>
-        {open && (
-          <motion.aside
-            initial={{ width: 0, opacity: 0 }}
-            animate={{ width: frameWidth, opacity: 1 }}
-            exit={{ width: 0, opacity: 0 }}
-            transition={{ duration: 0.22, ease: EASE_DRAWER }}
-            className={cn('flex shrink-0 flex-col overflow-hidden', frameClass)}
-          >
-            {innerContent}
-          </motion.aside>
-        )}
-      </AnimatePresence>
-    </>
+    </AnimatePresence>
   )
 })
