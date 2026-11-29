@@ -12,8 +12,18 @@ import {
 import { AnimatePresence, motion } from 'motion/react'
 import { api, formatCompactTokens } from '@/lib/api'
 import { SPRING_PANEL } from '@/lib/ease'
-import type { ModelInfo, ProviderDescriptor } from '@/lib/types'
+import type {
+  ModelInfo,
+  ProviderDescriptor,
+  ReasoningEffort,
+  ThinkingLevelDescriptor,
+} from '@/lib/types'
 import { cn } from '@/lib/utils'
+import {
+  DepthSignalBars,
+  FALLBACK_THINKING_LEVELS,
+  ThinkingDepthInlineSection,
+} from '@/components/chat/ThinkingControl'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
@@ -56,12 +66,17 @@ interface ModelPickerProps {
   onOpenChange: (next: boolean) => void
   onSelectProviderModel: (providerId: string, modelId: string) => void
   onOpenSettings?: () => void
+  thinkingLevels?: readonly ThinkingLevelDescriptor[]
+  thinkingEffort?: ReasoningEffort | null
+  onSelectThinkingEffort?: (effort: ReasoningEffort | null) => Promise<void> | void
+  showThinkingControl?: boolean
   inlinePreview?: boolean
 }
 
 /**
  * Minimal 2-level Provider -> Live Models picker (zero hardcoded providers or models).
- * Click trigger -> view Providers -> click Provider -> pick live working model (FREE first).
+ * Click trigger -> view Providers -> click Provider -> pick live working model (FREE first),
+ * with integrated Model Thinking depth selector (Auto / Fast / Balanced / Deep / Max).
  */
 export function ModelPicker({
   activeProvider,
@@ -76,6 +91,10 @@ export function ModelPicker({
   onOpenChange,
   onSelectProviderModel,
   onOpenSettings,
+  thinkingLevels,
+  thinkingEffort = null,
+  onSelectThinkingEffort,
+  showThinkingControl = true,
   inlinePreview = false,
 }: ModelPickerProps) {
   const effectiveTriggerClass =
@@ -465,32 +484,44 @@ export function ModelPicker({
 
   if (pickerStyle === 'rareui_picker' && rareModels.length > 0) {
     const providerSwitcher =
-      providers.length > 1 ? (
-        <div className="flex flex-wrap items-center gap-1">
-          {providers.map((p) => {
-            const isBrowsing = p.id === browsingProvider
-            return (
-              <button
-                key={p.id}
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => enterProvider(p.id)}
-                className={cn(
-                  'cursor-pointer rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors',
-                  isBrowsing
-                    ? 'border-[var(--accent)]/50 text-[var(--fg)]'
-                    : 'border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)]',
-                )}
-                style={
-                  isBrowsing
-                    ? { backgroundColor: 'color-mix(in srgb, var(--accent) 14%, transparent)' }
-                    : undefined
-                }
-              >
-                {p.label}
-              </button>
-            )
-          })}
+      providers.length > 1 || showThinkingControl ? (
+        <div className="flex flex-col gap-1.5">
+          {providers.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {providers.map((p) => {
+                const isBrowsing = p.id === browsingProvider
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => enterProvider(p.id)}
+                    className={cn(
+                      'cursor-pointer rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors',
+                      isBrowsing
+                        ? 'border-[var(--accent)]/50 text-[var(--fg)]'
+                        : 'border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)]',
+                    )}
+                    style={
+                      isBrowsing
+                        ? { backgroundColor: 'color-mix(in srgb, var(--accent) 14%, transparent)' }
+                        : undefined
+                    }
+                  >
+                    {p.label}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+          {showThinkingControl && (
+            <ThinkingDepthInlineSection
+              compact
+              levels={thinkingLevels}
+              value={thinkingEffort}
+              onChange={onSelectThinkingEffort}
+            />
+          )}
         </div>
       ) : undefined
 
@@ -513,6 +544,12 @@ export function ModelPicker({
       </div>
     )
   }
+
+  const effectiveThinkingLevels =
+    thinkingLevels && thinkingLevels.length > 0 ? thinkingLevels : FALLBACK_THINKING_LEVELS
+  const pinnedThinkingMeta = thinkingEffort
+    ? effectiveThinkingLevels.find((l) => l.id === thinkingEffort)
+    : null
 
   const popoverBody = (
     <div
@@ -565,6 +602,14 @@ export function ModelPicker({
       ) : (
         renderModelsPane(true)
       )}
+
+      {showThinkingControl && (
+        <ThinkingDepthInlineSection
+          levels={thinkingLevels}
+          value={thinkingEffort}
+          onChange={onSelectThinkingEffort}
+        />
+      )}
     </div>
   )
 
@@ -594,6 +639,17 @@ export function ModelPicker({
           }}
         >
           FREE
+        </span>
+      )}
+      {showThinkingControl && pinnedThinkingMeta && (
+        <span
+          className="inline-flex items-center gap-1 rounded-full px-1.5 py-px font-mono text-[9.5px] font-medium text-[var(--accent)]"
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--accent) 12%, transparent)',
+          }}
+        >
+          <DepthSignalBars levelId={pinnedThinkingMeta.id} active={true} />
+          <span>{pinnedThinkingMeta.short_label}</span>
         </span>
       )}
       <ChevronDown

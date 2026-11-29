@@ -1,8 +1,18 @@
-import { memo } from 'react'
+import { memo, useState } from 'react'
+import { Activity, Check, Shield, Zap } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { SPRING_LAYOUT, SPRING_PRESS } from '@/lib/ease'
-import type { ActiveView, ComponentSlots, UiCustomization } from '@/lib/types'
+import type {
+  ActiveView,
+  ComponentSlots,
+  PermissionMode,
+  UiCustomization,
+  ZMode,
+  ZModeDescriptor,
+} from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { FALLBACK_ZMODES } from '@/components/chat/ZModeControl'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/motion/popover'
 import { ThemeToggle } from '@/components/motion/theme-toggle'
 import {
   Skiper98VerticalDock,
@@ -50,9 +60,17 @@ const DOCK_PREVIEW_SHELL_CLASS: Record<ComponentSlots['right_menubar']['dock_sty
   minimal_strip: 'rounded-xl border border-dashed border-[var(--border)]/60 bg-transparent p-1',
 }
 
+const DOCK_POLICY_OPTIONS: ReadonlyArray<[PermissionMode, string, string]> = [
+  ['autonomous', 'Autonomous', 'Full freedom · ask on dangerous shell'],
+  ['balanced', 'Balanced', 'Auto-run edits · ask shell'],
+  ['strict', 'Strict', 'Ask before writes & shell'],
+  ['plan', 'Plan', 'Read-only explore & plan'],
+]
+
 /**
- * Minimal floating vertical right-edge icon dock powered by spring-gliding `layoutId` highlight
- * and theme-inheriting `<ZenkoTooltip />` hover hints.
+ * Minimal floating vertical right-edge icon dock powered by spring-gliding `layoutId` highlight,
+ * theme-inheriting `<ZenkoTooltip />` hover hints, and optional quick controls (Streaming,
+ * Execution Policy, ZMode — all hidden by default).
  */
 export const FloatingDock = memo(function FloatingDock({
   activeView,
@@ -63,6 +81,13 @@ export const FloatingDock = memo(function FloatingDock({
   monitorOpen = false,
   activeBgCount = 0,
   onToggleMonitor,
+  streamingEnabled = true,
+  onToggleStreaming,
+  permissionMode = 'autonomous',
+  onChangePermission,
+  zmodes = [],
+  zmode = 'balanced',
+  onSelectZMode,
   collapsed,
   onToggleCollapse,
   inlinePreview = false,
@@ -75,6 +100,13 @@ export const FloatingDock = memo(function FloatingDock({
   monitorOpen?: boolean
   activeBgCount?: number
   onToggleMonitor?: () => void
+  streamingEnabled?: boolean
+  onToggleStreaming?: () => void | Promise<void>
+  permissionMode?: PermissionMode
+  onChangePermission?: (p: PermissionMode) => void | Promise<void>
+  zmodes?: ZModeDescriptor[]
+  zmode?: ZMode
+  onSelectZMode?: (m: ZMode) => void | Promise<void>
   collapsed: boolean
   onToggleCollapse: () => void
   inlinePreview?: boolean
@@ -82,6 +114,206 @@ export const FloatingDock = memo(function FloatingDock({
   const reduce = useReducedMotion()
   const slot = ui.components.right_menubar
   const layoutId = inlinePreview ? 'zenko-dock-preview-pill' : 'zenko-dock-active-pill'
+  const [policyOpen, setPolicyOpen] = useState(false)
+  const [zmodeOpen, setZmodeOpen] = useState(false)
+
+  const showStreamCtrl = Boolean(slot.show_streaming_toggle)
+  const showPolicyCtrl = Boolean(slot.show_policy_control)
+  const showZmodeCtrl = Boolean(slot.show_zmode_control)
+  const hasQuickControls = showStreamCtrl || showPolicyCtrl || showZmodeCtrl
+  const effectiveZModes = zmodes.length > 0 ? zmodes : FALLBACK_ZMODES
+  const activeZModeLabel =
+    effectiveZModes.find((m) => m.id === zmode)?.label || zmode
+
+  const renderQuickControls = (btnRadius = 'rounded-[11px]') => {
+    if (!hasQuickControls) return null
+    return (
+      <>
+        <div className="my-0.5 h-px w-5 bg-[var(--border)]" />
+        {showStreamCtrl && (
+          <ZenkoTooltip
+            label={`Streaming: ${streamingEnabled ? 'ON' : 'OFF'} (click to toggle)`}
+            side="left"
+            disabled={inlinePreview}
+          >
+            <button
+              type="button"
+              aria-label={`Live streaming ${streamingEnabled ? 'ON' : 'OFF'}`}
+              aria-pressed={streamingEnabled}
+              onClick={() => onToggleStreaming?.()}
+              className={cn(
+                'relative flex h-9 w-9 cursor-pointer items-center justify-center transition-colors',
+                btnRadius,
+                streamingEnabled
+                  ? 'text-[var(--accent)]'
+                  : 'text-[var(--muted)] hover:bg-[var(--card)]/80 hover:text-[var(--fg)]',
+              )}
+              style={
+                streamingEnabled
+                  ? {
+                      backgroundColor: 'color-mix(in srgb, var(--accent) 13%, transparent)',
+                    }
+                  : undefined
+              }
+            >
+              <Activity size={16} />
+              <span
+                aria-hidden="true"
+                className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full"
+                style={{
+                  backgroundColor: streamingEnabled ? 'var(--accent)' : 'var(--border)',
+                }}
+              />
+            </button>
+          </ZenkoTooltip>
+        )}
+
+        {showPolicyCtrl && (
+          <ZenkoTooltip
+            label={`Execution policy: ${permissionMode}`}
+            side="left"
+            disabled={inlinePreview || policyOpen}
+          >
+            <Popover
+              open={policyOpen}
+              onOpenChange={(next) => {
+                setPolicyOpen(next)
+                if (next) setZmodeOpen(false)
+              }}
+              side="bottom"
+              align="end"
+              sideOffset={10}
+              panelRadius={14}
+              gooStrength={ui.surface.popover_style === 'crisp' ? 0 : 7}
+            >
+              <PopoverTrigger>
+                <button
+                  type="button"
+                  aria-label={`Execution policy: ${permissionMode}`}
+                  className={cn(
+                    'flex h-9 w-9 cursor-pointer items-center justify-center transition-colors',
+                    btnRadius,
+                    policyOpen
+                      ? 'text-[var(--accent)]'
+                      : 'text-[var(--muted)] hover:bg-[var(--card)]/80 hover:text-[var(--fg)]',
+                  )}
+                  style={
+                    policyOpen
+                      ? { backgroundColor: 'color-mix(in srgb, var(--accent) 13%, transparent)' }
+                      : undefined
+                  }
+                >
+                  <Shield size={16} />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent className="w-56 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl">
+                <div className="mb-1 flex items-center justify-between px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                  <span>Execution Policy</span>
+                  <span className="capitalize text-[var(--accent)]">{permissionMode}</span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  {DOCK_POLICY_OPTIONS.map(([id, title, desc]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        onChangePermission?.(id)
+                        setPolicyOpen(false)
+                      }}
+                      className={cn(
+                        'flex w-full cursor-pointer flex-col rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--card)]',
+                        permissionMode === id && 'bg-[var(--card)]',
+                      )}
+                    >
+                      <span className="flex items-center justify-between text-[12px] font-medium text-[var(--fg)]">
+                        {title}
+                        {permissionMode === id && (
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                        )}
+                      </span>
+                      <span className="text-[10.5px] text-[var(--muted)]">{desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+          </ZenkoTooltip>
+        )}
+
+        {showZmodeCtrl && (
+          <ZenkoTooltip
+            label={`ZMode: ${activeZModeLabel}`}
+            side="left"
+            disabled={inlinePreview || zmodeOpen}
+          >
+            <Popover
+              open={zmodeOpen}
+              onOpenChange={(next) => {
+                setZmodeOpen(next)
+                if (next) setPolicyOpen(false)
+              }}
+              side="bottom"
+              align="end"
+              sideOffset={10}
+              panelRadius={14}
+              gooStrength={ui.surface.popover_style === 'crisp' ? 0 : 7}
+            >
+              <PopoverTrigger>
+                <button
+                  type="button"
+                  aria-label={`ZMode: ${activeZModeLabel}`}
+                  className={cn(
+                    'flex h-9 w-9 cursor-pointer items-center justify-center transition-colors',
+                    btnRadius,
+                    zmode !== 'lite' || zmodeOpen
+                      ? 'text-[var(--accent)]'
+                      : 'text-[var(--muted)] hover:bg-[var(--card)]/80 hover:text-[var(--fg)]',
+                  )}
+                  style={
+                    zmodeOpen
+                      ? { backgroundColor: 'color-mix(in srgb, var(--accent) 13%, transparent)' }
+                      : undefined
+                  }
+                >
+                  <Zap size={16} />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent className="w-60 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl">
+                <div className="mb-1 flex items-center justify-between px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                  <span>ZMode Profile</span>
+                  <span className="text-[var(--accent)]">{activeZModeLabel}</span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  {effectiveZModes.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectZMode?.(m.id)
+                        setZmodeOpen(false)
+                      }}
+                      className={cn(
+                        'flex w-full cursor-pointer flex-col rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--card)]',
+                        zmode === m.id && 'bg-[var(--card)]',
+                      )}
+                    >
+                      <span className="flex items-center justify-between text-[12px] font-medium text-[var(--fg)]">
+                        {m.label}
+                        {zmode === m.id && (
+                          <Check size={12} style={{ color: 'var(--accent)' }} />
+                        )}
+                      </span>
+                      <span className="text-[10.5px] text-[var(--muted)]">{m.tagline}</span>
+                    </button>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+          </ZenkoTooltip>
+        )}
+      </>
+    )
+  }
 
   if (collapsed && !inlinePreview) {
     return (
@@ -188,6 +420,7 @@ export const FloatingDock = memo(function FloatingDock({
           disableTooltip={inlinePreview}
           trailing={
             <>
+              {renderQuickControls('rounded-[13px]')}
               <div className="my-0.5 h-px w-5 bg-[var(--border)]" />
               <ZenkoTooltip
                 label={ui.mode === 'light' ? 'Switch to Dark mode' : 'Switch to Light mode'}
@@ -260,6 +493,7 @@ export const FloatingDock = memo(function FloatingDock({
           disableLabels={false}
           trailing={
             <>
+              {renderQuickControls('rounded-[13px]')}
               <div className="my-0.5 h-px w-5 bg-[var(--border)]" />
               <VtooltipItem id="theme-mode">
                 <ThemeToggle
@@ -394,6 +628,8 @@ export const FloatingDock = memo(function FloatingDock({
           </span>
         </button>
       </ZenkoTooltip>
+
+      {renderQuickControls('rounded-[11px]')}
 
       <ZenkoTooltip
         label={ui.mode === 'light' ? 'Switch to Dark mode' : 'Switch to Light mode'}

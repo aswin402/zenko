@@ -13,7 +13,85 @@ import {
 import { motion, useReducedMotion } from 'motion/react'
 import { cn } from '@/lib/utils'
 
-export type InputCaretMode = 'skiper106_smooth' | 'native_accent' | 'native_default'
+export type InputCaretMode =
+  | 'skiper106_smooth'
+  | 'glow_beam'
+  | 'terminal_block'
+  | 'hollow_block'
+  | 'underline_bar'
+  | 'thick_pillar'
+  | 'native_accent'
+  | 'native_default'
+
+type CustomCaretMode = Exclude<InputCaretMode, 'native_accent' | 'native_default'>
+
+interface CaretGeometrySpec {
+  width: (charWidth: number) => number
+  height: (lineHeight: number) => number
+  yOffset: (lineHeight: number) => number
+  radius: string
+  bg: string
+  border?: string
+  shadow?: string
+}
+
+const CUSTOM_CARET_SPECS: Record<CustomCaretMode, CaretGeometrySpec> = {
+  skiper106_smooth: {
+    width: () => 2,
+    height: (h) => h,
+    yOffset: () => 0,
+    radius: '9999px',
+    bg: 'var(--accent)',
+    shadow: '0 0 8px color-mix(in srgb, var(--accent) 55%, transparent)',
+  },
+  glow_beam: {
+    width: () => 2.5,
+    height: (h) => h,
+    yOffset: () => 0,
+    radius: '9999px',
+    bg: 'var(--accent)',
+    shadow:
+      '0 0 12px color-mix(in srgb, var(--accent) 85%, transparent), 0 0 22px color-mix(in srgb, var(--accent) 42%, transparent)',
+  },
+  terminal_block: {
+    width: (cw) => Math.max(7, Math.min(12, Math.round(cw))),
+    height: (h) => h,
+    yOffset: () => 0,
+    radius: '2px',
+    bg: 'color-mix(in srgb, var(--accent) 42%, transparent)',
+    border: '1px solid color-mix(in srgb, var(--accent) 75%, transparent)',
+  },
+  hollow_block: {
+    width: (cw) => Math.max(7, Math.min(12, Math.round(cw))),
+    height: (h) => h,
+    yOffset: () => 0,
+    radius: '2.5px',
+    bg: 'transparent',
+    border: '1.5px solid var(--accent)',
+    shadow: '0 0 6px color-mix(in srgb, var(--accent) 32%, transparent)',
+  },
+  underline_bar: {
+    width: (cw) => Math.max(8, Math.min(13, Math.round(cw + 1))),
+    height: () => 2.5,
+    yOffset: (h) => Math.max(0, h - 2),
+    radius: '9999px',
+    bg: 'var(--accent)',
+    shadow: '0 0 8px color-mix(in srgb, var(--accent) 55%, transparent)',
+  },
+  thick_pillar: {
+    width: () => 4,
+    height: (h) => h,
+    yOffset: () => 0,
+    radius: '9999px',
+    bg: 'var(--accent)',
+    shadow: '0 0 10px color-mix(in srgb, var(--accent) 48%, transparent)',
+  },
+}
+
+function resolveCustomCaretSpec(mode: InputCaretMode): CaretGeometrySpec | null {
+  if (mode === 'native_accent' || mode === 'native_default') return null
+  return CUSTOM_CARET_SPECS[mode] ?? CUSTOM_CARET_SPECS.skiper106_smooth
+}
 
 const CARET_SPRING = {
   type: 'spring',
@@ -113,12 +191,13 @@ export const SmoothCaretInput = forwardRef<HTMLInputElement, SmoothCaretInputPro
   ) {
     const mode = useInputCaretMode(modeOverride)
     const reduce = useReducedMotion() ?? false
-    const smoothActive = mode === 'skiper106_smooth' && !reduce
+    const caretSpec = resolveCustomCaretSpec(mode)
+    const smoothActive = Boolean(caretSpec) && !reduce
     const inputRef = useRef<HTMLInputElement | null>(null)
     const [focused, setFocused] = useState(false)
     const [hasSelection, setHasSelection] = useState(false)
     const [typing, setTyping] = useState(false)
-    const [caret, setCaret] = useState({ x: 0, top: 6, height: 16, visible: false })
+    const [caret, setCaret] = useState({ x: 0, top: 6, height: 16, charWidth: 8, visible: false })
     const idleTimerRef = useRef<number | undefined>(undefined)
 
     const measureCaret = useCallback(() => {
@@ -146,12 +225,13 @@ export const SmoothCaretInput = forwardRef<HTMLInputElement, SmoothCaretInputPro
       const raw = el.type === 'password' ? '•'.repeat(el.value.length) : el.value
       const prefix = raw.slice(0, start)
       const textWidth = measureTextWidthPx(prefix, font, cs.letterSpacing)
+      const charWidth = Math.max(6, measureTextWidthPx('M', font, cs.letterSpacing))
       const rawX = borderLeft + padLeft + textWidth - el.scrollLeft
       const minX = borderLeft + padLeft - 1
       const maxX = Math.max(minX, el.offsetWidth - padRight - 3)
       const x = Math.max(minX, Math.min(maxX, rawX))
 
-      setCaret({ x, top, height: caretHeight, visible: true })
+      setCaret({ x, top, height: caretHeight, charWidth, visible: true })
     }, [smoothActive])
 
     const bumpTyping = useCallback(() => {
@@ -220,23 +300,26 @@ export const SmoothCaretInput = forwardRef<HTMLInputElement, SmoothCaretInputPro
             mode === 'native_accent' && 'caret-[var(--accent)]',
           )}
         />
-        {smoothActive && focused && !hasSelection && caret.visible && (
+        {smoothActive && caretSpec && focused && !hasSelection && caret.visible && (
           <motion.span
             aria-hidden="true"
             initial={false}
             animate={{
               x: caret.x,
-              y: caret.top,
-              height: caret.height,
+              y: caret.top + caretSpec.yOffset(caret.height),
+              width: caretSpec.width(caret.charWidth),
+              height: caretSpec.height(caret.height),
             }}
             transition={CARET_SPRING}
             className={cn(
-              'pointer-events-none absolute left-0 top-0 z-10 w-[2px] rounded-full',
+              'pointer-events-none absolute left-0 top-0 z-10',
               !typing && 'zenko-caret-blink',
             )}
             style={{
-              backgroundColor: 'var(--accent)',
-              boxShadow: '0 0 8px color-mix(in srgb, var(--accent) 55%, transparent)',
+              borderRadius: caretSpec.radius,
+              backgroundColor: caretSpec.bg,
+              border: caretSpec.border,
+              boxShadow: caretSpec.shadow,
             }}
           />
         )}
@@ -277,13 +360,14 @@ export const SmoothCaretTextarea = forwardRef<HTMLTextAreaElement, SmoothCaretTe
   ) {
     const mode = useInputCaretMode(modeOverride)
     const reduce = useReducedMotion() ?? false
-    const smoothActive = mode === 'skiper106_smooth' && !reduce
+    const caretSpec = resolveCustomCaretSpec(mode)
+    const smoothActive = Boolean(caretSpec) && !reduce
     const textareaRef = useRef<HTMLTextAreaElement | null>(null)
     const mirrorRef = useRef<HTMLDivElement | null>(null)
     const [focused, setFocused] = useState(false)
     const [hasSelection, setHasSelection] = useState(false)
     const [typing, setTyping] = useState(false)
-    const [caret, setCaret] = useState({ x: 0, y: 2, height: 20, visible: false })
+    const [caret, setCaret] = useState({ x: 0, y: 2, height: 20, charWidth: 8, visible: false })
     const idleTimerRef = useRef<number | undefined>(undefined)
 
     const measureCaret = useCallback(() => {
@@ -325,6 +409,11 @@ export const SmoothCaretTextarea = forwardRef<HTMLTextAreaElement, SmoothCaretTe
       const lineH = Number.isFinite(rawLineHeight) ? rawLineHeight : fontSize * 1.55
       const caretHeight = Math.round(Math.max(15, fontSize * 1.24))
       const yOffset = Math.max(0, Math.round((lineH - caretHeight) / 2))
+      const font =
+        cs.font && cs.font !== 'normal'
+          ? cs.font
+          : `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+      const charWidth = Math.max(6, measureTextWidthPx('M', font, cs.letterSpacing))
 
       const rawX = marker.offsetLeft - el.scrollLeft
       const rawY = marker.offsetTop - el.scrollTop + yOffset
@@ -334,6 +423,7 @@ export const SmoothCaretTextarea = forwardRef<HTMLTextAreaElement, SmoothCaretTe
         x: Math.max(0, Math.min(el.clientWidth - 2, rawX)),
         y: Math.max(0, rawY),
         height: caretHeight,
+        charWidth,
         visible,
       })
     }, [smoothActive])
@@ -420,23 +510,26 @@ export const SmoothCaretTextarea = forwardRef<HTMLTextAreaElement, SmoothCaretTe
             mode === 'native_accent' && 'caret-[var(--accent)]',
           )}
         />
-        {smoothActive && focused && !hasSelection && caret.visible && (
+        {smoothActive && caretSpec && focused && !hasSelection && caret.visible && (
           <motion.span
             aria-hidden="true"
             initial={false}
             animate={{
               x: caret.x,
-              y: caret.y,
-              height: caret.height,
+              y: caret.y + caretSpec.yOffset(caret.height),
+              width: caretSpec.width(caret.charWidth),
+              height: caretSpec.height(caret.height),
             }}
             transition={CARET_SPRING}
             className={cn(
-              'pointer-events-none absolute left-0 top-0 z-10 w-[2px] rounded-full',
+              'pointer-events-none absolute left-0 top-0 z-10',
               !typing && 'zenko-caret-blink',
             )}
             style={{
-              backgroundColor: 'var(--accent)',
-              boxShadow: '0 0 8px color-mix(in srgb, var(--accent) 55%, transparent)',
+              borderRadius: caretSpec.radius,
+              backgroundColor: caretSpec.bg,
+              border: caretSpec.border,
+              boxShadow: caretSpec.shadow,
             }}
           />
         )}

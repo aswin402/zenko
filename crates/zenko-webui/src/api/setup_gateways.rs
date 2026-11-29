@@ -27,6 +27,8 @@ pub struct SetupSaveReq {
     read_less: Option<bool>,
     #[serde(default)]
     reasoning_effort: Option<String>,
+    #[serde(default)]
+    enable_streaming: Option<bool>,
 }
 
 pub async fn api_save_setup(
@@ -103,6 +105,9 @@ pub async fn api_save_setup(
                 "" | "auto" | "adaptive" | "default" => None,
                 other => zenko_core::ReasoningEffort::parse(other),
             };
+        }
+        if let Some(es) = req.enable_streaming {
+            c.provider.enable_streaming = es;
         }
     });
 

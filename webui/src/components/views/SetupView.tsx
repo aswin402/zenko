@@ -54,6 +54,8 @@ export function SetupView({
   conciseMode = 'lite',
   autoClarityEnabled = true,
   readLessEnabled = true,
+  streamingEnabled,
+  onToggleStreaming,
   onUpdateConcise,
   onCustomizeConciseButton,
   hasTelegram,
@@ -83,6 +85,8 @@ export function SetupView({
   conciseMode?: ConciseMode
   autoClarityEnabled?: boolean
   readLessEnabled?: boolean
+  streamingEnabled?: boolean
+  onToggleStreaming?: () => Promise<void> | void
   onUpdateConcise?: (patch: ConciseUpdatePatch) => Promise<void> | void
   onCustomizeConciseButton?: () => void
   hasTelegram: boolean
@@ -121,6 +125,10 @@ export function SetupView({
   const [workspaceDir, setWorkspaceDir] = useState(config?.general?.workspace_dir || '.')
   const [budget, setBudget] = useState(String(config?.general?.daily_spend_limit_usd ?? 5))
   const [policyMode, setPolicyMode] = useState(config?.policy?.mode || 'autonomous')
+  const [localStreaming, setLocalStreaming] = useState(
+    streamingEnabled ?? config?.provider?.enable_streaming ?? true,
+  )
+  const effectiveStreaming = streamingEnabled ?? localStreaming
   const [providerStatus, setProviderStatus] = useState('')
   const [tgStatus, setTgStatus] = useState('')
   const [saving, setSaving] = useState(false)
@@ -249,6 +257,7 @@ export function SetupView({
           concise_mode: conciseMode,
           auto_clarity: autoClarityEnabled,
           read_less: readLessEnabled,
+          enable_streaming: effectiveStreaming,
         }),
       })
       toast(`Saved ${activeDesc?.label || providerKind} to ~/.zenko/zenko.toml & vault.enc`, 'success')
@@ -492,6 +501,41 @@ export function SetupView({
                   ]}
                 />
               </div>
+            </div>
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg)]/50 px-3.5 py-2.5">
+              <div>
+                <div className="text-[12.5px] font-medium text-[var(--fg)]">
+                  Live Response Streaming
+                </div>
+                <div className="text-[11px] text-[var(--muted)]">
+                  Stream model tokens in real time over SSE (can also be pinned in Chatbox or Right Dock via Customization).
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Toggle Live Response Streaming"
+                aria-checked={effectiveStreaming}
+                onClick={() => {
+                  if (onToggleStreaming) {
+                    onToggleStreaming()
+                  } else {
+                    setLocalStreaming((v: boolean) => !v)
+                  }
+                }}
+                className="relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full border transition-colors"
+                style={{
+                  backgroundColor: effectiveStreaming ? 'var(--accent)' : 'var(--bg)',
+                  borderColor: effectiveStreaming ? 'var(--accent)' : 'var(--border)',
+                }}
+              >
+                <span
+                  className={cn(
+                    'inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform',
+                    effectiveStreaming ? 'translate-x-5' : 'translate-x-1',
+                  )}
+                />
+              </button>
             </div>
             <button type="button" disabled={saving} onClick={save} className="z-btn z-btn-primary mt-auto w-full py-2.5">
               <Check size={14} /> {saving ? 'Saving...' : 'Save Configuration'}

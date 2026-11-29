@@ -21,7 +21,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     beam_strength: 0.7,
     show_attach: true,
     show_policy: true,
-    show_streaming_toggle: true,
+    show_streaming_toggle: false,
     show_thinking_control: true,
     show_concise_toggle: true,
     concise_button_style: 'split_pill',
@@ -38,6 +38,9 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
   right_menubar: {
     dock_style: 'floating_capsule',
     active_indicator: 'vermilion_pill',
+    show_streaming_toggle: false,
+    show_zmode_control: false,
+    show_policy_control: false,
   },
   chat_page: {
     background: 'clean',
@@ -90,8 +93,8 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     show_usage_meter: true,
     show_token_trends: true,
     show_tools_table: true,
-    show_subagents_jobs: true,
-    show_logs: true,
+    show_subagents_jobs: false,
+    show_logs: false,
     show_faq: false,
   },
 }

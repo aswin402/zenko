@@ -632,6 +632,9 @@ export interface ComponentSlots {
       | 'skiper98_vtooltip'
       | 'minimal_strip'
     active_indicator: 'vermilion_pill' | 'solid_accent' | 'side_bar' | 'dot_indicator'
+    show_streaming_toggle?: boolean
+    show_zmode_control?: boolean
+    show_policy_control?: boolean
   }
   chat_page: {
     background:
@@ -908,7 +911,15 @@ export interface UiCustomization {
       | 'skiper89_bar'
       | 'skiper94_ring'
       | 'skiper87_and_89'
-    input_caret_style?: 'skiper106_smooth' | 'native_accent' | 'native_default'
+    input_caret_style?:
+      | 'skiper106_smooth'
+      | 'glow_beam'
+      | 'terminal_block'
+      | 'hollow_block'
+      | 'underline_bar'
+      | 'thick_pillar'
+      | 'native_accent'
+      | 'native_default'
     tabs_variant?: 'pill' | 'segment' | 'underline' | 'skiper96'
     accordion_style?: 'bouncy' | 'compact' | 'rareui_faq'
     alert_style?: 'beui_alert' | 'easeui_alert' | 'compact'

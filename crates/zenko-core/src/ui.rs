@@ -700,7 +700,7 @@ pub struct ComposerSlotConfig {
     pub show_attach: bool,
     #[serde(default = "default_true_ui")]
     pub show_policy: bool,
-    #[serde(default = "default_true_ui")]
+    #[serde(default)]
     pub show_streaming_toggle: bool,
     #[serde(default = "default_true_ui")]
     pub show_thinking_control: bool,
@@ -733,7 +733,7 @@ impl Default for ComposerSlotConfig {
             beam_strength: default_beam_strength(),
             show_attach: true,
             show_policy: true,
-            show_streaming_toggle: true,
+            show_streaming_toggle: false,
             show_thinking_control: true,
             show_concise_toggle: true,
             concise_button_style: default_concise_button_style(),
@@ -793,6 +793,12 @@ pub struct RightMenubarSlotConfig {
     pub dock_style: String,
     #[serde(default = "default_dock_indicator")]
     pub active_indicator: String,
+    #[serde(default)]
+    pub show_streaming_toggle: bool,
+    #[serde(default)]
+    pub show_zmode_control: bool,
+    #[serde(default)]
+    pub show_policy_control: bool,
 }
 
 impl Default for RightMenubarSlotConfig {
@@ -800,6 +806,9 @@ impl Default for RightMenubarSlotConfig {
         Self {
             dock_style: default_dock_style(),
             active_indicator: default_dock_indicator(),
+            show_streaming_toggle: false,
+            show_zmode_control: false,
+            show_policy_control: false,
         }
     }
 }
@@ -980,9 +989,9 @@ pub struct DashboardSlotConfig {
     pub show_token_trends: bool,
     #[serde(default = "default_true_ui")]
     pub show_tools_table: bool,
-    #[serde(default = "default_true_ui")]
+    #[serde(default)]
     pub show_subagents_jobs: bool,
-    #[serde(default = "default_true_ui")]
+    #[serde(default)]
     pub show_logs: bool,
     #[serde(default)]
     pub show_faq: bool,
@@ -1005,8 +1014,8 @@ impl Default for DashboardSlotConfig {
             show_usage_meter: true,
             show_token_trends: true,
             show_tools_table: true,
-            show_subagents_jobs: true,
-            show_logs: true,
+            show_subagents_jobs: false,
+            show_logs: false,
             show_faq: false,
         }
     }
@@ -1508,6 +1517,12 @@ mod tests {
         assert_eq!(parsed.components.composer.beam_color_variant, "theme_accent");
         assert!(parsed.components.composer.show_concise_toggle);
         assert!(parsed.components.composer.show_thinking_control);
+        assert!(!parsed.components.composer.show_streaming_toggle);
+        assert!(!parsed.components.right_menubar.show_streaming_toggle);
+        assert!(!parsed.components.right_menubar.show_zmode_control);
+        assert!(!parsed.components.right_menubar.show_policy_control);
+        assert!(!parsed.components.dashboard.show_subagents_jobs);
+        assert!(!parsed.components.dashboard.show_logs);
         assert_eq!(parsed.components.composer.concise_button_style, "split_pill");
         assert_eq!(parsed.components.composer.concise_button_shape, "pill");
         assert_eq!(parsed.components.composer.concise_button_chrome, "bordered_filled");

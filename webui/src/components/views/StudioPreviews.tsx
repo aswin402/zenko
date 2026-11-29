@@ -36,7 +36,7 @@ import { StreamingResponse as EaseStreamingResponse } from '@/components/easeui/
 import { Faq as RareFaq } from '@/components/rareui/faq'
 import { StreamingResponse as RareStreamingResponse } from '@/components/rareui/streaming-response'
 import { ExpandableTabs } from '@/components/skiperui/expandable-tabs'
-import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
+import { SmoothCaretInput, SmoothCaretTextarea } from '@/components/skiperui/smooth-caret'
 import { AnimatedButton } from '@/components/vengeanceui/animated-button'
 import {
   LineHoverLink,
@@ -740,154 +740,245 @@ const ACTION_PILL_PREVIEW_CLASS: Record<
   solid_chip: 'border border-[var(--border)] bg-[var(--bg)] shadow-xs',
 }
 
-function OverlaysPreview({ ctx }: { ctx: StudioPreviewContext }) {
+function OverlaysPreview({
+  ctx,
+  section = 'all',
+}: {
+  ctx: StudioPreviewContext
+  section?: 'all' | 'alerts' | 'palette' | 'modals'
+}) {
   const { ui } = ctx
   const [paletteOpen, setPaletteOpen] = useState(false)
   const paletteStyle = ui.surface.command_palette_style || 'default'
+  const showAlerts = section === 'all' || section === 'alerts'
+  const showPalette = section === 'all' || section === 'palette'
+  const showModals = section === 'all' || section === 'modals'
 
   return (
     <div className="flex w-full max-w-[600px] flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-center gap-2.5">
-        <Popover
-          side="bottom"
-          align="center"
-          gooStrength={ui.surface.popover_style === 'gooey' ? 7 : 0}
-        >
-          <PopoverTrigger>
-            <button type="button" className="z-btn z-btn-secondary z-btn-sm">
-              Popover ({ui.surface.popover_style || 'gooey'})
-            </button>
-          </PopoverTrigger>
-          <PopoverContent className="w-56 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3 text-[12px] shadow-xl">
-            <div className="font-medium text-[var(--fg)]">BeUI Popover</div>
-            <p className="mt-1 text-[11.5px] text-[var(--muted)]">
-              Mode: <span className="font-mono text-[var(--accent)]">{ui.surface.popover_style || 'gooey'}</span>
-            </p>
-          </PopoverContent>
-        </Popover>
+      {(showModals || showPalette) && (
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          {showModals && (
+            <>
+              <Popover
+                side="bottom"
+                align="center"
+                gooStrength={ui.surface.popover_style === 'gooey' ? 7 : 0}
+              >
+                <PopoverTrigger>
+                  <button type="button" className="z-btn z-btn-secondary z-btn-sm">
+                    Popover ({ui.surface.popover_style || 'gooey'})
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent className="w-56 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3 text-[12px] shadow-xl">
+                  <div className="font-medium text-[var(--fg)]">BeUI Popover</div>
+                  <p className="mt-1 text-[11.5px] text-[var(--muted)]">
+                    Mode: <span className="font-mono text-[var(--accent)]">{ui.surface.popover_style || 'gooey'}</span>
+                  </p>
+                </PopoverContent>
+              </Popover>
 
-        <CenterMorphModal>
-          <CenterMorphModalTrigger>
-            <button type="button" className="z-btn z-btn-primary z-btn-sm">
-              Modal ({ui.surface.modal_style || 'center_morph'})
-            </button>
-          </CenterMorphModalTrigger>
-          <CenterMorphModalContent ariaLabel="Center Morph Preview" className="p-6">
-            <h3 className="text-[16px] font-semibold text-[var(--fg)]">Center Morph Modal</h3>
-            <p className="mt-2 text-[13px] text-[var(--muted)]">
-              Unfolds smoothly outward from the center using Zenko&apos;s active global theme.
-            </p>
-            <div className="mt-5 flex justify-end">
-              <CenterMorphModalClose>
-                <button type="button" className="z-btn z-btn-primary z-btn-sm">
-                  Done
-                </button>
-              </CenterMorphModalClose>
-            </div>
-          </CenterMorphModalContent>
-        </CenterMorphModal>
+              <CenterMorphModal>
+                <CenterMorphModalTrigger>
+                  <button type="button" className="z-btn z-btn-primary z-btn-sm">
+                    Modal ({ui.surface.modal_style || 'center_morph'})
+                  </button>
+                </CenterMorphModalTrigger>
+                <CenterMorphModalContent ariaLabel="Center Morph Preview" className="p-6">
+                  <h3 className="text-[16px] font-semibold text-[var(--fg)]">Center Morph Modal</h3>
+                  <p className="mt-2 text-[13px] text-[var(--muted)]">
+                    Unfolds smoothly outward from the center using Zenko&apos;s active global theme.
+                  </p>
+                  <div className="mt-5 flex justify-end">
+                    <CenterMorphModalClose>
+                      <button type="button" className="z-btn z-btn-primary z-btn-sm">
+                        Done
+                      </button>
+                    </CenterMorphModalClose>
+                  </div>
+                </CenterMorphModalContent>
+              </CenterMorphModal>
+            </>
+          )}
 
-        <button
-          type="button"
-          onClick={() => setPaletteOpen(true)}
-          className="z-btn z-btn-secondary z-btn-sm"
-        >
-          ⌘K Palette ({paletteStyle === 'easeui_palette' ? 'EaseUI' : 'Morph'})
-        </button>
-      </div>
-
-      {paletteStyle === 'easeui_palette' ? (
-        <EaseCommandPalette
-          open={paletteOpen}
-          onOpenChange={setPaletteOpen}
-          label="Studio Preview Command Palette"
-        >
-          <EaseCommandInput placeholder="Search Zenko views..." />
-          <EaseCommandList>
-            <EaseCommandEmpty>No matching view.</EaseCommandEmpty>
-            <EaseCommandGroup heading="Navigation">
-              <EaseCommandItem value="Chat Workbench" onSelect={() => {}}>
-                Chat Workbench
-              </EaseCommandItem>
-              <EaseCommandItem value="Dashboard Telemetry" onSelect={() => {}}>
-                Dashboard Telemetry
-              </EaseCommandItem>
-              <EaseCommandItem value="Appearance Studio" onSelect={() => {}}>
-                Appearance Studio
-              </EaseCommandItem>
-            </EaseCommandGroup>
-          </EaseCommandList>
-        </EaseCommandPalette>
-      ) : (
-        <CenterMorphModal open={paletteOpen} onOpenChange={setPaletteOpen}>
-          <CenterMorphModalContent
-            ariaLabel="Zenko Center Morph Command Palette Preview"
-            showCloseButton={false}
-            className="max-w-[460px] rounded-[var(--radius-lg)] bg-[var(--surface)] p-4"
-          >
-            <div className="mb-2 border-b border-[var(--border)] pb-2 text-[13px] font-medium text-[var(--fg)]">
-              Zenko Center Morph Command Palette
-            </div>
-            <div className="flex flex-col gap-1 text-[12.5px] text-[var(--muted)]">
-              {['Chat Workbench', 'Dashboard Telemetry', 'Appearance Studio'].map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  onClick={() => setPaletteOpen(false)}
-                  className="flex cursor-pointer items-center justify-between rounded-[var(--radius-sm)] px-2.5 py-2 text-left text-[var(--fg)] hover:bg-[var(--card)]"
-                >
-                  <span>{item}</span>
-                  <span className="font-mono text-[10.5px] text-[var(--muted)]">jump</span>
-                </button>
-              ))}
-            </div>
-          </CenterMorphModalContent>
-        </CenterMorphModal>
-      )}
-
-      {ui.surface.alert_style === 'easeui_alert' ? (
-        <EaseAlert variant="success">
-          <div>
-            <EaseAlertTitle>EaseUI Accent Stripe Alert</EaseAlertTitle>
-            <EaseAlertDescription>
-              Neutral body contrast paired with a crisp theme-aware left stripe.
-            </EaseAlertDescription>
-          </div>
-        </EaseAlert>
-      ) : ui.surface.alert_style === 'compact' ? (
-        <div
-          className="rounded-[var(--radius)] border bg-[var(--surface)] px-3.5 py-2 text-[12.5px] text-[var(--fg)]"
-          style={{ borderColor: 'color-mix(in srgb, var(--accent) 45%, var(--border))' }}
-        >
-          Compact Strip Alert · inherits active 60/30/10 theme tokens.
-        </div>
-      ) : (
-        <>
-          <Alert
-            variant="info"
-            open={ctx.previewAlertOpen}
-            onOpenChange={ctx.setPreviewAlertOpen}
-          >
-            <AlertIcon />
-            <AlertContent>
-              <AlertTitle>Theme synchronized</AlertTitle>
-              <AlertDescription>
-                Alerts, modals, and popovers strictly inherit your active 60/30/10 palette.
-              </AlertDescription>
-            </AlertContent>
-            <AlertClose />
-          </Alert>
-          {!ctx.previewAlertOpen && (
+          {showPalette && (
             <button
               type="button"
-              onClick={() => ctx.setPreviewAlertOpen(true)}
-              className="w-fit cursor-pointer font-mono text-[11px] text-[var(--accent)] hover:underline"
+              onClick={() => setPaletteOpen(true)}
+              className="z-btn z-btn-primary z-btn-sm"
             >
-              Show preview alert again
+              Open ⌘K Palette ({paletteStyle === 'easeui_palette' ? 'EaseUI' : 'CenterMorph'})
             </button>
           )}
-        </>
+        </div>
       )}
+
+      {showPalette &&
+        (paletteStyle === 'easeui_palette' ? (
+          <EaseCommandPalette
+            open={paletteOpen}
+            onOpenChange={setPaletteOpen}
+            label="Studio Preview Command Palette"
+          >
+            <EaseCommandInput placeholder="Search Zenko views..." />
+            <EaseCommandList>
+              <EaseCommandEmpty>No matching view.</EaseCommandEmpty>
+              <EaseCommandGroup heading="Navigation">
+                <EaseCommandItem value="Chat Workbench" onSelect={() => {}}>
+                  Chat Workbench
+                </EaseCommandItem>
+                <EaseCommandItem value="Dashboard Telemetry" onSelect={() => {}}>
+                  Dashboard Telemetry
+                </EaseCommandItem>
+                <EaseCommandItem value="Appearance Studio" onSelect={() => {}}>
+                  Appearance Studio
+                </EaseCommandItem>
+              </EaseCommandGroup>
+            </EaseCommandList>
+          </EaseCommandPalette>
+        ) : (
+          <CenterMorphModal open={paletteOpen} onOpenChange={setPaletteOpen}>
+            <CenterMorphModalContent
+              ariaLabel="Zenko Center Morph Command Palette Preview"
+              showCloseButton={false}
+              className="max-w-[460px] rounded-[var(--radius-lg)] bg-[var(--surface)] p-4"
+            >
+              <div className="mb-2 border-b border-[var(--border)] pb-2 text-[13px] font-medium text-[var(--fg)]">
+                Zenko Center Morph Command Palette
+              </div>
+              <div className="flex flex-col gap-1 text-[12.5px] text-[var(--muted)]">
+                {['Chat Workbench', 'Dashboard Telemetry', 'Appearance Studio'].map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    onClick={() => setPaletteOpen(false)}
+                    className="flex cursor-pointer items-center justify-between rounded-[var(--radius-sm)] px-2.5 py-2 text-left text-[var(--fg)] hover:bg-[var(--card)]"
+                  >
+                    <span>{item}</span>
+                    <span className="font-mono text-[10.5px] text-[var(--muted)]">jump</span>
+                  </button>
+                ))}
+              </div>
+            </CenterMorphModalContent>
+          </CenterMorphModal>
+        ))}
+
+      {showAlerts &&
+        (ui.surface.alert_style === 'easeui_alert' ? (
+          <EaseAlert variant="success">
+            <div>
+              <EaseAlertTitle>EaseUI Accent Stripe Alert</EaseAlertTitle>
+              <EaseAlertDescription>
+                Neutral body contrast paired with a crisp theme-aware left stripe.
+              </EaseAlertDescription>
+            </div>
+          </EaseAlert>
+        ) : ui.surface.alert_style === 'compact' ? (
+          <div
+            className="rounded-[var(--radius)] border bg-[var(--surface)] px-3.5 py-2 text-[12.5px] text-[var(--fg)]"
+            style={{ borderColor: 'color-mix(in srgb, var(--accent) 45%, var(--border))' }}
+          >
+            Compact Strip Alert · inherits active 60/30/10 theme tokens.
+          </div>
+        ) : (
+          <>
+            <Alert
+              variant="info"
+              open={ctx.previewAlertOpen}
+              onOpenChange={ctx.setPreviewAlertOpen}
+            >
+              <AlertIcon />
+              <AlertContent>
+                <AlertTitle>Theme synchronized</AlertTitle>
+                <AlertDescription>
+                  Alerts, modals, and popovers strictly inherit your active 60/30/10 palette.
+                </AlertDescription>
+              </AlertContent>
+              <AlertClose />
+            </Alert>
+            {!ctx.previewAlertOpen && (
+              <button
+                type="button"
+                onClick={() => ctx.setPreviewAlertOpen(true)}
+                className="w-fit cursor-pointer font-mono text-[11px] text-[var(--accent)] hover:underline"
+              >
+                Show preview alert again
+              </button>
+            )}
+          </>
+        ))}
+    </div>
+  )
+}
+
+function InputCursorPreview({ ui }: { ui: UiCustomization }) {
+  const [singleVal, setSingleVal] = useState('Click and type to feel the live cursor...')
+  const [multiVal, setMultiVal] = useState(
+    'Ask Zenko anything...\nArrow keys & typing glide smoothly across lines.',
+  )
+  const caretMode = ui.surface.input_caret_style || 'skiper106_smooth'
+  return (
+    <div className="flex w-full max-w-[580px] flex-col gap-3">
+      <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+        <span>Active cursor style</span>
+        <span style={{ color: 'var(--accent)' }}>{caretMode}</span>
+      </div>
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/85 p-3.5">
+        <div className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+          Chat Composer (Multiline)
+        </div>
+        <SmoothCaretTextarea
+          caretMode={caretMode}
+          value={multiVal}
+          onChange={(e) => setMultiVal(e.target.value)}
+          rows={2}
+          aria-label="Multiline cursor sandbox"
+          className="w-full resize-none rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[13.5px] leading-relaxed text-[var(--fg)] focus:border-[var(--accent)] focus:outline-none"
+        />
+      </div>
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/85 p-3.5">
+        <div className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+          Search &amp; Input Fields (Single-line)
+        </div>
+        <SmoothCaretInput
+          caretMode={caretMode}
+          value={singleVal}
+          onChange={(e) => setSingleVal(e.target.value)}
+          aria-label="Single-line cursor sandbox"
+          className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[13px] text-[var(--fg)] focus:border-[var(--accent)] focus:outline-none"
+        />
+      </div>
+    </div>
+  )
+}
+
+function MotionSpeedPreview({ ui }: { ui: UiCustomization }) {
+  const [pulseCount, setPulseCount] = useState(0)
+  return (
+    <div className="flex w-full max-w-[560px] flex-col items-center gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 p-5">
+      <div className="flex w-full items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+        <span>Motion preset</span>
+        <span style={{ color: 'var(--accent)' }}>{ui.motion.preset}</span>
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-3">
+        <button
+          type="button"
+          onClick={() => setPulseCount((c) => c + 1)}
+          className="z-btn z-btn-primary"
+        >
+          Test Spring Press ({pulseCount})
+        </button>
+        <button
+          type="button"
+          onClick={() => setPulseCount((c) => c + 1)}
+          className="z-btn z-btn-secondary"
+        >
+          Hover &amp; Press Feel
+        </button>
+      </div>
+      <p className="text-center text-[11.5px] text-[var(--muted)]">
+        Controls global transition velocity across sidebars, popovers, panels, and buttons.
+      </p>
     </div>
   )
 }
@@ -1423,6 +1514,41 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
 
     composer_animation: () => <ComposerAnimationPreview ctx={ctx} />,
 
+    input_cursor: () => <InputCursorPreview ui={ui} />,
+
+    chat_metadata: () => {
+      const badgeStyle = chatSlot.model_badge_style || 'bordered_chip'
+      return (
+        <div className="flex w-full max-w-[600px] flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-5">
+          {chatSlot.show_day_separators !== false && <DayDivider label="Today" />}
+          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+            <span className="font-semibold text-[var(--fg)]">Zenko</span>
+            {badgeStyle !== 'hidden' && (
+              <span
+                className={cn(
+                  'rounded-md px-1.5 py-0.5 font-mono text-[10.5px]',
+                  MODEL_BADGE_CLASS[badgeStyle] || MODEL_BADGE_CLASS.bordered_chip,
+                )}
+              >
+                {activeModel.includes('/') ? activeModel.split('/').pop() : activeModel || 'MiniMax-M3.1-Flash'}
+              </span>
+            )}
+            {ui.widgets.show_timestamps && (
+              <span className="font-mono text-[11px] text-[var(--muted)]/80">11:52 PM</span>
+            )}
+          </div>
+          <p className="text-[13.5px] leading-relaxed text-[var(--fg)]/88">
+            All 8 workspace crates compiled cleanly with zero warnings and 257 passing tests.
+          </p>
+          {ui.widgets.show_cost_badges && (
+            <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]">
+              33,202 tok · 27,264 cached · $0.0042
+            </span>
+          )}
+        </div>
+      )
+    },
+
     model_picker: () => (
       <ModelPicker
         inlinePreview
@@ -1437,6 +1563,10 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           ACTION_PILL_PREVIEW_CLASS[ui.components.composer.action_pills] ||
           ACTION_PILL_PREVIEW_CLASS.soft_tint
         }
+        thinkingLevels={FALLBACK_THINKING_LEVELS}
+        thinkingEffort="medium"
+        onSelectThinkingEffort={() => {}}
+        showThinkingControl={ui.components.composer.show_thinking_control !== false}
         open={true}
         onOpenChange={() => {}}
         onSelectProviderModel={() => {}}
@@ -1469,17 +1599,169 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           ui={ui}
           onToggleMode={toggleMode}
           onOpenQuickCustomizer={() => {}}
+          streamingEnabled={true}
+          onToggleStreaming={() => ctx.onTestToast?.('Toggled Streaming in preview', 'info')}
+          permissionMode="autonomous"
+          onChangePermission={(p) => ctx.onTestToast?.(`Policy preview: ${p}`, 'info')}
+          zmodes={ctx.zmodes}
+          zmode="balanced"
+          onSelectZMode={(m) => ctx.onTestToast?.(`ZMode preview: ${m}`, 'info')}
           collapsed={false}
           onToggleCollapse={() => {}}
         />
-        <div className="flex max-w-[260px] flex-col gap-2 text-left">
+        <div className="flex max-w-[270px] flex-col gap-2 text-left">
           <span className="text-[12.5px] font-semibold text-[var(--fg)]">
             Interactive Dock Preview
           </span>
           <span className="text-[11.5px] leading-relaxed text-[var(--muted)]">
-            Click any icon or toggle Dark/Light mode to test the spring indicator and active icon family.
+            Click icons, test Dark/Light toggle, or enable optional Streaming, Policy, and ZMode controls below.
           </span>
         </div>
+      </div>
+    ),
+
+    canvas_texture: () => (
+      <div className="zenko-canvas flex h-[210px] w-full max-w-[600px] flex-col items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-6 text-center">
+        <div className="text-[14.5px] font-semibold text-[var(--fg)]">Workspace Canvas Backdrop</div>
+        <div className="font-mono text-[11px] text-[var(--muted)]">
+          pattern: <span style={{ color: 'var(--accent)' }}>{ui.surface.bg_pattern}</span>
+        </div>
+      </div>
+    ),
+
+    spacing_density: () => (
+      <div className="flex w-full max-w-[580px] flex-col gap-2.5">
+        <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+          <span>Active spacing density</span>
+          <span style={{ color: 'var(--accent)' }}>{ui.layout.density}</span>
+        </div>
+        <div className="z-surface-card flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[13px] font-semibold text-[var(--fg)]">Workspace Card Rhythm</span>
+            <span className="font-mono text-[10.5px] text-[var(--muted)]">live padding</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="z-card-item px-3 py-2 text-[12px] text-[var(--fg)]/85">Compact metric row</div>
+            <div className="z-card-item px-3 py-2 text-[12px] text-[var(--fg)]/85">Action panel row</div>
+          </div>
+        </div>
+      </div>
+    ),
+
+    scrollbars_progress: () => (
+      <div className="flex w-full max-w-[580px] flex-col gap-2.5">
+        <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+          <span>
+            scrollbar: {ui.surface.scrollbar_style || 'accent_thin'} · indicator:{' '}
+            {ui.surface.scroll_indicator || 'none'}
+          </span>
+          <span>smooth: {ui.motion.smooth_scroll !== false ? 'on' : 'off'}</span>
+        </div>
+        <CompactScrollArea
+          autoHeight
+          smooth={ui.motion.smooth_scroll !== false}
+          className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/75"
+          viewportClassName="max-h-36 p-4 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88"
+        >
+          <p className="mb-2.5">
+            Scroll inside this box to preview <strong>scrollbar styling</strong>,{' '}
+            <strong>Skiper87 Edge Fade</strong>, <strong>Skiper89 Progress Bar</strong>, or{' '}
+            <strong>Skiper94 Progress Ring</strong> live.
+          </p>
+          <p className="mb-2.5 text-[var(--muted)]">
+            Native Rust 24/7 daemon with SQLite WAL storage, mimalloc, rustls, and bounded Tokio workers.
+          </p>
+          <p className="mb-2.5 text-[var(--muted)]">
+            Zero Node.js at runtime — the entire React + Tailwind WebUI is compiled and embedded directly via rust-embed.
+          </p>
+          <p className="font-mono text-[11.5px]" style={{ color: 'var(--accent)' }}>
+            --&gt; AGENT ok 1.1s · 28.4 MB VmRSS
+          </p>
+        </CompactScrollArea>
+      </div>
+    ),
+
+    ui_typeface: () => (
+      <div className="flex w-full max-w-[600px] flex-col gap-3 rounded-xl border border-[var(--border)]/75 bg-[var(--surface)]/70 p-5">
+        <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+          <span>UI font: {ui.typography.custom_ui_font || ui.typography.ui_font}</span>
+          <span style={{ color: 'var(--accent)' }}>{ui.typography.base_size_px}px base</span>
+        </div>
+        <h3
+          className="text-[21px] font-semibold tracking-[-0.02em] text-[var(--fg)]"
+          style={{ fontFamily: 'var(--font-display)' }}
+        >
+          Local-first autonomous engineering, zero friction.
+        </h3>
+        <p className="text-[14px] leading-relaxed text-[var(--fg)]/85">
+          Interface typography updates instantaneously across chat streams, navigation menus, settings, and dialogs using self-hosted SIL OFL variable fonts.
+        </p>
+      </div>
+    ),
+
+    mono_typeface: () => (
+      <div className="flex w-full max-w-[600px] flex-col gap-3 rounded-xl border border-[var(--border)]/75 bg-[var(--surface)]/70 p-5">
+        <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+          <span>Mono font</span>
+          <span style={{ color: 'var(--accent)' }}>
+            {ui.typography.custom_mono_font || ui.typography.mono_font}
+          </span>
+        </div>
+        <div className="rounded-lg border border-[var(--border)]/70 bg-[var(--bg)] p-3.5 font-mono text-[12.5px] leading-relaxed text-[var(--fg)]">
+          <div>
+            <span style={{ color: 'var(--accent)' }}>pub fn</span> resolve_effort(lvl: &amp;str) -&gt; ReasoningEffort {'{'}
+          </div>
+          <div className="pl-4 text-[var(--muted)]">
+            // 0123456789 != == =&gt; &lt;= &gt;= -&gt; ::
+          </div>
+          <div className="pl-4">ReasoningEffort::parse(lvl).unwrap_or_default()</div>
+          <div>{'}'}</div>
+        </div>
+        <div className="font-mono text-[11.5px] text-[var(--muted)]">
+          <span style={{ color: 'var(--accent)' }}>--&gt;</span> GET /api/bootstrap 200 1.4ms · 28.4 MB VmRSS
+        </div>
+      </div>
+    ),
+
+    motion_speed: () => <MotionSpeedPreview ui={ui} />,
+
+    theme_transition: () => (
+      <div className="flex w-full max-w-[540px] flex-col items-center gap-3.5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 p-5 text-center">
+        <div className="font-mono text-[11px] text-[var(--muted)]">
+          Skiper26 reveal: <span style={{ color: 'var(--accent)' }}>{themeTransition}</span>
+        </div>
+        <ThemeToggle
+          mode={activeMode}
+          variant={themeTransition}
+          iconVariant={ui.motion.theme_toggle_icon || 'default'}
+          start="center"
+          onToggle={toggleMode}
+          className="h-11 rounded-full border border-[var(--border)] bg-[var(--card)] px-5 text-[12.5px] font-medium text-[var(--fg)] hover:border-[var(--accent)]/55"
+          iconClassName="size-4"
+        />
+        <span className="text-[11.5px] text-[var(--muted)]">
+          Click the switch above to preview the live Dark / Light viewport transition.
+        </span>
+      </div>
+    ),
+
+    theme_toggle_icon: () => (
+      <div className="flex w-full max-w-[540px] flex-col items-center gap-3.5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 p-5 text-center">
+        <div className="font-mono text-[11px] text-[var(--muted)]">
+          Skiper4 icon: <span style={{ color: 'var(--accent)' }}>{ui.motion.theme_toggle_icon || 'default'}</span>
+        </div>
+        <ThemeToggle
+          mode={activeMode}
+          variant={themeTransition}
+          iconVariant={ui.motion.theme_toggle_icon || 'default'}
+          start="center"
+          onToggle={toggleMode}
+          className="h-14 w-14 rounded-2xl border border-[var(--border)] bg-[var(--card)] text-[var(--fg)] hover:border-[var(--accent)]/55"
+          iconClassName="size-7"
+        />
+        <span className="text-[11.5px] text-[var(--muted)]">
+          Click to preview the SVG morph animation between Dark and Light mode.
+        </span>
       </div>
     ),
 
@@ -1598,6 +1880,80 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       </div>
     ),
 
+    card_surfaces: () => (
+      <div className="flex w-full max-w-[580px] flex-col gap-3.5">
+        <div className="z-surface-card flex items-center justify-between text-[13px]">
+          <div>
+            <div className="font-medium text-[var(--fg)]">Primary Surface Container</div>
+            <div className="mt-0.5 text-[11.5px] text-[var(--muted)]">
+              Applied across Dashboard charts, Memory, Settings, and Workspace panels.
+            </div>
+          </div>
+          <span className="font-mono text-[11px] text-[var(--muted)]">
+            {ui.surface.card_style} · {ui.surface.radius_px}px
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="z-card-item p-3 text-[12px]">
+            <div className="font-semibold text-[var(--fg)]">Option Card Item</div>
+            <div className="mt-0.5 text-[11px] text-[var(--muted)]">
+              Studio tiles, KPI cells &amp; vault stats
+            </div>
+          </div>
+          <div className="z-card-item p-3 text-[12px]">
+            <div className="font-semibold text-[var(--fg)]">Corner Radius</div>
+            <div className="mt-0.5 font-mono text-[11px]" style={{ color: 'var(--accent)' }}>
+              {ui.surface.radius_px}px global rounding
+            </div>
+          </div>
+        </div>
+      </div>
+    ),
+
+    link_hover: () => {
+      const linkHoverStyle = ui.surface.link_hover_style || 'zenko_underline'
+      const previewLink = (label: string) =>
+        linkHoverStyle === 'zenko_underline' ? (
+          <a
+            href="#preview-link"
+            onClick={(e) => e.preventDefault()}
+            className="zenko-prose-link font-medium"
+          >
+            {label}
+          </a>
+        ) : linkHoverStyle.startsWith('skiper40_') ? (
+          <a
+            href="#preview-link"
+            onClick={(e) => e.preventDefault()}
+            className={cn('skiper40-link', `skiper40-link--${linkHoverStyle.slice('skiper40_'.length)}`)}
+          >
+            {label}
+          </a>
+        ) : (
+          <LineHoverLink
+            href="#preview-link"
+            onClick={(e) => e.preventDefault()}
+            variant={linkHoverStyle as LineHoverVariant}
+            className="font-medium text-[var(--accent)]"
+          >
+            {label}
+          </LineHoverLink>
+        )
+
+      return (
+        <div className="flex w-full max-w-[560px] flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 p-5">
+          <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+            <span>Hover any link below</span>
+            <span style={{ color: 'var(--accent)' }}>{linkHoverStyle}</span>
+          </div>
+          <p className="text-[14px] leading-relaxed text-[var(--fg)]/88">
+            Explore {previewLink('Zenko Architecture')}, inspect {previewLink('SQLite WAL Storage')}, or jump to{' '}
+            {previewLink('Rust Release Notes')} directly inside responses.
+          </p>
+        </div>
+      )
+    },
+
     surfaces: () => {
       const linkHoverStyle = ui.surface.link_hover_style || 'zenko_underline'
       const previewLink = (label: string) =>
@@ -1698,7 +2054,11 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       </div>
     ),
 
-    dashboard_preview: () => <DashboardMiniPreview ui={ui} />,
+    dashboard_preview: () => <DashboardMiniPreview ui={ui} section="all" />,
+    dashboard_layout: () => <DashboardMiniPreview ui={ui} section="layout" />,
+    dashboard_charts: () => <DashboardMiniPreview ui={ui} section="charts" />,
+    dashboard_heatmap: () => <DashboardMiniPreview ui={ui} section="heatmap" />,
+    dashboard_modules: () => <DashboardMiniPreview ui={ui} section="modules" />,
 
     tasks_plans: () => {
       const taskStyle = chatSlot.task_list_style || 'aui_todo_list'
@@ -1848,6 +2208,83 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         </div>
       </div>
     ),
+
+    tabs_only: () => (
+      <div className="flex w-full max-w-[540px] flex-col items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/70 p-5">
+        <div className="font-mono text-[11px] text-[var(--muted)]">
+          Tabs style: <span style={{ color: 'var(--accent)' }}>{tabsVariant}</span>
+        </div>
+        {tabsVariant === 'skiper96' ? (
+          <ExpandableTabs
+            value={ctx.previewTab}
+            onValueChange={ctx.setPreviewTab}
+            items={[
+              { id: 'overview', label: 'Overview', icon: <Layers size={14} /> },
+              { id: 'activity', label: 'Activity', icon: <Activity size={14} /> },
+              { id: 'settings', label: 'Settings', icon: <Settings size={14} /> },
+            ]}
+          />
+        ) : (
+          <Tabs value={ctx.previewTab} onValueChange={ctx.setPreviewTab} variant={tabsVariant}>
+            <TabsList>
+              <TabsTrigger value="overview">Overview</TabsTrigger>
+              <TabsTrigger value="activity">Activity</TabsTrigger>
+              <TabsTrigger value="settings">Settings</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        )}
+      </div>
+    ),
+
+    accordion_only: () => (
+      <div className="w-full max-w-[560px]">
+        {ui.surface.accordion_style === 'rareui_faq' ? (
+          <RareFaq
+            defaultValue="faq-1"
+            accent="var(--accent)"
+            avatar={<ZenkoFoxLogo size={16} variant="fox" />}
+            items={[
+              {
+                id: 'faq-1',
+                question: 'How does RareUI FAQ animate?',
+                answer: 'Questions pop out as conversational message bubbles with spring replies matching your 60/30/10 theme.',
+              },
+              {
+                id: 'faq-2',
+                question: 'Where does it appear in Zenko?',
+                answer: 'Enable Dashboard -> RareUI Interactive FAQ or use it across collapsible sections.',
+              },
+            ]}
+          />
+        ) : ui.surface.accordion_style === 'compact' ? (
+          <div className="flex flex-col gap-1.5 border-l border-[var(--border)] pl-3 text-[12.5px]">
+            <div className="flex items-center gap-1.5 font-medium text-[var(--fg)]">
+              <ChevronDown size={13} className="text-[var(--accent)]" />
+              <span>Accordion style: compact</span>
+            </div>
+            <p className="pl-5 text-[12px] text-[var(--muted)]">
+              Tight indented disclosure tree with zero outer card chrome.
+            </p>
+          </div>
+        ) : (
+          <BouncyAccordion
+            collapsible
+            defaultValue="acc-1"
+            items={[
+              {
+                id: 'acc-1',
+                title: <span className="text-[13px] font-medium">Accordion style: {ui.surface.accordion_style || 'bouncy'}</span>,
+                description: 'Click to test smooth spring disclosure transitions.',
+              },
+            ]}
+          />
+        )}
+      </div>
+    ),
+
+    alerts_only: () => <OverlaysPreview ctx={ctx} section="alerts" />,
+    command_palette_only: () => <OverlaysPreview ctx={ctx} section="palette" />,
+    modals_popovers_only: () => <OverlaysPreview ctx={ctx} section="modals" />,
 
     overlays: () => <OverlaysPreview ctx={ctx} />,
 

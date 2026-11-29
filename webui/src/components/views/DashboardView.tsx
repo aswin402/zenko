@@ -45,7 +45,6 @@ import { UiArcUsageMeter } from '@/components/uiarc/usage-meter'
 import { Faq as RareFaq, type FaqItem } from '@/components/rareui/faq'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
-import { TelemetryView } from '@/components/views/SecondaryViews'
 
 function formatUptime(secs: number): string {
   if (secs < 60) return `${secs}s`
@@ -488,8 +487,252 @@ const PREVIEW_ACTIVITY_POINTS: DailyActivityPoint[] = Array.from({ length: 112 }
   }
 })
 
+function buildToolLatencyReliabilityOption(
+  tools: DashboardAnalytics['top_tools'],
+  palette: ZenkoChartPalette,
+  chartTheme: 'monochrome_accent' | 'soft_gradient' | 'crisp_outline',
+): EChartsCoreOption {
+  const rows = [...tools].slice(0, 8).reverse()
+  const isOutline = chartTheme === 'crisp_outline'
+  const isGradient = chartTheme === 'soft_gradient'
+  return {
+    animationDuration: 360,
+    grid: { top: 26, left: 112, right: 56, bottom: 22 },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      backgroundColor: palette.card,
+      borderColor: hexWithAlpha(palette.accent, 0.4),
+      borderWidth: 1,
+      textStyle: { color: palette.fg, fontFamily: palette.fontMono, fontSize: 11 },
+      formatter: (params: any) => {
+        const idx = params?.[0]?.dataIndex ?? 0
+        const t = rows[idx]
+        if (!t) return ''
+        const okRate = t.calls > 0 ? (((t.calls - t.errors) / t.calls) * 100).toFixed(1) : '100.0'
+        return [
+          `<b>${escapeHtml(t.name)}</b>`,
+          `Avg Latency: <b>${t.avg_duration_ms}ms</b>`,
+          `Reliability: <b>${okRate}%</b> (${t.calls} calls · ${t.errors} err)`,
+        ].join('<br/>')
+      },
+    },
+    xAxis: [
+      {
+        type: 'value',
+        name: 'ms',
+        nameTextStyle: { color: palette.muted, fontFamily: palette.fontMono, fontSize: 9.5 },
+        splitLine: { lineStyle: { color: hexWithAlpha(palette.border, 0.45), type: 'dashed' } },
+        axisLabel: {
+          color: palette.muted,
+          fontFamily: palette.fontMono,
+          fontSize: 10,
+          formatter: (v: number) => `${v}ms`,
+        },
+      },
+      {
+        type: 'value',
+        min: 0,
+        max: 100,
+        position: 'top',
+        splitLine: { show: false },
+        axisLabel: {
+          color: palette.muted,
+          fontFamily: palette.fontMono,
+          fontSize: 9.5,
+          formatter: (v: number) => `${v}%`,
+        },
+      },
+    ],
+    yAxis: {
+      type: 'category',
+      data: rows.map((t) => t.name),
+      axisLine: { show: false },
+      axisTick: { show: false },
+      axisLabel: { color: palette.fg, fontFamily: palette.fontMono, fontSize: 10.5 },
+    },
+    series: [
+      {
+        name: 'Avg Latency (ms)',
+        type: 'bar',
+        xAxisIndex: 0,
+        barMaxWidth: 14,
+        data: rows.map((t) => {
+          const hasErr = t.errors > 0
+          return {
+            value: t.avg_duration_ms,
+            itemStyle: {
+              color: isOutline
+                ? 'transparent'
+                : isGradient
+                  ? {
+                      type: 'linear',
+                      x: 0,
+                      y: 0,
+                      x2: 1,
+                      y2: 0,
+                      colorStops: [
+                        { offset: 0, color: hexWithAlpha(palette.accent, hasErr ? 0.35 : 0.25) },
+                        { offset: 1, color: hasErr ? palette.accent : hexWithAlpha(palette.accent, 0.85) },
+                      ],
+                    }
+                  : hasErr
+                    ? palette.accent
+                    : hexWithAlpha(palette.accent, 0.68),
+              borderColor: palette.accent,
+              borderWidth: isOutline ? 1.5 : 0,
+              borderRadius: [0, 5, 5, 0],
+            },
+          }
+        }),
+        label: {
+          show: true,
+          position: 'right',
+          color: palette.muted,
+          fontFamily: palette.fontMono,
+          fontSize: 9.5,
+          formatter: (p: any) => {
+            const t = rows[p.dataIndex]
+            if (!t) return ''
+            const ok = t.calls > 0 ? Math.round(((t.calls - t.errors) / t.calls) * 100) : 100
+            return `${t.avg_duration_ms}ms · ${ok}%`
+          },
+        },
+      },
+      {
+        name: 'Success %',
+        type: 'scatter',
+        xAxisIndex: 1,
+        symbolSize: 7,
+        data: rows.map((t) => (t.calls > 0 ? Math.round(((t.calls - t.errors) / t.calls) * 100) : 100)),
+        itemStyle: {
+          color: palette.fg,
+          borderColor: palette.bg,
+          borderWidth: 1.5,
+        },
+      },
+    ],
+  }
+}
+
+function buildModelUsageSpendOption(
+  models: DashboardAnalytics['top_models'],
+  palette: ZenkoChartPalette,
+  chartTheme: 'monochrome_accent' | 'soft_gradient' | 'crisp_outline',
+): EChartsCoreOption {
+  const rows = [...models].slice(0, 6).reverse()
+  const isOutline = chartTheme === 'crisp_outline'
+  const shortName = (m: string) => (m.includes('/') ? m.split('/').pop() || m : m)
+  return {
+    animationDuration: 360,
+    grid: { top: 24, left: 122, right: 64, bottom: 22 },
+    legend: {
+      top: 0,
+      right: 0,
+      itemWidth: 10,
+      itemHeight: 6,
+      textStyle: { color: palette.muted, fontFamily: palette.fontMono, fontSize: 10 },
+    },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      backgroundColor: palette.card,
+      borderColor: hexWithAlpha(palette.accent, 0.4),
+      borderWidth: 1,
+      textStyle: { color: palette.fg, fontFamily: palette.fontMono, fontSize: 11 },
+      formatter: (params: any) => {
+        const idx = params?.[0]?.dataIndex ?? 0
+        const m = rows[idx]
+        if (!m) return ''
+        const hit = m.tokens > 0 ? Math.round((m.cache_read_tokens / m.tokens) * 100) : 0
+        return [
+          `<b>${escapeHtml(shortName(m.model))}</b>`,
+          `Calls: <b>${m.calls}</b> · Tokens: <b>${formatCompactTokens(m.tokens)}</b>`,
+          `KV Cache Hit: <b>${hit}%</b> (${formatCompactTokens(m.cache_read_tokens)})`,
+          `Spend: <b>$${m.cost_usd.toFixed(4)}</b>`,
+        ].join('<br/>')
+      },
+    },
+    xAxis: {
+      type: 'value',
+      splitLine: { lineStyle: { color: hexWithAlpha(palette.border, 0.45), type: 'dashed' } },
+      axisLabel: {
+        color: palette.muted,
+        fontFamily: palette.fontMono,
+        fontSize: 10,
+        formatter: (v: number) => formatCompactTokens(v),
+      },
+    },
+    yAxis: {
+      type: 'category',
+      data: rows.map((m) => shortName(m.model)),
+      axisLine: { show: false },
+      axisTick: { show: false },
+      axisLabel: { color: palette.fg, fontFamily: palette.fontMono, fontSize: 10.5 },
+    },
+    series: [
+      {
+        name: 'KV Cached',
+        type: 'bar',
+        stack: 'tokens',
+        barMaxWidth: 15,
+        data: rows.map((m) => m.cache_read_tokens),
+        itemStyle: {
+          color: isOutline ? 'transparent' : palette.accent,
+          borderColor: palette.accent,
+          borderWidth: isOutline ? 1.5 : 0,
+          borderRadius: [3, 0, 0, 3],
+        },
+      },
+      {
+        name: 'Uncached',
+        type: 'bar',
+        stack: 'tokens',
+        barMaxWidth: 15,
+        data: rows.map((m) => Math.max(0, m.tokens - m.cache_read_tokens)),
+        itemStyle: {
+          color: isOutline ? 'transparent' : hexWithAlpha(palette.fg, 0.24),
+          borderColor: hexWithAlpha(palette.fg, 0.55),
+          borderWidth: isOutline ? 1.2 : 0,
+          borderRadius: [0, 4, 4, 0],
+        },
+        label: {
+          show: true,
+          position: 'right',
+          color: palette.muted,
+          fontFamily: palette.fontMono,
+          fontSize: 10,
+          formatter: (p: any) => {
+            const m = rows[p.dataIndex]
+            return m ? `$${m.cost_usd.toFixed(3)}` : ''
+          },
+        },
+      },
+    ],
+  }
+}
+
+const PREVIEW_TOOLS_SAMPLE: DashboardAnalytics['top_tools'] = [
+  { name: 'read_file', calls: 42, errors: 0, avg_duration_ms: 9 },
+  { name: 'code_search', calls: 28, errors: 0, avg_duration_ms: 24 },
+  { name: 'apply_patch', calls: 16, errors: 1, avg_duration_ms: 48 },
+  { name: 'shell_exec', calls: 12, errors: 0, avg_duration_ms: 185 },
+]
+
+const PREVIEW_MODELS_SAMPLE: DashboardAnalytics['top_models'] = [
+  { provider: 'minimax', model: 'minimax/MiniMax-M3.1-Flash', calls: 34, tokens: 124000, cache_read_tokens: 102000, cost_usd: 0.084 },
+  { provider: 'openrouter', model: 'openrouter/claude-sonnet-4.5', calls: 12, tokens: 68000, cache_read_tokens: 51000, cost_usd: 0.214 },
+  { provider: 'minimax', model: 'minimax/MiniMax-M2.7', calls: 8, tokens: 41000, cache_read_tokens: 33000, cost_usd: 0.036 },
+]
+
 /** Focused animated Live Preview used inside Theme Studio -> Dashboard. */
-export function DashboardMiniPreview({ ui }: { ui: UiCustomization }) {
+export function DashboardMiniPreview({
+  ui,
+  section = 'all',
+}: {
+  ui: UiCustomization
+  section?: 'all' | 'layout' | 'charts' | 'heatmap' | 'modules'
+}) {
   const dash = ui.components.dashboard || {
     layout: 'bento_grid' as const,
     chart_theme: 'monochrome_accent' as const,
@@ -533,34 +776,50 @@ export function DashboardMiniPreview({ ui }: { ui: UiCustomization }) {
     () => buildActivityGridSeries(PREVIEW_ACTIVITY_POINTS, 98),
     [],
   )
+  const previewLatencyOpt = useMemo(
+    () => buildToolLatencyReliabilityOption(PREVIEW_TOOLS_SAMPLE, palette, dash.chart_theme),
+    [palette, dash.chart_theme],
+  )
+  const previewModelOpt = useMemo(
+    () => buildModelUsageSpendOption(PREVIEW_MODELS_SAMPLE, palette, dash.chart_theme),
+    [palette, dash.chart_theme],
+  )
   const ramp = buildAccentHeatmapRamp(palette)
+
+  const showSectionLayout = section === 'all' || section === 'layout'
+  const showSectionHeatmap = section === 'all' || section === 'heatmap'
+  const showSectionCharts = section === 'all' || section === 'charts'
+  const showSectionModules = section === 'all' || section === 'modules'
 
   return (
     <div className="flex w-full max-w-[660px] flex-col gap-3">
-      <div
-        className={cn(
-          'grid gap-2',
-          dash.layout === 'editorial_stack'
-            ? 'grid-cols-2'
-            : dash.layout === 'compact_ops'
-              ? 'grid-cols-4'
-              : 'grid-cols-3',
-        )}
-      >
-        {[
-          ['VmRSS', '28.4 MB'],
-          ['Storage', '4.2 MB'],
-          ['zenko_vault', '3 keys'],
-          ...(dash.layout === 'compact_ops' ? [['Cache Hit', '82.1%']] : []),
-        ].map(([k, v]) => (
-          <div key={k} className="z-surface-card flex flex-col gap-0.5 !p-2.5">
-            <span className="font-mono text-[9.5px] uppercase text-[var(--muted)]">{k}</span>
-            <span className="font-mono text-[14px] font-semibold text-[var(--fg)]">{v}</span>
-          </div>
-        ))}
-      </div>
+      {showSectionLayout && (
+        <div
+          className={cn(
+            'grid gap-2',
+            dash.layout === 'editorial_stack'
+              ? 'grid-cols-2'
+              : dash.layout === 'compact_ops'
+                ? 'grid-cols-4'
+                : 'grid-cols-3',
+          )}
+        >
+          {[
+            ['VmRSS', '28.4 MB'],
+            ['Storage', '4.2 MB'],
+            ['zenko_vault', '3 keys'],
+            ...(dash.layout === 'compact_ops' ? [['Cache Hit', '82.1%']] : []),
+          ].map(([k, v]) => (
+            <div key={k} className="z-surface-card flex flex-col gap-0.5 !p-2.5">
+              <span className="font-mono text-[9.5px] uppercase text-[var(--muted)]">{k}</span>
+              <span className="font-mono text-[14px] font-semibold text-[var(--fg)]">{v}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
-      {dash.show_heatmap &&
+      {showSectionHeatmap &&
+        dash.show_heatmap &&
         (widgetKit === 'motion_brew' ? (
           <ActivityGrid
             title="Zenko Activity Contribution"
@@ -599,7 +858,31 @@ export function DashboardMiniPreview({ ui }: { ui: UiCustomization }) {
           </div>
         ))}
 
-      {showRecap &&
+      {showSectionHeatmap && !dash.show_heatmap && (
+        <div className="rounded-xl border border-dashed border-[var(--border)] px-4 py-5 text-center font-mono text-[11.5px] text-[var(--muted)]">
+          Activity heatmap is hidden on Dashboard.
+        </div>
+      )}
+
+      {showSectionCharts && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="z-surface-card flex flex-col gap-1.5 !p-3">
+            <span className="text-[11.5px] font-semibold text-[var(--fg)]">
+              Tool Latency &amp; Reliability
+            </span>
+            <ZenkoChart option={previewLatencyOpt} height={150} />
+          </div>
+          <div className="z-surface-card flex flex-col gap-1.5 !p-3">
+            <span className="text-[11.5px] font-semibold text-[var(--fg)]">
+              Model Usage &amp; Spend
+            </span>
+            <ZenkoChart option={previewModelOpt} height={150} />
+          </div>
+        </div>
+      )}
+
+      {showSectionLayout &&
+        showRecap &&
         (recapStyle === 'aimran_marker_highlight' ? (
           <div className="z-surface-card !p-3.5">
             <MarkerHighlight
@@ -663,7 +946,7 @@ export function DashboardMiniPreview({ ui }: { ui: UiCustomization }) {
           />
         ))}
 
-      {showQuota && (
+      {showSectionModules && showQuota && (
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <QuotaGauge
             value={82}
@@ -689,7 +972,7 @@ export function DashboardMiniPreview({ ui }: { ui: UiCustomization }) {
         </div>
       )}
 
-      {(widgetKit === 'motion_brew' || widgetKit === 'hybrid') && dash.show_token_trends && (
+      {showSectionCharts && (widgetKit === 'motion_brew' || widgetKit === 'hybrid') && dash.show_token_trends && (
         <MixChart
           title="Token Volume & KV-Cache Mix"
           series={[
@@ -704,7 +987,7 @@ export function DashboardMiniPreview({ ui }: { ui: UiCustomization }) {
         />
       )}
 
-      {showFaq && (
+      {showSectionModules && showFaq && (
         <div className="z-surface-card !p-3">
           <RareFaq
             items={ZENKO_DASHBOARD_FAQ.slice(0, 2)}
@@ -715,7 +998,7 @@ export function DashboardMiniPreview({ ui }: { ui: UiCustomization }) {
         </div>
       )}
 
-      {showUsageMeter && (
+      {showSectionModules && showUsageMeter && (
         <UiArcUsageMeter
           compact
           primaryValue="$0.42"
@@ -728,7 +1011,7 @@ export function DashboardMiniPreview({ ui }: { ui: UiCustomization }) {
         />
       )}
 
-      {showApiKeys && <BeuiApiKeysManager compact />}
+      {showSectionModules && showApiKeys && <BeuiApiKeysManager compact />}
 
       <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[var(--muted)]">
         <span>kit:{widgetKit}</span>
@@ -761,39 +1044,20 @@ export function DashboardView({
   ui,
   telemetry,
   dailySpendLimitUsd = 5,
-  logs,
-  jobs = [],
-  subagents = [],
-  subagentRoles = [],
-  taskKinds = [],
-  logCategories,
-  logCounts,
-  logsDir,
   onOpenCustomizeDashboard,
-  onKillAgent,
-  onMergeAgent,
-  onDiscardAgent,
-  onPruneWorktrees,
-  onMessageAgent,
-  onInspectAgent,
-  onStopJob,
-  onRestartJob,
-  onDeleteJob,
-  onPruneJobs,
-  onQueryLogs,
   onRefresh,
 }: {
   ui: UiCustomization
   telemetry?: DaemonTelemetry
   dailySpendLimitUsd?: number
-  logs: LogEntry[]
+  logs?: LogEntry[]
   jobs?: BackgroundJob[]
   subagents?: SubagentRecord[]
   subagentRoles?: SubagentRoleDescriptor[]
   taskKinds?: TaskKindMeta[]
-  logCategories: LogCategoryMeta[]
-  logCounts: Record<string, number>
-  logsDir: string
+  logCategories?: LogCategoryMeta[]
+  logCounts?: Record<string, number>
+  logsDir?: string
   onOpenCustomizeDashboard?: () => void
   onKillAgent?: (agentId: string) => void
   onMergeAgent?: (agentId: string) => void
@@ -805,7 +1069,7 @@ export function DashboardView({
   onRestartJob?: (jobId: string) => void
   onDeleteJob?: (jobId: string) => void
   onPruneJobs?: (kind: string) => void
-  onQueryLogs: (params: {
+  onQueryLogs?: (params: {
     category: string
     level: string
     sessionId: string
@@ -893,6 +1157,39 @@ export function DashboardView({
     [data?.top_tools, palette, dash.chart_theme],
   )
 
+  const toolLatencyOption = useMemo(
+    () => buildToolLatencyReliabilityOption(data?.top_tools || [], palette, dash.chart_theme),
+    [data?.top_tools, palette, dash.chart_theme],
+  )
+
+  const modelUsageSpendOption = useMemo(
+    () => buildModelUsageSpendOption(data?.top_models || [], palette, dash.chart_theme),
+    [data?.top_models, palette, dash.chart_theme],
+  )
+
+  const toolSummaryStats = useMemo(() => {
+    const list = data?.top_tools || []
+    const calls = list.reduce((a, t) => a + t.calls, 0)
+    const errors = list.reduce((a, t) => a + t.errors, 0)
+    const weightedMs = list.reduce((a, t) => a + t.avg_duration_ms * Math.max(1, t.calls), 0)
+    const avgMs = calls > 0 ? Math.round(weightedMs / calls) : 0
+    const reliabilityPct = calls > 0 ? ((calls - errors) / calls) * 100 : 100
+    return { calls, errors, avgMs, reliabilityPct }
+  }, [data?.top_tools])
+
+  const modelSpendShares = useMemo(() => {
+    const list = data?.top_models || []
+    const totalCost = list.reduce((a, m) => a + m.cost_usd, 0)
+    return list.slice(0, 6).map((m) => ({
+      name: m.model.includes('/') ? m.model.split('/').pop() || m.model : m.model,
+      calls: m.calls,
+      tokens: m.tokens,
+      cacheHitPct: m.tokens > 0 ? Math.round((m.cache_read_tokens / m.tokens) * 100) : 0,
+      costUsd: m.cost_usd,
+      sharePct: totalCost > 0 ? Math.max(4, (m.cost_usd / totalCost) * 100) : 100 / Math.max(1, list.length),
+    }))
+  }, [data?.top_models])
+
   const activityGridDays = HEATMAP_RANGE_DAYS[dash.heatmap_range] ?? 364
   const activityGridData = useMemo(
     () => buildActivityGridSeries(data?.daily_activity || [], activityGridDays),
@@ -976,29 +1273,6 @@ export function DashboardView({
     }))
   }, [data?.storage, data?.total_storage_bytes])
 
-  const toolRows = useMemo(
-    () =>
-      (data?.top_tools || []).map((t) => ({
-        tool: t.name,
-        calls: t.calls,
-        errors: t.errors,
-        latency: `${t.avg_duration_ms}ms`,
-      })),
-    [data?.top_tools],
-  )
-
-  const modelRows = useMemo(
-    () =>
-      (data?.top_models || []).map((m) => ({
-        model: m.model.includes('/') ? m.model.split('/').pop() || m.model : m.model,
-        calls: m.calls,
-        tokens: formatCompactTokens(m.tokens),
-        cached: m.tokens > 0 ? `${Math.round((m.cache_read_tokens / m.tokens) * 100)}%` : '0%',
-        cost: `$${m.cost_usd.toFixed(4)}`,
-      })),
-    [data?.top_models],
-  )
-
   const gridTwoCol =
     dash.layout === 'editorial_stack'
       ? 'grid-cols-1'
@@ -1045,7 +1319,7 @@ export function DashboardView({
               )}
             </div>
             <p className="mt-1 text-[13px] text-[var(--muted)]">
-              Live Zenko usage heatmap, token & KV-cache telemetry, storage footprint, encrypted vault status, and flight recorder.
+              Live Zenko usage heatmap, token &amp; KV-cache telemetry, visual tool/model analytics, storage footprint, and encrypted vault manager.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1554,80 +1828,83 @@ export function DashboardView({
           />
         )}
 
-        {/* 4. Tool Latency & Model Usage Tables */}
-        {dash.show_tools_table && (toolRows.length > 0 || modelRows.length > 0) && (
+        {/* 4. Visual Charts: Tool Latency & Reliability + Model Usage & Spend */}
+        {dash.show_tools_table && ((data?.top_tools?.length ?? 0) > 0 || (data?.top_models?.length ?? 0) > 0) && (
           <div className={cn('grid gap-5', gridTwoCol)}>
-            {toolRows.length > 0 && (
-              <div className="z-surface-card flex flex-col gap-2.5">
-                <h2 className="text-[13.5px] font-semibold text-[var(--fg)]">
-                  Tool Latency & Reliability
-                </h2>
-                <DataTable
-                  columns={[
-                    { key: 'tool', label: 'Tool', priority: 'primary' },
-                    { key: 'calls', label: 'Calls', align: 'end' },
-                    { key: 'errors', label: 'Errors', align: 'end' },
-                    { key: 'latency', label: 'Avg', align: 'end' },
-                  ]}
-                  rows={toolRows}
-                  tableStyle={ui.surface.table_style}
-                />
+            {(data?.top_tools?.length ?? 0) > 0 && (
+              <div className="z-surface-card flex flex-col gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-[14px] font-semibold text-[var(--fg)]">
+                      Tool Latency &amp; Reliability
+                    </h2>
+                    <p className="font-mono text-[11px] text-[var(--muted)]">
+                      Average execution latency (bars) &amp; success rate % (markers)
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                    <span className="rounded-md border border-[var(--border)] bg-[var(--bg)]/70 px-2 py-0.5 text-[var(--fg)]">
+                      {toolSummaryStats.avgMs}ms avg
+                    </span>
+                    <span
+                      className="rounded-md border px-2 py-0.5"
+                      style={{
+                        color: 'var(--accent)',
+                        borderColor: 'color-mix(in srgb, var(--accent) 42%, var(--border))',
+                        backgroundColor: 'color-mix(in srgb, var(--accent) 10%, transparent)',
+                      }}
+                    >
+                      {toolSummaryStats.reliabilityPct.toFixed(1)}% ok
+                    </span>
+                    {toolSummaryStats.errors > 0 && (
+                      <span className="rounded-md border border-[var(--border)] bg-[var(--bg)]/70 px-2 py-0.5 text-[var(--muted)]">
+                        {toolSummaryStats.errors} err
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <ZenkoChart option={toolLatencyOption} height={240} />
               </div>
             )}
-            {modelRows.length > 0 && (
-              <div className="z-surface-card flex flex-col gap-2.5">
-                <h2 className="text-[13.5px] font-semibold text-[var(--fg)]">
-                  Model Usage & Spend
-                </h2>
-                <DataTable
-                  columns={[
-                    { key: 'model', label: 'Model', priority: 'primary' },
-                    { key: 'calls', label: 'Calls', align: 'end' },
-                    { key: 'tokens', label: 'Tokens', align: 'end' },
-                    { key: 'cached', label: 'Cache', align: 'end' },
-                    { key: 'cost', label: 'Cost', align: 'end' },
-                  ]}
-                  rows={modelRows}
-                  tableStyle={ui.surface.table_style}
-                />
+
+            {(data?.top_models?.length ?? 0) > 0 && (
+              <div className="z-surface-card flex flex-col gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-[14px] font-semibold text-[var(--fg)]">
+                      Model Usage &amp; Spend
+                    </h2>
+                    <p className="font-mono text-[11px] text-[var(--muted)]">
+                      KV cached vs. uncached token footprint &amp; per-model spend
+                    </p>
+                  </div>
+                  <span className="rounded-md border border-[var(--border)] bg-[var(--bg)]/70 px-2 py-0.5 font-mono text-[10.5px] text-[var(--fg)]">
+                    ${modelSpendShares.reduce((a, m) => a + m.costUsd, 0).toFixed(4)} total
+                  </span>
+                </div>
+                <ZenkoChart option={modelUsageSpendOption} height={210} />
+                <div className="flex flex-col gap-1.5 border-t border-[var(--border)]/60 pt-2.5">
+                  {modelSpendShares.map((m) => (
+                    <div key={m.name} className="flex items-center gap-2.5 text-[11px]">
+                      <span className="w-32 truncate font-mono text-[var(--fg)]/90">{m.name}</span>
+                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--border)]/70">
+                        <div
+                          className="h-full rounded-full transition-all duration-300"
+                          style={{ width: `${m.sharePct}%`, backgroundColor: 'var(--accent)' }}
+                        />
+                      </div>
+                      <span className="w-12 shrink-0 text-right font-mono text-[10px] text-[var(--muted)]">
+                        {m.cacheHitPct}% KV
+                      </span>
+                      <span className="w-16 shrink-0 text-right font-mono text-[10.5px] tabular-nums text-[var(--fg)]">
+                        ${m.costUsd.toFixed(4)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
-        )}
-
-        {/* 5. Embedded Operations (Subagents, Background Tasks & Categorized Flight Recorder) */}
-        {(dash.show_subagents_jobs || dash.show_logs) && (
-          <TelemetryView
-            embedded
-            showSubagentsAndJobs={dash.show_subagents_jobs}
-            showLogs={dash.show_logs}
-            telemetry={activeTelemetry}
-            logs={logs}
-            jobs={jobs}
-            subagents={subagents}
-            subagentRoles={subagentRoles}
-            taskKinds={taskKinds}
-            logCategories={logCategories}
-            logCounts={logCounts}
-            logsDir={logsDir}
-            tabsVariant={ui.surface.tabs_variant || 'pill'}
-            smoothScroll={ui.motion.smooth_scroll !== false}
-            onKillAgent={onKillAgent}
-            onMergeAgent={onMergeAgent}
-            onDiscardAgent={onDiscardAgent}
-            onPruneWorktrees={onPruneWorktrees}
-            onMessageAgent={onMessageAgent}
-            onInspectAgent={onInspectAgent}
-            onStopJob={onStopJob}
-            onRestartJob={onRestartJob}
-            onDeleteJob={onDeleteJob}
-            onPruneJobs={onPruneJobs}
-            onQueryLogs={onQueryLogs}
-            onRefresh={() => {
-              loadDashboard()
-              onRefresh()
-            }}
-          />
         )}
 
         {/* 6. Interactive Runtime FAQ (RareUI FAQ — opt-in via Theme Studio) */}

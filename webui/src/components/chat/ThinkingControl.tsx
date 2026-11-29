@@ -56,7 +56,7 @@ const DEPTH_BARS: Record<string, number> = {
   max: 4,
 };
 
-function DepthSignalBars({ levelId, active }: { levelId: string; active: boolean }) {
+export function DepthSignalBars({ levelId, active }: { levelId: string; active: boolean }) {
   const filled = DEPTH_BARS[levelId] ?? 2;
   return (
     <span className="inline-flex items-end gap-[2px]" aria-hidden="true">
@@ -79,6 +79,74 @@ function DepthSignalBars({ levelId, active }: { levelId: string; active: boolean
     </span>
   );
 }
+
+/**
+ * Compact inline Model Thinking Depth selector rendered INSIDE the Select Model menu
+ * (`Auto` | `Fast` | `Balanced` | `Deep` | `Max`), keeping the composer toolbar uncluttered.
+ */
+export const ThinkingDepthInlineSection = memo(function ThinkingDepthInlineSection({
+  levels = [],
+  value = null,
+  onChange,
+  compact = false,
+}: {
+  levels?: readonly ThinkingLevelDescriptor[];
+  value?: ReasoningEffort | null;
+  onChange?: (effort: ReasoningEffort | null) => Promise<void> | void;
+  compact?: boolean;
+}) {
+  const list = levels.length > 0 ? levels : FALLBACK_THINKING_LEVELS;
+  const activeId = value ?? "auto";
+  const current = list.find((l) => l.id === activeId) || list[0];
+
+  return (
+    <div
+      className={cn(
+        "flex flex-col gap-1.5",
+        compact ? "pt-1.5" : "mt-2 border-t border-[var(--border)] pt-2",
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 px-1">
+        <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+          <Brain size={11.5} style={{ color: value ? "var(--accent)" : "var(--muted)" }} />
+          <span>Model Thinking</span>
+        </span>
+        <span className="truncate font-mono text-[10px] text-[var(--muted)]">
+          <span className="text-[var(--accent)]">{current.label}</span>
+          {!compact && <span className="opacity-75"> · {current.tagline}</span>}
+        </span>
+      </div>
+      <div className="grid grid-cols-5 gap-1">
+        {list.map((lvl) => {
+          const selected = lvl.id === activeId;
+          return (
+            <button
+              key={lvl.id}
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onChange?.(lvl.effort)}
+              title={`${lvl.label} — ${lvl.tagline}`}
+              className={cn(
+                "flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border px-1 py-1.5 text-[10.5px] font-medium transition-colors",
+                selected
+                  ? "border-[var(--accent)]/55 text-[var(--fg)]"
+                  : "border-[var(--border)]/80 bg-[var(--bg)]/60 text-[var(--muted)] hover:border-[var(--muted)]/50 hover:text-[var(--fg)]",
+              )}
+              style={
+                selected
+                  ? { backgroundColor: "color-mix(in srgb, var(--accent) 13%, var(--card))" }
+                  : undefined
+              }
+            >
+              <DepthSignalBars levelId={lvl.id} active={selected} />
+              <span className="truncate leading-none">{lvl.short_label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
 
 /**
  * Interactive Model Thinking Depth selector (`Auto` | `Fast` | `Balanced` | `Deep` | `Max`)

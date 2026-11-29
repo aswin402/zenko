@@ -762,6 +762,57 @@ export default function App() {
     activeSession?.permission_mode || draftPolicy || config?.policy?.mode || 'autonomous'
   const streamingEnabled = config?.provider?.enable_streaming ?? true
 
+  const handleChangePermission = useCallback(
+    async (p: PermissionMode) => {
+      if (!activeSessionId) {
+        setDraftPolicy(p)
+        toast(`Execution policy: ${p}`, 'info')
+        return
+      }
+      try {
+        await api(`/api/sessions/${encodeURIComponent(activeSessionId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ permission_mode: p }),
+        })
+        setSessions((prev) =>
+          prev.map((s) => (s.id === activeSessionId ? { ...s, permission_mode: p } : s)),
+        )
+        toast(`Execution policy: ${p}`, 'info')
+      } catch (e: any) {
+        toast(e?.message || 'Failed to update permission mode', 'error')
+      }
+    },
+    [activeSessionId, toast],
+  )
+
+  const handleToggleStreaming = useCallback(async () => {
+    try {
+      let targetSid = activeSessionId || sessions[0]?.id || null
+      if (!targetSid) {
+        const created = await api<Session>('/api/sessions', {
+          method: 'POST',
+          body: JSON.stringify({ title: 'New Session' }),
+        })
+        setSessions((prev) => [created, ...prev])
+        activeSidRef.current = created.id
+        setActiveSessionId(created.id)
+        targetSid = created.id
+      }
+      const next = !streamingEnabled
+      const res = await api<{ ok: boolean; config?: any }>(
+        `/api/sessions/${encodeURIComponent(targetSid)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ enable_streaming: next }),
+        },
+      )
+      if (res.config) setConfig(res.config)
+      toast(`Streaming ${next ? 'ON' : 'OFF'}`, 'info')
+    } catch (e: any) {
+      toast(e?.message || 'Failed to toggle streaming', 'error')
+    }
+  }, [activeSessionId, sessions, streamingEnabled, toast])
+
   const sendMessage = async (overrideText?: string, overrideParentId?: string | null) => {
     const text = (overrideText ?? composerText).trim()
     if (!text) return
@@ -1328,52 +1379,9 @@ export default function App() {
                 }
               }}
               permissionMode={activePolicy}
-              onChangePermission={async (p) => {
-                if (!activeSessionId) {
-                  setDraftPolicy(p)
-                  toast(`Execution policy: ${p}`, 'info')
-                  return
-                }
-                try {
-                  await api(`/api/sessions/${encodeURIComponent(activeSessionId)}`, {
-                    method: 'PATCH',
-                    body: JSON.stringify({ permission_mode: p }),
-                  })
-                  setSessions((prev) =>
-                    prev.map((s) => (s.id === activeSessionId ? { ...s, permission_mode: p } : s)),
-                  )
-                } catch (e: any) {
-                  toast(e?.message || 'Failed to update permission mode', 'error')
-                }
-              }}
+              onChangePermission={handleChangePermission}
               streamingEnabled={streamingEnabled}
-              onToggleStreaming={async () => {
-                try {
-                  let targetSid = activeSessionId || sessions[0]?.id || null
-                  if (!targetSid) {
-                    const created = await api<Session>('/api/sessions', {
-                      method: 'POST',
-                      body: JSON.stringify({ title: 'New Session' }),
-                    })
-                    setSessions((prev) => [created, ...prev])
-                    activeSidRef.current = created.id
-                    setActiveSessionId(created.id)
-                    targetSid = created.id
-                  }
-                  const next = !streamingEnabled
-                  const res = await api<{ ok: boolean; config?: any }>(
-                    `/api/sessions/${encodeURIComponent(targetSid)}`,
-                    {
-                      method: 'PATCH',
-                      body: JSON.stringify({ enable_streaming: next }),
-                    },
-                  )
-                  if (res.config) setConfig(res.config)
-                  toast(`Streaming ${next ? 'ON' : 'OFF'}`, 'info')
-                } catch (e: any) {
-                  toast(e?.message || 'Failed to toggle streaming', 'error')
-                }
-              }}
+              onToggleStreaming={handleToggleStreaming}
               activeSessionId={activeSessionId}
               totalTokens={activeSession?.total_tokens ?? 0}
               branchEditBanner={branchParent !== undefined}
@@ -1599,6 +1607,8 @@ export default function App() {
             conciseMode={activeConciseMode}
             autoClarityEnabled={autoClarityEnabled}
             readLessEnabled={readLessEnabled}
+            streamingEnabled={streamingEnabled}
+            onToggleStreaming={handleToggleStreaming}
             onUpdateConcise={updateConciseSettings}
             onCustomizeConciseButton={() => {
               setStudioJumpTarget({ categoryId: 'chat_input', subId: 'concise_button' })
@@ -1641,6 +1651,13 @@ export default function App() {
           monitorOpen={monitorOpen}
           activeBgCount={activeBgCount}
           onToggleMonitor={() => setMonitorOpen((o) => !o)}
+          streamingEnabled={streamingEnabled}
+          onToggleStreaming={handleToggleStreaming}
+          permissionMode={activePolicy}
+          onChangePermission={handleChangePermission}
+          zmodes={zmodes}
+          zmode={activeZMode}
+          onSelectZMode={applyZMode}
           collapsed={dockCollapsed}
           onToggleCollapse={() => setDockCollapsed((c) => !c)}
         />

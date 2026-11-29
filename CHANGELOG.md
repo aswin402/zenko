@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.62] - 2026-11-30
+
+Decluttered the prompt composer, moved Model Thinking inside the Select Model menu, moved Streaming ON/OFF to Settings with flexible Chatbox / Right Dock placement, cleaned up Dashboard operations panels, upgraded Tool Latency & Model Spend to interactive ECharts visualizations, expanded custom input cursors to 8 styles, and restructured Appearance Studio into cleanly separated hierarchical sub-components with dedicated live previews.
+
+### Changed
+- **Model Thinking Inside Select Model Menu (`webui/src/components/chat/{ModelPicker,ThinkingControl,PromptComposer}.tsx`):**
+  - Embedded the 5-level Model Thinking selector (`Auto` / `Fast` / `Balanced` / `Deep` / `Max`) directly inside the Select Model popover across all picker layouts (`drilldown`, `split_pane`, `compact_inline`, `rareui_picker`), removing the extra standalone pill from the composer bar while showing a compact depth badge inside the trigger pill when pinned.
+- **Streaming ON/OFF in Settings & Flexible Chatbox / Right Dock Control Placement (`crates/zenko-core/src/ui.rs`, `crates/zenko-webui/src/api/setup_gateways.rs`, `webui/src/components/views/SetupView.tsx`, `webui/src/components/beui/FloatingDock.tsx`, `webui/src/App.tsx`):**
+  - Added a live **Response Streaming (`ON` / `OFF`)** toggle in Settings (`SetupView`) backed by `POST /api/setup` (`enable_streaming`) and hid `show_streaming_toggle` from the default Chatbox composer (`false` by default).
+  - Added optional quick controls (`show_streaming_toggle`, `show_zmode_control`, `show_policy_control` — all hidden by default) to `RightMenubarSlotConfig` and `FloatingDock` across all 6 dock styles so users can place Streaming, ZMode, and Execution Policy in the Chatbox, in the Right Dock, or hide them freely.
+- **Dashboard Cleanup & Visual Analytics Charts (`webui/src/components/views/DashboardView.tsx`, `crates/zenko-core/src/ui.rs`):**
+  - Removed the embedded `Async Subagents & Git Worktrees`, `ZenkoTasks Control Plane`, and `Categorized Flight Recorder` panels from Dashboard.
+  - Upgraded **Tool Latency & Reliability** to a dual-axis Apache ECharts visualization (horizontal avg latency bars + reliability % scatter markers + summary KPI badges) and **Model Usage & Spend** to a stacked KV-Cached vs. Uncached token chart with per-model spend breakdown bars strictly following 60/30/10 theme tokens.
+- **8 Selectable Chat Input Cursor Styles (`webui/src/components/skiperui/smooth-caret.tsx`, `crates/zenko-core/src/studio_schema.rs`, `webui/src/lib/types.ts`):**
+  - Expanded `input_caret_style` from 3 to 8 declarative cursor modes: `Smooth Accent Beam`, `Luminous Halo Beam`, `Terminal Solid Block`, `Hollow Frame Block`, `Underline Bar`, `Bold Accent Pillar`, `Native Accent Caret`, and `System Default` — working identically in single-line and multiline inputs with live font-cell width sizing.
+- **Separated Appearance Studio Hierarchy & Dedicated Live Previews (`crates/zenko-core/src/studio_schema.rs`, `webui/src/components/views/StudioPreviews.tsx`):**
+  - Split crowded Studio pages across **Layout & Typography** (8 atomic sub-components under `Canvas & Spacing`, `Typography`, and `Motion & Theme Switch`), **Chat Input Box** (`Container & Cursor` + `Toolbar Controls`, including dedicated interactive `Input Cursor` sandbox), **Buttons & Surfaces** (11 atomic sub-components across `Buttons`, `Surfaces & Links`, `Controls & Disclosure`, and `Overlays & Feedback`), **Chat Page** (`Stream & Column` + `Badges & Metadata`), **Right Menubar** (`Dock Shell`, `Active Indicator`, `Quick Controls`), and **Dashboard** (`Grid & Narrative Recap`, `Analytics Charts`, `Activity Heatmap`, `Meters, Vault & FAQ`), each backed by its own focused live preview.
+
 ## [0.0.61] - 2026-11-30
 
 Added full-stack model thinking depth customization (`Auto` / `Fast` / `Balanced` / `Deep` / `Max`), a unified Motion-Brew collapsed left sidebar icon rail across all frame styles, one-click Copy on user chat messages, encrypted Vault API Key Manager + UIArc Usage Meter in Dashboard, and theme-native Interior, Dissolve, BeUI Pro, Kobra, and Transitions.dev component packs in Appearance Studio.
