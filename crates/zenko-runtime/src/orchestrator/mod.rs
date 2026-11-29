@@ -33,8 +33,8 @@ pub use guard::{
 pub use plan::{
     audit_plan_rubric, compute_ready_session_tasks, execution_plan_from_session_tasks,
     format_plan_summary, format_session_tasks_prompt_block, incomplete_steps,
-    load_latest_active_plan, plan_progress, validate_and_normalize_plan,
-    validate_and_normalize_session_tasks,
+    load_latest_active_plan, plan_progress, select_current_and_next_tasks,
+    validate_and_normalize_plan, validate_and_normalize_session_tasks,
 };
 pub use router::escalate_on_pivot;
 

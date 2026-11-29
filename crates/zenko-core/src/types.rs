@@ -284,6 +284,7 @@ impl ToolSet {
 pub struct ToolAvailabilityContext {
     pub has_mcp_servers: bool,
     pub has_skills: bool,
+    pub zpowers_enabled: bool,
     pub is_subagent: bool,
     pub read_only: bool,
 }

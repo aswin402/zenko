@@ -1664,6 +1664,16 @@ fn format_task_progress_summary(tasks: &[SessionTask]) -> String {
         .iter()
         .filter(|t| t.status == SessionTaskStatus::Done)
         .count();
+    let current_id = tasks
+        .iter()
+        .find(|t| t.status == SessionTaskStatus::InProgress && t.owner_agent.is_none())
+        .or_else(|| tasks.iter().find(|t| t.status == SessionTaskStatus::InProgress))
+        .or_else(|| tasks.iter().find(|t| t.status == SessionTaskStatus::Pending))
+        .map(|t| t.id.as_str());
+    let next_id = tasks
+        .iter()
+        .find(|t| t.status == SessionTaskStatus::Pending && Some(t.id.as_str()) != current_id)
+        .map(|t| t.id.as_str());
     let lines: Vec<String> = tasks
         .iter()
         .map(|t| {
@@ -1673,10 +1683,33 @@ fn format_task_progress_summary(tasks: &[SessionTask]) -> String {
                 SessionTaskStatus::Blocked | SessionTaskStatus::Failed => "!",
                 SessionTaskStatus::Pending => " ",
             };
-            format!("- [{mark}] `{}` ({}): {}", t.id, t.status.as_str(), t.title)
+            let focus = match (Some(t.id.as_str()) == current_id, Some(t.id.as_str()) == next_id) {
+                (true, _) => " [CURRENT]",
+                (false, true) => " [NEXT]",
+                _ => "",
+            };
+            format!(
+                "- [{mark}] `{}` ({}){focus}: {}",
+                t.id,
+                t.status.as_str(),
+                t.title
+            )
         })
         .collect();
-    format!("Progress ({done}/{} done):\n{}", tasks.len(), lines.join("\n"))
+    let directive = match (current_id, next_id) {
+        (Some(cur), Some(nxt)) => format!(
+            "\nFocus (1-by-1): complete & verify `{cur}` first, mark it `done`, then advance `{nxt}` to `in_progress`."
+        ),
+        (Some(cur), None) => format!(
+            "\nFocus (final step): complete & verify `{cur}`, then mark it `done` with verification evidence."
+        ),
+        (None, _) => "\nAll todos completed.".to_string(),
+    };
+    format!(
+        "Progress ({done}/{} done):\n{}{directive}",
+        tasks.len(),
+        lines.join("\n")
+    )
 }
 
 fn format_task_list(header: &str, tasks: &[SessionTask]) -> String {

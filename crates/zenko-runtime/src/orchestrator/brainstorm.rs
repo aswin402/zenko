@@ -692,7 +692,7 @@ impl OrchestratorBridge for ClarificationHub {
             .and_then(|s| s.head_event_id);
         let now = Utc::now();
         let total = normalized.steps.len() as i32;
-        let synced_tasks: Vec<SessionTask> = normalized
+        let mut synced_tasks: Vec<SessionTask> = normalized
             .steps
             .iter()
             .enumerate()
@@ -722,6 +722,21 @@ impl OrchestratorBridge for ClarificationHub {
                 }
             })
             .collect();
+        // Auto-activate the first unblocked pending todo when a plan starts with all pending steps.
+        if !synced_tasks
+            .iter()
+            .any(|t| t.status == SessionTaskStatus::InProgress)
+        {
+            let ready_first = compute_ready_session_tasks(&synced_tasks)
+                .into_iter()
+                .next()
+                .map(|t| t.id);
+            if let Some(first_id) = ready_first
+                && let Some(slot) = synced_tasks.iter_mut().find(|t| t.id == first_id)
+            {
+                slot.status = SessionTaskStatus::InProgress;
+            }
+        }
         if self.store.replace_session_tasks(&board_sid, &synced_tasks).is_ok() {
             let _ = self.events.send(AgentEvent::SessionTasksUpdated {
                 session_id: board_sid,

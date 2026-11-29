@@ -330,6 +330,7 @@ impl ToolRegistry {
             &ToolAvailabilityContext {
                 has_mcp_servers: true,
                 has_skills: true,
+                zpowers_enabled: true,
                 is_subagent: false,
                 read_only: false,
             },
@@ -381,6 +382,7 @@ impl ToolRegistry {
             &ToolAvailabilityContext {
                 has_mcp_servers: true,
                 has_skills: true,
+                zpowers_enabled: true,
                 is_subagent: false,
                 read_only: false,
             },
@@ -543,6 +545,7 @@ impl ToolRegistry {
             &ToolAvailabilityContext {
                 has_mcp_servers: true,
                 has_skills: true,
+                zpowers_enabled: true,
                 is_subagent: false,
                 read_only: false,
             },
@@ -868,6 +871,7 @@ mod tests {
         let avail_no_mcp = ToolAvailabilityContext {
             has_mcp_servers: false,
             has_skills: false,
+            zpowers_enabled: false,
             is_subagent: true,
             read_only: true,
         };

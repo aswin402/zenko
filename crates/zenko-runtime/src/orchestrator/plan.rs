@@ -303,7 +303,53 @@ pub fn compute_ready_session_tasks(tasks: &[SessionTask]) -> Vec<SessionTask> {
     ready
 }
 
-/// Formats a compact, KV-cache-safe `<active_task_dag>` tail block so multi-hour tasks survive
+/// Selects the single `[CURRENT]` task to execute right now and the `[NEXT]` upcoming task
+/// for strict one-by-one execution discipline:
+/// - `current`: first unassigned `InProgress` task, else any `InProgress` task, else highest-priority
+///   unblocked `Pending` task.
+/// - `next`: next upcoming `Pending` task after `current` (preferring an immediate dependent or
+///   ready queued task).
+pub fn select_current_and_next_tasks(
+    tasks: &[SessionTask],
+) -> (Option<&SessionTask>, Option<&SessionTask>) {
+    let ready_ids: Vec<String> = compute_ready_session_tasks(tasks)
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    let current = tasks
+        .iter()
+        .find(|t| t.status == SessionTaskStatus::InProgress && t.owner_agent.is_none())
+        .or_else(|| tasks.iter().find(|t| t.status == SessionTaskStatus::InProgress))
+        .or_else(|| {
+            ready_ids
+                .first()
+                .and_then(|rid| tasks.iter().find(|t| t.id == *rid))
+        });
+    let current_id = current.map(|t| t.id.as_str());
+    let next = current_id
+        .and_then(|cid| {
+            tasks.iter().find(|t| {
+                t.status == SessionTaskStatus::Pending
+                    && Some(t.id.as_str()) != current_id
+                    && t.depends_on.iter().any(|d| d == cid)
+            })
+        })
+        .or_else(|| {
+            ready_ids
+                .iter()
+                .find(|rid| Some(rid.as_str()) != current_id)
+                .and_then(|rid| tasks.iter().find(|t| t.id == *rid))
+        })
+        .or_else(|| {
+            tasks
+                .iter()
+                .find(|t| t.status == SessionTaskStatus::Pending && Some(t.id.as_str()) != current_id)
+        });
+    (current, next)
+}
+
+/// Formats a compact, KV-cache-safe `<active_task_dag>` tail block highlighting the single
+/// `[CURRENT]` and `[NEXT]` steps so multi-step plans execute strictly one by one and survive
 /// Stage-B compaction and daemon restarts without invalidating Tier 1/2 cached prompts.
 pub fn format_session_tasks_prompt_block(tasks: &[SessionTask]) -> Option<String> {
     if tasks.is_empty() {
@@ -320,13 +366,37 @@ pub fn format_session_tasks_prompt_block(tasks: &[SessionTask]) -> Option<String
     if done == tasks.len() {
         return None;
     }
-    let mut lines = Vec::with_capacity(tasks.len().min(SESSION_TASK_PROMPT_MAX_ITEMS) + 2);
+    let (current, next) = select_current_and_next_tasks(tasks);
+    let current_id = current.map(|t| t.id.as_str());
+    let next_id = next.map(|t| t.id.as_str());
+    let cur_attr = current_id
+        .map(|id| format!(" current=\"{id}\""))
+        .unwrap_or_default();
+    let next_attr = next_id
+        .map(|id| format!(" next=\"{id}\""))
+        .unwrap_or_default();
+    let mut lines = Vec::with_capacity(tasks.len().min(SESSION_TASK_PROMPT_MAX_ITEMS) + 4);
     lines.push(format!(
-        "<active_task_dag completed=\"{done}\" total=\"{}\" ready=\"{}\">",
+        "<active_task_dag completed=\"{done}\" total=\"{}\" ready=\"{}\"{cur_attr}{next_attr}>",
         tasks.len(),
         ready_ids.len()
     ));
+    if let Some(cur) = current {
+        let next_clause = match next {
+            Some(nxt) => format!(", then advance `{}` (`in_progress`)", nxt.id),
+            None => String::new(),
+        };
+        lines.push(format!(
+            "Execution rule (1-by-1): complete & verify ONLY `{}` (\"{}\") first, mark it `done` with evidence{next_clause}.",
+            cur.id, cur.title
+        ));
+    }
     for t in tasks.iter().take(SESSION_TASK_PROMPT_MAX_ITEMS) {
+        let focus_tag = match (Some(t.id.as_str()) == current_id, Some(t.id.as_str()) == next_id) {
+            (true, _) => " [CURRENT]",
+            (false, true) => " [NEXT]",
+            _ => "",
+        };
         let ready_tag = match ready_ids.contains(&t.id) {
             true => " [READY]",
             false => "",
@@ -346,7 +416,7 @@ pub fn format_session_tasks_prompt_block(tasks: &[SessionTask]) -> Option<String
             .map(|v| format!(" verify=`{v}`"))
             .unwrap_or_default();
         lines.push(format!(
-            "- `{}` [{}]{ready_tag}: {}{owner_tag}{deps_tag}{verify_tag}",
+            "- `{}` [{}]{focus_tag}{ready_tag}: {}{owner_tag}{deps_tag}{verify_tag}",
             t.id,
             t.status.as_str(),
             t.title

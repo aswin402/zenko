@@ -418,6 +418,20 @@ pub const SKILL_SLUG_MAX_CHARS: usize = 64;
 pub const SKILL_REASON_MAX_CHARS: usize = 24;
 pub const SKILL_HISTORY_LIST_DEFAULT_LIMIT: usize = 25;
 pub const SKILL_DEFAULT_DESCRIPTION: &str = "Reusable Zenko procedural skill";
+/// Maximum number of relevant installed skills surfaced per turn in Tier-3 `<recommended_skills>`.
+pub const SKILL_MATCH_MAX_SUGGESTIONS: usize = 4;
+/// Minimum deterministic lexical match score required before suggesting an installed skill.
+pub const SKILL_MATCH_MIN_SCORE: u32 = 3;
+/// Meta-bootstrap skill slug excluded from Turn-0 `<recommended_skills>` so domain playbooks surface cleanly.
+pub const ZPOWERS_META_SKILL_SLUG: &str = "using-zpowers";
+/// Declarative deterministic scoring weights for zero-token Turn-0 skill relevance matching.
+pub const SKILL_MATCH_WEIGHT_EXACT_TRIGGER: u32 = 5;
+pub const SKILL_MATCH_WEIGHT_TRIGGER_TERM: u32 = 2;
+pub const SKILL_MATCH_WEIGHT_SLUG_NAME: u32 = 3;
+pub const SKILL_MATCH_WEIGHT_DESCRIPTION: u32 = 1;
+/// Generic meta-terms ignored during Turn-0 skill matching so mentioning "zpowers" or "skills"
+/// does not cause every ZPowers playbook to tie.
+pub const SKILL_MATCH_IGNORED_TERMS: &[&str] = &["zpowers", "skill", "skills", "zenko"];
 pub const DREAM_MAX_PROPOSED_SKILLS: usize = 2;
 
 pub const GOAL_LOOP_ID_PREFIX: &str = "goal_";
@@ -1111,7 +1125,7 @@ pub const ZMODE_ULTRA_COMPACTION_WINDOW_CAP: u64 = 72_000;
 /// `TODO_DRIFT_STALE_ITERS` consecutive iterations of any kind with open todos and zero
 /// task status transitions, surface a cache-safe `<active_task_dag>` sync reminder.
 pub const TODO_DRIFT_MUTATION_ITERS: usize = 2;
-pub const TODO_DRIFT_STALE_ITERS: usize = 5;
+pub const TODO_DRIFT_STALE_ITERS: usize = 4;
 pub const TODO_DRIFT_MAX_NUDGES: usize = 4;
 
 /// POSIX signal exit base (`128 + sig`) and declarative signal name table for clear shell diagnostics.
@@ -2355,7 +2369,7 @@ pub const ZPOWERS_REVIEW_CONTEXT_MAX_CHARS: usize = 8_000;
 pub const ZPOWERS_REVIEW_ROLE_ID: &str = "critic";
 pub const ZPOWERS_REVIEW_PROMPT_SPEC: &str = "Stage-1 Spec Compliance Review (independent read-only audit): Compare the live workspace diff strictly against the session design spec and implementation plan. Verify every requirement, invariant, and edge case is implemented with nothing missing and no unintended scope drift. End your report with a single final line: `VERDICT: approved`, `VERDICT: changes_requested`, or `VERDICT: blocked`.";
 pub const ZPOWERS_REVIEW_PROMPT_QUALITY: &str = "Stage-2 Code Quality & Minimalism Review (independent read-only audit): Inspect the live workspace diff for correctness, safety, error handling, zero hardcoding, zero regex/if-else bloat, concurrency bugs, and architectural simplicity. Run `code_minimalism(action=\"audit_diff\")` if helpful. End your report with a single final line: `VERDICT: approved`, `VERDICT: changes_requested`, or `VERDICT: blocked`.";
-pub const ZPOWERS_ENVIRONMENT_POLICY: &str = "zpowers_workflow: You own strategy dynamically with full freedom (no rigid turn rules). Answer questions or explore directly with zero ceremony; before mutating workspace code on a new task, decide whether to frame a spec (`record_brainstorm`/`zpowers.write_spec`), create a bite-sized plan + live todo checklist (`session_task(action=\"batch\", tasks=[...])`, `plan_update`, or `zpowers.write_plan` -- all bidirectionally synced to `.zenko/sessions/<id>/zpowers/plan.md` and the live Todo DAG), or explicitly `zpowers.fast_track` for a tiny surgical fix. Keep todos live as you work -- mark the active task `in_progress` and completed tasks `done` (batching updates via `session_task(action=\"batch\", tasks=[...])` alongside edits/verification so zero iterations are wasted), attach fresh post-edit verification evidence (run test/build commands directly without piping through `| tail` or `| head` and never `pkill -f` a pattern present in the current shell command), use `zpowers.run_review` for independent fresh-subagent two-stage review on substantial changes, and load any `using-zpowers` / `zpowers-*` skill via `skill_view` whenever helpful.";
+pub const ZPOWERS_ENVIRONMENT_POLICY: &str = "zpowers_workflow: Follow this disciplined 4-step workflow on every non-trivial implementation, bugfix, or refactor (answer pure read-only Q&A directly without ceremony): (1) SKILLS FIRST -- inspect `<available_skills>` (and any `<recommended_skills>` hint) before planning or editing and load every matching skill (`using-zpowers`, `zpowers-plan`, `zpowers-tdd`, `zpowers-debug`, `zpowers-review`, `zpowers-verify`, or domain/workspace skills) via `skill_view(slug)` so you apply its workflow. (2) PLAN FIRST -> TODOS -- after fast read-only recon, ALWAYS write a concrete bite-sized plan BEFORE editing via `zpowers(action=\"write_plan\", title=\"...\", content=\"...\")` (automatically writes `.zenko/sessions/<id>/zpowers/plan.md` AND generates a sequential 1-by-1 live SQLite Todo DAG with Step 1 active) or `session_task(action=\"batch\", tasks=[...])`; for ambiguous or high-impact architecture, record `zpowers(action=\"write_spec\", ...)` or `record_brainstorm` first; reserve `zpowers(action=\"fast_track\", reason=\"...\")` strictly for trivial 1-line edits. (3) EXECUTE ONE BY ONE -- focus on ONLY the single `[CURRENT]` (`in_progress`) todo at a time, run its verification check, then mark it `done` (with `verification_evidence`) and advance `[NEXT]` to `in_progress` in one `session_task(action=\"batch\", tasks=[...])` call before starting the next step. (4) SUPERPOWERS & VERIFICATION IRON LAW -- use Red-Green-Refactor TDD for logic/bugfixes, log root-cause hypotheses via `zpowers(action=\"log_debug\", ...)` on failures, run fresh post-edit verification before any completion claim (never `pkill -f` a pattern present in the current shell command), run `zpowers(action=\"run_review\")` for independent two-stage spec+quality review on substantial changes, and record `zpowers(action=\"write_walkthrough\", ...)` for clean delivery.";
 
 // ── Context Assembly Engine & Multi-Factor Retrieval Weights (Precedence vs Relevance) ──
 pub const CONTEXT_TAIL_MAX_TOKENS: usize = 4_000;

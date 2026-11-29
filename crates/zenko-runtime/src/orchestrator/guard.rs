@@ -326,6 +326,7 @@ impl ExecutionGuard {
         &mut self,
         mode: ZPowersMode,
         has_open_tasks: bool,
+        has_completed_tasks: bool,
         strike_limit: usize,
         workspace_dir: std::path::PathBuf,
         session_id: String,
@@ -337,7 +338,8 @@ impl ExecutionGuard {
         self.active_session_id = Some(session_id);
 
         let prior_workstream_finished = !has_open_tasks
-            && (state.phase == ZPowersPhase::Done
+            && (has_completed_tasks
+                || state.phase == ZPowersPhase::Done
                 || state.fast_track_reason.is_some()
                 || !state.mutated_files.is_empty());
 
@@ -496,9 +498,10 @@ impl ExecutionGuard {
                     ),
                     hint: format!(
                         "<orchestrator_hint type=\"zpowers_plan_first\">\n\
-                         ZPowers Plan-First Gate: before modifying workspace files, decide your approach and either:\n\
-                         1. Record a bite-sized plan + live todo list via `plan_update`, `session_task`, or `invoke_tool(tool=\"{TOOL_ZPOWERS}\", args={{\"action\":\"write_plan\",...}})` (all bidirectionally synced to `{zp_dir}/plan.md` and the live Todo DAG), OR\n\
-                         2. If you judge this edit genuinely trivial/surgical, call `invoke_tool(tool=\"{TOOL_ZPOWERS}\", args={{\"action\":\"fast_track\",\"reason\":\"...\"}})` to proceed immediately.\n\
+                         ZPowers Plan-First Gate: before modifying code, follow the disciplined workflow:\n\
+                         1. Check `<available_skills>` (and `<recommended_skills>`) and load any matching skill via `skill_view(slug)` first.\n\
+                         2. Write a concrete bite-sized plan + auto-synced sequential 1-by-1 todo checklist via `{TOOL_ZPOWERS}(action=\"write_plan\", title=\"...\", content=\"...\")` (automatically writes `{zp_dir}/plan.md` AND generates live sequential SQLite todos with Step 1 active) or `session_task(action=\"batch\", tasks=[...])`, then execute todos strictly one by one.\n\
+                         3. ONLY if this edit is genuinely a trivial 1-line surgical fix, call `{TOOL_ZPOWERS}(action=\"fast_track\", reason=\"...\")`.\n\
                          </orchestrator_hint>"
                     ),
                 },
@@ -516,7 +519,7 @@ impl ExecutionGuard {
                     ),
                     hint: format!(
                         "<orchestrator_hint type=\"zpowers_spec_first\">\n\
-                         ZPowers Strict Gate: record a concise design spec first via `record_brainstorm` or `invoke_tool(tool=\"{TOOL_ZPOWERS}\", args={{\"action\":\"write_spec\",...}})` (saved to `{zp_dir}/spec.md`), then create a bite-sized todo plan in `{zp_dir}/plan.md`.\n\
+                         ZPowers Strict Gate: load any matching skills via `skill_view(slug)` first, record a concise design spec via `{TOOL_ZPOWERS}(action=\"write_spec\", title=\"...\", content=\"...\")` or `record_brainstorm` (saved to `{zp_dir}/spec.md`), then create a sequential 1-by-1 todo plan via `{TOOL_ZPOWERS}(action=\"write_plan\", ...)`.\n\
                          </orchestrator_hint>"
                     ),
                 },
@@ -527,7 +530,7 @@ impl ExecutionGuard {
                     ),
                     hint: format!(
                         "<orchestrator_hint type=\"zpowers_plan_first\">\n\
-                         ZPowers Strict Gate: translate your spec into bite-sized DAG todos via `plan_update`, `session_task`, or `invoke_tool(tool=\"{TOOL_ZPOWERS}\", args={{\"action\":\"write_plan\",...}})` (synced to `{zp_dir}/plan.md` and live Todo DAG) before modifying files.\n\
+                         ZPowers Strict Gate: translate your spec into sequential 1-by-1 DAG todos via `{TOOL_ZPOWERS}(action=\"write_plan\", title=\"...\", content=\"...\")` (auto-synced to `{zp_dir}/plan.md` and live SQLite todos with Step 1 active) or `session_task(action=\"batch\", tasks=[...])` before modifying files.\n\
                          </orchestrator_hint>"
                     ),
                 },
@@ -1069,7 +1072,7 @@ impl ExecutionGuard {
                             "<orchestrator_hint type=\"zpowers_debug_breaker\">\n\
                              ZPowers 3-Strike Systematic Debugging Breaker ({count} consecutive failures): STOP patching symptoms immediately.\n\
                              1. Read the full error/stack trace and inspect ground-truth code with read-only tools.\n\
-                             2. Log one falsifiable root-cause hypothesis via `invoke_tool(tool=\"{TOOL_ZPOWERS}\", args={{\"action\":\"log_debug\",...}})` (recorded in `{zp_dir}/debug.md`).\n\
+                             2. Log one falsifiable root-cause hypothesis via `{TOOL_ZPOWERS}(action=\"log_debug\", hypothesis=\"...\", evidence=\"...\")` (recorded in `{zp_dir}/debug.md`) and load `skill_view(slug=\"zpowers-debug\")` if needed.\n\
                              3. Question the underlying architecture/assumptions before making another edit, or consult the user via `ask_user` if genuinely blocked.\n\
                              </orchestrator_hint>"
                         ),
@@ -1251,10 +1254,14 @@ impl ExecutionGuard {
             (false, true, _) => {
                 self.plan_nudges += 1;
                 self.total_continuation_nudges += 1;
+                let first_step = unfinished_plan
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("next open step");
                 Some(format!(
                     "<orchestrator_hint type=\"advisory_check\">\n\
-                     Active plan still lists {} open step(s): {}. \
-                     Continue executing or update/close them via `plan_update`/`session_task` before concluding.\n\
+                     Active plan still lists {} open todo(s): {}. \
+                     Execute remaining todos strictly ONE BY ONE starting with {first_step}, verify each step, and mark completed steps `done` via `session_task(action=\"batch\", tasks=[...])` before concluding.\n\
                      </orchestrator_hint>",
                     unfinished_plan.len(),
                     unfinished_plan.join(", ")
@@ -1324,6 +1331,18 @@ impl ExecutionGuard {
         self.iters_since_task_update = 0;
         self.todo_drift_nudges = self.todo_drift_nudges.saturating_add(1);
         let dag = super::plan::format_session_tasks_prompt_block(tasks)?;
+        let (cur_task, next_task) = super::plan::select_current_and_next_tasks(tasks);
+        let focus_line = match (cur_task, next_task) {
+            (Some(cur), Some(nxt)) => format!(
+                " Focus strictly ONE BY ONE on `{}` (\"{}\"), verify it, then mark it `done` and advance `{}` to `in_progress`.",
+                cur.id, cur.title, nxt.id
+            ),
+            (Some(cur), None) => format!(
+                " Focus on finishing and verifying the final open todo `{}` (\"{}\"), then mark it `done`.",
+                cur.id, cur.title
+            ),
+            (None, _) => String::new(),
+        };
         let total = tasks.len();
         let (detail, guidance) = match mutation_drift {
             true => (
@@ -1331,8 +1350,8 @@ impl ExecutionGuard {
                     "Todo-DAG drift across {muts} editing wave(s) ({open_count}/{total} open); requesting batch status sync"
                 ),
                 format!(
-                    "Live Todo Check: you have mutated files across {muts} consecutive iteration(s) without updating your tracked todos ({open_count}/{total} still open). \
-                     Batch-mark completed steps `done` and the active step `in_progress` in ONE call via `session_task(action=\"batch\", tasks=[...])` alongside your next tool call:"
+                    "Live Todo Check: you have mutated files across {muts} consecutive iteration(s) without updating your tracked todos ({open_count}/{total} still open).{focus_line} \
+                     Batch-mark completed steps `done` (with verification evidence) and the single active step `in_progress` in ONE call via `session_task(action=\"batch\", tasks=[...])`:"
                 ),
             ),
             false => (
@@ -1340,8 +1359,8 @@ impl ExecutionGuard {
                     "Todo-DAG stale across {stale} iteration(s) ({open_count}/{total} open); nudging execution/sync"
                 ),
                 format!(
-                    "Live Todo Check: {stale} consecutive iteration(s) elapsed with {open_count}/{total} open todo(s) and zero task updates. \
-                     Stop unbounded exploration and execute the active/ready task NOW. If the workspace differs from the original plan and those tasks are obsolete, atomically replace them in ONE call via `session_task(action=\"batch\", replace_existing=true, tasks=[...])`:"
+                    "Live Todo Check: {stale} consecutive iteration(s) elapsed with {open_count}/{total} open todo(s) and zero task updates.{focus_line} \
+                     Stop unbounded exploration and execute the `[CURRENT]` task NOW. If the workspace differs from the original plan and those tasks are obsolete, atomically replace them in ONE call via `session_task(action=\"batch\", replace_existing=true, tasks=[...])` or `zpowers(action=\"write_plan\", ...)`:"
                 ),
             ),
         };
@@ -2269,6 +2288,7 @@ mod tests {
         guard.configure_zpowers(
             ZPowersMode::Guided,
             false,
+            false,
             3,
             ws.clone(),
             "sess_g".into(),
@@ -2356,6 +2376,7 @@ mod tests {
         ft_guard.configure_zpowers(
             ZPowersMode::Guided,
             false,
+            false,
             3,
             ws,
             "sess_ft".into(),
@@ -2384,6 +2405,7 @@ mod tests {
         );
         strict.configure_zpowers(
             ZPowersMode::Strict,
+            false,
             false,
             3,
             ws.clone(),
@@ -2443,6 +2465,7 @@ mod tests {
         next_turn.configure_zpowers(
             ZPowersMode::Guided,
             false,
+            false,
             3,
             ws.clone(),
             "sess_next".into(),
@@ -2450,6 +2473,29 @@ mod tests {
         );
         assert!(matches!(
             next_turn.check_pre_tool_phase_gate(true, "write_file", &json!({"path": "src/new.rs"})),
+            PhaseGateDecision::Redirect { ref hint, .. } if hint.contains("zpowers_plan_first")
+        ));
+
+        // Completing all todos (even without workspace_dir mutations, e.g. hub:-only work) must ALSO
+        // reset `plan_recorded` so a fresh task on the next turn plans first.
+        let mut hub_only_state = ZPowersState::new("sess_hub_next", ZPowersMode::Guided);
+        hub_only_state.plan_recorded = true;
+        let mut hub_next_turn = ExecutionGuard::new(
+            ExecutionTier::Standard,
+            IntentKind::Implement,
+            DeliberationDepth::Standard,
+        );
+        hub_next_turn.configure_zpowers(
+            ZPowersMode::Guided,
+            false,
+            true,
+            3,
+            ws.clone(),
+            "sess_hub_next".into(),
+            &hub_only_state,
+        );
+        assert!(matches!(
+            hub_next_turn.check_pre_tool_phase_gate(true, "write_file", &json!({"path": "hub:app/main.js"})),
             PhaseGateDecision::Redirect { ref hint, .. } if hint.contains("zpowers_plan_first")
         ));
 
@@ -2462,6 +2508,7 @@ mod tests {
         resume_turn.configure_zpowers(
             ZPowersMode::Guided,
             true,
+            false,
             3,
             ws,
             "sess_next".into(),
@@ -2481,6 +2528,7 @@ mod tests {
         );
         batched.configure_zpowers(
             ZPowersMode::Guided,
+            false,
             false,
             3,
             std::env::temp_dir(),
@@ -2517,6 +2565,7 @@ mod tests {
         );
         drift_guard.configure_zpowers(
             ZPowersMode::Guided,
+            false,
             false,
             3,
             std::env::temp_dir(),
@@ -2596,6 +2645,7 @@ mod tests {
         );
         wave_guard.configure_zpowers(
             ZPowersMode::Guided,
+            false,
             false,
             3,
             std::env::temp_dir(),

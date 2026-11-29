@@ -19,13 +19,16 @@ use zenko_core::{
     CONTEXT_SCORE_WEIGHT_AUTHORITY, CONTEXT_SCORE_WEIGHT_CONFIDENCE,
     CONTEXT_SCORE_WEIGHT_FRESHNESS, CONTEXT_SCORE_WEIGHT_RELEVANCE, CONTEXT_SCORE_WEIGHT_SCOPE,
     CONTEXT_TAIL_MAX_TOKENS, ContextRetrievalReport, ContextSourceKind, InstructionPrecedence,
-    OkfFreshnessState, OkfTrustTier, RankedContextItem, SkillStatus, TOOL_KNOWLEDGE_CATALOG,
-    TOOL_MEMORY, TOOL_PROJECT_BRAIN, TOOL_SKILL_VIEW, compact_preview,
+    OkfFreshnessState, OkfTrustTier, RankedContextItem, SKILL_MATCH_IGNORED_TERMS,
+    SKILL_MATCH_MIN_SCORE, SKILL_MATCH_WEIGHT_DESCRIPTION, SKILL_MATCH_WEIGHT_EXACT_TRIGGER,
+    SKILL_MATCH_WEIGHT_SLUG_NAME, SKILL_MATCH_WEIGHT_TRIGGER_TERM, SkillStatus,
+    TOOL_KNOWLEDGE_CATALOG, TOOL_MEMORY, TOOL_PROJECT_BRAIN, TOOL_SKILL_VIEW,
+    ZPOWERS_META_SKILL_SLUG, compact_preview,
 };
 use zenko_memory::algorithms::tokenize_terms;
 use zenko_memory::brain::{has_hub_wiki, has_project_brain, search_brain_pages_scoped};
 use zenko_memory::okf::{parse_okf_timestamp, search_okf_catalog};
-use zenko_memory::{SnapshotManager, SqliteStore, project_scope_for_workspace};
+use zenko_memory::{SkillDoc, SnapshotManager, SqliteStore, project_scope_for_workspace};
 
 /// One volatile Tier-3 context fragment tagged with explicit precedence and drop policy.
 #[derive(Debug, Clone)]
@@ -473,6 +476,113 @@ pub fn retrieve_ranked_context(
     }
 }
 
+/// Deterministic zero-regex suffix check allowing exact matches and standard English inflections
+/// (e.g., `test` <-> `tests`/`testing`, `debug` <-> `debugging`, `plan` <-> `planning`) without
+/// loose prefix false positives (e.g., `form` != `format`).
+fn skill_term_matches(query_term: &str, skill_term: &str) -> bool {
+    if query_term == skill_term {
+        return true;
+    }
+    let (short, long) = match query_term.len() <= skill_term.len() {
+        true => (query_term, skill_term),
+        false => (skill_term, query_term),
+    };
+    short.len() >= 4
+        && long.starts_with(short)
+        && matches!(
+            &long[short.len()..],
+            "s" | "es" | "ed" | "d" | "ing" | "er" | "ers" | "ged" | "ging" | "ned" | "ning"
+        )
+}
+
+fn is_ignored_skill_term(term: &str) -> bool {
+    SKILL_MATCH_IGNORED_TERMS.contains(&term)
+}
+
+/// Zero-token deterministic Turn-0 matcher that ranks active installed skills against a user
+/// request using exact trigger phrases, trigger tokens, slug/name tokens, and description tokens.
+/// Returns at most `max_results` skills scoring at least `SKILL_MATCH_MIN_SCORE`, ordered by
+/// descending relevance score then ascending slug so Tier-3 `<recommended_skills>` is stable.
+pub fn match_relevant_skills<'a>(
+    user_text: &str,
+    skills: &'a [SkillDoc],
+    max_results: usize,
+) -> Vec<&'a SkillDoc> {
+    if max_results == 0 || skills.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = user_text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let user_lower = trimmed.to_ascii_lowercase();
+    let q_terms: BTreeSet<String> = tokenize_terms(trimmed)
+        .into_iter()
+        .filter(|t| !is_ignored_skill_term(t))
+        .collect();
+    if q_terms.is_empty() {
+        return Vec::new();
+    }
+
+    let mut scored: Vec<(u32, &'a SkillDoc)> = Vec::new();
+    for sk in skills.iter().filter(|s| {
+        s.enabled && s.status == SkillStatus::Active && s.slug != ZPOWERS_META_SKILL_SLUG
+    }) {
+        let mut score: u32 = 0;
+
+        for trigger in &sk.triggers {
+            let trig_norm = trigger.trim().to_ascii_lowercase();
+            if trig_norm.len() < 3 {
+                continue;
+            }
+            if user_lower.contains(&trig_norm) {
+                score = score.saturating_add(SKILL_MATCH_WEIGHT_EXACT_TRIGGER);
+            } else {
+                let t_terms: BTreeSet<String> = tokenize_terms(&trig_norm)
+                    .into_iter()
+                    .filter(|t| !is_ignored_skill_term(t))
+                    .collect();
+                let trig_hits = t_terms
+                    .iter()
+                    .filter(|st| q_terms.iter().any(|qt| skill_term_matches(qt, st)))
+                    .count() as u32;
+                score = score.saturating_add(trig_hits.saturating_mul(SKILL_MATCH_WEIGHT_TRIGGER_TERM));
+            }
+        }
+
+        let slug_name_terms: BTreeSet<String> = tokenize_terms(&format!("{} {}", sk.slug, sk.name))
+            .into_iter()
+            .filter(|t| !is_ignored_skill_term(t))
+            .collect();
+        let slug_hits = slug_name_terms
+            .iter()
+            .filter(|st| q_terms.iter().any(|qt| skill_term_matches(qt, st)))
+            .count() as u32;
+        score = score.saturating_add(slug_hits.saturating_mul(SKILL_MATCH_WEIGHT_SLUG_NAME));
+
+        let desc_terms: BTreeSet<String> = tokenize_terms(&sk.description)
+            .into_iter()
+            .filter(|t| !is_ignored_skill_term(t) && !slug_name_terms.contains(t))
+            .collect();
+        let desc_hits = desc_terms
+            .iter()
+            .filter(|st| q_terms.iter().any(|qt| skill_term_matches(qt, st)))
+            .count() as u32;
+        score = score.saturating_add(desc_hits.saturating_mul(SKILL_MATCH_WEIGHT_DESCRIPTION));
+
+        if score >= SKILL_MATCH_MIN_SCORE {
+            scored.push((score, sk));
+        }
+    }
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.slug.cmp(&b.1.slug)));
+    scored
+        .into_iter()
+        .take(max_results)
+        .map(|(_, sk)| sk)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -619,5 +729,89 @@ mod tests {
         assert!(report.items[0].load_hint.contains("read_page"));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn match_relevant_skills_ranks_triggers_slugs_and_skips_inactive_or_meta_skills() {
+        let mk = |slug: &str, name: &str, desc: &str, triggers: &[&str], enabled: bool, status: SkillStatus| SkillDoc {
+            slug: slug.into(),
+            name: name.into(),
+            description: desc.into(),
+            content: String::new(),
+            enabled,
+            status,
+            author: zenko_core::SkillAuthor::User,
+            triggers: triggers.iter().map(|s| (*s).to_string()).collect(),
+            allowed_tools: Vec::new(),
+            token_estimate: 100,
+            subfiles: Vec::new(),
+            source_dir: None,
+            file_path: None,
+        };
+        let skills = vec![
+            mk(
+                ZPOWERS_META_SKILL_SLUG,
+                "Using ZPowers",
+                "Bootstrap debugging and planning skill",
+                &["debug"],
+                true,
+                SkillStatus::Active,
+            ),
+            mk(
+                "zpowers-debug",
+                "ZPowers Systematic Debugging",
+                "Root-cause debugging and 3-strike breaker.",
+                &[],
+                true,
+                SkillStatus::Active,
+            ),
+            mk(
+                "zpowers-tdd",
+                "ZPowers Test-Driven Development",
+                "Red-Green-Refactor unit tests before fixing bugs.",
+                &[],
+                true,
+                SkillStatus::Active,
+            ),
+            mk(
+                "tailwind-ui",
+                "Tailwind UI Polish",
+                "Responsive CSS layouts and cards.",
+                &["landing page", "tailwind"],
+                true,
+                SkillStatus::Active,
+            ),
+            mk(
+                "disabled-debug",
+                "Disabled Debugger",
+                "Should never match when disabled.",
+                &["debug"],
+                false,
+                SkillStatus::Active,
+            ),
+            mk(
+                "draft-debug",
+                "Draft Debugger",
+                "Should never match when draft.",
+                &["debug"],
+                true,
+                SkillStatus::Draft,
+            ),
+        ];
+
+        let debug_hits = match_relevant_skills("Please debug this crashing login test suite", &skills, 4);
+        let debug_slugs: Vec<&str> = debug_hits.iter().map(|s| s.slug.as_str()).collect();
+        assert!(debug_slugs.contains(&"zpowers-debug"), "hits={debug_slugs:?}");
+        assert!(debug_slugs.contains(&"zpowers-tdd"), "hits={debug_slugs:?}");
+        assert!(!debug_slugs.contains(&ZPOWERS_META_SKILL_SLUG));
+        assert!(!debug_slugs.contains(&"disabled-debug"));
+        assert!(!debug_slugs.contains(&"draft-debug"));
+        assert!(!debug_slugs.contains(&"tailwind-ui"));
+
+        let ui_hits = match_relevant_skills("Build a new landing page with tailwind", &skills, 2);
+        assert_eq!(ui_hits.first().map(|s| s.slug.as_str()), Some("tailwind-ui"));
+
+        let unrelated = match_relevant_skills("Hello there!", &skills, 4);
+        assert!(unrelated.is_empty());
     }
 }

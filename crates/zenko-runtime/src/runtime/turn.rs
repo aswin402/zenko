@@ -472,6 +472,7 @@ impl AgentRuntime {
                 has_mcp_servers: self.has_configured_mcp_servers(),
                 has_skills: !snapshot.skills.is_empty(),
                 is_subagent: active_role.is_some(),
+                zpowers_enabled: cfg.orchestrator.zpowers.mode != zenko_core::ZPowersMode::Off,
                 read_only: effective_permission == PermissionMode::Plan
                     || effective_custom_read_only
                     || active_role.is_some_and(|r| r.read_only),
@@ -507,9 +508,13 @@ impl AgentRuntime {
         let has_open_tasks = persisted_tasks
             .iter()
             .any(|t| !matches!(t.status, zenko_core::SessionTaskStatus::Done));
+        let has_completed_tasks = persisted_tasks
+            .iter()
+            .any(|t| matches!(t.status, zenko_core::SessionTaskStatus::Done));
         orch.guard.configure_zpowers(
             cfg.orchestrator.zpowers.mode,
             has_open_tasks,
+            has_completed_tasks,
             cfg.orchestrator.zpowers.debug_strike_limit,
             zpowers_ws.clone(),
             zpowers_sid.clone(),
@@ -990,6 +995,32 @@ impl AgentRuntime {
                                 ),
                             );
                         }
+                    }
+                }
+                if orch.triage.tier != zenko_core::ExecutionTier::Instant
+                    && active_role.is_none()
+                    && !snapshot.skills.is_empty()
+                {
+                    let matched_skills = crate::context_engine::match_relevant_skills(
+                        user_text,
+                        &snapshot.skills,
+                        zenko_core::SKILL_MATCH_MAX_SUGGESTIONS,
+                    );
+                    if !matched_skills.is_empty() {
+                        let mut rec = String::from(
+                            "<recommended_skills>\n\
+                             Relevant installed skills matched this request — load them via `skill_view(slug)` BEFORE planning or editing and follow their workflow:\n",
+                        );
+                        for sk in matched_skills {
+                            rec.push_str(&format!("- `{}`: {}\n", sk.slug, sk.description));
+                        }
+                        rec.push_str("</recommended_skills>");
+                        tail_builder.push(
+                            zenko_core::InstructionPrecedence::ScopedMemory,
+                            "recommended_skills",
+                            false,
+                            rec,
+                        );
                     }
                 }
             }

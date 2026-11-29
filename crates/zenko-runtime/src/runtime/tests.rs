@@ -465,6 +465,7 @@
             availability: ToolAvailabilityContext {
                 has_mcp_servers: false,
                 has_skills: false,
+                zpowers_enabled: false,
                 is_subagent: true,
                 read_only: true,
             },
@@ -549,6 +550,7 @@
             availability: ToolAvailabilityContext {
                 has_mcp_servers: false,
                 has_skills: false,
+                zpowers_enabled: false,
                 is_subagent: false,
                 read_only: true,
             },
@@ -825,6 +827,7 @@
             availability: ToolAvailabilityContext {
                 has_mcp_servers: false,
                 has_skills: false,
+                zpowers_enabled: false,
                 is_subagent: false,
                 read_only: false,
             },
@@ -838,6 +841,7 @@
         let eager_names: Vec<&str> = frozen_before.iter().map(|s| s.name.as_str()).collect();
         assert!(eager_names.contains(&TOOL_INVOKE_TOOL));
         assert!(!eager_names.contains(&"skill_view"));
+        assert!(!eager_names.contains(&zenko_core::TOOL_ZPOWERS));
         assert!(!eager_names.contains(&"list_dir"));
         assert!(!eager_names.contains(&TOOL_RECORD_BRAINSTORM));
         assert!(!eager_names.contains(&TOOL_PLAN_UPDATE));
@@ -845,6 +849,25 @@
             eager_names.len() <= 13,
             "expected trimmed <=13 eager tools, got {}: {eager_names:?}",
             eager_names.len()
+        );
+
+        // When ZPowers is enabled on a root session, `zpowers` is exposed eagerly (zero invoke_tool friction).
+        let mut root_scope_zpowers = root_scope_no_skills.clone();
+        root_scope_zpowers.availability.zpowers_enabled = true;
+        let eager_with_zp: Vec<String> = rt
+            .tools
+            .specs_for_session_filtered(
+                true,
+                &BTreeSet::new(),
+                &root_scope_zpowers.availability,
+                |s| root_scope_zpowers.permits_spec(s),
+            )
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(
+            eager_with_zp.iter().any(|n| n == zenko_core::TOOL_ZPOWERS),
+            "root session with ZPowers enabled must expose `zpowers` eagerly: {eager_with_zp:?}"
         );
 
         // `invoke_tool` executes deferred `list_dir` cleanly while keeping Plan Mode & concurrency exact!

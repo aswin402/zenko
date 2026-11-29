@@ -839,6 +839,7 @@ pub fn parse_markdown_plan_tasks(session_id: &str, markdown: &str) -> Vec<Sessio
     let now = Utc::now();
     let mut checkbox_tasks: Vec<SessionTask> = Vec::new();
     let mut numbered_tasks: Vec<SessionTask> = Vec::new();
+    let mut bullet_tasks: Vec<SessionTask> = Vec::new();
     let mut in_fence = false;
 
     for raw_line in markdown.lines() {
@@ -853,7 +854,11 @@ pub fn parse_markdown_plan_tasks(session_id: &str, markdown: &str) -> Vec<Sessio
 
         let is_indented = raw_line.starts_with("  ") || raw_line.starts_with('\t');
         if is_indented {
-            if let Some(last) = checkbox_tasks.last_mut().or_else(|| numbered_tasks.last_mut()) {
+            if let Some(last) = checkbox_tasks
+                .last_mut()
+                .or_else(|| numbered_tasks.last_mut())
+                .or_else(|| bullet_tasks.last_mut())
+            {
                 let verify_val = trimmed
                     .strip_prefix("- Verify:")
                     .or_else(|| trimmed.strip_prefix("Verify:"))
@@ -930,12 +935,47 @@ pub fn parse_markdown_plan_tasks(session_id: &str, markdown: &str) -> Vec<Sessio
                     updated_at: now,
                 });
             }
+            continue;
+        }
+
+        if checkbox_tasks.is_empty()
+            && numbered_tasks.is_empty()
+            && bullet_tasks.len() < ZPOWERS_MAX_PARSED_PLAN_TASKS
+            && let Some(rest) = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("* "))
+            && !rest.starts_with("**Plan ID:")
+            && !rest.starts_with("**Updated:")
+            && !rest.starts_with("**Tasks:")
+        {
+            let (id, raw_title) = split_optional_task_id_and_title(rest, bullet_tasks.len());
+            let (title, depends_on) = extract_depends_on_suffix(&raw_title);
+            if !title.is_empty() {
+                bullet_tasks.push(SessionTask {
+                    id,
+                    session_id: session_id.to_string(),
+                    branch_event_id: None,
+                    title,
+                    description: String::new(),
+                    active_label: None,
+                    status: SessionTaskStatus::Pending,
+                    depends_on,
+                    owner_agent: None,
+                    verification_cmd: None,
+                    verification_evidence: None,
+                    notes: None,
+                    priority: 0,
+                    created_at: now,
+                    updated_at: now,
+                });
+            }
         }
     }
 
-    let mut chosen = match checkbox_tasks.is_empty() {
-        false => checkbox_tasks,
-        true => numbered_tasks,
+    let mut chosen = match (!checkbox_tasks.is_empty(), !numbered_tasks.is_empty()) {
+        (true, _) => checkbox_tasks,
+        (false, true) => numbered_tasks,
+        (false, false) => bullet_tasks,
     };
     let total = chosen.len() as i32;
     let mut seen_ids: BTreeSet<String> = BTreeSet::new();
@@ -946,6 +986,36 @@ pub fn parse_markdown_plan_tasks(session_id: &str, markdown: &str) -> Vec<Sessio
         }
         task.priority = total - (idx as i32);
     }
+
+    // Wire a strict sequential 1-by-1 dependency chain automatically whenever a plan lists
+    // ordered steps without explicit `depends_on` edges, so todos unlock strictly one by one.
+    let has_explicit_deps = chosen.iter().any(|t| !t.depends_on.is_empty());
+    if !has_explicit_deps && chosen.len() > 1 {
+        let ids: Vec<String> = chosen.iter().map(|t| t.id.clone()).collect();
+        for idx in 1..chosen.len() {
+            chosen[idx].depends_on.push(ids[idx - 1].clone());
+        }
+    }
+
+    // Auto-activate the first unblocked `Pending` step as `InProgress` when no task is active
+    // yet so Step 1 is immediately highlighted `[CURRENT]` right after writing the plan.
+    let has_active = chosen
+        .iter()
+        .any(|t| t.status == SessionTaskStatus::InProgress);
+    if !has_active {
+        let done_ids: BTreeSet<String> = chosen
+            .iter()
+            .filter(|t| t.status == SessionTaskStatus::Done)
+            .map(|t| t.id.clone())
+            .collect();
+        if let Some(first_ready) = chosen.iter_mut().find(|t| {
+            t.status == SessionTaskStatus::Pending
+                && t.depends_on.iter().all(|d| done_ids.contains(d))
+        }) {
+            first_ready.status = SessionTaskStatus::InProgress;
+        }
+    }
+
     chosen
 }
 
@@ -1878,7 +1948,19 @@ mod tests {
         let numbered = "1. Inspect files\n2. Apply patch\n3. Run tests\n";
         let n_tasks = parse_markdown_plan_tasks("sess_2", numbered);
         assert_eq!(n_tasks.len(), 3);
+        assert_eq!(n_tasks[0].status, SessionTaskStatus::InProgress);
+        assert!(n_tasks[0].depends_on.is_empty());
         assert_eq!(n_tasks[1].title, "Apply patch");
+        assert_eq!(n_tasks[1].status, SessionTaskStatus::Pending);
+        assert_eq!(n_tasks[1].depends_on, vec!["plan_1"]);
+        assert_eq!(n_tasks[2].depends_on, vec!["plan_2"]);
+
+        let bullets = "# Implementation Plan\n- **Plan ID:** `p1`\n- Add helper\n- Wire caller\n";
+        let b_tasks = parse_markdown_plan_tasks("sess_3", bullets);
+        assert_eq!(b_tasks.len(), 2);
+        assert_eq!(b_tasks[0].title, "Add helper");
+        assert_eq!(b_tasks[0].status, SessionTaskStatus::InProgress);
+        assert_eq!(b_tasks[1].depends_on, vec!["plan_1"]);
 
         let report = "- Checked invariants\n- Zero unwrap in prod\n**VERDICT: approved**\n";
         assert_eq!(

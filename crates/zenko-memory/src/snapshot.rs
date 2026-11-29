@@ -1275,7 +1275,7 @@ impl SnapshotManager {
         if !active_skills.is_empty() {
             tier2.push_str("\n\n<available_skills>\n");
             tier2.push_str(&format!(
-                "Progressive skill index — invoke `{TOOL_SKILL_VIEW}(slug)` on demand to load full instructions (and optional `file_path` for reference subfiles):\n"
+                "Progressive skill catalog — BEFORE planning or editing, check whether any skill below matches the user's task (including `zpowers-*` playbooks and domain skills) and invoke `{TOOL_SKILL_VIEW}(slug)` (with optional `file_path` for reference subfiles) to load and follow its exact procedure:\n"
             ));
             for skill in active_skills {
                 let sub_note = match skill.subfiles.is_empty() {

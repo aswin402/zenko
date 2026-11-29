@@ -2045,7 +2045,7 @@ impl AgentRuntime {
                     zp_cfg,
                 )?;
                 let mut parsed_tasks = crate::zpowers::parse_markdown_plan_tasks(&root_sid, content);
-                let synced_count = match !parsed_tasks.is_empty()
+                let (synced_count, synced_dag_block) = match !parsed_tasks.is_empty()
                     && crate::orchestrator::validate_and_normalize_session_tasks(&mut parsed_tasks)
                         .is_ok()
                     && self
@@ -2055,13 +2055,14 @@ impl AgentRuntime {
                 {
                     true => {
                         let count = parsed_tasks.len();
+                        let dag_block = format_session_tasks_prompt_block(&parsed_tasks);
                         self.emit(AgentEvent::SessionTasksUpdated {
                             session_id: root_sid.clone(),
                             tasks: parsed_tasks,
                         });
-                        count
+                        (count, dag_block)
                     }
-                    false => 0,
+                    false => (0, None),
                 };
                 let rel = path
                     .strip_prefix(&ws)
@@ -2077,11 +2078,14 @@ impl AgentRuntime {
                     ),
                     model: None,
                 });
-                Ok(ToolOutput::ok(match synced_count > 0 {
-                    true => format!(
+                Ok(ToolOutput::ok(match (synced_count > 0, synced_dag_block) {
+                    (true, Some(dag)) => format!(
+                        "Saved ZPowers plan to `{rel}` and synced {synced_count} sequential 1-by-1 live todo(s) to the session Task DAG.\n{dag}"
+                    ),
+                    (true, None) => format!(
                         "Saved ZPowers plan to `{rel}` and synced {synced_count} live todo item(s) to the session Task DAG."
                     ),
-                    false => format!("Saved ZPowers plan to `{rel}`."),
+                    (false, _) => format!("Saved ZPowers plan to `{rel}`."),
                 }))
             }
             zenko_core::ZPowersAction::LogDebug => {
@@ -3422,6 +3426,8 @@ impl AgentRuntime {
             availability: ToolAvailabilityContext {
                 has_mcp_servers: self.has_configured_mcp_servers(),
                 has_skills: self.has_installed_skills(),
+                zpowers_enabled: self.config().orchestrator.zpowers.mode
+                    != zenko_core::ZPowersMode::Off,
                 is_subagent: role_id.is_some(),
                 read_only: permission == PermissionMode::Plan || role_ro,
             },

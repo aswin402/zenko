@@ -9,10 +9,10 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    Result, RiskLevel, TOOL_ZPOWERS, Tool, ToolConcurrency, ToolContext, ToolExposure, ToolOutput,
-    ToolSet, ToolSpec, ZPOWERS_ACTIONS, ZPOWERS_PROMOTE_ALLOWED_ROOTS, ZPOWERS_REVIEW_STAGES,
-    ZPOWERS_REVIEW_VERDICTS, ZPowersAction, ZPowersActionRequest, ZPowersBridge,
-    ZPowersReviewStage, ZPowersReviewVerdict, ZenkoError,
+    Result, RiskLevel, TOOL_ZPOWERS, Tool, ToolAvailabilityContext, ToolConcurrency, ToolContext,
+    ToolExposure, ToolOutput, ToolSet, ToolSpec, ZPOWERS_ACTIONS, ZPOWERS_PROMOTE_ALLOWED_ROOTS,
+    ZPOWERS_REVIEW_STAGES, ZPOWERS_REVIEW_VERDICTS, ZPowersAction, ZPowersActionRequest,
+    ZPowersBridge, ZPowersReviewStage, ZPowersReviewVerdict, ZenkoError,
 };
 
 pub struct ZPowersTool {
@@ -54,7 +54,11 @@ impl Tool for ZPowersTool {
     }
 
     fn exposure(&self) -> ToolExposure {
-        ToolExposure::Deferred
+        ToolExposure::Eager
+    }
+
+    fn is_available(&self, ctx: &ToolAvailabilityContext) -> bool {
+        ctx.zpowers_enabled && !ctx.is_subagent
     }
 
     fn concurrency(&self) -> ToolConcurrency {
@@ -275,9 +279,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn zpowers_tool_is_deferred_parses_actions_and_rejects_invalid_enums() {
+    async fn zpowers_tool_is_eager_when_enabled_parses_actions_and_rejects_invalid_enums() {
         let tool = ZPowersTool::new(Arc::new(StubBridge));
-        assert_eq!(tool.exposure(), ToolExposure::Deferred);
+        assert_eq!(tool.exposure(), ToolExposure::Eager);
+        assert!(tool.is_available(&ToolAvailabilityContext {
+            zpowers_enabled: true,
+            is_subagent: false,
+            ..Default::default()
+        }));
+        assert!(!tool.is_available(&ToolAvailabilityContext {
+            zpowers_enabled: false,
+            is_subagent: false,
+            ..Default::default()
+        }));
+        assert!(!tool.is_available(&ToolAvailabilityContext {
+            zpowers_enabled: true,
+            is_subagent: true,
+            ..Default::default()
+        }));
         assert_eq!(tool.toolset(), ToolSet::Orchestration);
         assert_eq!(
             tool.concurrency_for_args(&json!({"action": "status"})),

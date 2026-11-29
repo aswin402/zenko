@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.60] - 2026-11-29
+
+Upgraded Zenko's autonomous orchestration so every non-trivial request reliably follows a **Skills-First → Plan-First → Auto-Generated Sequential Todos → Execute 1-by-1 → ZPowers Superpowers & Iron Law Verification** discipline.
+
+### Added
+- **Zero-Token Turn-0 Skill Relevance Matching (`crates/zenko-runtime/src/context_engine.rs`, `crates/zenko-runtime/src/runtime/turn.rs`, `crates/zenko-core/src/constants.rs`):**
+  - Added deterministic `match_relevant_skills` (zero LLM calls, zero regex, declarative scoring weights in `zenko-core/src/constants.rs`) that scores active installed skills against exact trigger phrases, trigger tokens, slug/name tokens, and description tokens (with inflection-aware matching and exclusion of inactive/draft/meta skills).
+  - Surfaces top matching skills in a KV-cache-safe Tier-3 `<recommended_skills>` block on iteration 0 for non-trivial root turns, instructing the agent to load matching playbooks via `skill_view(slug)` BEFORE planning or editing while keeping Tier-1/Tier-2 prefixes 100% frozen.
+
+### Changed
+- **Eager First-Class `zpowers` Tool & Auto-Sequenced Todo DAG (`crates/zenko-tools/src/zpowers_tool.rs`, `crates/zenko-core/src/types.rs`, `crates/zenko-runtime/src/zpowers.rs`, `crates/zenko-runtime/src/runtime/mod.rs`, `crates/zenko-runtime/src/orchestrator/brainstorm.rs`):**
+  - Promoted `ZPowersTool` from `Deferred` to `Eager` for root sessions whenever `ZPowersMode != Off` (gated via `ToolAvailabilityContext::zpowers_enabled && !is_subagent`) so the agent invokes `zpowers(action="write_plan" | "write_spec" | "log_debug" | "run_review" | "write_walkthrough" | "fast_track")` directly without nested `invoke_tool` friction.
+  - Upgraded `parse_markdown_plan_tasks` to parse checkboxes, numbered lists, AND plain bullet plans (filtering out metadata headers), auto-wire sequential 1-by-1 `depends_on` chains when explicit dependencies are omitted, and auto-activate Step 1 as `in_progress`.
+  - Updated `zpowers(action="write_plan")` to return the live `<active_task_dag>` (with task IDs, `[CURRENT]`, and `[NEXT]`) directly in its tool output, and updated `ExecutionGuard::configure_zpowers` to also reset `plan_recorded` cleanly when all prior todos are `Done` (even on `hub:`-only workstreams).
+- **Strict 1-by-1 Execution Guidance & Strengthened ZPowers Playbooks (`crates/zenko-runtime/src/orchestrator/{plan,guard}.rs`, `crates/zenko-tools/src/orchestrator_tools.rs`, `crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-memory/src/snapshot.rs`):**
+  - Added `select_current_and_next_tasks` and upgraded `<active_task_dag>`, `session_task` progress summaries, `check_todo_drift` (tightened `TODO_DRIFT_STALE_ITERS` from `5` to `4`), and `check_completion_gate` to explicitly mark `[CURRENT]` and `[NEXT]` tasks and direct strict one-by-one execution, verification, and status promotion.
+  - Updated `ZPOWERS_ENVIRONMENT_POLICY`, `<available_skills>`, and the default `using-zpowers.md` / `zpowers-*.md` skill templates to call eager `zpowers(...)` directly and reinforce the 4-step Skills-First → Plan-First → 1-by-1 Execution → Superpowers & Verification workflow.
+
 ## [0.0.59] - 2026-11-28
 
 Resolved six real-world runtime, shell-pipe exit-code, malformed tool-JSON, edit-thrash breaker, phase-gate, and wrap-up KV-cache bugs uncovered during forensic analysis of session `01M8HHFB4SCS1XT585K4ECKW12`.

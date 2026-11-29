@@ -1014,12 +1014,12 @@ enabled: true\n\
         filename: "using-zpowers.md",
         content: "---\n\
 name: Using ZPowers\n\
-description: Sovereign orchestration bootstrap guiding when to answer directly vs run ZPowers spec, bite-sized todo planning, TDD, debugging, independent two-stage review, and verification.\n\
+description: Sovereign orchestration bootstrap guiding Skills-First loading, Plan-First bite-sized todo generation, sequential 1-by-1 execution, TDD, debugging, independent two-stage review, and verification.\n\
 enabled: true\n\
 ---\n\n\
-- You decide dynamically with full freedom: answer read-only questions immediately without ceremony; before editing workspace code for a task, choose either a bite-sized plan + todo checklist (`plan_update`, `session_task`, or `zpowers(action=\"write_plan\")`) or `zpowers(action=\"fast_track\")` for a tiny surgical fix.\n\
+- Answer pure read-only questions directly without ceremony. For every non-trivial implementation, bugfix, or refactor: (1) check `<available_skills>` and load matching skills via `skill_view(slug)` first, (2) create a concrete plan + sequential todo list via `zpowers(action=\"write_plan\", title=\"...\", content=\"...\")` (auto-generates `.zenko/sessions/<id>/zpowers/plan.md` AND sequential live todos in SQLite with Step 1 active) or `session_task(action=\"batch\", tasks=[...])`, (3) execute todos strictly one by one (`in_progress` -> implement -> verify -> `done` with evidence -> advance next), and (4) reserve `zpowers(action=\"fast_track\", reason=\"...\")` strictly for 1-line trivial edits.\n\
 - Every session's working artifacts live cleanly in `.zenko/sessions/<id>/zpowers/` (auto-excluded from git via `.git/info/exclude`), and `plan.md` stays bidirectionally synced with the live SQLite Todo DAG.\n\
-- Load focused playbooks on demand via `skill_view`: `zpowers-brainstorm` (design), `zpowers-plan` (DAG decomposition), `zpowers-execute` (subagent execution), `zpowers-parallel` (independent parallel workers), `zpowers-worktree` (isolated git worktrees), `zpowers-tdd` (Red-Green-Refactor), `zpowers-debug` (3-strike root cause), `zpowers-review` (two-stage review via `zpowers.run_review`), `zpowers-verify` (Iron Law), `zpowers-finish` (clean delivery), `zpowers-write-skill` (authoring new skills).\n",
+- Load focused playbooks via `skill_view`: `zpowers-brainstorm` (design), `zpowers-plan` (DAG decomposition), `zpowers-execute` (1-by-1 / subagent execution), `zpowers-parallel` (independent parallel workers), `zpowers-worktree` (isolated git worktrees), `zpowers-tdd` (Red-Green-Refactor), `zpowers-debug` (3-strike root cause), `zpowers-review` (two-stage review via `zpowers(action=\"run_review\")`), `zpowers-verify` (Iron Law), `zpowers-finish` (clean delivery), `zpowers-write-skill` (authoring new skills).\n",
     },
     DefaultSkillTemplate {
         filename: "zpowers-brainstorm.md",
@@ -1029,7 +1029,7 @@ description: Plan-first design exploration that writes a signed-off design spec 
 enabled: true\n\
 ---\n\n\
 - HARD GATE: Before implementing any non-trivial feature, UI change, or architectural refactor, inspect the relevant files cheaply (`glob_find`, `code_search`, `read_file(mode=\"outline\")`) and frame the problem first.\n\
-- Surface explicit invariants, assumptions, blind spots, and 2-3 candidate options with blast-radius and reversibility tradeoffs via `record_brainstorm` (which auto-syncs `.zenko/sessions/<id>/zpowers/spec.md`) or `invoke_tool(tool=\"zpowers\", args={\"action\":\"write_spec\",...})`.\n\
+- Surface explicit invariants, assumptions, blind spots, and 2-3 candidate options with blast-radius and reversibility tradeoffs via `record_brainstorm` (which auto-syncs `.zenko/sessions/<id>/zpowers/spec.md`) or `zpowers(action=\"write_spec\", ...)`.\n\
 - Resolve genuine ambiguity or missing user data cleanly with `ask_user` (choose `option_list`, `question_flow`, `recommendation`, `data_input`, or `feedback`) rather than guessing silently.\n\
 - Do not write production code until the chosen design direction is recorded in `spec.md` and broken into an actionable plan in `plan.md`.\n",
     },
@@ -1037,25 +1037,25 @@ enabled: true\n\
         filename: "zpowers-plan.md",
         content: "---\n\
 name: ZPowers Bite-Sized Plan\n\
-description: Translate a design spec or user goal into a cycle-free, bite-sized DAG implementation plan in .zenko/sessions/<id>/zpowers/plan.md with exact file paths and verification commands.\n\
+description: Translate a design spec or user goal into a cycle-free, sequential bite-sized DAG implementation plan in .zenko/sessions/<id>/zpowers/plan.md with auto-synced live todos, exact file paths, and verification commands.\n\
 enabled: true\n\
 ---\n\n\
-- Break work into 2-5 minute verifiable tasks ordered by dependency (no cycles), each naming exact files to create/modify, concrete invariants, and an exact verification command.\n\
-- Persist the plan via `plan_update` or `session_task` (both automatically mirror live checkboxes into `.zenko/sessions/<id>/zpowers/plan.md`) or refine prose details with `invoke_tool(tool=\"zpowers\", args={\"action\":\"write_plan\",...})`.\n\
-- For trivial 1-line surgical edits where a full plan is unnecessary overhead, explicitly declare `invoke_tool(tool=\"zpowers\", args={\"action\":\"fast_track\",\"reason\":\"...\"})` so the bypass stays auditable.\n\
+- Break work into 2-5 minute verifiable tasks ordered sequentially (no cycles), each naming exact files to create/modify, concrete invariants, and an exact verification command.\n\
+- Persist the plan via `zpowers(action=\"write_plan\", title=\"...\", content=\"...\")` (automatically writes `.zenko/sessions/<id>/zpowers/plan.md`, generates sequential 1-by-1 live SQLite todos, and activates Step 1 as `in_progress`) or `session_task(action=\"batch\", tasks=[...])`.\n\
+- For genuinely trivial 1-line surgical edits where a full plan is unnecessary overhead, explicitly declare `zpowers(action=\"fast_track\", reason=\"...\")` so the bypass stays auditable.\n\
 - Keep tasks independently verifiable so isolated `coder` subagents or subsequent turns after compaction can execute them cold without re-deriving context.\n",
     },
     DefaultSkillTemplate {
         filename: "zpowers-execute.md",
         content: "---\n\
-name: ZPowers Subagent-Driven Execution\n\
-description: Execute plan.md tasks sequentially or across parallel worktree-isolated subagents with per-task progress sync and two-stage review.\n\
+name: ZPowers Sequential & Subagent Execution\n\
+description: Execute plan.md todos strictly one by one (or across disjoint parallel worktree-isolated subagents) with per-task verification, progress sync, and two-stage review.\n\
 enabled: true\n\
 ---\n\n\
-- Read `.zenko/sessions/<id>/zpowers/plan.md` (and `spec.md` if present) and pick ready DAG tasks via `session_task(action=\"ready\")`.\n\
-- For independent parallel workstreams or high-blast-radius changes, spawn fresh `coder` subagents via `spawn_agent(role=\"coder\", ...)` (which defaults to an isolated `agent_worktree`) and pass the exact task scope plus `.zenko/sessions/<id>/zpowers/` paths.\n\
-- Update task status (`in_progress` -> `done`) with verification evidence as each step completes so `plan.md` stays live on disk across compactions.\n\
-- After completing major tasks, run two-stage review (`zpowers-review`) before merging worktrees via `agent_worktree(action=\"diff\" | \"merge\")`.\n",
+- Focus strictly on the single `[CURRENT]` (`in_progress`) task from `.zenko/sessions/<id>/zpowers/plan.md` / `<active_task_dag>` -- complete it, run its verification check, then mark it `done` with `verification_evidence` and mark `[NEXT]` as `in_progress` in ONE `session_task(action=\"batch\", tasks=[...])` call.\n\
+- For truly independent parallel workstreams or high-blast-radius changes with disjoint files, spawn fresh `coder` subagents via `spawn_agent(role=\"coder\", ...)` (which defaults to an isolated `agent_worktree`) and pass the exact task scope plus `.zenko/sessions/<id>/zpowers/` paths.\n\
+- Never skip ahead to later steps while an earlier prerequisite todo is unfinished; if reality invalidates the plan, replace it atomically via `session_task(action=\"batch\", replace_existing=true, tasks=[...])` or `zpowers(action=\"write_plan\", ...)`.\n\
+- After completing substantial multi-file tasks, run independent two-stage review via `zpowers(action=\"run_review\")` before finishing or merging worktrees.\n",
     },
     DefaultSkillTemplate {
         filename: "zpowers-tdd.md",
@@ -1078,7 +1078,7 @@ enabled: true\n\
 ---\n\n\
 - Phase 1 (Reproduce & Inspect): Read the full error/stack trace, check exact failing lines via `read_file`, and isolate a minimal reproduction command.\n\
 - Phase 2 (Pattern Diff): Compare the failing path against a working sibling path using `code_search` and `git_tool(action=\"diff\")`.\n\
-- Phase 3 (Single-Variable Hypothesis): Form one falsifiable hypothesis, log it via `invoke_tool(tool=\"zpowers\", args={\"action\":\"log_debug\",\"hypothesis\":\"...\",\"evidence\":\"...\"})`, and test minimally.\n\
+- Phase 3 (Single-Variable Hypothesis): Form one falsifiable hypothesis, log it via `zpowers(action=\"log_debug\", hypothesis=\"...\", evidence=\"...\")`, and test minimally.\n\
 - Phase 4 (3-Strike Architectural Breaker): If 3 consecutive fix attempts fail, STOP patching symptoms immediately. Re-read `.zenko/sessions/<id>/zpowers/debug.md`, question the underlying design/assumptions, and either redesign in `spec.md` or ask the user via `ask_user`.\n",
     },
     DefaultSkillTemplate {
@@ -1090,7 +1090,7 @@ enabled: true\n\
 ---\n\n\
 - IRON LAW: Zero completion, pass, or \"fixed\" claims without fresh verification output run AFTER the final edit.\n\
 - Run the repository's full verification command (build, typecheck, lint, tests) via `shell_exec`, read the actual exit code and pass/fail counts, and never extrapolate from pre-edit runs.\n\
-- Record a crisp final handoff via `invoke_tool(tool=\"zpowers\", args={\"action\":\"write_walkthrough\",...})` capturing changed files, exact verification commands/results, and any remaining caveats.\n",
+- Record a crisp final handoff via `zpowers(action=\"write_walkthrough\", ...)` capturing changed files, exact verification commands/results, and any remaining caveats.\n",
     },
     DefaultSkillTemplate {
         filename: "zpowers-review.md",
@@ -1099,7 +1099,7 @@ name: ZPowers Two-Stage Review\n\
 description: Separate Spec Compliance Review followed by Code Quality & Minimalism Review saved under .zenko/sessions/<id>/zpowers/reviews/.\n\
 enabled: true\n\
 ---\n\n\
-- Stage 1 (Spec Compliance): Compare `git_tool(action=\"diff\")` against `.zenko/sessions/<id>/zpowers/spec.md` and `plan.md`. Verify every required invariant is satisfied with zero silent scope drift or missing edge cases; persist verdict via `invoke_tool(tool=\"zpowers\", args={\"action\":\"record_review\",\"stage\":\"spec\",...})`.\n\
+- Stage 1 (Spec Compliance): Compare `git_tool(action=\"diff\")` against `.zenko/sessions/<id>/zpowers/spec.md` and `plan.md`. Verify every required invariant is satisfied with zero silent scope drift or missing edge cases; persist verdict via `zpowers(action=\"record_review\", stage=\"spec\", ...)` (or run `zpowers(action=\"run_review\")` for an independent two-stage critic review).\n\
 - Stage 2 (Code Quality & Minimalism): Run `invoke_tool(tool=\"code_minimalism\", args={\"action\":\"audit_diff\"})` or spawn a read-only `critic` subagent to check safety, error handling, lifetimes, concurrency, and bloat; persist verdict via `record_review(stage=\"quality\", ...)`.\n\
 - Receiving Review: Verify every critique against actual code before accepting or pushing back -- zero performative agreement, fix root causes cleanly, then re-verify.\n",
     },

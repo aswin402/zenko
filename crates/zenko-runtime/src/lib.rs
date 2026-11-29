@@ -50,7 +50,7 @@ pub use compaction::{
 };
 pub use context_engine::{
     AssembledTailContext, TailContextBlock, TailContextBuilder, compute_context_score,
-    retrieve_ranked_context,
+    match_relevant_skills, retrieve_ranked_context,
 };
 pub use dream::{dream_status, run_dream_cycle, run_dream_worker};
 pub use export::{export_batch, export_session};
