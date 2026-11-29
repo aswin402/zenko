@@ -827,7 +827,7 @@ fn default_checkpoint_max_file_bytes() -> u64 {
 pub struct WebSearchConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// `auto` | `searxng` | `tavily` | `brave` | `duckduckgo`
+    /// `auto` | `zsearch` | `searxng` | `tavily` | `brave` | `duckduckgo`
     #[serde(default = "default_web_search_provider")]
     pub provider: String,
     #[serde(default)]
@@ -839,6 +839,14 @@ pub struct WebSearchConfig {
     pub default_limit: usize,
     #[serde(default = "default_web_search_timeout")]
     pub timeout_secs: u64,
+    #[serde(default = "default_zsearch_cache_ttl")]
+    pub cache_ttl_secs: u64,
+    #[serde(default = "default_zsearch_max_concurrent_engines")]
+    pub max_concurrent_engines: usize,
+    #[serde(default = "default_zsearch_max_read_pages")]
+    pub max_read_pages: usize,
+    #[serde(default = "default_zsearch_default_category")]
+    pub default_category: String,
 }
 
 impl Default for WebSearchConfig {
@@ -850,6 +858,10 @@ impl Default for WebSearchConfig {
             allow_private_searxng: false,
             default_limit: default_web_search_limit(),
             timeout_secs: default_web_search_timeout(),
+            cache_ttl_secs: default_zsearch_cache_ttl(),
+            max_concurrent_engines: default_zsearch_max_concurrent_engines(),
+            max_read_pages: default_zsearch_max_read_pages(),
+            default_category: default_zsearch_default_category(),
         }
     }
 }
@@ -862,6 +874,18 @@ fn default_web_search_limit() -> usize {
 }
 fn default_web_search_timeout() -> u64 {
     WEB_SEARCH_TIMEOUT_SECS
+}
+fn default_zsearch_cache_ttl() -> u64 {
+    ZSEARCH_QUERY_CACHE_TTL_SECS
+}
+fn default_zsearch_max_concurrent_engines() -> usize {
+    ZSEARCH_MAX_CONCURRENT_ENGINES
+}
+fn default_zsearch_max_read_pages() -> usize {
+    ZSEARCH_MAX_READ_TOP
+}
+fn default_zsearch_default_category() -> String {
+    ZSEARCH_DEFAULT_CATEGORY.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

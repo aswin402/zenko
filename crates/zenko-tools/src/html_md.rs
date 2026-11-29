@@ -533,6 +533,316 @@ pub fn html_to_plain_text(html: &str) -> String {
         .join("\n")
 }
 
+/// Deterministic zero-regex tag stripper emitting pure decoded text without expanding anchor `href` URLs
+/// (ideal for RSS/Atom `<description>` snippets where embedded redirect links add pure noise).
+pub fn strip_html_tags_text_only(html: &str) -> String {
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len().min(4_096));
+    let mut i = 0usize;
+    let mut in_tag = false;
+    let mut quote: Option<u8> = None;
+    let mut text_start = 0usize;
+
+    while i < bytes.len() {
+        if in_tag {
+            match (quote, bytes[i]) {
+                (Some(q), c) if c == q => quote = None,
+                (None, c @ (b'"' | b'\'')) => quote = Some(c),
+                (None, b'>') => {
+                    in_tag = false;
+                    text_start = i + 1;
+                    if !out.ends_with(' ') && !out.is_empty() {
+                        out.push(' ');
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'<' {
+            if i > text_start {
+                out.push_str(&decode_html_entities(&html[text_start..i]));
+            }
+            in_tag = true;
+            quote = None;
+            i += 1;
+            continue;
+        }
+        i += 1;
+    }
+    if !in_tag && text_start < bytes.len() {
+        out.push_str(&decode_html_entities(&html[text_start..]));
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Extracts `<title>...</title>` deterministically (zero regex).
+pub fn extract_html_title(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let start = lower.find("<title")?;
+    let open_end = html[start..].find('>')? + start + 1;
+    let close = lower[open_end..].find("</title>")? + open_end;
+    let decoded = decode_html_entities(&html[open_end..close]);
+    let clean = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
+    match clean.is_empty() {
+        true => None,
+        false => Some(clean),
+    }
+}
+
+/// Readability-focused zero-regex HTML-to-Markdown extractor for `zsearch`.
+/// 1. Extracts page `<title>`.
+/// 2. Prioritizes `<article>` or `<main>` region when it contains substantial content.
+/// 3. Strips declarative boilerplate subtrees (`<nav>`, `<footer>`, `<aside>`, `<form>`, etc.
+///    plus elements whose `class` or `id` contains noise tokens from `ZSEARCH_READABILITY_NOISE_TOKENS`).
+/// 4. Prunes link-heavy navigation lines (`link_chars / total_chars > ZSEARCH_LINK_DENSITY_MAX_RATIO`).
+pub fn html_to_readable_markdown(
+    html: &str,
+    base_origin: Option<&str>,
+    base_dir: Option<&str>,
+) -> (Option<String>, String) {
+    let title = extract_html_title(html);
+    let primary = extract_primary_content_region(html).unwrap_or(html);
+    let pruned_html = strip_boilerplate_subtrees(primary);
+    let md = html_to_markdown(&pruned_html, base_origin, base_dir);
+    let filtered = prune_high_link_density_lines(&md);
+    let final_md = match filtered.trim().len() >= 80 {
+        true => filtered,
+        false => html_to_markdown(html, base_origin, base_dir),
+    };
+    (title, final_md)
+}
+
+fn extract_primary_content_region(html: &str) -> Option<&str> {
+    for tag in ["article", "main"] {
+        if let Some(region) = find_largest_tag_region(html, tag)
+            && region.len() >= 240
+        {
+            return Some(region);
+        }
+    }
+    None
+}
+
+fn find_largest_tag_region<'a>(html: &'a str, tag: &str) -> Option<&'a str> {
+    let lower = html.to_ascii_lowercase();
+    let open_pat = format!("<{tag}");
+    let close_pat = format!("</{tag}>");
+    let mut best: Option<&'a str> = None;
+    let mut cursor = 0usize;
+
+    while let Some(rel) = lower[cursor..].find(&open_pat) {
+        let start = cursor + rel;
+        let after = start + open_pat.len();
+        let boundary = lower
+            .as_bytes()
+            .get(after)
+            .is_some_and(|&b| matches!(b, b'>' | b' ' | b'\t' | b'\r' | b'\n'));
+        if !boundary {
+            cursor = after;
+            continue;
+        }
+        let Some(open_end_rel) = lower[start..].find('>') else {
+            break;
+        };
+        let body_start = start + open_end_rel + 1;
+        let mut depth = 1usize;
+        let mut scan = body_start;
+        let mut found_end: Option<usize> = None;
+
+        while scan < lower.len() && depth > 0 {
+            let next_open = lower[scan..].find(&open_pat).map(|p| scan + p);
+            let next_close = lower[scan..].find(&close_pat).map(|p| scan + p);
+            match (next_open, next_close) {
+                (Some(o), Some(c)) if o < c => {
+                    let ok = lower
+                        .as_bytes()
+                        .get(o + open_pat.len())
+                        .is_some_and(|&b| matches!(b, b'>' | b' ' | b'\t' | b'\r' | b'\n'));
+                    if ok {
+                        depth += 1;
+                    }
+                    scan = o + open_pat.len();
+                }
+                (_, Some(c)) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        found_end = Some(c);
+                    }
+                    scan = c + close_pat.len();
+                }
+                _ => break,
+            }
+        }
+
+        if let Some(end) = found_end {
+            let slice = &html[body_start..end];
+            if best.is_none_or(|b| slice.len() > b.len()) {
+                best = Some(slice);
+            }
+            cursor = end + close_pat.len();
+        } else {
+            cursor = body_start;
+        }
+    }
+    best
+}
+
+fn strip_boilerplate_subtrees(html: &str) -> String {
+    let raw = html.as_bytes();
+    let mut out = String::with_capacity(html.len().min(65_536));
+    let mut i = 0usize;
+    let mut skip_stack: Vec<String> = Vec::new();
+
+    while i < raw.len() {
+        if raw[i] != b'<' {
+            let next_lt = html[i..].find('<').map(|p| i + p).unwrap_or(raw.len());
+            if skip_stack.is_empty() {
+                out.push_str(&html[i..next_lt]);
+            }
+            i = next_lt;
+            continue;
+        }
+        if raw[i..].starts_with(b"<!--") {
+            match html[i + 4..].find("-->") {
+                Some(rel) => i += 4 + rel + 3,
+                None => i = raw.len(),
+            }
+            continue;
+        }
+        let mut j = i + 1;
+        let mut quote: Option<u8> = None;
+        while j < raw.len() {
+            match (quote, raw[j]) {
+                (Some(q), c) if c == q => quote = None,
+                (None, c @ (b'"' | b'\'')) => quote = Some(c),
+                (None, b'>') => break,
+                _ => {}
+            }
+            j += 1;
+        }
+        if j >= raw.len() {
+            if skip_stack.is_empty() {
+                out.push_str(&html[i..]);
+            }
+            break;
+        }
+        let tag_slice = &html[i..=j];
+        let inner = html[i + 1..j].trim();
+        i = j + 1;
+
+        if inner.is_empty() || inner.starts_with('!') || inner.starts_with('?') {
+            continue;
+        }
+        let (is_closing, rest) = match inner.strip_prefix('/') {
+            Some(r) => (true, r.trim_start()),
+            None => (false, inner),
+        };
+        let is_self_closing = !is_closing && rest.ends_with('/');
+        let body = rest.trim_end_matches('/').trim();
+        let name_end = body
+            .find(|c: char| c.is_ascii_whitespace() || c == '/')
+            .unwrap_or(body.len());
+        let name = body[..name_end].to_ascii_lowercase();
+        let attrs = &body[name_end..];
+
+        if let Some(active_skip) = skip_stack.last() {
+            match (is_closing, name == *active_skip, is_self_closing) {
+                (true, true, _) => {
+                    skip_stack.pop();
+                }
+                (false, true, false) => {
+                    skip_stack.push(name);
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        if !is_closing
+            && !is_self_closing
+            && is_boilerplate_element(&name, attrs)
+        {
+            skip_stack.push(name);
+            continue;
+        }
+
+        out.push_str(tag_slice);
+    }
+    out
+}
+
+fn is_boilerplate_element(tag_name: &str, attrs: &str) -> bool {
+    if zenko_core::ZSEARCH_READABILITY_SKIP_TAGS.contains(&tag_name) {
+        return true;
+    }
+    if !matches!(tag_name, "div" | "section" | "header" | "ul" | "ol") {
+        return false;
+    }
+    let class_val = extract_attr(attrs, "class")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let id_val = extract_attr(attrs, "id")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let role_val = extract_attr(attrs, "role")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(role_val.as_str(), "navigation" | "banner" | "contentinfo" | "complementary") {
+        return true;
+    }
+    zenko_core::ZSEARCH_READABILITY_NOISE_TOKENS
+        .iter()
+        .any(|tok| class_val.contains(tok) || id_val.contains(tok))
+}
+
+fn prune_high_link_density_lines(md: &str) -> String {
+    let mut kept = Vec::new();
+    let mut in_fence = false;
+
+    for line in md.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            kept.push(line);
+            continue;
+        }
+        if in_fence || trimmed.is_empty() || trimmed.starts_with('#') {
+            kept.push(line);
+            continue;
+        }
+        if trimmed.len() >= zenko_core::ZSEARCH_LINK_DENSITY_MIN_CHARS
+            && markdown_link_density(trimmed) > zenko_core::ZSEARCH_LINK_DENSITY_MAX_RATIO
+        {
+            continue;
+        }
+        kept.push(line);
+    }
+    normalize_markdown_whitespace(&kept.join("\n"))
+}
+
+fn markdown_link_density(line: &str) -> f32 {
+    let mut link_chars = 0usize;
+    let mut i = 0usize;
+    let bytes = line.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'['
+            && let Some(rel_close) = line[i + 1..].find("](")
+        {
+            let paren_start = i + 1 + rel_close + 2;
+            if let Some(rel_end) = line[paren_start..].find(')') {
+                let end = paren_start + rel_end + 1;
+                link_chars += end - i;
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    (link_chars as f32) / (line.len().max(1) as f32)
+}
+
 fn normalize_markdown_whitespace(raw: &str) -> String {
     let mut lines_out: Vec<String> = Vec::new();
     let mut in_fence = false;

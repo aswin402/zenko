@@ -1192,6 +1192,8 @@ impl SnapshotManager {
         tier1.push('\n');
         tier1.push_str(zenko_core::ASK_USER_ENVIRONMENT_POLICY);
         tier1.push('\n');
+        tier1.push_str(zenko_core::ZSEARCH_ENVIRONMENT_POLICY);
+        tier1.push('\n');
         tier1.push_str(zenko_core::INSTRUCTION_PRECEDENCE_POLICY);
         tier1.push_str("\n</environment>");
 

@@ -53,7 +53,7 @@ const SHELL_TOOL_SET = new Set([
 
 const CODE_TOOL_SET = new Set(['code_exec', 'run_script', 'script_run', 'python_exec', 'eval'])
 
-const SEARCH_TOOL_SET = new Set(['web_search', 'web_fetch', 'search_web'])
+const SEARCH_TOOL_SET = new Set(['zsearch', 'zsearch_recall', 'web_search', 'web_fetch', 'search_web'])
 
 const FILE_TREE_TOOL_SET = new Set(['list_dir', 'glob_find', 'find_files', 'workspace_tree'])
 

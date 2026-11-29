@@ -265,3 +265,35 @@ pub async fn api_update_web_search(
             .into_response(),
     }
 }
+
+pub async fn api_web_search_stats(State(state): State<WebState>) -> Response {
+    match state.runtime.store.web_research_cache_stats() {
+        Ok(stats) => Json(json!({
+            "stats": stats,
+            "categories": ZSEARCH_CATEGORY_REGISTRY,
+            "engines": ZSEARCH_ENGINE_REGISTRY,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_clear_web_search_cache(State(state): State<WebState>) -> Response {
+    match state.runtime.store.clear_web_research_cache() {
+        Ok((queries, pages)) => Json(json!({
+            "ok": true,
+            "cleared_queries": queries,
+            "cleared_pages": pages,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}

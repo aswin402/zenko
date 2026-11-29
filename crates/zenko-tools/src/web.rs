@@ -1,7 +1,7 @@
 //! SSRF-safe, streaming-bounded HTTP fetcher with deterministic URL parsing and
 //! RFC-compliant IP range filtering — zero regex, zero unbounded RAM reads.
 
-use crate::html_md::{html_to_markdown, html_to_plain_text, should_parse_as_html};
+use crate::html_md::{html_to_plain_text, html_to_readable_markdown, should_parse_as_html};
 use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -456,11 +456,12 @@ fn format_fetched_body(
         WebFetchFormat::Markdown => match should_parse_as_html(content_type, body) {
             true => {
                 let parsed = parse_http_url(final_url).ok();
-                html_to_markdown(
+                html_to_readable_markdown(
                     body,
                     parsed.as_ref().map(|p| p.origin.as_str()),
                     parsed.as_ref().map(|p| p.base_dir.as_str()),
                 )
+                .1
             }
             false => body.to_string(),
         },

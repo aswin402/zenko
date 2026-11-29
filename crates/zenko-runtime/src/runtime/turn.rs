@@ -474,6 +474,7 @@ impl AgentRuntime {
                 has_skills: !snapshot.skills.is_empty(),
                 is_subagent: active_role.is_some(),
                 zpowers_enabled: cfg.orchestrator.zpowers.mode != zenko_core::ZPowersMode::Off,
+                web_search_enabled: cfg.web_search.enabled,
                 read_only: effective_permission == PermissionMode::Plan
                     || effective_custom_read_only
                     || active_role.is_some_and(|r| r.read_only),

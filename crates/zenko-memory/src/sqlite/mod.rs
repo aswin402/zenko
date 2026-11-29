@@ -587,6 +587,50 @@ impl SqliteStore {
                     debt_markers_last_seen INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS web_search_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    query TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'auto',
+                    response_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_web_search_cache_expires
+                    ON web_search_cache(expires_at ASC);
+
+                CREATE TABLE IF NOT EXISTS web_research_pages (
+                    url TEXT PRIMARY KEY,
+                    canonical_url TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'general',
+                    char_count INTEGER NOT NULL DEFAULT 0,
+                    fetched_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_web_research_pages_canon
+                    ON web_research_pages(canonical_url, expires_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_web_research_pages_fetched
+                    ON web_research_pages(fetched_at DESC);
+
+                CREATE TABLE IF NOT EXISTS web_research_chunks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    url TEXT NOT NULL REFERENCES web_research_pages(url) ON DELETE CASCADE,
+                    heading_path TEXT NOT NULL DEFAULT '',
+                    chunk_index INTEGER NOT NULL,
+                    content TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_web_research_chunks_url
+                    ON web_research_chunks(url, chunk_index ASC);
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS web_research_fts USING fts5(
+                    url UNINDEXED,
+                    chunk_index UNINDEXED,
+                    title,
+                    heading_path,
+                    content,
+                    tokenize='porter unicode61'
+                );
                 "#,
             )?;
 
@@ -1026,5 +1070,6 @@ mod jobs_agents;
 mod memories;
 mod sessions;
 mod tasks_checkpoints_goals;
+mod web_research;
 #[cfg(test)]
 mod tests;

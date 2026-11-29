@@ -347,6 +347,8 @@ pub const REWIND_SUMMARY_EVENT_PREVIEW_CHARS: usize = 180;
 pub const TOOL_GLOB_FIND: &str = "glob_find";
 pub const TOOL_GIT: &str = "git_tool";
 pub const TOOL_WEB_SEARCH: &str = "web_search";
+pub const TOOL_ZSEARCH: &str = "zsearch";
+pub const TOOL_ZSEARCH_RECALL: &str = "zsearch_recall";
 pub const TOOL_LSP: &str = "lsp_tool";
 pub const TOOL_MCP_RESOURCE: &str = "mcp_resource";
 pub const MCP_TOOL_PREFIX: &str = "mcp__";
@@ -384,6 +386,153 @@ pub const WEB_SEARCH_MAX_BYTES: usize = 512 * 1024;
 pub const WEB_SEARCH_DDG_URL: &str = "https://html.duckduckgo.com/html/";
 pub const WEB_SEARCH_BRAVE_URL: &str = "https://api.search.brave.com/res/v1/web/search";
 pub const WEB_SEARCH_TAVILY_URL: &str = "https://api.tavily.com/search";
+
+// Phase 9 / ZSearch: Native Rust Parallel Metasearch, RRF Fusion, Readability & SQLite FTS5 Research Cache
+pub const ZSEARCH_DEFAULT_CATEGORY: &str = "auto";
+pub const ZSEARCH_DEFAULT_LIMIT: usize = 8;
+pub const ZSEARCH_MAX_LIMIT: usize = 20;
+pub const ZSEARCH_MAX_CONCURRENT_ENGINES: usize = 4;
+pub const ZSEARCH_MAX_CONCURRENT_READS: usize = 4;
+pub const ZSEARCH_DEFAULT_READ_TOP: usize = 0;
+pub const ZSEARCH_MAX_READ_TOP: usize = 5;
+pub const ZSEARCH_DEFAULT_MAX_CHARS: usize = 9_000;
+pub const ZSEARCH_MIN_MAX_CHARS: usize = 800;
+pub const ZSEARCH_HARD_MAX_CHARS: usize = 24_000;
+pub const ZSEARCH_DEFAULT_SNIPPET_CHARS: usize = 320;
+pub const ZSEARCH_MAX_PAGE_BYTES: usize = 512 * 1024;
+pub const ZSEARCH_ENGINE_TIMEOUT_SECS: u64 = 8;
+pub const ZSEARCH_PAGE_TIMEOUT_SECS: u64 = 10;
+pub const ZSEARCH_CHUNK_MAX_CHARS: usize = 1_400;
+pub const ZSEARCH_CHUNK_MIN_CHARS: usize = 100;
+pub const ZSEARCH_MAX_CHUNKS_PER_PAGE: usize = 48;
+pub const ZSEARCH_RRF_K: f32 = 60.0;
+pub const ZSEARCH_CONSENSUS_BONUS: f32 = 0.008;
+pub const ZSEARCH_BM25_K1: f64 = 1.2;
+pub const ZSEARCH_BM25_B: f64 = 0.75;
+pub const ZSEARCH_CB_FAILURE_THRESHOLD: u32 = 2;
+pub const ZSEARCH_CB_COOLDOWN_SECS: u64 = 300;
+pub const ZSEARCH_QUERY_CACHE_TTL_SECS: u64 = 900;
+pub const ZSEARCH_PAGE_CACHE_TTL_SECS: u64 = 3_600;
+pub const ZSEARCH_DOCS_CACHE_TTL_SECS: u64 = 86_400;
+pub const ZSEARCH_MAX_CACHED_QUERIES: usize = 256;
+pub const ZSEARCH_MAX_CACHED_PAGES: usize = 512;
+pub const ZSEARCH_RECALL_DEFAULT_LIMIT: usize = 8;
+pub const ZSEARCH_RECALL_MAX_LIMIT: usize = 25;
+pub const ZSEARCH_API_USER_AGENT: &str = "Zenko-ZSearch/1.0 (+https://github.com/aswin402/zenko)";
+pub const ZSEARCH_WIKIPEDIA_API_URL: &str = "https://en.wikipedia.org/w/api.php";
+pub const ZSEARCH_WIKIPEDIA_PAGE_BASE: &str = "https://en.wikipedia.org/wiki/";
+pub const ZSEARCH_GITHUB_REPOS_URL: &str = "https://api.github.com/search/repositories";
+pub const ZSEARCH_CRATES_IO_URL: &str = "https://crates.io/api/v1/crates";
+pub const ZSEARCH_CRATES_PAGE_BASE: &str = "https://crates.io/crates/";
+pub const ZSEARCH_NPM_SEARCH_URL: &str = "https://registry.npmjs.org/-/v1/search";
+pub const ZSEARCH_STACKEXCHANGE_URL: &str = "https://api.stackexchange.com/2.3/search/advanced";
+pub const ZSEARCH_ARXIV_API_URL: &str = "https://export.arxiv.org/api/query";
+pub const ZSEARCH_CROSSREF_URL: &str = "https://api.crossref.org/works";
+pub const ZSEARCH_HN_ALGOLIA_URL: &str = "https://hn.algolia.com/api/v1/search";
+pub const ZSEARCH_HN_ITEM_BASE: &str = "https://news.ycombinator.com/item?id=";
+pub const ZSEARCH_GOOGLE_NEWS_RSS_URL: &str = "https://news.google.com/rss/search";
+pub const ZSEARCH_BING_NEWS_RSS_URL: &str = "https://www.bing.com/news/search";
+pub const ZSEARCH_YAHOO_FINANCE_SEARCH_URL: &str = "https://query1.finance.yahoo.com/v1/finance/search";
+pub const ZSEARCH_YAHOO_FINANCE_CHART_URL: &str = "https://query1.finance.yahoo.com/v8/finance/chart";
+pub const ZSEARCH_YAHOO_FINANCE_QUOTE_BASE: &str = "https://finance.yahoo.com/quote/";
+pub const ZSEARCH_DDG_LITE_URL: &str = "https://lite.duckduckgo.com/lite/";
+pub const ZSEARCH_GITHUB_RAW_BASE: &str = "https://raw.githubusercontent.com";
+pub const ZSEARCH_CATEGORIES: &[&str] = &[
+    "auto", "general", "it", "science", "news", "finance", "videos",
+];
+pub const ZSEARCH_TRACKING_QUERY_PARAMS: &[&str] = &[
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "utm_id",
+    "fbclid",
+    "gclid",
+    "mc_cid",
+    "mc_eid",
+    "ref",
+    "ref_src",
+    "si",
+    "ved",
+    "ei",
+    "oq",
+    "gs_lcrp",
+    "sourceid",
+    "sxsrf",
+    "spm",
+    "yclid",
+    "msclkid",
+];
+pub const ZSEARCH_READABILITY_SKIP_TAGS: &[&str] = &[
+    "nav", "footer", "aside", "form", "button", "select", "iframe", "dialog", "menu",
+];
+pub const ZSEARCH_READABILITY_NOISE_TOKENS: &[&str] = &[
+    "cookie",
+    "consent",
+    "banner",
+    "sidebar",
+    "breadcrumb",
+    "newsletter",
+    "subscribe",
+    "social-share",
+    "share-buttons",
+    "related-posts",
+    "promo",
+    "advert",
+    "ad-slot",
+    "popup",
+    "modal",
+    "toc-sidebar",
+    "navbar",
+    "footer-links",
+    "comment-form",
+    "skip-link",
+    "skip-to",
+    "arxivlabs",
+    "bookmarks",
+    "bib-overlay",
+];
+/// Declarative filler terms stripped only when querying narrow structured package/code APIs
+/// (`crates.io`, `npm`, `github`) while full general web engines still receive the untouched query.
+pub const ZSEARCH_CODE_API_STOPWORDS: &[&str] = &[
+    "rust", "crate", "crates", "cargo", "npm", "package", "packages", "library", "repo",
+    "repository", "github", "latest", "newest", "version", "release", "features", "feature",
+    "main", "summary", "summarize", "readme", "docs", "documentation", "guide", "tutorial",
+    "how", "what", "find", "the", "and", "for", "with", "about", "its", "of",
+];
+/// Declarative filler terms stripped when building structured `arXiv` boolean `all:` queries.
+pub const ZSEARCH_SCIENCE_API_STOPWORDS: &[&str] = &[
+    "arxiv", "paper", "papers", "preprint", "preprints", "pdf", "study", "studies", "research",
+    "recent", "latest", "find", "about", "on", "for", "the", "and", "or", "with",
+];
+/// Declarative filler terms stripped when resolving ticker symbols on `yahoo_finance`.
+pub const ZSEARCH_FINANCE_API_STOPWORDS: &[&str] = &[
+    "stock", "stocks", "share", "shares", "price", "today", "news", "buy", "sell", "how",
+    "going", "india", "indian", "nse", "bse", "nyse", "nasdaq", "latest", "analysis", "report",
+    "can", "should", "tell", "about", "market", "performance", "overview", "is", "it", "in",
+    "ltd", "limited", "inc", "corp", "corporation", "plc", "co", "company", "enterprises",
+    "ticker", "symbol", "quote", "quotes", "financials", "quarterly", "results", "valuation",
+    "pe", "ratio", "cap", "mcap", "revenue", "profit", "earnings", "fy24", "fy25", "fy26",
+    "fy27", "fy28", "q1", "q2", "q3", "q4", "2024", "2025", "2026", "2027", "right", "now",
+];
+pub const ZSEARCH_DOCS_DOMAINS: &[&str] = &[
+    "docs.rs",
+    "doc.rust-lang.org",
+    "developer.mozilla.org",
+    "docs.python.org",
+    "react.dev",
+    "nodejs.org",
+    "pkg.go.dev",
+    "en.wikipedia.org",
+    "arxiv.org",
+    "crates.io",
+    "github.com",
+];
+pub const ZSEARCH_LINK_DENSITY_MAX_RATIO: f32 = 0.65;
+pub const ZSEARCH_LINK_DENSITY_MIN_CHARS: usize = 40;
+/// Declarative Tier-1 web research directive (zero hardcoding in prompt builders; KV-cache frozen).
+pub const ZSEARCH_ENVIRONMENT_POLICY: &str = "web_research_policy: For live facts, market/stock quotes, news, library/API docs, GitHub repos, crates/packages, scientific papers, or external verification, proactively call `zsearch(query=..., category=auto|general|it|science|news|finance|videos, read_top=0..5)` — Zenko's native parallel metasearch engine with Reciprocal Rank Fusion and Readability extraction. Pass `read_top=2` or `3` when you need verified figures or details directly from top sources in one turn, check `zsearch_recall` before re-crawling already-fetched URLs/topics, and cite the exact URLs returned by tools.";
 
 pub const LSP_REQUEST_TIMEOUT_SECS: u64 = 15;
 pub const LSP_STARTUP_TIMEOUT_SECS: u64 = 20;
@@ -1228,6 +1377,8 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     TOOL_GLOB_FIND,
     TOOL_WEB_FETCH,
     TOOL_WEB_SEARCH,
+    TOOL_ZSEARCH,
+    TOOL_ZSEARCH_RECALL,
     TOOL_MCP_RESOURCE,
     TOOL_JOB_LIST,
     TOOL_JOB_READ,
@@ -1286,6 +1437,8 @@ pub const MICROCOMPACTABLE_TOOLS: &[&str] = &[
     TOOL_SHELL_EXEC,
     TOOL_WEB_FETCH,
     TOOL_WEB_SEARCH,
+    TOOL_ZSEARCH,
+    TOOL_ZSEARCH_RECALL,
     TOOL_MCP_RESOURCE,
     TOOL_JOB_READ,
     TOOL_SCRIPT_BLOCK,

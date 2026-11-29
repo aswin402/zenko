@@ -1,0 +1,458 @@
+use super::*;
+use zenko_core::{
+    WebResearchCacheStats, WebResearchChunkInput, WebResearchHit, ZSEARCH_MAX_CACHED_PAGES,
+    ZSEARCH_MAX_CACHED_QUERIES, ZSEARCH_RECALL_DEFAULT_LIMIT, ZSEARCH_RECALL_MAX_LIMIT,
+};
+
+impl SqliteStore {
+    // ─── ZSearch Local Research Cache & FTS5 Chunk Index (0 MB Extra Idle RAM) ───
+
+    pub fn get_cached_web_search(&self, cache_key: &str) -> Result<Option<String>> {
+        let now_str = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT response_json FROM web_search_cache
+                 WHERE cache_key = ?1 AND expires_at > ?2",
+                params![cache_key, now_str],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+        })
+    }
+
+    pub fn put_cached_web_search(
+        &self,
+        cache_key: &str,
+        query: &str,
+        category: &str,
+        response_json: &str,
+        ttl_secs: u64,
+    ) -> Result<()> {
+        let now = Utc::now();
+        let expires = now + Duration::seconds(ttl_secs.max(30) as i64);
+        let now_str = now.to_rfc3339();
+        let exp_str = expires.to_rfc3339();
+        let max_rows = ZSEARCH_MAX_CACHED_QUERIES as i64;
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO web_search_cache
+                 (cache_key, query, category, response_json, created_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![cache_key, query, category, response_json, now_str, exp_str],
+            )?;
+            conn.execute(
+                "DELETE FROM web_search_cache WHERE expires_at <= ?1",
+                params![now_str],
+            )?;
+            conn.execute(
+                "DELETE FROM web_search_cache
+                 WHERE cache_key IN (
+                     SELECT cache_key FROM web_search_cache
+                     ORDER BY created_at DESC
+                     LIMIT -1 OFFSET ?1
+                 )",
+                params![max_rows],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn get_fresh_web_research_page(
+        &self,
+        canonical_url: &str,
+    ) -> Result<Option<(String, Vec<WebResearchChunkInput>)>> {
+        let now_str = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            let page: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT url, title FROM web_research_pages
+                     WHERE canonical_url = ?1 AND expires_at > ?2
+                     ORDER BY fetched_at DESC LIMIT 1",
+                    params![canonical_url, now_str],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((url, title)) = page else {
+                return Ok(None);
+            };
+            let mut stmt = conn.prepare(
+                "SELECT heading_path, chunk_index, content
+                 FROM web_research_chunks
+                 WHERE url = ?1
+                 ORDER BY chunk_index ASC",
+            )?;
+            let chunks = stmt
+                .query_map(params![url], |r| {
+                    Ok(WebResearchChunkInput {
+                        heading_path: r.get(0)?,
+                        chunk_index: r.get::<_, i64>(1)?.max(0) as usize,
+                        content: r.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(Some((title, chunks)))
+        })
+    }
+
+    pub fn upsert_web_research_page(
+        &self,
+        url: &str,
+        canonical_url: &str,
+        title: &str,
+        category: &str,
+        chunks: &[WebResearchChunkInput],
+        ttl_secs: u64,
+    ) -> Result<usize> {
+        let now = Utc::now();
+        let expires = now + Duration::seconds(ttl_secs.max(60) as i64);
+        let now_str = now.to_rfc3339();
+        let exp_str = expires.to_rfc3339();
+        let char_count: i64 = chunks.iter().map(|c| c.content.len() as i64).sum();
+        let max_pages = ZSEARCH_MAX_CACHED_PAGES as i64;
+
+        self.with_conn(|conn| {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+            let res: rusqlite::Result<usize> = (|| {
+                conn.execute("DELETE FROM web_research_fts WHERE url = ?1", params![url])?;
+                conn.execute(
+                    "DELETE FROM web_research_chunks WHERE url = ?1",
+                    params![url],
+                )?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO web_research_pages
+                     (url, canonical_url, title, category, char_count, fetched_at, expires_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        url,
+                        canonical_url,
+                        title,
+                        category,
+                        char_count,
+                        now_str,
+                        exp_str
+                    ],
+                )?;
+
+                let mut chunk_stmt = conn.prepare(
+                    "INSERT INTO web_research_chunks (url, heading_path, chunk_index, content)
+                     VALUES (?1, ?2, ?3, ?4)",
+                )?;
+                let mut fts_stmt = conn.prepare(
+                    "INSERT INTO web_research_fts (url, chunk_index, title, heading_path, content)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )?;
+                for chunk in chunks {
+                    chunk_stmt.execute(params![
+                        url,
+                        chunk.heading_path,
+                        chunk.chunk_index as i64,
+                        chunk.content
+                    ])?;
+                    fts_stmt.execute(params![
+                        url,
+                        chunk.chunk_index as i64,
+                        title,
+                        chunk.heading_path,
+                        chunk.content
+                    ])?;
+                }
+
+                // Evict oldest pages beyond bounded cache capacity (keeps disk + WAL compact).
+                let mut stale_stmt = conn.prepare(
+                    "SELECT url FROM web_research_pages
+                     ORDER BY fetched_at DESC
+                     LIMIT -1 OFFSET ?1",
+                )?;
+                let stale_urls: Vec<String> = stale_stmt
+                    .query_map(params![max_pages], |r| r.get::<_, String>(0))?
+                    .filter_map(std::result::Result::ok)
+                    .collect();
+                for stale in stale_urls {
+                    conn.execute(
+                        "DELETE FROM web_research_fts WHERE url = ?1",
+                        params![stale],
+                    )?;
+                    conn.execute(
+                        "DELETE FROM web_research_pages WHERE url = ?1",
+                        params![stale],
+                    )?;
+                }
+
+                Ok(chunks.len())
+            })();
+
+            match res {
+                Ok(n) => {
+                    conn.execute_batch("COMMIT")?;
+                    Ok(n)
+                }
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    Err(e)
+                }
+            }
+        })
+    }
+
+    pub fn recall_web_research(
+        &self,
+        query: &str,
+        url_prefix: Option<&str>,
+        category: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<WebResearchHit>> {
+        let cap = match limit {
+            0 => ZSEARCH_RECALL_DEFAULT_LIMIT,
+            n => n.clamp(1, ZSEARCH_RECALL_MAX_LIMIT),
+        };
+        let norm_prefix = url_prefix
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        let norm_cat = category
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+            .map(|s| s.to_ascii_lowercase());
+
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return self.list_recent_web_research_chunks(
+                norm_prefix.as_deref(),
+                norm_cat.as_deref(),
+                cap,
+            );
+        }
+
+        let plan = build_fts5_query_plan(trimmed);
+        let tier_queries: Vec<&str> = [
+            plan.exact_and.as_deref(),
+            plan.split_and.as_deref(),
+            plan.relaxed_or.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let scan_cap = (cap * 4).clamp(16, 120) as i64;
+        let mut hits: Vec<WebResearchHit> = Vec::new();
+        let mut seen: std::collections::HashSet<(String, usize)> = std::collections::HashSet::new();
+
+        for (tier_idx, fts_q) in tier_queries.iter().enumerate() {
+            let tier_mult = match tier_idx {
+                0 => 1.0,
+                1 => 0.85,
+                _ => 0.65,
+            };
+            let rows = self.with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT f.url, f.chunk_index, p.title, p.category, c.heading_path, c.content,
+                            p.fetched_at, bm25(web_research_fts, 3.0, 2.0, 1.0) AS rank_score
+                     FROM web_research_fts f
+                     JOIN web_research_pages p ON p.url = f.url
+                     JOIN web_research_chunks c ON c.url = f.url AND c.chunk_index = f.chunk_index
+                     WHERE web_research_fts MATCH ?1
+                     ORDER BY rank_score ASC
+                     LIMIT ?2",
+                )?;
+                let mapped = stmt.query_map(params![fts_q, scan_cap], |r| {
+                    let url: String = r.get(0)?;
+                    let chunk_index = r.get::<_, i64>(1)?.max(0) as usize;
+                    let title: String = r.get(2)?;
+                    let cat: String = r.get(3)?;
+                    let heading_path: String = r.get(4)?;
+                    let content: String = r.get(5)?;
+                    let fetched_raw: String = r.get(6)?;
+                    let bm25_raw: f64 = r.get(7)?;
+                    Ok((
+                        url,
+                        chunk_index,
+                        title,
+                        cat,
+                        heading_path,
+                        content,
+                        parse_dt(&fetched_raw),
+                        bm25_raw,
+                    ))
+                })?;
+                Ok(mapped
+                    .filter_map(std::result::Result::ok)
+                    .collect::<Vec<_>>())
+            })?;
+
+            let now = Utc::now();
+            for (url, chunk_index, title, cat, heading_path, content, fetched_at, bm25_raw) in rows
+            {
+                if let Some(ref pfx) = norm_prefix
+                    && !url.to_ascii_lowercase().contains(pfx)
+                {
+                    continue;
+                }
+                if let Some(ref want_cat) = norm_cat
+                    && !cat.eq_ignore_ascii_case(want_cat)
+                {
+                    continue;
+                }
+                if !seen.insert((url.clone(), chunk_index)) {
+                    continue;
+                }
+                let bm25_pos = (-bm25_raw).max(0.01);
+                let age_hours = (now - fetched_at).num_hours().max(0) as f64;
+                let recency = 1.0 / (1.0 + age_hours / 48.0);
+                let score = (bm25_pos / (1.0 + bm25_pos)) * 0.80 * tier_mult + recency * 0.20;
+                hits.push(WebResearchHit {
+                    url,
+                    title,
+                    category: cat,
+                    heading_path,
+                    chunk_index,
+                    content,
+                    score,
+                    fetched_at,
+                });
+            }
+            if hits.len() >= cap {
+                break;
+            }
+        }
+
+        hits.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.fetched_at.cmp(&a.fetched_at))
+        });
+        hits.truncate(cap);
+        Ok(hits)
+    }
+
+    fn list_recent_web_research_chunks(
+        &self,
+        url_prefix: Option<&str>,
+        category: Option<&str>,
+        cap: usize,
+    ) -> Result<Vec<WebResearchHit>> {
+        let scan_cap = (cap * 4).clamp(16, 100) as i64;
+        let rows = self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT c.url, c.chunk_index, p.title, p.category, c.heading_path, c.content, p.fetched_at
+                 FROM web_research_chunks c
+                 JOIN web_research_pages p ON p.url = c.url
+                 ORDER BY p.fetched_at DESC, c.chunk_index ASC
+                 LIMIT ?1",
+            )?;
+            let mapped = stmt.query_map(params![scan_cap], |r| {
+                Ok(WebResearchHit {
+                    url: r.get(0)?,
+                    chunk_index: r.get::<_, i64>(1)?.max(0) as usize,
+                    title: r.get(2)?,
+                    category: r.get(3)?,
+                    heading_path: r.get(4)?,
+                    content: r.get(5)?,
+                    score: 1.0,
+                    fetched_at: parse_dt(&r.get::<_, String>(6)?),
+                })
+            })?;
+            Ok(mapped
+                .filter_map(std::result::Result::ok)
+                .collect::<Vec<_>>())
+        })?;
+        Ok(rows
+            .into_iter()
+            .filter(|h| {
+                url_prefix
+                    .is_none_or(|pfx| h.url.to_ascii_lowercase().contains(pfx))
+                    && category.is_none_or(|c| h.category.eq_ignore_ascii_case(c))
+            })
+            .take(cap)
+            .collect())
+    }
+
+    pub fn delete_web_research_source(&self, url_or_prefix: &str) -> Result<u64> {
+        let needle = url_or_prefix.trim();
+        if needle.is_empty() {
+            return Ok(0);
+        }
+        let like_pat = format!("%{needle}%");
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT url FROM web_research_pages WHERE url = ?1 OR url LIKE ?2 OR canonical_url LIKE ?2",
+            )?;
+            let urls: Vec<String> = stmt
+                .query_map(params![needle, like_pat], |r| r.get::<_, String>(0))?
+                .filter_map(std::result::Result::ok)
+                .collect();
+            let mut deleted = 0u64;
+            for u in urls {
+                conn.execute("DELETE FROM web_research_fts WHERE url = ?1", params![u])?;
+                deleted += conn.execute(
+                    "DELETE FROM web_research_pages WHERE url = ?1",
+                    params![u],
+                )? as u64;
+            }
+            Ok(deleted)
+        })
+    }
+
+    pub fn clear_web_research_cache(&self) -> Result<(u64, u64)> {
+        self.with_conn(|conn| {
+            let queries = conn.execute("DELETE FROM web_search_cache", [])? as u64;
+            conn.execute("DELETE FROM web_research_fts", [])?;
+            conn.execute("DELETE FROM web_research_chunks", [])?;
+            let pages = conn.execute("DELETE FROM web_research_pages", [])? as u64;
+            Ok((queries, pages))
+        })
+    }
+
+    pub fn prune_expired_web_research(&self) -> Result<(u64, u64)> {
+        let now_str = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            let queries = conn.execute(
+                "DELETE FROM web_search_cache WHERE expires_at <= ?1",
+                params![now_str],
+            )? as u64;
+            let mut stmt =
+                conn.prepare("SELECT url FROM web_research_pages WHERE expires_at <= ?1")?;
+            let expired: Vec<String> = stmt
+                .query_map(params![now_str], |r| r.get::<_, String>(0))?
+                .filter_map(std::result::Result::ok)
+                .collect();
+            let mut pages = 0u64;
+            for u in expired {
+                conn.execute("DELETE FROM web_research_fts WHERE url = ?1", params![u])?;
+                pages += conn.execute(
+                    "DELETE FROM web_research_pages WHERE url = ?1",
+                    params![u],
+                )? as u64;
+            }
+            Ok((queries, pages))
+        })
+    }
+
+    pub fn web_research_cache_stats(&self) -> Result<WebResearchCacheStats> {
+        let now_str = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            let cached_queries: i64 =
+                conn.query_row("SELECT COUNT(*) FROM web_search_cache", [], |r| r.get(0))?;
+            let expired_queries: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM web_search_cache WHERE expires_at <= ?1",
+                params![now_str],
+                |r| r.get(0),
+            )?;
+            let cached_pages: i64 =
+                conn.query_row("SELECT COUNT(*) FROM web_research_pages", [], |r| r.get(0))?;
+            let expired_pages: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM web_research_pages WHERE expires_at <= ?1",
+                params![now_str],
+                |r| r.get(0),
+            )?;
+            let cached_chunks: i64 =
+                conn.query_row("SELECT COUNT(*) FROM web_research_chunks", [], |r| r.get(0))?;
+            Ok(WebResearchCacheStats {
+                cached_queries: cached_queries.max(0) as u64,
+                cached_pages: cached_pages.max(0) as u64,
+                cached_chunks: cached_chunks.max(0) as u64,
+                expired_queries: expired_queries.max(0) as u64,
+                expired_pages: expired_pages.max(0) as u64,
+            })
+        })
+    }
+}

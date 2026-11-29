@@ -1,0 +1,1271 @@
+//! Modular `SearchConnector` trait + Tier-0 Structured API & Tier-1 General Web connectors.
+//! Zero hardcoding (every URL/weight comes from `zenko-core`), zero regex, pure `match` dispatch.
+
+use crate::html_md::{decode_html_entities, html_to_plain_text};
+use crate::web::verify_url_safe;
+use crate::web_search::{
+    parse_brave_json, parse_duckduckgo_html, parse_searxng_json, parse_tavily_json,
+};
+use crate::zsearch::extract::read_capped_bytes;
+use crate::zsearch::xml_fsm::{parse_atom_entries, parse_rss_items};
+use async_trait::async_trait;
+use reqwest::Client;
+use serde_json::{Value, json};
+use zenko_core::{
+    DEFAULT_WEB_FETCH_USER_AGENT, Result, WEB_SEARCH_BRAVE_URL, WEB_SEARCH_DDG_URL,
+    WEB_SEARCH_MAX_BYTES, WEB_SEARCH_TAVILY_URL, WebSearchConfig, WebSearchResultItem,
+    ZSEARCH_API_USER_AGENT, ZSEARCH_ARXIV_API_URL, ZSEARCH_BING_NEWS_RSS_URL,
+    ZSEARCH_CODE_API_STOPWORDS, ZSEARCH_CRATES_IO_URL, ZSEARCH_CRATES_PAGE_BASE,
+    ZSEARCH_CROSSREF_URL, ZSEARCH_DDG_LITE_URL, ZSEARCH_FINANCE_API_STOPWORDS,
+    ZSEARCH_GITHUB_REPOS_URL, ZSEARCH_GOOGLE_NEWS_RSS_URL, ZSEARCH_HN_ALGOLIA_URL,
+    ZSEARCH_HN_ITEM_BASE, ZSEARCH_NPM_SEARCH_URL, ZSEARCH_SCIENCE_API_STOPWORDS,
+    ZSEARCH_STACKEXCHANGE_URL, ZSEARCH_WIKIPEDIA_API_URL, ZSEARCH_WIKIPEDIA_PAGE_BASE,
+    ZSEARCH_YAHOO_FINANCE_CHART_URL, ZSEARCH_YAHOO_FINANCE_QUOTE_BASE,
+    ZSEARCH_YAHOO_FINANCE_SEARCH_URL, ZenkoError,
+};
+
+#[derive(Debug, Clone)]
+pub struct SearchQueryCtx {
+    pub query: String,
+    pub domain_scoped_query: String,
+    pub limit: usize,
+    pub recency: Option<&'static str>,
+    pub allowed_domains: Vec<String>,
+    pub blocked_domains: Vec<String>,
+    pub config: WebSearchConfig,
+    pub tavily_key: Option<String>,
+    pub brave_key: Option<String>,
+}
+
+#[async_trait]
+pub trait SearchConnector: Send + Sync {
+    fn id(&self) -> &'static str;
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>>;
+}
+
+/// Pure `match` connector dispatcher — zero `if/else` ladders, zero dynamic string hacks.
+pub fn resolve_connector(engine_id: &str) -> Option<Box<dyn SearchConnector>> {
+    match engine_id {
+        "duckduckgo" => Some(Box::new(DuckDuckGoConnector)),
+        "wikipedia" => Some(Box::new(WikipediaConnector)),
+        "github" => Some(Box::new(GitHubConnector)),
+        "crates_io" => Some(Box::new(CratesIoConnector)),
+        "npm" => Some(Box::new(NpmConnector)),
+        "stackexchange" => Some(Box::new(StackExchangeConnector)),
+        "arxiv" => Some(Box::new(ArxivConnector)),
+        "crossref" => Some(Box::new(CrossRefConnector)),
+        "hackernews" => Some(Box::new(HackerNewsConnector)),
+        "google_news" => Some(Box::new(GoogleNewsRssConnector)),
+        "bing_news" => Some(Box::new(BingNewsRssConnector)),
+        "yahoo_finance" => Some(Box::new(YahooFinanceConnector)),
+        "searxng" => Some(Box::new(SearxngConnector)),
+        "tavily" => Some(Box::new(TavilyConnector)),
+        "brave" => Some(Box::new(BraveConnector)),
+        _ => None,
+    }
+}
+
+// ─── 1. DuckDuckGo (HTML FSM + Lite Fallback, zero-key) ─────────────────────
+
+struct DuckDuckGoConnector;
+
+#[async_trait]
+impl SearchConnector for DuckDuckGoConnector {
+    fn id(&self) -> &'static str {
+        "duckduckgo"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let df = match ctx.recency {
+            Some("day") => "d",
+            Some("week") => "w",
+            Some("month") => "m",
+            Some("year") => "y",
+            _ => "",
+        };
+        let resp = client
+            .post(WEB_SEARCH_DDG_URL)
+            .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
+            .form(&[
+                ("q", ctx.domain_scoped_query.as_str()),
+                ("b", ""),
+                ("kl", ""),
+                ("df", df),
+            ])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("duckduckgo request failed: {e}")))?;
+
+        if resp.status().is_success() {
+            let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+            let html = String::from_utf8_lossy(&bytes);
+            let items = parse_duckduckgo_html(&html, ctx.limit);
+            if !items.is_empty() {
+                return Ok(items);
+            }
+        }
+
+        // Secondary zero-key fallback: DuckDuckGo Lite HTML
+        let lite_resp = client
+            .post(ZSEARCH_DDG_LITE_URL)
+            .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
+            .form(&[("q", ctx.domain_scoped_query.as_str()), ("df", df)])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("duckduckgo lite failed: {e}")))?;
+        if !lite_resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!(
+                "duckduckgo returned HTTP {}",
+                lite_resp.status()
+            )));
+        }
+        let lite_bytes = read_capped_bytes(lite_resp, WEB_SEARCH_MAX_BYTES).await?;
+        let lite_html = String::from_utf8_lossy(&lite_bytes);
+        Ok(parse_ddg_lite_html(&lite_html, ctx.limit))
+    }
+}
+
+/// Deterministic zero-regex parser for DuckDuckGo Lite table markup (`result-link` / `result-snippet`).
+pub fn parse_ddg_lite_html(html: &str, limit: usize) -> Vec<WebSearchResultItem> {
+    let mut results: Vec<WebSearchResultItem> = Vec::new();
+    let mut cursor = 0usize;
+    let lower = html.to_ascii_lowercase();
+
+    while results.len() < limit {
+        let Some(rel_class) = lower[cursor..].find("result-link") else {
+            break;
+        };
+        let pos = cursor + rel_class;
+        let tag_start = html[..pos].rfind('<').unwrap_or(pos);
+        let Some(tag_end_rel) = html[tag_start..].find('>') else {
+            break;
+        };
+        let tag_end = tag_start + tag_end_rel;
+        let open_tag = &html[tag_start..=tag_end];
+        let href = extract_attr_ci(open_tag, "href").unwrap_or_default();
+        let Some(close_a_rel) = lower[tag_end..].find("</a>") else {
+            cursor = tag_end + 1;
+            continue;
+        };
+        let title_raw = &html[tag_end + 1..tag_end + close_a_rel];
+        let title = collapse_ws(&html_to_plain_text(title_raw));
+        let url = unwrap_ddg_href(&decode_html_entities(&href));
+        cursor = tag_end + close_a_rel + 4;
+
+        let mut snippet = String::new();
+        let lookahead_end = html.len().min(cursor + 1_600);
+        if let Some(snip_rel) = lower[cursor..lookahead_end].find("result-snippet") {
+            let s_pos = cursor + snip_rel;
+            if let Some(gt) = html[s_pos..].find('>')
+                && let Some(td_end) = lower[s_pos + gt..].find("</td>")
+            {
+                let raw_snip = &html[s_pos + gt + 1..s_pos + gt + td_end];
+                snippet = collapse_ws(&html_to_plain_text(raw_snip));
+            }
+        }
+
+        if !title.is_empty() && (url.starts_with("http://") || url.starts_with("https://")) {
+            results.push(WebSearchResultItem::basic(
+                title,
+                url,
+                snippet,
+                Some("duckduckgo".into()),
+            ));
+        }
+    }
+    results
+}
+
+// ─── 2. Wikipedia MediaWiki Search API (JSON, zero-key) ─────────────────────
+
+struct WikipediaConnector;
+
+#[async_trait]
+impl SearchConnector for WikipediaConnector {
+    fn id(&self) -> &'static str {
+        "wikipedia"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let lim_str = ctx.limit.min(10).to_string();
+        let resp = client
+            .get(ZSEARCH_WIKIPEDIA_API_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .header("Accept", "application/json")
+            .query(&[
+                ("action", "query"),
+                ("list", "search"),
+                ("srsearch", ctx.query.as_str()),
+                ("srlimit", lim_str.as_str()),
+                ("format", "json"),
+                ("utf8", "1"),
+            ])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("wikipedia failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!("wikipedia HTTP {}", resp.status())));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_wikipedia_json(&payload, ctx.limit))
+    }
+}
+
+pub fn parse_wikipedia_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    payload
+        .get("query")
+        .and_then(|q| q.get("search"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let title = item.get("title").and_then(Value::as_str)?.trim();
+                    if title.is_empty() {
+                        return None;
+                    }
+                    let slug = title.replace(' ', "_");
+                    let url = format!("{ZSEARCH_WIKIPEDIA_PAGE_BASE}{}", percent_encode_segment(&slug));
+                    let raw_snip = item.get("snippet").and_then(Value::as_str).unwrap_or("");
+                    let snippet = collapse_ws(&html_to_plain_text(raw_snip));
+                    let mut entry = WebSearchResultItem::basic(
+                        title,
+                        url,
+                        snippet,
+                        Some("wikipedia".into()),
+                    );
+                    entry.published = item
+                        .get("timestamp")
+                        .and_then(Value::as_str)
+                        .map(String::from);
+                    Some(entry)
+                })
+                .take(limit)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ─── 3. GitHub Repositories Search API (JSON, zero-key) ─────────────────────
+
+struct GitHubConnector;
+
+#[async_trait]
+impl SearchConnector for GitHubConnector {
+    fn id(&self) -> &'static str {
+        "github"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let per_page = ctx.limit.min(10).to_string();
+        let clean_q = strip_api_stopwords(&ctx.query, ZSEARCH_CODE_API_STOPWORDS, 4);
+        let resp = client
+            .get(ZSEARCH_GITHUB_REPOS_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .header("Accept", "application/vnd.github+json")
+            .query(&[
+                ("q", clean_q.as_str()),
+                ("per_page", per_page.as_str()),
+                ("sort", "stars"),
+            ])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("github failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!("github HTTP {}", resp.status())));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_github_json(&payload, ctx.limit))
+    }
+}
+
+pub fn parse_github_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    payload
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let full_name = item.get("full_name").and_then(Value::as_str)?.trim();
+                    let url = item.get("html_url").and_then(Value::as_str)?.trim();
+                    let desc = item
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let stars = item.get("stargazers_count").and_then(Value::as_u64).unwrap_or(0);
+                    let lang = item.get("language").and_then(Value::as_str).unwrap_or("");
+                    let meta = match lang.is_empty() {
+                        true => format!("★{stars}"),
+                        false => format!("★{stars} · {lang}"),
+                    };
+                    let snippet = match desc.is_empty() {
+                        true => meta,
+                        false => format!("{meta} — {desc}"),
+                    };
+                    let mut entry =
+                        WebSearchResultItem::basic(full_name, url, snippet, Some("github".into()));
+                    entry.published = item
+                        .get("pushed_at")
+                        .or_else(|| item.get("updated_at"))
+                        .and_then(Value::as_str)
+                        .map(|s| s.chars().take(10).collect());
+                    Some(entry)
+                })
+                .take(limit)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ─── 4. crates.io API (JSON, zero-key) ──────────────────────────────────────
+
+struct CratesIoConnector;
+
+#[async_trait]
+impl SearchConnector for CratesIoConnector {
+    fn id(&self) -> &'static str {
+        "crates_io"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let per_page = ctx.limit.min(8).to_string();
+        let clean_q = strip_api_stopwords(&ctx.query, ZSEARCH_CODE_API_STOPWORDS, 3);
+        let resp = client
+            .get(ZSEARCH_CRATES_IO_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .header("Accept", "application/json")
+            .query(&[
+                ("q", clean_q.as_str()),
+                ("per_page", per_page.as_str()),
+                ("sort", "downloads"),
+            ])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("crates.io failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!("crates.io HTTP {}", resp.status())));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_crates_io_json(&payload, ctx.limit))
+    }
+}
+
+pub fn parse_crates_io_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    payload
+        .get("crates")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let name = item.get("name").and_then(Value::as_str)?.trim();
+                    let version = item
+                        .get("max_stable_version")
+                        .or_else(|| item.get("newest_version"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("0.0.0");
+                    let desc = item
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let downloads = item.get("downloads").and_then(Value::as_u64).unwrap_or(0);
+                    let url = format!("{ZSEARCH_CRATES_PAGE_BASE}{name}");
+                    let snippet = format!("v{version} · {downloads} downloads — {desc}");
+                    let mut entry = WebSearchResultItem::basic(
+                        format!("{name} ({version}) — crates.io"),
+                        url,
+                        snippet,
+                        Some("crates_io".into()),
+                    );
+                    entry.published = item
+                        .get("updated_at")
+                        .and_then(Value::as_str)
+                        .map(|s| s.chars().take(10).collect());
+                    Some(entry)
+                })
+                .take(limit)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ─── 5. npm Registry Search API (JSON, zero-key) ────────────────────────────
+
+struct NpmConnector;
+
+#[async_trait]
+impl SearchConnector for NpmConnector {
+    fn id(&self) -> &'static str {
+        "npm"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let size = ctx.limit.min(8).to_string();
+        let clean_q = strip_api_stopwords(&ctx.query, ZSEARCH_CODE_API_STOPWORDS, 3);
+        let resp = client
+            .get(ZSEARCH_NPM_SEARCH_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .header("Accept", "application/json")
+            .query(&[("text", clean_q.as_str()), ("size", size.as_str())])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("npm failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!("npm HTTP {}", resp.status())));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_npm_json(&payload, ctx.limit))
+    }
+}
+
+pub fn parse_npm_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    payload
+        .get("objects")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|obj| {
+                    let pkg = obj.get("package")?;
+                    let name = pkg.get("name").and_then(Value::as_str)?.trim();
+                    let version = pkg.get("version").and_then(Value::as_str).unwrap_or("");
+                    let desc = pkg.get("description").and_then(Value::as_str).unwrap_or("").trim();
+                    let url = pkg
+                        .get("links")
+                        .and_then(|l| l.get("npm"))
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("https://www.npmjs.com/package/{name}"));
+                    let mut entry = WebSearchResultItem::basic(
+                        format!("{name} ({version}) — npm"),
+                        url,
+                        desc,
+                        Some("npm".into()),
+                    );
+                    entry.published = pkg
+                        .get("date")
+                        .and_then(Value::as_str)
+                        .map(|s| s.chars().take(10).collect());
+                    Some(entry)
+                })
+                .take(limit)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ─── 6. StackExchange / StackOverflow Search API (JSON, zero-key) ───────────
+
+struct StackExchangeConnector;
+
+#[async_trait]
+impl SearchConnector for StackExchangeConnector {
+    fn id(&self) -> &'static str {
+        "stackexchange"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let pagesize = ctx.limit.min(8).to_string();
+        let resp = client
+            .get(ZSEARCH_STACKEXCHANGE_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .header("Accept", "application/json")
+            .query(&[
+                ("order", "desc"),
+                ("sort", "relevance"),
+                ("q", ctx.query.as_str()),
+                ("site", "stackoverflow"),
+                ("pagesize", pagesize.as_str()),
+            ])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("stackexchange failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!(
+                "stackexchange HTTP {}",
+                resp.status()
+            )));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_stackexchange_json(&payload, ctx.limit))
+    }
+}
+
+pub fn parse_stackexchange_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    payload
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let title = decode_html_entities(item.get("title").and_then(Value::as_str)?);
+                    let url = item.get("link").and_then(Value::as_str)?.trim();
+                    let score = item.get("score").and_then(Value::as_i64).unwrap_or(0);
+                    let answers = item.get("answer_count").and_then(Value::as_u64).unwrap_or(0);
+                    let answered = item
+                        .get("is_answered")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let tags: Vec<&str> = item
+                        .get("tags")
+                        .and_then(Value::as_array)
+                        .map(|t| t.iter().filter_map(Value::as_str).take(5).collect())
+                        .unwrap_or_default();
+                    let status = match answered {
+                        true => "answered",
+                        false => "open",
+                    };
+                    let snippet = format!(
+                        "score={score}, answers={answers} ({status}) [{}]",
+                        tags.join(", ")
+                    );
+                    Some(WebSearchResultItem::basic(
+                        title,
+                        url,
+                        snippet,
+                        Some("stackexchange".into()),
+                    ))
+                })
+                .take(limit)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ─── 7. arXiv Atom API (XML FSM, zero-key) ──────────────────────────────────
+
+struct ArxivConnector;
+
+#[async_trait]
+impl SearchConnector for ArxivConnector {
+    fn id(&self) -> &'static str {
+        "arxiv"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let max_results = ctx.limit.min(8).to_string();
+        let clean_q = strip_api_stopwords(&ctx.query, ZSEARCH_SCIENCE_API_STOPWORDS, 5);
+        let terms: Vec<String> = clean_q
+            .split_whitespace()
+            .filter(|w| w.len() >= 2)
+            .map(|w| format!("all:{w}"))
+            .collect();
+        let search_query = match terms.is_empty() {
+            true => format!("all:{}", ctx.query),
+            false => terms.join(" AND "),
+        };
+        let resp = client
+            .get(ZSEARCH_ARXIV_API_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .query(&[
+                ("search_query", search_query.as_str()),
+                ("start", "0"),
+                ("max_results", max_results.as_str()),
+                ("sortBy", "relevance"),
+                ("sortOrder", "descending"),
+            ])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("arxiv failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!("arxiv HTTP {}", resp.status())));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let xml = String::from_utf8_lossy(&bytes);
+        let entries = parse_atom_entries(&xml, ctx.limit.saturating_add(3));
+        Ok(entries
+            .into_iter()
+            .filter(|e| !e.title.to_ascii_lowercase().contains("paper has been withdrawn"))
+            .take(ctx.limit)
+            .map(|e| {
+                let by = match e.authors.is_empty() {
+                    true => String::new(),
+                    false => format!("By {} — ", e.authors.join(", ")),
+                };
+                let mut item = WebSearchResultItem::basic(
+                    e.title,
+                    e.link,
+                    format!("{by}{}", e.summary),
+                    Some("arxiv".into()),
+                );
+                item.published = e.published.map(|p| p.chars().take(10).collect());
+                item
+            })
+            .collect())
+    }
+}
+
+// ─── 8. CrossRef Works API (JSON, zero-key) ─────────────────────────────────
+
+struct CrossRefConnector;
+
+#[async_trait]
+impl SearchConnector for CrossRefConnector {
+    fn id(&self) -> &'static str {
+        "crossref"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let rows = ctx.limit.min(8).to_string();
+        let resp = client
+            .get(ZSEARCH_CROSSREF_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .header("Accept", "application/json")
+            .query(&[("query", ctx.query.as_str()), ("rows", rows.as_str())])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("crossref failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!("crossref HTTP {}", resp.status())));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_crossref_json(&payload, ctx.limit))
+    }
+}
+
+pub fn parse_crossref_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    payload
+        .get("message")
+        .and_then(|m| m.get("items"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let title = item
+                        .get("title")
+                        .and_then(Value::as_array)
+                        .and_then(|t| t.first())
+                        .and_then(Value::as_str)?
+                        .trim();
+                    let url = item
+                        .get("URL")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                        .or_else(|| {
+                            item.get("DOI")
+                                .and_then(Value::as_str)
+                                .map(|d| format!("https://doi.org/{d}"))
+                        })?;
+                    let journal = item
+                        .get("container-title")
+                        .and_then(Value::as_array)
+                        .and_then(|c| c.first())
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let year = item
+                        .get("published")
+                        .or_else(|| item.get("created"))
+                        .and_then(|p| p.get("date-parts"))
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .and_then(Value::as_array)
+                        .and_then(|parts| parts.first())
+                        .and_then(Value::as_i64)
+                        .map(|y| y.to_string());
+                    let cites = item
+                        .get("is-referenced-by-count")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let snippet = match journal.is_empty() {
+                        true => format!("Peer-reviewed DOI · {cites} citations"),
+                        false => format!("{journal} · {cites} citations"),
+                    };
+                    let mut entry =
+                        WebSearchResultItem::basic(title, url, snippet, Some("crossref".into()));
+                    entry.published = year;
+                    Some(entry)
+                })
+                .take(limit)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ─── 9. Hacker News Algolia API (JSON, zero-key) ────────────────────────────
+
+struct HackerNewsConnector;
+
+#[async_trait]
+impl SearchConnector for HackerNewsConnector {
+    fn id(&self) -> &'static str {
+        "hackernews"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let hits = ctx.limit.min(10).to_string();
+        let resp = client
+            .get(ZSEARCH_HN_ALGOLIA_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .header("Accept", "application/json")
+            .query(&[
+                ("query", ctx.query.as_str()),
+                ("tags", "story"),
+                ("hitsPerPage", hits.as_str()),
+            ])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("hackernews failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!("hackernews HTTP {}", resp.status())));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_hackernews_json(&payload, ctx.limit))
+    }
+}
+
+pub fn parse_hackernews_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    payload
+        .get("hits")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|hit| {
+                    let title = hit.get("title").and_then(Value::as_str)?.trim();
+                    if title.is_empty() {
+                        return None;
+                    }
+                    let obj_id = hit.get("objectID").and_then(Value::as_str).unwrap_or("");
+                    let url = hit
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("{ZSEARCH_HN_ITEM_BASE}{obj_id}"));
+                    let points = hit.get("points").and_then(Value::as_u64).unwrap_or(0);
+                    let comments = hit.get("num_comments").and_then(Value::as_u64).unwrap_or(0);
+                    let snippet = format!("HN: {points} points, {comments} comments");
+                    let mut entry =
+                        WebSearchResultItem::basic(title, url, snippet, Some("hackernews".into()));
+                    entry.published = hit
+                        .get("created_at")
+                        .and_then(Value::as_str)
+                        .map(|s| s.chars().take(10).collect());
+                    Some(entry)
+                })
+                .take(limit)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ─── 10. Google News RSS (XML FSM, zero-key) ────────────────────────────────
+
+struct GoogleNewsRssConnector;
+
+#[async_trait]
+impl SearchConnector for GoogleNewsRssConnector {
+    fn id(&self) -> &'static str {
+        "google_news"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let q = match ctx.recency {
+            Some("day") => format!("{} when:1d", ctx.query),
+            Some("week") => format!("{} when:7d", ctx.query),
+            Some("month") => format!("{} when:30d", ctx.query),
+            Some("year") => format!("{} when:1y", ctx.query),
+            _ => ctx.query.clone(),
+        };
+        let resp = client
+            .get(ZSEARCH_GOOGLE_NEWS_RSS_URL)
+            .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
+            .query(&[
+                ("q", q.as_str()),
+                ("hl", "en-US"),
+                ("gl", "US"),
+                ("ceid", "US:en"),
+            ])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("google_news failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!(
+                "google_news HTTP {}",
+                resp.status()
+            )));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let xml = String::from_utf8_lossy(&bytes);
+        Ok(parse_rss_items(&xml, ctx.limit)
+            .into_iter()
+            .map(|e| {
+                let snip = match (&e.source_name, e.summary.is_empty()) {
+                    (Some(src), true) => format!("Source: {src}"),
+                    (Some(src), false) => format!("{src} — {}", e.summary),
+                    (None, _) => e.summary,
+                };
+                let mut item =
+                    WebSearchResultItem::basic(e.title, e.link, snip, Some("google_news".into()));
+                item.published = e.published;
+                item
+            })
+            .collect())
+    }
+}
+
+// ─── 11. Bing News RSS (XML FSM + Direct URL Unwrap, zero-key) ──────────────
+
+struct BingNewsRssConnector;
+
+#[async_trait]
+impl SearchConnector for BingNewsRssConnector {
+    fn id(&self) -> &'static str {
+        "bing_news"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let resp = client
+            .get(ZSEARCH_BING_NEWS_RSS_URL)
+            .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
+            .query(&[("q", ctx.query.as_str()), ("format", "rss")])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("bing_news failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!("bing_news HTTP {}", resp.status())));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let xml = String::from_utf8_lossy(&bytes);
+        Ok(parse_rss_items(&xml, ctx.limit)
+            .into_iter()
+            .map(|e| {
+                let snip = match (&e.source_name, e.summary.is_empty()) {
+                    (Some(src), true) => format!("Source: {src}"),
+                    (Some(src), false) => format!("{src} — {}", e.summary),
+                    (None, _) => e.summary,
+                };
+                let mut item =
+                    WebSearchResultItem::basic(e.title, e.link, snip, Some("bing_news".into()));
+                item.published = e.published;
+                item
+            })
+            .collect())
+    }
+}
+
+// ─── 12. Yahoo Finance Live Quotes + Chart + News (JSON, zero-key) ──────────
+
+struct YahooFinanceConnector;
+
+#[async_trait]
+impl SearchConnector for YahooFinanceConnector {
+    fn id(&self) -> &'static str {
+        "yahoo_finance"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let clean_q = clean_finance_query(&ctx.query);
+        let mut payload = fetch_yahoo_search_payload(client, &clean_q).await?;
+        let has_quotes = payload
+            .get("quotes")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        if !has_quotes
+            && let Some(first_token) = clean_q.split_whitespace().next()
+            && first_token != clean_q
+            && let Ok(fallback_payload) = fetch_yahoo_search_payload(client, first_token).await
+        {
+            payload = fallback_payload;
+        }
+        let mut results = parse_yahoo_finance_json(&payload, ctx.limit);
+
+        // Enrich top matched equity symbol with live Yahoo Chart quote metadata (price, 52W range, % change)
+        if let Some(top_symbol) = extract_top_yahoo_symbol(&payload, &ctx.query)
+            && let Ok(Some(live_summary)) = fetch_yahoo_chart_quote(client, &top_symbol).await
+            && let Some(first) = results.first_mut()
+        {
+            first.snippet = match first.snippet.is_empty() {
+                true => live_summary,
+                false => format!("{live_summary} | {}", first.snippet),
+            };
+        }
+        Ok(results)
+    }
+}
+
+async fn fetch_yahoo_search_payload(client: &Client, query: &str) -> Result<Value> {
+    let resp = client
+        .get(ZSEARCH_YAHOO_FINANCE_SEARCH_URL)
+        .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
+        .header("Accept", "application/json")
+        .query(&[
+            ("q", query),
+            ("quotesCount", "5"),
+            ("newsCount", "6"),
+            ("enableFuzzyQuery", "true"),
+        ])
+        .send()
+        .await
+        .map_err(|e| ZenkoError::Tool(format!("yahoo_finance failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(ZenkoError::Tool(format!(
+            "yahoo_finance HTTP {}",
+            resp.status()
+        )));
+    }
+    let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn strip_api_stopwords(raw: &str, stopwords: &[&str], max_terms: usize) -> String {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut filtered: Vec<&str> = Vec::new();
+    for w in raw.split_whitespace() {
+        let clean = w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+        let lw = clean.to_ascii_lowercase();
+        if lw.is_empty() || stopwords.contains(&lw.as_str()) {
+            continue;
+        }
+        if seen.insert(lw) {
+            filtered.push(clean);
+            if filtered.len() >= max_terms.max(1) {
+                break;
+            }
+        }
+    }
+    match filtered.is_empty() {
+        true => raw.trim().to_string(),
+        false => filtered.join(" "),
+    }
+}
+
+fn clean_finance_query(raw: &str) -> String {
+    strip_api_stopwords(raw, ZSEARCH_FINANCE_API_STOPWORDS, 4)
+}
+
+fn extract_top_yahoo_symbol(payload: &Value, original_query: &str) -> Option<String> {
+    let quotes = payload.get("quotes")?.as_array()?;
+    let lower_q = original_query.to_ascii_lowercase();
+    let prefer_india = lower_q.contains("india") || lower_q.contains("nse") || lower_q.contains("bse");
+    if prefer_india
+        && let Some(sym) = quotes.iter().find_map(|q| {
+            let s = q.get("symbol").and_then(Value::as_str)?;
+            match s.ends_with(".NS") || s.ends_with(".BO") {
+                true => Some(s.to_string()),
+                false => None,
+            }
+        })
+    {
+        return Some(sym);
+    }
+    quotes
+        .iter()
+        .find_map(|q| q.get("symbol").and_then(Value::as_str).map(String::from))
+}
+
+async fn fetch_yahoo_chart_quote(client: &Client, symbol: &str) -> Result<Option<String>> {
+    let url = format!("{ZSEARCH_YAHOO_FINANCE_CHART_URL}/{symbol}");
+    let resp = client
+        .get(&url)
+        .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
+        .header("Accept", "application/json")
+        .query(&[("range", "1d"), ("interval", "1d")])
+        .send()
+        .await
+        .map_err(|e| ZenkoError::Tool(format!("yahoo chart failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let bytes = read_capped_bytes(resp, 128 * 1024).await?;
+    let payload: Value = serde_json::from_slice(&bytes)?;
+    Ok(parse_yahoo_chart_meta(&payload))
+}
+
+pub fn parse_yahoo_chart_meta(payload: &Value) -> Option<String> {
+    let meta = payload
+        .get("chart")?
+        .get("result")?
+        .as_array()?
+        .first()?
+        .get("meta")?;
+    let price = meta.get("regularMarketPrice").and_then(Value::as_f64)?;
+    let currency = meta.get("currency").and_then(Value::as_str).unwrap_or("");
+    let exchange = meta.get("exchangeName").and_then(Value::as_str).unwrap_or("");
+    let prev = meta
+        .get("regularMarketPreviousClose")
+        .or_else(|| meta.get("previousClose"))
+        .or_else(|| meta.get("chartPreviousClose"))
+        .and_then(Value::as_f64);
+    let hi52 = meta.get("fiftyTwoWeekHigh").and_then(Value::as_f64);
+    let lo52 = meta.get("fiftyTwoWeekLow").and_then(Value::as_f64);
+
+    let mut parts = vec![format!("Price: {currency} {price:.2} ({exchange})")];
+    if let Some(p) = prev
+        && p > 0.0
+    {
+        let diff = price - p;
+        let pct = (diff / p) * 100.0;
+        let sign = match diff >= 0.0 {
+            true => "+",
+            false => "",
+        };
+        parts.push(format!("Change: {sign}{diff:.2} ({sign}{pct:.2}%)"));
+    }
+    if let (Some(lo), Some(hi)) = (lo52, hi52) {
+        parts.push(format!("52W: {lo:.2}–{hi:.2}"));
+    }
+    Some(parts.join(" · "))
+}
+
+pub fn parse_yahoo_finance_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    let mut out = Vec::new();
+    if let Some(quotes) = payload.get("quotes").and_then(Value::as_array) {
+        // Deduplicate dual-listed equities (e.g. CUPID.NS + CUPID.BO) by company name so
+        // `read_top` covers BOTH the primary exchange quote AND live financial news!
+        let mut seen_companies: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for q in quotes {
+            if out.len() >= 2 {
+                break;
+            }
+            let Some(symbol) = q.get("symbol").and_then(Value::as_str) else {
+                continue;
+            };
+            let name = q
+                .get("longname")
+                .or_else(|| q.get("shortname"))
+                .and_then(Value::as_str)
+                .unwrap_or(symbol);
+            let company_key = name.trim().to_ascii_lowercase();
+            if !seen_companies.insert(company_key) {
+                continue;
+            }
+            let exch = q
+                .get("exchDisp")
+                .or_else(|| q.get("exchange"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let sector = q.get("sectorDisp").or_else(|| q.get("sector")).and_then(Value::as_str).unwrap_or("");
+            let industry = q.get("industryDisp").or_else(|| q.get("industry")).and_then(Value::as_str).unwrap_or("");
+            let snippet = [exch, sector, industry]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let url = format!("{ZSEARCH_YAHOO_FINANCE_QUOTE_BASE}{symbol}/");
+            out.push(WebSearchResultItem::basic(
+                format!("{name} ({symbol})"),
+                url,
+                snippet,
+                Some("yahoo_finance".into()),
+            ));
+        }
+    }
+    if let Some(news) = payload.get("news").and_then(Value::as_array) {
+        for n in news {
+            if out.len() >= limit {
+                break;
+            }
+            let Some(title) = n.get("title").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(url) = n.get("link").and_then(Value::as_str) else {
+                continue;
+            };
+            let pub_name = n.get("publisher").and_then(Value::as_str).unwrap_or("Yahoo Finance");
+            out.push(WebSearchResultItem::basic(
+                title,
+                url,
+                format!("Publisher: {pub_name}"),
+                Some("yahoo_finance".into()),
+            ));
+        }
+    }
+    out.truncate(limit);
+    out
+}
+
+// ─── 13-15. Optional Keyed / Self-Hosted Connectors (SearXNG, Tavily, Brave) ─
+
+struct SearxngConnector;
+
+#[async_trait]
+impl SearchConnector for SearxngConnector {
+    fn id(&self) -> &'static str {
+        "searxng"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let base = ctx.config.searxng_url.trim().trim_end_matches('/');
+        if base.is_empty() {
+            return Err(ZenkoError::Config("searxng_url is empty".into()));
+        }
+        let endpoint = format!("{base}/search");
+        if !ctx.config.allow_private_searxng {
+            verify_url_safe(&endpoint).await?;
+        }
+        let mut params: Vec<(&str, &str)> = vec![
+            ("q", ctx.domain_scoped_query.as_str()),
+            ("format", "json"),
+        ];
+        if let Some(tr) = ctx.recency {
+            params.push(("time_range", tr));
+        }
+        let resp = client
+            .get(&endpoint)
+            .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
+            .query(&params)
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("searxng failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!("searxng HTTP {}", resp.status())));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_searxng_json(&payload, ctx.limit))
+    }
+}
+
+struct TavilyConnector;
+
+#[async_trait]
+impl SearchConnector for TavilyConnector {
+    fn id(&self) -> &'static str {
+        "tavily"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let key = ctx
+            .tavily_key
+            .as_deref()
+            .filter(|k| !k.trim().is_empty())
+            .ok_or_else(|| ZenkoError::Config("missing Tavily API key".into()))?;
+        let mut body = json!({
+            "api_key": key,
+            "query": ctx.query,
+            "max_results": ctx.limit,
+            "include_answer": false
+        });
+        if !ctx.allowed_domains.is_empty() {
+            body["include_domains"] = json!(ctx.allowed_domains);
+        }
+        if !ctx.blocked_domains.is_empty() {
+            body["exclude_domains"] = json!(ctx.blocked_domains);
+        }
+        if let Some(tr) = ctx.recency {
+            body["time_range"] = json!(tr);
+        }
+        let resp = client
+            .post(WEB_SEARCH_TAVILY_URL)
+            .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("tavily failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!("tavily HTTP {}", resp.status())));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_tavily_json(&payload, ctx.limit))
+    }
+}
+
+struct BraveConnector;
+
+#[async_trait]
+impl SearchConnector for BraveConnector {
+    fn id(&self) -> &'static str {
+        "brave"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let key = ctx
+            .brave_key
+            .as_deref()
+            .filter(|k| !k.trim().is_empty())
+            .ok_or_else(|| ZenkoError::Config("missing Brave API key".into()))?;
+        let count = ctx.limit.to_string();
+        let mut params: Vec<(&str, &str)> = vec![
+            ("q", ctx.domain_scoped_query.as_str()),
+            ("count", count.as_str()),
+        ];
+        if let Some(tr) = ctx.recency {
+            let freshness = match tr {
+                "day" => "pd",
+                "week" => "pw",
+                "month" => "pm",
+                _ => "py",
+            };
+            params.push(("freshness", freshness));
+        }
+        let resp = client
+            .get(WEB_SEARCH_BRAVE_URL)
+            .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
+            .header("Accept", "application/json")
+            .header("X-Subscription-Token", key)
+            .query(&params)
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("brave failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!("brave HTTP {}", resp.status())));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_brave_json(&payload, ctx.limit))
+    }
+}
+
+// ─── Small Deterministic Helpers ────────────────────────────────────────────
+
+fn collapse_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn percent_encode_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'(' | b')') {
+            true => out.push(b as char),
+            false => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn extract_attr_ci(tag: &str, attr: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let needle = format!("{attr}=");
+    let pos = lower.find(&needle)? + needle.len();
+    let rest = tag[pos..].trim_start();
+    match rest.as_bytes().first().copied() {
+        Some(q @ (b'"' | b'\'')) => {
+            let inner = &rest[1..];
+            let end = inner.find(q as char).unwrap_or(inner.len());
+            Some(inner[..end].to_string())
+        }
+        Some(_) => {
+            let end = rest
+                .find(|c: char| c.is_ascii_whitespace() || c == '>')
+                .unwrap_or(rest.len());
+            Some(rest[..end].to_string())
+        }
+        None => None,
+    }
+}
+
+fn unwrap_ddg_href(href: &str) -> String {
+    let trimmed = href.trim();
+    if let Some((_, query)) = trimmed.split_once('?') {
+        for pair in query.split('&') {
+            if let Some(encoded) = pair.strip_prefix("uddg=") {
+                let decoded = crate::zsearch::xml_fsm::percent_decode_url(encoded);
+                if decoded.starts_with("http://") || decoded.starts_with("https://") {
+                    return decoded;
+                }
+            }
+        }
+    }
+    match trimmed.starts_with("//") {
+        true => format!("https:{trimmed}"),
+        false => trimmed.to_string(),
+    }
+}

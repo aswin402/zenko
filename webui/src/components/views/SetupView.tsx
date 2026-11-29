@@ -813,7 +813,7 @@ export function SetupView({
         <div className="grid gap-5 md:grid-cols-2">
           <div className="z-surface-card flex flex-col gap-3">
             <div className="flex items-center justify-between">
-              <strong className="text-[14px]">Web Search (web_search)</strong>
+              <strong className="text-[14px]">ZSearch Native Metasearch (zsearch)</strong>
               <label className="flex cursor-pointer items-center gap-1.5 font-mono text-[11px] text-[var(--muted)]">
                 <input
                   type="checkbox"
@@ -824,6 +824,9 @@ export function SetupView({
                 <span>{searchEnabled ? 'Enabled' : 'Disabled'}</span>
               </label>
             </div>
+            <p className="text-[11.5px] leading-relaxed text-[var(--muted)]">
+              Parallel category-routed metasearch with Weighted RRF, Readability extraction, and zero-RAM SQLite FTS5 recall cache.
+            </p>
             <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
               <span>Backend Cascade</span>
               <ZenkoSelect

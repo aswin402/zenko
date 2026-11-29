@@ -389,6 +389,11 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/lsp/status", get(api::api_lsp_status))
         .route("/api/lsp/stop", post(api::api_lsp_stop))
         .route("/api/web-search", put(api::api_update_web_search))
+        .route("/api/web-search/stats", get(api::api_web_search_stats))
+        .route(
+            "/api/web-search/cache",
+            delete(api::api_clear_web_search_cache),
+        )
         // OpenAI-Compatible Agent-to-Agent API (protected by admin Bearer/cookie auth)
         .route("/v1/models", get(api::api_openai_models))
         .route(

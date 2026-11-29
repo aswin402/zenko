@@ -299,14 +299,26 @@ pub async fn run_debug_tool(
     let (ev_tx, _) = tokio::sync::broadcast::channel(16);
     let jobs = LocalJobSupervisor::new(&data_dir, store.clone(), ev_tx.clone(), None);
     let clarifications = ClarificationHub::new(store.clone(), ev_tx);
+    let vault = Arc::new(zenko_core::SecretVault::open(cfg.vault_path(), cfg.vault_key_path()));
+    let web_search_cfg = Arc::new(std::sync::RwLock::new(cfg.web_search.clone()));
+    let lsp_cfg = Arc::new(std::sync::RwLock::new(cfg.lsp.clone()));
+    let mcp_cfg = Arc::new(std::sync::RwLock::new(cfg.mcp_servers.clone()));
+    let lsp_pool = zenko_tools::lsp::LspPoolManager::new(lsp_cfg);
+    let mcp_clients = zenko_tools::mcp_client::McpClientManager::new(
+        mcp_cfg,
+        store.clone(),
+        vault.clone(),
+        http.clone(),
+    );
     let registry = ToolRegistry::default_suite(
-        http,
-        store,
+        http.clone(),
+        store.clone(),
         snapshots,
         Arc::new(Notify::new()),
         Some(jobs as Arc<dyn JobSupervisor>),
         Some(clarifications as Arc<dyn zenko_core::OrchestratorBridge>),
     );
+    registry.register_phase7_tools(http, store, web_search_cfg, vault, lsp_pool, mcp_clients);
 
     if tool_name == "list" {
         let specs = registry.specs();

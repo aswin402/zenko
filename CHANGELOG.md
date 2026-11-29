@@ -4,6 +4,30 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.63] - 2026-11-30
+
+Introduced **ZSearch (`zsearch` & `zsearch_recall`)** — Zenko's native 100%-Rust, zero-regex, zero-hardcoding parallel metasearch engine with category-routed structured APIs, Weighted Reciprocal Rank Fusion, per-engine circuit breakers, Readability Markdown extraction, BM25 token-budget excerpt packing, and zero-RAM SQLite FTS5 local research caching.
+
+### Added
+- **Declarative ZSearch Registries & Constants (`crates/zenko-core/src/{constants,registry,types,config}.rs`):**
+  - Centralized all engine URLs, RRF/BM25/circuit-breaker/TTL parameters, readability boilerplate skip lists, API stopword tables, `ZSearchCategory` (`auto`, `general`, `it`, `science`, `news`, `finance`, `videos`), `ZSEARCH_ENGINE_REGISTRY` (15 engines), `ZSEARCH_CATEGORY_REGISTRY`, and Tier-1 `ZSEARCH_ENVIRONMENT_POLICY`.
+  - Extended `WebSearchConfig` with backward-compatible defaults (`cache_ttl_secs`, `max_concurrent_engines`, `max_read_pages`, `default_category`) and `ToolAvailabilityContext` with `web_search_enabled` so `zsearch` exposes eagerly when enabled and hides cleanly (0 wasted tokens) when disabled.
+- **Native Parallel Metasearch, RRF Fusion & Extractors (`crates/zenko-tools/src/zsearch/{mod,connectors,fusion,extract,circuit,xml_fsm}.rs`, `crates/zenko-tools/src/html_md.rs`):**
+  - Implemented `SearchConnector` trait + pure `match` dispatch across 15 engines: Tier-0 structured APIs (`wikipedia`, `github`, `crates_io`, `npm`, `stackexchange`, `arxiv`, `crossref`, `hackernews`, `google_news`, `bing_news`, `yahoo_finance` with live Yahoo Chart quotes) + Tier-1 general web engines (`duckduckgo` HTML + Lite fallback, `searxng`, `tavily`, `brave`).
+  - Added deterministic zero-regex XML/RSS/Atom/TimedText parser (`xml_fsm.rs`), URL canonicalization & tracking-param stripping, Weighted Reciprocal Rank Fusion with multi-engine consensus boost (`fusion.rs`), and per-engine health/cooldown circuit breaker (`circuit.rs`).
+  - Added Readability-focused `html_to_readable_markdown` + `strip_html_tags_text_only` (`html_md.rs`), concurrent SSRF-safe `read_top` page reader with `crates.io` JSON+README, GitHub raw `README.md`, and YouTube captions fast-paths, Markdown-header-aware chunking, and Okapi BM25 token-budget excerpt packing (`extract.rs`).
+- **Zero-Idle-RAM SQLite FTS5 Research Cache & Recall (`crates/zenko-memory/src/sqlite/{web_research,mod}.rs`):**
+  - Added idempotent SQLite tables (`web_search_cache`, `web_research_pages`, `web_research_chunks`, and `web_research_fts` with `porter unicode61` tokenizer) reusing Zenko's existing SQLite WAL database for sub-millisecond offline recall via `zsearch_recall` (`search`, `stats`, `delete_source`, `clear`).
+- **Orchestrator, CLI Debug, Read-Less & WebUI Wiring (`crates/zenko-tools/src/{lib,web_search,web}.rs`, `crates/zenko-runtime/src/`, `crates/zenko-cli/src/debug.rs`, `crates/zenko-webui/src/`, `webui/src/`):**
+  - Registered eager `zsearch`, deferred `zsearch_recall`, and backward-compatible `web_search` backed by the shared `ZSearchEngine`; granted `zsearch`/`zsearch_recall` to `explorer`, `architect`, and `researcher` subagent roles; added `ZSEARCH_ENVIRONMENT_POLICY` to Tier-1 prompt snapshots (zero `/commands`).
+  - Added `GET /api/web-search/stats` and `DELETE /api/web-search/cache`, wired `zsearch`/`zsearch_recall` into WebUI smart search cards (`webui/src/lib/elements.ts`) & `SetupView.tsx`, and registered Phase 7/9 tools in `zenko debug tool`.
+
+### Fixed
+- **Prevented `Read-Less` Build-Log Over-Compression on Web Research (`crates/zenko-runtime/src/read_less/mod.rs`, `crates/zenko-core/src/constants.rs`):**
+  - Excluded Markdown web research tools (`zsearch`, `zsearch_recall`, `web_fetch`, `web_search`) from the `build_log` head/tail line dropper so financial tables, citations, and BM25-packed excerpts are never truncated mid-research.
+- **Upgraded `web_fetch` Markdown Extraction (`crates/zenko-tools/src/web.rs`):**
+  - Routed `web_fetch(format="markdown")` through `html_to_readable_markdown` to strip navbars, cookie banners, sidebars, and footers automatically.
+
 ## [0.0.62] - 2026-11-30
 
 Decluttered the prompt composer, moved Model Thinking inside the Select Model menu, moved Streaming ON/OFF to Settings with flexible Chatbox / Right Dock placement, cleaned up Dashboard operations panels, upgraded Tool Latency & Model Spend to interactive ECharts visualizations, expanded custom input cursors to 8 styles, and restructured Appearance Studio into cleanly separated hierarchical sub-components with dedicated live previews.

@@ -32,6 +32,7 @@ pub mod trigram;
 pub mod web;
 pub mod web_search;
 pub mod zpowers_tool;
+pub mod zsearch;
 
 use reqwest::Client;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -117,19 +118,33 @@ impl ToolRegistry {
         reg
     }
 
-    /// Registers Phase 7 runtime-backed engineering, web search, and MCP resource tools (`web_search`, `lsp_tool`, `mcp_resource`).
+    /// Registers Phase 7/9 runtime-backed engineering, ZSearch metasearch (`zsearch`,
+    /// `zsearch_recall`, `web_search`), LSP, and MCP resource tools.
     pub fn register_phase7_tools(
         &self,
         http: Client,
+        store: SqliteStore,
         web_search_cfg: Arc<RwLock<WebSearchConfig>>,
         vault: Arc<SecretVault>,
         lsp_pool: Arc<lsp::LspPoolManager>,
         mcp_clients: Arc<mcp_client::McpClientManager>,
     ) {
-        self.register(Arc::new(web_search::WebSearchTool::new(
+        let zsearch_engine = Arc::new(zsearch::ZSearchEngine::new(
+            http.clone(),
+            web_search_cfg.clone(),
+            vault.clone(),
+            Some(store.clone()),
+        ));
+        self.register(Arc::new(zsearch::ZSearchTool::new(zsearch_engine.clone())));
+        self.register(Arc::new(zsearch::ZSearchRecallTool::new(
+            store,
+            web_search_cfg.clone(),
+        )));
+        self.register(Arc::new(web_search::WebSearchTool::new_with_engine(
             http,
             web_search_cfg,
             vault,
+            zsearch_engine,
         )));
         self.register(Arc::new(lsp::LspTool::new(lsp_pool)));
         self.register(Arc::new(mcp_client::McpResourceTool::new(mcp_clients)));
@@ -331,6 +346,7 @@ impl ToolRegistry {
                 has_mcp_servers: true,
                 has_skills: true,
                 zpowers_enabled: true,
+                web_search_enabled: true,
                 is_subagent: false,
                 read_only: false,
             },
@@ -383,6 +399,7 @@ impl ToolRegistry {
                 has_mcp_servers: true,
                 has_skills: true,
                 zpowers_enabled: true,
+                web_search_enabled: true,
                 is_subagent: false,
                 read_only: false,
             },
@@ -546,6 +563,7 @@ impl ToolRegistry {
                 has_mcp_servers: true,
                 has_skills: true,
                 zpowers_enabled: true,
+                web_search_enabled: true,
                 is_subagent: false,
                 read_only: false,
             },
@@ -872,6 +890,7 @@ mod tests {
             has_mcp_servers: false,
             has_skills: false,
             zpowers_enabled: false,
+            web_search_enabled: true,
             is_subagent: true,
             read_only: true,
         };

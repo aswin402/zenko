@@ -19,9 +19,11 @@ use crate::{
     TOOL_SCRIPT_BLOCK,
     TOOL_SESSION_SEARCH, TOOL_SESSION_TASK, TOOL_SHELL_EXEC, TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW,
     TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_TOOL_SEARCH, TOOL_WEB_FETCH, TOOL_WEB_SEARCH,
-    TOOL_WRITE_FILE, TOOL_ZPOWERS, ToolSet, VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_CUSTOM_PROVIDER,
+    TOOL_WRITE_FILE, TOOL_ZPOWERS, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL, ToolSet,
+    VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_CUSTOM_PROVIDER,
     VAULT_KEY_DEEPSEEK, VAULT_KEY_GEMINI, VAULT_KEY_MINIMAX, VAULT_KEY_OLLAMA, VAULT_KEY_OPENAI,
     VAULT_KEY_OPENROUTER, VAULT_KEY_TAVILY_SEARCH, VAULT_KEY_TELEGRAM, VAULT_KEY_WEBHOOK_SECRET,
+    WEB_SEARCH_BRAVE_URL, WEB_SEARCH_DDG_URL, WEB_SEARCH_TAVILY_URL,
     ZMODE_BALANCED_COMPACTION_RATIO, ZMODE_BALANCED_COMPACTION_WINDOW_CAP,
     ZMODE_BALANCED_MICROCOMPACT_RATIO, ZMODE_BALANCED_P90_MULTIPLIER,
     ZMODE_BALANCED_PRUNE_MIN_PROMPTS, ZMODE_BALANCED_PRUNE_MIN_SESSIONS,
@@ -33,7 +35,11 @@ use crate::{
     ZMODE_LITE_READ_LESS_MIN_BYTES, ZMODE_ULTRA_COMPACTION_RATIO,
     ZMODE_ULTRA_COMPACTION_WINDOW_CAP, ZMODE_ULTRA_MICROCOMPACT_RATIO, ZMODE_ULTRA_P90_MULTIPLIER,
     ZMODE_ULTRA_PRUNE_MIN_PROMPTS, ZMODE_ULTRA_PRUNE_MIN_SESSIONS,
-    ZMODE_ULTRA_READ_LESS_MIN_BYTES,
+    ZMODE_ULTRA_READ_LESS_MIN_BYTES, ZSEARCH_ARXIV_API_URL, ZSEARCH_BING_NEWS_RSS_URL,
+    ZSEARCH_CRATES_IO_URL, ZSEARCH_CROSSREF_URL, ZSEARCH_GITHUB_REPOS_URL,
+    ZSEARCH_GOOGLE_NEWS_RSS_URL, ZSEARCH_HN_ALGOLIA_URL, ZSEARCH_NPM_SEARCH_URL,
+    ZSEARCH_STACKEXCHANGE_URL, ZSEARCH_WIKIPEDIA_API_URL, ZSEARCH_YAHOO_FINANCE_SEARCH_URL,
+    ZSearchCategory,
 };
 use serde::Serialize;
 
@@ -201,8 +207,8 @@ pub const TOOLSET_REGISTRY: &[ToolSetDescriptor] = &[
     ToolSetDescriptor {
         id: ToolSet::Web,
         slug: "web",
-        label: "Web Search & Fetch",
-        description: "Pluggable web search providers and SSRF-hardened web page fetching",
+        label: "ZSearch & Web Research",
+        description: "Native parallel metasearch (zsearch), SQLite FTS5 research recall (zsearch_recall), web_search compatibility, and SSRF-hardened web page fetching",
     },
     ToolSetDescriptor {
         id: ToolSet::Memory,
@@ -299,6 +305,8 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_LSP,
             TOOL_WEB_FETCH,
             TOOL_WEB_SEARCH,
+            TOOL_ZSEARCH,
+            TOOL_ZSEARCH_RECALL,
             TOOL_MEMORY,
             TOOL_PROJECT_BRAIN,
             TOOL_KNOWLEDGE_CATALOG,
@@ -347,6 +355,8 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_LSP,
             TOOL_WEB_FETCH,
             TOOL_WEB_SEARCH,
+            TOOL_ZSEARCH,
+            TOOL_ZSEARCH_RECALL,
             TOOL_MEMORY,
             TOOL_PROJECT_BRAIN,
             TOOL_KNOWLEDGE_CATALOG,
@@ -437,6 +447,8 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_AGENT_WORKTREE,
             TOOL_WEB_FETCH,
             TOOL_WEB_SEARCH,
+            TOOL_ZSEARCH,
+            TOOL_ZSEARCH_RECALL,
         ],
         system_addendum: "You are a fast Zenko Drafter subagent for mechanical code, test scaffolds, DTOs, fixtures, and repetitive edits following referenced sibling patterns. Read only the specified reference files, write clean code directly to disk with zero markdown fence wrappers inside files, never invoke shell or network tools, and return a terse list of written paths with line counts.",
     },
@@ -526,6 +538,8 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
         read_only: true,
         can_spawn_children: false,
         allowed_tools: &[
+            TOOL_ZSEARCH,
+            TOOL_ZSEARCH_RECALL,
             TOOL_WEB_SEARCH,
             TOOL_WEB_FETCH,
             TOOL_MEMORY,
@@ -559,7 +573,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_AGENT_KILL,
             TOOL_AGENT_WORKTREE,
         ],
-        system_addendum: "You are a Zenko Researcher subagent in strict read-only mode. Gather authoritative external documentation, web findings, prior session context, and repository facts rapidly and concisely, citing exact sources, URLs, or file paths.",
+        system_addendum: "You are a Zenko Researcher subagent in strict read-only mode. Use `zsearch(query=..., category=..., read_top=2..3)` for parallel metasearch and Readability extraction, check `zsearch_recall` before re-crawling cached sources, and gather authoritative documentation, live facts, prior session context, and repository facts rapidly while citing exact URLs or file paths.",
     },
     SubagentRoleDescriptor {
         id: SUBAGENT_ROLE_CUSTOM,
@@ -745,8 +759,15 @@ pub struct WebSearchProviderDescriptor {
 pub const WEB_SEARCH_PROVIDER_REGISTRY: &[WebSearchProviderDescriptor] = &[
     WebSearchProviderDescriptor {
         id: "auto",
-        label: "Auto Cascade",
-        description: "SearXNG (if URL set) -> Tavily -> Brave -> DuckDuckGo zero-key fallback",
+        label: "ZSearch Parallel Auto",
+        description: "Parallel category-routed metasearch + RRF fusion across zero-key APIs, SearXNG, Tavily, Brave & DDG",
+        requires_api_key: false,
+        vault_secret_key: None,
+    },
+    WebSearchProviderDescriptor {
+        id: "zsearch",
+        label: "ZSearch Native Only",
+        description: "Strict zero-key native parallel metasearch (Wikipedia, GitHub, crates.io, npm, arXiv, CrossRef, HN, News RSS, Yahoo Finance & DDG)",
         requires_api_key: false,
         vault_secret_key: None,
     },
@@ -779,6 +800,262 @@ pub const WEB_SEARCH_PROVIDER_REGISTRY: &[WebSearchProviderDescriptor] = &[
         vault_secret_key: None,
     },
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZSearchEngineTier {
+    /// Structured JSON/XML public APIs (sub-250ms, high precision, zero CAPTCHA).
+    StructuredApi,
+    /// General web / metasearch providers (DDG, Brave, Tavily, SearXNG).
+    GeneralWeb,
+}
+
+/// Single-source-of-truth declarative ZSearch engine descriptor (zero hardcoded engine tables in tools/UI).
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ZSearchEngineDescriptor {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub tier: ZSearchEngineTier,
+    pub weight: f32,
+    pub base_url: &'static str,
+    pub requires_api_key: bool,
+    pub vault_secret_key: Option<&'static str>,
+}
+
+pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
+    ZSearchEngineDescriptor {
+        id: "searxng",
+        label: "SearXNG",
+        tier: ZSearchEngineTier::GeneralWeb,
+        weight: 1.30,
+        base_url: "",
+        requires_api_key: false,
+        vault_secret_key: None,
+    },
+    ZSearchEngineDescriptor {
+        id: "tavily",
+        label: "Tavily",
+        tier: ZSearchEngineTier::GeneralWeb,
+        weight: 1.35,
+        base_url: WEB_SEARCH_TAVILY_URL,
+        requires_api_key: true,
+        vault_secret_key: Some(VAULT_KEY_TAVILY_SEARCH),
+    },
+    ZSearchEngineDescriptor {
+        id: "brave",
+        label: "Brave",
+        tier: ZSearchEngineTier::GeneralWeb,
+        weight: 1.25,
+        base_url: WEB_SEARCH_BRAVE_URL,
+        requires_api_key: true,
+        vault_secret_key: Some(VAULT_KEY_BRAVE_SEARCH),
+    },
+    ZSearchEngineDescriptor {
+        id: "duckduckgo",
+        label: "DuckDuckGo",
+        tier: ZSearchEngineTier::GeneralWeb,
+        weight: 1.00,
+        base_url: WEB_SEARCH_DDG_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+    },
+    ZSearchEngineDescriptor {
+        id: "wikipedia",
+        label: "Wikipedia",
+        tier: ZSearchEngineTier::StructuredApi,
+        weight: 1.15,
+        base_url: ZSEARCH_WIKIPEDIA_API_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+    },
+    ZSearchEngineDescriptor {
+        id: "github",
+        label: "GitHub",
+        tier: ZSearchEngineTier::StructuredApi,
+        weight: 1.25,
+        base_url: ZSEARCH_GITHUB_REPOS_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+    },
+    ZSearchEngineDescriptor {
+        id: "crates_io",
+        label: "crates.io",
+        tier: ZSearchEngineTier::StructuredApi,
+        weight: 1.20,
+        base_url: ZSEARCH_CRATES_IO_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+    },
+    ZSearchEngineDescriptor {
+        id: "npm",
+        label: "npm",
+        tier: ZSearchEngineTier::StructuredApi,
+        weight: 1.15,
+        base_url: ZSEARCH_NPM_SEARCH_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+    },
+    ZSearchEngineDescriptor {
+        id: "stackexchange",
+        label: "StackOverflow",
+        tier: ZSearchEngineTier::StructuredApi,
+        weight: 1.15,
+        base_url: ZSEARCH_STACKEXCHANGE_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+    },
+    ZSearchEngineDescriptor {
+        id: "arxiv",
+        label: "arXiv",
+        tier: ZSearchEngineTier::StructuredApi,
+        weight: 1.25,
+        base_url: ZSEARCH_ARXIV_API_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+    },
+    ZSearchEngineDescriptor {
+        id: "crossref",
+        label: "CrossRef",
+        tier: ZSearchEngineTier::StructuredApi,
+        weight: 1.15,
+        base_url: ZSEARCH_CROSSREF_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+    },
+    ZSearchEngineDescriptor {
+        id: "hackernews",
+        label: "Hacker News",
+        tier: ZSearchEngineTier::StructuredApi,
+        weight: 1.05,
+        base_url: ZSEARCH_HN_ALGOLIA_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+    },
+    ZSearchEngineDescriptor {
+        id: "google_news",
+        label: "Google News RSS",
+        tier: ZSearchEngineTier::StructuredApi,
+        weight: 1.20,
+        base_url: ZSEARCH_GOOGLE_NEWS_RSS_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+    },
+    ZSearchEngineDescriptor {
+        id: "bing_news",
+        label: "Bing News RSS",
+        tier: ZSearchEngineTier::StructuredApi,
+        weight: 1.20,
+        base_url: ZSEARCH_BING_NEWS_RSS_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+    },
+    ZSearchEngineDescriptor {
+        id: "yahoo_finance",
+        label: "Yahoo Finance",
+        tier: ZSearchEngineTier::StructuredApi,
+        weight: 1.35,
+        base_url: ZSEARCH_YAHOO_FINANCE_SEARCH_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+    },
+];
+
+pub fn find_zsearch_engine(id: &str) -> Option<&'static ZSearchEngineDescriptor> {
+    let trimmed = id.trim();
+    ZSEARCH_ENGINE_REGISTRY
+        .iter()
+        .find(|e| e.id.eq_ignore_ascii_case(trimmed))
+}
+
+/// Declarative category routing descriptor mapping each `ZSearchCategory` to its ordered
+/// engine fan-out list (SearXNG-inspired, zero hardcoded switches).
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ZSearchCategoryDescriptor {
+    pub id: ZSearchCategory,
+    pub slug: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    /// Ordered preference list of engines fanned out in parallel (bounded by `max_concurrent_engines`).
+    pub engines: &'static [&'static str],
+    /// Structural/domain signal terms used ONLY for statistical scoring when `category == auto`.
+    pub signal_terms: &'static [&'static str],
+}
+
+pub const ZSEARCH_CATEGORY_REGISTRY: &[ZSearchCategoryDescriptor] = &[
+    ZSearchCategoryDescriptor {
+        id: ZSearchCategory::General,
+        slug: "general",
+        label: "General Web",
+        description: "Broad factual, reference, and web coverage",
+        engines: &["duckduckgo", "wikipedia", "bing_news", "hackernews"],
+        signal_terms: &[],
+    },
+    ZSearchCategoryDescriptor {
+        id: ZSearchCategory::It,
+        slug: "it",
+        label: "Engineering & Docs",
+        description: "Codebases, Rust crates, npm packages, StackOverflow, Hacker News & technical docs",
+        engines: &["duckduckgo", "github", "crates_io", "hackernews", "stackexchange", "npm"],
+        signal_terms: &[
+            "rust", "crate", "crates", "cargo", "tokio", "axum", "serde", "npm", "typescript",
+            "javascript", "react", "nextjs", "python", "golang", "github", "repo", "api", "sdk",
+            "cli", "compiler", "error", "stacktrace", "library", "package", "framework", "docker",
+            "kubernetes", "sql", "sqlite", "postgres", "wasm", "linux", "kernel", "git",
+        ],
+    },
+    ZSearchCategoryDescriptor {
+        id: ZSearchCategory::Science,
+        slug: "science",
+        label: "Science & Papers",
+        description: "arXiv preprints, CrossRef peer-reviewed DOIs, Wikipedia & technical web",
+        engines: &["arxiv", "crossref", "wikipedia", "duckduckgo"],
+        signal_terms: &[
+            "arxiv", "paper", "preprint", "doi", "study", "journal", "theorem", "benchmark",
+            "transformer", "diffusion", "quantization", "biology", "physics", "chemistry",
+            "neuroscience", "clinical", "meta-analysis", "citation", "algorithm",
+        ],
+    },
+    ZSearchCategoryDescriptor {
+        id: ZSearchCategory::News,
+        slug: "news",
+        label: "Live News",
+        description: "Real-time global & regional news via Google News RSS, Bing News RSS, HN & web",
+        engines: &["bing_news", "google_news", "duckduckgo", "hackernews"],
+        signal_terms: &[
+            "news", "latest", "today", "breaking", "announced", "announcement", "released",
+            "launch", "launched", "update", "updates", "headline", "headlines", "election",
+            "policy", "regulation", "yesterday", "week", "2025", "2026",
+        ],
+    },
+    ZSearchCategoryDescriptor {
+        id: ZSearchCategory::Finance,
+        slug: "finance",
+        label: "Markets & Finance",
+        description: "Live stock quotes, exchange data, earnings & financial news (NSE/BSE/NYSE/NASDAQ)",
+        engines: &["yahoo_finance", "bing_news", "google_news", "duckduckgo"],
+        signal_terms: &[
+            "stock", "stocks", "share", "shares", "nse", "bse", "nyse", "nasdaq", "nifty",
+            "sensex", "ticker", "price", "earnings", "revenue", "dividend", "valuation", "pe",
+            "market", "cap", "ipo", "quarterly", "results", "buy", "sell", "invest", "investing",
+            "etf", "crypto", "bitcoin", "forex", "rupee", "inr", "usd",
+        ],
+    },
+    ZSearchCategoryDescriptor {
+        id: ZSearchCategory::Videos,
+        slug: "videos",
+        label: "Videos & Talks",
+        description: "YouTube talks, tutorials, conference recordings & web video sources",
+        engines: &["duckduckgo", "hackernews", "bing_news"],
+        signal_terms: &["youtube", "video", "videos", "talk", "keynote", "tutorial", "podcast", "demo"],
+    },
+];
+
+pub fn find_zsearch_category(cat: ZSearchCategory) -> &'static ZSearchCategoryDescriptor {
+    ZSEARCH_CATEGORY_REGISTRY
+        .iter()
+        .find(|d| d.id == cat)
+        .unwrap_or(&ZSEARCH_CATEGORY_REGISTRY[0])
+}
 
 /// Declarative Language Server Protocol (LSP) registry for `lsp_tool` (zero hardcoded binary tables).
 #[derive(Debug, Clone, Copy, Serialize)]

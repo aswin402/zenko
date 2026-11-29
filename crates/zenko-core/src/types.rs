@@ -280,13 +280,27 @@ impl ToolSet {
 
 /// Live environmental context evaluated by each tool's `is_available()` predicate
 /// so unavailable tools never pollute prompts or catalogs.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct ToolAvailabilityContext {
     pub has_mcp_servers: bool,
     pub has_skills: bool,
     pub zpowers_enabled: bool,
+    pub web_search_enabled: bool,
     pub is_subagent: bool,
     pub read_only: bool,
+}
+
+impl Default for ToolAvailabilityContext {
+    fn default() -> Self {
+        Self {
+            has_mcp_servers: false,
+            has_skills: false,
+            zpowers_enabled: false,
+            web_search_enabled: true,
+            is_subagent: false,
+            read_only: false,
+        }
+    }
 }
 
 /// Compact summary of one permitted `ToolSet` returned by `tool_search(action="list_toolsets")`.
@@ -3591,6 +3605,69 @@ pub struct LspServerRuntimeStatus {
     pub last_used_at: DateTime<Utc>,
 }
 
+/// Declarative `zsearch` category routing selector (SearXNG-inspired, zero hardcoded switches).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ZSearchCategory {
+    #[default]
+    Auto,
+    General,
+    It,
+    Science,
+    News,
+    Finance,
+    Videos,
+}
+
+impl ZSearchCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::General => "general",
+            Self::It => "it",
+            Self::Science => "science",
+            Self::News => "news",
+            Self::Finance => "finance",
+            Self::Videos => "videos",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "general" | "web" => Some(Self::General),
+            "it" | "code" | "tech" | "dev" | "docs" => Some(Self::It),
+            "science" | "academic" | "papers" | "research" => Some(Self::Science),
+            "news" | "current" => Some(Self::News),
+            "finance" | "stocks" | "market" | "markets" => Some(Self::Finance),
+            "videos" | "video" | "youtube" => Some(Self::Videos),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ZSearchCategory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebSearchResultItem {
     pub title: String,
@@ -3598,6 +3675,35 @@ pub struct WebSearchResultItem {
     pub snippet: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub score: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub engines: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
+}
+
+impl WebSearchResultItem {
+    pub fn basic(
+        title: impl Into<String>,
+        url: impl Into<String>,
+        snippet: impl Into<String>,
+        source: Option<String>,
+    ) -> Self {
+        let engines = source.iter().cloned().collect();
+        Self {
+            title: title.into(),
+            url: url.into(),
+            snippet: snippet.into(),
+            source,
+            score: 0.0,
+            engines,
+            published: None,
+            excerpt: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3607,6 +3713,44 @@ pub struct WebSearchResponse {
     pub results: Vec<WebSearchResultItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attempted_providers: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fused_engines: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cache_hit: bool,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub pages_read: usize,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebResearchChunkInput {
+    pub heading_path: String,
+    pub chunk_index: usize,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebResearchHit {
+    pub url: String,
+    pub title: String,
+    pub category: String,
+    pub heading_path: String,
+    pub chunk_index: usize,
+    pub content: String,
+    pub score: f64,
+    pub fetched_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WebResearchCacheStats {
+    pub cached_queries: u64,
+    pub cached_pages: u64,
+    pub cached_chunks: u64,
+    pub expired_queries: u64,
+    pub expired_pages: u64,
 }
 
 /// MCP ToolAnnotations parsed from `tools/list` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).

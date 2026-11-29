@@ -584,6 +584,7 @@ impl AgentRuntime {
         );
         tool_reg.register_phase7_tools(
             http.clone(),
+            store.clone(),
             web_search_cfg.clone(),
             vault.clone(),
             lsp.clone(),
@@ -3442,6 +3443,7 @@ impl AgentRuntime {
                 has_skills: self.has_installed_skills(),
                 zpowers_enabled: self.config().orchestrator.zpowers.mode
                     != zenko_core::ZPowersMode::Off,
+                web_search_enabled: self.config().web_search.enabled,
                 is_subagent: role_id.is_some(),
                 read_only: permission == PermissionMode::Plan || role_ro,
             },
