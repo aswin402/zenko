@@ -6,15 +6,17 @@ use async_trait::async_trait;
 use serde_json::Value;
 use std::path::PathBuf;
 use zenko_core::{
-    BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserTabInfo, Result, ZenkoError,
+    BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserRouteRule, BrowserTabInfo,
+    Result, ZenkoError,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CdpEngineFlavor {
     #[default]
     Chromium,
-    Lightpanda,
     Moli,
+    Obscura,
+    Lightpanda,
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +30,7 @@ pub struct LaunchSpec {
     pub viewport_width: u32,
     pub viewport_height: u32,
     pub block_images: bool,
+    pub block_trackers: bool,
     pub no_focus_steal: bool,
     pub flavor: CdpEngineFlavor,
 }
@@ -120,6 +123,46 @@ pub trait BrowserBackend: Send + Sync {
             "raw `cdp` calls require CDP backend (active: `{}`).",
             self.backend_name()
         )))
+    }
+
+    async fn accessibility_tree(&mut self) -> Result<Option<Vec<Value>>> {
+        Ok(None)
+    }
+
+    async fn set_cookies(&mut self, cookies: &[Value]) -> Result<usize> {
+        let mut applied = 0usize;
+        for c in cookies {
+            let Some(name) = c.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let value = c.get("value").and_then(Value::as_str).unwrap_or("");
+            let path = c.get("path").and_then(Value::as_str).unwrap_or("/");
+            let js = format!(
+                "document.cookie = {} + '=' + {} + '; path=' + {}; true",
+                serde_json::to_string(name)?,
+                serde_json::to_string(value)?,
+                serde_json::to_string(path)?
+            );
+            if self.eval_bridge(&js, 5).await.is_ok() {
+                applied += 1;
+            }
+        }
+        Ok(applied)
+    }
+
+    async fn add_route(&mut self, _rule: BrowserRouteRule) -> Result<()> {
+        Err(ZenkoError::Tool(format!(
+            "network `route` interception requires CDP backend (active: `{}`).",
+            self.backend_name()
+        )))
+    }
+
+    async fn list_routes(&self) -> Vec<BrowserRouteRule> {
+        Vec::new()
+    }
+
+    async fn clear_routes(&mut self) -> Result<usize> {
+        Ok(0)
     }
 
     async fn list_cookies(&mut self) -> Result<Vec<Value>> {

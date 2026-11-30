@@ -2,10 +2,11 @@
 //! Zero Node.js, zero Playwright, zero OpenSSL — talks native WebSocket JSON-RPC via
 //! `tokio-tungstenite` directly to Chromium / `chrome-headless-shell` (Headless, GUI, or Attach).
 
+use crate::axtree::wildcard_match_ci;
 use crate::backend::{BrowserBackend, CdpEngineFlavor, LaunchSpec};
 use crate::discovery::{
     discover_chromium_binary, discover_lightpanda_binary, discover_moli_binary,
-    discover_running_cdp_endpoint,
+    discover_obscura_binary, discover_running_cdp_endpoint,
 };
 use async_trait::async_trait;
 use base64::Engine;
@@ -22,11 +23,12 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use zenko_core::{
-    BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserTabInfo,
+    BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserRouteRule, BrowserTabInfo,
     HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result, ZBROWSER_BACKEND_ID_CDP,
-    ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI, ZBROWSER_BLOCKED_ASSET_PATTERNS,
-    ZBROWSER_CDP_POLL_INTERVAL_MS, ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_DENIED_CDP_METHODS,
-    ZBROWSER_IGNORED_URL_PREFIXES, ZBROWSER_LOW_RAM_FLAGS, ZBROWSER_MAX_TABS, ZenkoError,
+    ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI, ZBROWSER_BACKEND_ID_OBSCURA,
+    ZBROWSER_BLOCKED_ASSET_PATTERNS, ZBROWSER_CDP_POLL_INTERVAL_MS,
+    ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_DENIED_CDP_METHODS, ZBROWSER_IGNORED_URL_PREFIXES,
+    ZBROWSER_LOW_RAM_FLAGS, ZBROWSER_MAX_TABS, ZBROWSER_TRACKER_URL_PATTERNS, ZenkoError,
 };
 
 pub const ZBROWSER_BRIDGE_JS: &str = include_str!("bridge.js");
@@ -65,10 +67,11 @@ struct CdpEventState {
     pending_dialog: Option<BrowserDialogInfo>,
     downloads: Vec<BrowserDownloadInfo>,
     downloads_dir: PathBuf,
+    routes: Vec<BrowserRouteRule>,
 }
 
 struct CdpRpc {
-    next_id: AtomicU64,
+    next_id: Arc<AtomicU64>,
     tx: mpsc::UnboundedSender<String>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     events: Arc<Mutex<CdpEventState>>,
@@ -82,15 +85,19 @@ impl CdpRpc {
             .map_err(|e| ZenkoError::Tool(format!("CDP WebSocket connect failed ({ws_url}): {e}")))?;
         let (mut write, mut read) = ws_stream.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let next_id = Arc::new(AtomicU64::new(1));
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let events = Arc::new(Mutex::new(CdpEventState {
             pending_dialog: None,
             downloads: Vec::new(),
             downloads_dir,
+            routes: Vec::new(),
         }));
         let pending_reader = pending.clone();
         let events_reader = events.clone();
+        let tx_reader = tx.clone();
+        let id_reader = next_id.clone();
 
         let writer_handle = tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
@@ -123,7 +130,16 @@ impl CdpRpc {
                         }
                     } else if let Some(method) = val.get("method").and_then(Value::as_str) {
                         let params = val.get("params").cloned().unwrap_or(Value::Null);
-                        handle_cdp_push_event(&events_reader, method, &params).await;
+                        let sid = val.get("sessionId").and_then(Value::as_str);
+                        handle_cdp_push_event(
+                            &events_reader,
+                            &tx_reader,
+                            &id_reader,
+                            sid,
+                            method,
+                            &params,
+                        )
+                        .await;
                     }
                 }
             }
@@ -135,7 +151,7 @@ impl CdpRpc {
         });
 
         Ok(Self {
-            next_id: AtomicU64::new(1),
+            next_id,
             tx,
             pending,
             events,
@@ -189,10 +205,73 @@ impl Drop for CdpRpc {
 
 async fn handle_cdp_push_event(
     events: &Arc<Mutex<CdpEventState>>,
+    tx: &mpsc::UnboundedSender<String>,
+    next_id: &Arc<AtomicU64>,
+    session_id: Option<&str>,
     method: &str,
     params: &Value,
 ) {
     match method {
+        "Fetch.requestPaused" => {
+            let Some(request_id) = params.get("requestId").and_then(Value::as_str) else {
+                return;
+            };
+            let req_url = params
+                .get("request")
+                .and_then(|r| r.get("url"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let matched = {
+                let st = events.lock().await;
+                st.routes
+                    .iter()
+                    .find(|rule| wildcard_match_ci(&rule.pattern, req_url))
+                    .cloned()
+            };
+            let reply_id = next_id.fetch_add(1, Ordering::Relaxed);
+            let (reply_method, reply_params) = match matched {
+                Some(rule) if rule.action == "block" => (
+                    "Fetch.failRequest",
+                    json!({"requestId": request_id, "errorReason": "BlockedByClient"}),
+                ),
+                Some(rule) if rule.action == "mock" => {
+                    let status = match rule.status {
+                        0 => 200,
+                        s => s,
+                    };
+                    let ct = match rule.content_type.trim().is_empty() {
+                        true => "application/json",
+                        false => rule.content_type.as_str(),
+                    };
+                    let encoded =
+                        base64::engine::general_purpose::STANDARD.encode(rule.body.as_bytes());
+                    (
+                        "Fetch.fulfillRequest",
+                        json!({
+                            "requestId": request_id,
+                            "responseCode": status,
+                            "responseHeaders": [
+                                {"name": "Content-Type", "value": ct},
+                                {"name": "Access-Control-Allow-Origin", "value": "*"}
+                            ],
+                            "body": encoded
+                        }),
+                    )
+                }
+                _ => ("Fetch.continueRequest", json!({"requestId": request_id})),
+            };
+            let mut msg = json!({
+                "id": reply_id,
+                "method": reply_method,
+                "params": reply_params,
+            });
+            if let Some(sid) = session_id {
+                msg["sessionId"] = json!(sid);
+            }
+            if let Ok(encoded) = serde_json::to_string(&msg) {
+                let _ = tx.send(encoded);
+            }
+        }
         "Page.javascriptDialogOpening" => {
             let info = BrowserDialogInfo {
                 dialog_type: params
@@ -334,6 +413,7 @@ pub struct CdpBackend {
     viewport_width: u32,
     viewport_height: u32,
     block_images: bool,
+    block_trackers: bool,
     isolated_contexts: HashMap<String, String>,
 }
 
@@ -382,6 +462,39 @@ impl CdpBackend {
                     base,
                     Some(child),
                     Some(moli_bin.to_string_lossy().into_owned()),
+                    ws,
+                )
+            }
+            CdpEngineFlavor::Obscura => {
+                if spec.mode == BrowserDisplayMode::Gui {
+                    return Err(ZenkoError::Tool(
+                        "`obscura` is a lightweight headless engine; switch to `cdp` or `webkit` for GUI mode.".into(),
+                    ));
+                }
+                let obs_bin = spec
+                    .binary_path
+                    .as_ref()
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.to_ascii_lowercase().contains("obscura"))
+                            && p.is_file()
+                    })
+                    .cloned()
+                    .or_else(discover_obscura_binary)
+                    .ok_or_else(|| {
+                        ZenkoError::Config(
+                            "No `obscura` binary found on PATH, ~/.local/bin, or ~/.cargo/bin. Install Obscura or switch `[browser].backend` to `auto` / `cdp` / `webkit`.".into(),
+                        )
+                    })?;
+                let port = pick_free_local_port()?;
+                let child = spawn_obscura_process(&obs_bin, port, proxy_clean)?;
+                let base = format!("http://127.0.0.1:{port}");
+                let ws = wait_for_fast_cdp_ws(&http, &base, port, "Obscura").await?;
+                (
+                    base,
+                    Some(child),
+                    Some(obs_bin.to_string_lossy().into_owned()),
                     ws,
                 )
             }
@@ -505,6 +618,7 @@ impl CdpBackend {
             viewport_width: spec.viewport_width,
             viewport_height: spec.viewport_height,
             block_images: spec.block_images,
+            block_trackers: spec.block_trackers,
             isolated_contexts: HashMap::new(),
         };
 
@@ -553,11 +667,26 @@ impl CdpBackend {
         let _ = self.call_active("Page.enable", json!({}), 8).await;
         let _ = self.call_active("Runtime.enable", json!({}), 8).await;
         let _ = self.call_active("Network.enable", json!({}), 8).await;
+        let mut blocked_urls: Vec<&str> = Vec::new();
         if self.block_images && self.mode == BrowserDisplayMode::Headless {
+            blocked_urls.extend_from_slice(ZBROWSER_BLOCKED_ASSET_PATTERNS);
+        }
+        if self.block_trackers
+            && self.mode == BrowserDisplayMode::Headless
+            && self.flavor == CdpEngineFlavor::Chromium
+        {
+            blocked_urls.extend_from_slice(ZBROWSER_TRACKER_URL_PATTERNS);
+        }
+        if !blocked_urls.is_empty() {
+            let _ = self
+                .call_active("Network.setBlockedURLs", json!({"urls": blocked_urls}), 6)
+                .await;
+        }
+        if !self.rpc.events.lock().await.routes.is_empty() {
             let _ = self
                 .call_active(
-                    "Network.setBlockedURLs",
-                    json!({"urls": ZBROWSER_BLOCKED_ASSET_PATTERNS}),
+                    "Fetch.enable",
+                    json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
                     6,
                 )
                 .await;
@@ -668,6 +797,7 @@ impl BrowserBackend for CdpBackend {
     fn backend_name(&self) -> &'static str {
         match self.flavor {
             CdpEngineFlavor::Moli => ZBROWSER_BACKEND_ID_MOLI,
+            CdpEngineFlavor::Obscura => ZBROWSER_BACKEND_ID_OBSCURA,
             CdpEngineFlavor::Lightpanda => ZBROWSER_BACKEND_ID_LIGHTPANDA,
             CdpEngineFlavor::Chromium => ZBROWSER_BACKEND_ID_CDP,
         }
@@ -1241,6 +1371,81 @@ impl BrowserBackend for CdpBackend {
         }
     }
 
+    async fn accessibility_tree(&mut self) -> Result<Option<Vec<Value>>> {
+        let _ = self.call_active("Accessibility.enable", json!({}), 6).await;
+        let res = self
+            .call_active("Accessibility.getFullAXTree", json!({}), 12)
+            .await?;
+        Ok(res.get("nodes").and_then(Value::as_array).cloned())
+    }
+
+    async fn set_cookies(&mut self, cookies: &[Value]) -> Result<usize> {
+        let cleaned: Vec<Value> = cookies
+            .iter()
+            .filter_map(|c| {
+                let name = c.get("name").and_then(Value::as_str)?.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                let value = c.get("value").and_then(Value::as_str).unwrap_or("");
+                let mut item = json!({"name": name, "value": value});
+                if let Some(d) = c.get("domain").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    item["domain"] = json!(d);
+                }
+                if let Some(p) = c.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    item["path"] = json!(p);
+                }
+                if let Some(u) = c.get("url").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    item["url"] = json!(u);
+                }
+                if let Some(sec) = c.get("secure").and_then(Value::as_bool) {
+                    item["secure"] = json!(sec);
+                }
+                if let Some(ho) = c.get("httpOnly").and_then(Value::as_bool) {
+                    item["httpOnly"] = json!(ho);
+                }
+                Some(item)
+            })
+            .collect();
+        if cleaned.is_empty() {
+            return Ok(0);
+        }
+        let count = cleaned.len();
+        self.call_active("Network.setCookies", json!({"cookies": cleaned}), 8)
+            .await?;
+        Ok(count)
+    }
+
+    async fn add_route(&mut self, rule: BrowserRouteRule) -> Result<()> {
+        {
+            let mut st = self.rpc.events.lock().await;
+            st.routes.retain(|r| r.pattern != rule.pattern);
+            st.routes.push(rule);
+        }
+        self.call_active(
+            "Fetch.enable",
+            json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
+            8,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn list_routes(&self) -> Vec<BrowserRouteRule> {
+        self.rpc.events.lock().await.routes.clone()
+    }
+
+    async fn clear_routes(&mut self) -> Result<usize> {
+        let count = {
+            let mut st = self.rpc.events.lock().await;
+            let n = st.routes.len();
+            st.routes.clear();
+            n
+        };
+        let _ = self.call_active("Fetch.disable", json!({}), 6).await;
+        Ok(count)
+    }
+
     async fn list_cookies(&mut self) -> Result<Vec<Value>> {
         match self.call_active("Network.getCookies", json!({}), 8).await {
             Ok(val) => Ok(val
@@ -1436,6 +1641,22 @@ fn spawn_chromium_process(
 }
 
 fn spawn_moli_process(binary: &PathBuf, port: u16, proxy_url: Option<&str>) -> Result<Child> {
+    let mut cmd = Command::new(binary);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    cmd.args(["serve", "--port"]).arg(port.to_string());
+    if let Some(proxy) = proxy_url {
+        cmd.env("http_proxy", proxy)
+            .env("https_proxy", proxy)
+            .env("all_proxy", proxy);
+    }
+    cmd.spawn()
+        .map_err(|e| ZenkoError::Tool(format!("failed to launch `{}`: {e}", binary.display())))
+}
+
+fn spawn_obscura_process(binary: &PathBuf, port: u16, proxy_url: Option<&str>) -> Result<Child> {
     let mut cmd = Command::new(binary);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())

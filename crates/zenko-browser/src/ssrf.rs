@@ -30,6 +30,13 @@ pub async fn validate_browser_url(raw: &str, cfg: &BrowserConfig) -> Result<Pars
         )));
     }
 
+    if !is_host_in_allowed_domains(&lower_host, &cfg.allowed_domains) {
+        return Err(ZenkoError::PolicyDenied(format!(
+            "blocked host `{lower_host}` — not in `[browser].allowed_domains` ({})",
+            cfg.allowed_domains.join(", ")
+        )));
+    }
+
     let is_local_name = lower_host == "localhost" || lower_host.ends_with(".localhost");
     if is_local_name && !cfg.allow_localhost {
         return Err(ZenkoError::PolicyDenied(format!(
@@ -126,6 +133,31 @@ pub fn parse_nav_url(raw: &str) -> Result<ParsedNavUrl> {
         host,
         port,
         normalized: raw.to_string(),
+    })
+}
+
+/// Pure-Rust zero-regex domain allowlist check: exact host or subdomain match (`example.com` matches `app.example.com`).
+pub fn is_host_in_allowed_domains(host: &str, allowed_domains: &[String]) -> bool {
+    if allowed_domains.is_empty() {
+        return true;
+    }
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    allowed_domains.iter().any(|raw| {
+        let mut pat = raw.trim().to_ascii_lowercase();
+        if let Some((_, rest)) = pat.split_once("://") {
+            pat = rest.to_string();
+        }
+        if let Some((authority, _)) = pat.split_once('/') {
+            pat = authority.to_string();
+        }
+        if let Some((only_host, _)) = pat.split_once(':') {
+            pat = only_host.to_string();
+        }
+        let pat = pat
+            .trim_start_matches("*.")
+            .trim_start_matches('.')
+            .trim_end_matches('.');
+        !pat.is_empty() && (h == pat || h.ends_with(&format!(".{pat}")))
     })
 }
 

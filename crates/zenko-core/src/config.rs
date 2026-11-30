@@ -892,7 +892,7 @@ fn default_zsearch_default_category() -> String {
 pub struct BrowserConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// `auto` | `lightpanda` | `cdp` | `webkit`
+    /// `auto` | `moli` | `obscura` | `lightpanda` | `cdp` | `webkit`
     #[serde(default = "default_browser_backend")]
     pub backend: String,
     /// `headless` | `gui` | `attach`
@@ -902,11 +902,14 @@ pub struct BrowserConfig {
     pub binary_path: String,
     #[serde(default)]
     pub cdp_url: String,
-    /// Optional HTTP/HTTPS/SOCKS5 proxy URL applied across Chromium, WebKit2GTK, and Lightpanda.
+    /// Optional HTTP/HTTPS/SOCKS5 proxy URL applied across Chromium, WebKit2GTK, Lightpanda, Moli, and Obscura.
     #[serde(default)]
     pub proxy_url: String,
     #[serde(default = "default_browser_profile")]
     pub default_profile: String,
+    /// Optional strict domain allowlist (`example.com` matches `example.com` and `*.example.com`). Empty = unrestricted.
+    #[serde(default)]
+    pub allowed_domains: Vec<String>,
     /// Allow browsing local dev servers (`localhost` / `127.0.0.1`) while still blocking cloud metadata & LAN IPs.
     #[serde(default = "default_true")]
     pub allow_localhost: bool,
@@ -914,6 +917,9 @@ pub struct BrowserConfig {
     pub allow_private_lan: bool,
     #[serde(default)]
     pub block_images_in_headless: bool,
+    /// Block known analytics/ad/telemetry tracker hosts in headless Chromium while preserving CSS layout.
+    #[serde(default = "default_true")]
+    pub block_trackers: bool,
     #[serde(default = "default_true")]
     pub auto_escalate_spa: bool,
     /// Keep GUI browser windows from stealing keyboard focus when opened (`gtk_window_set_focus_on_map(false)`).
@@ -940,9 +946,11 @@ impl Default for BrowserConfig {
             cdp_url: String::new(),
             proxy_url: String::new(),
             default_profile: default_browser_profile(),
+            allowed_domains: Vec::new(),
             allow_localhost: true,
             allow_private_lan: false,
             block_images_in_headless: false,
+            block_trackers: true,
             auto_escalate_spa: true,
             no_focus_steal: true,
             idle_timeout_secs: default_browser_idle_timeout(),

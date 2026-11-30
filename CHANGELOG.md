@@ -4,6 +4,27 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.69] - 2026-11-30
+
+Completed **Phase 8 of ZBrowser & Built-In Procedural Skills (`obscura` 5-Tier Engine Router, Pure-Rust CDP Accessibility Tree Compression & Quiet-Window Settle, Event-Driven CDP Fetch Route Mocking/Blocking, Portable Jailed Session State, Named Structural Snapshot Diffing, Domain Allowlist & Built-In Frontend Taste + ZBrowser Automation Skills)** — synthesizing high-value ideas from `nhrbuilds/flashbrowse`, `h4ckf0r0day/obscura`, `vercel-labs/agent-browser`, `leonxlnx/taste-skill`, and `browser-act/skills` in 100% native Rust with zero new Cargo dependencies.
+
+### Added
+- **5-Tier Engine Router (`Obscura` + `Moli` + `Lightpanda` + `CDP` + `WebKit2GTK`) & Headless Tracker Blocking (`crates/zenko-core/src/{constants,types,config}.rs`, `crates/zenko-browser/src/{backend,discovery,cdp,lib}.rs`):**
+  - Added `BrowserBackendKind::Obscura` (`obscura serve --port <free>`) with automatic binary discovery (`discover_obscura_binary`) and 5-tier headless `auto` routing (`moli` -> `obscura` -> `lightpanda` -> `cdp` -> `webkit`), automatically escalating to Chromium/WebKit on visual captures (`screenshot`/`pdf`) or GUI mode (`show`).
+  - Added `[browser].block_trackers` (default `true`) backed by declarative `ZBROWSER_TRACKER_URL_PATTERNS` combined into CDP `Network.setBlockedURLs` to strip analytics, ad beacons, and telemetry scripts without breaking CSS layout.
+- **Pure-Rust CDP Accessibility Tree Compressor, Quiet-Window Stability & Named Snapshot Diffing (`crates/zenko-browser/src/{axtree.rs,cdp.rs,lib.rs}`, `crates/zenko-tools/src/browser_tool.rs`):**
+  - Created `crates/zenko-browser/src/axtree.rs` implementing zero-regex CDP `Accessibility.getFullAXTree` pruning (`compress_ax_tree`: removes ignored/generic wrappers, deduplicates child `StaticText`, preserves headings/landmarks/interactive controls & ARIA states for 3x–23x token reduction), FNV-1a tree fingerprinting (`fingerprint_text`), two-pointer wildcard matching (`wildcard_match_ci`), and line-level `diff_snapshots`.
+  - Added `tree(axtree=true, wait_stable=true)` using quiet-window fingerprint settling so dynamic SPAs are captured cleanly after render quiescence.
+  - Added `action="diff"` (`diff_op="baseline"|"compare"`, `name`) to store and compare named structural snapshots before and after UI mutations (read-only in Plan Mode).
+- **Event-Driven CDP Fetch Network Mocking/Blocking, Portable Jailed Session State & Domain Allowlist (`crates/zenko-browser/src/{ssrf.rs,cdp.rs,lib.rs}`, `crates/zenko-tools/src/browser_tool.rs`, `crates/zenko-webui/src/api/mcp_lsp.rs`, `webui/src/components/views/SetupView.tsx`):**
+  - Added `action="route"` (`route_op="block"|"mock"|"list"|"clear"`, `pattern`, `status_code`, `content_type`, `body`) powered by event-driven CDP `Fetch.enable`/`Fetch.requestPaused` interception in `CdpRpc` (echoing flattened `sessionId` and replying `Fetch.fulfillRequest`/`Fetch.failRequest`/`Fetch.continueRequest` with zero polling).
+  - Added `action="state"` (`state_op="save"|"load"|"list"`, `name`) saving and restoring portable browser sessions (URL, cookies, `localStorage`, `sessionStorage`) jailed strictly under `hub:artifacts/browser_states/<slug>.json` (`0o600` permissions on Unix) and re-validating saved URLs through SSRF + domain allowlist checks on load.
+  - Added `[browser].allowed_domains` enforced in `ssrf.rs` (`is_host_in_allowed_domains`, exact host + `.domain` suffix matching) across all navigations and state restores, plus accurate read-only vs. mutating classification in `is_zbrowser_args_mutating`.
+  - Updated WebUI Settings **ZBrowser Mission Control** (`SetupView.tsx`) with `Obscura`, `Allowed Domains Whitelist`, and `Block analytics & ad trackers (headless)` controls strictly following Zenko's 60/30/10 theme tokens.
+- **Built-In Procedural Skills (`crates/zenko-core/src/registry.rs`):**
+  - Added `design-taste-frontend.md` (Pre-Code Design Read, calibrated `DESIGN_VARIANCE`/`MOTION_INTENSITY`/`VISUAL_DENSITY` dials, strict 60/30/10 anti-slop discipline, and live `zbrowser` visual/occlusion self-verification) and `zbrowser-automation.md` (Right-Tool Routing Ladder, AXTree/ref Snapshot-Act-Verify loop, `inspect`/compositor recovery, Spaces/state/route mocking, and human-in-the-loop `show` + `ask_user` handoff) to `DEFAULT_SKILLS` for automatic Turn-0 skill routing.
+  - Extended the live Chromium E2E test (`live_phase7_cdp_e2e_verifies_inspect_compositor_dialog_downloads_spaces_and_cdp`) to 12 live checks covering AXTree compression + stability settling, named snapshot diffing, event-driven `Fetch` route mocking, and portable `state` save/clear/load roundtrip.
+
 ## [0.0.68] - 2026-11-30
 
 Completed **Phase 7 of ZBrowser (`moli` 4-Tier Engine Router, Compositor Mouse/Drag Input, Event-Driven JS Dialogs & Jailed Downloads, Isolated BrowserContext Spaces, DOM/CSS Occlusion Inspection, BYOC `DevToolsActivePort` Discovery & Safe Raw CDP)** — synthesizing the best ideas from `lexmount/moli`, `browser-use/browser-harness`, `citrolabs/ego-lite`, and `dajofrey/Netzhaut` in 100% native Rust.

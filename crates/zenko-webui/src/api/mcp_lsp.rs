@@ -318,9 +318,11 @@ pub struct UpdateBrowserConfigReq {
     pub binary_path: Option<String>,
     pub cdp_url: Option<String>,
     pub proxy_url: Option<String>,
+    pub allowed_domains: Option<Vec<String>>,
     pub allow_localhost: Option<bool>,
     pub allow_private_lan: Option<bool>,
     pub block_images_in_headless: Option<bool>,
+    pub block_trackers: Option<bool>,
     pub auto_escalate_spa: Option<bool>,
     pub no_focus_steal: Option<bool>,
     pub idle_timeout_secs: Option<u64>,
@@ -336,7 +338,7 @@ pub async fn api_update_browser_config(
     {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({"error": format!("Invalid browser backend `{b}` (expected auto, moli, lightpanda, cdp, or webkit)")})),
+            Json(json!({"error": format!("Invalid browser backend `{b}` (expected auto, moli, obscura, lightpanda, cdp, or webkit)")})),
         )
             .into_response();
     }
@@ -376,6 +378,13 @@ pub async fn api_update_browser_config(
         if let Some(ref p) = req.proxy_url {
             cfg.browser.proxy_url = p.trim().to_string();
         }
+        if let Some(ref domains) = req.allowed_domains {
+            cfg.browser.allowed_domains = domains
+                .iter()
+                .map(|d| d.trim().to_string())
+                .filter(|d| !d.is_empty())
+                .collect();
+        }
         if let Some(v) = req.allow_localhost {
             cfg.browser.allow_localhost = v;
         }
@@ -384,6 +393,9 @@ pub async fn api_update_browser_config(
         }
         if let Some(v) = req.block_images_in_headless {
             cfg.browser.block_images_in_headless = v;
+        }
+        if let Some(v) = req.block_trackers {
+            cfg.browser.block_trackers = v;
         }
         if let Some(v) = req.auto_escalate_spa {
             cfg.browser.auto_escalate_spa = v;
@@ -452,6 +464,12 @@ pub async fn api_browser_control(
             .set_backend(zenko_core::BrowserBackendKind::Moli)
             .await
             .map(|st| json!({"ok": true, "status": st})),
+        "obscura" => state
+            .runtime
+            .browser
+            .set_backend(zenko_core::BrowserBackendKind::Obscura)
+            .await
+            .map(|st| json!({"ok": true, "status": st})),
         "lightpanda" | "lp" => state
             .runtime
             .browser
@@ -485,7 +503,7 @@ pub async fn api_browser_control(
         other => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": format!("Unsupported browser control action `{other}` (expected show, hide, suspend_idle, close, moli, lightpanda, cdp, webkit, dialog_accept, or dialog_dismiss)")})),
+                Json(json!({"error": format!("Unsupported browser control action `{other}` (expected show, hide, suspend_idle, close, moli, obscura, lightpanda, cdp, webkit, dialog_accept, or dialog_dismiss)")})),
             )
                 .into_response();
         }

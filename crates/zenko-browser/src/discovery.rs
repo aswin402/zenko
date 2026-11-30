@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use zenko_core::{
     BrowserConfig, BrowserDisplayMode, ZBROWSER_BACKEND_CDP, ZBROWSER_BACKEND_LIGHTPANDA,
-    ZBROWSER_BACKEND_MOLI, ZBROWSER_BACKEND_WEBKIT, ZBROWSER_CHROMIUM_BINARIES,
-    ZBROWSER_CHROMIUM_MACOS_PATHS, ZBROWSER_DEVTOOLS_ACTIVE_PORT_DIRS,
-    ZBROWSER_LIGHTPANDA_BINARIES, ZBROWSER_MOLI_BINARIES, ZBROWSER_PLAYWRIGHT_CACHE_REL,
-    ZBROWSER_WEBKIT_SIDECAR_BINARY, ZBROWSER_WEBKIT_SO_CANDIDATES, ZBROWSER_XVFB_BINARY,
-    expand_tilde,
+    ZBROWSER_BACKEND_MOLI, ZBROWSER_BACKEND_OBSCURA, ZBROWSER_BACKEND_WEBKIT,
+    ZBROWSER_CHROMIUM_BINARIES, ZBROWSER_CHROMIUM_MACOS_PATHS, ZBROWSER_DEVTOOLS_ACTIVE_PORT_DIRS,
+    ZBROWSER_LIGHTPANDA_BINARIES, ZBROWSER_MOLI_BINARIES, ZBROWSER_OBSCURA_BINARIES,
+    ZBROWSER_PLAYWRIGHT_CACHE_REL, ZBROWSER_WEBKIT_SIDECAR_BINARY, ZBROWSER_WEBKIT_SO_CANDIDATES,
+    ZBROWSER_XVFB_BINARY, expand_tilde,
 };
 
 #[derive(Debug, Clone)]
@@ -238,6 +238,28 @@ pub fn discover_moli_binary() -> Option<PathBuf> {
     None
 }
 
+/// Discovers the lightweight Rust V8 `obscura` headless CDP browser on `PATH`, `~/.local/bin`, or `~/.cargo/bin`.
+pub fn discover_obscura_binary() -> Option<PathBuf> {
+    for bin in ZBROWSER_OBSCURA_BINARIES {
+        if let Some(p) = find_in_path(bin) {
+            return Some(p);
+        }
+        if let Some(home) = dirs::home_dir() {
+            for rel in [".local/bin", ".cargo/bin"] {
+                let cand = home.join(rel).join(bin);
+                if is_executable_file(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+        let usr_local = PathBuf::from("/usr/local/bin").join(bin);
+        if is_executable_file(&usr_local) {
+            return Some(usr_local);
+        }
+    }
+    None
+}
+
 /// Discovers the ultra-fast zero-paint `lightpanda` binary on `PATH` or `~/.local/bin`.
 pub fn discover_lightpanda_binary() -> Option<PathBuf> {
     for bin in ZBROWSER_LIGHTPANDA_BINARIES {
@@ -283,11 +305,14 @@ pub fn discover_running_cdp_endpoint() -> Option<String> {
     None
 }
 
-/// Reports which rendering engines are ready on the current machine (`moli`, `lightpanda`, `cdp`, `webkit`).
+/// Reports which rendering engines are ready on the current machine (`moli`, `obscura`, `lightpanda`, `cdp`, `webkit`).
 pub fn discover_available_backends(cfg: &BrowserConfig, mode: BrowserDisplayMode) -> Vec<String> {
     let mut out = Vec::new();
     if discover_moli_binary().is_some() {
         out.push(ZBROWSER_BACKEND_MOLI.to_string());
+    }
+    if discover_obscura_binary().is_some() {
+        out.push(ZBROWSER_BACKEND_OBSCURA.to_string());
     }
     if discover_lightpanda_binary().is_some() {
         out.push(ZBROWSER_BACKEND_LIGHTPANDA.to_string());

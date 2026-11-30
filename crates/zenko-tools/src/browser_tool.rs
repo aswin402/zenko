@@ -13,8 +13,9 @@ use zenko_core::{
     HUB_SUBDIR_MEDIA_IMAGES, ResourceLockKey, Result, RiskLevel, TOOL_ZBROWSER, Tool,
     ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet,
     ToolSpec, WebExtractFormat, ZBROWSER_ALL_ACTIONS, ZBROWSER_BACKENDS, ZBROWSER_COOKIE_OPS,
-    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DIALOG_OPS, ZBROWSER_DISPLAY_MODES,
-    ZBROWSER_MOUSE_BUTTONS, ZCRAWL_EXTRACT_FORMATS, ZenkoError,
+    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DIALOG_OPS, ZBROWSER_DIFF_OPS,
+    ZBROWSER_DISPLAY_MODES, ZBROWSER_MOUSE_BUTTONS, ZBROWSER_ROUTE_OPS, ZBROWSER_STATE_OPS,
+    ZCRAWL_EXTRACT_FORMATS, ZenkoError,
 };
 
 pub struct ZBrowserTool {
@@ -51,7 +52,7 @@ impl Tool for ZBrowserTool {
             ("action", json!({ "type": "string", "enum": ZBROWSER_ALL_ACTIONS, "description": "Browser operation to execute." })),
             ("url", json!({ "type": "string", "description": "HTTP/HTTPS URL for `open` or `navigate`." })),
             ("mode", json!({ "type": "string", "enum": ZBROWSER_DISPLAY_MODES, "description": "Display mode for `open` (`headless`, `gui`, `attach`)." })),
-            ("backend", json!({ "type": "string", "enum": ZBROWSER_BACKENDS, "description": "Rendering engine override for `open` (`auto`, `moli` Rust structure-first CDP, `lightpanda` zero-paint CDP, `cdp` Chromium, or `webkit` ultra-light Linux WebKit2GTK sidecar)." })),
+            ("backend", json!({ "type": "string", "enum": ZBROWSER_BACKENDS, "description": "Rendering engine override for `open` (`auto`, `moli`, `obscura`, `lightpanda`, `cdp` Chromium, or `webkit` native Linux sidecar)." })),
             ("profile", json!({ "type": "string", "description": "Optional persistent profile slug (default `default`)." })),
             ("workspace", json!({ "type": "string", "description": "Optional tab workspace namespace (defaults to current session/subagent ID so parallel agents do not clobber tabs)." })),
             ("isolated", json!({ "type": "boolean", "description": "Open a cookie/storage-isolated BrowserContext Space tab during `navigate` (inside the same browser process)." })),
@@ -91,6 +92,16 @@ impl Tool for ZBrowserTool {
             ("submit", json!({ "type": "boolean", "description": "Submit form / press Enter after `type` or `fill_form`." })),
             ("confirm_sensitive", json!({ "type": "boolean", "description": "Set true ONLY after explicit user confirmation for checkout/payment/delete actions." })),
             ("diff", json!({ "type": "boolean", "description": "Return only added/changed/removed elements in `tree`." })),
+            ("axtree", json!({ "type": "boolean", "description": "Use native CDP Accessibility Tree compression (`3x-23x` fewer tokens) in `tree` or `diff`." })),
+            ("wait_stable", json!({ "type": "boolean", "description": "Wait for 2 identical tree fingerprints across a short quiet window before returning `tree(axtree=true)`." })),
+            ("diff_op", json!({ "type": "string", "enum": ZBROWSER_DIFF_OPS, "description": "Snapshot diff op for `diff`: `baseline` (save named snapshot) or `compare` (diff current page vs baseline)." })),
+            ("name", json!({ "type": "string", "description": "Named slug for `diff` baselines or `state` save/load snapshots." })),
+            ("state_op", json!({ "type": "string", "enum": ZBROWSER_STATE_OPS, "description": "Portable session state operation for `state`: `save`, `load`, or `list` (jailed under `hub:artifacts/browser_states/`)." })),
+            ("route_op", json!({ "type": "string", "enum": ZBROWSER_ROUTE_OPS, "description": "Network route interception operation for `route`: `block`, `mock`, `list`, or `clear`." })),
+            ("pattern", json!({ "type": "string", "description": "Wildcard URL pattern for `route` (e.g. `*/api/v1/users*`)." })),
+            ("status_code", json!({ "type": "integer", "description": "HTTP status code for `route(mock)` (default 200)." })),
+            ("content_type", json!({ "type": "string", "description": "Response Content-Type for `route(mock)` (default `application/json`)." })),
+            ("body", json!({ "type": "string", "description": "Response body string for `route(mock)`." })),
             ("query", json!({ "type": "string", "description": "Prune4Web keyword filter for `tree` or URL substring filter for `network`." })),
             ("role", json!({ "type": "string", "description": "ARIA/tag role filter for `tree` (e.g. `button`, `link`, `textbox`)." })),
             ("viewport_only", json!({ "type": "boolean", "description": "Restrict `tree` to elements inside the current viewport." })),
@@ -115,7 +126,7 @@ impl Tool for ZBrowserTool {
         }
         ToolSpec {
             name: TOOL_ZBROWSER.into(),
-            description: "Unified native Rust agent browser (`headless`, `gui`, or `attach` with auto `DevToolsActivePort` discovery; 4-tier engines: `auto`, `moli` Rust structure-first CDP, `lightpanda` zero-paint CDP, `cdp` Chromium, or `webkit` native Linux WebKit2GTK sidecar; lazy-started & auto-hibernates to 0 MB when idle). Supports stable `@e1` element refs (`tree` with `diff`/`query`/`role`), DOM/CSS geometry & occlusion `inspect`, live Markdown & structured JSON-LD/OpenGraph/table `extract`, framework-safe & compositor-level `click`/`hover`/`drag_drop`/`type`/`fill_form`/`select`/`upload_file`/`scroll`/`press_key` returning inline `ui_diff`, JS `dialog` (`alert`/`confirm`/`prompt`), jailed `downloads` (`hub:artifacts/downloads/`), isolated BrowserContext Spaces (`isolated=true`), idle background tab suspension (`suspend_idle`), `network`/`console`/`cookies`, Set-of-Mark `screenshot`, `pdf` export (`hub:artifacts/`), safe raw `cdp` overrides, and live Headless<->GUI switching (`show`/`hide`).".into(),
+            description: "Unified native Rust agent browser (`headless`, `gui`, or `attach` with auto `DevToolsActivePort` discovery; 5-tier engines: `auto`, `moli` Rust structure-first CDP, `obscura` Rust V8 CDP, `lightpanda` zero-paint CDP, `cdp` Chromium, or `webkit` native Linux WebKit2GTK sidecar; lazy-started & auto-hibernates to 0 MB when idle). Supports stable `@e1` element refs (`tree` with `diff`/`query`/`role`, native CDP Accessibility Tree `axtree=true`, and quiet-window `wait_stable=true`), named structural `diff` (`baseline`/`compare`), DOM/CSS geometry & occlusion `inspect`, live Markdown & structured JSON-LD/OpenGraph/table `extract`, framework-safe & compositor-level `click`/`hover`/`drag_drop`/`type`/`fill_form`/`select`/`upload_file`/`scroll`/`press_key` returning inline `ui_diff`, JS `dialog` (`alert`/`confirm`/`prompt`), jailed `downloads` (`hub:artifacts/downloads/`), portable jailed `state` (`save`/`load`/`list` under `hub:artifacts/browser_states/`), event-driven CDP Fetch `route` (`block`/`mock`/`list`/`clear`), isolated BrowserContext Spaces (`isolated=true`), idle background tab suspension (`suspend_idle`), `network`/`console`/`cookies`, Set-of-Mark `screenshot`, `pdf` export (`hub:artifacts/`), safe raw `cdp` overrides, and live Headless<->GUI switching (`show`/`hide`).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": Value::Object(props),
@@ -385,17 +396,37 @@ impl ZBrowserTool {
                 Ok(out)
             }
             BrowserAction::Tree => {
-                let payload = json!({
-                    "diff": args.get("diff").and_then(Value::as_bool).unwrap_or(false),
-                    "query": args.get("query").and_then(Value::as_str).unwrap_or(""),
-                    "role": args.get("role").and_then(Value::as_str).unwrap_or(""),
-                    "viewportOnly": args.get("viewport_only").and_then(Value::as_bool).unwrap_or(false),
-                    "maxChars": max_chars,
-                });
-                let val = self
-                    .manager
-                    .call_bridge_method("tree", payload, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ws)
-                    .await?;
+                let use_axtree = args
+                    .get("axtree")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+                let role = args.get("role").and_then(Value::as_str).unwrap_or("");
+                let val = if use_axtree {
+                    let wait_stable = args
+                        .get("wait_stable")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    self.manager
+                        .snapshot_axtree(query, role, max_chars, wait_stable, ws)
+                        .await?
+                } else {
+                    let payload = json!({
+                        "diff": args.get("diff").and_then(Value::as_bool).unwrap_or(false),
+                        "query": query,
+                        "role": role,
+                        "viewportOnly": args.get("viewport_only").and_then(Value::as_bool).unwrap_or(false),
+                        "maxChars": max_chars,
+                    });
+                    self.manager
+                        .call_bridge_method(
+                            "tree",
+                            payload,
+                            ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                            ws,
+                        )
+                        .await?
+                };
                 let text = val
                     .get("text")
                     .and_then(Value::as_str)
@@ -486,6 +517,36 @@ impl ZBrowserTool {
                 }
                 let rendered = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
                 let mut out = ToolOutput::ok(rendered);
+                out.metadata = Some(val);
+                Ok(out)
+            }
+            BrowserAction::Diff => {
+                let op = args
+                    .get("diff_op")
+                    .and_then(Value::as_str)
+                    .unwrap_or("compare");
+                let name = args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default");
+                let use_axtree = args
+                    .get("axtree")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let val = self
+                    .manager
+                    .diff(op, name, use_axtree, max_chars, ws)
+                    .await?;
+                let msg = match val.get("text").and_then(Value::as_str) {
+                    Some(t) => t.to_string(),
+                    None => format!(
+                        "Recorded snapshot baseline `{}` ({} chars, fp={}).",
+                        val.get("baseline").and_then(Value::as_str).unwrap_or(name),
+                        val.get("chars").and_then(Value::as_u64).unwrap_or(0),
+                        val.get("fingerprint").and_then(Value::as_str).unwrap_or("")
+                    ),
+                };
+                let mut out = ToolOutput::ok(msg);
                 out.metadata = Some(val);
                 Ok(out)
             }
@@ -817,6 +878,40 @@ impl ZBrowserTool {
                     lines.join("\n")
                 ));
                 out.metadata = serde_json::to_value(&list).ok();
+                Ok(out)
+            }
+            BrowserAction::State => {
+                let op = args
+                    .get("state_op")
+                    .and_then(Value::as_str)
+                    .unwrap_or("list");
+                let name = args.get("name").and_then(Value::as_str);
+                let val = self.manager.state(op, name, ws).await?;
+                let rendered = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
+                let mut out = ToolOutput::ok(rendered);
+                out.metadata = Some(val);
+                Ok(out)
+            }
+            BrowserAction::Route => {
+                let op = args
+                    .get("route_op")
+                    .and_then(Value::as_str)
+                    .unwrap_or("list");
+                let pattern = args.get("pattern").and_then(Value::as_str);
+                let status = args
+                    .get("status_code")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(200)
+                    .min(599) as u16;
+                let ct = args.get("content_type").and_then(Value::as_str);
+                let body = args.get("body").and_then(Value::as_str);
+                let val = self
+                    .manager
+                    .route(op, pattern, status, ct, body, ws)
+                    .await?;
+                let rendered = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
+                let mut out = ToolOutput::ok(rendered);
+                out.metadata = Some(val);
                 Ok(out)
             }
             BrowserAction::Network => {

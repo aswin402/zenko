@@ -1489,6 +1489,31 @@ enabled: true\n\
 - Keep the YAML frontmatter description laser-focused on WHEN to load the skill so progressive discovery selects it accurately.\n\
 - Write concise, concrete, pure-ASCII procedural rules citing exact Zenko tools; save/update via `invoke_tool(tool=\"skill_manage\", ...)` and verify trigger clarity and size discipline before finalizing.\n",
     },
+    DefaultSkillTemplate {
+        filename: "design-taste-frontend.md",
+        content: "---\n\
+name: Design Taste Frontend Engineering\n\
+description: Anti-slop UI design discipline for frontend, dashboard, landing page, CSS, React, and WebUI tasks with explicit Design Read, 3 calibrated taste dials, 60/30/10 color restraint, and zbrowser visual pre-flight verification.\n\
+enabled: true\n\
+---\n\n\
+- DESIGN READ FIRST: Before writing markup or CSS, state a 1-line design read naming page type, audience, visual family (editorial, brutalist, technical cockpit, quiet minimal), and target design system.\n\
+- CALIBRATE 3 TASTE DIALS (1-10) to match the brief: `DESIGN_VARIANCE` (1-3 symmetric grids, 4-7 offset split layouts, 8-10 asymmetric editorial grids), `MOTION_INTENSITY` (1-3 subtle hover/focus, 4-7 scroll/state choreography, 8-10 physics transitions), and `VISUAL_DENSITY` (1-3 airy gallery, 4-7 daily app, 8-10 compact metric cockpit with 1px rules and tabular monospace).\n\
+- ANTI-SLOP CONSTRAINTS: Reject generic AI templates (centered hero over purple gradient, monotonous identical 3-card feature rows, decorative rainbow status dots, weak heading-to-body scale contrast). Strictly enforce a 60% dominant background / 30% neutral surface + text / 10% single accent palette inherited from theme tokens.\n\
+- PRE-FLIGHT BROWSER VERIFICATION: Launch the dev server and inspect the live UI with `zbrowser`: check `console(level=\"error\")` for zero runtime errors, run `inspect` on key controls to confirm zero unintended occlusion (`occluded=false`), capture `screenshot` at desktop and mobile viewports (`open`/`cdp` viewport metrics), and compare structural regressions via `zbrowser(action=\"diff\")` before shipping.\n",
+    },
+    DefaultSkillTemplate {
+        filename: "zbrowser-automation.md",
+        content: "---\n\
+name: ZBrowser Automation & Web Verification\n\
+description: Token-efficient web automation, SPA scraping, form filling, QA testing, API mocking, and human login handoff workflows using zsearch, zcrawl, and zbrowser.\n\
+enabled: true\n\
+---\n\n\
+- RIGHT-TOOL LADDER: Use `zsearch` for discovery, `zcrawl` for multi-page site indexing/structured data, and `zbrowser` for live JS apps, interactive flows, downloads, PDFs, or visual verification.\n\
+- SNAPSHOT-ACT-VERIFY LOOP: Prefer `zbrowser(action=\"tree\", axtree=true)` (ultra-compact CDP Accessibility Tree) or `tree(diff=true, query=...)` for stable `@eN` element refs instead of dumping full HTML; batch multi-field inputs with `fill_form`.\n\
+- INTERACTION RECOVERY: If a DOM click has no effect, call `inspect(ref=\"@eN\")` to check bounding geometry and `occluded_by` overlays, or use compositor-level `click(compositor=true)` / `click(x=..., y=...)` and `drag_drop` to pierce cross-origin iframes and `<canvas>` UIs. Check `dialog` whenever a page pauses on JS `alert`/`confirm`/`prompt`.\n\
+- ISOLATION, STATE & MOCKING: Pass `isolated=true` on `navigate` for clean cookie/storage BrowserContext Spaces inside the same browser process; persist repeatable test logins via `state(state_op=\"save\"|\"load\")`; use `route(route_op=\"mock\"|\"block\")` for deterministic API mocks; inspect downloaded files via `downloads` (`hub:artifacts/downloads/`).\n\
+- HUMAN-IN-THE-LOOP SAFETY: Never attempt to bypass CAPTCHAs or anti-bot walls. Switch to a visible window (`zbrowser(action=\"show\")`) and call `ask_user` so the human completes authentication or verification.\n",
+    },
 ];
 
 /// Declarative single-source-of-truth table mapping unpiped shell file-reading binaries

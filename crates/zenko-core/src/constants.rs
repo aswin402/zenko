@@ -15,6 +15,7 @@ pub const HUB_SUBDIR_MEDIA_VIDEOS: &str = "media/videos";
 pub const HUB_SUBDIR_MEDIA_AUDIO: &str = "media/audio";
 pub const HUB_SUBDIR_ARTIFACTS: &str = "artifacts";
 pub const HUB_SUBDIR_ARTIFACTS_DOWNLOADS: &str = "artifacts/downloads";
+pub const HUB_SUBDIR_ARTIFACTS_STATES: &str = "artifacts/browser_states";
 pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_PROJECTS,
     HUB_SUBDIR_SCRIPTS,
@@ -23,6 +24,7 @@ pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_MEDIA_AUDIO,
     HUB_SUBDIR_ARTIFACTS,
     HUB_SUBDIR_ARTIFACTS_DOWNLOADS,
+    HUB_SUBDIR_ARTIFACTS_STATES,
 ];
 pub const DEFAULT_LOG_LEVEL: &str = "info";
 pub const DEFAULT_MAX_TOOL_ITERATIONS: usize = 24;
@@ -571,21 +573,25 @@ pub const ZBROWSER_DEFAULT_MODE: &str = "headless";
 pub const ZBROWSER_DEFAULT_BACKEND: &str = "auto";
 pub const ZBROWSER_BACKEND_AUTO: &str = "auto";
 pub const ZBROWSER_BACKEND_MOLI: &str = "moli";
+pub const ZBROWSER_BACKEND_OBSCURA: &str = "obscura";
 pub const ZBROWSER_BACKEND_LIGHTPANDA: &str = "lightpanda";
 pub const ZBROWSER_BACKEND_CDP: &str = "cdp";
 pub const ZBROWSER_BACKEND_WEBKIT: &str = "webkit";
 pub const ZBROWSER_BACKENDS: &[&str] = &[
     ZBROWSER_BACKEND_AUTO,
     ZBROWSER_BACKEND_MOLI,
+    ZBROWSER_BACKEND_OBSCURA,
     ZBROWSER_BACKEND_LIGHTPANDA,
     ZBROWSER_BACKEND_CDP,
     ZBROWSER_BACKEND_WEBKIT,
 ];
 pub const ZBROWSER_BACKEND_ID_MOLI: &str = "moli";
+pub const ZBROWSER_BACKEND_ID_OBSCURA: &str = "obscura";
 pub const ZBROWSER_BACKEND_ID_LIGHTPANDA: &str = "lightpanda";
 pub const ZBROWSER_BACKEND_ID_CDP: &str = "cdp_chromium";
 pub const ZBROWSER_BACKEND_ID_WEBKIT: &str = "webkit2gtk";
 pub const ZBROWSER_MOLI_BINARIES: &[&str] = &["moli"];
+pub const ZBROWSER_OBSCURA_BINARIES: &[&str] = &["obscura"];
 pub const ZBROWSER_LIGHTPANDA_BINARIES: &[&str] = &["lightpanda"];
 pub const ZBROWSER_WEBKIT_SIDECAR_BINARY: &str = "zenko-webkit";
 pub const ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS: u64 = 10_000;
@@ -625,10 +631,34 @@ pub const ZBROWSER_PLAYWRIGHT_CACHE_REL: &str = ".cache/ms-playwright";
 pub const ZBROWSER_DISPLAY_MODES: &[&str] = &["headless", "gui", "attach"];
 pub const ZBROWSER_COOKIE_OPS: &[&str] = &["list", "clear"];
 pub const ZBROWSER_DIALOG_OPS: &[&str] = &["status", "accept", "dismiss"];
+pub const ZBROWSER_STATE_OPS: &[&str] = &["save", "load", "list"];
+pub const ZBROWSER_ROUTE_OPS: &[&str] = &["block", "mock", "list", "clear"];
+pub const ZBROWSER_DIFF_OPS: &[&str] = &["baseline", "compare"];
 pub const ZBROWSER_MOUSE_BUTTONS: &[&str] = &["left", "right", "middle"];
 pub const ZBROWSER_BLOCKED_ASSET_PATTERNS: &[&str] = &[
     "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.mp4", "*.webm", "*.mov", "*.mp3", "*.wav",
     "*.woff", "*.woff2", "*.ttf", "*.otf",
+];
+/// Declarative privacy/speed tracker & analytics URL blocklist (keeps CSS intact so layout/visibility stay accurate).
+pub const ZBROWSER_TRACKER_URL_PATTERNS: &[&str] = &[
+    "*://*.google-analytics.com/*",
+    "*://*.googletagmanager.com/*",
+    "*://*.doubleclick.net/*",
+    "*://*.googlesyndication.com/*",
+    "*://*.facebook.net/*",
+    "*://connect.facebook.net/*",
+    "*://*.hotjar.com/*",
+    "*://*.segment.io/*",
+    "*://*.segment.com/*",
+    "*://*.mixpanel.com/*",
+    "*://*.clarity.ms/*",
+    "*://*.amplitude.com/*",
+    "*://*.fullstory.com/*",
+    "*://*.newrelic.com/*",
+    "*://*.sentry.io/*",
+    "*://*.intercom.io/*",
+    "*://*.tiktok.com/i18n/pixel/*",
+    "*://*.ads-twitter.com/*",
 ];
 pub const ZBROWSER_IGNORED_URL_PREFIXES: &[&str] = &[
     "chrome://omnibox-popup",
@@ -690,6 +720,7 @@ pub const ZBROWSER_ALL_ACTIONS: &[&str] = &[
     "tree",
     "extract",
     "inspect",
+    "diff",
     "click",
     "hover",
     "drag_drop",
@@ -702,6 +733,8 @@ pub const ZBROWSER_ALL_ACTIONS: &[&str] = &[
     "wait_for",
     "dialog",
     "downloads",
+    "state",
+    "route",
     "network",
     "console",
     "cookies",
@@ -727,6 +760,7 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "tree",
     "extract",
     "inspect",
+    "diff",
     "scroll",
     "wait_for",
     "downloads",
@@ -790,7 +824,7 @@ pub const ZBROWSER_LOW_RAM_FLAGS: &[&str] = &[
     "--use-mock-keychain",
 ];
 /// Declarative Tier-1 browser directive (zero hardcoding in prompt builders; KV-cache frozen).
-pub const ZBROWSER_ENVIRONMENT_POLICY: &str = "browser_policy: Prefer `zsearch` / `zcrawl` / `web_fetch` for static pages. When a site requires JavaScript rendering, live interactive UI control, form filling, hover menus, drag-and-drop, cross-origin iframe/canvas coordinate clicks, JS alert/confirm dialogs, file uploads/downloads, PDF export, cookie inspection, DOM/CSS occlusion inspection, or visual screenshots, use `zbrowser` (starts lazily in headless mode and auto-hibernates to 0 MB when idle). Use `tree(diff=true, query=...)` for compact `[0] @e1` stable refs, `inspect` to check bounding boxes/occlusion, `isolated=true` for clean BrowserContext Spaces, `dialog` if a JS alert/confirm blocks the page, `downloads` for files saved into `hub:artifacts/downloads/`, and `cdp` for advanced DevTools overrides. Never attempt to bypass CAPTCHAs or anti-bot walls — switch to visible GUI (`action=\"show\"`) and call `ask_user` so the human can sign in or complete verification.";
+pub const ZBROWSER_ENVIRONMENT_POLICY: &str = "browser_policy: Prefer `zsearch` / `zcrawl` / `web_fetch` for static pages. When a site requires JavaScript rendering, live interactive UI control, form filling, hover menus, drag-and-drop, cross-origin iframe/canvas coordinate clicks, JS alert/confirm dialogs, file uploads/downloads, PDF export, cookie inspection, DOM/CSS occlusion inspection, or visual screenshots, use `zbrowser` (starts lazily in headless mode and auto-hibernates to 0 MB when idle). Use `tree(axtree=true, wait_stable=true)` for ultra-compact native CDP accessibility trees or `tree(diff=true, query=...)` for `[0] @e1` stable refs, `diff` (`baseline`/`compare`) to verify exact UI mutations, `inspect` to check bounding boxes/occlusion, `isolated=true` for clean BrowserContext Spaces, `state` (`save`/`load`/`list`) for portable jailed session snapshots, `route` (`block`/`mock`/`list`/`clear`) for deterministic network mocking/blocking, `dialog` if a JS alert/confirm blocks the page, `downloads` for files saved into `hub:artifacts/downloads/`, and `cdp` for advanced DevTools overrides. Never attempt to bypass CAPTCHAs or anti-bot walls — switch to visible GUI (`action=\"show\"`) and call `ask_user` so the human can sign in or complete verification.";
 
 /// Returns `true` when `zbrowser` args invoke a page-mutating / interactive action
 /// (blocks unintended remote mutations in Read-Only Plan Mode while permitting inspection).
@@ -814,6 +848,20 @@ pub fn is_zbrowser_args_mutating(args: &serde_json::Value) -> bool {
                 .map(|s| s.trim().to_ascii_lowercase())
                 .as_deref(),
             Some("accept" | "dismiss" | "ok" | "cancel")
+        ),
+        "state" => matches!(
+            args.get("state_op")
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("save" | "load" | "restore")
+        ),
+        "route" => matches!(
+            args.get("route_op")
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("block" | "mock" | "clear" | "remove")
         ),
         other => !ZBROWSER_READ_ONLY_ACTIONS.contains(&other),
     }

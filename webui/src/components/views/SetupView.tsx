@@ -179,6 +179,14 @@ export function SetupView({
   const [browserBinary, setBrowserBinary] = useState(config?.browser?.binary_path || '')
   const [browserCdpUrl, setBrowserCdpUrl] = useState(config?.browser?.cdp_url || '')
   const [browserProxyUrl, setBrowserProxyUrl] = useState(config?.browser?.proxy_url || '')
+  const [browserAllowedDomains, setBrowserAllowedDomains] = useState(
+    Array.isArray(config?.browser?.allowed_domains)
+      ? config.browser.allowed_domains.join(', ')
+      : '',
+  )
+  const [browserBlockTrackers, setBrowserBlockTrackers] = useState(
+    config?.browser?.block_trackers ?? true,
+  )
   const [browserAllowLocalhost, setBrowserAllowLocalhost] = useState(
     config?.browser?.allow_localhost ?? true,
   )
@@ -259,6 +267,12 @@ export function SetupView({
       setBrowserBinary(config.browser.binary_path || '')
       setBrowserCdpUrl(config.browser.cdp_url || '')
       setBrowserProxyUrl(config.browser.proxy_url || '')
+      setBrowserAllowedDomains(
+        Array.isArray(config.browser.allowed_domains)
+          ? config.browser.allowed_domains.join(', ')
+          : '',
+      )
+      setBrowserBlockTrackers(config.browser.block_trackers ?? true)
       setBrowserAllowLocalhost(config.browser.allow_localhost ?? true)
       setBrowserAutoSpa(config.browser.auto_escalate_spa ?? true)
       setBrowserNoFocusSteal(config.browser.no_focus_steal ?? true)
@@ -1117,8 +1131,9 @@ export function SetupView({
                   value={browserBackend}
                   onChange={setBrowserBackend}
                   options={[
-                    { value: 'auto', label: 'Auto (Moli -> Lightpanda -> CDP -> WebKit)' },
+                    { value: 'auto', label: 'Auto (Moli -> Obscura -> Lightpanda -> CDP -> WebKit)' },
                     { value: 'moli', label: 'Moli (Rust Structure-First)' },
+                    { value: 'obscura', label: 'Obscura (Rust V8 Lightweight)' },
                     { value: 'lightpanda', label: 'Lightpanda (Zero-Paint Ultra-Fast)' },
                     { value: 'cdp', label: 'Chromium CDP (Full Web + PDF)' },
                     { value: 'webkit', label: 'WebKit2GTK (Ultra-Light Linux)' },
@@ -1171,6 +1186,13 @@ export function SetupView({
                 mono
               />
             </div>
+            <InputField
+              label="Allowed Domains Whitelist (comma-separated, optional)"
+              value={browserAllowedDomains}
+              onChange={setBrowserAllowedDomains}
+              placeholder="Empty = unrestricted (e.g. example.com, *.github.com)"
+              mono
+            />
             <div className="flex flex-wrap items-center gap-4 text-[12px] text-[var(--muted)]">
               <label className="flex cursor-pointer items-center gap-2">
                 <input
@@ -1180,6 +1202,15 @@ export function SetupView({
                   className="accent-[var(--accent)]"
                 />
                 <span>Auto-escalate JS SPAs in zsearch</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={browserBlockTrackers}
+                  onChange={(e) => setBrowserBlockTrackers(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>Block analytics &amp; ad trackers (headless)</span>
               </label>
               <label className="flex cursor-pointer items-center gap-2">
                 <input
@@ -1207,6 +1238,10 @@ export function SetupView({
                 setSavingBrowser(true)
                 try {
                   const parsedSuspend = Number.parseInt(browserTabSuspendSecs, 10)
+                  const allowedList = browserAllowedDomains
+                    .split(',')
+                    .map((s: string) => s.trim())
+                    .filter(Boolean)
                   await api('/api/browser/config', {
                     method: 'PUT',
                     body: JSON.stringify({
@@ -1216,7 +1251,9 @@ export function SetupView({
                       binary_path: browserBinary,
                       cdp_url: browserCdpUrl,
                       proxy_url: browserProxyUrl,
+                      allowed_domains: allowedList,
                       allow_localhost: browserAllowLocalhost,
+                      block_trackers: browserBlockTrackers,
                       auto_escalate_spa: browserAutoSpa,
                       no_focus_steal: browserNoFocusSteal,
                       tab_suspend_secs: Number.isFinite(parsedSuspend) && parsedSuspend >= 0 ? parsedSuspend : 120,

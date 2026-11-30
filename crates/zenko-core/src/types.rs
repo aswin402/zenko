@@ -3915,13 +3915,14 @@ impl BrowserDisplayMode {
     }
 }
 
-/// Declarative `zbrowser` rendering engine selector (`auto`, `moli` Rust structure-first CDP, `lightpanda` zero-paint CDP, `cdp` Chromium, or `webkit` native Linux sidecar).
+/// Declarative `zbrowser` rendering engine selector (`auto`, `moli`, `obscura`, `lightpanda`, `cdp` Chromium, or `webkit` native Linux sidecar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserBackendKind {
     #[default]
     Auto,
     Moli,
+    Obscura,
     Lightpanda,
     Cdp,
     Webkit,
@@ -3932,6 +3933,7 @@ impl BrowserBackendKind {
         match self {
             Self::Auto => "auto",
             Self::Moli => "moli",
+            Self::Obscura => "obscura",
             Self::Lightpanda => "lightpanda",
             Self::Cdp => "cdp",
             Self::Webkit => "webkit",
@@ -3942,6 +3944,7 @@ impl BrowserBackendKind {
         match raw.trim().to_ascii_lowercase().as_str() {
             "auto" | "default" => Some(Self::Auto),
             "moli" | "lexmount" => Some(Self::Moli),
+            "obscura" => Some(Self::Obscura),
             "lightpanda" | "lp" | "panda" => Some(Self::Lightpanda),
             "cdp" | "chromium" | "chrome" | "cdp_chromium" => Some(Self::Cdp),
             "webkit" | "webkit2gtk" | "gtk" | "lite" | "ultralight" => Some(Self::Webkit),
@@ -3969,6 +3972,7 @@ pub enum BrowserAction {
     Tree,
     Extract,
     Inspect,
+    Diff,
     Click,
     Hover,
     DragDrop,
@@ -3981,6 +3985,8 @@ pub enum BrowserAction {
     WaitFor,
     Dialog,
     Downloads,
+    State,
+    Route,
     Network,
     Console,
     Cookies,
@@ -4009,6 +4015,7 @@ impl BrowserAction {
             Self::Tree => "tree",
             Self::Extract => "extract",
             Self::Inspect => "inspect",
+            Self::Diff => "diff",
             Self::Click => "click",
             Self::Hover => "hover",
             Self::DragDrop => "drag_drop",
@@ -4021,6 +4028,8 @@ impl BrowserAction {
             Self::WaitFor => "wait_for",
             Self::Dialog => "dialog",
             Self::Downloads => "downloads",
+            Self::State => "state",
+            Self::Route => "route",
             Self::Network => "network",
             Self::Console => "console",
             Self::Cookies => "cookies",
@@ -4049,6 +4058,7 @@ impl BrowserAction {
             "tree" | "snapshot" | "dom" => Some(Self::Tree),
             "extract" | "read" | "markdown" => Some(Self::Extract),
             "inspect" | "styles" | "bbox" | "box" => Some(Self::Inspect),
+            "diff" | "compare" => Some(Self::Diff),
             "click" => Some(Self::Click),
             "hover" | "mouseover" => Some(Self::Hover),
             "drag_drop" | "drag" | "dnd" => Some(Self::DragDrop),
@@ -4061,6 +4071,8 @@ impl BrowserAction {
             "wait_for" | "wait" => Some(Self::WaitFor),
             "dialog" | "alert" | "confirm" | "prompt" => Some(Self::Dialog),
             "downloads" | "download" => Some(Self::Downloads),
+            "state" | "session_state" => Some(Self::State),
+            "route" | "mock" | "intercept" => Some(Self::Route),
             "network" | "requests" => Some(Self::Network),
             "console" | "logs" => Some(Self::Console),
             "cookies" | "cookie" => Some(Self::Cookies),
@@ -4072,6 +4084,20 @@ impl BrowserAction {
             _ => None,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BrowserRouteRule {
+    pub id: String,
+    pub pattern: String,
+    /// `block` | `mock`
+    pub action: String,
+    #[serde(default)]
+    pub status: u16,
+    #[serde(default)]
+    pub content_type: String,
+    #[serde(default)]
+    pub body: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -4147,6 +4173,8 @@ pub struct BrowserRuntimeStatus {
     pub pending_dialog: Option<BrowserDialogInfo>,
     #[serde(default)]
     pub downloads_count: usize,
+    #[serde(default)]
+    pub active_routes_count: usize,
     pub idle_secs: u64,
     pub idle_timeout_secs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -3,18 +3,20 @@
 //! Headless <-> GUI switching with persistent profile/tab handoff, SSRF validation,
 //! Vault secret scrubbing, and SPA rendering support for `zsearch`.
 
+pub mod axtree;
 pub mod backend;
 pub mod cdp;
 pub mod discovery;
 pub mod ssrf;
 pub mod webkit;
 
+use crate::axtree::{compress_ax_tree, diff_snapshots, fingerprint_text};
 use crate::backend::{BrowserBackend, CdpEngineFlavor, LaunchSpec};
 use crate::cdp::{CdpBackend, is_cdp_method_denied};
 use crate::discovery::{
     discover_available_backends, discover_chromium_binary, discover_lightpanda_binary,
-    discover_moli_binary, discover_running_cdp_endpoint, discover_webkit_sidecar,
-    is_webkit_lib_installed,
+    discover_moli_binary, discover_obscura_binary, discover_running_cdp_endpoint,
+    discover_webkit_sidecar, is_webkit_lib_installed,
 };
 use crate::ssrf::validate_browser_url;
 use crate::webkit::WebKitBackend;
@@ -25,9 +27,10 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
 use zenko_core::{
-    BrowserBackendKind, BrowserConfig, BrowserDisplayMode, BrowserDownloadInfo,
-    BrowserRuntimeStatus, BrowserTabInfo, HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result, SecretVault,
-    ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI,
+    BrowserBackendKind, BrowserConfig, BrowserDisplayMode, BrowserDownloadInfo, BrowserRouteRule,
+    BrowserRuntimeStatus, BrowserTabInfo, HUB_SUBDIR_ARTIFACTS_DOWNLOADS,
+    HUB_SUBDIR_ARTIFACTS_STATES, Result, SecretVault, ZBROWSER_BACKEND_ID_CDP,
+    ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI, ZBROWSER_BACKEND_ID_OBSCURA,
     ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DEFAULT_MAX_CHARS,
     ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PROFILE, ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS,
     ZBROWSER_HARD_MAX_CHARS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT,
@@ -58,9 +61,11 @@ struct ActiveSession {
 pub struct BrowserManager {
     data_dir: PathBuf,
     downloads_dir: PathBuf,
+    states_dir: PathBuf,
     config: Arc<RwLock<BrowserConfig>>,
     vault: Arc<SecretVault>,
     session: Arc<Mutex<Option<ActiveSession>>>,
+    baselines: Arc<Mutex<HashMap<String, String>>>,
     activity_wake: Arc<Notify>,
 }
 
@@ -71,7 +76,8 @@ impl BrowserManager {
         vault: Arc<SecretVault>,
     ) -> Arc<Self> {
         let downloads_dir = data_dir.join(HUB_SUBDIR_ARTIFACTS_DOWNLOADS);
-        Self::new_with_downloads(data_dir, downloads_dir, config, vault)
+        let states_dir = data_dir.join(HUB_SUBDIR_ARTIFACTS_STATES);
+        Self::new_with_dirs(data_dir, downloads_dir, states_dir, config, vault)
     }
 
     pub fn new_with_hub(
@@ -81,21 +87,25 @@ impl BrowserManager {
         vault: Arc<SecretVault>,
     ) -> Arc<Self> {
         let downloads_dir = hub_dir.join(HUB_SUBDIR_ARTIFACTS_DOWNLOADS);
-        Self::new_with_downloads(data_dir, downloads_dir, config, vault)
+        let states_dir = hub_dir.join(HUB_SUBDIR_ARTIFACTS_STATES);
+        Self::new_with_dirs(data_dir, downloads_dir, states_dir, config, vault)
     }
 
-    fn new_with_downloads(
+    fn new_with_dirs(
         data_dir: PathBuf,
         downloads_dir: PathBuf,
+        states_dir: PathBuf,
         config: Arc<RwLock<BrowserConfig>>,
         vault: Arc<SecretVault>,
     ) -> Arc<Self> {
         let mgr = Arc::new(Self {
             data_dir,
             downloads_dir,
+            states_dir,
             config,
             vault,
             session: Arc::new(Mutex::new(None)),
+            baselines: Arc::new(Mutex::new(HashMap::new())),
             activity_wake: Arc::new(Notify::new()),
         });
         Self::spawn_idle_reaper(mgr.clone());
@@ -375,6 +385,7 @@ impl BrowserManager {
                 let rss_mb = active.backend.process_id().and_then(measure_process_tree_rss_mb);
                 let pending_dialog = active.backend.pending_dialog().await;
                 let downloads_count = active.backend.list_downloads().await.len();
+                let active_routes_count = active.backend.list_routes().await.len();
                 return BrowserRuntimeStatus {
                     enabled: cfg.enabled,
                     running: true,
@@ -395,6 +406,7 @@ impl BrowserManager {
                     last_action: active.last_action.clone(),
                     pending_dialog,
                     downloads_count,
+                    active_routes_count,
                     idle_secs: active.last_used.elapsed().as_secs(),
                     idle_timeout_secs: cfg.idle_timeout_secs,
                 };
@@ -405,6 +417,10 @@ impl BrowserManager {
             BrowserBackendKind::Moli => (
                 ZBROWSER_BACKEND_ID_MOLI.to_string(),
                 discover_moli_binary().map(|p| p.to_string_lossy().into_owned()),
+            ),
+            BrowserBackendKind::Obscura => (
+                ZBROWSER_BACKEND_ID_OBSCURA.to_string(),
+                discover_obscura_binary().map(|p| p.to_string_lossy().into_owned()),
             ),
             BrowserBackendKind::Lightpanda => (
                 ZBROWSER_BACKEND_ID_LIGHTPANDA.to_string(),
@@ -441,6 +457,7 @@ impl BrowserManager {
             last_action: None,
             pending_dialog: None,
             downloads_count: 0,
+            active_routes_count: 0,
             idle_secs: 0,
             idle_timeout_secs: cfg.idle_timeout_secs,
             active_url: None,
@@ -475,6 +492,7 @@ impl BrowserManager {
         let effective_backend = resolve_effective_backend(requested_backend, mode, &cfg);
         let desired_backend_id = match effective_backend {
             BrowserBackendKind::Moli => ZBROWSER_BACKEND_ID_MOLI,
+            BrowserBackendKind::Obscura => ZBROWSER_BACKEND_ID_OBSCURA,
             BrowserBackendKind::Lightpanda => ZBROWSER_BACKEND_ID_LIGHTPANDA,
             BrowserBackendKind::Webkit => ZBROWSER_BACKEND_ID_WEBKIT,
             BrowserBackendKind::Cdp | BrowserBackendKind::Auto => ZBROWSER_BACKEND_ID_CDP,
@@ -541,6 +559,7 @@ impl BrowserManager {
 
                 let flavor = match effective_backend {
                     BrowserBackendKind::Moli => CdpEngineFlavor::Moli,
+                    BrowserBackendKind::Obscura => CdpEngineFlavor::Obscura,
                     BrowserBackendKind::Lightpanda => CdpEngineFlavor::Lightpanda,
                     BrowserBackendKind::Cdp
                     | BrowserBackendKind::Webkit
@@ -557,12 +576,14 @@ impl BrowserManager {
                     viewport_height: vh,
                     block_images: cfg.block_images_in_headless
                         && mode == BrowserDisplayMode::Headless,
+                    block_trackers: cfg.block_trackers && mode == BrowserDisplayMode::Headless,
                     no_focus_steal: cfg.no_focus_steal,
                     flavor,
                 };
                 let mut backend: Box<dyn BrowserBackend> = match effective_backend {
                     BrowserBackendKind::Webkit => Box::new(WebKitBackend::launch(spec).await?),
                     BrowserBackendKind::Moli
+                    | BrowserBackendKind::Obscura
                     | BrowserBackendKind::Lightpanda
                     | BrowserBackendKind::Cdp
                     | BrowserBackendKind::Auto => Box::new(CdpBackend::launch(spec).await?),
@@ -622,7 +643,11 @@ impl BrowserManager {
         let target_backend = match (mode, active_backend) {
             (
                 BrowserDisplayMode::Gui,
-                Some(BrowserBackendKind::Lightpanda | BrowserBackendKind::Moli),
+                Some(
+                    BrowserBackendKind::Lightpanda
+                    | BrowserBackendKind::Moli
+                    | BrowserBackendKind::Obscura,
+                ),
             ) => Some(BrowserBackendKind::Auto),
             (_, other) => other,
         };
@@ -1451,6 +1476,376 @@ impl BrowserManager {
         Ok(active.backend.list_downloads().await)
     }
 
+    pub async fn snapshot_axtree(
+        &self,
+        query: &str,
+        role: &str,
+        max_chars: usize,
+        wait_stable: bool,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        let attempts = match wait_stable {
+            true => 4usize,
+            false => 1usize,
+        };
+        let mut prev_fp: Option<u64> = None;
+        let mut latest = Value::Null;
+        for step in 0..attempts {
+            let info = active
+                .backend
+                .eval_bridge("window.__zbrowser.info()", 5)
+                .await
+                .unwrap_or(Value::Null);
+            let url = info.get("url").and_then(Value::as_str).unwrap_or("");
+            let title = info.get("title").and_then(Value::as_str).unwrap_or("");
+            let snap = match active.backend.accessibility_tree().await? {
+                Some(nodes) => compress_ax_tree(&nodes, url, title, query, role, max_chars),
+                None => {
+                    let arg_json = serde_json::to_string(&json!({
+                        "diff": false,
+                        "query": query,
+                        "role": role,
+                        "maxChars": max_chars,
+                    }))?;
+                    active
+                        .backend
+                        .eval_bridge(&format!("window.__zbrowser.tree({arg_json})"), 10)
+                        .await?
+                }
+            };
+            let fp = fingerprint_text(snap.get("text").and_then(Value::as_str).unwrap_or(""));
+            latest = snap;
+            if prev_fp == Some(fp) {
+                break;
+            }
+            prev_fp = Some(fp);
+            if step + 1 < attempts {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+        }
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, "tree:axtree");
+        }
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(latest))
+    }
+
+    pub async fn diff(
+        &self,
+        op: &str,
+        baseline_name: &str,
+        axtree: bool,
+        max_chars: usize,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        let name = Self::sanitize_workspace(Some(baseline_name));
+        let snap = match axtree {
+            true => {
+                self.snapshot_axtree("", "", max_chars, true, workspace)
+                    .await?
+            }
+            false => {
+                self.call_bridge_method(
+                    "tree",
+                    json!({"diff": false, "maxChars": max_chars}),
+                    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                    workspace,
+                )
+                .await?
+            }
+        };
+        let current_text = snap
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        match op.trim().to_ascii_lowercase().as_str() {
+            "baseline" | "save" | "record" => {
+                let fp = fingerprint_text(&current_text);
+                let mut map = self.baselines.lock().await;
+                map.insert(name.clone(), current_text.clone());
+                Ok(json!({
+                    "ok": true,
+                    "op": "baseline",
+                    "baseline": name,
+                    "chars": current_text.len(),
+                    "fingerprint": format!("{fp:016x}"),
+                }))
+            }
+            _ => {
+                let before = {
+                    let map = self.baselines.lock().await;
+                    map.get(&name).cloned()
+                }
+                .ok_or_else(|| {
+                    ZenkoError::NotFound(format!(
+                        "snapshot baseline `{name}` not found — record it first with `diff(diff_op=\"baseline\", name=\"{name}\")`"
+                    ))
+                })?;
+                Ok(diff_snapshots(&name, &before, &current_text, max_chars))
+            }
+        }
+    }
+
+    pub async fn state(
+        &self,
+        op: &str,
+        raw_name: Option<&str>,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        let norm = op.trim().to_ascii_lowercase();
+        let slug = Self::sanitize_profile_name(raw_name, ZBROWSER_DEFAULT_PROFILE);
+        std::fs::create_dir_all(&self.states_dir)?;
+
+        match norm.as_str() {
+            "list" => {
+                let mut entries: Vec<Value> = Vec::new();
+                if let Ok(rd) = std::fs::read_dir(&self.states_dir) {
+                    for dent in rd.flatten() {
+                        let p = dent.path();
+                        if p.extension().and_then(|e| e.to_str()) == Some("json")
+                            && let Some(fname) = p.file_name().and_then(|n| n.to_str())
+                        {
+                            let stem = fname.trim_end_matches(".json");
+                            let bytes = dent.metadata().map(|m| m.len()).unwrap_or(0);
+                            entries.push(json!({
+                                "name": stem,
+                                "hub_path": format!("hub:{HUB_SUBDIR_ARTIFACTS_STATES}/{fname}"),
+                                "bytes": bytes,
+                            }));
+                        }
+                    }
+                }
+                Ok(json!({ "ok": true, "op": "list", "states": entries }))
+            }
+            "save" => {
+                self.ensure_running().await?;
+                let mut guard = self.session.lock().await;
+                let active =
+                    guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+                let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+                let cookies = active.backend.list_cookies().await.unwrap_or_default();
+                let storage = active
+                    .backend
+                    .eval_bridge(
+                        r#"(() => {
+                            const ls = {};
+                            const ss = {};
+                            try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); ls[k] = localStorage.getItem(k); } } catch (_) {}
+                            try { for (let i = 0; i < sessionStorage.length; i++) { const k = sessionStorage.key(i); ss[k] = sessionStorage.getItem(k); } } catch (_) {}
+                            return { url: location.href, origin: location.origin, local_storage: ls, session_storage: ss };
+                        })()"#,
+                        8,
+                    )
+                    .await
+                    .unwrap_or_else(|_| json!({}));
+                let url = storage.get("url").and_then(Value::as_str).unwrap_or("");
+                let origin = storage.get("origin").and_then(Value::as_str).unwrap_or("");
+                let ls_len = storage
+                    .get("local_storage")
+                    .and_then(Value::as_object)
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let ss_len = storage
+                    .get("session_storage")
+                    .and_then(Value::as_object)
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let payload = json!({
+                    "version": 1,
+                    "name": slug,
+                    "url": url,
+                    "origin": origin,
+                    "cookies": cookies,
+                    "local_storage": storage.get("local_storage").cloned().unwrap_or_else(|| json!({})),
+                    "session_storage": storage.get("session_storage").cloned().unwrap_or_else(|| json!({})),
+                });
+                let file_path = self.states_dir.join(format!("{slug}.json"));
+                std::fs::write(&file_path, serde_json::to_string_pretty(&payload)?)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o600));
+                }
+                if let Some(id) = tid {
+                    Self::record_tab_activity(active, &id, workspace, &format!("state:save {slug}"));
+                }
+                drop(guard);
+                self.touch_activity();
+                Ok(json!({
+                    "ok": true,
+                    "op": "save",
+                    "name": slug,
+                    "hub_path": format!("hub:{HUB_SUBDIR_ARTIFACTS_STATES}/{slug}.json"),
+                    "url": url,
+                    "origin": origin,
+                    "cookies_count": cookies.len(),
+                    "local_storage_keys": ls_len,
+                    "session_storage_keys": ss_len,
+                }))
+            }
+            "load" | "restore" => {
+                let file_path = self.states_dir.join(format!("{slug}.json"));
+                if !file_path.is_file() {
+                    return Err(ZenkoError::NotFound(format!(
+                        "saved browser state `{slug}` not found at {}",
+                        file_path.display()
+                    )));
+                }
+                let raw = std::fs::read_to_string(&file_path)?;
+                let parsed: Value = serde_json::from_str(&raw)
+                    .map_err(|e| ZenkoError::Tool(format!("corrupt state file `{slug}`: {e}")))?;
+                let saved_url = parsed
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| s.starts_with("http://") || s.starts_with("https://"));
+                let cfg = self.current_config();
+                if let Some(u) = saved_url {
+                    validate_browser_url(u, &cfg).await?;
+                }
+                self.ensure_running().await?;
+                let mut guard = self.session.lock().await;
+                let active =
+                    guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+                let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+                let cookies = parsed
+                    .get("cookies")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let restored_cookies = active.backend.set_cookies(&cookies).await.unwrap_or(0);
+                if let Some(u) = saved_url {
+                    let _ = active
+                        .backend
+                        .navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
+                        .await?;
+                }
+                let ls_val = parsed
+                    .get("local_storage")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let ss_val = parsed
+                    .get("session_storage")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let restore_js = format!(
+                    r#"((ls, ss) => {{
+                        let lc = 0, sc = 0;
+                        try {{ for (const [k, v] of Object.entries(ls || {{}})) {{ localStorage.setItem(k, String(v)); lc++; }} }} catch (_) {{}}
+                        try {{ for (const [k, v] of Object.entries(ss || {{}})) {{ sessionStorage.setItem(k, String(v)); sc++; }} }} catch (_) {{}}
+                        return {{ local_storage_restored: lc, session_storage_restored: sc }};
+                    }})({}, {})"#,
+                    serde_json::to_string(&ls_val)?,
+                    serde_json::to_string(&ss_val)?
+                );
+                let storage_res = active
+                    .backend
+                    .eval_bridge(&restore_js, 8)
+                    .await
+                    .unwrap_or_else(|_| json!({}));
+                if let Some(id) = tid {
+                    Self::record_tab_activity(active, &id, workspace, &format!("state:load {slug}"));
+                }
+                drop(guard);
+                self.touch_activity();
+                Ok(json!({
+                    "ok": true,
+                    "op": "load",
+                    "name": slug,
+                    "url": saved_url.unwrap_or(""),
+                    "cookies_restored": restored_cookies,
+                    "local_storage_restored": storage_res.get("local_storage_restored").and_then(Value::as_u64).unwrap_or(0),
+                    "session_storage_restored": storage_res.get("session_storage_restored").and_then(Value::as_u64).unwrap_or(0),
+                }))
+            }
+            other => Err(ZenkoError::Tool(format!(
+                "invalid `state_op` `{other}` (expected save, load, or list)"
+            ))),
+        }
+    }
+
+    pub async fn route(
+        &self,
+        op: &str,
+        pattern: Option<&str>,
+        status: u16,
+        content_type: Option<&str>,
+        body: Option<&str>,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        let out = match op.trim().to_ascii_lowercase().as_str() {
+            "block" => {
+                let pat = pattern
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`route(block)` requires `pattern`".into()))?;
+                let rule = BrowserRouteRule {
+                    id: format!("blk_{}", fingerprint_text(pat)),
+                    pattern: pat.to_string(),
+                    action: "block".into(),
+                    status: 0,
+                    content_type: String::new(),
+                    body: String::new(),
+                };
+                active.backend.add_route(rule.clone()).await?;
+                if let Some(id) = tid {
+                    Self::record_tab_activity(active, &id, workspace, &format!("route:block {pat}"));
+                }
+                json!({"ok": true, "op": "block", "rule": rule})
+            }
+            "mock" => {
+                let pat = pattern
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`route(mock)` requires `pattern`".into()))?;
+                let rule = BrowserRouteRule {
+                    id: format!("mock_{}", fingerprint_text(pat)),
+                    pattern: pat.to_string(),
+                    action: "mock".into(),
+                    status: match status {
+                        0 => 200,
+                        s => s,
+                    },
+                    content_type: content_type
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("application/json")
+                        .to_string(),
+                    body: body.unwrap_or("{}").to_string(),
+                };
+                active.backend.add_route(rule.clone()).await?;
+                if let Some(id) = tid {
+                    Self::record_tab_activity(active, &id, workspace, &format!("route:mock {pat}"));
+                }
+                json!({"ok": true, "op": "mock", "rule": rule})
+            }
+            "clear" => {
+                let cleared = active.backend.clear_routes().await?;
+                if let Some(id) = tid {
+                    Self::record_tab_activity(active, &id, workspace, "route:clear");
+                }
+                json!({"ok": true, "op": "clear", "cleared": cleared})
+            }
+            _ => {
+                let rules = active.backend.list_routes().await;
+                json!({"ok": true, "op": "list", "count": rules.len(), "routes": rules})
+            }
+        };
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(out))
+    }
+
     pub async fn raw_cdp(
         &self,
         method: &str,
@@ -1666,6 +2061,18 @@ fn resolve_effective_backend(
                 }
             }
         },
+        BrowserBackendKind::Obscura => match mode {
+            BrowserDisplayMode::Headless => BrowserBackendKind::Obscura,
+            BrowserDisplayMode::Gui | BrowserDisplayMode::Attach => {
+                if discover_chromium_binary(&cfg.binary_path, mode).is_some() {
+                    BrowserBackendKind::Cdp
+                } else if discover_webkit_sidecar().is_some() && is_webkit_lib_installed() {
+                    BrowserBackendKind::Webkit
+                } else {
+                    BrowserBackendKind::Cdp
+                }
+            }
+        },
         BrowserBackendKind::Lightpanda => match mode {
             BrowserDisplayMode::Headless => BrowserBackendKind::Lightpanda,
             BrowserDisplayMode::Gui | BrowserDisplayMode::Attach => {
@@ -1683,6 +2090,8 @@ fn resolve_effective_backend(
         BrowserBackendKind::Auto => {
             if mode == BrowserDisplayMode::Headless && discover_moli_binary().is_some() {
                 BrowserBackendKind::Moli
+            } else if mode == BrowserDisplayMode::Headless && discover_obscura_binary().is_some() {
+                BrowserBackendKind::Obscura
             } else if mode == BrowserDisplayMode::Headless
                 && discover_lightpanda_binary().is_some()
             {
@@ -1771,14 +2180,39 @@ mod tests {
         assert_eq!(BrowserBackendKind::parse("cdp_chromium"), Some(BrowserBackendKind::Cdp));
         assert_eq!(BrowserBackendKind::parse("lightpanda"), Some(BrowserBackendKind::Lightpanda));
         assert_eq!(BrowserBackendKind::parse("moli"), Some(BrowserBackendKind::Moli));
+        assert_eq!(BrowserBackendKind::parse("obscura"), Some(BrowserBackendKind::Obscura));
         assert_eq!(
             resolve_effective_backend(BrowserBackendKind::Moli, BrowserDisplayMode::Headless, &cfg),
             BrowserBackendKind::Moli
+        );
+        assert_eq!(
+            resolve_effective_backend(
+                BrowserBackendKind::Obscura,
+                BrowserDisplayMode::Headless,
+                &cfg
+            ),
+            BrowserBackendKind::Obscura
         );
         assert_ne!(
             resolve_effective_backend(BrowserBackendKind::Moli, BrowserDisplayMode::Gui, &cfg),
             BrowserBackendKind::Moli
         );
+        assert_ne!(
+            resolve_effective_backend(BrowserBackendKind::Obscura, BrowserDisplayMode::Gui, &cfg),
+            BrowserBackendKind::Obscura
+        );
+    }
+
+    #[test]
+    fn allowed_domains_guard_enforces_exact_and_subdomain_matching() {
+        use crate::ssrf::is_host_in_allowed_domains;
+        let rules = vec!["https://example.com/path".to_string(), "*.github.com".to_string()];
+        assert!(is_host_in_allowed_domains("example.com", &rules));
+        assert!(is_host_in_allowed_domains("app.example.com", &rules));
+        assert!(is_host_in_allowed_domains("api.github.com", &rules));
+        assert!(!is_host_in_allowed_domains("notexample.com", &rules));
+        assert!(!is_host_in_allowed_domains("evil.org", &rules));
+        assert!(is_host_in_allowed_domains("anything.org", &[]));
     }
 
     #[test]
@@ -1818,7 +2252,14 @@ mod tests {
         assert!(!is_zbrowser_args_mutating(&json!({"action": "pdf"})));
         assert!(!is_zbrowser_args_mutating(&json!({"action": "suspend_idle"})));
         assert!(!is_zbrowser_args_mutating(&json!({"action": "inspect"})));
+        assert!(!is_zbrowser_args_mutating(&json!({"action": "diff"})));
         assert!(!is_zbrowser_args_mutating(&json!({"action": "downloads"})));
+        assert!(!is_zbrowser_args_mutating(&json!({"action": "state", "state_op": "list"})));
+        assert!(is_zbrowser_args_mutating(&json!({"action": "state", "state_op": "save"})));
+        assert!(is_zbrowser_args_mutating(&json!({"action": "state", "state_op": "load"})));
+        assert!(!is_zbrowser_args_mutating(&json!({"action": "route", "route_op": "list"})));
+        assert!(is_zbrowser_args_mutating(&json!({"action": "route", "route_op": "mock"})));
+        assert!(is_zbrowser_args_mutating(&json!({"action": "route", "route_op": "block"})));
         assert!(!is_zbrowser_args_mutating(&json!({"action": "dialog"})));
         assert!(!is_zbrowser_args_mutating(&json!({"action": "dialog", "dialog_op": "status"})));
         assert!(is_zbrowser_args_mutating(&json!({"action": "dialog", "dialog_op": "accept"})));
@@ -2075,7 +2516,91 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
             .is_err()
         );
 
-        // 8. Clean close -> 0 MB RAM
+        // 8. Phase 8: Native CDP AXTree compression + quiet-window stability
+        let ax = mgr
+            .snapshot_axtree("", "", 4000, true, Some("main_ws"))
+            .await
+            .expect("axtree");
+        assert_eq!(ax["mode"], "axtree");
+        assert!(ax["text"].as_str().unwrap_or("").contains("Clear Action"));
+
+        // 9. Phase 8: Named snapshot diff (baseline -> mutate DOM -> compare)
+        let base = mgr
+            .diff("baseline", "before_edit", true, 4000, Some("main_ws"))
+            .await
+            .expect("diff baseline");
+        assert_eq!(base["ok"], true);
+        let _ = mgr
+            .eval_js(
+                "document.getElementById('clear-btn').textContent = 'Updated Phase 8 Action'; true",
+                Some("main_ws"),
+            )
+            .await
+            .expect("mutate button");
+        let cmp = mgr
+            .diff("compare", "before_edit", true, 4000, Some("main_ws"))
+            .await
+            .expect("diff compare");
+        assert_eq!(cmp["changed"], true);
+        assert!(cmp["text"].as_str().unwrap_or("").contains("Updated Phase 8 Action"));
+
+        // 10. Phase 8: Event-driven CDP Fetch route mocking
+        let _ = mgr
+            .route(
+                "mock",
+                Some("*/api/zenko-mock*"),
+                200,
+                Some("application/json"),
+                Some(r#"{"mocked":true,"engine":"zenko"}"#),
+                Some("main_ws"),
+            )
+            .await
+            .expect("add mock route");
+        let mock_resp = mgr
+            .eval_js(
+                "fetch('/api/zenko-mock?v=8').then(r => r.json())",
+                Some("main_ws"),
+            )
+            .await
+            .expect("fetch mocked");
+        assert_eq!(mock_resp["mocked"], true);
+        assert_eq!(mock_resp["engine"], "zenko");
+        let cleared_routes = mgr
+            .route("clear", None, 0, None, None, Some("main_ws"))
+            .await
+            .expect("clear routes");
+        assert_eq!(cleared_routes["cleared"], 1);
+
+        // 11. Phase 8: Portable session state save -> clear -> load roundtrip
+        let _ = mgr
+            .eval_js(
+                "localStorage.setItem('zenko_k', 'persisted_v8'); document.cookie='pref=vermilion; path=/'; true",
+                Some("main_ws"),
+            )
+            .await
+            .expect("seed state");
+        let saved_st = mgr
+            .state("save", Some("e2e_session"), Some("main_ws"))
+            .await
+            .expect("state save");
+        assert_eq!(saved_st["ok"], true);
+        let _ = mgr
+            .eval_js("localStorage.clear(); true", Some("main_ws"))
+            .await
+            .expect("clear ls");
+        let _ = mgr.cookies("clear", false, Some("main_ws")).await.expect("clear cookies");
+        let loaded_st = mgr
+            .state("load", Some("e2e_session"), Some("main_ws"))
+            .await
+            .expect("state load");
+        assert_eq!(loaded_st["ok"], true);
+        let restored_ls = mgr
+            .eval_js("localStorage.getItem('zenko_k')", Some("main_ws"))
+            .await
+            .expect("verify ls");
+        assert_eq!(restored_ls, json!("persisted_v8"));
+
+        // 12. Clean close -> 0 MB RAM
         let closed = mgr.close().await.expect("close");
         assert!(closed);
         let st = mgr.status().await;
