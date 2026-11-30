@@ -4,6 +4,29 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.73] - 2026-11-30
+
+Completed **Phase 11 (Full Legitimate Parity Across Remaining Web, Scraping, Browser & QA Projects — `Scrapling`, `Crawl4AI`, `Crawlee`, `Agent-Browser`, `Browser-Harness`, `Netzhaut`, `Page-Agent`, and `Kitesurf`)** — all in 100% pure Rust with zero new external Cargo dependencies and zero regex.
+
+### Added
+- **Scrapling & Crawl4AI Upgrades (`crates/zenko-tools/src/zcrawl/{dom,structured,mod}.rs`, `crates/zenko-core/src/{constants,types}.rs`):**
+  - Extended pure-Rust flat-arena CSS selector engine (`dom.rs`) with balanced-parenthesis **`:not(...)`**, **`:has(...)`** (descendant & direct-child `>`), **`:contains("text")`**, **`:first-of-type`**, **`:last-of-type`**, **`:nth-of-type(N)`**, and **`:empty`** pseudo-selectors.
+  - Added deterministic media quality scoring (`ExtractedMediaItem` for `<img>`/`<video>`/`<source>` filtering `1x1` trackers/spacers) and RFC 4180 CSV serialization (`tables_to_csv`, `records_to_csv`) in `structured.rs`.
+  - Added `zcrawl(export_format="json"|"jsonl"|"csv")` dataset export under `hub:artifacts/scrapes/<slug>.<ext>` with Vault secret scrubbing across all formats.
+  - Added Crawl4AI-style **Virtual Scroll / infinite-scroll capture** (`virtual_scroll=true`, `scroll_steps=1..20`) in both `zbrowser(action="scroll")` and `zcrawl` browser renders, plus rendered DOM HTML extraction so `extract_schema`, `selector`, `similar_to`, `adaptive`, `structured`, and outbound link discovery now work seamlessly on live JS-rendered SPAs.
+- **Agent-Browser, Browser-Harness & Netzhaut Upgrades (`crates/zenko-browser/src/{png_diff,har,backend,cdp,lib}.rs`, `bridge.js`, `crates/zenko-tools/src/browser_tool.rs`):**
+  - Added first-class **`zbrowser(action="emulate")`** with declarative `ZBROWSER_DEVICE_PRESETS` (`desktop`, `laptop`, `tablet`, `mobile`, `iphone`, `pixel`, `reset`), `timezone`, `locale`, `geolocation` (`latitude`/`longitude`/`accuracy`), `color_scheme` (`light`/`dark`), and `reduced_motion`.
+  - Added nested iframe control via **`zbrowser(action="frame", frame_op="list"|"select"|"main")`** using CDP `Page.getFrameTree` + `Page.createIsolatedWorld` execution contexts so all `zbrowser` bridge actions seamlessly target nested iframes.
+  - Added pure-Rust RFC 2083 **PNG visual pixel-diff engine** (`crates/zenko-browser/src/png_diff.rs`, using workspace `flate2`) wired into `zbrowser(action="diff", visual=true, diff_op="baseline"|"compare", tolerance=...)` generating Zenko Vermilion (`#ea5829`) diff PNGs under `hub:media/images/`.
+  - Added pure-Rust **HAR 1.2 network trace builder** (`crates/zenko-browser/src/har.rs`) wired into `zbrowser(action="network", export_name=...)` exporting secret-scrubbed `.har` archives under `hub:artifacts/traces/<slug>.har` (`HUB_SUBDIR_ARTIFACTS_TRACES`).
+  - Added Netzhaut-style **page-wide layout & WCAG 2.1 AA contrast audit** (`zbrowser(action="inspect", audit=true)`) detecting horizontal overflow, clipped text, broken images, overlapping interactive controls, small touch targets (`<24px`), missing labels, and low text contrast ratios.
+  - Upgraded `zbrowser(action="scroll", ref="@eN")` to walk up and scroll the nearest inner overflow container (`overflow-y: auto|scroll|overlay`) when targeting elements inside scrollable panels.
+- **Crawlee & Kitesurf Resilience & Parallelism (`crates/zenko-tools/src/zcrawl/{resilience,mod}.rs`, `crates/zenko-core/src/config.rs`):**
+  - Added persisted **dead-letter failed-URL retry queue** inside `CrawlCheckpoint` (`zcrawl(checkpoint_id=..., retry_failed=true)`).
+  - Added `ProxyClientPool` round-robin egress rotation for operator-configured `[web_search].proxy_urls`.
+  - Upgraded `zcrawl(render_mode="browser")` to use Kitesurf-style bounded multi-tab worker slots (`ZCRAWL_BROWSER_POOL_MAX_TABS = 3`).
+- **Updated Built-In Skills (`crates/zenko-core/src/registry.rs`):** Refreshed `design-taste-frontend.md`, `zbrowser-automation.md`, and `zcrawl-scraping.md` (strictly ASCII) to cover emulation, iframe targeting, layout/WCAG audits, visual pixel-diff, HAR traces, virtual scroll, extended CSS selectors, dead-letter retries, and JSONL/CSV exports.
+
 ## [0.0.72] - 2026-11-30
 
 Completed **Phase 10 (`searchxyz`, `flutterff-rs`, and `searxng-mcp` Full Native Rust Parity)** — adding pure-Rust bounded PDF extraction, `sitemap.xml` / `sitemap_index.xml` / `.xml.gz` seeding, portable jailed research bundles, full SearXNG query & answer/infobox/suggestion parity, three new zero-key connectors (`pypi`, `semantic_scholar`, `pubmed`), and full `flutterff-rs` WebKit2GTK RAM diet + in-window GUI takeover bar.

@@ -398,19 +398,80 @@ impl DomTree {
             }
         }
         for pseudo in &compound.pseudos {
-            let Some((pos, total)) = self.element_sibling_index(node_id) else {
-                return false;
-            };
-            let ok = match *pseudo {
-                PseudoMatcher::FirstChild => pos == 1,
-                PseudoMatcher::LastChild => pos == total,
-                PseudoMatcher::NthChild(n) => pos == n,
+            let ok = match pseudo {
+                PseudoMatcher::FirstChild => self
+                    .element_sibling_index(node_id)
+                    .is_some_and(|(pos, _)| pos == 1),
+                PseudoMatcher::LastChild => self
+                    .element_sibling_index(node_id)
+                    .is_some_and(|(pos, total)| pos == total),
+                PseudoMatcher::NthChild(n) => self
+                    .element_sibling_index(node_id)
+                    .is_some_and(|(pos, _)| pos == *n),
+                PseudoMatcher::FirstOfType => self
+                    .element_of_type_index(node_id)
+                    .is_some_and(|(pos, _)| pos == 1),
+                PseudoMatcher::LastOfType => self
+                    .element_of_type_index(node_id)
+                    .is_some_and(|(pos, total)| pos == total),
+                PseudoMatcher::NthOfType(n) => self
+                    .element_of_type_index(node_id)
+                    .is_some_and(|(pos, _)| pos == *n),
+                PseudoMatcher::Empty => self.is_empty_element(node_id),
+                PseudoMatcher::Contains(needle) => self
+                    .text_content(node_id)
+                    .to_ascii_lowercase()
+                    .contains(needle.as_str()),
+                PseudoMatcher::Not(inner) => !inner
+                    .selectors
+                    .iter()
+                    .any(|c| self.matches_complex(node_id, 0, c)),
+                PseudoMatcher::Has(inner) => !self.select(node_id, inner).is_empty(),
+                PseudoMatcher::HasChild(inner) => self.element_children(node_id).into_iter().any(|cid| {
+                    inner
+                        .selectors
+                        .iter()
+                        .any(|c| self.matches_complex(cid, node_id, c))
+                }),
             };
             if !ok {
                 return false;
             }
         }
         true
+    }
+
+    pub fn element_of_type_index(&self, id: usize) -> Option<(usize, usize)> {
+        let tag = self.nodes.get(id)?.tag.as_str();
+        let parent = self.nodes.get(id)?.parent?;
+        let mut index = 0usize;
+        let mut total = 0usize;
+        for &cid in &self.nodes.get(parent)?.children {
+            if let Some(child) = self.nodes.get(cid)
+                && child.is_element()
+                && child.tag == tag
+            {
+                total += 1;
+                if cid == id {
+                    index = total;
+                }
+            }
+        }
+        match index > 0 {
+            true => Some((index, total)),
+            false => None,
+        }
+    }
+
+    pub fn is_empty_element(&self, id: usize) -> bool {
+        let Some(node) = self.nodes.get(id) else {
+            return false;
+        };
+        node.children.iter().all(|&cid| {
+            self.nodes
+                .get(cid)
+                .is_some_and(|c| c.is_text() && c.text.trim().is_empty())
+        })
     }
 
     /// Synthesizes a concise, resilient CSS selector for `node_id` (used after adaptive relocation).
@@ -481,11 +542,19 @@ struct AttrMatcher {
     value: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum PseudoMatcher {
     FirstChild,
     LastChild,
     NthChild(usize),
+    FirstOfType,
+    LastOfType,
+    NthOfType(usize),
+    Empty,
+    Contains(String),
+    Not(CssSelectorList),
+    Has(CssSelectorList),
+    HasChild(CssSelectorList),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -805,6 +874,10 @@ fn parse_attr_selector(src: &str, start: usize) -> Result<(AttrMatcher, usize)> 
 fn parse_pseudo_selector(src: &str, start: usize) -> Result<(Option<PseudoMatcher>, usize)> {
     let bytes = src.as_bytes();
     let mut i = start + 1;
+    // Allow CSS3 double-colon syntax (ignore pseudo-elements gracefully).
+    if i < bytes.len() && bytes[i] == b':' {
+        i += 1;
+    }
     let name_start = i;
     while i < bytes.len() && is_ident_char(bytes[i]) {
         i += 1;
@@ -813,11 +886,33 @@ fn parse_pseudo_selector(src: &str, start: usize) -> Result<(Option<PseudoMatche
     let arg = if i < bytes.len() && bytes[i] == b'(' {
         i += 1;
         let a_start = i;
-        while i < bytes.len() && bytes[i] != b')' {
+        let mut depth = 1usize;
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() && depth > 0 {
+            let b = bytes[i];
+            match quote {
+                Some(q) if b == b'\\' && i + 1 < bytes.len() => {
+                    i += 2;
+                    continue;
+                }
+                Some(q) if b == q => quote = None,
+                Some(_) => {}
+                None => match b {
+                    b'"' | b'\'' => quote = Some(b),
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                },
+            }
             i += 1;
         }
         let s = src[a_start..i].trim().to_string();
-        if i < bytes.len() {
+        if i < bytes.len() && bytes[i] == b')' {
             i += 1;
         }
         Some(s)
@@ -833,9 +928,45 @@ fn parse_pseudo_selector(src: &str, start: usize) -> Result<(Option<PseudoMatche
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|&n| n > 0)
             .map(PseudoMatcher::NthChild),
+        "first-of-type" => Some(PseudoMatcher::FirstOfType),
+        "last-of-type" => Some(PseudoMatcher::LastOfType),
+        "nth-of-type" => arg
+            .as_deref()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .map(PseudoMatcher::NthOfType),
+        "empty" => Some(PseudoMatcher::Empty),
+        "contains" => arg
+            .as_deref()
+            .map(unquote_pseudo_arg)
+            .filter(|s| !s.is_empty())
+            .map(|s| PseudoMatcher::Contains(s.to_ascii_lowercase())),
+        "not" => match arg.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(inner) => Some(PseudoMatcher::Not(CssSelectorList::parse(inner)?)),
+            None => None,
+        },
+        "has" => match arg.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(inner) => match inner.strip_prefix('>') {
+                Some(child_sel) => Some(PseudoMatcher::HasChild(CssSelectorList::parse(
+                    child_sel.trim(),
+                )?)),
+                None => Some(PseudoMatcher::Has(CssSelectorList::parse(inner)?)),
+            },
+            None => None,
+        },
         _ => None,
     };
     Ok((matcher, i))
+}
+
+fn unquote_pseudo_arg(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(trimmed);
+    stripped.replace("\\\"", "\"").replace("\\'", "'")
 }
 
 /// Quick one-shot selector extractor (`jethronap/rust-webscraper` inspired).
@@ -1229,5 +1360,49 @@ mod tests {
         assert_eq!(records[0]["price"], "$44.00");
         assert_eq!(records[0]["tags"], json!(["rust", "concurrency"]));
         assert_eq!(records[1]["title"], "Zero To Production");
+    }
+
+    #[test]
+    fn extended_css_pseudos_not_has_contains_of_type_and_empty_match_deterministically() {
+        let html = r#"
+        <html><body>
+          <section id="feed">
+            <article class="card promo"><h2>Sponsored Deal</h2><span class="badge">Ad</span></article>
+            <article class="card"><h2>Native Rust Browser</h2><span class="tag">Rust</span></article>
+            <article class="card"><h2>Zero-Regex DOM Engine</h2><span class="tag">Scraper</span></article>
+            <article class="card empty-card"></article>
+            <div class="divider"></div>
+          </section>
+        </body></html>"#;
+        let dom = DomTree::parse(html);
+
+        // :not(.promo, .empty-card) excludes sponsored & empty cards
+        let not_promo = CssSelectorList::parse("article.card:not(.promo, .empty-card)").expect("not");
+        assert_eq!(dom.select(0, &not_promo).len(), 2);
+
+        // :has(span.tag) selects only cards containing a .tag descendant
+        let has_tag = CssSelectorList::parse("article.card:has(span.tag)").expect("has");
+        assert_eq!(dom.select(0, &has_tag).len(), 2);
+
+        // :has(> span.badge) selects direct child badge
+        let has_child_badge = CssSelectorList::parse("article:has(> span.badge)").expect("has child");
+        let badge_cards = dom.select(0, &has_child_badge);
+        assert_eq!(badge_cards.len(), 1);
+        assert!(dom.text_content(badge_cards[0]).contains("Sponsored Deal"));
+
+        // :contains("zero-regex") matches text case-insensitively
+        let contains_sel = CssSelectorList::parse("article.card:contains(\"zero-regex\")").expect("contains");
+        let matched_text = dom.select(0, &contains_sel);
+        assert_eq!(matched_text.len(), 1);
+        assert!(dom.text_content(matched_text[0]).contains("Zero-Regex DOM Engine"));
+
+        // :nth-of-type(2) & :empty
+        let second_article = CssSelectorList::parse("#feed > article:nth-of-type(2)").expect("nth-of-type");
+        let second = dom.select(0, &second_article);
+        assert_eq!(second.len(), 1);
+        assert!(dom.text_content(second[0]).contains("Native Rust Browser"));
+
+        let empty_sel = CssSelectorList::parse("article.card:empty").expect("empty");
+        assert_eq!(dom.select(0, &empty_sel).len(), 1);
     }
 }

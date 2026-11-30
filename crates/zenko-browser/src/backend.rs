@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use serde_json::Value;
 use std::path::PathBuf;
 use zenko_core::{
-    BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserRouteRule, BrowserTabInfo,
-    Result, ZenkoError,
+    BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserEmulateSpec,
+    BrowserFrameInfo, BrowserRouteRule, BrowserTabInfo, Result, ZenkoError,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -205,6 +205,54 @@ pub trait BrowserBackend: Send + Sync {
     /// Unloads a non-active background tab to `about:blank` without changing the active tab.
     async fn suspend_tab_target(&mut self, _target_id: &str) -> Result<bool> {
         Ok(false)
+    }
+
+    async fn emulate(&mut self, spec: &BrowserEmulateSpec) -> Result<Value> {
+        if let (Some(w), Some(h)) = (spec.viewport_width, spec.viewport_height) {
+            self.set_viewport(w, h).await?;
+            return Ok(serde_json::json!({
+                "ok": true,
+                "backend": self.backend_name(),
+                "viewport": [w, h],
+                "note": "only viewport resizing applied on non-CDP backend"
+            }));
+        }
+        Err(ZenkoError::Tool(format!(
+            "full `emulate` overrides require CDP backend (active: `{}`).",
+            self.backend_name()
+        )))
+    }
+
+    async fn list_frames(&mut self) -> Result<Vec<BrowserFrameInfo>> {
+        let info = self
+            .eval_bridge("window.__zbrowser.info()", 5)
+            .await
+            .unwrap_or(Value::Null);
+        let url = info.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+        Ok(vec![BrowserFrameInfo {
+            index: 0,
+            frame_id: "main".into(),
+            parent_id: None,
+            name: String::new(),
+            url,
+            is_main: true,
+            active: true,
+        }])
+    }
+
+    async fn select_frame(&mut self, target: Option<&str>) -> Result<BrowserFrameInfo> {
+        match target.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("main")) {
+            None => self
+                .list_frames()
+                .await?
+                .into_iter()
+                .next()
+                .ok_or_else(|| ZenkoError::Tool("no main frame available".into())),
+            Some(_) => Err(ZenkoError::Tool(format!(
+                "nested `frame` switching requires CDP backend (active: `{}`).",
+                self.backend_name()
+            ))),
+        }
     }
 
     async fn shutdown(&mut self) -> Result<()>;

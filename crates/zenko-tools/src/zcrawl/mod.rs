@@ -31,11 +31,12 @@ use crate::zcrawl::dom::{
     extract_records_from_base_nodes, format_matched_nodes,
 };
 use crate::zcrawl::resilience::{
-    DomainSessionPool, compute_autoscaled_concurrency, sample_host_health,
+    DomainSessionPool, ProxyClientPool, compute_autoscaled_concurrency, sample_host_health,
 };
 use crate::zcrawl::robots::{RobotsRules, discover_sitemap_urls, load_robots_rules};
 use crate::zcrawl::structured::{
-    extract_html_links_with_anchors, extract_structured_data, format_structured_markdown,
+    extract_html_links_with_anchors, extract_structured_data, format_csv_row,
+    format_structured_markdown, records_to_csv, tables_to_csv,
 };
 use crate::zsearch::extract::{
     ExtractedPage, chunk_markdown_by_headers, looks_like_empty_spa_shell, pack_excerpts_by_bm25,
@@ -50,27 +51,30 @@ use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use zenko_browser::BrowserManager;
 use zenko_core::{
-    CrawlRenderMode, CrawlStrategy, CssExtractSchema, DEFAULT_WEB_FETCH_MAX_REDIRECTS,
-    DEFAULT_WEB_FETCH_USER_AGENT, DomainRenderHint, HUB_SUBDIR_ARTIFACTS_SCRAPES, Result,
-    RiskLevel, SecretVault, StructuredPageData, TOOL_ZCRAWL, Tool, ToolAvailabilityContext,
-    ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec, WebExtractFormat,
-    ZCRAWL_ADAPTIVE_MIN_SCORE, ZCRAWL_CHECKPOINT_MAX_FRONTIER, ZCRAWL_CHECKPOINT_MAX_SEEN,
-    ZCRAWL_DEFAULT_CONCURRENCY, ZCRAWL_DEFAULT_FIT_THRESHOLD, ZCRAWL_DEFAULT_MAX_CHARS,
-    ZCRAWL_DEFAULT_MAX_DEPTH, ZCRAWL_DEFAULT_MAX_PAGES, ZCRAWL_EXTRACT_FORMATS,
-    ZCRAWL_HARD_MAX_CHARS, ZCRAWL_HARD_MAX_DEPTH, ZCRAWL_HARD_MAX_PAGES,
-    ZCRAWL_HIGH_SIGNAL_PATH_TOKENS, ZCRAWL_KV_CHECKPOINT_PREFIX, ZCRAWL_LOW_SIGNAL_PATH_TOKENS,
-    ZCRAWL_MAX_CONCURRENCY, ZCRAWL_MIN_CONCURRENCY, ZCRAWL_RENDER_MODES, ZCRAWL_SCHEMA_MAX_RECORDS,
-    ZCRAWL_SCORE_DEPTH_DECAY, ZCRAWL_SCORE_HIGH_SIGNAL_BONUS, ZCRAWL_SCORE_KEYWORD_BOOST,
-    ZCRAWL_SCORE_LOW_SIGNAL_PENALTY, ZCRAWL_STRATEGIES, ZSEARCH_CHUNK_MAX_CHARS,
-    ZSEARCH_MAX_PAGE_BYTES, ZSEARCH_PAGE_TIMEOUT_SECS, ZSEARCH_PDF_MAX_BYTES,
-    ZSEARCH_PDF_MAX_CHARS, ZenkoError, sanitize_untrusted_markup, scrub_secrets,
+    CrawlExportFormat, CrawlRenderMode, CrawlStrategy, CssExtractSchema,
+    DEFAULT_WEB_FETCH_MAX_REDIRECTS, DEFAULT_WEB_FETCH_USER_AGENT, DomainRenderHint,
+    HUB_SUBDIR_ARTIFACTS_SCRAPES, Result, RiskLevel, SecretVault, StructuredPageData, TOOL_ZCRAWL,
+    Tool, ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet,
+    ToolSpec, WebExtractFormat, WebSearchConfig, ZCRAWL_ADAPTIVE_MIN_SCORE,
+    ZCRAWL_BROWSER_POOL_MAX_TABS, ZCRAWL_CHECKPOINT_MAX_FAILED, ZCRAWL_CHECKPOINT_MAX_FRONTIER,
+    ZCRAWL_CHECKPOINT_MAX_SEEN, ZCRAWL_DEFAULT_CONCURRENCY, ZCRAWL_DEFAULT_FIT_THRESHOLD,
+    ZCRAWL_DEFAULT_MAX_CHARS, ZCRAWL_DEFAULT_MAX_DEPTH, ZCRAWL_DEFAULT_MAX_PAGES,
+    ZCRAWL_EXPORT_FORMATS, ZCRAWL_EXTRACT_FORMATS, ZCRAWL_HARD_MAX_CHARS, ZCRAWL_HARD_MAX_DEPTH,
+    ZCRAWL_HARD_MAX_PAGES, ZCRAWL_HIGH_SIGNAL_PATH_TOKENS, ZCRAWL_KV_CHECKPOINT_PREFIX,
+    ZCRAWL_LOW_SIGNAL_PATH_TOKENS, ZCRAWL_MAX_CONCURRENCY, ZCRAWL_MIN_CONCURRENCY,
+    ZCRAWL_RENDER_MODES, ZCRAWL_SCHEMA_MAX_RECORDS, ZCRAWL_SCORE_DEPTH_DECAY,
+    ZCRAWL_SCORE_HIGH_SIGNAL_BONUS, ZCRAWL_SCORE_KEYWORD_BOOST, ZCRAWL_SCORE_LOW_SIGNAL_PENALTY,
+    ZCRAWL_STRATEGIES, ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS, ZCRAWL_VIRTUAL_SCROLL_MAX_STEPS,
+    ZSEARCH_CHUNK_MAX_CHARS, ZSEARCH_MAX_PAGE_BYTES, ZSEARCH_PAGE_TIMEOUT_SECS,
+    ZSEARCH_PDF_MAX_BYTES, ZSEARCH_PDF_MAX_CHARS, ZenkoError, sanitize_untrusted_markup,
+    scrub_secrets,
 };
 use zenko_memory::SqliteStore;
 use zenko_memory::algorithms::tokenize_terms;
@@ -80,6 +84,7 @@ pub struct ZCrawlTool {
     store: SqliteStore,
     browser: Arc<BrowserManager>,
     vault: Arc<SecretVault>,
+    web_search_cfg: Arc<RwLock<WebSearchConfig>>,
 }
 
 impl ZCrawlTool {
@@ -88,12 +93,14 @@ impl ZCrawlTool {
         store: SqliteStore,
         browser: Arc<BrowserManager>,
         vault: Arc<SecretVault>,
+        web_search_cfg: Arc<RwLock<WebSearchConfig>>,
     ) -> Self {
         Self {
             client,
             store,
             browser,
             vault,
+            web_search_cfg,
         }
     }
 }
@@ -157,7 +164,11 @@ impl Tool for ZCrawlTool {
                     "adaptive_key": { "type": "string", "description": "Optional stable identifier for persisting adaptive fingerprints in SQLite (defaults to schema `name` or selector)." },
                     "checkpoint_id": { "type": "string", "description": "Optional crawl checkpoint slug persisted in SQLite to pause and resume multi-wave crawls without re-fetching seen URLs." },
                     "reset_checkpoint": { "type": "boolean", "description": "Clear any saved checkpoint for `checkpoint_id` before starting (default false)." },
-                    "export_name": { "type": "string", "description": "Optional filename slug to export secret-scrubbed structured JSON records into `hub:artifacts/scrapes/<slug>.json`." },
+                    "retry_failed": { "type": "boolean", "description": "When resuming a `checkpoint_id`, re-enqueue persisted dead-letter failed URLs back into the frontier for retry (default false)." },
+                    "export_name": { "type": "string", "description": "Optional filename slug to export secret-scrubbed datasets into `hub:artifacts/scrapes/<slug>.<ext>`." },
+                    "export_format": { "type": "string", "enum": ZCRAWL_EXPORT_FORMATS, "description": "Dataset export format when `export_name` is set: `json` (default), `jsonl` (newline-delimited records), or `csv` (RFC 4180 CSV from schema records, HTML tables, or pages)." },
+                    "virtual_scroll": { "type": "boolean", "description": "When rendering via browser, perform incremental infinite-scroll capture until scrollHeight settles before extracting DOM/Markdown (default false)." },
+                    "scroll_steps": { "type": "integer", "description": "Maximum incremental scroll steps for `virtual_scroll=true` (1..20, default 6)." },
                     "same_domain": { "type": "boolean", "description": "Restrict discovered links to the seed host(s) (default true)." },
                     "include_glob": { "type": "string", "description": "Optional path glob filter to include (e.g. `/docs/**`, `**/guide*`)." },
                     "exclude_glob": { "type": "string", "description": "Optional path glob filter to exclude (e.g. `**/blog/**`)." },
@@ -338,6 +349,29 @@ impl Tool for ZCrawlTool {
             .and_then(Value::as_str)
             .map(sanitize_slug)
             .filter(|s| !s.is_empty());
+        let export_format = match args.get("export_format").and_then(Value::as_str) {
+            Some(raw) => CrawlExportFormat::parse(raw).ok_or_else(|| {
+                ZenkoError::Tool(format!(
+                    "invalid `export_format` `{raw}` (expected: {})",
+                    ZCRAWL_EXPORT_FORMATS.join(", ")
+                ))
+            })?,
+            None => CrawlExportFormat::Json,
+        };
+        let retry_failed = args
+            .get("retry_failed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let virtual_scroll = args
+            .get("virtual_scroll")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let scroll_steps = args
+            .get("scroll_steps")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS)
+            .clamp(1, ZCRAWL_VIRTUAL_SCROLL_MAX_STEPS);
         let include_glob = args
             .get("include_glob")
             .and_then(Value::as_str)
@@ -371,7 +405,11 @@ impl Tool for ZCrawlTool {
             adaptive_key,
             checkpoint_id,
             reset_checkpoint,
+            retry_failed,
             export_name,
+            export_format,
+            virtual_scroll,
+            scroll_steps,
             same_domain,
             respect_robots,
             use_sitemap,
@@ -380,8 +418,16 @@ impl Tool for ZCrawlTool {
             exclude_glob,
         };
 
+        let proxy_urls = self
+            .web_search_cfg
+            .read()
+            .map(|g| g.proxy_urls.clone())
+            .unwrap_or_default();
+        let proxy_pool = Arc::new(ProxyClientPool::new(self.client.clone(), &proxy_urls));
+
         let report = run_adaptive_crawl(
             &self.client,
+            proxy_pool,
             &self.store,
             self.browser.clone(),
             &ctx.hub_dir,
@@ -417,7 +463,11 @@ struct CrawlParams {
     adaptive_key: Option<String>,
     checkpoint_id: Option<String>,
     reset_checkpoint: bool,
+    retry_failed: bool,
     export_name: Option<String>,
+    export_format: CrawlExportFormat,
+    virtual_scroll: bool,
+    scroll_steps: usize,
     same_domain: bool,
     respect_robots: bool,
     use_sitemap: bool,
@@ -536,11 +586,22 @@ impl CrawlFrontier {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct FailedCrawlEntry {
+    url: String,
+    depth: usize,
+    reason: String,
+    #[serde(default)]
+    attempts: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct CrawlCheckpoint {
     allowed_hosts: Vec<String>,
     seen: Vec<String>,
     frontier: Vec<FrontierEntry>,
     total_crawled: usize,
+    #[serde(default)]
+    failed: Vec<FailedCrawlEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -578,10 +639,12 @@ struct CrawlStats {
     static_count: usize,
     browser_count: usize,
     failed_count: usize,
+    retried_failed_count: usize,
     robots_skipped: usize,
     peak_concurrency: usize,
     total_chunks_indexed: usize,
     resumed_from_checkpoint: bool,
+    proxies_active: usize,
 }
 
 /// Crawl4AI-inspired deterministic `KeywordRelevanceScorer` for `BestFirst` deep crawling.
@@ -622,8 +685,10 @@ pub(crate) fn score_crawl_candidate(
     (score * depth_decay).max(0.01)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_adaptive_crawl(
     client: &Client,
+    proxy_pool: Arc<ProxyClientPool>,
     store: &SqliteStore,
     browser: Arc<BrowserManager>,
     hub_dir: &Path,
@@ -635,10 +700,14 @@ async fn run_adaptive_crawl(
     let mut allowed_hosts: HashSet<String> = HashSet::new();
     let mut frontier = CrawlFrontier::new(params.strategy);
     let mut seen: HashSet<String> = HashSet::new();
-    let mut stats = CrawlStats::default();
+    let mut dead_letters: Vec<FailedCrawlEntry> = Vec::new();
+    let mut stats = CrawlStats {
+        proxies_active: proxy_pool.proxy_count(),
+        ..CrawlStats::default()
+    };
     let mut prior_total_crawled = 0usize;
 
-    // Optional pause/resume SQLite crawl checkpoint restore
+    // Optional pause/resume SQLite crawl checkpoint restore (+ dead-letter retry queue)
     if let Some(ref ck_id) = params.checkpoint_id
         && !params.reset_checkpoint
         && let Some(ck) = load_checkpoint(store, ck_id)
@@ -652,6 +721,19 @@ async fn run_adaptive_crawl(
             seen.insert(s);
         }
         frontier.restore_entries(ck.frontier);
+        if params.retry_failed {
+            for item in ck.failed {
+                let canon = canonicalize_search_url(&item.url);
+                seen.remove(&canon);
+                if seen.insert(canon) {
+                    let score = score_crawl_candidate(&item.url, "", item.depth, &params.keywords);
+                    frontier.push(item.url, item.depth, score);
+                    stats.retried_failed_count += 1;
+                }
+            }
+        } else {
+            dead_letters = ck.failed;
+        }
     }
 
     let mut seed_origins: Vec<String> = Vec::new();
@@ -712,11 +794,17 @@ async fn run_adaptive_crawl(
         similar_to: params.similar_to.clone(),
         adaptive: params.adaptive,
         adaptive_key: params.adaptive_key.clone(),
+        virtual_scroll: params.virtual_scroll,
+        scroll_steps: params.scroll_steps,
     };
 
     while !frontier.is_empty() && results.len() < params.max_pages && !cancel.is_cancelled() {
         let health = sample_host_health();
-        let wave_cap = compute_autoscaled_concurrency(params.desired_concurrency, health);
+        let raw_wave_cap = compute_autoscaled_concurrency(params.desired_concurrency, health);
+        let wave_cap = match params.render_mode {
+            CrawlRenderMode::Browser => raw_wave_cap.min(ZCRAWL_BROWSER_POOL_MAX_TABS),
+            _ => raw_wave_cap,
+        };
         stats.peak_concurrency = stats.peak_concurrency.max(wave_cap);
         let remaining_slots = params.max_pages.saturating_sub(results.len());
         let batch_limit = wave_cap.min(remaining_slots).max(1);
@@ -757,9 +845,9 @@ async fn run_adaptive_crawl(
             continue;
         }
 
-        let mut join_set: JoinSet<Result<CrawledPageResult>> = JoinSet::new();
-        for entry in batch {
-            let client_cl = client.clone();
+        let mut join_set: JoinSet<(String, usize, Result<CrawledPageResult>)> = JoinSet::new();
+        for (slot_idx, entry) in batch.into_iter().enumerate() {
+            let proxy_pool_cl = proxy_pool.clone();
             let store_cl = store.clone();
             let browser_cl = browser.clone();
             let sessions_cl = sessions.clone();
@@ -769,15 +857,19 @@ async fn run_adaptive_crawl(
             let format = params.format;
             let opts_cl = extract_opts.clone();
             let collect_links = entry.depth < params.max_depth;
+            let worker_slot = slot_idx % ZCRAWL_BROWSER_POOL_MAX_TABS;
 
             join_set.spawn(async move {
-                crawl_single_page(
-                    &client_cl,
+                let url_owned = entry.url.clone();
+                let depth = entry.depth;
+                let res = crawl_single_page(
+                    &proxy_pool_cl,
                     &store_cl,
                     &browser_cl,
                     &sessions_cl,
-                    &entry.url,
-                    entry.depth,
+                    &url_owned,
+                    depth,
+                    worker_slot,
                     render_mode,
                     format,
                     &opts_cl,
@@ -785,13 +877,14 @@ async fn run_adaptive_crawl(
                     &secrets_cl,
                     &cancel_cl,
                 )
-                .await
+                .await;
+                (url_owned, depth, res)
             });
         }
 
         while let Some(joined) = join_set.join_next().await {
             match joined {
-                Ok(Ok(page)) => {
+                Ok((_, _, Ok(page))) => {
                     if page.used_browser {
                         stats.browser_count += 1;
                     } else {
@@ -824,14 +917,25 @@ async fn run_adaptive_crawl(
                     }
                     results.push(page);
                 }
-                Ok(Err(_)) | Err(_) => {
+                Ok((failed_url, depth, Err(err))) => {
+                    stats.failed_count += 1;
+                    if dead_letters.len() < ZCRAWL_CHECKPOINT_MAX_FAILED {
+                        dead_letters.push(FailedCrawlEntry {
+                            url: failed_url,
+                            depth,
+                            reason: err.to_string(),
+                            attempts: 1,
+                        });
+                    }
+                }
+                Err(_) => {
                     stats.failed_count += 1;
                 }
             }
         }
     }
 
-    // Persist pause/resume checkpoint even if wave finished or hit max_pages
+    // Persist pause/resume checkpoint + dead-letter failed queue
     if let Some(ref ck_id) = params.checkpoint_id {
         let ck = CrawlCheckpoint {
             allowed_hosts: allowed_hosts.iter().cloned().collect(),
@@ -842,6 +946,11 @@ async fn run_adaptive_crawl(
                 .collect(),
             frontier: frontier.snapshot_entries(ZCRAWL_CHECKPOINT_MAX_FRONTIER),
             total_crawled: prior_total_crawled + results.len(),
+            failed: dead_letters
+                .iter()
+                .take(ZCRAWL_CHECKPOINT_MAX_FAILED)
+                .cloned()
+                .collect(),
         };
         save_checkpoint(store, ck_id, &ck);
     }
@@ -913,6 +1022,9 @@ async fn run_adaptive_crawl(
             "static_pages": stats.static_count,
             "browser_pages": stats.browser_count,
             "failed_pages": stats.failed_count,
+            "dead_letter_count": dead_letters.len(),
+            "retried_failed_count": stats.retried_failed_count,
+            "proxies_active": stats.proxies_active,
             "robots_skipped": stats.robots_skipped,
             "peak_concurrency": stats.peak_concurrency,
             "chunks_indexed": stats.total_chunks_indexed,
@@ -920,6 +1032,7 @@ async fn run_adaptive_crawl(
             "resumed_from_checkpoint": stats.resumed_from_checkpoint,
             "checkpoint_id": params.checkpoint_id,
             "export_hub_path": export_hub_path,
+            "export_format": params.export_format.as_str(),
             "extracted_records_count": all_records.len(),
             "relocations": all_relocations,
             "elapsed_ms": elapsed_ms,
@@ -938,16 +1051,19 @@ struct PageExtractOptions {
     similar_to: Option<String>,
     adaptive: bool,
     adaptive_key: Option<String>,
+    virtual_scroll: bool,
+    scroll_steps: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn crawl_single_page(
-    client: &Client,
+    proxy_pool: &ProxyClientPool,
     store: &SqliteStore,
     browser: &BrowserManager,
     sessions: &Arc<Mutex<DomainSessionPool>>,
     url: &str,
     depth: usize,
+    worker_slot: usize,
     render_mode: CrawlRenderMode,
     format: WebExtractFormat,
     opts: &PageExtractOptions,
@@ -958,6 +1074,7 @@ async fn crawl_single_page(
     let parsed = parse_http_url(url)?;
     let host = parsed.host.to_ascii_lowercase();
     let canonical = canonicalize_search_url(url);
+    let slot_name = format!("zcrawl_w{worker_slot}");
 
     let backoff = sessions.lock().await.wait_duration_for(&host);
     if !backoff.is_zero() {
@@ -975,16 +1092,75 @@ async fn crawl_single_page(
             .is_some_and(|p| p.render_hint == DomainRenderHint::RequiresBrowser);
 
     if render_mode == CrawlRenderMode::Browser || learned_requires_browser {
-        if let Ok((title_opt, raw_md)) = browser.render_spa_markdown(url, 18_000).await
-            && !raw_md.trim().is_empty()
+        if let Ok(rendered) = browser
+            .render_spa_page_ex(
+                url,
+                18_000,
+                opts.virtual_scroll,
+                opts.scroll_steps,
+                &slot_name,
+            )
+            .await
+            && (!rendered.markdown.trim().is_empty() || !rendered.html.trim().is_empty())
         {
             let _ = store.record_web_domain_outcome(&host, true, false);
-            let md = apply_markdown_filters(&raw_md, opts.fit_markdown, opts.fit_threshold, opts.citations);
+            let has_html = !rendered.html.trim().is_empty();
+            let structured_data = match has_html {
+                true => Some(extract_structured_data(
+                    &rendered.html,
+                    Some(&parsed.origin),
+                    Some(&parsed.base_dir),
+                )),
+                false => None,
+            };
+            let outbound_links = match has_html && collect_links {
+                true => {
+                    extract_html_links_with_anchors(&rendered.html, &parsed.origin, &parsed.base_dir)
+                }
+                false => Vec::new(),
+            };
+            let (schema_records, selector_matches, similar_matches, relocations) = match has_html
+                && (opts.extract_schema.is_some()
+                    || opts.selector.is_some()
+                    || opts.similar_to.is_some())
+            {
+                true => run_dom_extractions(
+                    store,
+                    &host,
+                    &rendered.html,
+                    Some(&parsed.origin),
+                    Some(&parsed.base_dir),
+                    opts,
+                    secrets,
+                )?,
+                false => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+            };
+            let md = apply_markdown_filters(
+                &rendered.markdown,
+                opts.fit_markdown,
+                opts.fit_threshold,
+                opts.citations,
+            );
+            let structured_md = structured_data
+                .as_ref()
+                .map(format_structured_markdown)
+                .unwrap_or_default();
+            let combined_md = match format {
+                WebExtractFormat::Markdown => md,
+                WebExtractFormat::Structured => match structured_md.is_empty() {
+                    true => md,
+                    false => structured_md,
+                },
+                WebExtractFormat::Both => match structured_md.is_empty() {
+                    true => md,
+                    false => format!("{structured_md}\n\n### Page Content\n{md}"),
+                },
+            };
             let title = scrub_secrets(
-                &sanitize_untrusted_markup(title_opt.as_deref().unwrap_or(&host)),
+                &sanitize_untrusted_markup(rendered.title.as_deref().unwrap_or(&host)),
                 secrets,
             );
-            let safe_md = scrub_secrets(&sanitize_untrusted_markup(&md), secrets);
+            let safe_md = scrub_secrets(&sanitize_untrusted_markup(&combined_md), secrets);
             let chunks = chunk_markdown_by_headers(&title, &safe_md, ZSEARCH_CHUNK_MAX_CHARS);
             persist_page_chunks(store_opt(store), url, &canonical, &title, "crawl", &chunks);
             return Ok(CrawledPageResult {
@@ -992,12 +1168,12 @@ async fn crawl_single_page(
                 depth,
                 title: title.clone(),
                 markdown: safe_md,
-                structured: None,
-                schema_records: Vec::new(),
-                selector_matches: Vec::new(),
-                similar_matches: Vec::new(),
-                relocations: Vec::new(),
-                outbound_links: Vec::new(),
+                structured: structured_data,
+                schema_records,
+                selector_matches,
+                similar_matches,
+                relocations,
+                outbound_links,
                 used_browser: true,
                 extracted_page: ExtractedPage {
                     url: url.to_string(),
@@ -1010,8 +1186,9 @@ async fn crawl_single_page(
         }
     }
 
+    let req_client = proxy_pool.next_client();
     let (final_url, content_type, raw_bytes) =
-        fetch_with_session(client, sessions, store, url, cancel).await?;
+        fetch_with_session(&req_client, sessions, store, url, cancel).await?;
     if is_pdf_payload(content_type.as_deref(), &final_url, &raw_bytes)
         && let Some(pdf_text) = extract_pdf_text(&raw_bytes, ZSEARCH_PDF_MAX_CHARS)
     {
@@ -1100,13 +1277,21 @@ async fn crawl_single_page(
     if is_html
         && render_mode == CrawlRenderMode::Adaptive
         && looks_like_empty_spa_shell(&body, &md)
-        && let Ok((spa_title, spa_md)) = browser.render_spa_markdown(&final_url, 18_000).await
-        && spa_md.trim().len() > md.trim().len()
+        && let Ok(spa) = browser
+            .render_spa_page_ex(
+                &final_url,
+                18_000,
+                opts.virtual_scroll,
+                opts.scroll_steps,
+                &slot_name,
+            )
+            .await
+        && spa.markdown.trim().len() > md.trim().len()
     {
-        if spa_title.is_some() {
-            title_opt = spa_title;
+        if spa.title.is_some() {
+            title_opt = spa.title;
         }
-        md = spa_md;
+        md = spa.markdown;
         used_browser = true;
     }
 
@@ -1358,27 +1543,116 @@ fn write_jailed_scrape_export(
     let dir = hub_dir.join(HUB_SUBDIR_ARTIFACTS_SCRAPES);
     std::fs::create_dir_all(&dir)
         .map_err(|e| ZenkoError::Tool(format!("failed to create scrapes export dir: {e}")))?;
-    let filename = format!("{slug}.json");
+    let ext = params.export_format.extension();
+    let filename = format!("{slug}.{ext}");
     let full_path = dir.join(&filename);
 
-    let payload = json!({
-        "strategy": params.strategy.as_str(),
-        "query": params.query,
-        "pages": results.iter().map(|p| json!({
-            "url": p.url,
-            "title": p.title,
-            "depth": p.depth,
-            "used_browser": p.used_browser,
-            "schema_records": p.schema_records,
-            "selector_matches": p.selector_matches,
-            "similar_matches": p.similar_matches,
-            "relocations": p.relocations,
-            "structured": p.structured,
-        })).collect::<Vec<_>>(),
-    });
-    let pretty = serde_json::to_string_pretty(&payload)
-        .map_err(|e| ZenkoError::Tool(format!("failed to serialize scrape export: {e}")))?;
-    let scrubbed = scrub_secrets(&pretty, secrets);
+    let serialized = match params.export_format {
+        CrawlExportFormat::Json => {
+            let payload = json!({
+                "strategy": params.strategy.as_str(),
+                "query": params.query,
+                "pages": results.iter().map(|p| json!({
+                    "url": p.url,
+                    "title": p.title,
+                    "depth": p.depth,
+                    "used_browser": p.used_browser,
+                    "schema_records": p.schema_records,
+                    "selector_matches": p.selector_matches,
+                    "similar_matches": p.similar_matches,
+                    "relocations": p.relocations,
+                    "structured": p.structured,
+                })).collect::<Vec<_>>(),
+            });
+            serde_json::to_string_pretty(&payload)
+                .map_err(|e| ZenkoError::Tool(format!("failed to serialize scrape export: {e}")))?
+        }
+        CrawlExportFormat::Jsonl => {
+            let mut lines: Vec<String> = Vec::new();
+            for p in results {
+                let items: &[Value] = if !p.schema_records.is_empty() {
+                    &p.schema_records
+                } else if !p.selector_matches.is_empty() {
+                    &p.selector_matches
+                } else {
+                    &[]
+                };
+                if items.is_empty() {
+                    let row = json!({
+                        "url": p.url,
+                        "title": p.title,
+                        "depth": p.depth,
+                        "used_browser": p.used_browser,
+                        "markdown": p.markdown,
+                    });
+                    if let Ok(line) = serde_json::to_string(&row) {
+                        lines.push(line);
+                    }
+                } else {
+                    for rec in items {
+                        let mut obj = match rec.clone() {
+                            Value::Object(m) => m,
+                            other => {
+                                let mut m = serde_json::Map::new();
+                                m.insert("value".into(), other);
+                                m
+                            }
+                        };
+                        obj.entry("_source_url".to_string())
+                            .or_insert_with(|| Value::String(p.url.clone()));
+                        if let Ok(line) = serde_json::to_string(&Value::Object(obj)) {
+                            lines.push(line);
+                        }
+                    }
+                }
+            }
+            lines.join("\n")
+        }
+        CrawlExportFormat::Csv => {
+            let records: Vec<Value> = results
+                .iter()
+                .flat_map(|p| {
+                    let src = match !p.schema_records.is_empty() {
+                        true => p.schema_records.as_slice(),
+                        false => p.selector_matches.as_slice(),
+                    };
+                    src.iter().cloned()
+                })
+                .collect();
+            if !records.is_empty() {
+                records_to_csv(&records)
+            } else {
+                let tables: Vec<_> = results
+                    .iter()
+                    .filter_map(|p| p.structured.as_ref())
+                    .flat_map(|s| s.tables.iter().cloned())
+                    .collect();
+                if !tables.is_empty() {
+                    tables_to_csv(&tables)
+                } else {
+                    let mut out = format_csv_row(&[
+                        "url".into(),
+                        "title".into(),
+                        "depth".into(),
+                        "used_browser".into(),
+                    ]);
+                    out.push('\n');
+                    for p in results {
+                        out.push_str(&format_csv_row(&[
+                            p.url.clone(),
+                            p.title.clone(),
+                            p.depth.to_string(),
+                            p.used_browser.to_string(),
+                        ]));
+                        out.push('\n');
+                    }
+                    out
+                }
+            }
+        }
+    };
+
+    let scrubbed = scrub_secrets(&serialized, secrets);
     std::fs::write(&full_path, scrubbed)
         .map_err(|e| ZenkoError::Tool(format!("failed to write scrape export: {e}")))?;
     Ok(format!("hub:{HUB_SUBDIR_ARTIFACTS_SCRAPES}/{filename}"))
@@ -1601,7 +1875,10 @@ fn format_crawl_report(
         ));
     }
     if let Some(hub_path) = export_hub_path {
-        out.push_str(&format!("Structured JSON dataset exported to `{hub_path}`.\n"));
+        out.push_str(&format!(
+            "Structured {} dataset exported to `{hub_path}`.\n",
+            params.export_format.as_str().to_ascii_uppercase()
+        ));
     }
     out.push_str("All crawled pages are indexed in `zsearch_recall` for 0ms offline FTS5 follow-up queries.\n\n");
 
@@ -1817,6 +2094,8 @@ mod tests {
             similar_to: None,
             adaptive: true,
             adaptive_key: Some("release_card".into()),
+            virtual_scroll: false,
+            scroll_steps: ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS,
         };
 
         // Day 1: original layout succeeds and saves fingerprint in SQLite KV
@@ -1860,7 +2139,7 @@ mod tests {
         assert_eq!(relocs2.len(), 1);
         assert!(relocs2[0].score >= ZCRAWL_ADAPTIVE_MIN_SCORE);
 
-        // Checkpoint save & load roundtrip + jailed export with secret scrubbing
+        // Checkpoint save & load roundtrip (including dead-letter failed queue) + jailed JSON/JSONL/CSV export with secret scrubbing
         let ck = CrawlCheckpoint {
             allowed_hosts: vec!["zenko.dev".into()],
             seen: vec!["https://zenko.dev/".into()],
@@ -1871,13 +2150,21 @@ mod tests {
                 seq: 1,
             }],
             total_crawled: 1,
+            failed: vec![FailedCrawlEntry {
+                url: "https://zenko.dev/flaky".into(),
+                depth: 1,
+                reason: "HTTP 503".into(),
+                attempts: 1,
+            }],
         };
         save_checkpoint(&store, "docs-wave", &ck);
         let loaded = load_checkpoint(&store, "docs-wave").expect("loaded checkpoint");
         assert_eq!(loaded.frontier.len(), 1);
         assert_eq!(loaded.frontier[0].url, "https://zenko.dev/docs");
+        assert_eq!(loaded.failed.len(), 1);
+        assert_eq!(loaded.failed[0].url, "https://zenko.dev/flaky");
 
-        let dummy_params = CrawlParams {
+        let mut dummy_params = CrawlParams {
             seeds: vec!["https://zenko.dev".into()],
             strategy: CrawlStrategy::BestFirst,
             keywords: vec!["zenko".into()],
@@ -1897,7 +2184,11 @@ mod tests {
             adaptive_key: None,
             checkpoint_id: Some("docs-wave".into()),
             reset_checkpoint: false,
+            retry_failed: true,
             export_name: Some("My Releases!".into()),
+            export_format: CrawlExportFormat::Json,
+            virtual_scroll: false,
+            scroll_steps: ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS,
             same_domain: true,
             respect_robots: true,
             use_sitemap: false,
@@ -1939,6 +2230,61 @@ mod tests {
                 .expect("read export");
         assert!(exported.contains("v0.0.70"));
         assert!(!exported.contains("sk-live-secret-999"), "secret must be scrubbed");
+
+        // Verify JSONL and CSV exports with secret scrubbing
+        let dummy_page2 = CrawledPageResult {
+            url: "https://zenko.dev".into(),
+            depth: 0,
+            title: "Zenko Releases".into(),
+            markdown: String::new(),
+            structured: None,
+            schema_records: vec![json!({"title": "v0.0.73", "token": "sk-live-secret-999"})],
+            selector_matches: vec![],
+            similar_matches: vec![],
+            relocations: vec![],
+            outbound_links: vec![],
+            used_browser: false,
+            extracted_page: ExtractedPage {
+                url: "https://zenko.dev".into(),
+                canonical_url: "https://zenko.dev".into(),
+                title: "Zenko Releases".into(),
+                chunks: vec![],
+                from_cache: false,
+            },
+        };
+        dummy_params.export_format = CrawlExportFormat::Jsonl;
+        let jsonl_hub = write_jailed_scrape_export(
+            &tmp,
+            "my-releases",
+            &dummy_params,
+            std::slice::from_ref(&dummy_page2),
+            &["sk-live-secret-999".to_string()],
+        )
+        .expect("jsonl export");
+        assert_eq!(jsonl_hub, "hub:artifacts/scrapes/my-releases.jsonl");
+        let jsonl_raw = std::fs::read_to_string(
+            tmp.join(HUB_SUBDIR_ARTIFACTS_SCRAPES).join("my-releases.jsonl"),
+        )
+        .expect("read jsonl");
+        assert!(jsonl_raw.contains("\"_source_url\":\"https://zenko.dev\""));
+        assert!(!jsonl_raw.contains("sk-live-secret-999"));
+
+        dummy_params.export_format = CrawlExportFormat::Csv;
+        let csv_hub = write_jailed_scrape_export(
+            &tmp,
+            "my-releases",
+            &dummy_params,
+            &[dummy_page2],
+            &["sk-live-secret-999".to_string()],
+        )
+        .expect("csv export");
+        assert_eq!(csv_hub, "hub:artifacts/scrapes/my-releases.csv");
+        let csv_raw = std::fs::read_to_string(
+            tmp.join(HUB_SUBDIR_ARTIFACTS_SCRAPES).join("my-releases.csv"),
+        )
+        .expect("read csv");
+        assert!(csv_raw.starts_with("title,token\n"));
+        assert!(!csv_raw.contains("sk-live-secret-999"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

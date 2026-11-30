@@ -1,5 +1,5 @@
 (() => {
-  if (window.__zbrowser && window.__zbrowser.__v === 3) return;
+  if (window.__zbrowser && window.__zbrowser.__v === 4) return;
 
   const MAX_RING = 60;
   const NOISE_TOKENS = [
@@ -126,6 +126,8 @@
         return origFetch.apply(this, args).then(
           (res) => {
             inflight = Math.max(0, inflight - 1);
+            const rawCt = res.headers.get('content-type') || '';
+            const contentLen = Number(res.headers.get('content-length') || 0);
             const entry = {
               kind: 'fetch',
               method,
@@ -133,14 +135,18 @@
               status: res.status,
               ok: res.ok,
               ms: Math.round(performance.now() - t0),
-              ct: cleanText(res.headers.get('content-type') || '', 60),
+              ts: Date.now(),
+              ct: cleanText(rawCt, 60),
+              mime: cleanText(rawCt.split(';')[0] || '', 60),
+              size: Number.isFinite(contentLen) && contentLen > 0 ? contentLen : -1,
               preview: '',
             };
             pushRing(netRing, entry);
             try {
-              const ct = (res.headers.get('content-type') || '').toLowerCase();
+              const ct = rawCt.toLowerCase();
               if (ct.includes('json') || ct.includes('text/plain')) {
                 res.clone().text().then((txt) => {
+                  if (entry.size < 0) entry.size = txt.length;
                   entry.preview = cleanText(txt, 240);
                 }).catch(() => {});
               }
@@ -156,6 +162,9 @@
               status: 0,
               ok: false,
               ms: Math.round(performance.now() - t0),
+              ts: Date.now(),
+              mime: '',
+              size: 0,
               error: cleanText(err && err.message ? err.message : String(err), 140),
             });
             throw err;
@@ -179,8 +188,12 @@
       const finish = (errMsg) => {
         inflight = Math.max(0, inflight - 1);
         let preview = '';
+        let size = -1;
+        let rawCt = '';
         try {
+          rawCt = this.getResponseHeader ? (this.getResponseHeader('content-type') || '') : '';
           if (typeof this.responseText === 'string' && this.responseText.length > 0) {
+            size = this.responseText.length;
             preview = cleanText(this.responseText, 240);
           }
         } catch (_) {}
@@ -191,6 +204,10 @@
           status: this.status || 0,
           ok: this.status >= 200 && this.status < 400,
           ms: Math.round(performance.now() - t0),
+          ts: Date.now(),
+          ct: cleanText(rawCt, 60),
+          mime: cleanText(rawCt.split(';')[0] || '', 60),
+          size,
           preview,
           error: errMsg || '',
         });
@@ -724,15 +741,76 @@
     return { ok: true, value: el.value, url: location.href, ui_diff: diff.text };
   }
 
+  function findScrollableContainer(el) {
+    let cur = el;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      try {
+        const st = window.getComputedStyle(cur);
+        const ovY = st ? st.overflowY : '';
+        const isScrollableStyle = ovY === 'auto' || ovY === 'scroll' || ovY === 'overlay';
+        if ((isScrollableStyle || cur.scrollHeight > cur.clientHeight + 4) && cur.scrollHeight > cur.clientHeight + 2) {
+          return cur;
+        }
+      } catch (_) {}
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
   async function scrollAction(opts = {}) {
     const dir = (opts.direction || 'down').toLowerCase();
-    const amount = Number(opts.amount) || Math.round((window.innerHeight || 800) * 0.75);
-    const target = opts.ref || opts.index !== undefined || opts.selector ? resolveElement(opts) : null;
-    if (target && target !== document.body) {
-      if (dir === 'up') target.scrollTop -= amount;
-      else if (dir === 'top') target.scrollTop = 0;
-      else if (dir === 'bottom') target.scrollTop = target.scrollHeight;
-      else target.scrollTop += amount;
+    const rawTarget = opts.ref || opts.index !== undefined || opts.selector ? resolveElement(opts) : null;
+    const container = rawTarget ? findScrollableContainer(rawTarget) : null;
+
+    if (opts.virtualScroll) {
+      const maxSteps = Math.max(1, Math.min(20, Number(opts.steps) || 6));
+      const settleMs = Math.max(80, Math.min(1200, Number(opts.settleMs) || 260));
+      const readHeight = () => container ? container.scrollHeight : (document.documentElement.scrollHeight || 0);
+      const readTop = () => container ? container.scrollTop : (window.scrollY || 0);
+      const readClient = () => container ? container.clientHeight : (window.innerHeight || 800);
+      const startHeight = Math.round(readHeight());
+      let prevHeight = startHeight;
+      let stableStreak = 0;
+      let stepsRun = 0;
+      for (let step = 0; step < maxSteps; step += 1) {
+        const delta = Number(opts.amount) || Math.max(240, Math.round(readClient() * 0.85));
+        if (container) container.scrollTop += delta;
+        else window.scrollBy(0, delta);
+        stepsRun += 1;
+        await settle(settleMs);
+        const curH = Math.round(readHeight());
+        const atEnd = readTop() + readClient() >= curH - 4;
+        if (curH <= prevHeight + 4 && atEnd) {
+          stableStreak += 1;
+          if (stableStreak >= 2) break;
+        } else {
+          stableStreak = 0;
+        }
+        prevHeight = curH;
+      }
+      const endHeight = Math.round(readHeight());
+      const diff = snapshotTree({ diff: true, maxChars: 3400 });
+      return {
+        ok: true,
+        virtual_scroll: true,
+        steps_executed: stepsRun,
+        start_scroll_height: startHeight,
+        end_scroll_height: endHeight,
+        grew_px: Math.max(0, endHeight - startHeight),
+        scroll_y: Math.round(readTop()),
+        scroll_height: endHeight,
+        at_bottom: readTop() + readClient() >= endHeight - 4,
+        scrolled_target: container ? getStableRef(container) : 'window',
+        ui_diff: diff.text,
+      };
+    }
+
+    const amount = Number(opts.amount) || Math.round(((container && container.clientHeight) || window.innerHeight || 800) * 0.75);
+    if (container) {
+      if (dir === 'up') container.scrollTop -= amount;
+      else if (dir === 'top') container.scrollTop = 0;
+      else if (dir === 'bottom') container.scrollTop = container.scrollHeight;
+      else container.scrollTop += amount;
     } else {
       if (dir === 'up') window.scrollBy(0, -amount);
       else if (dir === 'top') window.scrollTo(0, 0);
@@ -741,10 +819,16 @@
     }
     await settle(160);
     const diff = snapshotTree({ diff: true, viewportOnly: true, maxChars: 3000 });
+    const sTop = container ? container.scrollTop : (window.scrollY || 0);
+    const sHeight = container ? container.scrollHeight : (document.documentElement.scrollHeight || 0);
+    const cHeight = container ? container.clientHeight : (window.innerHeight || 800);
     return {
       ok: true,
-      scroll_y: Math.round(window.scrollY || 0),
-      scroll_height: Math.round(document.documentElement.scrollHeight || 0),
+      scroll_y: Math.round(sTop),
+      scroll_height: Math.round(sHeight),
+      client_height: Math.round(cHeight),
+      at_bottom: sTop + cHeight >= sHeight - 4,
+      scrolled_target: container ? getStableRef(container) : 'window',
       ui_diff: diff.text,
     };
   }
@@ -1114,12 +1198,224 @@
     };
   }
 
+  function parseCssRgba(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+    const s = raw.trim().toLowerCase();
+    if (s === 'transparent') return [0, 0, 0, 0];
+    const open = s.indexOf('(');
+    const close = s.lastIndexOf(')');
+    if (open < 0 || close <= open || (!s.startsWith('rgb(') && !s.startsWith('rgba('))) return null;
+    const inner = s.slice(open + 1, close);
+    const parts = [];
+    let token = '';
+    for (let i = 0; i < inner.length; i += 1) {
+      const ch = inner[i];
+      if (ch === ',' || ch === '/' || ch === ' ' || ch === '\t') {
+        if (token) {
+          parts.push(Number(token));
+          token = '';
+        }
+      } else {
+        token += ch;
+      }
+    }
+    if (token) parts.push(Number(token));
+    if (parts.length < 3 || parts.slice(0, 3).some((n) => !Number.isFinite(n))) return null;
+    const a = parts.length >= 4 && Number.isFinite(parts[3]) ? parts[3] : 1;
+    return [parts[0], parts[1], parts[2], a];
+  }
+
+  function relLuminance(r, g, b) {
+    const chan = [r, g, b].map((c) => {
+      const v = Math.max(0, Math.min(255, c)) / 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * chan[0] + 0.7152 * chan[1] + 0.0722 * chan[2];
+  }
+
+  function contrastRatio(fg, bg) {
+    const l1 = relLuminance(fg[0], fg[1], fg[2]);
+    const l2 = relLuminance(bg[0], bg[1], bg[2]);
+    const hi = Math.max(l1, l2);
+    const lo = Math.min(l1, l2);
+    return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+  }
+
+  function effectiveBgColor(el) {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const st = window.getComputedStyle(cur);
+      const parsed = parseCssRgba(st && st.backgroundColor);
+      if (parsed && parsed[3] >= 0.85) return parsed;
+      cur = cur.parentElement;
+    }
+    return [255, 255, 255, 1];
+  }
+
+  function shortSelector(el) {
+    const tag = (el.tagName || '').toLowerCase();
+    const id = el.id ? '#' + el.id : '';
+    const cls = typeof el.className === 'string' && el.className.trim()
+      ? '.' + collapseSpaces(el.className).trim().split(' ').slice(0, 2).join('.')
+      : '';
+    return tag + id + cls;
+  }
+
+  function auditLayoutAction(opts = {}) {
+    const maxFindings = Math.max(5, Math.min(80, Number(opts.maxFindings) || 40));
+    const normalMin = Number(opts.minContrastNormal) || 4.5;
+    const largeMin = Number(opts.minContrastLarge) || 3.0;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 840;
+    const docScrollW = document.documentElement ? (document.documentElement.scrollWidth || vw) : vw;
+    const findings = [];
+    const counts = {
+      horizontal_overflow: 0,
+      clipped_text: 0,
+      broken_image: 0,
+      overlapping_controls: 0,
+      low_contrast: 0,
+      small_target: 0,
+      missing_label: 0,
+    };
+    const pushFinding = (kind, severity, el, detail) => {
+      counts[kind] = (counts[kind] || 0) + 1;
+      if (findings.length < maxFindings) {
+        findings.push({
+          kind,
+          severity,
+          ref: el ? getStableRef(el) : '',
+          element: el ? shortSelector(el) : 'document',
+          detail,
+        });
+      }
+    };
+
+    if (docScrollW > vw + 2) {
+      pushFinding('horizontal_overflow', 'high', null, 'document.scrollWidth (' + docScrollW + 'px) exceeds viewport (' + vw + 'px)');
+    }
+
+    const interactiveRects = [];
+    const all = Array.from(document.querySelectorAll('*')).slice(0, 1200);
+    for (const el of all) {
+      if (!el || (el.id && el.id.startsWith('__zbrowser_'))) continue;
+      const tag = (el.tagName || '').toUpperCase();
+      if (SKIP_TAGS.has(tag)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) continue;
+      const st = window.getComputedStyle(el);
+      if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+
+      if (r.right > vw + 4 && r.left < vw) {
+        pushFinding('horizontal_overflow', 'medium', el, 'extends ' + Math.round(r.right - vw) + 'px past right viewport edge');
+      }
+
+      if ((st.overflowX === 'hidden' || st.overflow === 'hidden') && el.scrollWidth > el.clientWidth + 4 && el.clientWidth > 12) {
+        const txt = cleanText(el.innerText || '', 60);
+        if (txt) {
+          pushFinding('clipped_text', 'medium', el, 'scrollWidth=' + el.scrollWidth + ' > clientWidth=' + el.clientWidth + ' ("' + txt + '")');
+        }
+      }
+
+      if (tag === 'IMG') {
+        if (el.complete && el.naturalWidth === 0) {
+          pushFinding('broken_image', 'high', el, 'broken image src="' + cleanText(el.getAttribute('src') || '', 90) + '"');
+        }
+        if (!(el.getAttribute('alt') || '').trim() && r.width >= 32 && r.height >= 32) {
+          pushFinding('missing_label', 'low', el, 'image missing alt attribute (' + Math.round(r.width) + 'x' + Math.round(r.height) + ')');
+        }
+      }
+
+      const role = elementRole(el);
+      const isInteractive = INTERACTIVE_TAGS.has(tag) || INTERACTIVE_ROLES.has(role);
+      if (isInteractive) {
+        if (r.width < 24 || r.height < 24) {
+          pushFinding('small_target', 'low', el, 'interactive target ' + Math.round(r.width) + 'x' + Math.round(r.height) + 'px (< 24x24px)');
+        }
+        const lbl = cleanText(elementLabel(el), 60);
+        if (!lbl && tag !== 'INPUT') {
+          pushFinding('missing_label', 'medium', el, 'interactive ' + tag.toLowerCase() + ' has no accessible label');
+        }
+        if (interactiveRects.length < 180) {
+          interactiveRects.push({ el, r });
+        }
+      }
+
+      // Direct text-node contrast check (WCAG 2.1 AA)
+      let hasDirectText = false;
+      for (const ch of el.childNodes) {
+        if (ch.nodeType === 3 && (ch.nodeValue || '').trim().length >= 2) {
+          hasDirectText = true;
+          break;
+        }
+      }
+      if (hasDirectText) {
+        const fg = parseCssRgba(st.color);
+        const bg = effectiveBgColor(el);
+        if (fg && bg) {
+          const ratio = contrastRatio(fg, bg);
+          const fontPx = parseFloat(st.fontSize) || 16;
+          const fontW = parseInt(st.fontWeight, 10) || 400;
+          const isLarge = fontPx >= 24 || (fontPx >= 18.66 && fontW >= 700);
+          const threshold = isLarge ? largeMin : normalMin;
+          if (ratio < threshold) {
+            const sample = cleanText(el.innerText || '', 45);
+            pushFinding(
+              'low_contrast',
+              'medium',
+              el,
+              'contrast ' + ratio + ':1 < ' + threshold + ':1 (fg=' + st.color + ', bg=rgb(' + bg[0] + ',' + bg[1] + ',' + bg[2] + ')) "' + sample + '"'
+            );
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < interactiveRects.length; i += 1) {
+      const a = interactiveRects[i];
+      for (let j = i + 1; j < interactiveRects.length; j += 1) {
+        const b = interactiveRects[j];
+        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+        const ox = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+        const oy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+        if (ox >= 6 && oy >= 6) {
+          pushFinding(
+            'overlapping_controls',
+            'high',
+            a.el,
+            'overlaps ' + shortSelector(b.el) + ' by ' + Math.round(ox) + 'x' + Math.round(oy) + 'px'
+          );
+        }
+      }
+    }
+
+    const totalIssues = Object.values(counts).reduce((acc, n) => acc + n, 0);
+    return {
+      ok: true,
+      audit: true,
+      url: location.href,
+      viewport: { width: vw, height: vh, document_scroll_width: docScrollW },
+      total_issues: totalIssues,
+      counts,
+      findings,
+    };
+  }
+
+  function pageHtmlAction(opts = {}) {
+    const maxBytes = Math.max(4096, Math.min(1024 * 1024, Number(opts.maxBytes) || 512 * 1024));
+    let html = (document.documentElement && document.documentElement.outerHTML) || '';
+    if (html.length > maxBytes) html = html.slice(0, maxBytes);
+    return { url: location.href, title: document.title || '', html };
+  }
+
   window.__zbrowser = {
-    __v: 3,
+    __v: 4,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,
+    pageHtml: pageHtmlAction,
     inspect: inspectAction,
+    auditLayout: auditLayoutAction,
     click: clickAction,
     hover: hoverAction,
     tagUploadTarget,

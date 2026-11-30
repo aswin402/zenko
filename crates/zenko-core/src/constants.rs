@@ -18,6 +18,7 @@ pub const HUB_SUBDIR_ARTIFACTS_DOWNLOADS: &str = "artifacts/downloads";
 pub const HUB_SUBDIR_ARTIFACTS_STATES: &str = "artifacts/browser_states";
 pub const HUB_SUBDIR_ARTIFACTS_SCRAPES: &str = "artifacts/scrapes";
 pub const HUB_SUBDIR_ARTIFACTS_RESEARCH: &str = "artifacts/research";
+pub const HUB_SUBDIR_ARTIFACTS_TRACES: &str = "artifacts/traces";
 pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_PROJECTS,
     HUB_SUBDIR_SCRIPTS,
@@ -29,6 +30,7 @@ pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_ARTIFACTS_STATES,
     HUB_SUBDIR_ARTIFACTS_SCRAPES,
     HUB_SUBDIR_ARTIFACTS_RESEARCH,
+    HUB_SUBDIR_ARTIFACTS_TRACES,
 ];
 pub const DEFAULT_LOG_LEVEL: &str = "info";
 pub const DEFAULT_MAX_TOOL_ITERATIONS: usize = 24;
@@ -589,6 +591,7 @@ pub const ZCRAWL_MAX_ROBOTS_BYTES: usize = 64 * 1024;
 pub const ZCRAWL_RENDER_MODES: &[&str] = &["adaptive", "http", "browser"];
 pub const ZCRAWL_EXTRACT_FORMATS: &[&str] = &["markdown", "structured", "both"];
 pub const ZCRAWL_STRATEGIES: &[&str] = &["best_first", "bfs", "dfs"];
+pub const ZCRAWL_EXPORT_FORMATS: &[&str] = &["json", "jsonl", "csv"];
 pub const ZCRAWL_KV_ADAPTIVE_PREFIX: &str = "zcrawl_adaptive_v1:";
 pub const ZCRAWL_KV_CHECKPOINT_PREFIX: &str = "zcrawl_checkpoint_v1:";
 pub const ZCRAWL_DEFAULT_FIT_THRESHOLD: f32 = 0.42;
@@ -597,8 +600,17 @@ pub const ZCRAWL_ADAPTIVE_MAX_CANDIDATES: usize = 2_048;
 pub const ZCRAWL_SCHEMA_MAX_RECORDS: usize = 200;
 pub const ZCRAWL_SCHEMA_MAX_FIELDS: usize = 24;
 pub const ZCRAWL_MAX_DOM_NODES: usize = 20_000;
+pub const ZCRAWL_MAX_MEDIA_ITEMS: usize = 24;
 pub const ZCRAWL_CHECKPOINT_MAX_FRONTIER: usize = 400;
 pub const ZCRAWL_CHECKPOINT_MAX_SEEN: usize = 2_000;
+pub const ZCRAWL_CHECKPOINT_MAX_FAILED: usize = 200;
+pub const ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS: usize = 6;
+pub const ZCRAWL_VIRTUAL_SCROLL_MAX_STEPS: usize = 20;
+pub const ZCRAWL_BROWSER_POOL_MAX_TABS: usize = 3;
+pub const ZCRAWL_MEDIA_NOISE_CUES: &[&str] = &[
+    "spacer", "pixel", "tracking", "beacon", "1x1", "sprite", "favicon", "badge", "emoji",
+    "avatar", "spinner", "loader", "placeholder",
+];
 pub const ZCRAWL_HIGH_SIGNAL_PATH_TOKENS: &[&str] = &[
     "docs",
     "doc",
@@ -792,6 +804,16 @@ pub const ZBROWSER_DIALOG_OPS: &[&str] = &["status", "accept", "dismiss"];
 pub const ZBROWSER_STATE_OPS: &[&str] = &["save", "load", "list"];
 pub const ZBROWSER_ROUTE_OPS: &[&str] = &["block", "mock", "list", "clear"];
 pub const ZBROWSER_DIFF_OPS: &[&str] = &["baseline", "compare"];
+pub const ZBROWSER_FRAME_OPS: &[&str] = &["list", "select", "main"];
+pub const ZBROWSER_EMULATE_DEVICES: &[&str] = &[
+    "desktop", "laptop", "tablet", "mobile", "iphone", "pixel", "reset",
+];
+pub const ZBROWSER_COLOR_SCHEMES: &[&str] = &["light", "dark", "no-preference"];
+pub const ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE: u8 = 16;
+pub const ZBROWSER_PNG_MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const ZBROWSER_AUDIT_MAX_FINDINGS: usize = 40;
+pub const ZBROWSER_WCAG_AA_NORMAL_RATIO: f64 = 4.5;
+pub const ZBROWSER_WCAG_AA_LARGE_RATIO: f64 = 3.0;
 pub const ZBROWSER_MOUSE_BUTTONS: &[&str] = &["left", "right", "middle"];
 pub const ZBROWSER_BLOCKED_ASSET_PATTERNS: &[&str] = &[
     "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.mp4", "*.webm", "*.mov", "*.mp3", "*.wav",
@@ -893,6 +915,8 @@ pub const ZBROWSER_ALL_ACTIONS: &[&str] = &[
     "downloads",
     "state",
     "route",
+    "emulate",
+    "frame",
     "network",
     "console",
     "cookies",
@@ -919,6 +943,8 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "extract",
     "inspect",
     "diff",
+    "emulate",
+    "frame",
     "scroll",
     "wait_for",
     "downloads",

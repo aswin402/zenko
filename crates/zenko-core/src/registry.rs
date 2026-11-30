@@ -1528,36 +1528,103 @@ enabled: true\n\
 - DESIGN READ FIRST: Before writing markup or CSS, state a 1-line design read naming page type, audience, visual family (editorial, brutalist, technical cockpit, quiet minimal), and target design system.\n\
 - CALIBRATE 3 TASTE DIALS (1-10) to match the brief: `DESIGN_VARIANCE` (1-3 symmetric grids, 4-7 offset split layouts, 8-10 asymmetric editorial grids), `MOTION_INTENSITY` (1-3 subtle hover/focus, 4-7 scroll/state choreography, 8-10 physics transitions), and `VISUAL_DENSITY` (1-3 airy gallery, 4-7 daily app, 8-10 compact metric cockpit with 1px rules and tabular monospace).\n\
 - ANTI-SLOP CONSTRAINTS: Reject generic AI templates (centered hero over purple gradient, monotonous identical 3-card feature rows, decorative rainbow status dots, weak heading-to-body scale contrast). Strictly enforce a 60% dominant background / 30% neutral surface + text / 10% single accent palette inherited from theme tokens.\n\
-- PRE-FLIGHT BROWSER VERIFICATION: Launch the dev server and inspect the live UI with `zbrowser`: check `console(level=\"error\")` for zero runtime errors, run `inspect` on key controls to confirm zero unintended occlusion (`occluded=false`), capture `screenshot` at desktop and mobile viewports (`open`/`cdp` viewport metrics), and compare structural regressions via `zbrowser(action=\"diff\")` before shipping.\n",
+- PRE-FLIGHT BROWSER VERIFICATION: Launch the dev server and inspect the live UI with `zbrowser`: check `console(level=\"error\")` for zero runtime errors, run `inspect(audit=true)` to catch horizontal overflow, clipped text, overlapping interactive controls, broken images, and WCAG AA contrast failures, verify responsive viewports via `emulate(device=\"desktop\"|\"mobile\")`, and run `diff(visual=true)` pixel-diff checks before shipping.\n",
     },
     DefaultSkillTemplate {
         filename: "zbrowser-automation.md",
         content: "---\n\
 name: ZBrowser Automation & Web Verification\n\
-description: Token-efficient web automation, SPA scraping, form filling, QA testing, API mocking, and human login handoff workflows using zsearch, zcrawl, and zbrowser.\n\
+description: Token-efficient web automation, SPA scraping, form filling, QA testing, API mocking, emulation, iframe control, HAR traces, visual pixel-diff, and human login handoff workflows using zsearch, zcrawl, and zbrowser.\n\
 enabled: true\n\
 ---\n\n\
 - RIGHT-TOOL LADDER: Use `zsearch` for discovery, `zcrawl` for multi-page site indexing/structured data, and `zbrowser` for live JS apps, interactive flows, downloads, PDFs, or visual verification.\n\
 - SNAPSHOT-ACT-VERIFY LOOP: Prefer `zbrowser(action=\"tree\", axtree=true)` (ultra-compact CDP Accessibility Tree) or `tree(diff=true, query=...)` for stable `@eN` element refs instead of dumping full HTML; batch multi-field inputs with `fill_form`.\n\
-- INTERACTION RECOVERY: If a DOM click has no effect, call `inspect(ref=\"@eN\")` to check bounding geometry and `occluded_by` overlays, or use compositor-level `click(compositor=true)` / `click(x=..., y=...)` and `drag_drop` to pierce cross-origin iframes and `<canvas>` UIs. Check `dialog` whenever a page pauses on JS `alert`/`confirm`/`prompt`.\n\
-- ISOLATION, STATE & MOCKING: Pass `isolated=true` on `navigate` for clean cookie/storage BrowserContext Spaces inside the same browser process; persist repeatable test logins via `state(state_op=\"save\"|\"load\")`; use `route(route_op=\"mock\"|\"block\")` for deterministic API mocks; inspect downloaded files via `downloads` (`hub:artifacts/downloads/`).\n\
+- INTERACTION RECOVERY & FRAMES: If a DOM click fails, run `inspect(ref=\"@eN\")` for bounding geometry and `occluded_by`, or `inspect(audit=true)` for page-wide layout/WCAG contrast checks. Use `frame(frame_op=\"list\"|\"select\"|\"main\")` to target nested iframes, `scroll(ref=\"@eN\")` to scroll inner overflow containers, `scroll(virtual_scroll=true, steps=6)` for infinite feeds, and compositor `click(compositor=true)` / `drag_drop` to pierce cross-origin surfaces.\n\
+- EMULATION, ISOLATION, STATE & TRACES: Use `emulate(device=\"mobile\"|\"tablet\"|\"desktop\", timezone=..., color_scheme=...)` for responsive/locale QA; pass `isolated=true` on `navigate` for clean BrowserContext Spaces; persist test sessions via `state(state_op=\"save\"|\"load\")`; mock APIs with `route(route_op=\"mock\"|\"block\")`; export HAR 1.2 traces via `network(export_name=...)`; verify visual regressions with `diff(visual=true, diff_op=\"baseline\"|\"compare\")`.\n\
 - HUMAN-IN-THE-LOOP SAFETY: Never attempt to bypass CAPTCHAs or anti-bot walls. Switch to a visible window (`zbrowser(action=\"show\")`) and call `ask_user` so the human completes authentication or verification.\n",
     },
     DefaultSkillTemplate {
         filename: "zcrawl-scraping.md",
         content: "---\n\
 name: ZCrawl Adaptive Scraping & Structured Extraction\n\
-description: Best-first deep site crawling, Fit Markdown pruning with citations, zero-LLM CSS schema extraction, adaptive self-healing selector relocation, resumable checkpoints, and jailed JSON dataset export.\n\
+description: Best-first deep site crawling, Fit Markdown pruning with citations, zero-LLM CSS schema extraction with extended pseudo-selectors, adaptive self-healing relocation, virtual scroll, dead-letter checkpoint retries, and JSON/JSONL/CSV export.\n\
 enabled: true\n\
 ---\n\n\
-- BEST-FIRST RESEARCH CRAWLING: Pass `strategy=\"best_first\"` with `query` (and optional `include_glob`/`exclude_glob`) so `zcrawl` ranks discovered URLs + anchor text on a priority heap instead of wasting page budget on nav/footer links.\n\
-- LOW-TOKEN VERIFIABLE OUTPUT: Keep `fit_markdown=true` (prunes boilerplate/low-density nav blocks) and pass `citations=true` to convert inline URLs into numbered `[1]` footnotes with a deduplicated `## References` footer.\n\
-- ZERO-LLM STRUCTURED EXTRACTION: For repeating catalogs, tables, releases, or listings, pass `extract_schema={name, base_selector, fields}` (or quick `selector=\"...\"` / `similar_to=\"...\"`) to harvest deterministic JSON records directly without burning LLM tokens on raw HTML.\n\
-- ADAPTIVE SELF-HEALING SELECTORS: Enable `adaptive=true` (with a stable `adaptive_key` or schema `name`) so Zenko persists structural element fingerprints in SQLite and automatically relocates targets when a website renames CSS classes or wraps elements.\n\
-- CHECKPOINTS & DATASET EXPORT: Pass `checkpoint_id` to pause and resume multi-wave crawls across large sites without re-fetching indexed URLs, and `export_name` to save secret-scrubbed structured JSON datasets under `hub:artifacts/scrapes/<slug>.json`. Query already-crawled content at 0ms via `zsearch_recall`.\n\
+- BEST-FIRST RESEARCH CRAWLING: Pass `strategy=\"best_first\"` with `query` (and optional `use_sitemap=true`, `include_glob`/`exclude_glob`) so `zcrawl` ranks discovered URLs + anchor text on a priority heap instead of wasting budget on nav/footer links.\n\
+- LOW-TOKEN VERIFIABLE OUTPUT: Keep `fit_markdown=true` (prunes boilerplate blocks) and pass `citations=true` for numbered `[1]` footnotes with a deduplicated `## References` footer. Pass `format=\"structured\"` or `\"both\"` for JSON-LD, OpenGraph, HTML tables, and quality-scored media.\n\
+- ZERO-LLM STRUCTURED EXTRACTION: Pass `extract_schema={name, base_selector, fields}` (or quick `selector=\"...\"` / `similar_to=\"...\"`). Pure-Rust CSS selectors support `:not(...)`, `:has(...)`, `:contains(\"text\")`, `:first-child`, `:last-child`, `:nth-child(N)`, `:nth-of-type(N)`, and `:empty`.\n\
+- ADAPTIVE SELF-HEALING & VIRTUAL SCROLL: Enable `adaptive=true` (with `adaptive_key` or schema `name`) to relocate targets automatically after site redesigns. Pass `render_mode=\"browser\"` with `virtual_scroll=true` (bounded parallel browser tabs) for lazy-loaded SPAs and infinite feeds.\n\
+- CHECKPOINTS, DEAD-LETTER RETRIES & EXPORTS: Pass `checkpoint_id` to pause/resume multi-wave crawls and `retry_failed=true` to retry persisted dead-letter failures. Export secret-scrubbed datasets via `export_name` + `export_format=\"json\"|\"jsonl\"|\"csv\"` under `hub:artifacts/scrapes/`. Query indexed pages at 0ms via `zsearch_recall`.\n\
 - POLITE & SAFE CRAWLING: Keep `respect_robots=true` by default; never attempt to bypass CAPTCHAs or anti-bot walls -- escalate interactive authenticated pages to `zbrowser(action=\"show\")` + `ask_user`.\n",
     },
 ];
+
+/// Declarative device emulation preset descriptor for `zbrowser(action="emulate")`.
+#[derive(Debug, Clone, Copy)]
+pub struct BrowserDevicePreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub device_scale_factor: f64,
+    pub mobile: bool,
+}
+
+pub const ZBROWSER_DEVICE_PRESETS: &[BrowserDevicePreset] = &[
+    BrowserDevicePreset {
+        id: "desktop",
+        label: "Desktop 1440x900",
+        width: 1440,
+        height: 900,
+        device_scale_factor: 1.0,
+        mobile: false,
+    },
+    BrowserDevicePreset {
+        id: "laptop",
+        label: "Laptop 1280x800",
+        width: 1280,
+        height: 800,
+        device_scale_factor: 1.0,
+        mobile: false,
+    },
+    BrowserDevicePreset {
+        id: "tablet",
+        label: "Tablet 768x1024",
+        width: 768,
+        height: 1024,
+        device_scale_factor: 2.0,
+        mobile: true,
+    },
+    BrowserDevicePreset {
+        id: "mobile",
+        label: "Mobile 390x844",
+        width: 390,
+        height: 844,
+        device_scale_factor: 3.0,
+        mobile: true,
+    },
+    BrowserDevicePreset {
+        id: "iphone",
+        label: "iPhone 14 390x844",
+        width: 390,
+        height: 844,
+        device_scale_factor: 3.0,
+        mobile: true,
+    },
+    BrowserDevicePreset {
+        id: "pixel",
+        label: "Pixel 7 412x915",
+        width: 412,
+        height: 915,
+        device_scale_factor: 2.625,
+        mobile: true,
+    },
+];
+
+pub fn find_device_preset(raw: &str) -> Option<&'static BrowserDevicePreset> {
+    let needle = raw.trim().to_ascii_lowercase();
+    ZBROWSER_DEVICE_PRESETS.iter().find(|p| p.id == needle)
+}
 
 /// Declarative single-source-of-truth table mapping unpiped shell file-reading binaries
 /// to their output-bound semantics for Zenko's tier-aware Shunt gate.

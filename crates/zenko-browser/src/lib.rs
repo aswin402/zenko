@@ -7,6 +7,8 @@ pub mod axtree;
 pub mod backend;
 pub mod cdp;
 pub mod discovery;
+pub mod har;
+pub mod png_diff;
 pub mod ssrf;
 pub mod webkit;
 
@@ -18,6 +20,8 @@ use crate::discovery::{
     discover_moli_binary, discover_obscura_binary, discover_running_cdp_endpoint,
     discover_webkit_sidecar, is_webkit_lib_installed,
 };
+use crate::har::build_har_1_2;
+use crate::png_diff::{decode_png_rgba, diff_png_bytes};
 use crate::ssrf::validate_browser_url;
 use crate::webkit::WebKitBackend;
 use serde_json::{Value, json};
@@ -27,8 +31,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
 use zenko_core::{
-    BrowserBackendKind, BrowserConfig, BrowserDisplayMode, BrowserDownloadInfo, BrowserRouteRule,
-    BrowserRuntimeStatus, BrowserTabInfo, HUB_SUBDIR_ARTIFACTS_DOWNLOADS,
+    BrowserBackendKind, BrowserConfig, BrowserDisplayMode, BrowserDownloadInfo, BrowserEmulateSpec,
+    BrowserRouteRule, BrowserRuntimeStatus, BrowserTabInfo, HUB_SUBDIR_ARTIFACTS_DOWNLOADS,
     HUB_SUBDIR_ARTIFACTS_STATES, Result, SecretVault, ZBROWSER_BACKEND_ID_CDP,
     ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI, ZBROWSER_BACKEND_ID_OBSCURA,
     ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DEFAULT_MAX_CHARS,
@@ -37,6 +41,13 @@ use zenko_core::{
     ZBROWSER_PROFILES_DIR_NAME, ZBROWSER_SENSITIVE_ACTION_KEYWORDS,
     ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZenkoError, sanitize_untrusted_markup, scrub_secrets,
 };
+
+#[derive(Debug, Clone)]
+pub struct RenderedSpaPage {
+    pub title: Option<String>,
+    pub markdown: String,
+    pub html: String,
+}
 
 #[derive(Debug, Clone)]
 struct TabRuntimeMeta {
@@ -66,6 +77,7 @@ pub struct BrowserManager {
     vault: Arc<SecretVault>,
     session: Arc<Mutex<Option<ActiveSession>>>,
     baselines: Arc<Mutex<HashMap<String, String>>>,
+    visual_baselines: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     activity_wake: Arc<Notify>,
 }
 
@@ -106,6 +118,7 @@ impl BrowserManager {
             vault,
             session: Arc::new(Mutex::new(None)),
             baselines: Arc::new(Mutex::new(HashMap::new())),
+            visual_baselines: Arc::new(Mutex::new(HashMap::new())),
             activity_wake: Arc::new(Notify::new()),
         });
         Self::spawn_idle_reaper(mgr.clone());
@@ -1846,6 +1859,153 @@ impl BrowserManager {
         Ok(self.scrub_json_value(out))
     }
 
+    pub async fn visual_diff(
+        &self,
+        op: &str,
+        baseline_name: &str,
+        full_page: bool,
+        tolerance: u8,
+        workspace: Option<&str>,
+    ) -> Result<(Value, Option<Vec<u8>>)> {
+        let name = Self::sanitize_workspace(Some(baseline_name));
+        let (png, url, title) = self.screenshot(false, full_page, workspace).await?;
+        match op.trim().to_ascii_lowercase().as_str() {
+            "baseline" | "save" | "record" => {
+                let decoded = decode_png_rgba(&png)?;
+                let mut map = self.visual_baselines.lock().await;
+                map.insert(name.clone(), png.clone());
+                Ok((
+                    json!({
+                        "ok": true,
+                        "visual": true,
+                        "op": "baseline",
+                        "baseline": name,
+                        "width": decoded.width,
+                        "height": decoded.height,
+                        "bytes": png.len(),
+                        "url": url,
+                        "title": title,
+                    }),
+                    None,
+                ))
+            }
+            _ => {
+                let before = {
+                    let map = self.visual_baselines.lock().await;
+                    map.get(&name).cloned()
+                }
+                .ok_or_else(|| {
+                    ZenkoError::NotFound(format!(
+                        "visual baseline `{name}` not found -- record it first with `diff(visual=true, diff_op=\"baseline\", name=\"{name}\")`"
+                    ))
+                })?;
+                let (report, diff_png) = diff_png_bytes(&before, &png, tolerance)?;
+                Ok((
+                    json!({
+                        "ok": true,
+                        "visual": true,
+                        "op": "compare",
+                        "baseline": name,
+                        "url": url,
+                        "title": title,
+                        "report": report,
+                    }),
+                    Some(diff_png),
+                ))
+            }
+        }
+    }
+
+    pub async fn emulate(
+        &self,
+        spec: &BrowserEmulateSpec,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        let res = active.backend.emulate(spec).await?;
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, "emulate");
+        }
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(res))
+    }
+
+    pub async fn frames(
+        &self,
+        op: &str,
+        target: Option<&str>,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        let norm = op.trim().to_ascii_lowercase();
+        let out = match norm.as_str() {
+            "select" | "switch" => {
+                let selected = active.backend.select_frame(target).await?;
+                if let Some(id) = tid {
+                    Self::record_tab_activity(
+                        active,
+                        &id,
+                        workspace,
+                        &format!("frame:select {}", selected.frame_id),
+                    );
+                }
+                json!({"ok": true, "op": "select", "frame": selected})
+            }
+            "main" | "top" | "reset" => {
+                let selected = active.backend.select_frame(None).await?;
+                if let Some(id) = tid {
+                    Self::record_tab_activity(active, &id, workspace, "frame:main");
+                }
+                json!({"ok": true, "op": "main", "frame": selected})
+            }
+            _ => {
+                let list = active.backend.list_frames().await?;
+                json!({"ok": true, "op": "list", "count": list.len(), "frames": list})
+            }
+        };
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(out))
+    }
+
+    pub async fn export_network_har(
+        &self,
+        query: &str,
+        limit: u64,
+        clear: bool,
+        workspace: Option<&str>,
+    ) -> Result<(Value, usize, String)> {
+        let net = self
+            .call_bridge_method(
+                "network",
+                json!({"limit": limit, "filter": query, "clear": clear}),
+                ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                workspace,
+            )
+            .await?;
+        let info = self
+            .call_bridge_method("info", json!({}), 8, workspace)
+            .await
+            .unwrap_or(Value::Null);
+        let url = info.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+        let title = info.get("title").and_then(Value::as_str).unwrap_or("");
+        let entries = net
+            .get("entries")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let count = entries.len();
+        let har = self.scrub_json_value(build_har_1_2(&url, title, &entries));
+        Ok((har, count, url))
+    }
+
     pub async fn raw_cdp(
         &self,
         method: &str,
@@ -1878,6 +2038,23 @@ impl BrowserManager {
         url: &str,
         max_chars: usize,
     ) -> Result<(Option<String>, String)> {
+        let rendered = self
+            .render_spa_page_ex(url, max_chars, false, 0, "zsearch_spa")
+            .await?;
+        Ok((rendered.title, rendered.markdown))
+    }
+
+    /// Extended SPA render supporting Crawl4AI-style virtual scroll capture, rendered DOM HTML
+    /// extraction (so `zcrawl` CSS schemas/adaptive selectors work on JS SPAs), and named worker
+    /// tab slots for Kitesurf-style bounded parallel browser crawling.
+    pub async fn render_spa_page_ex(
+        &self,
+        url: &str,
+        max_chars: usize,
+        virtual_scroll: bool,
+        scroll_steps: usize,
+        slot_name: &str,
+    ) -> Result<RenderedSpaPage> {
         let cfg = self.current_config();
         if !cfg.enabled || !cfg.auto_escalate_spa {
             return Err(ZenkoError::Tool("SPA browser escalation disabled".into()));
@@ -1886,18 +2063,34 @@ impl BrowserManager {
         self.ensure_running().await?;
 
         let cap = max_chars.clamp(ZBROWSER_MIN_MAX_CHARS, ZBROWSER_HARD_MAX_CHARS);
-        let (_, _, tab) = self.navigate(url, true, Some("zsearch_spa"), false).await?;
+        let ws = Some(slot_name);
+        let (_, _, tab) = self.navigate(url, true, ws, false).await?;
         let _ = self
             .call_bridge_method(
                 "waitFor",
                 json!({"networkIdle": true, "timeoutMs": 5000}),
                 8,
-                Some("zsearch_spa"),
+                ws,
             )
             .await;
+        if virtual_scroll {
+            let steps = scroll_steps.clamp(1, 20);
+            let _ = self
+                .call_bridge_method(
+                    "scroll",
+                    json!({"virtualScroll": true, "steps": steps, "settleMs": 260}),
+                    ((steps as u64) * 2).clamp(10, 30),
+                    ws,
+                )
+                .await;
+        }
         let extracted = self
-            .call_bridge_method("extract", json!({"maxChars": cap}), 10, Some("zsearch_spa"))
+            .call_bridge_method("extract", json!({"maxChars": cap}), 10, ws)
             .await;
+        let html_val = self
+            .call_bridge_method("pageHtml", json!({"maxBytes": 512 * 1024}), 8, ws)
+            .await
+            .unwrap_or(Value::Null);
         let _ = self.close_tab(Some(&tab.id)).await;
 
         let val = extracted?;
@@ -1912,7 +2105,16 @@ impl BrowserManager {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        Ok((title, md))
+        let html = html_val
+            .get("html")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        Ok(RenderedSpaPage {
+            title,
+            markdown: md,
+            html,
+        })
     }
 
     /// Checks whether a click/submit target looks like an irreversible financial or destructive action.
@@ -2279,7 +2481,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let server_task = tokio::spawn(async move {
-            let html = r#"<!doctype html><html><head><title>Zenko Phase 7 E2E</title><style>
+            let html = r#"<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Zenko Phase 7 E2E</title><style>
 body{margin:0;padding:24px;font-family:sans-serif}
 #clear-btn{position:fixed;left:40px;top:40px;width:140px;height:44px}
 #covered-btn{position:fixed;left:40px;top:120px;width:140px;height:44px}
@@ -2292,6 +2494,8 @@ body{margin:0;padding:24px;font-family:sans-serif}
 <div id="blocker-overlay">Modal Overlay</div>
 <div id="drag-zone">Drag Zone</div>
 <a id="dl-link" href="/file" download="zenko_phase7_check.txt">Download File</a>
+<p id="low-c" style="position:fixed;left:40px;top:250px;color:#d0d0d0;background:#ffffff;font-size:14px">Faint Contrast</p>
+<iframe name="child_frame" src="/child" style="position:fixed;left:40px;top:300px;width:240px;height:80px"></iframe>
 <script>
 window.__dragLog = { down: 0, moves: 0, up: 0, endX: 0, endY: 0 };
 document.addEventListener('pointerdown', () => { window.__dragLog.down++; });
@@ -2313,6 +2517,13 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
                             "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"zenko_phase7_check.txt\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             body.len(),
                             body
+                        )
+                    } else if first.starts_with("GET /child ") {
+                        let child_html = "<!doctype html><html><body><button id=\"inner-btn\">Inside Frame</button></body></html>";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            child_html.len(),
+                            child_html
                         )
                     } else {
                         format!(
@@ -2590,7 +2801,116 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
             .expect("verify ls");
         assert_eq!(restored_ls, json!("persisted_v8"));
 
-        // 12. Clean close -> 0 MB RAM
+        // 12. Phase 11: First-class device & dark-mode emulation + reset
+        let emu = mgr
+            .emulate(
+                &BrowserEmulateSpec {
+                    device: Some("mobile".into()),
+                    color_scheme: Some("dark".into()),
+                    timezone: Some("Europe/London".into()),
+                    ..BrowserEmulateSpec::default()
+                },
+                Some("main_ws"),
+            )
+            .await
+            .expect("emulate mobile");
+        assert_eq!(emu["ok"], true);
+        let dark_w = mgr
+            .eval_js(
+                "({w: window.innerWidth, dark: matchMedia('(prefers-color-scheme: dark)').matches})",
+                Some("main_ws"),
+            )
+            .await
+            .expect("verify emulation");
+        assert_eq!(dark_w["w"], json!(390));
+        assert_eq!(dark_w["dark"], json!(true));
+        let _ = mgr
+            .emulate(
+                &BrowserEmulateSpec {
+                    reset: true,
+                    ..BrowserEmulateSpec::default()
+                },
+                Some("main_ws"),
+            )
+            .await
+            .expect("reset emulate");
+
+        // 13. Phase 11: Netzhaut page-wide layout & WCAG contrast audit
+        let audit = mgr
+            .call_bridge_method(
+                "auditLayout",
+                json!({"maxFindings": 40, "minContrastNormal": 4.5, "minContrastLarge": 3.0}),
+                10,
+                Some("main_ws"),
+            )
+            .await
+            .expect("audit layout");
+        assert_eq!(audit["ok"], true);
+        assert!(
+            audit["counts"]["low_contrast"].as_u64().unwrap_or(0) >= 1,
+            "expected low contrast finding, got {audit}"
+        );
+
+        // 14. Phase 11: Pure-Rust visual PNG pixel-diff (baseline -> mutate -> compare)
+        let (vbase, _) = mgr
+            .visual_diff("baseline", "p11_vis", false, 12, Some("main_ws"))
+            .await
+            .expect("visual baseline");
+        assert_eq!(vbase["ok"], true);
+        let _ = mgr
+            .eval_js(
+                "document.body.style.background = '#141417'; true",
+                Some("main_ws"),
+            )
+            .await
+            .expect("mutate bg");
+        let (vcmp, diff_png) = mgr
+            .visual_diff("compare", "p11_vis", false, 12, Some("main_ws"))
+            .await
+            .expect("visual compare");
+        assert!(
+            vcmp["report"]["changed_pixels"].as_u64().unwrap_or(0) > 100,
+            "expected changed pixels, got {vcmp}"
+        );
+        assert!(diff_png.as_ref().is_some_and(|b| b.len() > 64));
+
+        // 15. Phase 11: Nested iframe list -> select -> interact -> main
+        let flist = mgr
+            .frames("list", None, Some("main_ws"))
+            .await
+            .expect("list frames");
+        assert!(flist["count"].as_u64().unwrap_or(0) >= 2, "got {flist}");
+        let fsel = mgr
+            .frames("select", Some("child_frame"), Some("main_ws"))
+            .await
+            .expect("select child frame");
+        assert_eq!(fsel["frame"]["name"], "child_frame");
+        let inner_txt = mgr
+            .eval_js(
+                "document.getElementById('inner-btn').textContent",
+                Some("main_ws"),
+            )
+            .await
+            .expect("inner frame js");
+        assert_eq!(inner_txt, json!("Inside Frame"));
+        let _ = mgr
+            .frames("main", None, Some("main_ws"))
+            .await
+            .expect("back to main frame");
+
+        // 16. Phase 11: HAR 1.2 network export
+        let _ = mgr
+            .eval_js("fetch('/file?har=1').then(r => r.text())", Some("main_ws"))
+            .await
+            .expect("fetch for har");
+        let (har, har_count, _) = mgr
+            .export_network_har("", 60, false, Some("main_ws"))
+            .await
+            .expect("export har");
+        assert_eq!(har["log"]["version"], "1.2");
+        assert!(har_count >= 1);
+
+        // 17. Clean close -> 0 MB RAM
         let closed = mgr.close().await.expect("close");
         assert!(closed);
         let st = mgr.status().await;

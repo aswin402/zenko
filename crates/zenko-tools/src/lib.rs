@@ -153,6 +153,7 @@ impl ToolRegistry {
             store,
             browser.clone(),
             vault.clone(),
+            web_search_cfg.clone(),
         )));
         self.register(Arc::new(browser_tool::ZBrowserTool::new(browser)));
         self.register(Arc::new(web_search::WebSearchTool::new_with_engine(

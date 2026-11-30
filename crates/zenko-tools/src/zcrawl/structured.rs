@@ -4,10 +4,11 @@
 
 use crate::html_md::{decode_html_entities, resolve_href, strip_html_tags_text_only};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use zenko_core::{
-    ExtractedHtmlTable, StructuredPageData, ZCRAWL_MAX_LINKS_PER_PAGE,
-    ZCRAWL_MAX_STRUCTURED_ITEMS, ZCRAWL_MAX_TABLE_ROWS, ZCRAWL_MAX_TABLES, ZCRAWL_SKIP_EXTENSIONS,
+    ExtractedHtmlTable, ExtractedMediaItem, StructuredPageData, ZCRAWL_MAX_LINKS_PER_PAGE,
+    ZCRAWL_MAX_MEDIA_ITEMS, ZCRAWL_MAX_STRUCTURED_ITEMS, ZCRAWL_MAX_TABLE_ROWS, ZCRAWL_MAX_TABLES,
+    ZCRAWL_MEDIA_NOISE_CUES, ZCRAWL_SKIP_EXTENSIONS,
 };
 
 /// Extracts Schema.org JSON-LD, OpenGraph, Twitter Card, meta fields, RSS/Atom feeds,
@@ -162,6 +163,45 @@ pub fn extract_structured_data(
                     continue;
                 }
             }
+            "img" | "video" | "source" => {
+                let attrs = parse_tag_attrs(attr_str);
+                let raw_src = attrs
+                    .get("src")
+                    .or_else(|| attrs.get("data-src"))
+                    .or_else(|| attrs.get("poster"))
+                    .map(|s| decode_html_entities(s.trim()))
+                    .filter(|s| !s.is_empty() && !s.starts_with("data:"));
+                if let Some(raw_src) = raw_src {
+                    let resolved = resolve_href_opt(&raw_src, origin, base_dir);
+                    if (resolved.starts_with("http://") || resolved.starts_with("https://"))
+                        && !out.media.iter().any(|m| m.src == resolved)
+                    {
+                        let kind = match tag_name.as_str() {
+                            "img" => "image",
+                            _ => "video",
+                        };
+                        let alt = attrs
+                            .get("alt")
+                            .or_else(|| attrs.get("title"))
+                            .or_else(|| attrs.get("aria-label"))
+                            .map(|s| collapse_whitespace(&decode_html_entities(s)))
+                            .unwrap_or_default();
+                        let width = attrs.get("width").and_then(|s| parse_px_dim(s));
+                        let height = attrs.get("height").and_then(|s| parse_px_dim(s));
+                        let score = score_media_item(kind, &resolved, &alt, width, height);
+                        if score >= 0.15 {
+                            out.media.push(ExtractedMediaItem {
+                                kind: kind.to_string(),
+                                src: resolved,
+                                alt,
+                                width,
+                                height,
+                                score,
+                            });
+                        }
+                    }
+                }
+            }
             _ => {
                 // Fast skip raw style blocks so CSS text never triggers false tag scans.
                 if tag_name == "style"
@@ -175,6 +215,13 @@ pub fn extract_structured_data(
         let _ = lower_bytes;
         pos = tag_end + 1;
     }
+
+    out.media.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out.media.truncate(ZCRAWL_MAX_MEDIA_ITEMS);
 
     // Backfill description/title from OpenGraph if standard tags were absent.
     if out.title.is_none() {
@@ -333,7 +380,142 @@ pub fn format_structured_markdown(data: &StructuredPageData) -> String {
         parts.push(t_lines.join("\n"));
     }
 
+    if !data.media.is_empty() {
+        let mut m_lines: Vec<String> = Vec::new();
+        for item in data.media.iter().take(10) {
+            let dims = match (item.width, item.height) {
+                (Some(w), Some(h)) => format!(" ({w}x{h})"),
+                _ => String::new(),
+            };
+            let alt = match item.alt.is_empty() {
+                true => String::new(),
+                false => format!(" -- \"{}\"", item.alt),
+            };
+            m_lines.push(format!(
+                "- [{}] score={:.2}{dims}: {}{alt}",
+                item.kind, item.score, item.src
+            ));
+        }
+        parts.push(format!("### Scored Media\n{}", m_lines.join("\n")));
+    }
+
     parts.join("\n\n")
+}
+
+/// Converts extracted HTML tables into RFC 4180 CSV text.
+pub fn tables_to_csv(tables: &[ExtractedHtmlTable]) -> String {
+    let mut out = String::new();
+    for (idx, tbl) in tables.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        if !tbl.headers.is_empty() {
+            out.push_str(&format_csv_row(&tbl.headers));
+            out.push('\n');
+        }
+        for row in &tbl.rows {
+            out.push_str(&format_csv_row(row));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Flattens a slice of JSON object records into RFC 4180 CSV with deterministic sorted headers.
+pub fn records_to_csv(records: &[Value]) -> String {
+    let mut cols: BTreeSet<String> = BTreeSet::new();
+    for rec in records {
+        if let Some(obj) = rec.as_object() {
+            for k in obj.keys() {
+                cols.insert(k.clone());
+            }
+        }
+    }
+    if cols.is_empty() {
+        return String::new();
+    }
+    let headers: Vec<String> = cols.into_iter().collect();
+    let mut out = format_csv_row(&headers);
+    out.push('\n');
+    for rec in records {
+        let row: Vec<String> = headers
+            .iter()
+            .map(|h| match rec.get(h) {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Bool(b)) => b.to_string(),
+                Some(Value::Number(n)) => n.to_string(),
+                Some(other) => serde_json::to_string(other).unwrap_or_default(),
+            })
+            .collect();
+        out.push_str(&format_csv_row(&row));
+        out.push('\n');
+    }
+    out
+}
+
+pub fn format_csv_row(cells: &[String]) -> String {
+    cells
+        .iter()
+        .map(|c| escape_csv_field(c))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+pub fn escape_csv_field(raw: &str) -> String {
+    let needs_quote = raw.bytes().any(|b| matches!(b, b',' | b'"' | b'\n' | b'\r'));
+    match needs_quote {
+        true => format!("\"{}\"", raw.replace('"', "\"\"")),
+        false => raw.to_string(),
+    }
+}
+
+fn parse_px_dim(raw: &str) -> Option<u32> {
+    let digits: String = raw
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<u32>().ok().filter(|&n| n > 0 && n <= 16_384)
+}
+
+fn score_media_item(
+    kind: &str,
+    src: &str,
+    alt: &str,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> f32 {
+    let mut score = 0.35f32;
+    let lower_src = src.to_ascii_lowercase();
+    if ZCRAWL_MEDIA_NOISE_CUES
+        .iter()
+        .any(|cue| lower_src.contains(cue))
+    {
+        score -= 0.45;
+    }
+    if lower_src.ends_with(".svg") || lower_src.ends_with(".ico") {
+        score -= 0.15;
+    }
+    if kind == "video" {
+        score += 0.15;
+    }
+    if !alt.trim().is_empty() {
+        score += match alt.len() >= 12 {
+            true => 0.22,
+            false => 0.10,
+        };
+    }
+    if let (Some(w), Some(h)) = (width, height) {
+        if w <= 32 || h <= 32 {
+            score -= 0.40;
+        } else {
+            let area = (w as f32) * (h as f32);
+            let bonus = (area / 250_000.0).min(1.0) * 0.33;
+            score += bonus;
+        }
+    }
+    (score.clamp(0.0, 1.0) * 100.0).round() / 100.0
 }
 
 fn collect_json_ld(out: &mut Vec<Value>, val: Value) {
@@ -646,5 +828,35 @@ mod tests {
         let md = format_structured_markdown(&data);
         assert!(md.contains("Schema.org JSON-LD"));
         assert!(md.contains("Engine Comparison"));
+    }
+
+    #[test]
+    fn scores_media_quality_and_exports_rfc4180_csv_for_tables_and_records() {
+        let html = r#"
+        <html><body>
+          <img src="/img/pixel-spacer.gif" width="1" height="1" alt="">
+          <img src="/img/architecture-diagram.png" width="1200" height="800" alt="Zenko native architecture diagram">
+          <video src="https://cdn.zenko.dev/demo.mp4" width="1280" height="720" title="Live demo"></video>
+        </body></html>"#;
+        let data = extract_structured_data(html, Some("https://zenko.dev"), Some("https://zenko.dev/"));
+        assert_eq!(data.media.len(), 2, "1x1 tracker spacer should be filtered out");
+        assert!(data.media[0].score >= 0.80);
+        assert!(data.media.iter().any(|m| m.kind == "video" && m.src == "https://cdn.zenko.dev/demo.mp4"));
+
+        let tbl = ExtractedHtmlTable {
+            caption: Some("Pricing".into()),
+            headers: vec!["Plan".into(), "Notes, Quotes".into()],
+            rows: vec![vec!["Pro".into(), "Fast, \"native\" Rust".into()]],
+        };
+        let csv = tables_to_csv(&[tbl]);
+        assert!(csv.contains("Plan,\"Notes, Quotes\"\n"));
+        assert!(csv.contains("Pro,\"Fast, \"\"native\"\" Rust\"\n"));
+
+        let recs = vec![
+            serde_json::json!({"name": "Zenko", "price": 0, "note": "zero,regex"}),
+        ];
+        let rec_csv = records_to_csv(&recs);
+        assert!(rec_csv.starts_with("name,note,price\n"));
+        assert!(rec_csv.contains("Zenko,\"zero,regex\",0\n"));
     }
 }

@@ -9,13 +9,16 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use zenko_browser::{BrowserManager, clamp_browser_chars};
 use zenko_core::{
-    BrowserAction, BrowserBackendKind, BrowserDisplayMode, HUB_SUBDIR_ARTIFACTS,
-    HUB_SUBDIR_MEDIA_IMAGES, ResourceLockKey, Result, RiskLevel, TOOL_ZBROWSER, Tool,
-    ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet,
-    ToolSpec, WebExtractFormat, ZBROWSER_ALL_ACTIONS, ZBROWSER_BACKENDS, ZBROWSER_COOKIE_OPS,
+    BrowserAction, BrowserBackendKind, BrowserDisplayMode, BrowserEmulateSpec,
+    HUB_SUBDIR_ARTIFACTS, HUB_SUBDIR_ARTIFACTS_TRACES, HUB_SUBDIR_MEDIA_IMAGES, ResourceLockKey,
+    Result, RiskLevel, TOOL_ZBROWSER, Tool, ToolAvailabilityContext, ToolConcurrency, ToolContext,
+    ToolExposure, ToolOutput, ToolSet, ToolSpec, WebExtractFormat, ZBROWSER_ALL_ACTIONS,
+    ZBROWSER_AUDIT_MAX_FINDINGS, ZBROWSER_BACKENDS, ZBROWSER_COLOR_SCHEMES, ZBROWSER_COOKIE_OPS,
     ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DIALOG_OPS, ZBROWSER_DIFF_OPS,
-    ZBROWSER_DISPLAY_MODES, ZBROWSER_MOUSE_BUTTONS, ZBROWSER_ROUTE_OPS, ZBROWSER_STATE_OPS,
-    ZCRAWL_EXTRACT_FORMATS, ZenkoError,
+    ZBROWSER_DISPLAY_MODES, ZBROWSER_EMULATE_DEVICES, ZBROWSER_FRAME_OPS, ZBROWSER_MOUSE_BUTTONS,
+    ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE, ZBROWSER_ROUTE_OPS, ZBROWSER_STATE_OPS,
+    ZBROWSER_WCAG_AA_LARGE_RATIO, ZBROWSER_WCAG_AA_NORMAL_RATIO, ZCRAWL_EXTRACT_FORMATS,
+    ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS, ZCRAWL_VIRTUAL_SCROLL_MAX_STEPS, ZenkoError,
 };
 
 pub struct ZBrowserTool {
@@ -95,6 +98,24 @@ impl Tool for ZBrowserTool {
             ("axtree", json!({ "type": "boolean", "description": "Use native CDP Accessibility Tree compression (`3x-23x` fewer tokens) in `tree` or `diff`." })),
             ("wait_stable", json!({ "type": "boolean", "description": "Wait for 2 identical tree fingerprints across a short quiet window before returning `tree(axtree=true)`." })),
             ("diff_op", json!({ "type": "string", "enum": ZBROWSER_DIFF_OPS, "description": "Snapshot diff op for `diff`: `baseline` (save named snapshot) or `compare` (diff current page vs baseline)." })),
+            ("visual", json!({ "type": "boolean", "description": "Use pure-Rust PNG pixel-diff for `diff` (captures clean screenshot, compares against named baseline, and saves a Vermilion diff PNG under `hub:media/images/`)." })),
+            ("tolerance", json!({ "type": "integer", "description": "Per-channel RGB/A tolerance (0..255, default 16) for `diff(visual=true)`." })),
+            ("audit", json!({ "type": "boolean", "description": "Run a Netzhaut-style page-wide layout, overflow, clipped-text, broken-image, overlapping-control, and WCAG 2.1 AA contrast audit in `inspect`." })),
+            ("virtual_scroll", json!({ "type": "boolean", "description": "Perform incremental infinite-scroll / virtual-list capture in `scroll` (auto-halts when scrollHeight settles)." })),
+            ("device", json!({ "type": "string", "enum": ZBROWSER_EMULATE_DEVICES, "description": "Device preset for `emulate`: `desktop`, `laptop`, `tablet`, `mobile`, `iphone`, `pixel`, or `reset`." })),
+            ("device_scale_factor", json!({ "type": "number", "description": "Optional pixel ratio override (1.0..4.0) for `emulate`." })),
+            ("mobile", json!({ "type": "boolean", "description": "Enable mobile viewport/touch emulation in `emulate`." })),
+            ("timezone", json!({ "type": "string", "description": "IANA timezone override for `emulate` (e.g. `Asia/Tokyo`, `UTC`)." })),
+            ("locale", json!({ "type": "string", "description": "BCP-47 locale override for `emulate` (e.g. `en-US`, `ja-JP`)." })),
+            ("latitude", json!({ "type": "number", "description": "Geolocation latitude override for `emulate`." })),
+            ("longitude", json!({ "type": "number", "description": "Geolocation longitude override for `emulate`." })),
+            ("accuracy", json!({ "type": "number", "description": "Geolocation accuracy in meters for `emulate` (default 50)." })),
+            ("color_scheme", json!({ "type": "string", "enum": ZBROWSER_COLOR_SCHEMES, "description": "CSS `prefers-color-scheme` override for `emulate` (`light`, `dark`, `no-preference`)." })),
+            ("reduced_motion", json!({ "type": "boolean", "description": "Emulate `prefers-reduced-motion: reduce` in `emulate`." })),
+            ("reset", json!({ "type": "boolean", "description": "Reset active emulation overrides back to defaults in `emulate`." })),
+            ("frame_op", json!({ "type": "string", "enum": ZBROWSER_FRAME_OPS, "description": "Iframe targeting operation for `frame`: `list`, `select`, or `main`." })),
+            ("frame", json!({ "type": "string", "description": "Target iframe index, frameId, name, or URL substring for `frame(frame_op=\"select\")`." })),
+            ("export_name", json!({ "type": "string", "description": "Optional filename slug for `network` to export a secret-scrubbed HAR 1.2 trace under `hub:artifacts/traces/<slug>.har`." })),
             ("name", json!({ "type": "string", "description": "Named slug for `diff` baselines or `state` save/load snapshots." })),
             ("state_op", json!({ "type": "string", "enum": ZBROWSER_STATE_OPS, "description": "Portable session state operation for `state`: `save`, `load`, or `list` (jailed under `hub:artifacts/browser_states/`)." })),
             ("route_op", json!({ "type": "string", "enum": ZBROWSER_ROUTE_OPS, "description": "Network route interception operation for `route`: `block`, `mock`, `list`, or `clear`." })),
@@ -502,6 +523,32 @@ impl ZBrowserTool {
                 Ok(out)
             }
             BrowserAction::Inspect => {
+                if args.get("audit").and_then(Value::as_bool).unwrap_or(false) {
+                    let payload = json!({
+                        "maxFindings": ZBROWSER_AUDIT_MAX_FINDINGS,
+                        "minContrastNormal": ZBROWSER_WCAG_AA_NORMAL_RATIO,
+                        "minContrastLarge": ZBROWSER_WCAG_AA_LARGE_RATIO,
+                    });
+                    let val = self
+                        .manager
+                        .call_bridge_method(
+                            "auditLayout",
+                            payload,
+                            ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                            ws,
+                        )
+                        .await?;
+                    let mut rendered =
+                        serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
+                    if rendered.len() > max_chars {
+                        let cut = rendered.floor_char_boundary(max_chars.saturating_sub(24));
+                        rendered.truncate(cut);
+                        rendered.push_str("\n…[truncated at max_chars]");
+                    }
+                    let mut out = ToolOutput::ok(rendered);
+                    out.metadata = Some(val);
+                    return Ok(out);
+                }
                 let payload = json!({
                     "ref": args.get("ref").and_then(Value::as_str),
                     "index": args.get("index").and_then(Value::as_u64),
@@ -529,6 +576,73 @@ impl ZBrowserTool {
                     .get("name")
                     .and_then(Value::as_str)
                     .unwrap_or("default");
+                if args.get("visual").and_then(Value::as_bool).unwrap_or(false) {
+                    let full_page = args
+                        .get("full_page")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let tolerance = args
+                        .get("tolerance")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(u64::from(ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE))
+                        .min(255) as u8;
+                    let (mut val, diff_png) = self
+                        .manager
+                        .visual_diff(op, name, full_page, tolerance, ws)
+                        .await?;
+                    let mut diff_hub_path: Option<String> = None;
+                    if let Some(png_bytes) = diff_png {
+                        let dir = ctx.hub_dir.join(HUB_SUBDIR_MEDIA_IMAGES);
+                        std::fs::create_dir_all(&dir)?;
+                        let slug = sanitize_artifact_slug(name);
+                        let fname = format!(
+                            "zbrowser_diff_{slug}_{}.png",
+                            Utc::now().format("%Y%m%dT%H%M%S%.3fZ")
+                        );
+                        let fpath = dir.join(&fname);
+                        std::fs::write(&fpath, &png_bytes)?;
+                        let hub_ref = format!("hub:{HUB_SUBDIR_MEDIA_IMAGES}/{fname}");
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert("diff_hub_path".into(), json!(hub_ref));
+                            obj.insert("diff_path".into(), json!(fpath.display().to_string()));
+                        }
+                        diff_hub_path = Some(hub_ref);
+                    }
+                    let msg = match val.get("op").and_then(Value::as_str) {
+                        Some("baseline") => format!(
+                            "Recorded visual PNG baseline `{}` ({}x{}, {} bytes).",
+                            val.get("baseline").and_then(Value::as_str).unwrap_or(name),
+                            val.get("width").and_then(Value::as_u64).unwrap_or(0),
+                            val.get("height").and_then(Value::as_u64).unwrap_or(0),
+                            val.get("bytes").and_then(Value::as_u64).unwrap_or(0)
+                        ),
+                        _ => {
+                            let rep = val.get("report");
+                            let changed = rep
+                                .and_then(|r| r.get("changed_pixels"))
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let pct = rep
+                                .and_then(|r| r.get("changed_pct"))
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0);
+                            let max_d = rep
+                                .and_then(|r| r.get("max_channel_delta"))
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let img_note = match diff_hub_path.as_deref() {
+                                Some(p) => format!("\nDiff image: `{p}`"),
+                                None => String::new(),
+                            };
+                            format!(
+                                "Visual pixel-diff vs `{name}`: {changed} changed pixel(s) ({pct:.2}%, max_delta={max_d}, tolerance={tolerance}).{img_note}"
+                            )
+                        }
+                    };
+                    let mut out = ToolOutput::ok(msg);
+                    out.metadata = Some(val);
+                    return Ok(out);
+                }
                 let use_axtree = args
                     .get("axtree")
                     .and_then(Value::as_bool)
@@ -769,16 +883,32 @@ impl ZBrowserTool {
                 Ok(format_action_receipt("UploadFile", val))
             }
             BrowserAction::Scroll => {
+                let virtual_scroll = args
+                    .get("virtual_scroll")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let steps = args
+                    .get("steps")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize)
+                    .unwrap_or(ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS)
+                    .clamp(1, ZCRAWL_VIRTUAL_SCROLL_MAX_STEPS);
                 let payload = json!({
                     "direction": args.get("direction").and_then(Value::as_str).unwrap_or("down"),
                     "amount": args.get("amount").and_then(Value::as_u64),
                     "ref": args.get("ref").and_then(Value::as_str),
                     "index": args.get("index").and_then(Value::as_u64),
                     "selector": args.get("selector").and_then(Value::as_str),
+                    "virtualScroll": virtual_scroll,
+                    "steps": steps,
                 });
+                let timeout = match virtual_scroll {
+                    true => ((steps as u64) * 2).clamp(15, 45),
+                    false => ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                };
                 let val = self
                     .manager
-                    .call_bridge_method("scroll", payload, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ws)
+                    .call_bridge_method("scroll", payload, timeout, ws)
                     .await?;
                 Ok(format_action_receipt("Scroll", val))
             }
@@ -914,11 +1044,78 @@ impl ZBrowserTool {
                 out.metadata = Some(val);
                 Ok(out)
             }
+            BrowserAction::Emulate => {
+                let spec = BrowserEmulateSpec {
+                    device: args.get("device").and_then(Value::as_str).map(String::from),
+                    viewport_width: args.get("viewport_width").and_then(Value::as_u64).map(|v| v as u32),
+                    viewport_height: args.get("viewport_height").and_then(Value::as_u64).map(|v| v as u32),
+                    device_scale_factor: args.get("device_scale_factor").and_then(Value::as_f64),
+                    mobile: args.get("mobile").and_then(Value::as_bool),
+                    timezone: args.get("timezone").and_then(Value::as_str).map(String::from),
+                    locale: args.get("locale").and_then(Value::as_str).map(String::from),
+                    latitude: args.get("latitude").and_then(Value::as_f64),
+                    longitude: args.get("longitude").and_then(Value::as_f64),
+                    accuracy: args.get("accuracy").and_then(Value::as_f64),
+                    color_scheme: args.get("color_scheme").and_then(Value::as_str).map(String::from),
+                    reduced_motion: args.get("reduced_motion").and_then(Value::as_bool),
+                    reset: args.get("reset").and_then(Value::as_bool).unwrap_or(false),
+                };
+                let val = self.manager.emulate(&spec, ws).await?;
+                let rendered = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
+                let mut out = ToolOutput::ok(format!("Emulation updated:\n{rendered}"));
+                out.metadata = Some(val);
+                Ok(out)
+            }
+            BrowserAction::Frame => {
+                let op = args
+                    .get("frame_op")
+                    .and_then(Value::as_str)
+                    .unwrap_or("list");
+                let target = args.get("frame").and_then(Value::as_str);
+                let val = self.manager.frames(op, target, ws).await?;
+                let rendered = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
+                let mut out = ToolOutput::ok(rendered);
+                out.metadata = Some(val);
+                Ok(out)
+            }
             BrowserAction::Network => {
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(25);
+                let filter = args.get("query").and_then(Value::as_str).unwrap_or("");
+                let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
+                if let Some(export_raw) = args
+                    .get("export_name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let slug = sanitize_artifact_slug(export_raw);
+                    let (har, count, page_url) = self
+                        .manager
+                        .export_network_har(filter, limit.max(60), clear, ws)
+                        .await?;
+                    let dir = ctx.hub_dir.join(HUB_SUBDIR_ARTIFACTS_TRACES);
+                    std::fs::create_dir_all(&dir)?;
+                    let fname = format!("{slug}.har");
+                    let fpath = dir.join(&fname);
+                    let pretty = serde_json::to_string_pretty(&har)?;
+                    std::fs::write(&fpath, pretty)?;
+                    let hub_ref = format!("hub:{HUB_SUBDIR_ARTIFACTS_TRACES}/{fname}");
+                    let mut out = ToolOutput::ok(format!(
+                        "Exported HAR 1.2 network trace ({count} entries, page={page_url}) -> `{hub_ref}` ({}).",
+                        fpath.display()
+                    ));
+                    out.metadata = Some(json!({
+                        "hub_path": hub_ref,
+                        "path": fpath.display().to_string(),
+                        "entries": count,
+                        "url": page_url,
+                    }));
+                    return Ok(out);
+                }
                 let payload = json!({
-                    "limit": args.get("limit").and_then(Value::as_u64).unwrap_or(25),
-                    "filter": args.get("query").and_then(Value::as_str).unwrap_or(""),
-                    "clear": args.get("clear").and_then(Value::as_bool).unwrap_or(false),
+                    "limit": limit,
+                    "filter": filter,
+                    "clear": clear,
                 });
                 let val = self
                     .manager
@@ -1142,6 +1339,23 @@ impl ZBrowserTool {
                 }))
             }
         }
+    }
+}
+
+fn sanitize_artifact_slug(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .map(|c| match c.is_ascii_alphanumeric() {
+            true => c.to_ascii_lowercase(),
+            false => '-',
+        })
+        .take(40)
+        .collect();
+    let trimmed = clean.trim_matches('-').to_string();
+    match trimmed.is_empty() {
+        true => "default".into(),
+        false => trimmed,
     }
 }
 

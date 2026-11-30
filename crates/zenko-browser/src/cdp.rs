@@ -23,12 +23,13 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use zenko_core::{
-    BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserRouteRule, BrowserTabInfo,
-    HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result, ZBROWSER_BACKEND_ID_CDP,
-    ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI, ZBROWSER_BACKEND_ID_OBSCURA,
-    ZBROWSER_BLOCKED_ASSET_PATTERNS, ZBROWSER_CDP_POLL_INTERVAL_MS,
+    BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserEmulateSpec,
+    BrowserFrameInfo, BrowserRouteRule, BrowserTabInfo, HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result,
+    ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI,
+    ZBROWSER_BACKEND_ID_OBSCURA, ZBROWSER_BLOCKED_ASSET_PATTERNS, ZBROWSER_CDP_POLL_INTERVAL_MS,
     ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_DENIED_CDP_METHODS, ZBROWSER_IGNORED_URL_PREFIXES,
-    ZBROWSER_LOW_RAM_FLAGS, ZBROWSER_MAX_TABS, ZBROWSER_TRACKER_URL_PATTERNS, ZenkoError,
+    ZBROWSER_LOW_RAM_FLAGS, ZBROWSER_MAX_TABS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_VIEWPORT,
+    ZBROWSER_TRACKER_URL_PATTERNS, ZenkoError, find_device_preset,
 };
 
 pub const ZBROWSER_BRIDGE_JS: &str = include_str!("bridge.js");
@@ -43,6 +44,50 @@ pub fn is_cdp_method_denied(method: &str) -> bool {
             lower == *rule
         }
     })
+}
+
+fn collect_cdp_frames(
+    node: &Value,
+    parent_id: Option<&str>,
+    active_frame_id: Option<&str>,
+    out: &mut Vec<BrowserFrameInfo>,
+) {
+    if let Some(frame) = node.get("frame") {
+        let fid = frame
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if !fid.is_empty() {
+            let is_main = parent_id.is_none();
+            let active = match active_frame_id {
+                Some(sel) => sel == fid,
+                None => is_main,
+            };
+            out.push(BrowserFrameInfo {
+                index: out.len(),
+                frame_id: fid.clone(),
+                parent_id: parent_id.map(String::from),
+                name: frame
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                url: frame
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                is_main,
+                active,
+            });
+            if let Some(children) = node.get("childFrames").and_then(Value::as_array) {
+                for child in children {
+                    collect_cdp_frames(child, Some(&fid), active_frame_id, out);
+                }
+            }
+        }
+    }
 }
 
 fn sanitize_download_filename(raw: &str, guid: &str) -> String {
@@ -410,6 +455,8 @@ pub struct CdpBackend {
     rpc: CdpRpc,
     active_target_id: String,
     active_session_id: String,
+    active_frame_id: Option<String>,
+    active_frame_context_id: Option<i64>,
     viewport_width: u32,
     viewport_height: u32,
     block_images: bool,
@@ -615,6 +662,8 @@ impl CdpBackend {
             rpc,
             active_target_id: String::new(),
             active_session_id: String::new(),
+            active_frame_id: None,
+            active_frame_context_id: None,
             viewport_width: spec.viewport_width,
             viewport_height: spec.viewport_height,
             block_images: spec.block_images,
@@ -662,6 +711,8 @@ impl CdpBackend {
 
         self.active_target_id = target_id.to_string();
         self.active_session_id = sid;
+        self.active_frame_id = None;
+        self.active_frame_context_id = None;
 
         // Enable core CDP domains and register `zbrowser_bridge.js` for every new document!
         let _ = self.call_active("Page.enable", json!({}), 8).await;
@@ -719,16 +770,16 @@ impl CdpBackend {
     }
 
     async fn ensure_bridge_installed(&self) -> Result<()> {
-        let _ = self
-            .call_active(
-                "Runtime.evaluate",
-                json!({
-                    "expression": ZBROWSER_BRIDGE_JS,
-                    "returnByValue": true
-                }),
-                8,
-            )
-            .await?;
+        let mut params = json!({
+            "expression": ZBROWSER_BRIDGE_JS,
+            "returnByValue": true
+        });
+        if let Some(ctx_id) = self.active_frame_context_id
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("contextId".into(), json!(ctx_id));
+        }
+        let _ = self.call_active("Runtime.evaluate", params, 8).await?;
         Ok(())
     }
 
@@ -1036,6 +1087,8 @@ impl BrowserBackend for CdpBackend {
     }
 
     async fn navigate(&mut self, url: &str, timeout_secs: u64) -> Result<(String, String)> {
+        self.active_frame_id = None;
+        self.active_frame_context_id = None;
         let nav = self
             .call_active("Page.navigate", json!({"url": url}), timeout_secs)
             .await?;
@@ -1105,16 +1158,18 @@ impl BrowserBackend for CdpBackend {
 
     async fn eval_bridge(&mut self, expr: &str, timeout_secs: u64) -> Result<Value> {
         let _ = self.ensure_bridge_installed().await;
+        let mut params = json!({
+            "expression": expr,
+            "awaitPromise": true,
+            "returnByValue": true
+        });
+        if let Some(ctx_id) = self.active_frame_context_id
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("contextId".into(), json!(ctx_id));
+        }
         let res = self
-            .call_active(
-                "Runtime.evaluate",
-                json!({
-                    "expression": expr,
-                    "awaitPromise": true,
-                    "returnByValue": true
-                }),
-                timeout_secs,
-            )
+            .call_active("Runtime.evaluate", params, timeout_secs)
             .await?;
         if let Some(exc) = res.get("exceptionDetails") {
             let msg = exc
@@ -1522,6 +1577,222 @@ impl BrowserBackend for CdpBackend {
         )
         .await?;
         Ok(())
+    }
+
+    async fn emulate(&mut self, spec: &BrowserEmulateSpec) -> Result<Value> {
+        let mut applied: Vec<String> = Vec::new();
+        let is_reset = spec.reset
+            || spec
+                .device
+                .as_deref()
+                .is_some_and(|d| d.trim().eq_ignore_ascii_case("reset"));
+        if is_reset {
+            let _ = self
+                .call_active("Emulation.clearDeviceMetricsOverride", json!({}), 6)
+                .await;
+            let _ = self
+                .call_active("Emulation.clearGeolocationOverride", json!({}), 6)
+                .await;
+            let _ = self
+                .call_active("Emulation.setEmulatedMedia", json!({"features": []}), 6)
+                .await;
+            let _ = self
+                .call_active("Emulation.setTimezoneOverride", json!({"timezoneId": ""}), 6)
+                .await;
+            let _ = self
+                .set_viewport(self.viewport_width, self.viewport_height)
+                .await;
+            return Ok(json!({
+                "ok": true,
+                "reset": true,
+                "viewport": [self.viewport_width, self.viewport_height],
+            }));
+        }
+
+        let preset = spec.device.as_deref().and_then(find_device_preset);
+        let width = spec
+            .viewport_width
+            .or_else(|| preset.map(|p| p.width))
+            .map(|w| w.clamp(ZBROWSER_MIN_VIEWPORT, ZBROWSER_MAX_VIEWPORT));
+        let height = spec
+            .viewport_height
+            .or_else(|| preset.map(|p| p.height))
+            .map(|h| h.clamp(ZBROWSER_MIN_VIEWPORT, ZBROWSER_MAX_VIEWPORT));
+        let dpr = spec
+            .device_scale_factor
+            .or_else(|| preset.map(|p| p.device_scale_factor))
+            .unwrap_or(1.0)
+            .clamp(1.0, 4.0);
+        let mobile = spec
+            .mobile
+            .or_else(|| preset.map(|p| p.mobile))
+            .unwrap_or(false);
+
+        if let (Some(w), Some(h)) = (width, height) {
+            self.viewport_width = w;
+            self.viewport_height = h;
+            self.call_active(
+                "Emulation.setDeviceMetricsOverride",
+                json!({
+                    "width": w,
+                    "height": h,
+                    "screenWidth": w,
+                    "screenHeight": h,
+                    "deviceScaleFactor": dpr,
+                    "mobile": mobile,
+                }),
+                8,
+            )
+            .await?;
+            applied.push(format!("viewport={w}x{h}@{dpr}x(mobile={mobile})"));
+        }
+
+        if let Some(ref tz) = spec.timezone
+            && !tz.trim().is_empty()
+        {
+            self.call_active(
+                "Emulation.setTimezoneOverride",
+                json!({"timezoneId": tz.trim()}),
+                6,
+            )
+            .await?;
+            applied.push(format!("timezone={}", tz.trim()));
+        }
+
+        if let Some(ref loc) = spec.locale
+            && !loc.trim().is_empty()
+        {
+            let _ = self
+                .call_active(
+                    "Emulation.setLocaleOverride",
+                    json!({"locale": loc.trim()}),
+                    6,
+                )
+                .await;
+            applied.push(format!("locale={}", loc.trim()));
+        }
+
+        if let (Some(lat), Some(lon)) = (spec.latitude, spec.longitude) {
+            let acc = spec.accuracy.unwrap_or(50.0).clamp(1.0, 10_000.0);
+            self.call_active(
+                "Emulation.setGeolocationOverride",
+                json!({"latitude": lat, "longitude": lon, "accuracy": acc}),
+                6,
+            )
+            .await?;
+            applied.push(format!("geolocation=({lat:.4},{lon:.4})"));
+        }
+
+        let mut features: Vec<Value> = Vec::new();
+        if let Some(ref scheme) = spec.color_scheme {
+            let s = scheme.trim().to_ascii_lowercase();
+            if matches!(s.as_str(), "light" | "dark" | "no-preference") {
+                features.push(json!({"name": "prefers-color-scheme", "value": s}));
+                applied.push(format!("color_scheme={s}"));
+            }
+        }
+        if let Some(rm) = spec.reduced_motion {
+            let val = match rm {
+                true => "reduce",
+                false => "no-preference",
+            };
+            features.push(json!({"name": "prefers-reduced-motion", "value": val}));
+            applied.push(format!("reduced_motion={val}"));
+        }
+        if !features.is_empty() {
+            self.call_active(
+                "Emulation.setEmulatedMedia",
+                json!({"features": features}),
+                6,
+            )
+            .await?;
+        }
+
+        Ok(json!({
+            "ok": true,
+            "device": preset.map(|p| p.id).or(spec.device.as_deref()),
+            "applied": applied,
+            "viewport": [self.viewport_width, self.viewport_height],
+        }))
+    }
+
+    async fn list_frames(&mut self) -> Result<Vec<BrowserFrameInfo>> {
+        let tree = self.call_active("Page.getFrameTree", json!({}), 8).await?;
+        let mut out = Vec::new();
+        if let Some(root) = tree.get("frameTree") {
+            collect_cdp_frames(root, None, self.active_frame_id.as_deref(), &mut out);
+        }
+        if !out.is_empty() && !out.iter().any(|f| f.active) {
+            out[0].active = true;
+        }
+        Ok(out)
+    }
+
+    async fn select_frame(&mut self, target: Option<&str>) -> Result<BrowserFrameInfo> {
+        let frames = self.list_frames().await?;
+        let needle = target.map(str::trim).unwrap_or("");
+        if needle.is_empty() || needle.eq_ignore_ascii_case("main") || needle == "0" {
+            self.active_frame_id = None;
+            self.active_frame_context_id = None;
+            let _ = self.ensure_bridge_installed().await;
+            let mut main = frames
+                .into_iter()
+                .next()
+                .ok_or_else(|| ZenkoError::Tool("no main frame in active page".into()))?;
+            main.active = true;
+            return Ok(main);
+        }
+
+        let matched = match needle.parse::<usize>() {
+            Ok(idx) => frames.get(idx).cloned(),
+            Err(_) => {
+                let lower = needle.to_ascii_lowercase();
+                frames
+                    .iter()
+                    .find(|f| {
+                        f.frame_id == needle
+                            || f.name.eq_ignore_ascii_case(needle)
+                            || f.url.to_ascii_lowercase().contains(&lower)
+                    })
+                    .cloned()
+            }
+        }
+        .ok_or_else(|| ZenkoError::NotFound(format!("iframe `{needle}` not found in page")))?;
+
+        if matched.is_main {
+            self.active_frame_id = None;
+            self.active_frame_context_id = None;
+            let _ = self.ensure_bridge_installed().await;
+            return Ok(BrowserFrameInfo {
+                active: true,
+                ..matched
+            });
+        }
+
+        let world = self
+            .call_active(
+                "Page.createIsolatedWorld",
+                json!({
+                    "frameId": matched.frame_id,
+                    "worldName": "zenko_frame",
+                    "grantUniveralAccess": false
+                }),
+                8,
+            )
+            .await?;
+        let ctx_id = world
+            .get("executionContextId")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| {
+                ZenkoError::Tool("Page.createIsolatedWorld returned no executionContextId".into())
+            })?;
+        self.active_frame_id = Some(matched.frame_id.clone());
+        self.active_frame_context_id = Some(ctx_id);
+        let _ = self.ensure_bridge_installed().await;
+        Ok(BrowserFrameInfo {
+            active: true,
+            ..matched
+        })
     }
 
     async fn suspend_tab_target(&mut self, target_id: &str) -> Result<bool> {

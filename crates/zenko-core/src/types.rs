@@ -3958,6 +3958,54 @@ pub struct ExtractedHtmlTable {
     pub rows: Vec<Vec<String>>,
 }
 
+/// Crawl4AI-style quality-scored media item (`image` / `video`) extracted from HTML.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExtractedMediaItem {
+    pub kind: String,
+    pub src: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub alt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub score: f32,
+}
+
+/// Declarative export format for `zcrawl(export_name=..., export_format=...)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrawlExportFormat {
+    #[default]
+    Json,
+    Jsonl,
+    Csv,
+}
+
+impl CrawlExportFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Jsonl => "jsonl",
+            Self::Csv => "csv",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        self.as_str()
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "json" => Some(Self::Json),
+            "jsonl" | "ndjson" => Some(Self::Jsonl),
+            "csv" => Some(Self::Csv),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StructuredPageData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3980,6 +4028,8 @@ pub struct StructuredPageData {
     pub json_ld: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tables: Vec<ExtractedHtmlTable>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<ExtractedMediaItem>,
 }
 
 /// Dual-mode `zbrowser` execution mode (Headless, visible GUI window, or Attach to external CDP).
@@ -4083,6 +4133,8 @@ pub enum BrowserAction {
     Downloads,
     State,
     Route,
+    Emulate,
+    Frame,
     Network,
     Console,
     Cookies,
@@ -4126,6 +4178,8 @@ impl BrowserAction {
             Self::Downloads => "downloads",
             Self::State => "state",
             Self::Route => "route",
+            Self::Emulate => "emulate",
+            Self::Frame => "frame",
             Self::Network => "network",
             Self::Console => "console",
             Self::Cookies => "cookies",
@@ -4169,6 +4223,8 @@ impl BrowserAction {
             "downloads" | "download" => Some(Self::Downloads),
             "state" | "session_state" => Some(Self::State),
             "route" | "mock" | "intercept" => Some(Self::Route),
+            "emulate" | "device" | "viewport" => Some(Self::Emulate),
+            "frame" | "iframe" | "frames" => Some(Self::Frame),
             "network" | "requests" => Some(Self::Network),
             "console" | "logs" => Some(Self::Console),
             "cookies" | "cookie" => Some(Self::Cookies),
@@ -4180,6 +4236,51 @@ impl BrowserAction {
             _ => None,
         }
     }
+}
+
+/// Declarative device/environment emulation specification for `zbrowser(action="emulate")`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BrowserEmulateSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_scale_factor: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mobile: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latitude: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longitude: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_scheme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reduced_motion: Option<bool>,
+    #[serde(default)]
+    pub reset: bool,
+}
+
+/// Frame tree descriptor returned by `zbrowser(action="frame", frame_op="list")`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BrowserFrameInfo {
+    pub index: usize,
+    pub frame_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub name: String,
+    pub url: String,
+    pub is_main: bool,
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -847,6 +847,9 @@ pub struct WebSearchConfig {
     pub max_read_pages: usize,
     #[serde(default = "default_zsearch_default_category")]
     pub default_category: String,
+    /// Optional operator-configured HTTP/HTTPS/SOCKS5 egress proxy pool rotated round-robin by `zcrawl`.
+    #[serde(default)]
+    pub proxy_urls: Vec<String>,
 }
 
 impl Default for WebSearchConfig {
@@ -862,6 +865,7 @@ impl Default for WebSearchConfig {
             max_concurrent_engines: default_zsearch_max_concurrent_engines(),
             max_read_pages: default_zsearch_max_read_pages(),
             default_category: default_zsearch_default_category(),
+            proxy_urls: Vec::new(),
         }
     }
 }

@@ -3,10 +3,13 @@
 //!   scale crawl concurrency safely without OOMs or CPU saturation.
 //! - `DomainSessionPool`: tracks per-domain cookie jars and exponential backoff on HTTP 429/503.
 
+use reqwest::Client;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use zenko_core::{
-    ZCRAWL_HIGH_LOAD_RATIO, ZCRAWL_MAX_CONCURRENCY, ZCRAWL_MIN_CONCURRENCY, ZCRAWL_MIN_FREE_RAM_MB,
+    DEFAULT_WEB_FETCH_USER_AGENT, ZCRAWL_HIGH_LOAD_RATIO, ZCRAWL_MAX_CONCURRENCY,
+    ZCRAWL_MIN_CONCURRENCY, ZCRAWL_MIN_FREE_RAM_MB,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -141,6 +144,54 @@ impl DomainSessionPool {
     }
 }
 
+/// Crawlee-inspired round-robin egress HTTP client pool for operator-configured `[web_search].proxy_urls`.
+/// Always falls back cleanly to the base direct `Client` when no proxies are configured.
+pub struct ProxyClientPool {
+    direct: Client,
+    proxied: Vec<Client>,
+    cursor: AtomicUsize,
+}
+
+impl ProxyClientPool {
+    pub fn new(direct: Client, proxy_urls: &[String]) -> Self {
+        let mut proxied = Vec::new();
+        for raw in proxy_urls {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(proxy) = reqwest::Proxy::all(trimmed)
+                && let Ok(cli) = Client::builder()
+                    .proxy(proxy)
+                    .user_agent(DEFAULT_WEB_FETCH_USER_AGENT)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+            {
+                proxied.push(cli);
+            }
+        }
+        Self {
+            direct,
+            proxied,
+            cursor: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn proxy_count(&self) -> usize {
+        self.proxied.len()
+    }
+
+    pub fn next_client(&self) -> Client {
+        match self.proxied.is_empty() {
+            true => self.direct.clone(),
+            false => {
+                let idx = self.cursor.fetch_add(1, Ordering::Relaxed) % self.proxied.len();
+                self.proxied[idx].clone()
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +246,24 @@ mod tests {
         assert!(pool.wait_duration_for("docs.example.com") > Duration::ZERO);
         pool.record_success("docs.example.com");
         assert_eq!(pool.wait_duration_for("docs.example.com"), Duration::ZERO);
+    }
+
+    #[test]
+    fn proxy_client_pool_rotates_and_falls_back_cleanly() {
+        let base = Client::new();
+        let empty = ProxyClientPool::new(base.clone(), &[]);
+        assert_eq!(empty.proxy_count(), 0);
+        let _ = empty.next_client();
+
+        let multi = ProxyClientPool::new(
+            base,
+            &[
+                "http://127.0.0.1:8080".into(),
+                "http://127.0.0.1:8081".into(),
+            ],
+        );
+        assert_eq!(multi.proxy_count(), 2);
+        let _ = multi.next_client();
+        let _ = multi.next_client();
     }
 }
