@@ -3843,6 +3843,86 @@ impl DomainRenderHint {
     }
 }
 
+/// Crawl frontier traversal strategy (`best_first`, `bfs`, or `dfs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CrawlStrategy {
+    #[default]
+    BestFirst,
+    Bfs,
+    Dfs,
+}
+
+impl CrawlStrategy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BestFirst => "best_first",
+            Self::Bfs => "bfs",
+            Self::Dfs => "dfs",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "best_first" | "bestfirst" | "priority" | "smart" => Some(Self::BestFirst),
+            "bfs" | "breadth" | "breadth_first" => Some(Self::Bfs),
+            "dfs" | "depth" | "depth_first" => Some(Self::Dfs),
+            _ => None,
+        }
+    }
+}
+
+/// Field extraction type for zero-LLM declarative CSS schema extraction (`JsonCssExtractionStrategy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CssExtractFieldKind {
+    #[default]
+    Text,
+    Attribute,
+    List,
+    AttrList,
+    Nested,
+}
+
+impl CssExtractFieldKind {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "attribute" | "attr" => Self::Attribute,
+            "list" | "texts" => Self::List,
+            "attr_list" | "attributes" => Self::AttrList,
+            "nested" | "nested_list" | "object" => Self::Nested,
+            _ => Self::Text,
+        }
+    }
+}
+
+/// Single declarative CSS extraction field inside `CssExtractSchema`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CssExtractField {
+    pub name: String,
+    #[serde(default)]
+    pub selector: String,
+    #[serde(default, alias = "type")]
+    pub kind: CssExtractFieldKind,
+    #[serde(default)]
+    pub attribute: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<CssExtractField>,
+}
+
+/// Declarative zero-LLM CSS extraction schema (`base_selector` + typed `fields`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CssExtractSchema {
+    #[serde(default)]
+    pub name: String,
+    #[serde(alias = "baseSelector")]
+    pub base_selector: String,
+    #[serde(default)]
+    pub fields: Vec<CssExtractField>,
+    #[serde(default)]
+    pub adaptive_key: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebDomainProfile {
     pub domain: String,

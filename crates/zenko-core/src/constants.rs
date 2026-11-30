@@ -16,6 +16,7 @@ pub const HUB_SUBDIR_MEDIA_AUDIO: &str = "media/audio";
 pub const HUB_SUBDIR_ARTIFACTS: &str = "artifacts";
 pub const HUB_SUBDIR_ARTIFACTS_DOWNLOADS: &str = "artifacts/downloads";
 pub const HUB_SUBDIR_ARTIFACTS_STATES: &str = "artifacts/browser_states";
+pub const HUB_SUBDIR_ARTIFACTS_SCRAPES: &str = "artifacts/scrapes";
 pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_PROJECTS,
     HUB_SUBDIR_SCRIPTS,
@@ -25,6 +26,7 @@ pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_ARTIFACTS,
     HUB_SUBDIR_ARTIFACTS_DOWNLOADS,
     HUB_SUBDIR_ARTIFACTS_STATES,
+    HUB_SUBDIR_ARTIFACTS_SCRAPES,
 ];
 pub const DEFAULT_LOG_LEVEL: &str = "info";
 pub const DEFAULT_MAX_TOOL_ITERATIONS: usize = 24;
@@ -538,9 +540,9 @@ pub const ZSEARCH_DOCS_DOMAINS: &[&str] = &[
 pub const ZSEARCH_LINK_DENSITY_MAX_RATIO: f32 = 0.65;
 pub const ZSEARCH_LINK_DENSITY_MIN_CHARS: usize = 40;
 /// Declarative Tier-1 web research directive (zero hardcoding in prompt builders; KV-cache frozen).
-pub const ZSEARCH_ENVIRONMENT_POLICY: &str = "web_research_policy: For live facts, market/stock quotes, news, library/API docs, GitHub repos, crates/packages, scientific papers, or external verification, proactively call `zsearch(query=..., category=auto|general|it|science|news|finance|videos, read_top=0..5)` — Zenko's native parallel metasearch engine with Reciprocal Rank Fusion and Readability extraction. When you need to deeply crawl & index a multi-page documentation site, changelog tree, or extract structured JSON-LD/OpenGraph/HTML tables across linked pages in one turn, proactively call `zcrawl(url=..., max_pages=..., max_depth=..., include_glob=..., query=...)` (auto-indexes all pages into `zsearch_recall` for 0ms offline FTS5 follow-up queries). Pass `read_top=2..3` in `zsearch` for verified figures from top sources, check `zsearch_recall` before re-crawling already-fetched topics, and cite exact tool URLs.";
+pub const ZSEARCH_ENVIRONMENT_POLICY: &str = "web_research_policy: For live facts, market/stock quotes, news, library/API docs, GitHub repos, crates/packages, scientific papers, or external verification, proactively call `zsearch(query=..., category=auto|general|it|science|news|finance|videos, read_top=0..5)` — Zenko's native parallel metasearch engine with Reciprocal Rank Fusion and Readability extraction. When you need to deeply crawl & index a multi-page documentation site, changelog tree, or extract structured records/JSON-LD/OpenGraph/HTML tables across linked pages in one turn, proactively call `zcrawl(url=..., strategy=best_first|bfs|dfs, max_pages=..., max_depth=..., include_glob=..., query=..., fit_markdown=true, citations=true, extract_schema=..., selector=..., adaptive=true, checkpoint_id=..., export_name=...)` (auto-indexes all pages into `zsearch_recall` for 0ms offline FTS5 follow-up queries). Pass `read_top=2..3` in `zsearch` for verified figures from top sources, check `zsearch_recall` before re-crawling already-fetched topics, and cite exact tool URLs.";
 
-// Phase 4 / ZCrawl: Crawlee-Inspired Adaptive Crawler, AutoscaledPool, SessionPool & Structured Extraction
+// Phase 4 / ZCrawl: Crawlee + Crawl4AI + Scrapling + rust-webscraper Adaptive Crawler & Structured Extraction
 pub const ZCRAWL_DEFAULT_MAX_PAGES: usize = 10;
 pub const ZCRAWL_HARD_MAX_PAGES: usize = 40;
 pub const ZCRAWL_DEFAULT_MAX_DEPTH: usize = 2;
@@ -561,6 +563,61 @@ pub const ZCRAWL_MAX_TABLE_ROWS: usize = 24;
 pub const ZCRAWL_MAX_ROBOTS_BYTES: usize = 64 * 1024;
 pub const ZCRAWL_RENDER_MODES: &[&str] = &["adaptive", "http", "browser"];
 pub const ZCRAWL_EXTRACT_FORMATS: &[&str] = &["markdown", "structured", "both"];
+pub const ZCRAWL_STRATEGIES: &[&str] = &["best_first", "bfs", "dfs"];
+pub const ZCRAWL_KV_ADAPTIVE_PREFIX: &str = "zcrawl_adaptive_v1:";
+pub const ZCRAWL_KV_CHECKPOINT_PREFIX: &str = "zcrawl_checkpoint_v1:";
+pub const ZCRAWL_DEFAULT_FIT_THRESHOLD: f32 = 0.42;
+pub const ZCRAWL_ADAPTIVE_MIN_SCORE: f32 = 0.55;
+pub const ZCRAWL_ADAPTIVE_MAX_CANDIDATES: usize = 2_048;
+pub const ZCRAWL_SCHEMA_MAX_RECORDS: usize = 200;
+pub const ZCRAWL_SCHEMA_MAX_FIELDS: usize = 24;
+pub const ZCRAWL_MAX_DOM_NODES: usize = 20_000;
+pub const ZCRAWL_CHECKPOINT_MAX_FRONTIER: usize = 400;
+pub const ZCRAWL_CHECKPOINT_MAX_SEEN: usize = 2_000;
+pub const ZCRAWL_HIGH_SIGNAL_PATH_TOKENS: &[&str] = &[
+    "docs",
+    "doc",
+    "guide",
+    "guides",
+    "api",
+    "reference",
+    "spec",
+    "tutorial",
+    "manual",
+    "handbook",
+    "changelog",
+    "releases",
+    "learn",
+    "overview",
+    "architecture",
+];
+pub const ZCRAWL_LOW_SIGNAL_PATH_TOKENS: &[&str] = &[
+    "login",
+    "signin",
+    "signup",
+    "register",
+    "cart",
+    "checkout",
+    "privacy",
+    "terms",
+    "cookie",
+    "share",
+    "print",
+    "subscribe",
+    "unsubscribe",
+    "account",
+];
+pub const ZCRAWL_ADAPTIVE_STABLE_ATTRS: &[&str] = &[
+    "role",
+    "itemprop",
+    "data-testid",
+    "data-test",
+    "data-qa",
+    "aria-label",
+    "name",
+    "type",
+    "rel",
+];
 pub const ZCRAWL_SKIP_EXTENSIONS: &[&str] = &[
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp", ".avif", ".pdf", ".zip",
     ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".mp4", ".mp3", ".wav", ".ogg", ".webm",

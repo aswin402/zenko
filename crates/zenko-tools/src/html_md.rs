@@ -916,6 +916,307 @@ fn normalize_markdown_whitespace(raw: &str) -> String {
     lines_out.join("\n")
 }
 
+const FIT_BOILERPLATE_CUES: &[&str] = &[
+    "cookie",
+    "sign in",
+    "log in",
+    "subscribe",
+    "share on",
+    "all rights reserved",
+    "privacy policy",
+    "terms of service",
+    "skip to content",
+    "follow us",
+    "accept all",
+];
+
+#[derive(Debug, Clone)]
+enum MdBlockKind {
+    Heading,
+    CodeOrTable,
+    Content,
+}
+
+#[derive(Debug, Clone)]
+struct MdBlock {
+    kind: MdBlockKind,
+    text: String,
+    score: f32,
+}
+
+/// Crawl4AI-inspired pure-Rust `PruningContentFilter` (`fit_markdown`):
+/// evaluates Markdown blocks by visible word density, link ratio, sentence punctuation,
+/// and boilerplate cues while preserving code blocks, tables, and headings with surviving content.
+pub fn prune_to_fit_markdown(markdown: &str, threshold: f32) -> String {
+    let trimmed = markdown.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let min_score = threshold.clamp(0.10, 0.90);
+    let blocks = split_markdown_blocks(trimmed);
+    if blocks.is_empty() {
+        return trimmed.to_string();
+    }
+
+    let keep_flags: Vec<bool> = blocks
+        .iter()
+        .map(|b| match b.kind {
+            MdBlockKind::CodeOrTable => true,
+            MdBlockKind::Heading => false, // Resolved in second pass if followed by kept content
+            MdBlockKind::Content => b.score >= min_score,
+        })
+        .collect();
+
+    // Retain any heading that introduces at least one kept block before the next same-or-higher heading.
+    let mut final_keep = keep_flags;
+    for i in 0..blocks.len() {
+        if !matches!(blocks[i].kind, MdBlockKind::Heading) {
+            continue;
+        }
+        let has_kept_follower = blocks
+            .iter()
+            .enumerate()
+            .skip(i + 1)
+            .take_while(|(_, b)| !matches!(b.kind, MdBlockKind::Heading))
+            .any(|(j, _)| final_keep[j]);
+        if has_kept_follower {
+            final_keep[i] = true;
+        }
+    }
+
+    let kept_parts: Vec<&str> = blocks
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| final_keep[i])
+        .map(|(_, b)| b.text.as_str())
+        .collect();
+    let pruned = normalize_markdown_whitespace(&kept_parts.join("\n\n"));
+
+    // Safety fallback: never wipe a short clean document down to empty.
+    if pruned.len() < 120 && trimmed.len() >= 120 && pruned.len() * 6 < trimmed.len() {
+        return trimmed.to_string();
+    }
+    pruned
+}
+
+fn split_markdown_blocks(markdown: &str) -> Vec<MdBlock> {
+    let mut blocks: Vec<MdBlock> = Vec::new();
+    let mut buf: Vec<&str> = Vec::new();
+    let mut in_fence = false;
+
+    let flush_buf = |blocks: &mut Vec<MdBlock>, buf: &mut Vec<&str>, force_code: bool| {
+        if buf.is_empty() {
+            return;
+        }
+        let text = buf.join("\n");
+        buf.clear();
+        let is_table = text
+            .lines()
+            .filter(|l| l.trim().starts_with('|') && l.trim().ends_with('|'))
+            .count()
+            >= 2;
+        if force_code || is_table {
+            blocks.push(MdBlock {
+                kind: MdBlockKind::CodeOrTable,
+                text,
+                score: 1.0,
+            });
+        } else {
+            let score = score_markdown_content_block(&text);
+            blocks.push(MdBlock {
+                kind: MdBlockKind::Content,
+                text,
+                score,
+            });
+        }
+    };
+
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            if in_fence {
+                buf.push(line);
+                flush_buf(&mut blocks, &mut buf, true);
+                in_fence = false;
+            } else {
+                flush_buf(&mut blocks, &mut buf, false);
+                buf.push(line);
+                in_fence = true;
+            }
+            continue;
+        }
+        if in_fence {
+            buf.push(line);
+            continue;
+        }
+        if trimmed.is_empty() {
+            flush_buf(&mut blocks, &mut buf, false);
+            continue;
+        }
+        if is_markdown_heading_line(trimmed) {
+            flush_buf(&mut blocks, &mut buf, false);
+            blocks.push(MdBlock {
+                kind: MdBlockKind::Heading,
+                text: trimmed.to_string(),
+                score: 1.0,
+            });
+            continue;
+        }
+        buf.push(line);
+    }
+    flush_buf(&mut blocks, &mut buf, in_fence);
+    blocks
+}
+
+fn is_markdown_heading_line(trimmed: &str) -> bool {
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ')
+}
+
+fn score_markdown_content_block(block: &str) -> f32 {
+    let visible = strip_markdown_link_targets(block);
+    let visible_words = visible.split_ascii_whitespace().count();
+    if visible_words == 0 {
+        return 0.0;
+    }
+    let link_density = markdown_link_density(block);
+    let length_score = ((visible_words as f32) / 14.0).clamp(0.0, 1.0) * 0.52;
+    let clean_ratio = (1.0 - link_density).clamp(0.0, 1.0) * 0.34;
+    let has_sentence_punct = visible.contains(". ")
+        || visible.ends_with('.')
+        || visible.contains('?')
+        || visible.contains('!')
+        || visible.contains(':')
+        || visible.contains(';');
+    let punct_bonus = match has_sentence_punct {
+        true => 0.16,
+        false => 0.0,
+    };
+    let lower = visible.to_ascii_lowercase();
+    let boilerplate_penalty = match visible_words <= 14
+        && FIT_BOILERPLATE_CUES.iter().any(|cue| lower.contains(cue))
+    {
+        true => 0.40,
+        false => 0.0,
+    };
+    (length_score + clean_ratio + punct_bonus - boilerplate_penalty).clamp(0.0, 1.0)
+}
+
+fn strip_markdown_link_targets(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'['
+            && let Some(rel_mid) = input[i + 1..].find("](")
+        {
+            let label = &input[i + 1..i + 1 + rel_mid];
+            let url_start = i + 1 + rel_mid + 2;
+            if let Some(rel_end) = input[url_start..].find(')') {
+                out.push_str(label);
+                i = url_start + rel_end + 1;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Crawl4AI-inspired `markdown_with_citations`: converts inline `[label](https://...)`
+/// links into numbered footnotes (`label [1]`) plus a deduplicated `## References` footer
+/// while skipping fenced code blocks and inline backtick code spans (zero regex).
+pub fn markdown_with_citations(markdown: &str) -> String {
+    let mut refs: Vec<String> = Vec::new();
+    let mut ref_index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut in_fence = false;
+
+    for line in markdown.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            out_lines.push(line.to_string());
+            continue;
+        }
+        if in_fence {
+            out_lines.push(line.to_string());
+            continue;
+        }
+        out_lines.push(convert_line_links_to_citations(line, &mut refs, &mut ref_index));
+    }
+
+    let mut rendered = out_lines.join("\n");
+    if !refs.is_empty() {
+        rendered.push_str("\n\n## References\n");
+        for (idx, url) in refs.iter().enumerate() {
+            rendered.push_str(&format!("[{}] {url}\n", idx + 1));
+        }
+        if rendered.ends_with('\n') {
+            rendered.pop();
+        }
+    }
+    rendered
+}
+
+fn convert_line_links_to_citations(
+    line: &str,
+    refs: &mut Vec<String>,
+    ref_index: &mut std::collections::HashMap<String, usize>,
+) -> String {
+    let mut out = String::with_capacity(line.len());
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut in_code = false;
+
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            in_code = !in_code;
+            out.push('`');
+            i += 1;
+            continue;
+        }
+        let is_img = i > 0 && bytes[i - 1] == b'!';
+        if !in_code
+            && !is_img
+            && bytes[i] == b'['
+            && let Some(rel_mid) = line[i + 1..].find("](")
+        {
+            let label = &line[i + 1..i + 1 + rel_mid];
+            let url_start = i + 1 + rel_mid + 2;
+            if let Some(rel_end) = line[url_start..].find(')') {
+                let url = line[url_start..url_start + rel_end].trim();
+                if (url.starts_with("http://") || url.starts_with("https://"))
+                    && !label.contains('\n')
+                {
+                    let num = match ref_index.get(url) {
+                        Some(&existing) => existing,
+                        None => {
+                            let next = refs.len() + 1;
+                            refs.push(url.to_string());
+                            ref_index.insert(url.to_string(), next);
+                            next
+                        }
+                    };
+                    if label.trim().is_empty() || label.trim() == url {
+                        out.push_str(&format!("[{num}]"));
+                    } else {
+                        out.push_str(label.trim());
+                        out.push_str(&format!(" [{num}]"));
+                    }
+                    i = url_start + rel_end + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = line[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1007,5 +1308,40 @@ mod tests {
             md.contains("https://books.toscrape.com/catalogue/book-a/index.html"),
             "dot segments must collapse cleanly: {md}"
         );
+    }
+
+    #[test]
+    fn fit_markdown_prunes_boilerplate_and_citations_number_deduplicated_links() {
+        let raw = "\
+# Zenko Architecture
+
+Zenko compiles to a single native Rust binary with zero Node.js runtime overhead. Read the [Architecture Guide](https://zenko.dev/docs/arch) and [API Spec](https://zenko.dev/docs/api) or revisit the [Guide](https://zenko.dev/docs/arch).
+
+```rust
+let example = \"[not a link](https://example.com/code)\";
+```
+
+## Footer Links
+
+[Home](https://zenko.dev/) [Pricing](https://zenko.dev/pricing) [Login](https://zenko.dev/login)
+
+Accept all cookies and privacy policy";
+
+        let fit = prune_to_fit_markdown(raw, 0.42);
+        assert!(fit.contains("# Zenko Architecture"), "fit={fit}");
+        assert!(fit.contains("single native Rust binary"), "fit={fit}");
+        assert!(fit.contains("let example ="), "code block must survive: {fit}");
+        assert!(!fit.contains("Accept all cookies"), "cookie line must be pruned: {fit}");
+        assert!(!fit.contains("## Footer Links"), "orphan boilerplate heading must be pruned: {fit}");
+
+        let cited = markdown_with_citations(&fit);
+        assert!(cited.contains("Architecture Guide [1]"), "cited={cited}");
+        assert!(cited.contains("API Spec [2]"), "cited={cited}");
+        assert!(cited.contains("Guide [1]"), "duplicate URL must reuse [1]: {cited}");
+        assert!(
+            cited.contains("let example = \"[not a link](https://example.com/code)\";"),
+            "fenced code must not be rewritten: {cited}"
+        );
+        assert!(cited.contains("## References\n[1] https://zenko.dev/docs/arch\n[2] https://zenko.dev/docs/api"), "cited={cited}");
     }
 }

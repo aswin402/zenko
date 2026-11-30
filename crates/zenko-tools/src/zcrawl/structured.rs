@@ -181,6 +181,19 @@ pub fn extract_structured_data(
 
 /// Extracts normalized HTTP(S) outbound links (`<a href="...">`) from HTML without regex.
 pub fn extract_html_links(html: &str, origin: &str, base_dir: &str) -> Vec<String> {
+    extract_html_links_with_anchors(html, origin, base_dir)
+        .into_iter()
+        .map(|(url, _)| url)
+        .collect()
+}
+
+/// Extracts normalized HTTP(S) outbound links together with cleaned anchor text `(url, anchor_text)`
+/// in a single zero-regex pass (powers Crawl4AI-style `BestFirst` `KeywordRelevanceScorer`).
+pub fn extract_html_links_with_anchors(
+    html: &str,
+    origin: &str,
+    base_dir: &str,
+) -> Vec<(String, String)> {
     let lower = html.to_ascii_lowercase();
     let bytes = html.as_bytes();
     let mut links = Vec::new();
@@ -210,7 +223,30 @@ pub fn extract_html_links(html: &str, origin: &str, base_dir: &str) -> Vec<Strin
                 if let Some(clean_url) = normalize_crawl_candidate(&decoded, origin, base_dir)
                     && seen.insert(clean_url.clone())
                 {
-                    links.push(clean_url);
+                    let anchor_end = find_closing_tag(&lower, tag_end + 1, "</a")
+                        .unwrap_or((tag_end + 1 + 240).min(html.len()));
+                    let slice_end = anchor_end.min((tag_end + 1 + 512).min(html.len()));
+                    let raw_anchor = if slice_end > tag_end + 1 {
+                        collapse_whitespace(&strip_html_tags_text_only(
+                            &html[tag_end + 1..slice_end],
+                        ))
+                    } else {
+                        String::new()
+                    };
+                    let title_hint = attrs
+                        .get("title")
+                        .or_else(|| attrs.get("aria-label"))
+                        .map(|s| collapse_whitespace(&decode_html_entities(s)))
+                        .unwrap_or_default();
+                    let anchor = match raw_anchor.is_empty() {
+                        true => title_hint,
+                        false => raw_anchor,
+                    };
+                    let clipped_anchor = match anchor.len() > 120 {
+                        true => anchor[..anchor.floor_char_boundary(120)].to_string(),
+                        false => anchor,
+                    };
+                    links.push((clean_url, clipped_anchor));
                 }
             }
         }

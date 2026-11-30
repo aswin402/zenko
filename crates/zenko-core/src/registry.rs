@@ -1514,6 +1514,20 @@ enabled: true\n\
 - ISOLATION, STATE & MOCKING: Pass `isolated=true` on `navigate` for clean cookie/storage BrowserContext Spaces inside the same browser process; persist repeatable test logins via `state(state_op=\"save\"|\"load\")`; use `route(route_op=\"mock\"|\"block\")` for deterministic API mocks; inspect downloaded files via `downloads` (`hub:artifacts/downloads/`).\n\
 - HUMAN-IN-THE-LOOP SAFETY: Never attempt to bypass CAPTCHAs or anti-bot walls. Switch to a visible window (`zbrowser(action=\"show\")`) and call `ask_user` so the human completes authentication or verification.\n",
     },
+    DefaultSkillTemplate {
+        filename: "zcrawl-scraping.md",
+        content: "---\n\
+name: ZCrawl Adaptive Scraping & Structured Extraction\n\
+description: Best-first deep site crawling, Fit Markdown pruning with citations, zero-LLM CSS schema extraction, adaptive self-healing selector relocation, resumable checkpoints, and jailed JSON dataset export.\n\
+enabled: true\n\
+---\n\n\
+- BEST-FIRST RESEARCH CRAWLING: Pass `strategy=\"best_first\"` with `query` (and optional `include_glob`/`exclude_glob`) so `zcrawl` ranks discovered URLs + anchor text on a priority heap instead of wasting page budget on nav/footer links.\n\
+- LOW-TOKEN VERIFIABLE OUTPUT: Keep `fit_markdown=true` (prunes boilerplate/low-density nav blocks) and pass `citations=true` to convert inline URLs into numbered `[1]` footnotes with a deduplicated `## References` footer.\n\
+- ZERO-LLM STRUCTURED EXTRACTION: For repeating catalogs, tables, releases, or listings, pass `extract_schema={name, base_selector, fields}` (or quick `selector=\"...\"` / `similar_to=\"...\"`) to harvest deterministic JSON records directly without burning LLM tokens on raw HTML.\n\
+- ADAPTIVE SELF-HEALING SELECTORS: Enable `adaptive=true` (with a stable `adaptive_key` or schema `name`) so Zenko persists structural element fingerprints in SQLite and automatically relocates targets when a website renames CSS classes or wraps elements.\n\
+- CHECKPOINTS & DATASET EXPORT: Pass `checkpoint_id` to pause and resume multi-wave crawls across large sites without re-fetching indexed URLs, and `export_name` to save secret-scrubbed structured JSON datasets under `hub:artifacts/scrapes/<slug>.json`. Query already-crawled content at 0ms via `zsearch_recall`.\n\
+- POLITE & SAFE CRAWLING: Keep `respect_robots=true` by default; never attempt to bypass CAPTCHAs or anti-bot walls -- escalate interactive authenticated pages to `zbrowser(action=\"show\")` + `ask_user`.\n",
+    },
 ];
 
 /// Declarative single-source-of-truth table mapping unpiped shell file-reading binaries

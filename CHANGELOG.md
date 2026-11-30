@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.70] - 2026-11-30
+
+Completed **Phase 9 of ZCrawl 2.0 (`BestFirst` Priority Deep Crawling, Pure-Rust Flat-Arena DOM & Zero-LLM CSS Schema Extraction, Scrapling-Style Adaptive Self-Healing Element Relocation & `find_similar`, Crawl4AI Fit Markdown Pruning & Numbered Citation Footnotes, Resumable SQLite Crawl Checkpoints, Jailed JSON Dataset Export & Built-In `zcrawl-scraping.md` Skill)** — synthesizing the best ideas from `unclecode/crawl4ai`, `D4Vinci/Scrapling`, and `jethronap/rust-webscraper` in 100% native Rust with zero new Cargo dependencies and zero regex.
+
+### Added
+- **Pure-Rust Flat-Arena HTML DOM & Zero-LLM CSS Schema Engine (`crates/zenko-tools/src/zcrawl/dom.rs`, `crates/zenko-core/src/{constants,types}.rs`):**
+  - Built a linear-pass flat-arena `DomTree` (bounded by `ZCRAWL_MAX_DOM_NODES`) and zero-regex CSS selector engine supporting tag, `#id`, `.class`, `[attr]`/`=`/`^=`/`$=`/`*=`/`~=`, `:first-child`/`:last-child`/`:nth-child(n)`, comma lists, and descendant/child/sibling combinators (` `, `>`, `+`, `~`).
+  - Implemented Crawl4AI-style declarative `extract_schema` (`CssExtractSchema`: `base_selector` + typed `text`/`attribute`/`list`/`attr_list`/`nested` fields with automatic relative URL resolution) and `rust-webscraper`-style quick `selector` extraction (`[{tag, text, attrs}]`).
+- **Scrapling-Style Adaptive Self-Healing Element Fingerprinting, Relocation & `find_similar` (`crates/zenko-tools/src/zcrawl/adaptive.rs`):**
+  - Implemented `ElementFingerprint` persisting stable tag, attributes (`ZCRAWL_ADAPTIVE_STABLE_ATTRS`), volatile-hash-filtered CSS classes (`looks_hashed_token`), parent/grandparent context, symmetric repeating-list sibling context, ancestor path LCS, and byte-level text shape into SQLite KV (`zcrawl_adaptive_v1:<host>:<key>`).
+  - Added automatic self-healing relocation (`adaptive=true`) with synthesized resilient CSS selectors (`generate_css_selector`) when site redesigns break selectors, plus `similar_to` (`find_similar_elements`) peer card discovery.
+- **Crawl4AI Fit Markdown Pruning & Numbered Citation Footnotes (`crates/zenko-tools/src/html_md.rs`, `crates/zenko-tools/src/web.rs`):**
+  - Added `prune_to_fit_markdown` (`PruningContentFilter`: block-level visible word density, link ratio, sentence punctuation, and boilerplate cue pruning while preserving code fences, tables, and headings with surviving content) and `markdown_with_citations` (inline links -> `[1]` footnotes + deduplicated `## References` footer), wired into both `zcrawl` and `web_fetch`.
+- **Best-First Deep Crawling, Resumable Checkpoints, Jailed JSON Export & Procedural Skill (`crates/zenko-tools/src/zcrawl/{mod,structured}.rs`, `crates/zenko-core/src/registry.rs`):**
+  - Upgraded `zcrawl` with polymorphic `CrawlFrontier` (`strategy="best_first"|"bfs"|"dfs"`), anchor-text extraction (`extract_html_links_with_anchors`), and deterministic `KeywordRelevanceScorer` (`score_crawl_candidate`) on a `BinaryHeap` max-heap.
+  - Added SQLite KV pause/resume crawl checkpoints (`checkpoint_id` / `reset_checkpoint`) and secret-scrubbed jailed JSON dataset export (`export_name` -> `hub:artifacts/scrapes/<slug>.json`, `HUB_SUBDIR_ARTIFACTS_SCRAPES`).
+  - Registered built-in procedural skill **`zcrawl-scraping.md`** in `DEFAULT_SKILL_TEMPLATES` and updated `ZSEARCH_ENVIRONMENT_POLICY` so Zenko's orchestrator and researcher subagents leverage all Phase 9 capabilities automatically.
+
 ## [0.0.69] - 2026-11-30
 
 Completed **Phase 8 of ZBrowser & Built-In Procedural Skills (`obscura` 5-Tier Engine Router, Pure-Rust CDP Accessibility Tree Compression & Quiet-Window Settle, Event-Driven CDP Fetch Route Mocking/Blocking, Portable Jailed Session State, Named Structural Snapshot Diffing, Domain Allowlist & Built-In Frontend Taste + ZBrowser Automation Skills)** — synthesizing high-value ideas from `nhrbuilds/flashbrowse`, `h4ckf0r0day/obscura`, `vercel-labs/agent-browser`, `leonxlnx/taste-skill`, and `browser-act/skills` in 100% native Rust with zero new Cargo dependencies.
