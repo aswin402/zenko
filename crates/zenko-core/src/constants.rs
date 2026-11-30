@@ -537,6 +537,30 @@ pub const ZSEARCH_ENVIRONMENT_POLICY: &str = "web_research_policy: For live fact
 
 // Phase 10 / ZBrowser: Dual-Mode (Headless + GUI) Native Pure-Rust CDP Agent Browser
 pub const ZBROWSER_DEFAULT_MODE: &str = "headless";
+pub const ZBROWSER_DEFAULT_BACKEND: &str = "auto";
+pub const ZBROWSER_BACKEND_AUTO: &str = "auto";
+pub const ZBROWSER_BACKEND_CDP: &str = "cdp";
+pub const ZBROWSER_BACKEND_WEBKIT: &str = "webkit";
+pub const ZBROWSER_BACKENDS: &[&str] = &[
+    ZBROWSER_BACKEND_AUTO,
+    ZBROWSER_BACKEND_CDP,
+    ZBROWSER_BACKEND_WEBKIT,
+];
+pub const ZBROWSER_BACKEND_ID_CDP: &str = "cdp_chromium";
+pub const ZBROWSER_BACKEND_ID_WEBKIT: &str = "webkit2gtk";
+pub const ZBROWSER_WEBKIT_SIDECAR_BINARY: &str = "zenko-webkit";
+pub const ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS: u64 = 10_000;
+pub const ZBROWSER_XVFB_BINARY: &str = "Xvfb";
+pub const ZBROWSER_WEBKIT_SO_CANDIDATES: &[&str] = &["libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1.so"];
+pub const ZBROWSER_JSC_SO_CANDIDATES: &[&str] = &[
+    "libjavascriptcoregtk-4.1.so.0",
+    "libjavascriptcoregtk-4.1.so",
+];
+pub const ZBROWSER_GTK_SO_CANDIDATES: &[&str] = &["libgtk-3.so.0", "libgtk-3.so"];
+pub const ZBROWSER_GDK_SO_CANDIDATES: &[&str] = &["libgdk-3.so.0", "libgdk-3.so"];
+pub const ZBROWSER_GLIB_SO_CANDIDATES: &[&str] = &["libglib-2.0.so.0", "libglib-2.0.so"];
+pub const ZBROWSER_GOBJECT_SO_CANDIDATES: &[&str] = &["libgobject-2.0.so.0", "libgobject-2.0.so"];
+pub const ZBROWSER_CAIRO_SO_CANDIDATES: &[&str] = &["libcairo.so.2", "libcairo.so"];
 pub const ZBROWSER_DEFAULT_PROFILE: &str = "default";
 pub const ZBROWSER_PROFILES_DIR_NAME: &str = "browser_profiles";
 pub const ZBROWSER_DEFAULT_VIEWPORT_WIDTH: u32 = 1280;

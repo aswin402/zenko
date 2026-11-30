@@ -7,18 +7,24 @@ pub mod backend;
 pub mod cdp;
 pub mod discovery;
 pub mod ssrf;
+pub mod webkit;
 
 use crate::backend::{BrowserBackend, LaunchSpec};
 use crate::cdp::CdpBackend;
-use crate::discovery::discover_chromium_binary;
+use crate::discovery::{
+    discover_available_backends, discover_chromium_binary, discover_webkit_sidecar,
+    is_webkit_lib_installed,
+};
 use crate::ssrf::validate_browser_url;
+use crate::webkit::WebKitBackend;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
 use zenko_core::{
-    BrowserConfig, BrowserDisplayMode, BrowserRuntimeStatus, BrowserTabInfo, Result, SecretVault,
+    BrowserBackendKind, BrowserConfig, BrowserDisplayMode, BrowserRuntimeStatus, BrowserTabInfo,
+    Result, SecretVault, ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_WEBKIT,
     ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DEFAULT_MAX_CHARS,
     ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PROFILE, ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS,
     ZBROWSER_HARD_MAX_CHARS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT,
@@ -146,6 +152,8 @@ impl BrowserManager {
     pub async fn status(&self) -> BrowserRuntimeStatus {
         let cfg = self.current_config();
         let default_mode = BrowserDisplayMode::parse(&cfg.default_mode).unwrap_or_default();
+        let configured = BrowserBackendKind::parse(&cfg.backend).unwrap_or_default();
+        let available = discover_available_backends(&cfg, default_mode);
         let mut guard = self.session.lock().await;
         if let Some(active) = guard.as_mut() {
             if !active.backend.is_alive() {
@@ -157,6 +165,8 @@ impl BrowserManager {
                     enabled: cfg.enabled,
                     running: true,
                     backend: active.backend.backend_name().to_string(),
+                    configured_backend: configured.as_str().to_string(),
+                    available_backends: available,
                     mode: active.backend.mode(),
                     profile: active.profile.clone(),
                     binary_path: active.backend.binary_path().map(String::from),
@@ -170,14 +180,27 @@ impl BrowserManager {
                 };
             }
         }
-        let discovered = discover_chromium_binary(&cfg.binary_path, default_mode);
+        let resolved = resolve_effective_backend(configured, default_mode, &cfg);
+        let (backend_id, binary_path) = match resolved {
+            BrowserBackendKind::Webkit => (
+                ZBROWSER_BACKEND_ID_WEBKIT.to_string(),
+                discover_webkit_sidecar().map(|p| p.to_string_lossy().into_owned()),
+            ),
+            BrowserBackendKind::Cdp | BrowserBackendKind::Auto => (
+                ZBROWSER_BACKEND_ID_CDP.to_string(),
+                discover_chromium_binary(&cfg.binary_path, default_mode)
+                    .map(|d| d.path.to_string_lossy().into_owned()),
+            ),
+        };
         BrowserRuntimeStatus {
             enabled: cfg.enabled,
             running: false,
-            backend: "cdp_chromium".to_string(),
+            backend: backend_id,
+            configured_backend: configured.as_str().to_string(),
+            available_backends: available,
             mode: default_mode,
             profile: cfg.default_profile.clone(),
-            binary_path: discovered.map(|d| d.path.to_string_lossy().into_owned()),
+            binary_path,
             cdp_endpoint: match cfg.cdp_url.trim().is_empty() {
                 true => None,
                 false => Some(cfg.cdp_url.clone()),
@@ -194,6 +217,7 @@ impl BrowserManager {
     pub async fn open(
         &self,
         mode_override: Option<BrowserDisplayMode>,
+        backend_override: Option<BrowserBackendKind>,
         profile_override: Option<&str>,
         cdp_url_override: Option<&str>,
         viewport: Option<(u32, u32)>,
@@ -211,6 +235,14 @@ impl BrowserManager {
         let mode = mode_override
             .or_else(|| BrowserDisplayMode::parse(&cfg.default_mode))
             .unwrap_or_default();
+        let requested_backend = backend_override
+            .or_else(|| BrowserBackendKind::parse(&cfg.backend))
+            .unwrap_or_default();
+        let effective_backend = resolve_effective_backend(requested_backend, mode, &cfg);
+        let desired_backend_id = match effective_backend {
+            BrowserBackendKind::Webkit => ZBROWSER_BACKEND_ID_WEBKIT,
+            BrowserBackendKind::Cdp | BrowserBackendKind::Auto => ZBROWSER_BACKEND_ID_CDP,
+        };
         let profile = Self::sanitize_profile_name(profile_override, &cfg.default_profile);
         let (vw, vh) = viewport.unwrap_or((cfg.viewport_width, cfg.viewport_height));
         let vw = vw.clamp(ZBROWSER_MIN_VIEWPORT, ZBROWSER_MAX_VIEWPORT);
@@ -222,13 +254,14 @@ impl BrowserManager {
                 Some(active) => {
                     !active.backend.is_alive()
                         || active.backend.mode() != mode
+                        || active.backend.backend_name() != desired_backend_id
                         || active.profile != profile
                 }
                 None => true,
             };
 
             if needs_relaunch {
-                // Preserve open HTTP(S) tab URLs across Headless <-> GUI handoffs!
+                // Preserve open HTTP(S) tab URLs across Headless <-> GUI AND CDP <-> WebKit handoffs!
                 let mut carry_urls: Vec<String> = Vec::new();
                 if let Some(mut prev) = guard.take() {
                     if let Ok(tabs) = prev.backend.list_tabs().await {
@@ -257,7 +290,7 @@ impl BrowserManager {
                     false => Some(PathBuf::from(cfg.binary_path.trim())),
                 };
 
-                let mut backend = CdpBackend::launch(LaunchSpec {
+                let spec = LaunchSpec {
                     mode,
                     binary_path,
                     cdp_url,
@@ -265,11 +298,16 @@ impl BrowserManager {
                     viewport_width: vw,
                     viewport_height: vh,
                     block_images: cfg.block_images_in_headless && mode == BrowserDisplayMode::Headless,
-                })
-                .await?;
+                };
+                let mut backend: Box<dyn BrowserBackend> = match effective_backend {
+                    BrowserBackendKind::Webkit => Box::new(WebKitBackend::launch(spec).await?),
+                    BrowserBackendKind::Cdp | BrowserBackendKind::Auto => {
+                        Box::new(CdpBackend::launch(spec).await?)
+                    }
+                };
 
                 if let Some(u) = initial_url.map(str::trim).filter(|s| !s.is_empty()) {
-                    let _ = backend.navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS).await;
+                    backend.navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS).await?;
                 } else if let Some(first) = carry_urls.first() {
                     let _ = backend
                         .navigate(first, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
@@ -285,7 +323,7 @@ impl BrowserManager {
                 }
 
                 *guard = Some(ActiveSession {
-                    backend: Box::new(backend),
+                    backend,
                     profile,
                     last_used: Instant::now(),
                 });
@@ -305,11 +343,27 @@ impl BrowserManager {
     }
 
     pub async fn set_mode(&self, mode: BrowserDisplayMode) -> Result<BrowserRuntimeStatus> {
-        let profile = {
+        let (profile, active_backend) = {
             let guard = self.session.lock().await;
-            guard.as_ref().map(|a| a.profile.clone())
+            (
+                guard.as_ref().map(|a| a.profile.clone()),
+                guard.as_ref().and_then(|a| BrowserBackendKind::parse(a.backend.backend_name())),
+            )
         };
-        self.open(Some(mode), profile.as_deref(), None, None, None).await
+        self.open(Some(mode), active_backend, profile.as_deref(), None, None, None)
+            .await
+    }
+
+    pub async fn set_backend(&self, kind: BrowserBackendKind) -> Result<BrowserRuntimeStatus> {
+        let (profile, active_mode) = {
+            let guard = self.session.lock().await;
+            (
+                guard.as_ref().map(|a| a.profile.clone()),
+                guard.as_ref().map(|a| a.backend.mode()),
+            )
+        };
+        self.open(active_mode, Some(kind), profile.as_deref(), None, None, None)
+            .await
     }
 
     pub async fn close(&self) -> Result<bool> {
@@ -327,7 +381,7 @@ impl BrowserManager {
             guard.as_mut().is_some_and(|a| a.backend.is_alive())
         };
         if !running {
-            self.open(None, None, None, None, None).await?;
+            self.open(None, None, None, None, None, None).await?;
         }
         Ok(())
     }
@@ -650,6 +704,29 @@ pub fn clamp_browser_chars(raw: Option<u64>) -> usize {
         .clamp(ZBROWSER_MIN_MAX_CHARS, ZBROWSER_HARD_MAX_CHARS)
 }
 
+fn resolve_effective_backend(
+    requested: BrowserBackendKind,
+    mode: BrowserDisplayMode,
+    cfg: &BrowserConfig,
+) -> BrowserBackendKind {
+    if mode == BrowserDisplayMode::Attach || !cfg.cdp_url.trim().is_empty() {
+        return BrowserBackendKind::Cdp;
+    }
+    match requested {
+        BrowserBackendKind::Webkit => BrowserBackendKind::Webkit,
+        BrowserBackendKind::Cdp => BrowserBackendKind::Cdp,
+        BrowserBackendKind::Auto => {
+            if discover_chromium_binary(&cfg.binary_path, mode).is_some() {
+                BrowserBackendKind::Cdp
+            } else if discover_webkit_sidecar().is_some() && is_webkit_lib_installed() {
+                BrowserBackendKind::Webkit
+            } else {
+                BrowserBackendKind::Cdp
+            }
+        }
+    }
+}
+
 fn is_navigation_context_error(err: &ZenkoError) -> bool {
     let lower = err.to_string().to_ascii_lowercase();
     [
@@ -657,6 +734,12 @@ fn is_navigation_context_error(err: &ZenkoError) -> bool {
         "execution context was destroyed",
         "cannot find context with specified id",
         "context with specified id",
+        "frame load interrupted",
+        "javascript evaluation was cancelled",
+        "evaluation was canceled",
+        "completion handler",
+        "no longer reachable",
+        "cancelled",
     ]
     .iter()
     .any(|needle| lower.contains(needle))
@@ -668,16 +751,41 @@ mod tests {
     use crate::ssrf::parse_nav_url;
 
     #[test]
-    fn navigation_context_error_classifier_matches_cdp_navigation_races() {
+    fn navigation_context_error_classifier_matches_cdp_and_webkit_navigation_races() {
         assert!(is_navigation_context_error(&ZenkoError::Tool(
             "CDP error: Inspected target navigated or closed".into()
         )));
         assert!(is_navigation_context_error(&ZenkoError::Tool(
             "Execution context was destroyed.".into()
         )));
+        assert!(is_navigation_context_error(&ZenkoError::Tool(
+            "JavaScript evaluation was cancelled".into()
+        )));
+        assert!(is_navigation_context_error(&ZenkoError::Tool(
+            "Completion handler no longer reachable".into()
+        )));
         assert!(!is_navigation_context_error(&ZenkoError::Tool(
             "Element not found for click target".into()
         )));
+    }
+
+    #[test]
+    fn backend_selector_resolves_attach_and_explicit_kinds_deterministically() {
+        let cfg = BrowserConfig::default();
+        assert_eq!(
+            resolve_effective_backend(BrowserBackendKind::Webkit, BrowserDisplayMode::Attach, &cfg),
+            BrowserBackendKind::Cdp
+        );
+        assert_eq!(
+            resolve_effective_backend(BrowserBackendKind::Webkit, BrowserDisplayMode::Headless, &cfg),
+            BrowserBackendKind::Webkit
+        );
+        assert_eq!(
+            resolve_effective_backend(BrowserBackendKind::Cdp, BrowserDisplayMode::Headless, &cfg),
+            BrowserBackendKind::Cdp
+        );
+        assert_eq!(BrowserBackendKind::parse("webkit2gtk"), Some(BrowserBackendKind::Webkit));
+        assert_eq!(BrowserBackendKind::parse("cdp_chromium"), Some(BrowserBackendKind::Cdp));
     }
 
     #[test]

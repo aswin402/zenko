@@ -1,0 +1,21 @@
+[package]
+name = "zenko-webkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Ultra-light native Linux WebKit2GTK-4.1 sidecar binary for Zenko ZBrowser"
+
+[[bin]]
+name = "zenko-webkit"
+path = "src/main.rs"
+
+[dependencies]
+zenko-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+libc.workspace = true
+mimalloc.workspace = true

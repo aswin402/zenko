@@ -172,8 +172,9 @@ export function SetupView({
   const [tavilyKey, setTavilyKey] = useState('')
   const [savingSearch, setSavingSearch] = useState(false)
 
-  // Phase 10: ZBrowser Native Dual-Mode Agent Browser
+  // Phase 10: ZBrowser Native Dual-Mode Agent Browser (CDP + WebKit2GTK sidecar)
   const [browserEnabled, setBrowserEnabled] = useState(config?.browser?.enabled ?? true)
+  const [browserBackend, setBrowserBackend] = useState(config?.browser?.backend || 'auto')
   const [browserMode, setBrowserMode] = useState(config?.browser?.default_mode || 'headless')
   const [browserBinary, setBrowserBinary] = useState(config?.browser?.binary_path || '')
   const [browserCdpUrl, setBrowserCdpUrl] = useState(config?.browser?.cdp_url || '')
@@ -185,6 +186,9 @@ export function SetupView({
   )
   const [browserStatus, setBrowserStatus] = useState<{
     running: boolean
+    backend?: string
+    configured_backend?: string
+    available_backends?: string[]
     mode: string
     tab_count: number
     binary_path?: string
@@ -959,13 +963,13 @@ export function SetupView({
               </label>
             </div>
             <p className="text-[11.5px] leading-relaxed text-[var(--muted)]">
-              Native pure-Rust CDP browser (Headless, GUI, or Attach). Starts lazily on demand and auto-hibernates to 0 MB when idle.
+              Native Rust dual-engine browser (Chromium CDP or ultra-light Linux WebKit2GTK sidecar). Starts lazily on demand and auto-hibernates to 0 MB when idle.
             </p>
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-[11px]">
               <span className="text-[var(--text)]">
                 {browserStatus?.running
-                  ? `Running (${browserStatus.mode} · ${browserStatus.tab_count} tab${browserStatus.tab_count === 1 ? '' : 's'})`
-                  : 'Hibernated · 0 MB RAM'}
+                  ? `Running (${browserStatus.backend || 'cdp'} · ${browserStatus.mode} · ${browserStatus.tab_count} tab${browserStatus.tab_count === 1 ? '' : 's'})`
+                  : `Hibernated · 0 MB RAM${browserStatus?.available_backends?.length ? ` · ready: ${browserStatus.available_backends.join(', ')}` : ''}`}
               </span>
               <div className="flex items-center gap-1.5">
                 {(['show', 'hide', 'close'] as const).map((act) => (
@@ -995,18 +999,33 @@ export function SetupView({
                 ))}
               </div>
             </div>
-            <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
-              <span>Default Launch Mode</span>
-              <ZenkoSelect
-                ariaLabel="Browser Default Mode"
-                value={browserMode}
-                onChange={setBrowserMode}
-                options={[
-                  { value: 'headless', label: 'Headless (Silent Low-RAM)' },
-                  { value: 'gui', label: 'GUI (Visible Desktop Window)' },
-                  { value: 'attach', label: 'Attach (Existing CDP Endpoint)' },
-                ]}
-              />
+            <div className="grid grid-cols-2 gap-3">
+              <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
+                <span>Rendering Engine</span>
+                <ZenkoSelect
+                  ariaLabel="Browser Rendering Engine"
+                  value={browserBackend}
+                  onChange={setBrowserBackend}
+                  options={[
+                    { value: 'auto', label: 'Auto (CDP or WebKit2GTK)' },
+                    { value: 'cdp', label: 'Chromium CDP (Full Web)' },
+                    { value: 'webkit', label: 'WebKit2GTK (Ultra-Light Linux)' },
+                  ]}
+                />
+              </div>
+              <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
+                <span>Default Launch Mode</span>
+                <ZenkoSelect
+                  ariaLabel="Browser Default Mode"
+                  value={browserMode}
+                  onChange={setBrowserMode}
+                  options={[
+                    { value: 'headless', label: 'Headless (Silent Low-RAM)' },
+                    { value: 'gui', label: 'GUI (Visible Desktop Window)' },
+                    { value: 'attach', label: 'Attach (Existing CDP Endpoint)' },
+                  ]}
+                />
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <InputField
@@ -1054,6 +1073,7 @@ export function SetupView({
                     method: 'PUT',
                     body: JSON.stringify({
                       enabled: browserEnabled,
+                      backend: browserBackend,
                       default_mode: browserMode,
                       binary_path: browserBinary,
                       cdp_url: browserCdpUrl,

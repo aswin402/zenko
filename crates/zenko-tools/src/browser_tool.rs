@@ -9,9 +9,10 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use zenko_browser::{BrowserManager, clamp_browser_chars};
 use zenko_core::{
-    BrowserAction, BrowserDisplayMode, HUB_SUBDIR_MEDIA_IMAGES, ResourceLockKey, Result, RiskLevel,
-    TOOL_ZBROWSER, Tool, ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure,
-    ToolOutput, ToolSet, ToolSpec, ZBROWSER_ALL_ACTIONS, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+    BrowserAction, BrowserBackendKind, BrowserDisplayMode, HUB_SUBDIR_MEDIA_IMAGES,
+    ResourceLockKey, Result, RiskLevel, TOOL_ZBROWSER, Tool, ToolAvailabilityContext,
+    ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec,
+    ZBROWSER_ALL_ACTIONS, ZBROWSER_BACKENDS, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
     ZBROWSER_DISPLAY_MODES, ZenkoError,
 };
 
@@ -46,7 +47,7 @@ impl Tool for ZBrowserTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_ZBROWSER.into(),
-            description: "Unified native Rust agent browser (`headless`, `gui`, or `attach` via pure-Rust CDP; lazy-started & auto-hibernates to 0 MB when idle). Supports compact `[0],[1]` semantic DOM trees (`tree` with `diff`/`query`/`role`), live Markdown extraction (`extract`), framework-safe `click`/`type`/`fill_form`/`select`/`scroll`/`press_key` returning inline `ui_diff`, deterministic `wait_for`, multi-tab management, `network`/`console` ring buffers, Set-of-Mark `screenshot`, and live Headless<->GUI switching (`show`/`hide`) for human login/CAPTCHA handoff.".into(),
+            description: "Unified native Rust agent browser (`headless`, `gui`, or `attach`; engines: `auto`, `cdp` Chromium, or `webkit` ultra-light native Linux WebKit2GTK sidecar; lazy-started & auto-hibernates to 0 MB when idle). Supports compact `[0],[1]` semantic DOM trees (`tree` with `diff`/`query`/`role`), live Markdown extraction (`extract`), framework-safe `click`/`type`/`fill_form`/`select`/`scroll`/`press_key` returning inline `ui_diff`, deterministic `wait_for`, multi-tab management, `network`/`console` ring buffers, Set-of-Mark `screenshot`, and live Headless<->GUI switching (`show`/`hide`) for human login/CAPTCHA handoff.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -57,6 +58,7 @@ impl Tool for ZBrowserTool {
                     },
                     "url": { "type": "string", "description": "HTTP/HTTPS URL for `open` or `navigate`." },
                     "mode": { "type": "string", "enum": ZBROWSER_DISPLAY_MODES, "description": "Display mode for `open` (`headless`, `gui`, `attach`)." },
+                    "backend": { "type": "string", "enum": ZBROWSER_BACKENDS, "description": "Rendering engine override for `open` (`auto`, `cdp` Chromium, or `webkit` ultra-light Linux WebKit2GTK sidecar)." },
                     "profile": { "type": "string", "description": "Optional persistent profile slug (default `default`)." },
                     "cdp_url": { "type": "string", "description": "Optional CDP HTTP endpoint for `attach` mode (e.g. `http://127.0.0.1:9222`)." },
                     "new_tab": { "type": "boolean", "description": "Open URL in a new tab during `navigate`." },
@@ -137,19 +139,27 @@ impl ZBrowserTool {
         match action {
             BrowserAction::Status => {
                 let st = self.manager.status().await;
+                let avail = match st.available_backends.is_empty() {
+                    true => "none".to_string(),
+                    false => st.available_backends.join(","),
+                };
                 let state_str = match st.running {
                     true => format!(
-                        "running ({}, mode={}, profile={}, tabs={}, idle={}s/{}s)",
+                        "running (backend={}, mode={}, profile={}, tabs={}, idle={}s/{}s, available=[{}])",
                         st.backend,
                         st.mode.as_str(),
                         st.profile,
                         st.tab_count,
                         st.idle_secs,
-                        st.idle_timeout_secs
+                        st.idle_timeout_secs,
+                        avail
                     ),
                     false => format!(
-                        "hibernated/0 MB RAM (default_mode={}, binary={})",
+                        "hibernated/0 MB RAM (backend={}, configured={}, default_mode={}, available=[{}], binary={})",
+                        st.backend,
+                        st.configured_backend,
                         st.mode.as_str(),
+                        avail,
                         st.binary_path.as_deref().unwrap_or("not detected")
                     ),
                 };
@@ -162,6 +172,10 @@ impl ZBrowserTool {
                     .get("mode")
                     .and_then(Value::as_str)
                     .and_then(BrowserDisplayMode::parse);
+                let backend = args
+                    .get("backend")
+                    .and_then(Value::as_str)
+                    .and_then(BrowserBackendKind::parse);
                 let profile = args.get("profile").and_then(Value::as_str);
                 let cdp_url = args.get("cdp_url").and_then(Value::as_str);
                 let url = args.get("url").and_then(Value::as_str);
@@ -174,10 +188,11 @@ impl ZBrowserTool {
                 };
                 let st = self
                     .manager
-                    .open(mode, profile, cdp_url, viewport, url)
+                    .open(mode, backend, profile, cdp_url, viewport, url)
                     .await?;
                 let mut out = ToolOutput::ok(format!(
-                    "ZBrowser ready (mode={}, profile={}, tabs={}, url={}).",
+                    "ZBrowser ready (backend={}, mode={}, profile={}, tabs={}, url={}).",
+                    st.backend,
                     st.mode.as_str(),
                     st.profile,
                     st.tab_count,

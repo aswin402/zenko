@@ -3,8 +3,10 @@
 
 use std::path::{Path, PathBuf};
 use zenko_core::{
-    BrowserDisplayMode, ZBROWSER_CHROMIUM_BINARIES, ZBROWSER_CHROMIUM_MACOS_PATHS,
-    ZBROWSER_PLAYWRIGHT_CACHE_REL, expand_tilde,
+    BrowserConfig, BrowserDisplayMode, ZBROWSER_BACKEND_CDP, ZBROWSER_BACKEND_WEBKIT,
+    ZBROWSER_CHROMIUM_BINARIES, ZBROWSER_CHROMIUM_MACOS_PATHS, ZBROWSER_PLAYWRIGHT_CACHE_REL,
+    ZBROWSER_WEBKIT_SIDECAR_BINARY, ZBROWSER_WEBKIT_SO_CANDIDATES, ZBROWSER_XVFB_BINARY,
+    expand_tilde,
 };
 
 #[derive(Debug, Clone)]
@@ -150,4 +152,86 @@ fn is_executable_file(path: &Path) -> bool {
     {
         true
     }
+}
+
+/// Discovers the native `zenko-webkit` Linux sidecar binary next to the current executable,
+/// in Cargo's `target/{debug,release}` parent (for tests), or on `PATH`.
+pub fn discover_webkit_sidecar() -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(ZBROWSER_WEBKIT_SIDECAR_BINARY);
+        if is_executable_file(&sibling) {
+            return Some(sibling);
+        }
+        // When invoked from `target/debug/deps/<test-bin>`, check `target/debug/zenko-webkit`.
+        if dir.file_name().and_then(|n| n.to_str()) == Some("deps")
+            && let Some(parent) = dir.parent()
+        {
+            let up = parent.join(ZBROWSER_WEBKIT_SIDECAR_BINARY);
+            if is_executable_file(&up) {
+                return Some(up);
+            }
+        }
+    }
+    find_in_path(ZBROWSER_WEBKIT_SIDECAR_BINARY)
+}
+
+/// Discovers `Xvfb` on `PATH` or standard Linux X11 paths for isolated headless WebKit rendering.
+pub fn discover_xvfb_binary() -> Option<PathBuf> {
+    find_in_path(ZBROWSER_XVFB_BINARY).or_else(|| {
+        ["/usr/bin/Xvfb", "/usr/local/bin/Xvfb"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| is_executable_file(p))
+    })
+}
+
+/// Fast non-executing check whether `libwebkit2gtk-4.1` is installed on this Linux host.
+pub fn is_webkit_lib_installed() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    const LIB_DIRS: &[&str] = &[
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+        "/usr/lib64",
+        "/usr/lib",
+        "/usr/local/lib",
+    ];
+    for dir in LIB_DIRS {
+        for so in ZBROWSER_WEBKIT_SO_CANDIDATES {
+            if Path::new(dir).join(so).exists() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Reports which rendering engines are ready on the current machine (`cdp`, `webkit`).
+pub fn discover_available_backends(cfg: &BrowserConfig, mode: BrowserDisplayMode) -> Vec<String> {
+    let mut out = Vec::new();
+    if !cfg.cdp_url.trim().is_empty() || discover_chromium_binary(&cfg.binary_path, mode).is_some()
+    {
+        out.push(ZBROWSER_BACKEND_CDP.to_string());
+    }
+    if discover_webkit_sidecar().is_some() && is_webkit_lib_installed() {
+        out.push(ZBROWSER_BACKEND_WEBKIT.to_string());
+    }
+    out
+}
+
+fn find_in_path(bin: &str) -> Option<PathBuf> {
+    let path_var = std::env::var("PATH").ok()?;
+    for dir in std::env::split_paths(&path_var) {
+        let cand = dir.join(bin);
+        if is_executable_file(&cand) {
+            return Some(cand);
+        }
+    }
+    None
 }

@@ -1,0 +1,534 @@
+//! Ultra-light native Linux WebKit2GTK-4.1 `BrowserBackend` speaking framed NDJSON
+//! over stdin/stdout to the `zenko-webkit` sidecar (zero open ports, zero Node.js).
+//! In `Headless` mode, manages a private `Xvfb -displayfd 1` framebuffer with `kill_on_drop`.
+
+use crate::backend::{BrowserBackend, LaunchSpec};
+use crate::discovery::{discover_webkit_sidecar, discover_xvfb_binary};
+use async_trait::async_trait;
+use base64::Engine;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{Mutex, oneshot};
+use zenko_core::{
+    BrowserDisplayMode, BrowserTabInfo, Result, ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_MAX_TABS,
+    ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS, ZenkoError,
+};
+
+struct SidecarRpc {
+    stdin: Mutex<ChildStdin>,
+    next_id: AtomicU64,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
+    _reader_task: tokio::task::JoinHandle<()>,
+}
+
+impl SidecarRpc {
+    async fn call(&self, method: &str, params: Value, timeout_secs: u64) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        {
+            self.pending.lock().await.insert(id, tx);
+        }
+        let line = serde_json::to_string(&json!({
+            "id": id,
+            "method": method,
+            "params": params,
+        }))?;
+        {
+            let mut stdin = self.stdin.lock().await;
+            if let Err(e) = stdin.write_all(format!("{line}\n").as_bytes()).await {
+                self.pending.lock().await.remove(&id);
+                return Err(ZenkoError::Tool(format!("zenko-webkit write failed: {e}")));
+            }
+            let _ = stdin.flush().await;
+        }
+        match tokio::time::timeout(Duration::from_secs(timeout_secs.max(2)), rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err(ZenkoError::Tool(
+                "zenko-webkit sidecar closed before replying".into(),
+            )),
+            Err(_) => {
+                self.pending.lock().await.remove(&id);
+                Err(ZenkoError::Tool(format!(
+                    "zenko-webkit RPC `{method}` timed out after {timeout_secs}s"
+                )))
+            }
+        }
+    }
+}
+
+pub struct WebKitBackend {
+    mode: BrowserDisplayMode,
+    sidecar_path: PathBuf,
+    rpc: SidecarRpc,
+    child: Option<Child>,
+    xvfb: Option<Child>,
+}
+
+impl WebKitBackend {
+    pub async fn launch(spec: LaunchSpec) -> Result<Self> {
+        if spec.mode == BrowserDisplayMode::Attach {
+            return Err(ZenkoError::Tool(
+                "`attach` mode requires the `cdp` backend (external Chrome DevTools URL); WebKit2GTK does not expose a CDP port.".into(),
+            ));
+        }
+        let sidecar_path = discover_webkit_sidecar().ok_or_else(|| {
+            ZenkoError::Tool(
+                "`zenko-webkit` sidecar binary not found. Build it with `cargo build -p zenko-webkit` (or `just build`), or switch `[browser].backend = \"cdp\"`.".into(),
+            )
+        })?;
+
+        std::fs::create_dir_all(&spec.profile_dir)?;
+
+        let (xvfb, virtual_display) = match spec.mode {
+            BrowserDisplayMode::Headless => {
+                let (proc, disp) =
+                    spawn_xvfb(spec.viewport_width, spec.viewport_height).await?;
+                (Some(proc), Some(disp))
+            }
+            BrowserDisplayMode::Gui => (None, None),
+            BrowserDisplayMode::Attach => unreachable!(),
+        };
+
+        let mut cmd = Command::new(&sidecar_path);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        cmd.arg("--mode").arg(match spec.mode {
+            BrowserDisplayMode::Gui => "gui",
+            BrowserDisplayMode::Headless | BrowserDisplayMode::Attach => "headless",
+        });
+        cmd.arg("--profile-dir").arg(&spec.profile_dir);
+        cmd.arg("--width").arg(spec.viewport_width.to_string());
+        cmd.arg("--height").arg(spec.viewport_height.to_string());
+        if spec.block_images && spec.mode == BrowserDisplayMode::Headless {
+            cmd.arg("--block-images");
+        }
+
+        if let Some(ref disp) = virtual_display {
+            // Isolate headless WebKit strictly inside private Xvfb framebuffer (never touch real Wayland/X11 desktop),
+            // and disable GPU/software-GL compositing so Mesa llvmpipe isn't loaded into RAM.
+            cmd.env("DISPLAY", disp);
+            cmd.env_remove("WAYLAND_DISPLAY");
+            cmd.env("GDK_BACKEND", "x11");
+            cmd.env("GDK_GL", "disable");
+            cmd.env("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+            cmd.env("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+            cmd.env("MESA_SHADER_CACHE_DISABLE", "true");
+        }
+
+        let mut child = cmd.spawn().map_err(|e| {
+            ZenkoError::Tool(format!(
+                "failed to launch `{}`: {e}",
+                sidecar_path.display()
+            ))
+        })?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| ZenkoError::Tool("zenko-webkit missing stdin pipe".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| ZenkoError::Tool("zenko-webkit missing stdout pipe".into()))?;
+        let stderr = child.stderr.take();
+
+        let mut lines = BufReader::new(stdout).lines();
+        let ready_timeout = Duration::from_millis(ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS);
+        let ready_line = tokio::time::timeout(ready_timeout, lines.next_line()).await;
+        match ready_line {
+            Ok(Ok(Some(line))) => {
+                let parsed: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                if parsed.get("ready").and_then(Value::as_bool) != Some(true) {
+                    let err_tail = read_stderr_brief(stderr).await;
+                    let _ = child.kill().await;
+                    return Err(ZenkoError::Tool(format!(
+                        "zenko-webkit failed startup handshake: {line} {err_tail}"
+                    )));
+                }
+            }
+            Ok(Ok(None)) => {
+                let err_tail = read_stderr_brief(stderr).await;
+                let _ = child.kill().await;
+                return Err(ZenkoError::Tool(format!(
+                    "zenko-webkit exited before ready: {err_tail}"
+                )));
+            }
+            Ok(Err(e)) => {
+                let _ = child.kill().await;
+                return Err(ZenkoError::Tool(format!(
+                    "zenko-webkit stdout read error: {e}"
+                )));
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                return Err(ZenkoError::Tool(format!(
+                    "zenko-webkit did not become ready within {}ms",
+                    ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS
+                )));
+            }
+        }
+
+        // Drain stderr asynchronously so WebKit warnings never block the pipe buffer.
+        if let Some(err_stream) = stderr {
+            tokio::spawn(async move {
+                let mut rdr = BufReader::new(err_stream).lines();
+                while let Ok(Some(_)) = rdr.next_line().await {}
+            });
+        }
+
+        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let pending_reader = pending.clone();
+        let reader_task = tokio::spawn(async move {
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(val) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let Some(id) = val.get("id").and_then(Value::as_u64) else {
+                    continue;
+                };
+                let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                let result = match ok {
+                    true => Ok(val.get("result").cloned().unwrap_or(Value::Null)),
+                    false => {
+                        let msg = val
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("zenko-webkit RPC error");
+                        Err(ZenkoError::Tool(msg.to_string()))
+                    }
+                };
+                if let Some(tx) = pending_reader.lock().await.remove(&id) {
+                    let _ = tx.send(result);
+                }
+            }
+            let mut map = pending_reader.lock().await;
+            for (_, tx) in map.drain() {
+                let _ = tx.send(Err(ZenkoError::Tool(
+                    "zenko-webkit sidecar disconnected".into(),
+                )));
+            }
+        });
+
+        Ok(Self {
+            mode: spec.mode,
+            sidecar_path,
+            rpc: SidecarRpc {
+                stdin: Mutex::new(stdin),
+                next_id: AtomicU64::new(1),
+                pending,
+                _reader_task: reader_task,
+            },
+            child: Some(child),
+            xvfb,
+        })
+    }
+}
+
+async fn read_stderr_brief(stderr: Option<tokio::process::ChildStderr>) -> String {
+    let Some(err) = stderr else {
+        return String::new();
+    };
+    let mut rdr = BufReader::new(err);
+    let mut buf = String::new();
+    let _ = tokio::time::timeout(Duration::from_millis(600), async {
+        let mut line = String::new();
+        while buf.len() < 800 {
+            line.clear();
+            match rdr.read_line(&mut line).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => buf.push_str(&line),
+            }
+        }
+    })
+    .await;
+    buf.trim().to_string()
+}
+
+async fn spawn_xvfb(width: u32, height: u32) -> Result<(Child, String)> {
+    let xvfb_bin = discover_xvfb_binary().ok_or_else(|| {
+        ZenkoError::Tool(
+            "Headless WebKit2GTK requires `Xvfb` (install `xvfb` / `xorg-server-xvfb`) or use GUI mode / `cdp` backend.".into(),
+        )
+    })?;
+
+    let screen_spec = format!("{}x{}x24", width.max(640), height.max(480));
+    let mut cmd = Command::new(&xvfb_bin);
+    cmd.args([
+        "-displayfd",
+        "1",
+        "-screen",
+        "0",
+        &screen_spec,
+        "-nolisten",
+        "tcp",
+        "-noreset",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ZenkoError::Tool(format!("failed to start Xvfb: {e}")))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ZenkoError::Tool("Xvfb missing stdout displayfd pipe".into()))?;
+
+    let mut lines = BufReader::new(stdout).lines();
+    let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+        .await
+        .map_err(|_| ZenkoError::Tool("Xvfb timed out allocating virtual display".into()))?
+        .map_err(|e| ZenkoError::Tool(format!("Xvfb displayfd read error: {e}")))?
+        .ok_or_else(|| ZenkoError::Tool("Xvfb exited before reporting display number".into()))?;
+
+    let num = line.trim();
+    if num.is_empty() || !num.chars().all(|c| c.is_ascii_digit()) {
+        let _ = child.kill().await;
+        return Err(ZenkoError::Tool(format!(
+            "Xvfb reported invalid display number `{num}`"
+        )));
+    }
+    Ok((child, format!(":{num}")))
+}
+
+#[async_trait]
+impl BrowserBackend for WebKitBackend {
+    fn backend_name(&self) -> &'static str {
+        ZBROWSER_BACKEND_ID_WEBKIT
+    }
+
+    fn mode(&self) -> BrowserDisplayMode {
+        self.mode
+    }
+
+    fn binary_path(&self) -> Option<&str> {
+        self.sidecar_path.to_str()
+    }
+
+    fn cdp_endpoint(&self) -> Option<&str> {
+        None
+    }
+
+    fn is_alive(&mut self) -> bool {
+        match self.child.as_mut() {
+            Some(c) => matches!(c.try_wait(), Ok(None)),
+            None => false,
+        }
+    }
+
+    async fn list_tabs(&mut self) -> Result<Vec<BrowserTabInfo>> {
+        let val = self.rpc.call("list_tabs", json!({}), 8).await?;
+        let tabs = val
+            .get("tabs")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<Vec<BrowserTabInfo>>(v).ok())
+            .unwrap_or_default();
+        Ok(tabs)
+    }
+
+    async fn open_tab(&mut self, url: &str) -> Result<BrowserTabInfo> {
+        let existing = self.list_tabs().await?;
+        if existing.len() >= ZBROWSER_MAX_TABS {
+            return Err(ZenkoError::Tool(format!(
+                "maximum tab limit ({ZBROWSER_MAX_TABS}) reached; close a tab first"
+            )));
+        }
+        let val = self
+            .rpc
+            .call("open_tab", json!({"url": url, "timeout_secs": 25}), 30)
+            .await?;
+        Ok(BrowserTabInfo {
+            id: val
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("wk-tab")
+                .to_string(),
+            index: val
+                .get("index")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(existing.len()),
+            title: val
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            url: val
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or(url)
+                .to_string(),
+            active: true,
+        })
+    }
+
+    async fn switch_tab(&mut self, tab_ref: &str) -> Result<BrowserTabInfo> {
+        let val = self
+            .rpc
+            .call("switch_tab", json!({"tab": tab_ref}), 8)
+            .await?;
+        let tab = val
+            .get("tab")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<BrowserTabInfo>(v).ok())
+            .ok_or_else(|| ZenkoError::Tool("invalid tab payload from zenko-webkit".into()))?;
+        Ok(tab)
+    }
+
+    async fn close_tab(&mut self, tab_ref: Option<&str>) -> Result<Vec<BrowserTabInfo>> {
+        let val = self
+            .rpc
+            .call("close_tab", json!({"tab": tab_ref}), 8)
+            .await?;
+        let tabs = val
+            .get("tabs")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<Vec<BrowserTabInfo>>(v).ok())
+            .unwrap_or_default();
+        Ok(tabs)
+    }
+
+    async fn navigate(&mut self, url: &str, timeout_secs: u64) -> Result<(String, String)> {
+        let val = self
+            .rpc
+            .call(
+                "navigate",
+                json!({"url": url, "timeout_secs": timeout_secs}),
+                timeout_secs + 5,
+            )
+            .await?;
+        let final_url = val
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or(url)
+            .to_string();
+        let title = val
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        Ok((final_url, title))
+    }
+
+    async fn history_delta(&mut self, delta: i32) -> Result<(String, String)> {
+        let val = self
+            .rpc
+            .call("history_delta", json!({"delta": delta}), 20)
+            .await?;
+        let url = val
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let title = val
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        Ok((url, title))
+    }
+
+    async fn reload(&mut self) -> Result<(String, String)> {
+        let val = self.rpc.call("reload", json!({}), 25).await?;
+        let url = val
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let title = val
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        Ok((url, title))
+    }
+
+    async fn set_viewport(&mut self, width: u32, height: u32) -> Result<()> {
+        let _ = self
+            .rpc
+            .call("set_viewport", json!({"width": width, "height": height}), 8)
+            .await?;
+        Ok(())
+    }
+
+    async fn eval_bridge(&mut self, expr: &str, timeout_secs: u64) -> Result<Value> {
+        self.rpc
+            .call("eval_bridge", json!({"expr": expr}), timeout_secs + 3)
+            .await
+    }
+
+    async fn wait_settle_and_url(&mut self, timeout_secs: u64) -> Result<(String, String)> {
+        let val = self
+            .rpc
+            .call(
+                "wait_settle_and_url",
+                json!({"timeout_secs": timeout_secs}),
+                timeout_secs + 5,
+            )
+            .await?;
+        let url = val
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let title = val
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        Ok((url, title))
+    }
+
+    async fn dispatch_key(&mut self, key: &str, modifiers: u8) -> Result<()> {
+        let _ = self
+            .rpc
+            .call(
+                "dispatch_key",
+                json!({"key": key, "modifiers": modifiers}),
+                10,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn capture_png(&mut self, full_page: bool) -> Result<Vec<u8>> {
+        let val = self
+            .rpc
+            .call("capture_png", json!({"full_page": full_page}), 25)
+            .await?;
+        let b64 = val
+            .get("png_base64")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ZenkoError::Tool("zenko-webkit snapshot returned no PNG data".into()))?;
+        base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| ZenkoError::Tool(format!("invalid WebKit PNG base64: {e}")))
+    }
+
+    async fn shutdown(&mut self) -> Result<()> {
+        let _ = self.rpc.call("shutdown", json!({}), 3).await;
+        if let Some(mut child) = self.child.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        if let Some(mut xvfb) = self.xvfb.take() {
+            let _ = xvfb.kill().await;
+            let _ = xvfb.wait().await;
+        }
+        Ok(())
+    }
+}

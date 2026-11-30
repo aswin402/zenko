@@ -3785,6 +3785,35 @@ impl BrowserDisplayMode {
     }
 }
 
+/// Declarative `zbrowser` rendering engine selector (`auto`, `cdp` Chromium, or `webkit` native Linux sidecar).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserBackendKind {
+    #[default]
+    Auto,
+    Cdp,
+    Webkit,
+}
+
+impl BrowserBackendKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Cdp => "cdp",
+            Self::Webkit => "webkit",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" | "default" => Some(Self::Auto),
+            "cdp" | "chromium" | "chrome" | "cdp_chromium" => Some(Self::Cdp),
+            "webkit" | "webkit2gtk" | "gtk" | "lite" | "ultralight" => Some(Self::Webkit),
+            _ => None,
+        }
+    }
+}
+
 /// Declarative action enum for the unified `zbrowser` tool (pure `match` dispatch, zero `if/else`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -3893,6 +3922,10 @@ pub struct BrowserRuntimeStatus {
     pub enabled: bool,
     pub running: bool,
     pub backend: String,
+    #[serde(default)]
+    pub configured_backend: String,
+    #[serde(default)]
+    pub available_backends: Vec<String>,
     pub mode: BrowserDisplayMode,
     pub profile: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

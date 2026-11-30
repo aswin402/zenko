@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.65] - 2026-11-30
+
+Introduced **Phase 3 of ZBrowser (`zenko-webkit`)** — an ultra-light native Linux WebKit2GTK-4.1 sidecar binary behind `BrowserBackend` with dynamic `dlopen` bindings (zero new external crate dependencies, zero compile-time GTK/WebKit headers required), framed NDJSON stdio RPC, private `Xvfb -displayfd 1` headless framebuffer isolation, persistent SQLite cookies, and seamless live `cdp` ↔ `webkit` switching.
+
+### Added
+- **New `crates/zenko-webkit/` Sidecar Crate (`ffi.rs`, `protocol.rs`, `engine.rs`, `main.rs`):**
+  - Built a standalone native Rust binary (`zenko-webkit`) using runtime `dlopen`/`dlsym` bindings to `libwebkit2gtk-4.1`, `libjavascriptcoregtk-4.1`, `libgtk-3`, `libgdk-3`, `libcairo`, `libglib-2.0`, and `libgobject-2.0` so Zenko compiles cleanly across all OSes/CI environments without `-dev` packages or `gtk-rs` crate bloat.
+  - Implemented an event-driven GTK3 + WebKit2GTK-4.1 multi-tab `GtkNotebook` engine communicating over strict 1-line NDJSON stdio pipes (zero open TCP ports), with persistent per-profile `WebKitWebsiteDataManager` + SQLite cookies, automatic `bridge.js` user-script injection at document start, native `webkit_web_view_call_async_javascript_function` Promise resolution, deterministic `load-changed` (`WEBKIT_LOAD_STARTED` → `WEBKIT_LOAD_FINISHED`) navigation waiters, and in-memory Cairo PNG viewport & full-document snapshots.
+  - Added `--check` self-verification flag and clean EOF/`shutdown` exit via `gtk_main_quit()`.
+- **Multi-Engine `WebKitBackend`, Discovery & Live Switching (`crates/zenko-browser/src/{webkit,discovery,lib}.rs`, `crates/zenko-core/src/{constants,types,config}.rs`):**
+  - Added `BrowserBackendKind` (`auto`, `cdp`, `webkit`), `[browser].backend` config field, `configured_backend` / `available_backends` runtime status metadata, and declarative `.so`/sidecar/`Xvfb` discovery.
+  - Implemented `WebKitBackend` behind `BrowserBackend` with atomic `Xvfb -displayfd 1` virtual framebuffer isolation in headless mode (`GDK_BACKEND=x11`, `GDK_GL=disable`, `WEBKIT_DISABLE_COMPOSITING_MODE=1`, `WEBKIT_DISABLE_DMABUF_RENDERER=1`, `kill_on_drop`), preserving open HTTP(S) tab URLs across both `headless` ↔ `gui` and `cdp` ↔ `webkit` transitions.
+  - Extended navigation-on-click context-reset recovery to catch WebKitGTK 2.52 `"completion handler no longer reachable"` / `"frame load interrupted"` errors seamlessly.
+- **Tool Schema, Build Script & WebUI Controls (`crates/zenko-tools/src/browser_tool.rs`, `crates/zenko-webui/src/api/mcp_lsp.rs`, `webui/src/components/views/SetupView.tsx`, `scripts/build.sh`):**
+  - Exposed optional `backend` (`auto` | `cdp` | `webkit`) on `zbrowser(action="open")`, `PUT /api/browser/config`, `POST /api/browser/action`, and the WebUI Settings **ZBrowser** card with live engine & ready-backends indicators.
+  - Updated `scripts/build.sh` (`build`, `release`, `dev`) to compile `zenko-webkit` alongside `zenko` automatically.
+
 ## [0.0.64] - 2026-11-30
 
 Introduced **ZBrowser (`zbrowser`)** — Zenko's native 100%-Rust, dual-mode (Headless + GUI + Attach) autonomous agent browser powered by a pure-Rust Chrome DevTools Protocol (CDP) client, an embedded zero-regex semantic DOM bridge (`bridge.js`), event-driven idle auto-hibernation to `0 MB RAM`, automatic JS-SPA escalation from `zsearch`, and live WebUI controls.

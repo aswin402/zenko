@@ -305,6 +305,7 @@ pub async fn api_browser_status(State(state): State<WebState>) -> Response {
         "status": status,
         "config": config,
         "modes": zenko_core::ZBROWSER_DISPLAY_MODES,
+        "backends": zenko_core::ZBROWSER_BACKENDS,
     }))
     .into_response()
 }
@@ -312,6 +313,7 @@ pub async fn api_browser_status(State(state): State<WebState>) -> Response {
 #[derive(Deserialize)]
 pub struct UpdateBrowserConfigReq {
     pub enabled: Option<bool>,
+    pub backend: Option<String>,
     pub default_mode: Option<String>,
     pub binary_path: Option<String>,
     pub cdp_url: Option<String>,
@@ -326,6 +328,15 @@ pub async fn api_update_browser_config(
     State(state): State<WebState>,
     Json(req): Json<UpdateBrowserConfigReq>,
 ) -> Response {
+    if let Some(ref b) = req.backend
+        && zenko_core::BrowserBackendKind::parse(b).is_none()
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": format!("Invalid browser backend `{b}` (expected auto, cdp, or webkit)")})),
+        )
+            .into_response();
+    }
     if let Some(ref m) = req.default_mode
         && zenko_core::BrowserDisplayMode::parse(m).is_none()
     {
@@ -338,6 +349,13 @@ pub async fn api_update_browser_config(
     match state.runtime.update_config(|cfg| {
         if let Some(v) = req.enabled {
             cfg.browser.enabled = v;
+        }
+        if let Some(b) = req
+            .backend
+            .as_deref()
+            .and_then(zenko_core::BrowserBackendKind::parse)
+        {
+            cfg.browser.backend = b.as_str().to_string();
         }
         if let Some(m) = req
             .default_mode
@@ -410,10 +428,22 @@ pub async fn api_browser_control(
         "close" | "stop" => state.runtime.browser.close().await.map(|closed| {
             json!({"ok": true, "closed": closed})
         }),
+        "webkit" | "webkit2gtk" => state
+            .runtime
+            .browser
+            .set_backend(zenko_core::BrowserBackendKind::Webkit)
+            .await
+            .map(|st| json!({"ok": true, "status": st})),
+        "cdp" | "chromium" => state
+            .runtime
+            .browser
+            .set_backend(zenko_core::BrowserBackendKind::Cdp)
+            .await
+            .map(|st| json!({"ok": true, "status": st})),
         other => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": format!("Unsupported browser control action `{other}` (expected show, hide, or close)")})),
+                Json(json!({"error": format!("Unsupported browser control action `{other}` (expected show, hide, close, cdp, or webkit)")})),
             )
                 .into_response();
         }

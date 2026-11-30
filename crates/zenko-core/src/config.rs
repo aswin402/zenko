@@ -892,6 +892,9 @@ fn default_zsearch_default_category() -> String {
 pub struct BrowserConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// `auto` | `cdp` | `webkit`
+    #[serde(default = "default_browser_backend")]
+    pub backend: String,
     /// `headless` | `gui` | `attach`
     #[serde(default = "default_browser_mode")]
     pub default_mode: String,
@@ -922,6 +925,7 @@ impl Default for BrowserConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            backend: default_browser_backend(),
             default_mode: default_browser_mode(),
             binary_path: String::new(),
             cdp_url: String::new(),
@@ -937,6 +941,9 @@ impl Default for BrowserConfig {
     }
 }
 
+fn default_browser_backend() -> String {
+    ZBROWSER_DEFAULT_BACKEND.to_string()
+}
 fn default_browser_mode() -> String {
     ZBROWSER_DEFAULT_MODE.to_string()
 }

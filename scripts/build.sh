@@ -162,18 +162,21 @@ case "${cmd}" in
   build)
     preflight_disk_guard
     build_webui
-    cargo_run build "$@"
+    cargo_run build -p zenko-cli -p zenko-webkit "$@"
     sweep_stale_artifacts
     ;;
   --release|release)
     preflight_disk_guard
     build_webui
-    cargo_run build --release "$@"
+    cargo_run build --release -p zenko-cli -p zenko-webkit "$@"
     # Reclaim debug artifacts after producing a release build to keep storage minimal.
     rm -rf "${TARGET_DIR}/debug" 2>/dev/null || true
     sweep_stale_artifacts
     if [[ -f "${TARGET_DIR}/release/zenko" ]]; then
       echo "[zenko-build] Release binary: ${TARGET_DIR}/release/zenko ($(du -sh "${TARGET_DIR}/release/zenko" | awk '{print $1}'))"
+    fi
+    if [[ -f "${TARGET_DIR}/release/zenko-webkit" ]]; then
+      echo "[zenko-build] Sidecar binary: ${TARGET_DIR}/release/zenko-webkit ($(du -sh "${TARGET_DIR}/release/zenko-webkit" | awk '{print $1}'))"
     fi
     ;;
   dev)
@@ -181,7 +184,7 @@ case "${cmd}" in
     if [[ ! -f "${ROOT_DIR}/webui/dist/index.html" ]]; then
       build_webui
     fi
-    cargo_run build -p zenko-cli --bin zenko
+    cargo_run build -p zenko-cli -p zenko-webkit
     exec "${TARGET_DIR}/debug/zenko" web "$@"
     ;;
   setup)
