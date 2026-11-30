@@ -1,5 +1,5 @@
 (() => {
-  if (window.__zbrowser && window.__zbrowser.__v === 2) return;
+  if (window.__zbrowser && window.__zbrowser.__v === 3) return;
 
   const MAX_RING = 60;
   const NOISE_TOKENS = [
@@ -1050,11 +1050,76 @@
     };
   }
 
+  function inspectAction(opts = {}) {
+    const el = resolveElement(opts);
+    if (!el) return { ok: false, error: 'Element not found for inspect target' };
+    if (opts.scrollIntoView) {
+      try {
+        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      } catch (_) {}
+    }
+    const r = el.getBoundingClientRect();
+    const cx = Math.round((r.left + r.width / 2) * 10) / 10;
+    const cy = Math.round((r.top + r.height / 2) * 10) / 10;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 840;
+    const inViewport = r.bottom >= 0 && r.top <= vh && r.right >= 0 && r.left <= vw;
+    const st = window.getComputedStyle(el);
+    let occluded = false;
+    let occludedBy = '';
+    if (inViewport && r.width >= 1 && r.height >= 1) {
+      const topEl = document.elementFromPoint(cx, cy);
+      if (topEl && topEl !== el && !el.contains(topEl) && !topEl.contains(el)) {
+        occluded = true;
+        const tid = topEl.id ? '#' + topEl.id : '';
+        const tcls = typeof topEl.className === 'string' && topEl.className.trim()
+          ? '.' + collapseSpaces(topEl.className).trim().split(' ').slice(0, 2).join('.')
+          : '';
+        occludedBy = topEl.tagName.toLowerCase() + tid + tcls;
+        const tlbl = cleanText(elementLabel(topEl), 50);
+        if (tlbl) occludedBy += ' "' + tlbl + '"';
+      }
+    }
+    return {
+      ok: true,
+      ref: getStableRef(el),
+      tag: el.tagName.toLowerCase(),
+      role: elementRole(el),
+      label: cleanText(elementLabel(el), 110),
+      rect: {
+        x: Math.round(r.left * 10) / 10,
+        y: Math.round(r.top * 10) / 10,
+        width: Math.round(r.width * 10) / 10,
+        height: Math.round(r.height * 10) / 10,
+        center_x: cx,
+        center_y: cy,
+        in_viewport: inViewport,
+      },
+      styles: st ? {
+        display: st.display,
+        visibility: st.visibility,
+        opacity: st.opacity,
+        pointer_events: st.pointerEvents,
+        position: st.position,
+        z_index: st.zIndex,
+        overflow: st.overflow,
+        color: st.color,
+        background_color: st.backgroundColor,
+        font_size: st.fontSize,
+      } : {},
+      disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+      occluded,
+      occluded_by: occludedBy,
+      url: location.href,
+    };
+  }
+
   window.__zbrowser = {
-    __v: 2,
+    __v: 3,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,
+    inspect: inspectAction,
     click: clickAction,
     hover: hoverAction,
     tagUploadTarget,

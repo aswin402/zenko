@@ -1,12 +1,16 @@
 //! Declarative Chromium / Chrome / Brave / Edge / Playwright binary discovery (zero hardcoding).
 //! Prefers ultra-lean `chrome-headless-shell` in `Headless` mode and full GUI Chromium in `Gui` mode.
 
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use zenko_core::{
     BrowserConfig, BrowserDisplayMode, ZBROWSER_BACKEND_CDP, ZBROWSER_BACKEND_LIGHTPANDA,
-    ZBROWSER_BACKEND_WEBKIT, ZBROWSER_CHROMIUM_BINARIES, ZBROWSER_CHROMIUM_MACOS_PATHS,
-    ZBROWSER_LIGHTPANDA_BINARIES, ZBROWSER_PLAYWRIGHT_CACHE_REL, ZBROWSER_WEBKIT_SIDECAR_BINARY,
-    ZBROWSER_WEBKIT_SO_CANDIDATES, ZBROWSER_XVFB_BINARY, expand_tilde,
+    ZBROWSER_BACKEND_MOLI, ZBROWSER_BACKEND_WEBKIT, ZBROWSER_CHROMIUM_BINARIES,
+    ZBROWSER_CHROMIUM_MACOS_PATHS, ZBROWSER_DEVTOOLS_ACTIVE_PORT_DIRS,
+    ZBROWSER_LIGHTPANDA_BINARIES, ZBROWSER_MOLI_BINARIES, ZBROWSER_PLAYWRIGHT_CACHE_REL,
+    ZBROWSER_WEBKIT_SIDECAR_BINARY, ZBROWSER_WEBKIT_SO_CANDIDATES, ZBROWSER_XVFB_BINARY,
+    expand_tilde,
 };
 
 #[derive(Debug, Clone)]
@@ -212,6 +216,28 @@ pub fn is_webkit_lib_installed() -> bool {
     false
 }
 
+/// Discovers the Rust structure-first `moli` headless browser binary on `PATH`, `~/.local/bin`, or `~/.cargo/bin`.
+pub fn discover_moli_binary() -> Option<PathBuf> {
+    for bin in ZBROWSER_MOLI_BINARIES {
+        if let Some(p) = find_in_path(bin) {
+            return Some(p);
+        }
+        if let Some(home) = dirs::home_dir() {
+            for rel in [".local/bin", ".cargo/bin"] {
+                let cand = home.join(rel).join(bin);
+                if is_executable_file(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+        let usr_local = PathBuf::from("/usr/local/bin").join(bin);
+        if is_executable_file(&usr_local) {
+            return Some(usr_local);
+        }
+    }
+    None
+}
+
 /// Discovers the ultra-fast zero-paint `lightpanda` binary on `PATH` or `~/.local/bin`.
 pub fn discover_lightpanda_binary() -> Option<PathBuf> {
     for bin in ZBROWSER_LIGHTPANDA_BINARIES {
@@ -232,13 +258,43 @@ pub fn discover_lightpanda_binary() -> Option<PathBuf> {
     None
 }
 
-/// Reports which rendering engines are ready on the current machine (`lightpanda`, `cdp`, `webkit`).
+/// Auto-discovers a live local Chrome/Chromium/Brave/Edge remote-debugging port from
+/// `DevToolsActivePort` files (BYOC / `attach` mode without manual URL configuration).
+pub fn discover_running_cdp_endpoint() -> Option<String> {
+    let home = dirs::home_dir()?;
+    for rel in ZBROWSER_DEVTOOLS_ACTIVE_PORT_DIRS {
+        let port_file = home.join(rel).join("DevToolsActivePort");
+        let Ok(raw) = std::fs::read_to_string(&port_file) else {
+            continue;
+        };
+        let Some(port) = raw
+            .lines()
+            .next()
+            .and_then(|l| l.trim().parse::<u16>().ok())
+            .filter(|&p| p > 0)
+        else {
+            continue;
+        };
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok() {
+            return Some(format!("http://127.0.0.1:{port}"));
+        }
+    }
+    None
+}
+
+/// Reports which rendering engines are ready on the current machine (`moli`, `lightpanda`, `cdp`, `webkit`).
 pub fn discover_available_backends(cfg: &BrowserConfig, mode: BrowserDisplayMode) -> Vec<String> {
     let mut out = Vec::new();
+    if discover_moli_binary().is_some() {
+        out.push(ZBROWSER_BACKEND_MOLI.to_string());
+    }
     if discover_lightpanda_binary().is_some() {
         out.push(ZBROWSER_BACKEND_LIGHTPANDA.to_string());
     }
-    if !cfg.cdp_url.trim().is_empty() || discover_chromium_binary(&cfg.binary_path, mode).is_some()
+    if !cfg.cdp_url.trim().is_empty()
+        || discover_running_cdp_endpoint().is_some()
+        || discover_chromium_binary(&cfg.binary_path, mode).is_some()
     {
         out.push(ZBROWSER_BACKEND_CDP.to_string());
     }

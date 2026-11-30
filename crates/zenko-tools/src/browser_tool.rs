@@ -13,8 +13,8 @@ use zenko_core::{
     HUB_SUBDIR_MEDIA_IMAGES, ResourceLockKey, Result, RiskLevel, TOOL_ZBROWSER, Tool,
     ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet,
     ToolSpec, WebExtractFormat, ZBROWSER_ALL_ACTIONS, ZBROWSER_BACKENDS, ZBROWSER_COOKIE_OPS,
-    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DISPLAY_MODES, ZCRAWL_EXTRACT_FORMATS,
-    ZenkoError,
+    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DIALOG_OPS, ZBROWSER_DISPLAY_MODES,
+    ZBROWSER_MOUSE_BUTTONS, ZCRAWL_EXTRACT_FORMATS, ZenkoError,
 };
 
 pub struct ZBrowserTool {
@@ -51,23 +51,42 @@ impl Tool for ZBrowserTool {
             ("action", json!({ "type": "string", "enum": ZBROWSER_ALL_ACTIONS, "description": "Browser operation to execute." })),
             ("url", json!({ "type": "string", "description": "HTTP/HTTPS URL for `open` or `navigate`." })),
             ("mode", json!({ "type": "string", "enum": ZBROWSER_DISPLAY_MODES, "description": "Display mode for `open` (`headless`, `gui`, `attach`)." })),
-            ("backend", json!({ "type": "string", "enum": ZBROWSER_BACKENDS, "description": "Rendering engine override for `open` (`auto`, `lightpanda` zero-paint CDP, `cdp` Chromium, or `webkit` ultra-light Linux WebKit2GTK sidecar)." })),
+            ("backend", json!({ "type": "string", "enum": ZBROWSER_BACKENDS, "description": "Rendering engine override for `open` (`auto`, `moli` Rust structure-first CDP, `lightpanda` zero-paint CDP, `cdp` Chromium, or `webkit` ultra-light Linux WebKit2GTK sidecar)." })),
             ("profile", json!({ "type": "string", "description": "Optional persistent profile slug (default `default`)." })),
             ("workspace", json!({ "type": "string", "description": "Optional tab workspace namespace (defaults to current session/subagent ID so parallel agents do not clobber tabs)." })),
-            ("cdp_url", json!({ "type": "string", "description": "Optional CDP HTTP endpoint for `attach` mode (e.g. `http://127.0.0.1:9222`)." })),
+            ("isolated", json!({ "type": "boolean", "description": "Open a cookie/storage-isolated BrowserContext Space tab during `navigate` (inside the same browser process)." })),
+            ("cdp_url", json!({ "type": "string", "description": "Optional CDP HTTP endpoint for `attach` mode (auto-discovers live Chrome/Brave `DevToolsActivePort` when omitted)." })),
             ("new_tab", json!({ "type": "boolean", "description": "Open URL in a new tab during `navigate`." })),
             ("tab", json!({ "type": "string", "description": "Tab index, targetId, or URL substring for `switch_tab` / `close_tab`." })),
             ("min_idle_secs", json!({ "type": "integer", "description": "Minimum idle seconds before suspending background tabs during `suspend_idle` (default 0 suspends all inactive HTTP tabs immediately)." })),
-            ("ref", json!({ "type": "string", "description": "Stable element ref (e.g. `e1` or `@e1`) from `tree` for `click`/`hover`/`type`/`select`/`scroll`/`upload_file`." })),
-            ("index", json!({ "type": "integer", "description": "Element index `[N]` from `tree` for `click`/`hover`/`type`/`select`/`scroll`/`upload_file`." })),
+            ("ref", json!({ "type": "string", "description": "Stable element ref (e.g. `e1` or `@e1`) from `tree` for `click`/`hover`/`inspect`/`type`/`select`/`scroll`/`upload_file`." })),
+            ("index", json!({ "type": "integer", "description": "Element index `[N]` from `tree` for `click`/`hover`/`inspect`/`type`/`select`/`scroll`/`upload_file`." })),
             ("selector", json!({ "type": "string", "description": "Optional CSS selector fallback." })),
-            ("text", json!({ "type": "string", "description": "Text to type, match for `click`/`hover`/`wait_for`, or search." })),
+            ("x", json!({ "type": "number", "description": "Viewport X coordinate for compositor-level `click` (pierces cross-origin iframes/canvas) or `drag_drop` start." })),
+            ("y", json!({ "type": "number", "description": "Viewport Y coordinate for compositor-level `click` or `drag_drop` start." })),
+            ("to_x", json!({ "type": "number", "description": "Destination viewport X coordinate for `drag_drop`." })),
+            ("to_y", json!({ "type": "number", "description": "Destination viewport Y coordinate for `drag_drop`." })),
+            ("from_ref", json!({ "type": "string", "description": "Source element ref (`@eN`) for `drag_drop`." })),
+            ("from_index", json!({ "type": "integer", "description": "Source element index `[N]` for `drag_drop`." })),
+            ("from_selector", json!({ "type": "string", "description": "Source CSS selector for `drag_drop`." })),
+            ("to_ref", json!({ "type": "string", "description": "Destination element ref (`@eN`) for `drag_drop`." })),
+            ("to_index", json!({ "type": "integer", "description": "Destination element index `[N]` for `drag_drop`." })),
+            ("to_selector", json!({ "type": "string", "description": "Destination CSS selector for `drag_drop`." })),
+            ("steps", json!({ "type": "integer", "description": "Interpolation steps for `drag_drop` (2..30, default 10)." })),
+            ("button", json!({ "type": "string", "enum": ZBROWSER_MOUSE_BUTTONS, "description": "Mouse button for compositor `click` (`left`, `right`, `middle`)." })),
+            ("double_click", json!({ "type": "boolean", "description": "Dispatch a double-click via compositor mouse events." })),
+            ("compositor", json!({ "type": "boolean", "description": "Force CDP compositor mouse click at element center (pierces cross-origin iframes/closed Shadow DOM)." })),
+            ("text", json!({ "type": "string", "description": "Text to type, match for `click`/`hover`/`inspect`/`wait_for`, or search." })),
             ("label", json!({ "type": "string", "description": "Accessible label or select option label." })),
             ("value", json!({ "type": "string", "description": "Option value for `select`." })),
             ("fields", json!({ "type": "array", "description": "Batch fields for `fill_form`: `[{\"ref\"|\"index\"|\"selector\"|\"label\", \"value\"}]`.", "items": { "type": "object" } })),
             ("file_paths", json!({ "type": "array", "description": "Workspace or `hub:` jailed file path(s) to attach for `upload_file`.", "items": { "type": "string" } })),
             ("cookie_op", json!({ "type": "string", "enum": ZBROWSER_COOKIE_OPS, "description": "Cookie operation for `cookies`: `list` (default, sensitive tokens redacted) or `clear`." })),
             ("reveal", json!({ "type": "boolean", "description": "Reveal sensitive cookie values during `cookies(list)` (default false; Vault secrets are always scrubbed)." })),
+            ("dialog_op", json!({ "type": "string", "enum": ZBROWSER_DIALOG_OPS, "description": "JavaScript dialog operation for `dialog`: `status` (default), `accept`, or `dismiss`." })),
+            ("prompt_text", json!({ "type": "string", "description": "Optional text to submit when accepting a JavaScript `prompt()` dialog." })),
+            ("cdp_method", json!({ "type": "string", "description": "Raw DevTools `Domain.method` for `cdp` escape hatch (e.g. `Emulation.setTimezoneOverride`, `Accessibility.getFullAXTree`)." })),
+            ("cdp_params", json!({ "type": "object", "description": "Optional JSON params object for raw `cdp` escape hatch." })),
             ("clear", json!({ "type": "boolean", "description": "Clear input before typing (default true)." })),
             ("submit", json!({ "type": "boolean", "description": "Submit form / press Enter after `type` or `fill_form`." })),
             ("confirm_sensitive", json!({ "type": "boolean", "description": "Set true ONLY after explicit user confirmation for checkout/payment/delete actions." })),
@@ -96,7 +115,7 @@ impl Tool for ZBrowserTool {
         }
         ToolSpec {
             name: TOOL_ZBROWSER.into(),
-            description: "Unified native Rust agent browser (`headless`, `gui`, or `attach`; 3-tier engines: `auto`, `lightpanda` zero-paint CDP, `cdp` Chromium, or `webkit` native Linux WebKit2GTK sidecar; lazy-started & auto-hibernates to 0 MB when idle). Supports stable `@e1` element refs (`tree` with `diff`/`query`/`role`), live Markdown & structured JSON-LD/OpenGraph/table extraction (`extract`), framework-safe `click`/`hover`/`type`/`fill_form`/`select`/`upload_file`/`scroll`/`press_key` returning inline `ui_diff`, deterministic `wait_for`, per-workspace multi-tab isolation + idle background tab suspension (`suspend_idle`), `network`/`console`/`cookies` inspection, Set-of-Mark `screenshot`, `pdf` export to `hub:artifacts/`, and live Headless<->GUI switching (`show`/`hide`).".into(),
+            description: "Unified native Rust agent browser (`headless`, `gui`, or `attach` with auto `DevToolsActivePort` discovery; 4-tier engines: `auto`, `moli` Rust structure-first CDP, `lightpanda` zero-paint CDP, `cdp` Chromium, or `webkit` native Linux WebKit2GTK sidecar; lazy-started & auto-hibernates to 0 MB when idle). Supports stable `@e1` element refs (`tree` with `diff`/`query`/`role`), DOM/CSS geometry & occlusion `inspect`, live Markdown & structured JSON-LD/OpenGraph/table `extract`, framework-safe & compositor-level `click`/`hover`/`drag_drop`/`type`/`fill_form`/`select`/`upload_file`/`scroll`/`press_key` returning inline `ui_diff`, JS `dialog` (`alert`/`confirm`/`prompt`), jailed `downloads` (`hub:artifacts/downloads/`), isolated BrowserContext Spaces (`isolated=true`), idle background tab suspension (`suspend_idle`), `network`/`console`/`cookies`, Set-of-Mark `screenshot`, `pdf` export (`hub:artifacts/`), safe raw `cdp` overrides, and live Headless<->GUI switching (`show`/`hide`).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": Value::Object(props),
@@ -160,19 +179,25 @@ impl ZBrowserTool {
                     Some(mb) => format!("{mb} MB RSS"),
                     None => "n/a".to_string(),
                 };
+                let dialog_note = match st.pending_dialog.as_ref() {
+                    Some(d) => format!(", pending_dialog={}(\"{}\")", d.dialog_type, d.message),
+                    None => String::new(),
+                };
                 let state_str = match st.running {
                     true => format!(
-                        "running (backend={}, mode={}, profile={}, ram={}, tabs={} [{} suspended], workspaces=[{}], idle={}s/{}s, available=[{}])",
+                        "running (backend={}, mode={}, profile={}, ram={}, tabs={} [{} suspended], downloads={}, workspaces=[{}], idle={}s/{}s, available=[{}]{})",
                         st.backend,
                         st.mode.as_str(),
                         st.profile,
                         rss_str,
                         st.tab_count,
                         st.suspended_tab_count,
+                        st.downloads_count,
                         st.workspaces.join(","),
                         st.idle_secs,
                         st.idle_timeout_secs,
-                        avail
+                        avail,
+                        dialog_note
                     ),
                     false => format!(
                         "hibernated/0 MB RAM (backend={}, configured={}, default_mode={}, available=[{}], binary={})",
@@ -251,7 +276,9 @@ impl ZBrowserTool {
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| ZenkoError::Tool("`navigate` requires `url`".into()))?;
                 let new_tab = args.get("new_tab").and_then(Value::as_bool).unwrap_or(false);
-                let (final_url, title, tab) = self.manager.navigate(url, new_tab, ws).await?;
+                let isolated = args.get("isolated").and_then(Value::as_bool).unwrap_or(false);
+                let (final_url, title, tab) =
+                    self.manager.navigate(url, new_tab, ws, isolated).await?;
                 let tree = self
                     .manager
                     .call_bridge_method(
@@ -267,8 +294,12 @@ impl ZBrowserTool {
                     .and_then(|v| v.get("text"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                let iso_tag = match tab.isolated {
+                    true => " [isolated Space]",
+                    false => "",
+                };
                 let mut out = ToolOutput::ok(format!(
-                    "Navigated tab #{} [ws={}] -> {} ({})\n\n{}",
+                    "Navigated tab #{} [ws={}]{iso_tag} -> {} ({})\n\n{}",
                     tab.index, tab.workspace, final_url, title, tree_text
                 ));
                 out.metadata = Some(json!({"tab": tab, "url": final_url, "title": title}));
@@ -295,12 +326,16 @@ impl ZBrowserTool {
                             true => "*",
                             false => " ",
                         };
+                        let iso = match t.isolated {
+                            true => " [isolated]",
+                            false => "",
+                        };
                         let susp = match t.suspended {
                             true => " [suspended]",
                             false => "",
                         };
                         format!(
-                            "{mark} [{}] [ws={}]{susp} {} — {} (id={})",
+                            "{mark} [{}] [ws={}]{iso}{susp} {} — {} (id={})",
                             t.index, t.workspace, t.title, t.url, t.id
                         )
                     })
@@ -435,6 +470,25 @@ impl ZBrowserTool {
                 });
                 Ok(out)
             }
+            BrowserAction::Inspect => {
+                let payload = json!({
+                    "ref": args.get("ref").and_then(Value::as_str),
+                    "index": args.get("index").and_then(Value::as_u64),
+                    "selector": args.get("selector").and_then(Value::as_str),
+                    "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
+                });
+                let val = self
+                    .manager
+                    .call_bridge_method("inspect", payload, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ws)
+                    .await?;
+                if val.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Ok(format_action_receipt("Inspect", val));
+                }
+                let rendered = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
+                let mut out = ToolOutput::ok(rendered);
+                out.metadata = Some(val);
+                Ok(out)
+            }
             BrowserAction::Click => {
                 let confirm = args
                     .get("confirm_sensitive")
@@ -451,16 +505,57 @@ impl ZBrowserTool {
                         "Blocked potentially irreversible click target `{txt}` — ask the user for confirmation via `ask_user` first, then retry with `confirm_sensitive: true`."
                     )));
                 }
-                let payload = json!({
-                    "ref": args.get("ref").and_then(Value::as_str),
-                    "index": args.get("index").and_then(Value::as_u64),
-                    "selector": args.get("selector").and_then(Value::as_str),
-                    "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
-                });
-                let val = self
-                    .manager
-                    .call_bridge_method("click", payload, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ws)
-                    .await?;
+                let button = args
+                    .get("button")
+                    .and_then(Value::as_str)
+                    .unwrap_or("left");
+                let click_count = match args.get("double_click").and_then(Value::as_bool).unwrap_or(false) {
+                    true => 2,
+                    false => 1,
+                };
+                let force_compositor = args
+                    .get("compositor")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || click_count > 1
+                    || !button.eq_ignore_ascii_case("left");
+                let val = match (
+                    args.get("x").and_then(Value::as_f64),
+                    args.get("y").and_then(Value::as_f64),
+                ) {
+                    (Some(x), Some(y)) => {
+                        self.manager
+                            .click_compositor(x, y, button, click_count, ws)
+                            .await?
+                    }
+                    _ if force_compositor => {
+                        let target = json!({
+                            "ref": args.get("ref").and_then(Value::as_str),
+                            "index": args.get("index").and_then(Value::as_u64),
+                            "selector": args.get("selector").and_then(Value::as_str),
+                            "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
+                        });
+                        self.manager
+                            .click_element_compositor(target, button, click_count, ws)
+                            .await?
+                    }
+                    _ => {
+                        let payload = json!({
+                            "ref": args.get("ref").and_then(Value::as_str),
+                            "index": args.get("index").and_then(Value::as_u64),
+                            "selector": args.get("selector").and_then(Value::as_str),
+                            "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
+                        });
+                        self.manager
+                            .call_bridge_method(
+                                "click",
+                                payload,
+                                ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                                ws,
+                            )
+                            .await?
+                    }
+                };
                 Ok(format_action_receipt("Click", val))
             }
             BrowserAction::Hover => {
@@ -475,6 +570,42 @@ impl ZBrowserTool {
                     .call_bridge_method("hover", payload, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ws)
                     .await?;
                 Ok(format_action_receipt("Hover", val))
+            }
+            BrowserAction::DragDrop => {
+                let from_xy = match (
+                    args.get("x").and_then(Value::as_f64),
+                    args.get("y").and_then(Value::as_f64),
+                ) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    _ => None,
+                };
+                let to_xy = match (
+                    args.get("to_x").and_then(Value::as_f64),
+                    args.get("to_y").and_then(Value::as_f64),
+                ) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    _ => None,
+                };
+                let from_target = json!({
+                    "ref": args.get("from_ref").or_else(|| args.get("ref")).and_then(Value::as_str),
+                    "index": args.get("from_index").or_else(|| args.get("index")).and_then(Value::as_u64),
+                    "selector": args.get("from_selector").or_else(|| args.get("selector")).and_then(Value::as_str),
+                });
+                let to_target = json!({
+                    "ref": args.get("to_ref").and_then(Value::as_str),
+                    "index": args.get("to_index").and_then(Value::as_u64),
+                    "selector": args.get("to_selector").and_then(Value::as_str),
+                });
+                let steps = args
+                    .get("steps")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(10)
+                    .clamp(2, 30) as u8;
+                let val = self
+                    .manager
+                    .drag_drop(from_target, from_xy, to_target, to_xy, steps, ws)
+                    .await?;
+                Ok(format_action_receipt("DragDrop", val))
             }
             BrowserAction::Type => {
                 let text = args
@@ -632,6 +763,60 @@ impl ZBrowserTool {
                     false => ToolOutput::err(format!("Condition timed out after {ms}ms (url={url}).")),
                 };
                 out.metadata = Some(val);
+                Ok(out)
+            }
+            BrowserAction::Dialog => {
+                let op = args
+                    .get("dialog_op")
+                    .and_then(Value::as_str)
+                    .unwrap_or("status");
+                let prompt_text = args.get("prompt_text").and_then(Value::as_str);
+                let val = self.manager.dialog(op, prompt_text, ws).await?;
+                let rendered = match val.get("op").and_then(Value::as_str) {
+                    Some("accept") => "Accepted JavaScript dialog.".to_string(),
+                    Some("dismiss") => "Dismissed JavaScript dialog.".to_string(),
+                    _ => match val.get("pending").filter(|v| !v.is_null()) {
+                        Some(d) => format!(
+                            "Active JS dialog: type={}, message=\"{}\"",
+                            d.get("dialog_type").and_then(Value::as_str).unwrap_or("alert"),
+                            d.get("message").and_then(Value::as_str).unwrap_or("")
+                        ),
+                        None => "No active JavaScript dialog.".to_string(),
+                    },
+                };
+                let mut out = ToolOutput::ok(rendered);
+                out.metadata = Some(val);
+                Ok(out)
+            }
+            BrowserAction::Downloads => {
+                let list = self.manager.downloads().await?;
+                if list.is_empty() {
+                    let mut out = ToolOutput::ok(
+                        "Downloads (0): no browser downloads captured yet (saved downloads land in `hub:artifacts/downloads/`).",
+                    );
+                    out.metadata = Some(json!({"downloads": []}));
+                    return Ok(out);
+                }
+                let lines: Vec<String> = list
+                    .iter()
+                    .map(|d| {
+                        let path_part = d
+                            .hub_path
+                            .as_deref()
+                            .or(d.saved_path.as_deref())
+                            .unwrap_or("pending");
+                        format!(
+                            "- [{}] {} ({} bytes) -> `{}` ({})",
+                            d.state, d.filename, d.received_bytes, path_part, d.url
+                        )
+                    })
+                    .collect();
+                let mut out = ToolOutput::ok(format!(
+                    "Downloads ({}):\n{}",
+                    list.len(),
+                    lines.join("\n")
+                ));
+                out.metadata = serde_json::to_value(&list).ok();
                 Ok(out)
             }
             BrowserAction::Network => {
@@ -826,6 +1011,34 @@ impl ZBrowserTool {
                 out.metadata = Some(val);
                 Ok(out)
             }
+            BrowserAction::Cdp => {
+                let method = args
+                    .get("cdp_method")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool(
+                            "`cdp` requires `cdp_method` (e.g. `Emulation.setTimezoneOverride`)"
+                                .into(),
+                        )
+                    })?;
+                let params = args
+                    .get("cdp_params")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let val = self.manager.raw_cdp(method, params, ws).await?;
+                let mut rendered =
+                    serde_json::to_string_pretty(&val).unwrap_or_else(|_| "null".into());
+                if rendered.len() > max_chars {
+                    let cut = rendered.floor_char_boundary(max_chars.saturating_sub(1));
+                    rendered.truncate(cut);
+                    rendered.push('…');
+                }
+                let mut out = ToolOutput::ok(format!("CDP `{method}` result:\n{rendered}"));
+                out.metadata = Some(val);
+                Ok(out)
+            }
             BrowserAction::Close => {
                 let closed = self.manager.close().await?;
                 Ok(ToolOutput::ok(match closed {
@@ -854,12 +1067,19 @@ fn format_action_receipt(label: &str, val: Value) -> ToolOutput {
         .get("navigated")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let summary = match (navigated, ui_diff.is_empty()) {
+    let mut summary = match (navigated, ui_diff.is_empty()) {
         (true, true) => format!("{label} triggered navigation -> {url}."),
         (true, false) => format!("{label} triggered navigation -> {url}.\n\n{ui_diff}"),
         (false, true) => format!("{label} succeeded (url={url})."),
         (false, false) => format!("{label} succeeded.\n\n{ui_diff}"),
     };
+    if let Some(dlg) = val.get("pending_dialog").filter(|v| !v.is_null()) {
+        let dtype = dlg.get("dialog_type").and_then(Value::as_str).unwrap_or("alert");
+        let msg = dlg.get("message").and_then(Value::as_str).unwrap_or("");
+        summary.push_str(&format!(
+            "\n\nActive JS {dtype} dialog detected (\"{msg}\") — call `zbrowser(action=\"dialog\", dialog_op=\"accept\"|\"dismiss\")`."
+        ));
+    }
     let mut out = ToolOutput::ok(summary);
     out.metadata = Some(val);
     out

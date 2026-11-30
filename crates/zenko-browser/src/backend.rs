@@ -1,11 +1,21 @@
 //! Unified `BrowserBackend` trait for `zenko-browser`.
-//! Implemented by pure-Rust Chromium CDP, Lightpanda zero-paint CDP, and the native Linux
-//! WebKit2GTK-4.1 sidecar behind one declarative interface.
+//! Implemented by pure-Rust Chromium CDP, Lightpanda zero-paint CDP, Moli Rust
+//! structure-first CDP, and the native Linux WebKit2GTK-4.1 sidecar behind one interface.
 
 use async_trait::async_trait;
 use serde_json::Value;
 use std::path::PathBuf;
-use zenko_core::{BrowserDisplayMode, BrowserTabInfo, Result, ZenkoError};
+use zenko_core::{
+    BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserTabInfo, Result, ZenkoError,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CdpEngineFlavor {
+    #[default]
+    Chromium,
+    Lightpanda,
+    Moli,
+}
 
 #[derive(Debug, Clone)]
 pub struct LaunchSpec {
@@ -14,11 +24,12 @@ pub struct LaunchSpec {
     pub cdp_url: Option<String>,
     pub proxy_url: Option<String>,
     pub profile_dir: PathBuf,
+    pub downloads_dir: PathBuf,
     pub viewport_width: u32,
     pub viewport_height: u32,
     pub block_images: bool,
     pub no_focus_steal: bool,
-    pub lightpanda: bool,
+    pub flavor: CdpEngineFlavor,
 }
 
 #[async_trait]
@@ -34,13 +45,16 @@ pub trait BrowserBackend: Send + Sync {
         None
     }
 
-    /// Whether this engine paints pixels (false for zero-paint engines like Lightpanda).
+    /// Whether this engine paints pixels (false for zero-paint engines like Lightpanda / Moli).
     fn supports_visual_capture(&self) -> bool {
         true
     }
 
     async fn list_tabs(&mut self) -> Result<Vec<BrowserTabInfo>>;
     async fn open_tab(&mut self, url: &str) -> Result<BrowserTabInfo>;
+    async fn open_isolated_tab(&mut self, url: &str, _space: &str) -> Result<BrowserTabInfo> {
+        self.open_tab(url).await
+    }
     async fn switch_tab(&mut self, tab_ref: &str) -> Result<BrowserTabInfo>;
     async fn close_tab(&mut self, tab_ref: Option<&str>) -> Result<Vec<BrowserTabInfo>>;
 
@@ -52,11 +66,58 @@ pub trait BrowserBackend: Send + Sync {
     async fn eval_bridge(&mut self, expr: &str, timeout_secs: u64) -> Result<Value>;
     async fn wait_settle_and_url(&mut self, timeout_secs: u64) -> Result<(String, String)>;
     async fn dispatch_key(&mut self, key: &str, modifiers: u8) -> Result<()>;
+    async fn dispatch_mouse_click(
+        &mut self,
+        _x: f64,
+        _y: f64,
+        _button: &str,
+        _click_count: u8,
+    ) -> Result<()> {
+        Err(ZenkoError::Tool(format!(
+            "compositor coordinate click requires CDP backend (active: `{}`).",
+            self.backend_name()
+        )))
+    }
+    async fn dispatch_drag_drop(
+        &mut self,
+        _x1: f64,
+        _y1: f64,
+        _x2: f64,
+        _y2: f64,
+        _steps: u8,
+    ) -> Result<()> {
+        Err(ZenkoError::Tool(format!(
+            "compositor `drag_drop` requires CDP backend (active: `{}`).",
+            self.backend_name()
+        )))
+    }
     async fn capture_png(&mut self, full_page: bool) -> Result<Vec<u8>>;
 
     async fn print_pdf(&mut self) -> Result<Vec<u8>> {
         Err(ZenkoError::Tool(format!(
             "`pdf` export is not supported on backend `{}`; switch to `cdp` Chromium.",
+            self.backend_name()
+        )))
+    }
+
+    async fn pending_dialog(&self) -> Option<BrowserDialogInfo> {
+        None
+    }
+
+    async fn handle_dialog(&mut self, _accept: bool, _prompt_text: Option<&str>) -> Result<()> {
+        Err(ZenkoError::Tool(format!(
+            "`dialog` control requires CDP backend (active: `{}`).",
+            self.backend_name()
+        )))
+    }
+
+    async fn list_downloads(&self) -> Vec<BrowserDownloadInfo> {
+        Vec::new()
+    }
+
+    async fn raw_cdp(&mut self, _method: &str, _params: Value) -> Result<Value> {
+        Err(ZenkoError::Tool(format!(
+            "raw `cdp` calls require CDP backend (active: `{}`).",
             self.backend_name()
         )))
     }

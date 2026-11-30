@@ -302,8 +302,9 @@ pub async fn run_debug_tool(
     let vault = Arc::new(zenko_core::SecretVault::open(cfg.vault_path(), cfg.vault_key_path()));
     let web_search_cfg = Arc::new(std::sync::RwLock::new(cfg.web_search.clone()));
     let browser_cfg = Arc::new(std::sync::RwLock::new(cfg.browser.clone()));
-    let browser = zenko_browser::BrowserManager::new(
+    let browser = zenko_browser::BrowserManager::new_with_hub(
         data_dir.clone(),
+        hub_dir.clone(),
         browser_cfg,
         vault.clone(),
     );

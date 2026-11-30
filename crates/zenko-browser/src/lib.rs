@@ -9,11 +9,12 @@ pub mod discovery;
 pub mod ssrf;
 pub mod webkit;
 
-use crate::backend::{BrowserBackend, LaunchSpec};
-use crate::cdp::CdpBackend;
+use crate::backend::{BrowserBackend, CdpEngineFlavor, LaunchSpec};
+use crate::cdp::{CdpBackend, is_cdp_method_denied};
 use crate::discovery::{
     discover_available_backends, discover_chromium_binary, discover_lightpanda_binary,
-    discover_webkit_sidecar, is_webkit_lib_installed,
+    discover_moli_binary, discover_running_cdp_endpoint, discover_webkit_sidecar,
+    is_webkit_lib_installed,
 };
 use crate::ssrf::validate_browser_url;
 use crate::webkit::WebKitBackend;
@@ -24,8 +25,9 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
 use zenko_core::{
-    BrowserBackendKind, BrowserConfig, BrowserDisplayMode, BrowserRuntimeStatus, BrowserTabInfo,
-    Result, SecretVault, ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_LIGHTPANDA,
+    BrowserBackendKind, BrowserConfig, BrowserDisplayMode, BrowserDownloadInfo,
+    BrowserRuntimeStatus, BrowserTabInfo, HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result, SecretVault,
+    ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI,
     ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DEFAULT_MAX_CHARS,
     ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PROFILE, ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS,
     ZBROWSER_HARD_MAX_CHARS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT,
@@ -36,6 +38,7 @@ use zenko_core::{
 #[derive(Debug, Clone)]
 struct TabRuntimeMeta {
     workspace: String,
+    isolated: bool,
     last_used: Instant,
     suspended_url: Option<String>,
     suspended_title: Option<String>,
@@ -54,6 +57,7 @@ struct ActiveSession {
 /// Thread-safe, `0 MB` idle browser controller shared across `zbrowser`, `zsearch`, and WebUI.
 pub struct BrowserManager {
     data_dir: PathBuf,
+    downloads_dir: PathBuf,
     config: Arc<RwLock<BrowserConfig>>,
     vault: Arc<SecretVault>,
     session: Arc<Mutex<Option<ActiveSession>>>,
@@ -66,8 +70,29 @@ impl BrowserManager {
         config: Arc<RwLock<BrowserConfig>>,
         vault: Arc<SecretVault>,
     ) -> Arc<Self> {
+        let downloads_dir = data_dir.join(HUB_SUBDIR_ARTIFACTS_DOWNLOADS);
+        Self::new_with_downloads(data_dir, downloads_dir, config, vault)
+    }
+
+    pub fn new_with_hub(
+        data_dir: PathBuf,
+        hub_dir: PathBuf,
+        config: Arc<RwLock<BrowserConfig>>,
+        vault: Arc<SecretVault>,
+    ) -> Arc<Self> {
+        let downloads_dir = hub_dir.join(HUB_SUBDIR_ARTIFACTS_DOWNLOADS);
+        Self::new_with_downloads(data_dir, downloads_dir, config, vault)
+    }
+
+    fn new_with_downloads(
+        data_dir: PathBuf,
+        downloads_dir: PathBuf,
+        config: Arc<RwLock<BrowserConfig>>,
+        vault: Arc<SecretVault>,
+    ) -> Arc<Self> {
         let mgr = Arc::new(Self {
             data_dir,
+            downloads_dir,
             config,
             vault,
             session: Arc::new(Mutex::new(None)),
@@ -192,6 +217,7 @@ impl BrowserManager {
                 workspace: ws_clean
                     .clone()
                     .unwrap_or_else(|| ZBROWSER_DEFAULT_PROFILE.to_string()),
+                isolated: false,
                 last_used: now,
                 suspended_url: None,
                 suspended_title: None,
@@ -216,6 +242,7 @@ impl BrowserManager {
             .map(|mut t| {
                 if let Some(meta) = active.tab_meta.get(&t.id) {
                     t.workspace = meta.workspace.clone();
+                    t.isolated = t.isolated || meta.isolated;
                     t.last_action = meta.last_action.clone();
                     if let Some(ref saved_url) = meta.suspended_url {
                         t.suspended = true;
@@ -314,6 +341,7 @@ impl BrowserManager {
                     .entry(tab.id.clone())
                     .or_insert_with(|| TabRuntimeMeta {
                         workspace: ZBROWSER_DEFAULT_PROFILE.to_string(),
+                        isolated: tab.isolated,
                         last_used: Instant::now(),
                         suspended_url: None,
                         suspended_title: None,
@@ -345,6 +373,8 @@ impl BrowserManager {
                 let (tabs, suspended_tab_count, workspaces) = Self::decorate_tabs(raw_tabs, active);
                 let active_tab = tabs.iter().find(|t| t.active).or_else(|| tabs.first());
                 let rss_mb = active.backend.process_id().and_then(measure_process_tree_rss_mb);
+                let pending_dialog = active.backend.pending_dialog().await;
+                let downloads_count = active.backend.list_downloads().await.len();
                 return BrowserRuntimeStatus {
                     enabled: cfg.enabled,
                     running: true,
@@ -363,6 +393,8 @@ impl BrowserManager {
                     workspaces,
                     rss_mb,
                     last_action: active.last_action.clone(),
+                    pending_dialog,
+                    downloads_count,
                     idle_secs: active.last_used.elapsed().as_secs(),
                     idle_timeout_secs: cfg.idle_timeout_secs,
                 };
@@ -370,6 +402,10 @@ impl BrowserManager {
         }
         let resolved = resolve_effective_backend(configured, default_mode, &cfg);
         let (backend_id, binary_path) = match resolved {
+            BrowserBackendKind::Moli => (
+                ZBROWSER_BACKEND_ID_MOLI.to_string(),
+                discover_moli_binary().map(|p| p.to_string_lossy().into_owned()),
+            ),
             BrowserBackendKind::Lightpanda => (
                 ZBROWSER_BACKEND_ID_LIGHTPANDA.to_string(),
                 discover_lightpanda_binary().map(|p| p.to_string_lossy().into_owned()),
@@ -394,7 +430,7 @@ impl BrowserManager {
             profile: cfg.default_profile.clone(),
             binary_path,
             cdp_endpoint: match cfg.cdp_url.trim().is_empty() {
-                true => None,
+                true => discover_running_cdp_endpoint(),
                 false => Some(cfg.cdp_url.clone()),
             },
             tab_count: 0,
@@ -403,6 +439,8 @@ impl BrowserManager {
             workspaces: Vec::new(),
             rss_mb: None,
             last_action: None,
+            pending_dialog: None,
+            downloads_count: 0,
             idle_secs: 0,
             idle_timeout_secs: cfg.idle_timeout_secs,
             active_url: None,
@@ -436,6 +474,7 @@ impl BrowserManager {
             .unwrap_or_default();
         let effective_backend = resolve_effective_backend(requested_backend, mode, &cfg);
         let desired_backend_id = match effective_backend {
+            BrowserBackendKind::Moli => ZBROWSER_BACKEND_ID_MOLI,
             BrowserBackendKind::Lightpanda => ZBROWSER_BACKEND_ID_LIGHTPANDA,
             BrowserBackendKind::Webkit => ZBROWSER_BACKEND_ID_WEBKIT,
             BrowserBackendKind::Cdp | BrowserBackendKind::Auto => ZBROWSER_BACKEND_ID_CDP,
@@ -500,22 +539,31 @@ impl BrowserManager {
                     false => Some(PathBuf::from(cfg.binary_path.trim())),
                 };
 
+                let flavor = match effective_backend {
+                    BrowserBackendKind::Moli => CdpEngineFlavor::Moli,
+                    BrowserBackendKind::Lightpanda => CdpEngineFlavor::Lightpanda,
+                    BrowserBackendKind::Cdp
+                    | BrowserBackendKind::Webkit
+                    | BrowserBackendKind::Auto => CdpEngineFlavor::Chromium,
+                };
                 let spec = LaunchSpec {
                     mode,
                     binary_path,
                     cdp_url,
                     proxy_url,
                     profile_dir: self.profile_dir_for(&profile),
+                    downloads_dir: self.downloads_dir.clone(),
                     viewport_width: vw,
                     viewport_height: vh,
                     block_images: cfg.block_images_in_headless
                         && mode == BrowserDisplayMode::Headless,
                     no_focus_steal: cfg.no_focus_steal,
-                    lightpanda: effective_backend == BrowserBackendKind::Lightpanda,
+                    flavor,
                 };
                 let mut backend: Box<dyn BrowserBackend> = match effective_backend {
                     BrowserBackendKind::Webkit => Box::new(WebKitBackend::launch(spec).await?),
-                    BrowserBackendKind::Lightpanda
+                    BrowserBackendKind::Moli
+                    | BrowserBackendKind::Lightpanda
                     | BrowserBackendKind::Cdp
                     | BrowserBackendKind::Auto => Box::new(CdpBackend::launch(spec).await?),
                 };
@@ -570,11 +618,12 @@ impl BrowserManager {
                     .and_then(|a| BrowserBackendKind::parse(a.backend.backend_name())),
             )
         };
-        // Escalate away from zero-paint Lightpanda automatically when switching to visible GUI.
+        // Escalate away from zero-paint engines automatically when switching to visible GUI.
         let target_backend = match (mode, active_backend) {
-            (BrowserDisplayMode::Gui, Some(BrowserBackendKind::Lightpanda)) => {
-                Some(BrowserBackendKind::Auto)
-            }
+            (
+                BrowserDisplayMode::Gui,
+                Some(BrowserBackendKind::Lightpanda | BrowserBackendKind::Moli),
+            ) => Some(BrowserBackendKind::Auto),
             (_, other) => other,
         };
         self.open(Some(mode), target_backend, profile.as_deref(), None, None, None)
@@ -648,6 +697,7 @@ impl BrowserManager {
         url: &str,
         new_tab: bool,
         workspace: Option<&str>,
+        isolated: bool,
     ) -> Result<(String, String, BrowserTabInfo)> {
         let cfg = self.current_config();
         let validated = validate_browser_url(url, &cfg).await?;
@@ -664,9 +714,8 @@ impl BrowserManager {
             .filter(|s| !s.is_empty())
             .map(|w| Self::sanitize_workspace(Some(w)));
 
-        // Auto-isolate parallel agent workspaces: if caller has no tab yet and the active tab
-        // is actively owned by a *different* workspace, spawn a dedicated tab automatically.
-        let force_new_tab = if new_tab {
+        // Auto-isolate parallel agent workspaces AND never clobber a human's active tab in `attach` mode.
+        let force_new_tab = if new_tab || isolated {
             true
         } else if let Some(ref ws) = ws_clean {
             let tabs = active.backend.list_tabs().await.unwrap_or_default();
@@ -679,6 +728,8 @@ impl BrowserManager {
                     Self::restore_if_suspended(active, &mut sw).await?;
                 }
                 false
+            } else if active.backend.mode() == BrowserDisplayMode::Attach {
+                true
             } else {
                 tabs.iter()
                     .find(|t| t.active)
@@ -686,7 +737,7 @@ impl BrowserManager {
                     .is_some_and(|m| m.workspace != *ws && m.workspace != ZBROWSER_DEFAULT_PROFILE)
             }
         } else {
-            false
+            active.backend.mode() == BrowserDisplayMode::Attach
         };
 
         if force_new_tab && cfg.tab_suspend_secs > 0 {
@@ -695,13 +746,35 @@ impl BrowserManager {
 
         let res = match force_new_tab {
             true => {
-                let mut tab = active.backend.open_tab(&validated.normalized).await?;
+                let space_name = ws_clean
+                    .as_deref()
+                    .unwrap_or(ZBROWSER_DEFAULT_PROFILE);
+                let mut tab = match isolated {
+                    true => {
+                        active
+                            .backend
+                            .open_isolated_tab(&validated.normalized, space_name)
+                            .await?
+                    }
+                    false => active.backend.open_tab(&validated.normalized).await?,
+                };
                 Self::record_tab_activity(
                     active,
                     &tab.id,
                     ws_clean.as_deref(),
-                    &format!("open_tab {}", validated.normalized),
+                    &format!(
+                        "{} {}",
+                        match isolated {
+                            true => "open_space_tab",
+                            false => "open_tab",
+                        },
+                        validated.normalized
+                    ),
                 );
+                if isolated && let Some(meta) = active.tab_meta.get_mut(&tab.id) {
+                    meta.isolated = true;
+                }
+                tab.isolated = isolated || tab.isolated;
                 tab.workspace = ws_clean
                     .clone()
                     .unwrap_or_else(|| ZBROWSER_DEFAULT_PROFILE.to_string());
@@ -1139,6 +1212,269 @@ impl BrowserManager {
         })))
     }
 
+    pub async fn click_compositor(
+        &self,
+        x: f64,
+        y: f64,
+        button: &str,
+        click_count: u8,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        active
+            .backend
+            .dispatch_mouse_click(x, y, button, click_count)
+            .await?;
+        tokio::time::sleep(Duration::from_millis(260)).await;
+        let pending_dialog = active.backend.pending_dialog().await;
+        let diff = match pending_dialog {
+            Some(_) => Value::Null,
+            None => match active
+                .backend
+                .eval_bridge("window.__zbrowser.tree({diff:true,maxChars:3000})", 8)
+                .await
+            {
+                Ok(v) => v,
+                Err(err) if is_navigation_context_error(&err) => {
+                    let _ = active
+                        .backend
+                        .wait_settle_and_url(ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
+                        .await;
+                    active
+                        .backend
+                        .eval_bridge("window.__zbrowser.tree({diff:false,maxChars:3400})", 8)
+                        .await
+                        .unwrap_or(Value::Null)
+                }
+                Err(_) => Value::Null,
+            },
+        };
+        if let Some(id) = tid {
+            Self::record_tab_activity(
+                active,
+                &id,
+                workspace,
+                &format!("click_xy ({x:.0},{y:.0})"),
+            );
+        }
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(json!({
+            "ok": true,
+            "compositor": true,
+            "x": x,
+            "y": y,
+            "button": button,
+            "click_count": click_count,
+            "pending_dialog": pending_dialog,
+            "url": diff.get("url").and_then(Value::as_str).unwrap_or(""),
+            "ui_diff": diff.get("text").and_then(Value::as_str).unwrap_or(""),
+        })))
+    }
+
+    pub async fn click_element_compositor(
+        &self,
+        mut target: Value,
+        button: &str,
+        click_count: u8,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        if let Some(obj) = target.as_object_mut() {
+            obj.insert("scrollIntoView".into(), json!(true));
+        }
+        let inspected = self
+            .call_bridge_method(
+                "inspect",
+                target,
+                ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                workspace,
+            )
+            .await?;
+        if inspected.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Ok(inspected);
+        }
+        let cx = inspected
+            .get("rect")
+            .and_then(|r| r.get("center_x"))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| ZenkoError::Tool("element has no visible bounding box".into()))?;
+        let cy = inspected
+            .get("rect")
+            .and_then(|r| r.get("center_y"))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| ZenkoError::Tool("element has no visible bounding box".into()))?;
+        self.click_compositor(cx, cy, button, click_count, workspace)
+            .await
+    }
+
+    pub async fn drag_drop(
+        &self,
+        mut from_target: Value,
+        from_xy: Option<(f64, f64)>,
+        mut to_target: Value,
+        to_xy: Option<(f64, f64)>,
+        steps: u8,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        let (x1, y1) = match from_xy {
+            Some(pt) => pt,
+            None => {
+                if let Some(obj) = from_target.as_object_mut() {
+                    obj.insert("scrollIntoView".into(), json!(true));
+                }
+                let info = self
+                    .call_bridge_method(
+                        "inspect",
+                        from_target,
+                        ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                        workspace,
+                    )
+                    .await?;
+                if info.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Ok(info);
+                }
+                let rect = info.get("rect");
+                (
+                    rect.and_then(|r| r.get("center_x"))
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| ZenkoError::Tool("drag source has no bounding box".into()))?,
+                    rect.and_then(|r| r.get("center_y"))
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| ZenkoError::Tool("drag source has no bounding box".into()))?,
+                )
+            }
+        };
+        let (x2, y2) = match to_xy {
+            Some(pt) => pt,
+            None => {
+                if let Some(obj) = to_target.as_object_mut() {
+                    obj.insert("scrollIntoView".into(), json!(true));
+                }
+                let info = self
+                    .call_bridge_method(
+                        "inspect",
+                        to_target,
+                        ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                        workspace,
+                    )
+                    .await?;
+                if info.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Ok(info);
+                }
+                let rect = info.get("rect");
+                (
+                    rect.and_then(|r| r.get("center_x"))
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| ZenkoError::Tool("drop target has no bounding box".into()))?,
+                    rect.and_then(|r| r.get("center_y"))
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| ZenkoError::Tool("drop target has no bounding box".into()))?,
+                )
+            }
+        };
+
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        active
+            .backend
+            .dispatch_drag_drop(x1, y1, x2, y2, steps)
+            .await?;
+        tokio::time::sleep(Duration::from_millis(240)).await;
+        let diff = active
+            .backend
+            .eval_bridge("window.__zbrowser.tree({diff:true,maxChars:3000})", 8)
+            .await
+            .unwrap_or(Value::Null);
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, "drag_drop");
+        }
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(json!({
+            "ok": true,
+            "from": [x1, y1],
+            "to": [x2, y2],
+            "steps": steps,
+            "url": diff.get("url").and_then(Value::as_str).unwrap_or(""),
+            "ui_diff": diff.get("text").and_then(Value::as_str).unwrap_or(""),
+        })))
+    }
+
+    pub async fn dialog(
+        &self,
+        op: &str,
+        prompt_text: Option<&str>,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        let norm = op.trim().to_ascii_lowercase();
+        let val = match norm.as_str() {
+            "accept" | "ok" => {
+                let prev = active.backend.pending_dialog().await;
+                active.backend.handle_dialog(true, prompt_text).await?;
+                if let Some(id) = tid {
+                    Self::record_tab_activity(active, &id, workspace, "dialog:accept");
+                }
+                json!({"ok": true, "op": "accept", "handled": prev})
+            }
+            "dismiss" | "cancel" => {
+                let prev = active.backend.pending_dialog().await;
+                active.backend.handle_dialog(false, None).await?;
+                if let Some(id) = tid {
+                    Self::record_tab_activity(active, &id, workspace, "dialog:dismiss");
+                }
+                json!({"ok": true, "op": "dismiss", "handled": prev})
+            }
+            _ => {
+                let pending = active.backend.pending_dialog().await;
+                json!({"ok": true, "op": "status", "pending": pending})
+            }
+        };
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(val))
+    }
+
+    pub async fn downloads(&self) -> Result<Vec<BrowserDownloadInfo>> {
+        let guard = self.session.lock().await;
+        let Some(active) = guard.as_ref() else {
+            return Ok(Vec::new());
+        };
+        Ok(active.backend.list_downloads().await)
+    }
+
+    pub async fn raw_cdp(
+        &self,
+        method: &str,
+        params: Value,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        if is_cdp_method_denied(method) {
+            return Err(ZenkoError::Tool(format!(
+                "CDP method `{method}` is blocked by Zenko's security policy; use the jailed `zbrowser` actions instead."
+            )));
+        }
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        let res = active.backend.raw_cdp(method, params).await?;
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, &format!("cdp:{method}"));
+        }
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(res))
+    }
+
     /// Automatic JS-SPA escalation hook used by `zsearch(read_top=...)`:
     /// opens an ephemeral headless render when static HTTP receives an empty JS shell,
     /// extracts clean rendered Markdown, and returns `(title, markdown)`.
@@ -1155,7 +1491,7 @@ impl BrowserManager {
         self.ensure_running().await?;
 
         let cap = max_chars.clamp(ZBROWSER_MIN_MAX_CHARS, ZBROWSER_HARD_MAX_CHARS);
-        let (_, _, tab) = self.navigate(url, true, Some("zsearch_spa")).await?;
+        let (_, _, tab) = self.navigate(url, true, Some("zsearch_spa"), false).await?;
         let _ = self
             .call_bridge_method(
                 "waitFor",
@@ -1318,6 +1654,18 @@ fn resolve_effective_backend(
         return BrowserBackendKind::Cdp;
     }
     match requested {
+        BrowserBackendKind::Moli => match mode {
+            BrowserDisplayMode::Headless => BrowserBackendKind::Moli,
+            BrowserDisplayMode::Gui | BrowserDisplayMode::Attach => {
+                if discover_chromium_binary(&cfg.binary_path, mode).is_some() {
+                    BrowserBackendKind::Cdp
+                } else if discover_webkit_sidecar().is_some() && is_webkit_lib_installed() {
+                    BrowserBackendKind::Webkit
+                } else {
+                    BrowserBackendKind::Cdp
+                }
+            }
+        },
         BrowserBackendKind::Lightpanda => match mode {
             BrowserDisplayMode::Headless => BrowserBackendKind::Lightpanda,
             BrowserDisplayMode::Gui | BrowserDisplayMode::Attach => {
@@ -1333,7 +1681,11 @@ fn resolve_effective_backend(
         BrowserBackendKind::Webkit => BrowserBackendKind::Webkit,
         BrowserBackendKind::Cdp => BrowserBackendKind::Cdp,
         BrowserBackendKind::Auto => {
-            if mode == BrowserDisplayMode::Headless && discover_lightpanda_binary().is_some() {
+            if mode == BrowserDisplayMode::Headless && discover_moli_binary().is_some() {
+                BrowserBackendKind::Moli
+            } else if mode == BrowserDisplayMode::Headless
+                && discover_lightpanda_binary().is_some()
+            {
                 BrowserBackendKind::Lightpanda
             } else if discover_chromium_binary(&cfg.binary_path, mode).is_some() {
                 BrowserBackendKind::Cdp
@@ -1418,6 +1770,26 @@ mod tests {
         assert_eq!(BrowserBackendKind::parse("webkit2gtk"), Some(BrowserBackendKind::Webkit));
         assert_eq!(BrowserBackendKind::parse("cdp_chromium"), Some(BrowserBackendKind::Cdp));
         assert_eq!(BrowserBackendKind::parse("lightpanda"), Some(BrowserBackendKind::Lightpanda));
+        assert_eq!(BrowserBackendKind::parse("moli"), Some(BrowserBackendKind::Moli));
+        assert_eq!(
+            resolve_effective_backend(BrowserBackendKind::Moli, BrowserDisplayMode::Headless, &cfg),
+            BrowserBackendKind::Moli
+        );
+        assert_ne!(
+            resolve_effective_backend(BrowserBackendKind::Moli, BrowserDisplayMode::Gui, &cfg),
+            BrowserBackendKind::Moli
+        );
+    }
+
+    #[test]
+    fn cdp_security_denylist_blocks_jail_escape_methods_and_allows_safe_overrides() {
+        assert!(is_cdp_method_denied("DOM.setFileInputFiles"));
+        assert!(is_cdp_method_denied("browser.setDownloadBehavior"));
+        assert!(is_cdp_method_denied("Page.setDownloadBehavior"));
+        assert!(is_cdp_method_denied("IO.read"));
+        assert!(is_cdp_method_denied("FileSystem.getDirectory"));
+        assert!(!is_cdp_method_denied("Emulation.setTimezoneOverride"));
+        assert!(!is_cdp_method_denied("Accessibility.getFullAXTree"));
     }
 
     #[test]
@@ -1445,6 +1817,14 @@ mod tests {
         use zenko_core::is_zbrowser_args_mutating;
         assert!(!is_zbrowser_args_mutating(&json!({"action": "pdf"})));
         assert!(!is_zbrowser_args_mutating(&json!({"action": "suspend_idle"})));
+        assert!(!is_zbrowser_args_mutating(&json!({"action": "inspect"})));
+        assert!(!is_zbrowser_args_mutating(&json!({"action": "downloads"})));
+        assert!(!is_zbrowser_args_mutating(&json!({"action": "dialog"})));
+        assert!(!is_zbrowser_args_mutating(&json!({"action": "dialog", "dialog_op": "status"})));
+        assert!(is_zbrowser_args_mutating(&json!({"action": "dialog", "dialog_op": "accept"})));
+        assert!(is_zbrowser_args_mutating(&json!({"action": "dialog", "dialog_op": "dismiss"})));
+        assert!(is_zbrowser_args_mutating(&json!({"action": "drag_drop"})));
+        assert!(is_zbrowser_args_mutating(&json!({"action": "cdp"})));
         assert!(!is_zbrowser_args_mutating(&json!({"action": "cookies"})));
         assert!(!is_zbrowser_args_mutating(&json!({"action": "cookies", "cookie_op": "list"})));
         assert!(is_zbrowser_args_mutating(&json!({"action": "cookies", "cookie_op": "clear"})));
@@ -1457,6 +1837,252 @@ mod tests {
     fn process_tree_rss_measures_current_process_on_linux() {
         let rss = measure_process_tree_rss_mb(std::process::id());
         assert!(rss.is_some_and(|mb| mb > 0));
+    }
+
+    #[tokio::test]
+    #[ignore = "launches real headless Chromium against localhost test server"]
+    async fn live_phase7_cdp_e2e_verifies_inspect_compositor_dialog_downloads_spaces_and_cdp() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server_task = tokio::spawn(async move {
+            let html = r#"<!doctype html><html><head><title>Zenko Phase 7 E2E</title><style>
+body{margin:0;padding:24px;font-family:sans-serif}
+#clear-btn{position:fixed;left:40px;top:40px;width:140px;height:44px}
+#covered-btn{position:fixed;left:40px;top:120px;width:140px;height:44px}
+#blocker-overlay{position:fixed;left:35px;top:115px;width:155px;height:55px;background:rgba(0,0,0,0.5);z-index:99}
+#drag-zone{position:fixed;left:260px;top:40px;width:300px;height:160px;border:1px solid #888}
+#dl-link{position:fixed;left:40px;top:210px}
+</style></head><body>
+<button id="clear-btn" onclick="window.__clicks=(window.__clicks||0)+1">Clear Action</button>
+<button id="covered-btn">Covered Action</button>
+<div id="blocker-overlay">Modal Overlay</div>
+<div id="drag-zone">Drag Zone</div>
+<a id="dl-link" href="/file" download="zenko_phase7_check.txt">Download File</a>
+<script>
+window.__dragLog = { down: 0, moves: 0, up: 0, endX: 0, endY: 0 };
+document.addEventListener('pointerdown', () => { window.__dragLog.down++; });
+document.addEventListener('pointermove', (e) => { if (e.buttons === 1) { window.__dragLog.moves++; window.__dragLog.endX = Math.round(e.clientX); window.__dragLog.endY = Math.round(e.clientY); } });
+document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__dragLog.endX = Math.round(e.clientX); window.__dragLog.endY = Math.round(e.clientY); });
+</script></body></html>"#;
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+                    let resp = if first.starts_with("GET /file ") {
+                        let body = "zenko-phase7-ok";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"zenko_phase7_check.txt\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    } else {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            html.len(),
+                            html
+                        )
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("zenko_phase7_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let data_dir = tmp.join("data");
+        let hub_dir = tmp.join("hub");
+        std::fs::create_dir_all(&data_dir).expect("mkdir data");
+        std::fs::create_dir_all(&hub_dir).expect("mkdir hub");
+
+        let cfg = Arc::new(RwLock::new(BrowserConfig {
+            backend: "cdp".into(),
+            default_mode: "headless".into(),
+            allow_localhost: true,
+            ..BrowserConfig::default()
+        }));
+        let vault = Arc::new(SecretVault::open(
+            data_dir.join("vault.enc"),
+            data_dir.join("vault.key"),
+        ));
+        let mgr = BrowserManager::new_with_hub(data_dir, hub_dir.clone(), cfg, vault);
+
+        let base_url = format!("http://127.0.0.1:{port}/");
+        let (_, title, _) = mgr
+            .navigate(&base_url, false, Some("main_ws"), false)
+            .await
+            .expect("navigate");
+        assert_eq!(title, "Zenko Phase 7 E2E");
+
+        // 1. Inspect clear vs occluded elements
+        let clear = mgr
+            .call_bridge_method("inspect", json!({"selector": "#clear-btn"}), 10, Some("main_ws"))
+            .await
+            .expect("inspect clear");
+        assert_eq!(clear["ok"], true);
+        assert_eq!(clear["occluded"], false);
+        let cx = clear["rect"]["center_x"].as_f64().expect("cx");
+        let cy = clear["rect"]["center_y"].as_f64().expect("cy");
+
+        let covered = mgr
+            .call_bridge_method("inspect", json!({"selector": "#covered-btn"}), 10, Some("main_ws"))
+            .await
+            .expect("inspect covered");
+        assert_eq!(covered["ok"], true);
+        assert_eq!(covered["occluded"], true);
+        assert!(
+            covered["occluded_by"]
+                .as_str()
+                .unwrap_or("")
+                .contains("blocker-overlay"),
+            "expected blocker-overlay occlusion, got {covered}"
+        );
+
+        // 2. Compositor coordinate click
+        let clk = mgr
+            .click_compositor(cx, cy, "left", 1, Some("main_ws"))
+            .await
+            .expect("compositor click");
+        assert_eq!(clk["ok"], true);
+        let clicks = mgr
+            .eval_js("window.__clicks", Some("main_ws"))
+            .await
+            .expect("clicks");
+        assert_eq!(clicks, json!(1));
+
+        // 3. Event-driven JS dialog capture + accept
+        let _ = mgr
+            .eval_js(
+                "setTimeout(() => { window.__dlg = confirm('Zenko Phase 7?'); }, 40); true",
+                Some("main_ws"),
+            )
+            .await
+            .expect("trigger confirm");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let dlg_status = mgr
+            .dialog("status", None, Some("main_ws"))
+            .await
+            .expect("dialog status");
+        assert_eq!(dlg_status["pending"]["dialog_type"], "confirm");
+        assert_eq!(dlg_status["pending"]["message"], "Zenko Phase 7?");
+        let _ = mgr
+            .dialog("accept", None, Some("main_ws"))
+            .await
+            .expect("dialog accept");
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let dlg_val = mgr
+            .eval_js("window.__dlg", Some("main_ws"))
+            .await
+            .expect("dlg val");
+        assert_eq!(dlg_val, json!(true));
+
+        // 4. Managed jailed download into hub:artifacts/downloads/
+        let _ = mgr
+            .call_bridge_method("click", json!({"selector": "#dl-link"}), 10, Some("main_ws"))
+            .await
+            .expect("click download");
+        let mut completed_dl = None;
+        for _ in 0..20 {
+            let dls = mgr.downloads().await.expect("downloads");
+            if let Some(done) = dls.into_iter().find(|d| d.state == "completed") {
+                completed_dl = Some(done);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        let dl = completed_dl.expect("download did not complete");
+        assert_eq!(dl.filename, "zenko_phase7_check.txt");
+        assert_eq!(
+            dl.hub_path.as_deref(),
+            Some("hub:artifacts/downloads/zenko_phase7_check.txt")
+        );
+        let saved_body = std::fs::read_to_string(
+            hub_dir
+                .join(HUB_SUBDIR_ARTIFACTS_DOWNLOADS)
+                .join("zenko_phase7_check.txt"),
+        )
+        .expect("read downloaded file");
+        assert_eq!(saved_body, "zenko-phase7-ok");
+
+        // 5. Smooth compositor drag_drop
+        let dnd = mgr
+            .drag_drop(
+                json!({}),
+                Some((280.0, 70.0)),
+                json!({}),
+                Some((490.0, 140.0)),
+                6,
+                Some("main_ws"),
+            )
+            .await
+            .expect("drag_drop");
+        assert_eq!(dnd["ok"], true);
+        let drag_log = mgr
+            .eval_js("window.__dragLog", Some("main_ws"))
+            .await
+            .expect("drag_log");
+        assert!(drag_log["down"].as_u64().unwrap_or(0) >= 1);
+        assert!(drag_log["moves"].as_u64().unwrap_or(0) >= 4);
+        assert!(drag_log["up"].as_u64().unwrap_or(0) >= 1);
+
+        // 6. Isolated BrowserContext Space cookie isolation
+        let _ = mgr
+            .eval_js("document.cookie = 'default_only=visible_here; path=/'", Some("main_ws"))
+            .await
+            .expect("set default cookie");
+        let (_, _, space_tab) = mgr
+            .navigate(&base_url, false, Some("clean_space"), true)
+            .await
+            .expect("open isolated space");
+        assert!(space_tab.isolated);
+        let space_cookie = mgr
+            .eval_js("document.cookie", Some("clean_space"))
+            .await
+            .expect("read isolated space cookie");
+        assert_eq!(space_cookie, json!(""));
+
+        // 7. Raw CDP escape hatch + security denylist
+        let _ = mgr
+            .raw_cdp(
+                "Emulation.setTimezoneOverride",
+                json!({"timezoneId": "Asia/Tokyo"}),
+                Some("clean_space"),
+            )
+            .await
+            .expect("timezone override");
+        let tz = mgr
+            .eval_js(
+                "Intl.DateTimeFormat().resolvedOptions().timeZone",
+                Some("clean_space"),
+            )
+            .await
+            .expect("tz");
+        assert_eq!(tz, json!("Asia/Tokyo"));
+        assert!(
+            mgr.raw_cdp(
+                "Browser.setDownloadBehavior",
+                json!({"behavior": "allow", "downloadPath": "/tmp"}),
+                Some("clean_space"),
+            )
+            .await
+            .is_err()
+        );
+
+        // 8. Clean close -> 0 MB RAM
+        let closed = mgr.close().await.expect("close");
+        assert!(closed);
+        let st = mgr.status().await;
+        assert!(!st.running);
+
+        server_task.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

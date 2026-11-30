@@ -3915,12 +3915,13 @@ impl BrowserDisplayMode {
     }
 }
 
-/// Declarative `zbrowser` rendering engine selector (`auto`, `lightpanda` zero-paint CDP, `cdp` Chromium, or `webkit` native Linux sidecar).
+/// Declarative `zbrowser` rendering engine selector (`auto`, `moli` Rust structure-first CDP, `lightpanda` zero-paint CDP, `cdp` Chromium, or `webkit` native Linux sidecar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserBackendKind {
     #[default]
     Auto,
+    Moli,
     Lightpanda,
     Cdp,
     Webkit,
@@ -3930,6 +3931,7 @@ impl BrowserBackendKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
+            Self::Moli => "moli",
             Self::Lightpanda => "lightpanda",
             Self::Cdp => "cdp",
             Self::Webkit => "webkit",
@@ -3939,6 +3941,7 @@ impl BrowserBackendKind {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "auto" | "default" => Some(Self::Auto),
+            "moli" | "lexmount" => Some(Self::Moli),
             "lightpanda" | "lp" | "panda" => Some(Self::Lightpanda),
             "cdp" | "chromium" | "chrome" | "cdp_chromium" => Some(Self::Cdp),
             "webkit" | "webkit2gtk" | "gtk" | "lite" | "ultralight" => Some(Self::Webkit),
@@ -3965,8 +3968,10 @@ pub enum BrowserAction {
     SuspendIdle,
     Tree,
     Extract,
+    Inspect,
     Click,
     Hover,
+    DragDrop,
     Type,
     FillForm,
     Select,
@@ -3974,12 +3979,15 @@ pub enum BrowserAction {
     Scroll,
     PressKey,
     WaitFor,
+    Dialog,
+    Downloads,
     Network,
     Console,
     Cookies,
     Screenshot,
     Pdf,
     EvalJs,
+    Cdp,
     Close,
 }
 
@@ -4000,8 +4008,10 @@ impl BrowserAction {
             Self::SuspendIdle => "suspend_idle",
             Self::Tree => "tree",
             Self::Extract => "extract",
+            Self::Inspect => "inspect",
             Self::Click => "click",
             Self::Hover => "hover",
+            Self::DragDrop => "drag_drop",
             Self::Type => "type",
             Self::FillForm => "fill_form",
             Self::Select => "select",
@@ -4009,12 +4019,15 @@ impl BrowserAction {
             Self::Scroll => "scroll",
             Self::PressKey => "press_key",
             Self::WaitFor => "wait_for",
+            Self::Dialog => "dialog",
+            Self::Downloads => "downloads",
             Self::Network => "network",
             Self::Console => "console",
             Self::Cookies => "cookies",
             Self::Screenshot => "screenshot",
             Self::Pdf => "pdf",
             Self::EvalJs => "eval_js",
+            Self::Cdp => "cdp",
             Self::Close => "close",
         }
     }
@@ -4035,8 +4048,10 @@ impl BrowserAction {
             "suspend_idle" | "suspend_tabs" | "freeze_idle" => Some(Self::SuspendIdle),
             "tree" | "snapshot" | "dom" => Some(Self::Tree),
             "extract" | "read" | "markdown" => Some(Self::Extract),
+            "inspect" | "styles" | "bbox" | "box" => Some(Self::Inspect),
             "click" => Some(Self::Click),
             "hover" | "mouseover" => Some(Self::Hover),
+            "drag_drop" | "drag" | "dnd" => Some(Self::DragDrop),
             "type" | "input" => Some(Self::Type),
             "fill_form" | "fill" => Some(Self::FillForm),
             "select" => Some(Self::Select),
@@ -4044,16 +4059,45 @@ impl BrowserAction {
             "scroll" => Some(Self::Scroll),
             "press_key" | "key" => Some(Self::PressKey),
             "wait_for" | "wait" => Some(Self::WaitFor),
+            "dialog" | "alert" | "confirm" | "prompt" => Some(Self::Dialog),
+            "downloads" | "download" => Some(Self::Downloads),
             "network" | "requests" => Some(Self::Network),
             "console" | "logs" => Some(Self::Console),
             "cookies" | "cookie" => Some(Self::Cookies),
             "screenshot" | "capture" => Some(Self::Screenshot),
             "pdf" | "print_pdf" => Some(Self::Pdf),
             "eval_js" | "eval" | "js" => Some(Self::EvalJs),
+            "cdp" | "raw_cdp" => Some(Self::Cdp),
             "close" | "stop" | "shutdown" => Some(Self::Close),
             _ => None,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BrowserDialogInfo {
+    pub dialog_type: String,
+    pub message: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub default_prompt: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BrowserDownloadInfo {
+    pub guid: String,
+    pub url: String,
+    pub filename: String,
+    pub state: String,
+    #[serde(default)]
+    pub received_bytes: u64,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -4065,6 +4109,8 @@ pub struct BrowserTabInfo {
     pub active: bool,
     #[serde(default)]
     pub workspace: String,
+    #[serde(default)]
+    pub isolated: bool,
     #[serde(default)]
     pub suspended: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4097,6 +4143,10 @@ pub struct BrowserRuntimeStatus {
     pub rss_mb: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_dialog: Option<BrowserDialogInfo>,
+    #[serde(default)]
+    pub downloads_count: usize,
     pub idle_secs: u64,
     pub idle_timeout_secs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

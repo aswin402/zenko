@@ -4,6 +4,28 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.68] - 2026-11-30
+
+Completed **Phase 7 of ZBrowser (`moli` 4-Tier Engine Router, Compositor Mouse/Drag Input, Event-Driven JS Dialogs & Jailed Downloads, Isolated BrowserContext Spaces, DOM/CSS Occlusion Inspection, BYOC `DevToolsActivePort` Discovery & Safe Raw CDP)** — synthesizing the best ideas from `lexmount/moli`, `browser-use/browser-harness`, `citrolabs/ego-lite`, and `dajofrey/Netzhaut` in 100% native Rust.
+
+### Added
+- **4-Tier Engine Router (`Moli` + `Lightpanda` + `CDP` + `WebKit2GTK`) & Resource Control (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-browser/src/{backend,discovery,cdp,lib}.rs`):**
+  - Added `BrowserBackendKind::Moli` (`moli serve --port <free>`) with automatic binary discovery (`PATH`, `~/.local/bin`, `~/.cargo/bin`, `/usr/local/bin`) and 4-tier headless `auto` routing (`moli` -> `lightpanda` -> `cdp` -> `webkit`), automatically escalating to Chromium/WebKit on visual captures (`screenshot`/`pdf`) or GUI mode (`show`).
+  - Replaced hardcoded Chromium blocked-URL literals with declarative `ZBROWSER_BLOCKED_ASSET_PATTERNS` blocking images, video, audio, and web fonts in low-RAM headless extraction sessions.
+- **Compositor Input (`click` `(x,y)`/`button`/`double_click`/`compositor` & `drag_drop`) & DOM/CSS Occlusion Inspector (`crates/zenko-browser/src/{cdp.rs,bridge.js,lib.rs}`, `crates/zenko-tools/src/browser_tool.rs`):**
+  - Added CDP `Input.dispatchMouseEvent` compositor coordinate clicking (piercing cross-origin iframes, closed Shadow DOM, and `<canvas>` UIs) and smooth interpolated multi-step `drag_drop` (`from_ref`/`from_index`/`x,y` -> `to_ref`/`to_index`/`to_x,to_y`).
+  - Added `action="inspect"` (`window.__zbrowser.inspect`, bridge `__v: 3`) returning exact bounding boxes (`x`, `y`, `center_x`, `center_y`, `width`, `height`, `in_viewport`), computed CSS styles, and real `document.elementFromPoint` occlusion detection (`occluded` + `occluded_by`).
+- **Event-Driven CDP Push Listeners: JS `dialog`, Jailed `downloads` & Safe Raw `cdp` (`crates/zenko-browser/src/{cdp.rs,lib.rs}`, `crates/zenko-tools/src/browser_tool.rs`, `crates/zenko-runtime/src/runtime/mod.rs`, `crates/zenko-cli/src/debug.rs`):**
+  - Upgraded `CdpRpc`'s WebSocket reader to capture asynchronous `Page.javascriptDialogOpening`/`Closed` and `Browser.downloadWillBegin`/`downloadProgress` events with zero polling.
+  - Added `action="dialog"` (`status`/`accept`/`dismiss` + `prompt_text`) and auto-surfaced active blocking dialogs in status and action receipts.
+  - Configured Chromium `Browser.setDownloadBehavior` (`allowAndName`) jailed strictly to `hub:artifacts/downloads/` (`HUB_SUBDIR_ARTIFACTS_DOWNLOADS`), auto-renaming completed GUID files to sanitized filenames and exposing `action="downloads"`.
+  - Added `action="cdp"` raw DevTools escape hatch guarded by declarative `ZBROWSER_DENIED_CDP_METHODS` (blocking jail-escape upload/download/filesystem methods) and Vault secret scrubbing.
+- **BYOC Auto-Discovery, Tab-Clobber Protection & Isolated BrowserContext Spaces (`crates/zenko-browser/src/{discovery,cdp,lib}.rs`, `crates/zenko-webui/src/api/mcp_lsp.rs`, `webui/src/components/views/SetupView.tsx`):**
+  - Added `discover_running_cdp_endpoint()` reading live Chrome/Chromium/Brave/Edge `DevToolsActivePort` files (with 150 ms TCP liveness check) for zero-config `attach` mode, filtered out fake internal targets (`ZBROWSER_IGNORED_URL_PREFIXES`), and guaranteed `attach` mode opens a fresh agent tab rather than clobbering the user's active tab.
+  - Added `isolated: true` on `navigate` using CDP `Target.createBrowserContext({disposeOnDetach: true})` so parallel agents can run in cookie/storage-isolated Spaces inside the same browser process.
+  - Updated WebUI Settings **ZBrowser Mission Control** (`SetupView.tsx`) with `Moli`, live JS dialog `Accept`/`Dismiss` banner, download counter, and `space` tab badges.
+  - Added an end-to-end live Chromium integration test (`live_phase7_cdp_e2e_verifies_inspect_compositor_dialog_downloads_spaces_and_cdp`) verifying all 8 capabilities against a real local HTTP server and headless Chromium.
+
 ## [0.0.67] - 2026-11-30
 
 Completed **Phase 5 & Phase 6 of ZBrowser (3-Tier Lightpanda + CDP + WebKit2GTK Routing, Multi-Agent Browser Ergonomics, New Interactive/Export Actions & Live WebUI Mission Control)** — adding zero-paint `lightpanda` CDP discovery and automatic visual escalation, cross-engine proxy support, non-focus-stealing GUI windows, per-session subagent tab workspace isolation, idle background tab suspension with transparent restore, stable `@e1` DOM refs, `hover`, jailed `upload_file`, redacted `cookies`, `pdf` export to `hub:artifacts/`, Linux `/proc` process-tree RSS telemetry, and a live WebUI Browser Mission Control panel.

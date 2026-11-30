@@ -336,7 +336,7 @@ pub async fn api_update_browser_config(
     {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({"error": format!("Invalid browser backend `{b}` (expected auto, lightpanda, cdp, or webkit)")})),
+            Json(json!({"error": format!("Invalid browser backend `{b}` (expected auto, moli, lightpanda, cdp, or webkit)")})),
         )
             .into_response();
     }
@@ -446,6 +446,12 @@ pub async fn api_browser_control(
             .suspend_idle_tabs(Some(0))
             .await
             .map(|suspended| json!({"ok": true, "suspended": suspended})),
+        "moli" => state
+            .runtime
+            .browser
+            .set_backend(zenko_core::BrowserBackendKind::Moli)
+            .await
+            .map(|st| json!({"ok": true, "status": st})),
         "lightpanda" | "lp" => state
             .runtime
             .browser
@@ -464,10 +470,22 @@ pub async fn api_browser_control(
             .set_backend(zenko_core::BrowserBackendKind::Cdp)
             .await
             .map(|st| json!({"ok": true, "status": st})),
+        "dialog_accept" => state
+            .runtime
+            .browser
+            .dialog("accept", None, None)
+            .await
+            .map(|v| json!({"ok": true, "dialog": v})),
+        "dialog_dismiss" => state
+            .runtime
+            .browser
+            .dialog("dismiss", None, None)
+            .await
+            .map(|v| json!({"ok": true, "dialog": v})),
         other => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": format!("Unsupported browser control action `{other}` (expected show, hide, suspend_idle, close, lightpanda, cdp, or webkit)")})),
+                Json(json!({"error": format!("Unsupported browser control action `{other}` (expected show, hide, suspend_idle, close, moli, lightpanda, cdp, webkit, dialog_accept, or dialog_dismiss)")})),
             )
                 .into_response();
         }

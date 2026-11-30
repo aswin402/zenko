@@ -2,8 +2,11 @@
 //! Zero Node.js, zero Playwright, zero OpenSSL — talks native WebSocket JSON-RPC via
 //! `tokio-tungstenite` directly to Chromium / `chrome-headless-shell` (Headless, GUI, or Attach).
 
-use crate::backend::{BrowserBackend, LaunchSpec};
-use crate::discovery::{discover_chromium_binary, discover_lightpanda_binary};
+use crate::backend::{BrowserBackend, CdpEngineFlavor, LaunchSpec};
+use crate::discovery::{
+    discover_chromium_binary, discover_lightpanda_binary, discover_moli_binary,
+    discover_running_cdp_endpoint,
+};
 use async_trait::async_trait;
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
@@ -19,22 +22,61 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use zenko_core::{
-    BrowserDisplayMode, BrowserTabInfo, Result, ZBROWSER_BACKEND_ID_CDP,
-    ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_CDP_POLL_INTERVAL_MS,
-    ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_LOW_RAM_FLAGS, ZBROWSER_MAX_TABS, ZenkoError,
+    BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserTabInfo,
+    HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result, ZBROWSER_BACKEND_ID_CDP,
+    ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI, ZBROWSER_BLOCKED_ASSET_PATTERNS,
+    ZBROWSER_CDP_POLL_INTERVAL_MS, ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_DENIED_CDP_METHODS,
+    ZBROWSER_IGNORED_URL_PREFIXES, ZBROWSER_LOW_RAM_FLAGS, ZBROWSER_MAX_TABS, ZenkoError,
 };
 
 pub const ZBROWSER_BRIDGE_JS: &str = include_str!("bridge.js");
+
+/// Returns `true` if a raw CDP method is blocked by Zenko's declarative security denylist.
+pub fn is_cdp_method_denied(method: &str) -> bool {
+    let lower = method.trim().to_ascii_lowercase();
+    ZBROWSER_DENIED_CDP_METHODS.iter().any(|rule| {
+        if rule.ends_with('.') {
+            lower.starts_with(rule)
+        } else {
+            lower == *rule
+        }
+    })
+}
+
+fn sanitize_download_filename(raw: &str, guid: &str) -> String {
+    let base = std::path::Path::new(raw)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .trim();
+    let clean: String = base
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | '\0' | '\r' | '\n'))
+        .take(120)
+        .collect();
+    match clean.is_empty() || clean == "." || clean == ".." {
+        true => format!("download_{guid}"),
+        false => clean,
+    }
+}
+
+#[derive(Default)]
+struct CdpEventState {
+    pending_dialog: Option<BrowserDialogInfo>,
+    downloads: Vec<BrowserDownloadInfo>,
+    downloads_dir: PathBuf,
+}
 
 struct CdpRpc {
     next_id: AtomicU64,
     tx: mpsc::UnboundedSender<String>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
+    events: Arc<Mutex<CdpEventState>>,
     _reader_handle: tokio::task::JoinHandle<()>,
 }
 
 impl CdpRpc {
-    async fn connect(ws_url: &str) -> Result<Self> {
+    async fn connect(ws_url: &str, downloads_dir: PathBuf) -> Result<Self> {
         let (ws_stream, _) = tokio_tungstenite::connect_async(ws_url)
             .await
             .map_err(|e| ZenkoError::Tool(format!("CDP WebSocket connect failed ({ws_url}): {e}")))?;
@@ -42,7 +84,13 @@ impl CdpRpc {
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let events = Arc::new(Mutex::new(CdpEventState {
+            pending_dialog: None,
+            downloads: Vec::new(),
+            downloads_dir,
+        }));
         let pending_reader = pending.clone();
+        let events_reader = events.clone();
 
         let writer_handle = tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
@@ -59,19 +107,23 @@ impl CdpRpc {
                 };
                 if let Message::Text(text) = msg
                     && let Ok(val) = serde_json::from_str::<Value>(text.as_str())
-                    && let Some(id) = val.get("id").and_then(Value::as_u64)
                 {
-                    let resp = match val.get("error") {
-                        Some(err) => Err(ZenkoError::Tool(format!(
-                            "CDP error: {}",
-                            err.get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("unknown CDP error")
-                        ))),
-                        None => Ok(val.get("result").cloned().unwrap_or(Value::Null)),
-                    };
-                    if let Some(waiter) = pending_reader.lock().await.remove(&id) {
-                        let _ = waiter.send(resp);
+                    if let Some(id) = val.get("id").and_then(Value::as_u64) {
+                        let resp = match val.get("error") {
+                            Some(err) => Err(ZenkoError::Tool(format!(
+                                "CDP error: {}",
+                                err.get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("unknown CDP error")
+                            ))),
+                            None => Ok(val.get("result").cloned().unwrap_or(Value::Null)),
+                        };
+                        if let Some(waiter) = pending_reader.lock().await.remove(&id) {
+                            let _ = waiter.send(resp);
+                        }
+                    } else if let Some(method) = val.get("method").and_then(Value::as_str) {
+                        let params = val.get("params").cloned().unwrap_or(Value::Null);
+                        handle_cdp_push_event(&events_reader, method, &params).await;
                     }
                 }
             }
@@ -86,6 +138,7 @@ impl CdpRpc {
             next_id: AtomicU64::new(1),
             tx,
             pending,
+            events,
             _reader_handle: reader_handle,
         })
     }
@@ -134,9 +187,144 @@ impl Drop for CdpRpc {
     }
 }
 
+async fn handle_cdp_push_event(
+    events: &Arc<Mutex<CdpEventState>>,
+    method: &str,
+    params: &Value,
+) {
+    match method {
+        "Page.javascriptDialogOpening" => {
+            let info = BrowserDialogInfo {
+                dialog_type: params
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("alert")
+                    .to_string(),
+                message: params
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                url: params
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                default_prompt: params
+                    .get("defaultPrompt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            };
+            events.lock().await.pending_dialog = Some(info);
+        }
+        "Page.javascriptDialogClosed" => {
+            events.lock().await.pending_dialog = None;
+        }
+        "Browser.downloadWillBegin" => {
+            let guid = params
+                .get("guid")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if guid.is_empty() {
+                return;
+            }
+            let url = params
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let suggested = params
+                .get("suggestedFilename")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let filename = sanitize_download_filename(suggested, &guid);
+            let mut st = events.lock().await;
+            if let Some(existing) = st.downloads.iter_mut().find(|d| d.guid == guid) {
+                existing.url = url;
+                existing.filename = filename;
+            } else {
+                st.downloads.push(BrowserDownloadInfo {
+                    guid,
+                    url,
+                    filename,
+                    state: "inProgress".into(),
+                    received_bytes: 0,
+                    total_bytes: 0,
+                    hub_path: None,
+                    saved_path: None,
+                });
+                if st.downloads.len() > 40 {
+                    st.downloads.remove(0);
+                }
+            }
+        }
+        "Browser.downloadProgress" => {
+            let guid = params
+                .get("guid")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if guid.is_empty() {
+                return;
+            }
+            let state = params
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("inProgress")
+                .to_string();
+            let received = params
+                .get("receivedBytes")
+                .and_then(Value::as_f64)
+                .map(|n| n.max(0.0) as u64)
+                .unwrap_or(0);
+            let total = params
+                .get("totalBytes")
+                .and_then(Value::as_f64)
+                .map(|n| n.max(0.0) as u64)
+                .unwrap_or(0);
+            let cdp_file_path = params
+                .get("filePath")
+                .and_then(Value::as_str)
+                .map(PathBuf::from);
+            let mut st = events.lock().await;
+            let downloads_dir = st.downloads_dir.clone();
+            if let Some(entry) = st.downloads.iter_mut().find(|d| d.guid == guid) {
+                entry.state = state.clone();
+                entry.received_bytes = received;
+                entry.total_bytes = total;
+                if state == "completed" {
+                    let src_path = cdp_file_path
+                        .filter(|p| p.is_file())
+                        .unwrap_or_else(|| downloads_dir.join(&guid));
+                    let desired = downloads_dir.join(&entry.filename);
+                    let final_path = if src_path.is_file() && src_path != desired {
+                        match std::fs::rename(&src_path, &desired) {
+                            Ok(()) => desired,
+                            Err(_) => src_path,
+                        }
+                    } else if desired.is_file() {
+                        desired
+                    } else {
+                        src_path
+                    };
+                    if let Some(fname) = final_path.file_name().and_then(|n| n.to_str()) {
+                        entry.filename = fname.to_string();
+                        entry.hub_path =
+                            Some(format!("hub:{HUB_SUBDIR_ARTIFACTS_DOWNLOADS}/{fname}"));
+                    }
+                    entry.saved_path = Some(final_path.display().to_string());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 pub struct CdpBackend {
     mode: BrowserDisplayMode,
-    is_lightpanda: bool,
+    flavor: CdpEngineFlavor,
     binary_path: Option<String>,
     cdp_http_base: String,
     child: Option<Child>,
@@ -146,6 +334,7 @@ pub struct CdpBackend {
     viewport_width: u32,
     viewport_height: u32,
     block_images: bool,
+    isolated_contexts: HashMap<String, String>,
 }
 
 impl CdpBackend {
@@ -162,96 +351,151 @@ impl CdpBackend {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let (cdp_http_base, child, binary_path, browser_ws_url) = if spec.lightpanda {
-            if spec.mode == BrowserDisplayMode::Gui {
-                return Err(ZenkoError::Tool(
-                    "`lightpanda` is a zero-paint headless engine; switch to `cdp` or `webkit` for GUI mode.".into(),
-                ));
+        let (cdp_http_base, child, binary_path, browser_ws_url) = match spec.flavor {
+            CdpEngineFlavor::Moli => {
+                if spec.mode == BrowserDisplayMode::Gui {
+                    return Err(ZenkoError::Tool(
+                        "`moli` is a structure-first headless engine; switch to `cdp` or `webkit` for GUI mode.".into(),
+                    ));
+                }
+                let moli_bin = spec
+                    .binary_path
+                    .as_ref()
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.to_ascii_lowercase().contains("moli"))
+                            && p.is_file()
+                    })
+                    .cloned()
+                    .or_else(discover_moli_binary)
+                    .ok_or_else(|| {
+                        ZenkoError::Config(
+                            "No `moli` binary found on PATH, ~/.local/bin, or ~/.cargo/bin. Install Moli or switch `[browser].backend` to `auto` / `cdp` / `webkit`.".into(),
+                        )
+                    })?;
+                let port = pick_free_local_port()?;
+                let child = spawn_moli_process(&moli_bin, port, proxy_clean)?;
+                let base = format!("http://127.0.0.1:{port}");
+                let ws = wait_for_fast_cdp_ws(&http, &base, port, "Moli").await?;
+                (
+                    base,
+                    Some(child),
+                    Some(moli_bin.to_string_lossy().into_owned()),
+                    ws,
+                )
             }
-            let lp_bin = spec
-                .binary_path
-                .as_ref()
-                .filter(|p| {
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.to_ascii_lowercase().contains("lightpanda"))
-                        && p.is_file()
-                })
-                .cloned()
-                .or_else(discover_lightpanda_binary)
-                .ok_or_else(|| {
-                    ZenkoError::Config(
-                        "No `lightpanda` binary found on PATH or ~/.local/bin. Install Lightpanda or switch `[browser].backend` to `auto` / `cdp` / `webkit`.".into(),
-                    )
-                })?;
-            let port = pick_free_local_port()?;
-            let child = spawn_lightpanda_process(&lp_bin, port, proxy_clean)?;
-            let base = format!("http://127.0.0.1:{port}");
-            let ws = wait_for_lightpanda_ws(&http, &base, port).await?;
-            (
-                base,
-                Some(child),
-                Some(lp_bin.to_string_lossy().into_owned()),
-                ws,
-            )
-        } else {
-            let (base, child, bin) = match spec.mode {
-                BrowserDisplayMode::Attach => {
-                    let raw = spec
-                        .cdp_url
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| {
-                            ZenkoError::Config(
-                                "attach mode requires `cdp_url` (e.g. `http://127.0.0.1:9222`)"
-                                    .into(),
-                            )
-                        })?;
-                    (raw.trim_end_matches('/').to_string(), None, None)
+            CdpEngineFlavor::Lightpanda => {
+                if spec.mode == BrowserDisplayMode::Gui {
+                    return Err(ZenkoError::Tool(
+                        "`lightpanda` is a zero-paint headless engine; switch to `cdp` or `webkit` for GUI mode.".into(),
+                    ));
                 }
-                BrowserDisplayMode::Headless | BrowserDisplayMode::Gui => {
-                    let override_str = spec
-                        .binary_path
-                        .as_ref()
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let discovered =
-                        discover_chromium_binary(&override_str, spec.mode).ok_or_else(|| {
-                            ZenkoError::Config(
-                                "No Chromium/Chrome/Brave/Edge binary found for `zbrowser`. Install chromium or set `[browser].binary_path` in zenko.toml."
-                                    .into(),
-                            )
-                        })?;
-                    let port = pick_free_local_port()?;
-                    std::fs::create_dir_all(&spec.profile_dir)?;
-                    let child = spawn_chromium_process(
-                        &discovered.path,
-                        discovered.is_headless_shell,
-                        spec.mode,
-                        port,
-                        &spec.profile_dir,
-                        spec.viewport_width,
-                        spec.viewport_height,
-                        proxy_clean,
-                    )?;
-                    (
-                        format!("http://127.0.0.1:{port}"),
-                        Some(child),
-                        Some(discovered.path.to_string_lossy().into_owned()),
-                    )
-                }
-            };
-            let ws = wait_for_cdp_ws(&http, &base).await?;
-            (base, child, bin, ws)
+                let lp_bin = spec
+                    .binary_path
+                    .as_ref()
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.to_ascii_lowercase().contains("lightpanda"))
+                            && p.is_file()
+                    })
+                    .cloned()
+                    .or_else(discover_lightpanda_binary)
+                    .ok_or_else(|| {
+                        ZenkoError::Config(
+                            "No `lightpanda` binary found on PATH or ~/.local/bin. Install Lightpanda or switch `[browser].backend` to `auto` / `cdp` / `webkit`.".into(),
+                        )
+                    })?;
+                let port = pick_free_local_port()?;
+                let child = spawn_lightpanda_process(&lp_bin, port, proxy_clean)?;
+                let base = format!("http://127.0.0.1:{port}");
+                let ws = wait_for_fast_cdp_ws(&http, &base, port, "Lightpanda").await?;
+                (
+                    base,
+                    Some(child),
+                    Some(lp_bin.to_string_lossy().into_owned()),
+                    ws,
+                )
+            }
+            CdpEngineFlavor::Chromium => {
+                let (base, child, bin) = match spec.mode {
+                    BrowserDisplayMode::Attach => {
+                        let raw = spec
+                            .cdp_url
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                            .or_else(discover_running_cdp_endpoint)
+                            .ok_or_else(|| {
+                                ZenkoError::Config(
+                                    "attach mode requires `cdp_url` (e.g. `http://127.0.0.1:9222`) or a running Chrome/Brave instance with remote debugging enabled (`DevToolsActivePort`)."
+                                        .into(),
+                                )
+                            })?;
+                        (raw.trim_end_matches('/').to_string(), None, None)
+                    }
+                    BrowserDisplayMode::Headless | BrowserDisplayMode::Gui => {
+                        let override_str = spec
+                            .binary_path
+                            .as_ref()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let discovered = discover_chromium_binary(&override_str, spec.mode)
+                            .ok_or_else(|| {
+                                ZenkoError::Config(
+                                    "No Chromium/Chrome/Brave/Edge binary found for `zbrowser`. Install chromium or set `[browser].binary_path` in zenko.toml."
+                                        .into(),
+                                )
+                            })?;
+                        let port = pick_free_local_port()?;
+                        std::fs::create_dir_all(&spec.profile_dir)?;
+                        let child = spawn_chromium_process(
+                            &discovered.path,
+                            discovered.is_headless_shell,
+                            spec.mode,
+                            port,
+                            &spec.profile_dir,
+                            spec.viewport_width,
+                            spec.viewport_height,
+                            proxy_clean,
+                        )?;
+                        (
+                            format!("http://127.0.0.1:{port}"),
+                            Some(child),
+                            Some(discovered.path.to_string_lossy().into_owned()),
+                        )
+                    }
+                };
+                let ws = wait_for_cdp_ws(&http, &base).await?;
+                (base, child, bin, ws)
+            }
         };
 
-        let rpc = CdpRpc::connect(&browser_ws_url).await?;
+        let _ = std::fs::create_dir_all(&spec.downloads_dir);
+        let rpc = CdpRpc::connect(&browser_ws_url, spec.downloads_dir.clone()).await?;
+
+        // Jail browser file downloads into `hub:artifacts/downloads/` with live progress events.
+        if spec.flavor == CdpEngineFlavor::Chromium {
+            let _ = rpc
+                .call(
+                    None,
+                    "Browser.setDownloadBehavior",
+                    json!({
+                        "behavior": "allowAndName",
+                        "downloadPath": spec.downloads_dir.display().to_string(),
+                        "eventsEnabled": true
+                    }),
+                    6,
+                )
+                .await;
+        }
 
         // Ensure at least one page target exists and attach with flattened session routing.
         let mut backend = Self {
             mode: spec.mode,
-            is_lightpanda: spec.lightpanda,
+            flavor: spec.flavor,
             binary_path,
             cdp_http_base,
             child,
@@ -261,6 +505,7 @@ impl CdpBackend {
             viewport_width: spec.viewport_width,
             viewport_height: spec.viewport_height,
             block_images: spec.block_images,
+            isolated_contexts: HashMap::new(),
         };
 
         let tabs = backend.list_tabs().await?;
@@ -312,7 +557,7 @@ impl CdpBackend {
             let _ = self
                 .call_active(
                     "Network.setBlockedURLs",
-                    json!({"urls": ["*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.mp4", "*.woff2"]}),
+                    json!({"urls": ZBROWSER_BLOCKED_ASSET_PATTERNS}),
                     6,
                 )
                 .await;
@@ -421,9 +666,10 @@ impl CdpBackend {
 #[async_trait]
 impl BrowserBackend for CdpBackend {
     fn backend_name(&self) -> &'static str {
-        match self.is_lightpanda {
-            true => ZBROWSER_BACKEND_ID_LIGHTPANDA,
-            false => ZBROWSER_BACKEND_ID_CDP,
+        match self.flavor {
+            CdpEngineFlavor::Moli => ZBROWSER_BACKEND_ID_MOLI,
+            CdpEngineFlavor::Lightpanda => ZBROWSER_BACKEND_ID_LIGHTPANDA,
+            CdpEngineFlavor::Chromium => ZBROWSER_BACKEND_ID_CDP,
         }
     }
 
@@ -451,7 +697,7 @@ impl BrowserBackend for CdpBackend {
     }
 
     fn supports_visual_capture(&self) -> bool {
-        !self.is_lightpanda
+        self.flavor == CdpEngineFlavor::Chromium
     }
 
     async fn list_tabs(&mut self) -> Result<Vec<BrowserTabInfo>> {
@@ -462,6 +708,12 @@ impl BrowserBackend for CdpBackend {
             .map(|arr| {
                 arr.iter()
                     .filter(|t| t.get("type").and_then(Value::as_str) == Some("page"))
+                    .filter(|t| {
+                        let url = t.get("url").and_then(Value::as_str).unwrap_or("");
+                        !ZBROWSER_IGNORED_URL_PREFIXES
+                            .iter()
+                            .any(|prefix| url.starts_with(prefix))
+                    })
                     .enumerate()
                     .map(|(idx, t)| {
                         let id = t
@@ -469,6 +721,10 @@ impl BrowserBackend for CdpBackend {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
+                        let isolated = t
+                            .get("browserContextId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|cid| self.isolated_contexts.values().any(|v| v == cid));
                         BrowserTabInfo {
                             active: id == self.active_target_id,
                             id,
@@ -483,6 +739,7 @@ impl BrowserBackend for CdpBackend {
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string(),
+                            isolated,
                             ..BrowserTabInfo::default()
                         }
                     })
@@ -525,6 +782,71 @@ impl BrowserBackend for CdpBackend {
             title,
             url: final_url,
             active: true,
+            ..BrowserTabInfo::default()
+        })
+    }
+
+    async fn open_isolated_tab(&mut self, url: &str, space: &str) -> Result<BrowserTabInfo> {
+        let existing = self.list_tabs().await?;
+        if existing.len() >= ZBROWSER_MAX_TABS {
+            return Err(ZenkoError::Tool(format!(
+                "maximum tab limit ({ZBROWSER_MAX_TABS}) reached; close a tab first"
+            )));
+        }
+        let ctx_id = match self.isolated_contexts.get(space) {
+            Some(cid) => cid.clone(),
+            None => {
+                let created_ctx = self
+                    .rpc
+                    .call(
+                        None,
+                        "Target.createBrowserContext",
+                        json!({"disposeOnDetach": true}),
+                        8,
+                    )
+                    .await?;
+                let cid = created_ctx
+                    .get("browserContextId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        ZenkoError::Tool(
+                            "Target.createBrowserContext returned no browserContextId".into(),
+                        )
+                    })?
+                    .to_string();
+                self.isolated_contexts.insert(space.to_string(), cid.clone());
+                cid
+            }
+        };
+        let created = self
+            .rpc
+            .call(
+                None,
+                "Target.createTarget",
+                json!({"url": url, "browserContextId": ctx_id}),
+                15,
+            )
+            .await?;
+        let target_id = created
+            .get("targetId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ZenkoError::Tool("Target.createTarget returned no targetId".into()))?
+            .to_string();
+        let _ = self
+            .rpc
+            .call(None, "Target.activateTarget", json!({"targetId": target_id}), 6)
+            .await;
+        self.attach_to_target(&target_id).await?;
+        self.wait_document_ready(12).await;
+        let _ = self.ensure_bridge_installed().await;
+        let (final_url, title) = self.current_url_and_title().await;
+        Ok(BrowserTabInfo {
+            id: target_id,
+            index: existing.len(),
+            title,
+            url: final_url,
+            active: true,
+            isolated: true,
             ..BrowserTabInfo::default()
         })
     }
@@ -720,11 +1042,120 @@ impl BrowserBackend for CdpBackend {
         Ok(())
     }
 
+    async fn dispatch_mouse_click(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: &str,
+        click_count: u8,
+    ) -> Result<()> {
+        let (cdp_btn, btn_mask) = map_mouse_button(button);
+        let count = click_count.clamp(1, 3);
+        self.call_active(
+            "Input.dispatchMouseEvent",
+            json!({"type": "mouseMoved", "x": x, "y": y, "buttons": 0}),
+            8,
+        )
+        .await?;
+        for n in 1..=count {
+            self.call_active(
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": "mousePressed",
+                    "x": x,
+                    "y": y,
+                    "button": cdp_btn,
+                    "buttons": btn_mask,
+                    "clickCount": n
+                }),
+                8,
+            )
+            .await?;
+            self.call_active(
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": "mouseReleased",
+                    "x": x,
+                    "y": y,
+                    "button": cdp_btn,
+                    "buttons": 0,
+                    "clickCount": n
+                }),
+                8,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn dispatch_drag_drop(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        steps: u8,
+    ) -> Result<()> {
+        let n = steps.clamp(2, 30);
+        self.call_active(
+            "Input.dispatchMouseEvent",
+            json!({"type": "mouseMoved", "x": x1, "y": y1, "buttons": 0}),
+            8,
+        )
+        .await?;
+        self.call_active(
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mousePressed",
+                "x": x1,
+                "y": y1,
+                "button": "left",
+                "buttons": 1,
+                "clickCount": 1
+            }),
+            8,
+        )
+        .await?;
+        for i in 1..=n {
+            let t = f64::from(i) / f64::from(n);
+            let xi = x1 + (x2 - x1) * t;
+            let yi = y1 + (y2 - y1) * t;
+            self.call_active(
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": "mouseMoved",
+                    "x": xi,
+                    "y": yi,
+                    "button": "left",
+                    "buttons": 1
+                }),
+                8,
+            )
+            .await?;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        self.call_active(
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mouseReleased",
+                "x": x2,
+                "y": y2,
+                "button": "left",
+                "buttons": 0,
+                "clickCount": 1
+            }),
+            8,
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn capture_png(&mut self, full_page: bool) -> Result<Vec<u8>> {
-        if self.is_lightpanda {
-            return Err(ZenkoError::Tool(
-                "`lightpanda` is a zero-paint engine and cannot capture PNG screenshots.".into(),
-            ));
+        if !self.supports_visual_capture() {
+            return Err(ZenkoError::Tool(format!(
+                "`{}` is a zero-paint engine and cannot capture PNG screenshots.",
+                self.backend_name()
+            )));
         }
         let res = self
             .call_active(
@@ -746,10 +1177,11 @@ impl BrowserBackend for CdpBackend {
     }
 
     async fn print_pdf(&mut self) -> Result<Vec<u8>> {
-        if self.is_lightpanda {
-            return Err(ZenkoError::Tool(
-                "`lightpanda` is a zero-paint engine and cannot export PDF documents.".into(),
-            ));
+        if !self.supports_visual_capture() {
+            return Err(ZenkoError::Tool(format!(
+                "`{}` is a zero-paint engine and cannot export PDF documents.",
+                self.backend_name()
+            )));
         }
         let res = self
             .call_active(
@@ -768,6 +1200,45 @@ impl BrowserBackend for CdpBackend {
         base64::engine::general_purpose::STANDARD
             .decode(b64)
             .map_err(|e| ZenkoError::Tool(format!("invalid PDF base64: {e}")))
+    }
+
+    async fn pending_dialog(&self) -> Option<BrowserDialogInfo> {
+        self.rpc.events.lock().await.pending_dialog.clone()
+    }
+
+    async fn handle_dialog(&mut self, accept: bool, prompt_text: Option<&str>) -> Result<()> {
+        let mut params = json!({"accept": accept});
+        if let Some(txt) = prompt_text {
+            params["promptText"] = json!(txt);
+        }
+        self.call_active("Page.handleJavaScriptDialog", params, 10)
+            .await?;
+        self.rpc.events.lock().await.pending_dialog = None;
+        Ok(())
+    }
+
+    async fn list_downloads(&self) -> Vec<BrowserDownloadInfo> {
+        self.rpc.events.lock().await.downloads.clone()
+    }
+
+    async fn raw_cdp(&mut self, method: &str, params: Value) -> Result<Value> {
+        let trimmed = method.trim();
+        if trimmed.is_empty() || !trimmed.contains('.') {
+            return Err(ZenkoError::Tool(
+                "`cdp` requires a `Domain.method` name (e.g. `Emulation.setTimezoneOverride`)."
+                    .into(),
+            ));
+        }
+        if is_cdp_method_denied(trimmed) {
+            return Err(ZenkoError::Tool(format!(
+                "CDP method `{trimmed}` is blocked by Zenko's security policy; use the jailed `zbrowser` `upload_file` / `downloads` actions instead."
+            )));
+        }
+        let is_browser_scope = trimmed.starts_with("Browser.") || trimmed.starts_with("Target.");
+        match is_browser_scope {
+            true => self.rpc.call(None, trimmed, params, 20).await,
+            false => self.call_active(trimmed, params, 20).await,
+        }
     }
 
     async fn list_cookies(&mut self) -> Result<Vec<Value>> {
@@ -876,6 +1347,17 @@ impl BrowserBackend for CdpBackend {
     }
 
     async fn shutdown(&mut self) -> Result<()> {
+        for (_, cid) in self.isolated_contexts.drain() {
+            let _ = self
+                .rpc
+                .call(
+                    None,
+                    "Target.disposeBrowserContext",
+                    json!({"browserContextId": cid}),
+                    3,
+                )
+                .await;
+        }
         if self.mode != BrowserDisplayMode::Attach {
             let _ = self.rpc.call(None, "Browser.close", json!({}), 3).await;
             if let Some(mut child) = self.child.take() {
@@ -885,6 +1367,14 @@ impl BrowserBackend for CdpBackend {
             }
         }
         Ok(())
+    }
+}
+
+fn map_mouse_button(raw: &str) -> (&'static str, u8) {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "right" | "secondary" => ("right", 2),
+        "middle" | "wheel" => ("middle", 4),
+        _ => ("left", 1),
     }
 }
 
@@ -945,6 +1435,22 @@ fn spawn_chromium_process(
         .map_err(|e| ZenkoError::Tool(format!("failed to launch `{}`: {e}", binary.display())))
 }
 
+fn spawn_moli_process(binary: &PathBuf, port: u16, proxy_url: Option<&str>) -> Result<Child> {
+    let mut cmd = Command::new(binary);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    cmd.args(["serve", "--port"]).arg(port.to_string());
+    if let Some(proxy) = proxy_url {
+        cmd.env("http_proxy", proxy)
+            .env("https_proxy", proxy)
+            .env("all_proxy", proxy);
+    }
+    cmd.spawn()
+        .map_err(|e| ZenkoError::Tool(format!("failed to launch `{}`: {e}", binary.display())))
+}
+
 fn spawn_lightpanda_process(
     binary: &PathBuf,
     port: u16,
@@ -964,10 +1470,11 @@ fn spawn_lightpanda_process(
         .map_err(|e| ZenkoError::Tool(format!("failed to launch `{}`: {e}", binary.display())))
 }
 
-async fn wait_for_lightpanda_ws(
+async fn wait_for_fast_cdp_ws(
     http: &reqwest::Client,
     base_url: &str,
     port: u16,
+    engine_label: &str,
 ) -> Result<String> {
     let version_url = format!("{base_url}/json/version");
     let deadline = Instant::now() + Duration::from_millis(ZBROWSER_CDP_STARTUP_TIMEOUT_MS);
@@ -988,7 +1495,7 @@ async fn wait_for_lightpanda_ws(
         tokio::time::sleep(Duration::from_millis(ZBROWSER_CDP_POLL_INTERVAL_MS)).await;
     }
     Err(ZenkoError::Tool(format!(
-        "Lightpanda CDP server on port {port} did not become ready within {}ms",
+        "{engine_label} CDP server on port {port} did not become ready within {}ms",
         ZBROWSER_CDP_STARTUP_TIMEOUT_MS
     )))
 }

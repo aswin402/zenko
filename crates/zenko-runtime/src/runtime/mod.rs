@@ -569,8 +569,9 @@ impl AgentRuntime {
         let lsp_cfg = Arc::new(RwLock::new(config.lsp.clone()));
         let mcp_servers_cfg = Arc::new(RwLock::new(config.mcp_servers.clone()));
         let skills_cfg = Arc::new(RwLock::new(config.skills.clone()));
-        let browser = zenko_browser::BrowserManager::new(
+        let browser = zenko_browser::BrowserManager::new_with_hub(
             data_dir.clone(),
+            config.resolved_hub_dir(),
             browser_cfg.clone(),
             vault.clone(),
         );

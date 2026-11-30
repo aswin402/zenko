@@ -201,6 +201,8 @@ export function SetupView({
     suspended_tab_count?: number
     rss_mb?: number | null
     last_action?: string | null
+    pending_dialog?: { dialog_type: string; message: string; url?: string } | null
+    downloads_count?: number
     workspaces?: string[]
     tabs?: Array<{
       id: string
@@ -209,6 +211,7 @@ export function SetupView({
       url: string
       active: boolean
       workspace?: string
+      isolated?: boolean
       suspended?: boolean
       last_action?: string | null
     }>
@@ -988,14 +991,14 @@ export function SetupView({
               </label>
             </div>
             <p className="text-[11.5px] leading-relaxed text-[var(--muted)]">
-              Native Rust 3-tier agent browser (Lightpanda zero-paint CDP, Chromium CDP, or WebKit2GTK sidecar). Lazy-started, workspace-isolated tabs, idle tab suspension, and 0 MB RAM auto-hibernation.
+              Native Rust 4-tier agent browser (Moli Rust kernel, Lightpanda zero-paint CDP, Chromium CDP, or WebKit2GTK sidecar). Lazy-started, isolated BrowserContext Spaces, compositor input, jailed downloads, and 0 MB RAM auto-hibernation.
             </p>
             <div className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-[11px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 text-[var(--text)]">
                   <span>
                     {browserStatus?.running
-                      ? `Running · ${browserStatus.backend || 'cdp'} · ${browserStatus.mode} · ${browserStatus.tab_count} tab${browserStatus.tab_count === 1 ? '' : 's'}${browserStatus.suspended_tab_count ? ` (${browserStatus.suspended_tab_count} idle)` : ''}`
+                      ? `Running · ${browserStatus.backend || 'cdp'} · ${browserStatus.mode} · ${browserStatus.tab_count} tab${browserStatus.tab_count === 1 ? '' : 's'}${browserStatus.suspended_tab_count ? ` (${browserStatus.suspended_tab_count} idle)` : ''}${browserStatus.downloads_count ? ` · ${browserStatus.downloads_count} dl` : ''}`
                       : `Hibernated · 0 MB RAM${browserStatus?.available_backends?.length ? ` · ready: ${browserStatus.available_backends.join(', ')}` : ''}`}
                   </span>
                   {browserStatus?.running && typeof browserStatus.rss_mb === 'number' && (
@@ -1039,6 +1042,45 @@ export function SetupView({
                   ))}
                 </div>
               </div>
+              {browserStatus?.running && browserStatus.pending_dialog && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-xs)] border border-[var(--accent)] bg-[var(--bg)] px-2.5 py-1.5 text-[10.5px]">
+                  <span className="truncate text-[var(--text)]">
+                    JS {browserStatus.pending_dialog.dialog_type}: &ldquo;{browserStatus.pending_dialog.message}&rdquo;
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {(
+                      [
+                        { act: 'dialog_accept', label: 'Accept' },
+                        { act: 'dialog_dismiss', label: 'Dismiss' },
+                      ] as const
+                    ).map(({ act, label }) => (
+                      <button
+                        key={act}
+                        type="button"
+                        disabled={browserActionBusy !== null}
+                        onClick={async () => {
+                          setBrowserActionBusy(act)
+                          try {
+                            await api('/api/browser/action', {
+                              method: 'POST',
+                              body: JSON.stringify({ action: act }),
+                            })
+                            await refreshBrowserStatus()
+                            toast(`Dialog ${label.toLowerCase()}ed`, 'success')
+                          } catch (e: any) {
+                            toast(e.message, 'error')
+                          } finally {
+                            setBrowserActionBusy(null)
+                          }
+                        }}
+                        className="z-btn z-btn-secondary z-btn-sm"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {browserStatus?.running && browserStatus.last_action && (
                 <div className="truncate text-[10.5px] text-[var(--muted)]">
                   last: {browserStatus.last_action}
@@ -1059,6 +1101,7 @@ export function SetupView({
                       </span>
                       <span className="shrink-0 text-[10px] text-[var(--muted)]">
                         {tab.workspace || 'default'}
+                        {tab.isolated ? ' · space' : ''}
                         {tab.suspended ? ' · suspended' : ''}
                       </span>
                     </div>
@@ -1074,7 +1117,8 @@ export function SetupView({
                   value={browserBackend}
                   onChange={setBrowserBackend}
                   options={[
-                    { value: 'auto', label: 'Auto (Lightpanda -> CDP -> WebKit)' },
+                    { value: 'auto', label: 'Auto (Moli -> Lightpanda -> CDP -> WebKit)' },
+                    { value: 'moli', label: 'Moli (Rust Structure-First)' },
                     { value: 'lightpanda', label: 'Lightpanda (Zero-Paint Ultra-Fast)' },
                     { value: 'cdp', label: 'Chromium CDP (Full Web + PDF)' },
                     { value: 'webkit', label: 'WebKit2GTK (Ultra-Light Linux)' },
