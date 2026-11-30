@@ -1,7 +1,7 @@
 use super::*;
 use zenko_core::{
-    DomainRenderHint, WebDomainProfile, WebResearchCacheStats, WebResearchChunkInput,
-    WebResearchHit, ZCRAWL_DOMAIN_PROFILE_TTL_SECS, ZCRAWL_ROBOTS_TTL_SECS,
+    DomainRenderHint, WebDomainProfile, WebResearchBundlePage, WebResearchCacheStats,
+    WebResearchChunkInput, WebResearchHit, ZCRAWL_DOMAIN_PROFILE_TTL_SECS, ZCRAWL_ROBOTS_TTL_SECS,
     ZSEARCH_MAX_CACHED_PAGES, ZSEARCH_MAX_CACHED_QUERIES, ZSEARCH_RECALL_DEFAULT_LIMIT,
     ZSEARCH_RECALL_MAX_LIMIT,
 };
@@ -366,6 +366,84 @@ impl SqliteStore {
             })
             .take(cap)
             .collect())
+    }
+
+    /// Lists cached web research pages together with their ordered chunks for portable bundle export.
+    pub fn list_web_research_pages_with_chunks(
+        &self,
+        url_prefix: Option<&str>,
+        category: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<WebResearchBundlePage>> {
+        let cap = limit.clamp(1, ZSEARCH_MAX_CACHED_PAGES) as i64;
+        let norm_pfx = url_prefix
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let norm_cat = category
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+            .map(str::to_ascii_lowercase);
+
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT url, canonical_url, title, category
+                 FROM web_research_pages
+                 ORDER BY fetched_at DESC
+                 LIMIT ?1",
+            )?;
+            let pages: Vec<(String, String, String, String)> = stmt
+                .query_map(params![cap * 2], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })?
+                .filter_map(std::result::Result::ok)
+                .filter(|(url, _, _, cat)| {
+                    let pfx_ok = norm_pfx
+                        .as_deref()
+                        .is_none_or(|p| url.to_ascii_lowercase().contains(p));
+                    let cat_ok = norm_cat
+                        .as_deref()
+                        .is_none_or(|c| cat.eq_ignore_ascii_case(c));
+                    pfx_ok && cat_ok
+                })
+                .take(cap as usize)
+                .collect();
+
+            let mut chunk_stmt = conn.prepare(
+                "SELECT heading_path, chunk_index, content
+                 FROM web_research_chunks
+                 WHERE url = ?1
+                 ORDER BY chunk_index ASC",
+            )?;
+            let mut out = Vec::with_capacity(pages.len());
+            for (url, canonical_url, title, cat) in pages {
+                let chunks = chunk_stmt
+                    .query_map(params![&url], |r| {
+                        Ok(WebResearchChunkInput {
+                            heading_path: r.get(0)?,
+                            chunk_index: r.get::<_, i64>(1)?.max(0) as usize,
+                            content: r.get(2)?,
+                        })
+                    })?
+                    .filter_map(std::result::Result::ok)
+                    .collect::<Vec<_>>();
+                if !chunks.is_empty() {
+                    out.push(WebResearchBundlePage {
+                        url,
+                        canonical_url,
+                        title,
+                        category: cat,
+                        chunks,
+                    });
+                }
+            }
+            Ok(out)
+        })
     }
 
     pub fn delete_web_research_source(&self, url_or_prefix: &str) -> Result<u64> {

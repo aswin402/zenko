@@ -582,6 +582,9 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
             unsafe {
                 (state.api.gtk_notebook_remove_page)(state.notebook, idx as c_int);
                 (state.api.gtk_widget_destroy)(removed.view);
+                if let Some(trim_fn) = state.api.malloc_trim {
+                    let _ = trim_fn(0);
+                }
             }
             if state.active_idx >= state.tabs.len() {
                 state.active_idx = state.tabs.len().saturating_sub(1);
@@ -743,7 +746,12 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 Some(idx) if idx != state.active_idx => {
                     let view = state.tabs[idx].view;
                     let blank = WebKitApi::cstring("about:blank");
-                    unsafe { (state.api.webkit_web_view_load_uri)(view, blank.as_ptr()) };
+                    unsafe {
+                        (state.api.webkit_web_view_load_uri)(view, blank.as_ptr());
+                        if let Some(trim_fn) = state.api.malloc_trim {
+                            let _ = trim_fn(0);
+                        }
+                    }
                     true
                 }
                 _ => false,
@@ -763,9 +771,116 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
     }
 }
 
+struct TakeoverBarCtx {
+    api: WebKitApi,
+    header_bar: *mut c_void,
+}
+
+extern "C" fn on_takeover_toggled(button: *mut c_void, user_data: *mut c_void) {
+    if user_data.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(user_data as *const TakeoverBarCtx) };
+    let active = ctx
+        .api
+        .gtk_toggle_button_get_active
+        .map(|f| unsafe { f(button) != 0 })
+        .unwrap_or(false);
+    let (btn_lbl, sub_lbl) = match active {
+        true => ("Hand Back to Zenko", "Human Control Active"),
+        false => ("Take Over", "Zenko Active"),
+    };
+    if let Some(set_lbl) = ctx.api.gtk_button_set_label {
+        let c = WebKitApi::cstring(btn_lbl);
+        unsafe { set_lbl(button, c.as_ptr()) };
+    }
+    if let Some(set_sub) = ctx.api.gtk_header_bar_set_subtitle {
+        let c = WebKitApi::cstring(sub_lbl);
+        unsafe { set_sub(ctx.header_bar, c.as_ptr()) };
+    }
+    send_json_line(&json!({
+        "event": "human_takeover_toggled",
+        "human_control": active,
+    }));
+}
+
 extern "C" fn on_window_destroy(_widget: *mut c_void, user_data: *mut c_void) {
     let quit_fn: unsafe extern "C" fn() = unsafe { std::mem::transmute(user_data) };
     unsafe { quit_fn() };
+}
+
+fn apply_webkit_memory_pressure_diet(api: &WebKitApi) {
+    if let (Some(new_fn), Some(set_limit), Some(set_mgr), Some(free_fn)) = (
+        api.webkit_memory_pressure_settings_new,
+        api.webkit_memory_pressure_settings_set_memory_limit,
+        api.webkit_website_data_manager_set_memory_pressure_settings,
+        api.webkit_memory_pressure_settings_free,
+    ) {
+        unsafe {
+            let mps = new_fn();
+            if !mps.is_null() {
+                set_limit(mps, zenko_core::ZBROWSER_WEBKIT_RAM_LIMIT_MB);
+                if let Some(set_cons) = api.webkit_memory_pressure_settings_set_conservative_threshold {
+                    set_cons(mps, 0.50);
+                }
+                if let Some(set_strict) = api.webkit_memory_pressure_settings_set_strict_threshold {
+                    set_strict(mps, 0.75);
+                }
+                if let Some(set_kill) = api.webkit_memory_pressure_settings_set_kill_threshold {
+                    set_kill(mps, 0.0);
+                }
+                set_mgr(mps);
+                free_fn(mps);
+            }
+        }
+    }
+}
+
+fn attach_gui_takeover_header_bar(api: &WebKitApi, window: *mut c_void) {
+    if let (
+        Some(hb_new),
+        Some(hb_title),
+        Some(hb_sub),
+        Some(hb_close),
+        Some(hb_pack),
+        Some(win_titlebar),
+        Some(toggle_new),
+    ) = (
+        api.gtk_header_bar_new,
+        api.gtk_header_bar_set_title,
+        api.gtk_header_bar_set_subtitle,
+        api.gtk_header_bar_set_show_close_button,
+        api.gtk_header_bar_pack_end,
+        api.gtk_window_set_titlebar,
+        api.gtk_toggle_button_new_with_label,
+    ) {
+        unsafe {
+            let hb = hb_new();
+            let title_c = WebKitApi::cstring("Zenko Browser");
+            let sub_c = WebKitApi::cstring("Zenko Active");
+            let btn_c = WebKitApi::cstring("Take Over");
+            hb_title(hb, title_c.as_ptr());
+            hb_sub(hb, sub_c.as_ptr());
+            hb_close(hb, 1);
+
+            let btn = toggle_new(btn_c.as_ptr());
+            let ctx = Box::new(TakeoverBarCtx {
+                api: *api,
+                header_bar: hb,
+            });
+            let sig = WebKitApi::cstring("toggled");
+            (api.g_signal_connect_data)(
+                btn,
+                sig.as_ptr(),
+                on_takeover_toggled as *const c_void,
+                Box::into_raw(ctx) as *mut c_void,
+                ptr::null(),
+                0,
+            );
+            hb_pack(hb, btn);
+            win_titlebar(window, hb);
+        }
+    }
 }
 
 pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
@@ -791,6 +906,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
     let v_cookies = WebKitApi::cstring(&cookies_path.to_string_lossy());
 
     let (window, notebook, web_context, user_content, settings) = unsafe {
+        apply_webkit_memory_pressure_diet(&api);
         let wdm = (api.webkit_website_data_manager_new_2props)(
             k_data.as_ptr(),
             v_data.as_ptr(),
@@ -839,8 +955,11 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         (api.gtk_window_set_title)(window, title_c.as_ptr());
         (api.gtk_window_set_default_size)(window, cfg.width.max(320), cfg.height.max(320));
         (api.gtk_window_resize)(window, cfg.width.max(320), cfg.height.max(320));
-        if cfg.gui && cfg.no_focus_steal {
-            (api.gtk_window_set_focus_on_map)(window, 0);
+        if cfg.gui {
+            if cfg.no_focus_steal {
+                (api.gtk_window_set_focus_on_map)(window, 0);
+            }
+            attach_gui_takeover_header_bar(&api, window);
         }
 
         let notebook = (api.gtk_notebook_new)();

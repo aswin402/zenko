@@ -5,6 +5,7 @@ use crate::html_md::{html_to_readable_markdown, should_parse_as_html};
 use crate::web::{parse_http_url, verify_url_safe};
 use crate::zcrawl::structured::{extract_structured_data, format_structured_markdown};
 use crate::zsearch::fusion::{canonicalize_search_url, url_host_matches_domain};
+use crate::zsearch::pdf::{extract_pdf_text, is_pdf_payload};
 use crate::zsearch::xml_fsm::parse_timedtext_captions;
 use reqwest::Client;
 use std::collections::{HashMap, HashSet};
@@ -21,8 +22,8 @@ use zenko_core::{
     ZSEARCH_CHUNK_MAX_CHARS, ZSEARCH_CHUNK_MIN_CHARS, ZSEARCH_CRATES_IO_URL,
     ZSEARCH_DOCS_CACHE_TTL_SECS, ZSEARCH_DOCS_DOMAINS, ZSEARCH_GITHUB_RAW_BASE,
     ZSEARCH_MAX_CHUNKS_PER_PAGE, ZSEARCH_MAX_CONCURRENT_READS, ZSEARCH_MAX_PAGE_BYTES,
-    ZSEARCH_PAGE_CACHE_TTL_SECS, ZSEARCH_PAGE_TIMEOUT_SECS, ZenkoError, sanitize_untrusted_markup,
-    scrub_secrets,
+    ZSEARCH_PAGE_CACHE_TTL_SECS, ZSEARCH_PAGE_TIMEOUT_SECS, ZSEARCH_PDF_MAX_BYTES,
+    ZSEARCH_PDF_MAX_CHARS, ZenkoError, sanitize_untrusted_markup, scrub_secrets,
 };
 use zenko_memory::SqliteStore;
 use zenko_memory::algorithms::tokenize_terms;
@@ -209,8 +210,28 @@ async fn extract_single_page(
         });
     }
 
-    // 5. General SSRF-hardened bounded fetch + Readability Markdown + structured data extraction
-    let (final_url, content_type, body) = fetch_ssrf_safe_body(client, url, cancel).await?;
+    // 5. General SSRF-hardened bounded fetch + PDF / Readability Markdown / structured extraction
+    let (final_url, content_type, raw_bytes) = fetch_ssrf_safe_bytes(client, url, cancel).await?;
+    if is_pdf_payload(content_type.as_deref(), &final_url, &raw_bytes)
+        && let Some(pdf_text) = extract_pdf_text(&raw_bytes, ZSEARCH_PDF_MAX_CHARS)
+    {
+        let raw_title = match fallback_title.trim().is_empty() {
+            true => final_url.clone(),
+            false => fallback_title.trim().to_string(),
+        };
+        let safe_title = scrub_secrets(&sanitize_untrusted_markup(&raw_title), secrets);
+        let safe_md = scrub_secrets(&sanitize_untrusted_markup(&pdf_text), secrets);
+        let chunks = chunk_markdown_by_headers(&safe_title, &safe_md, ZSEARCH_CHUNK_MAX_CHARS);
+        persist_page_chunks(store, url, &canonical, &safe_title, category, &chunks);
+        return Ok(ExtractedPage {
+            url: url.to_string(),
+            canonical_url: canonical,
+            title: safe_title,
+            chunks,
+            from_cache: false,
+        });
+    }
+    let body = String::from_utf8_lossy(&raw_bytes).into_owned();
     let parsed_final = parse_http_url(&final_url).ok();
     let final_host = parsed_final.as_ref().map(|p| p.host.as_str());
     let origin = parsed_final.as_ref().map(|p| p.origin.as_str());
@@ -318,11 +339,11 @@ pub(crate) fn persist_page_chunks(
     let _ = db.upsert_web_research_page(url, canonical, title, category, chunks, ttl);
 }
 
-async fn fetch_ssrf_safe_body(
+async fn fetch_ssrf_safe_bytes(
     client: &Client,
     start_url: &str,
     cancel: &CancellationToken,
-) -> Result<(String, Option<String>, String)> {
+) -> Result<(String, Option<String>, Vec<u8>)> {
     let mut current = start_url.trim().to_string();
     let timeout = Duration::from_secs(ZSEARCH_PAGE_TIMEOUT_SECS);
 
@@ -335,7 +356,7 @@ async fn fetch_ssrf_safe_body(
                 client
                     .get(&current)
                     .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
-                    .header("Accept", "text/html,application/xhtml+xml,text/markdown,text/plain;q=0.9,*/*;q=0.5")
+                    .header("Accept", "text/html,application/xhtml+xml,text/markdown,application/pdf;q=0.9,text/plain;q=0.9,*/*;q=0.5")
                     .send()
             ) => match res {
                 Ok(Ok(r)) => r,
@@ -359,10 +380,32 @@ async fn fetch_ssrf_safe_body(
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .map(String::from);
-        let bytes = read_capped_bytes(resp, ZSEARCH_MAX_PAGE_BYTES).await?;
-        return Ok((current, ct, String::from_utf8_lossy(&bytes).into_owned()));
+        let looks_pdf = ct
+            .as_deref()
+            .is_some_and(|c| c.to_ascii_lowercase().contains("application/pdf"))
+            || current
+                .split(['?', '#'])
+                .next()
+                .unwrap_or(&current)
+                .to_ascii_lowercase()
+                .ends_with(".pdf");
+        let byte_cap = match looks_pdf {
+            true => ZSEARCH_PDF_MAX_BYTES,
+            false => ZSEARCH_MAX_PAGE_BYTES,
+        };
+        let bytes = read_capped_bytes(resp, byte_cap).await?;
+        return Ok((current, ct, bytes));
     }
     Err(ZenkoError::Tool("too many redirects".into()))
+}
+
+async fn fetch_ssrf_safe_body(
+    client: &Client,
+    start_url: &str,
+    cancel: &CancellationToken,
+) -> Result<(String, Option<String>, String)> {
+    let (final_url, ct, bytes) = fetch_ssrf_safe_bytes(client, start_url, cancel).await?;
+    Ok((final_url, ct, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 fn resolve_redirect_url(current: &str, location: &str) -> Result<String> {

@@ -91,6 +91,18 @@ pub struct WebKitApi {
     pub gtk_notebook_set_current_page: unsafe extern "C" fn(*mut c_void, c_int),
     pub gtk_notebook_remove_page: unsafe extern "C" fn(*mut c_void, c_int),
     pub gtk_label_new: unsafe extern "C" fn(*const c_char) -> *mut c_void,
+    pub gtk_header_bar_new: Option<unsafe extern "C" fn() -> *mut c_void>,
+    pub gtk_header_bar_set_title: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub gtk_header_bar_set_subtitle: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub gtk_header_bar_set_show_close_button: Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub gtk_header_bar_pack_end: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    pub gtk_window_set_titlebar: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    pub gtk_toggle_button_new_with_label: Option<unsafe extern "C" fn(*const c_char) -> *mut c_void>,
+    pub gtk_toggle_button_get_active: Option<unsafe extern "C" fn(*mut c_void) -> GBoolean>,
+    pub gtk_button_set_label: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+
+    // Optional glibc heap trim (`flutterff-rs` RAM diet)
+    pub malloc_trim: Option<unsafe extern "C" fn(usize) -> c_int>,
 
     // Cairo
     pub cairo_surface_write_to_png_stream:
@@ -162,6 +174,29 @@ pub struct WebKitApi {
     ),
     pub webkit_web_view_get_snapshot_finish:
         unsafe extern "C" fn(*mut c_void, *mut c_void, *mut *mut GError) -> *mut c_void,
+
+    // Optional WebKit2GTK MemoryPressureSettings (`flutterff-rs` RAM diet)
+    pub webkit_memory_pressure_settings_new: Option<unsafe extern "C" fn() -> *mut c_void>,
+    pub webkit_memory_pressure_settings_set_memory_limit:
+        Option<unsafe extern "C" fn(*mut c_void, c_uint)>,
+    pub webkit_memory_pressure_settings_set_conservative_threshold:
+        Option<unsafe extern "C" fn(*mut c_void, f64)>,
+    pub webkit_memory_pressure_settings_set_strict_threshold:
+        Option<unsafe extern "C" fn(*mut c_void, f64)>,
+    pub webkit_memory_pressure_settings_set_kill_threshold:
+        Option<unsafe extern "C" fn(*mut c_void, f64)>,
+    pub webkit_memory_pressure_settings_free: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub webkit_website_data_manager_set_memory_pressure_settings:
+        Option<unsafe extern "C" fn(*mut c_void)>,
+}
+
+unsafe fn load_opt_sym<T: Copy>(handle: *mut c_void, sym: &str) -> Option<T> {
+    let cstr = CString::new(sym).ok()?;
+    let ptr = unsafe { dlsym(handle, cstr.as_ptr()) };
+    match ptr.is_null() {
+        true => None,
+        false => Some(unsafe { std::mem::transmute_copy(&ptr) }),
+    }
 }
 
 unsafe fn open_lib(candidates: &[&str], label: &str) -> Result<*mut c_void, String> {
@@ -236,6 +271,22 @@ impl WebKitApi {
                 gtk_notebook_set_current_page: load_sym(gtk, "gtk_notebook_set_current_page")?,
                 gtk_notebook_remove_page: load_sym(gtk, "gtk_notebook_remove_page")?,
                 gtk_label_new: load_sym(gtk, "gtk_label_new")?,
+                gtk_header_bar_new: load_opt_sym(gtk, "gtk_header_bar_new"),
+                gtk_header_bar_set_title: load_opt_sym(gtk, "gtk_header_bar_set_title"),
+                gtk_header_bar_set_subtitle: load_opt_sym(gtk, "gtk_header_bar_set_subtitle"),
+                gtk_header_bar_set_show_close_button: load_opt_sym(
+                    gtk,
+                    "gtk_header_bar_set_show_close_button",
+                ),
+                gtk_header_bar_pack_end: load_opt_sym(gtk, "gtk_header_bar_pack_end"),
+                gtk_window_set_titlebar: load_opt_sym(gtk, "gtk_window_set_titlebar"),
+                gtk_toggle_button_new_with_label: load_opt_sym(
+                    gtk,
+                    "gtk_toggle_button_new_with_label",
+                ),
+                gtk_toggle_button_get_active: load_opt_sym(gtk, "gtk_toggle_button_get_active"),
+                gtk_button_set_label: load_opt_sym(gtk, "gtk_button_set_label"),
+                malloc_trim: load_opt_sym(std::ptr::null_mut(), "malloc_trim"),
 
                 cairo_surface_write_to_png_stream: load_sym(
                     cairo,
@@ -302,6 +353,34 @@ impl WebKitApi {
                     wk,
                     "webkit_web_view_get_snapshot_finish",
                 )?,
+                webkit_memory_pressure_settings_new: load_opt_sym(
+                    wk,
+                    "webkit_memory_pressure_settings_new",
+                ),
+                webkit_memory_pressure_settings_set_memory_limit: load_opt_sym(
+                    wk,
+                    "webkit_memory_pressure_settings_set_memory_limit",
+                ),
+                webkit_memory_pressure_settings_set_conservative_threshold: load_opt_sym(
+                    wk,
+                    "webkit_memory_pressure_settings_set_conservative_threshold",
+                ),
+                webkit_memory_pressure_settings_set_strict_threshold: load_opt_sym(
+                    wk,
+                    "webkit_memory_pressure_settings_set_strict_threshold",
+                ),
+                webkit_memory_pressure_settings_set_kill_threshold: load_opt_sym(
+                    wk,
+                    "webkit_memory_pressure_settings_set_kill_threshold",
+                ),
+                webkit_memory_pressure_settings_free: load_opt_sym(
+                    wk,
+                    "webkit_memory_pressure_settings_free",
+                ),
+                webkit_website_data_manager_set_memory_pressure_settings: load_opt_sym(
+                    wk,
+                    "webkit_website_data_manager_set_memory_pressure_settings",
+                ),
             })
         }
     }

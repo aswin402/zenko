@@ -17,6 +17,7 @@ pub const HUB_SUBDIR_ARTIFACTS: &str = "artifacts";
 pub const HUB_SUBDIR_ARTIFACTS_DOWNLOADS: &str = "artifacts/downloads";
 pub const HUB_SUBDIR_ARTIFACTS_STATES: &str = "artifacts/browser_states";
 pub const HUB_SUBDIR_ARTIFACTS_SCRAPES: &str = "artifacts/scrapes";
+pub const HUB_SUBDIR_ARTIFACTS_RESEARCH: &str = "artifacts/research";
 pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_PROJECTS,
     HUB_SUBDIR_SCRIPTS,
@@ -27,6 +28,7 @@ pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_ARTIFACTS_DOWNLOADS,
     HUB_SUBDIR_ARTIFACTS_STATES,
     HUB_SUBDIR_ARTIFACTS_SCRAPES,
+    HUB_SUBDIR_ARTIFACTS_RESEARCH,
 ];
 pub const DEFAULT_LOG_LEVEL: &str = "info";
 pub const DEFAULT_MAX_TOOL_ITERATIONS: usize = 24;
@@ -443,6 +445,29 @@ pub const ZSEARCH_BING_NEWS_RSS_URL: &str = "https://www.bing.com/news/search";
 pub const ZSEARCH_YAHOO_FINANCE_SEARCH_URL: &str = "https://query1.finance.yahoo.com/v1/finance/search";
 pub const ZSEARCH_YAHOO_FINANCE_CHART_URL: &str = "https://query1.finance.yahoo.com/v8/finance/chart";
 pub const ZSEARCH_YAHOO_FINANCE_QUOTE_BASE: &str = "https://finance.yahoo.com/quote/";
+pub const ZSEARCH_PYPI_JSON_BASE: &str = "https://pypi.org/pypi";
+pub const ZSEARCH_SEMANTIC_SCHOLAR_URL: &str =
+    "https://api.semanticscholar.org/graph/v1/paper/search";
+pub const ZSEARCH_PUBMED_ESEARCH_URL: &str =
+    "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi";
+pub const ZSEARCH_PUBMED_ESUMMARY_URL: &str =
+    "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi";
+pub const ZSEARCH_PUBMED_ARTICLE_BASE: &str = "https://pubmed.ncbi.nlm.nih.gov";
+pub const ZSEARCH_MAX_PAGE_NUM: usize = 5;
+pub const ZSEARCH_SEARXNG_SAFESEARCH_LEVELS: &[u8] = &[0, 1, 2];
+pub const ZSEARCH_PDF_MAX_BYTES: usize = 4 * 1024 * 1024;
+pub const ZSEARCH_PDF_MAX_STREAM_DECOMPRESS_BYTES: usize = 2 * 1024 * 1024;
+pub const ZSEARCH_PDF_MAX_CHARS: usize = 24_000;
+pub const ZCRAWL_MAX_SITEMAP_BYTES: usize = 512 * 1024;
+pub const ZCRAWL_MAX_SITEMAP_URLS: usize = 200;
+pub const ZCRAWL_MAX_SITEMAP_CHILDREN: usize = 4;
+pub const ZBROWSER_WEBKIT_RAM_LIMIT_MB: u32 = 192;
+pub const ZBROWSER_WEBKIT_RAM_DIET_ENV: &[(&str, &str)] = &[
+    ("JavaScriptCoreUseBMalloc", "0"),
+    ("MALLOC_ARENA_MAX", "2"),
+    ("JSC_forceRAMSize", "134217728"),
+    ("G_SLICE", "always-malloc"),
+];
 pub const ZSEARCH_DDG_LITE_URL: &str = "https://lite.duckduckgo.com/lite/";
 pub const ZSEARCH_GITHUB_RAW_BASE: &str = "https://raw.githubusercontent.com";
 pub const ZSEARCH_CATEGORIES: &[&str] = &[

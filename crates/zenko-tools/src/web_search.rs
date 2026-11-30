@@ -162,6 +162,9 @@ impl Tool for WebSearchTool {
                 category,
                 limit,
                 recency,
+                pageno: 1,
+                language: None,
+                safesearch: None,
                 allowed_domains,
                 blocked_domains,
                 explicit_engines: Vec::new(),
@@ -336,16 +339,20 @@ impl WebSearchTool {
         }
         let bytes = read_bounded_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
         let payload: Value = serde_json::from_slice(&bytes)?;
+        let parsed = parse_searxng_full_json(&payload, limit);
         Ok(WebSearchResponse {
             provider: "searxng".into(),
             query: query.to_string(),
-            results: parse_searxng_json(&payload, limit),
+            results: parsed.items,
             attempted_providers: Vec::new(),
             category: "general".into(),
             fused_engines: vec!["searxng".into()],
             cache_hit: false,
             pages_read: 0,
             elapsed_ms: 0,
+            answers: parsed.answers,
+            infoboxes: parsed.infoboxes,
+            suggestions: parsed.suggestions,
         })
     }
 
@@ -399,6 +406,9 @@ impl WebSearchTool {
             cache_hit: false,
             pages_read: 0,
             elapsed_ms: 0,
+            answers: Vec::new(),
+            infoboxes: Vec::new(),
+            suggestions: Vec::new(),
         })
     }
 
@@ -448,6 +458,9 @@ impl WebSearchTool {
             cache_hit: false,
             pages_read: 0,
             elapsed_ms: 0,
+            answers: Vec::new(),
+            infoboxes: Vec::new(),
+            suggestions: Vec::new(),
         })
     }
 
@@ -490,6 +503,9 @@ impl WebSearchTool {
             cache_hit: false,
             pages_read: 0,
             elapsed_ms: 0,
+            answers: Vec::new(),
+            infoboxes: Vec::new(),
+            suggestions: Vec::new(),
         })
     }
 }
@@ -654,8 +670,18 @@ pub fn postprocess_search_results(
     out
 }
 
-pub fn parse_searxng_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
-    payload
+#[derive(Debug, Clone, Default)]
+pub struct SearxngParsedPayload {
+    pub items: Vec<WebSearchResultItem>,
+    pub answers: Vec<String>,
+    pub infoboxes: Vec<String>,
+    pub suggestions: Vec<String>,
+}
+
+/// Full SearXNG JSON parser (`varlabz/searxng-mcp` parity): extracts ranked `results`,
+/// instant `answers`, `infoboxes` (title + content + URL), and query `suggestions`.
+pub fn parse_searxng_full_json(payload: &Value, limit: usize) -> SearxngParsedPayload {
+    let items = payload
         .get("results")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -681,12 +707,110 @@ pub fn parse_searxng_json(payload: &Value, limit: usize) -> Vec<WebSearchResultI
                         .get("engine")
                         .and_then(Value::as_str)
                         .map(String::from);
-                    Some(WebSearchResultItem::basic(title, url, snippet, source))
+                    let mut out_item = WebSearchResultItem::basic(title, url, snippet, source);
+                    out_item.published = item
+                        .get("publishedDate")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    Some(out_item)
                 })
                 .take(limit)
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+
+    let answers = payload
+        .get("answers")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| match v {
+                    Value::String(s) => Some(s.trim().to_string()),
+                    Value::Object(map) => map
+                        .get("answer")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string()),
+                    _ => None,
+                })
+                .filter(|s| !s.is_empty())
+                .take(4)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let infoboxes = payload
+        .get("infoboxes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|box_v| {
+                    let title = box_v
+                        .get("infobox")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let content = box_v
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let url = box_v
+                        .get("urls")
+                        .and_then(Value::as_array)
+                        .and_then(|u| u.first())
+                        .and_then(|u| u.get("url"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if title.is_empty() && content.is_empty() {
+                        return None;
+                    }
+                    let clipped_content = match content.len() > 280 {
+                        true => format!("{}…", &content[..content.floor_char_boundary(279)]),
+                        false => content.to_string(),
+                    };
+                    let mut line = match (title.is_empty(), clipped_content.is_empty()) {
+                        (false, false) => format!("{title}: {clipped_content}"),
+                        (false, true) => title.to_string(),
+                        (true, false) => clipped_content,
+                        (true, true) => String::new(),
+                    };
+                    if !url.is_empty() {
+                        line.push_str(&format!(" ({url})"));
+                    }
+                    Some(line)
+                })
+                .take(3)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let suggestions = payload
+        .get("suggestions")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(6)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    SearxngParsedPayload {
+        items,
+        answers,
+        infoboxes,
+        suggestions,
+    }
+}
+
+pub fn parse_searxng_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    parse_searxng_full_json(payload, limit).items
 }
 
 pub fn parse_tavily_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {

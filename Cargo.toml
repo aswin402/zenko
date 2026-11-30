@@ -15,7 +15,7 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.0.71"
+version = "0.0.72"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
@@ -75,6 +75,7 @@ zeroize = { version = "1.8", features = ["derive"] }
 subtle = "2.6"
 
 # Tools, Files, Search, Diffs, Cron, Time
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 ignore = "0.4"
 grep-searcher = "0.1"
 grep-regex = "0.1"

@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.72] - 2026-11-30
+
+Completed **Phase 10 (`searchxyz`, `flutterff-rs`, and `searxng-mcp` Full Native Rust Parity)** — adding pure-Rust bounded PDF extraction, `sitemap.xml` / `sitemap_index.xml` / `.xml.gz` seeding, portable jailed research bundles, full SearXNG query & answer/infobox/suggestion parity, three new zero-key connectors (`pypi`, `semantic_scholar`, `pubmed`), and full `flutterff-rs` WebKit2GTK RAM diet + in-window GUI takeover bar.
+
+### Added
+- **Full `varlabz/searxng-mcp` Parity & 3 New Zero-Key Connectors (`crates/zenko-core/src/{constants,types,registry}.rs`, `crates/zenko-tools/src/{web_search.rs,zsearch/{connectors,mod}.rs}`):**
+  - Extended `zsearch` with `pageno` (`1..=5`), `language`, and `safesearch` (`0`/`1`/`2`) parameters (included cleanly in SQLite query cache keys), forwarding `categories`, `pageno`, `time_range`, `language`, `safesearch`, and pass-through `engines` to `SearxngConnector`.
+  - Added `parse_searxng_full_json` and `SearchConnector::search_full` parsing SearXNG `answers`, `infoboxes`, `suggestions`, and `publishedDate`, sanitized and rendered cleanly in `zsearch` output & metadata.
+  - Added zero-key structured Tier-0 connectors **`pypi`** (`PyPiConnector`), **`semantic_scholar`** (`SemanticScholarConnector` with citation counts & pagination), and **`pubmed`** (`PubMedConnector` via NCBI E-utilities), wired into `ZSEARCH_ENGINE_REGISTRY` and `ZSEARCH_CATEGORY_REGISTRY`.
+- **`aswin402/searchxyz` Completion: Pure-Rust PDF Extractor, Sitemap Seeding & Portable Research Bundles (`crates/zenko-tools/src/zsearch/{pdf,extract,mod}.rs`, `crates/zenko-tools/src/zcrawl/{robots,mod}.rs`, `crates/zenko-memory/src/sqlite/web_research.rs`):**
+  - Created pure-Rust, zero-regex bounded PDF text extractor (`crates/zenko-tools/src/zsearch/pdf.rs`) decoding uncompressed and `/FlateDecode` zlib streams (`flate2` pure-Rust backend already in `Cargo.lock`), literal escapes/octal, UTF-16BE hex strings, and `TJ` kerning arrays — wired automatically into both `zsearch(read_top=...)` and `zcrawl`.
+  - Extended `RobotsRules` (`crates/zenko-tools/src/zcrawl/robots.rs`) with global `Sitemap:` parsing, pure-Rust `<urlset>` + `<sitemapindex>` + `.xml.gz` decoding, and `zcrawl(use_sitemap=true)` frontier seeding.
+  - Added `zsearch_recall` actions `export_bundle` and `import_bundle` jailed strictly under `hub:artifacts/research/<slug>.json` (`HUB_SUBDIR_ARTIFACTS_RESEARCH`) with Vault secret scrubbing on export and untrusted markup sanitization on import.
+- **`aswin402/flutterff-rs` Completion: Deep WebKit2GTK RAM Diet & In-Window GUI Takeover Bar (`crates/zenko-browser/src/webkit.rs`, `crates/zenko-webkit/src/{ffi,engine}.rs`):**
+  - Applied declarative `ZBROWSER_WEBKIT_RAM_DIET_ENV` (`JavaScriptCoreUseBMalloc=0`, `MALLOC_ARENA_MAX=2`, `JSC_forceRAMSize=134217728`, `G_SLICE=always-malloc`) on every launched `zenko-webkit` sidecar.
+  - Dynamically loaded optional `WebKitMemoryPressureSettings` (`limit=192MB`, conservative `0.50`, strict `0.75`, kill disabled) and libc `malloc_trim(0)` (called on `close_tab` and `suspend_tab`) via `dlopen`/`dlsym`.
+  - Added an in-window GTK3 `HeaderBar` in GUI mode displaying **Zenko Browser** status (`Zenko Active` / `Human Control Active`) with a live **Take Over / Hand Back to Zenko** toggle button.
+
 ## [0.0.71] - 2026-11-30
 
 Hardened **Zero-Hardcoding & Declarative Dispatch Discipline** across `zenko-core`, `zenko-browser`, and `zenko-tools` following a full audit of Phase 8 & Phase 9 modules.

@@ -3727,6 +3727,22 @@ pub struct WebSearchResponse {
     pub pages_read: usize,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub elapsed_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub infoboxes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<String>,
+}
+
+/// Portable cached research page + chunks for `zsearch_recall` bundle export/import (`searchxyz`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebResearchBundlePage {
+    pub url: String,
+    pub canonical_url: String,
+    pub title: String,
+    pub category: String,
+    pub chunks: Vec<WebResearchChunkInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

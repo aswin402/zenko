@@ -12,11 +12,12 @@ pub mod circuit;
 pub mod connectors;
 pub mod extract;
 pub mod fusion;
+pub mod pdf;
 pub mod xml_fsm;
 
 use crate::web::build_ssrf_safe_http_client;
 use crate::zsearch::circuit::CircuitBreakerTable;
-use crate::zsearch::connectors::{SearchQueryCtx, resolve_connector};
+use crate::zsearch::connectors::{ConnectorOutput, SearchQueryCtx, resolve_connector};
 use crate::zsearch::extract::read_and_pack_top_pages;
 use crate::zsearch::fusion::{EngineBatch, fuse_ranked_results};
 use async_trait::async_trait;
@@ -30,15 +31,17 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    Result, RiskLevel, SecretVault, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL, Tool,
-    ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet,
-    ToolSpec, VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_TAVILY_SEARCH, WEB_SEARCH_MAX_LIMIT,
-    WebSearchConfig, WebSearchResponse, ZSEARCH_CATEGORIES, ZSEARCH_CATEGORY_REGISTRY,
-    ZSEARCH_DEFAULT_LIMIT, ZSEARCH_DEFAULT_MAX_CHARS, ZSEARCH_ENGINE_TIMEOUT_SECS,
+    HUB_SUBDIR_ARTIFACTS_RESEARCH, Result, RiskLevel, SecretVault, TOOL_ZSEARCH,
+    TOOL_ZSEARCH_RECALL, Tool, ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure,
+    ToolOutput, ToolSet, ToolSpec, VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_TAVILY_SEARCH,
+    WEB_SEARCH_MAX_LIMIT, WebResearchBundlePage, WebSearchConfig, WebSearchResponse,
+    ZSEARCH_CATEGORIES, ZSEARCH_CATEGORY_REGISTRY, ZSEARCH_DEFAULT_LIMIT,
+    ZSEARCH_DEFAULT_MAX_CHARS, ZSEARCH_DOCS_CACHE_TTL_SECS, ZSEARCH_ENGINE_TIMEOUT_SECS,
     ZSEARCH_HARD_MAX_CHARS, ZSEARCH_MAX_CONCURRENT_ENGINES, ZSEARCH_MAX_LIMIT,
-    ZSEARCH_MAX_READ_TOP, ZSEARCH_MIN_MAX_CHARS, ZSEARCH_QUERY_CACHE_TTL_SECS,
-    ZSEARCH_RECALL_DEFAULT_LIMIT, ZSEARCH_RECALL_MAX_LIMIT, ZSearchCategory, ZenkoError,
-    find_zsearch_category, find_zsearch_engine,
+    ZSEARCH_MAX_PAGE_NUM, ZSEARCH_MAX_READ_TOP, ZSEARCH_MIN_MAX_CHARS, ZSEARCH_QUERY_CACHE_TTL_SECS,
+    ZSEARCH_RECALL_DEFAULT_LIMIT, ZSEARCH_RECALL_MAX_LIMIT, ZSEARCH_SEARXNG_SAFESEARCH_LEVELS,
+    ZSearchCategory, ZenkoError, find_zsearch_category, find_zsearch_engine,
+    sanitize_untrusted_markup, scrub_secrets,
 };
 use zenko_memory::SqliteStore;
 use zenko_memory::algorithms::tokenize_terms;
@@ -50,6 +53,9 @@ pub struct ZSearchRequest {
     pub category: ZSearchCategory,
     pub limit: usize,
     pub recency: Option<&'static str>,
+    pub pageno: usize,
+    pub language: Option<String>,
+    pub safesearch: Option<u8>,
     pub allowed_domains: Vec<String>,
     pub blocked_domains: Vec<String>,
     pub explicit_engines: Vec<String>,
@@ -155,10 +161,14 @@ impl ZSearchEngine {
             &self.circuit,
         );
 
+        let pageno = req.pageno.clamp(1, ZSEARCH_MAX_PAGE_NUM);
         let cache_key = compute_search_cache_key(
             &req.query,
             resolved_cat,
             req.recency,
+            pageno,
+            req.language.as_deref(),
+            req.safesearch,
             &req.allowed_domains,
             &req.blocked_domains,
             &selected_engines,
@@ -192,8 +202,13 @@ impl ZSearchEngine {
             let query_ctx = Arc::new(SearchQueryCtx {
                 query: req.query.clone(),
                 domain_scoped_query,
+                category: resolved_cat,
                 limit: fetch_limit,
                 recency: req.recency,
+                pageno,
+                language: req.language.clone(),
+                safesearch: req.safesearch,
+                explicit_engines: req.explicit_engines.clone(),
                 allowed_domains: req.allowed_domains.clone(),
                 blocked_domains: req.blocked_domains.clone(),
                 config: cfg.clone(),
@@ -210,7 +225,7 @@ impl ZSearchEngine {
                     .min(ZSEARCH_ENGINE_TIMEOUT_SECS + 4),
             );
             let sem = Arc::new(Semaphore::new(concurrency));
-            let mut join_set: JoinSet<(&'static str, f32, Result<Vec<zenko_core::WebSearchResultItem>>, u64)> =
+            let mut join_set: JoinSet<(&'static str, f32, Result<ConnectorOutput>, u64)> =
                 JoinSet::new();
 
             for engine_id in &selected_engines {
@@ -233,7 +248,7 @@ impl ZSearchEngine {
                     };
                     let res = tokio::select! {
                         _ = cancel_cl.cancelled() => Err(ZenkoError::Cancelled),
-                        r = tokio::time::timeout(per_engine_timeout, connector.search(&client_cl, &qctx_cl)) => match r {
+                        r = tokio::time::timeout(per_engine_timeout, connector.search_full(&client_cl, &qctx_cl)) => match r {
                             Ok(inner) => inner,
                             Err(_) => Err(ZenkoError::Tool(format!("{eid} timed out"))),
                         }
@@ -245,6 +260,9 @@ impl ZSearchEngine {
             let mut batches: Vec<EngineBatch> = Vec::new();
             let mut fused_engines: Vec<String> = Vec::new();
             let mut attempted: Vec<String> = Vec::new();
+            let mut answers: Vec<String> = Vec::new();
+            let mut infoboxes: Vec<String> = Vec::new();
+            let mut suggestions: Vec<String> = Vec::new();
             let mut last_err: Option<ZenkoError> = None;
 
             while let Some(joined) = join_set.join_next().await {
@@ -256,14 +274,29 @@ impl ZSearchEngine {
                 };
                 attempted.push(eid.to_string());
                 match res {
-                    Ok(items) => {
+                    Ok(output) => {
                         self.circuit.record_success(eid, lat_ms);
-                        if !items.is_empty() {
+                        for a in output.answers {
+                            if !answers.contains(&a) && answers.len() < 4 {
+                                answers.push(a);
+                            }
+                        }
+                        for b in output.infoboxes {
+                            if !infoboxes.contains(&b) && infoboxes.len() < 3 {
+                                infoboxes.push(b);
+                            }
+                        }
+                        for s in output.suggestions {
+                            if !suggestions.contains(&s) && suggestions.len() < 6 {
+                                suggestions.push(s);
+                            }
+                        }
+                        if !output.items.is_empty() {
                             fused_engines.push(eid.to_string());
                             batches.push(EngineBatch {
                                 engine_id: eid,
                                 weight,
-                                items,
+                                items: output.items,
                             });
                         }
                     }
@@ -288,6 +321,13 @@ impl ZSearchEngine {
                 limit,
                 &secrets,
             );
+            let clean_vec = |items: Vec<String>| -> Vec<String> {
+                items
+                    .into_iter()
+                    .map(|s| scrub_secrets(&sanitize_untrusted_markup(&s), &secrets))
+                    .filter(|s| !s.trim().is_empty())
+                    .collect()
+            };
             fused_engines.sort();
             attempted.sort();
 
@@ -307,6 +347,9 @@ impl ZSearchEngine {
                 cache_hit: false,
                 pages_read: 0,
                 elapsed_ms: started.elapsed().as_millis() as u64,
+                answers: clean_vec(answers),
+                infoboxes: clean_vec(infoboxes),
+                suggestions: clean_vec(suggestions),
             };
 
             if !resp.results.is_empty()
@@ -473,10 +516,14 @@ pub fn select_engines_for_request(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_search_cache_key(
     query: &str,
     category: ZSearchCategory,
     recency: Option<&str>,
+    pageno: usize,
+    language: Option<&str>,
+    safesearch: Option<u8>,
     allowed: &[String],
     blocked: &[String],
     engines: &[&str],
@@ -488,6 +535,12 @@ fn compute_search_cache_key(
     h.update(category.as_str().as_bytes());
     h.update(b"|");
     h.update(recency.unwrap_or("").as_bytes());
+    h.update(b"|p=");
+    h.update(pageno.to_string().as_bytes());
+    h.update(b"|l=");
+    h.update(language.unwrap_or("").trim().to_ascii_lowercase().as_bytes());
+    h.update(b"|s=");
+    h.update(safesearch.map(|v| v.to_string()).unwrap_or_default().as_bytes());
     h.update(b"|");
     h.update(allowed.join(",").as_bytes());
     h.update(b"|");
@@ -532,7 +585,7 @@ impl Tool for ZSearchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_ZSEARCH.into(),
-            description: "Native parallel metasearch + Readability reader with Weighted Reciprocal Rank Fusion and SQLite FTS5 caching. Automatically fans out across zero-key structured APIs (Wikipedia, GitHub, crates.io, npm, StackOverflow, arXiv, CrossRef, HN, Google/Bing News RSS, Yahoo Finance live quotes) plus DuckDuckGo/Brave/Tavily/SearXNG. Set `read_top=2..3` to concurrently read and pack BM25-ranked excerpts from top pages in a single call.".into(),
+            description: "Native parallel metasearch + Readability & PDF reader with Weighted Reciprocal Rank Fusion and SQLite FTS5 caching. Automatically fans out across zero-key structured APIs (Wikipedia, GitHub, crates.io, PyPI, npm, StackOverflow, arXiv, Semantic Scholar, CrossRef, PubMed, HN, Google/Bing News RSS, Yahoo Finance live quotes) plus DuckDuckGo/Brave/Tavily/SearXNG (full `categories`, `pageno`, `language`, `safesearch`, `answers`/`infoboxes`/`suggestions` parity). Set `read_top=2..3` to concurrently read HTML/PDFs and pack BM25-ranked excerpts in a single call.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -540,14 +593,17 @@ impl Tool for ZSearchTool {
                     "category": {
                         "type": "string",
                         "enum": ZSEARCH_CATEGORIES,
-                        "description": "Category router: `auto` (default), `general`, `it` (code/crates/npm/GitHub/SO), `science` (arXiv/CrossRef), `news` (live RSS), `finance` (live Yahoo Finance quotes + news), or `videos`."
+                        "description": "Category router: `auto` (default), `general`, `it` (code/crates/PyPI/npm/GitHub/SO), `science` (arXiv/Semantic Scholar/PubMed/CrossRef), `news` (live RSS), `finance` (live Yahoo Finance quotes + news), or `videos`."
                     },
                     "limit": { "type": "integer", "description": "Max fused results (default 8, cap 20)." },
-                    "read_top": { "type": "integer", "description": "Concurrently fetch, Readability-clean, cache in FTS5, and pack BM25 excerpts from top N results (0..5, default 0)." },
+                    "read_top": { "type": "integer", "description": "Concurrently fetch (HTML or PDF), Readability-clean, cache in FTS5, and pack BM25 excerpts from top N results (0..5, default 0)." },
                     "recency": { "type": "string", "enum": ["day", "week", "month", "year"], "description": "Optional freshness window." },
+                    "pageno": { "type": "integer", "description": "Optional pagination page number (1..5, default 1; forwarded to SearXNG, Semantic Scholar, PubMed)." },
+                    "language": { "type": "string", "description": "Optional ISO language code (e.g. `en`, `de`, `all`; forwarded to SearXNG)." },
+                    "safesearch": { "type": "integer", "enum": ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, "description": "Optional content filter level for SearXNG (`0`=off, `1`=moderate, `2`=strict)." },
                     "allowed_domains": { "type": "array", "items": { "type": "string" }, "description": "Optional domain allowlist." },
                     "blocked_domains": { "type": "array", "items": { "type": "string" }, "description": "Optional domain denylist." },
-                    "engines": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit engine IDs (e.g. [\"github\", \"crates_io\"])." },
+                    "engines": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit engine IDs (e.g. [\"github\", \"crates_io\", \"pypi\", \"semantic_scholar\"])." },
                     "max_chars": { "type": "integer", "description": "Output character budget (800..24000, default 9000)." },
                     "fresh": { "type": "boolean", "description": "Bypass cached query results and fetch live." }
                 },
@@ -602,6 +658,22 @@ impl Tool for ZSearchTool {
             .get("recency")
             .and_then(Value::as_str)
             .and_then(normalize_recency);
+        let pageno = args
+            .get("pageno")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(1)
+            .clamp(1, ZSEARCH_MAX_PAGE_NUM);
+        let language = args
+            .get("language")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 16)
+            .map(String::from);
+        let safesearch = args
+            .get("safesearch")
+            .and_then(Value::as_u64)
+            .map(|n| (n as u8).min(2));
         let allowed_domains = parse_string_list(args.get("allowed_domains"));
         let blocked_domains = parse_string_list(args.get("blocked_domains"));
         let explicit_engines = parse_string_list(args.get("engines"));
@@ -612,6 +684,9 @@ impl Tool for ZSearchTool {
             category,
             limit,
             recency,
+            pageno,
+            language,
+            safesearch,
             allowed_domains,
             blocked_domains,
             explicit_engines,
@@ -634,11 +709,20 @@ impl Tool for ZSearchTool {
 pub struct ZSearchRecallTool {
     store: SqliteStore,
     config: Arc<RwLock<WebSearchConfig>>,
+    vault: Arc<SecretVault>,
 }
 
 impl ZSearchRecallTool {
-    pub fn new(store: SqliteStore, config: Arc<RwLock<WebSearchConfig>>) -> Self {
-        Self { store, config }
+    pub fn new(
+        store: SqliteStore,
+        config: Arc<RwLock<WebSearchConfig>>,
+        vault: Arc<SecretVault>,
+    ) -> Self {
+        Self {
+            store,
+            config,
+            vault,
+        }
     }
 }
 
@@ -668,15 +752,16 @@ impl Tool for ZSearchRecallTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_ZSEARCH_RECALL.into(),
-            description: "Query or manage Zenko's local SQLite FTS5 web research cache (0ms offline recall over pages previously fetched via `zsearch(read_top=...)`). Actions: `search` (default), `stats`, `delete_source`, `clear`.".into(),
+            description: "Query, manage, or export/import portable research bundles from Zenko's local SQLite FTS5 web research cache (0ms offline recall over pages fetched via `zsearch`/`zcrawl`). Actions: `search` (default), `stats`, `export_bundle`, `import_bundle`, `delete_source`, `clear`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["search", "stats", "delete_source", "clear"], "description": "Recall action (default `search`)." },
+                    "action": { "type": "string", "enum": ["search", "stats", "export_bundle", "import_bundle", "delete_source", "clear"], "description": "Recall action (default `search`)." },
                     "query": { "type": "string", "description": "FTS5 search query over cached web research chunks." },
+                    "bundle_name": { "type": "string", "description": "Filename slug for `export_bundle` / `import_bundle` jailed strictly under `hub:artifacts/research/<slug>.json`." },
                     "url_prefix": { "type": "string", "description": "Optional URL/domain filter (e.g. `docs.rs` or `finance.yahoo.com`)." },
                     "category": { "type": "string", "enum": ZSEARCH_CATEGORIES, "description": "Optional category filter." },
-                    "limit": { "type": "integer", "description": "Max chunks returned (default 8, cap 25)." },
+                    "limit": { "type": "integer", "description": "Max chunks or bundle pages returned (default 8 for search, up to 200 for bundle export)." },
                     "max_chars": { "type": "integer", "description": "Output char cap (default 9000)." }
                 }
             }),
@@ -686,7 +771,7 @@ impl Tool for ZSearchRecallTool {
 
     async fn execute(
         &self,
-        _ctx: &ToolContext,
+        ctx: &ToolContext,
         args: Value,
         _cancel: CancellationToken,
     ) -> Result<ToolOutput> {
@@ -709,6 +794,63 @@ impl Tool for ZSearchRecallTool {
                     stats.cached_chunks
                 ));
                 out.metadata = serde_json::to_value(&stats).ok();
+                Ok(out)
+            }
+            "export_bundle" => {
+                let slug = args
+                    .get("bundle_name")
+                    .or_else(|| args.get("query"))
+                    .and_then(Value::as_str)
+                    .map(sanitize_bundle_slug)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "research-bundle".into());
+                let url_prefix = args.get("url_prefix").and_then(Value::as_str);
+                let category = args.get("category").and_then(Value::as_str);
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize)
+                    .unwrap_or(50)
+                    .clamp(1, 200);
+                let (hub_path, page_count, chunk_count) = export_research_bundle(
+                    &self.store,
+                    &ctx.hub_dir,
+                    &slug,
+                    url_prefix,
+                    category,
+                    limit,
+                    &self.vault.all_values(),
+                )?;
+                let mut out = ToolOutput::ok(format!(
+                    "Exported portable research bundle `{hub_path}` ({page_count} page(s), {chunk_count} FTS5 chunk(s))."
+                ));
+                out.metadata = Some(json!({
+                    "hub_path": hub_path,
+                    "pages": page_count,
+                    "chunks": chunk_count,
+                }));
+                Ok(out)
+            }
+            "import_bundle" => {
+                let slug = args
+                    .get("bundle_name")
+                    .or_else(|| args.get("query"))
+                    .and_then(Value::as_str)
+                    .map(sanitize_bundle_slug)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`import_bundle` requires `bundle_name`".into())
+                    })?;
+                let (hub_path, page_count, chunk_count) =
+                    import_research_bundle(&self.store, &ctx.hub_dir, &slug)?;
+                let mut out = ToolOutput::ok(format!(
+                    "Imported portable research bundle `{hub_path}` into local FTS5 recall ({page_count} page(s), {chunk_count} chunk(s))."
+                ));
+                out.metadata = Some(json!({
+                    "hub_path": hub_path,
+                    "pages": page_count,
+                    "chunks": chunk_count,
+                }));
                 Ok(out)
             }
             "delete_source" => {
@@ -795,7 +937,7 @@ impl Tool for ZSearchRecallTool {
 }
 
 pub fn format_zsearch_output(resp: &WebSearchResponse, max_chars: usize) -> String {
-    if resp.results.is_empty() {
+    if resp.results.is_empty() && resp.answers.is_empty() && resp.infoboxes.is_empty() {
         return format!(
             "No zsearch results for `{}` (category={}, attempted=[{}]).",
             resp.query,
@@ -819,6 +961,19 @@ pub fn format_zsearch_output(resp: &WebSearchResponse, max_chars: usize) -> Stri
         resp.results.len(),
         resp.elapsed_ms
     );
+
+    if !resp.answers.is_empty() {
+        out.push_str("\nInstant Answers:\n");
+        for ans in &resp.answers {
+            out.push_str(&format!("- {ans}\n"));
+        }
+    }
+    if !resp.infoboxes.is_empty() {
+        out.push_str("\nInfoboxes:\n");
+        for ib in &resp.infoboxes {
+            out.push_str(&format!("- {ib}\n"));
+        }
+    }
 
     for (idx, r) in resp.results.iter().enumerate() {
         let mut meta = Vec::new();
@@ -868,7 +1023,126 @@ pub fn format_zsearch_output(resp: &WebSearchResponse, max_chars: usize) -> Stri
             }
         }
     }
+    if !resp.suggestions.is_empty() && out.len() + 64 < max_chars {
+        let sug_line = format!("\nRelated suggestions: {}\n", resp.suggestions.join(", "));
+        if out.len() + sug_line.len() <= max_chars {
+            out.push_str(&sug_line);
+        }
+    }
     out
+}
+
+fn sanitize_bundle_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = true;
+    for ch in raw.trim().trim_end_matches(".json").chars() {
+        match ch {
+            c if c.is_ascii_alphanumeric() => {
+                out.push(c.to_ascii_lowercase());
+                prev_sep = false;
+            }
+            '-' | '_' | ' ' | '.' if !prev_sep => {
+                out.push('-');
+                prev_sep = true;
+            }
+            _ => {}
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+pub(crate) fn export_research_bundle(
+    store: &SqliteStore,
+    hub_dir: &std::path::Path,
+    slug: &str,
+    url_prefix: Option<&str>,
+    category: Option<&str>,
+    limit: usize,
+    secrets: &[String],
+) -> Result<(String, usize, usize)> {
+    let pages = store.list_web_research_pages_with_chunks(url_prefix, category, limit)?;
+    let chunk_count: usize = pages.iter().map(|p| p.chunks.len()).sum();
+    let dir = hub_dir.join(HUB_SUBDIR_ARTIFACTS_RESEARCH);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| ZenkoError::Tool(format!("failed to create research bundle dir: {e}")))?;
+    let filename = format!("{slug}.json");
+    let full = dir.join(&filename);
+    let payload = json!({
+        "schema_version": 1,
+        "exported_at": chrono::Utc::now().to_rfc3339(),
+        "pages": pages,
+    });
+    let pretty = serde_json::to_string_pretty(&payload)
+        .map_err(|e| ZenkoError::Tool(format!("failed to serialize research bundle: {e}")))?;
+    let scrubbed = scrub_secrets(&pretty, secrets);
+    std::fs::write(&full, scrubbed)
+        .map_err(|e| ZenkoError::Tool(format!("failed to write research bundle: {e}")))?;
+    Ok((
+        format!("hub:{HUB_SUBDIR_ARTIFACTS_RESEARCH}/{filename}"),
+        pages.len(),
+        chunk_count,
+    ))
+}
+
+pub(crate) fn import_research_bundle(
+    store: &SqliteStore,
+    hub_dir: &std::path::Path,
+    slug: &str,
+) -> Result<(String, usize, usize)> {
+    let filename = format!("{slug}.json");
+    let full = hub_dir.join(HUB_SUBDIR_ARTIFACTS_RESEARCH).join(&filename);
+    let raw = std::fs::read_to_string(&full).map_err(|e| {
+        ZenkoError::Tool(format!(
+            "failed to read research bundle `hub:{HUB_SUBDIR_ARTIFACTS_RESEARCH}/{filename}`: {e}"
+        ))
+    })?;
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|e| ZenkoError::Tool(format!("invalid research bundle JSON: {e}")))?;
+    let pages: Vec<WebResearchBundlePage> = serde_json::from_value(
+        parsed
+            .get("pages")
+            .cloned()
+            .unwrap_or_else(|| Value::Array(Vec::new())),
+    )
+    .map_err(|e| ZenkoError::Tool(format!("invalid pages array in research bundle: {e}")))?;
+    let mut imported_pages = 0usize;
+    let mut imported_chunks = 0usize;
+    for page in pages.into_iter().take(200) {
+        if page.url.trim().is_empty() || page.chunks.is_empty() {
+            continue;
+        }
+        let safe_title = sanitize_untrusted_markup(&page.title);
+        let safe_chunks: Vec<zenko_core::WebResearchChunkInput> = page
+            .chunks
+            .into_iter()
+            .map(|c| zenko_core::WebResearchChunkInput {
+                heading_path: sanitize_untrusted_markup(&c.heading_path),
+                chunk_index: c.chunk_index,
+                content: sanitize_untrusted_markup(&c.content),
+            })
+            .collect();
+        let n = store.upsert_web_research_page(
+            &page.url,
+            &page.canonical_url,
+            &safe_title,
+            &page.category,
+            &safe_chunks,
+            ZSEARCH_DOCS_CACHE_TTL_SECS,
+        )?;
+        imported_pages += 1;
+        imported_chunks += n;
+    }
+    Ok((
+        format!("hub:{HUB_SUBDIR_ARTIFACTS_RESEARCH}/{filename}"),
+        imported_pages,
+        imported_chunks,
+    ))
 }
 
 pub fn normalize_recency(raw: &str) -> Option<&'static str> {
@@ -1149,5 +1423,94 @@ mod tests {
         let meta = parse_yahoo_chart_meta(&chart).expect("chart meta");
         assert!(meta.contains("INR 84.50"));
         assert!(meta.contains("+5.62%") || meta.contains("+5.63%"));
+
+        // Phase 10 parsers: PyPI, Semantic Scholar, PubMed & SearXNG full payload
+        let pypi_val = json!({"info": {"name": "fastapi", "version": "0.115.0", "summary": "FastAPI framework", "requires_python": ">=3.8", "package_url": "https://pypi.org/project/fastapi/"}});
+        let py = crate::zsearch::connectors::parse_pypi_json(&pypi_val).expect("pypi");
+        assert!(py.title.contains("fastapi 0.115.0"));
+        assert!(py.snippet.contains(">=3.8"));
+
+        let s2_val = json!({"data": [{"title": "FlashAttention-3", "url": "https://www.semanticscholar.org/paper/fa3", "abstract": "Fast asynchronous attention.", "year": 2024, "citationCount": 420, "authors": [{"name": "Jay Shah"}]}]});
+        let s2 = crate::zsearch::connectors::parse_semantic_scholar_json(&s2_val, 5);
+        assert_eq!(s2.len(), 1);
+        assert!(s2[0].snippet.contains("citations=420"));
+        assert_eq!(s2[0].published.as_deref(), Some("2024"));
+
+        let pm_val = json!({"result": {"38000001": {"title": "mRNA Vaccine Durability", "fulljournalname": "Nature Medicine", "pubdate": "2025 Jan", "authors": [{"name": "Smith J"}]}}});
+        let pm = crate::zsearch::connectors::parse_pubmed_esummary_json(
+            &pm_val,
+            &["38000001".to_string()],
+            5,
+        );
+        assert_eq!(pm.len(), 1);
+        assert_eq!(pm[0].url, "https://pubmed.ncbi.nlm.nih.gov/38000001/");
+
+        let sx_val = json!({
+            "results": [{"title": "Rust Lang", "url": "https://www.rust-lang.org", "content": "Systems language", "engine": "duckduckgo", "publishedDate": "2026-11-01"}],
+            "answers": ["Rust 1.88 is the current stable release."],
+            "infoboxes": [{"infobox": "Rust", "content": "Memory-safe systems language.", "urls": [{"url": "https://en.wikipedia.org/wiki/Rust"}]}],
+            "suggestions": ["rust async book", "rust tokio"]
+        });
+        let sx = crate::web_search::parse_searxng_full_json(&sx_val, 5);
+        assert_eq!(sx.items.len(), 1);
+        assert_eq!(sx.answers.len(), 1);
+        assert_eq!(sx.infoboxes.len(), 1);
+        assert_eq!(sx.suggestions.len(), 2);
+    }
+
+    #[test]
+    fn portable_research_bundle_export_and_import_roundtrips_with_secret_scrubbing() {
+        let dir = std::env::temp_dir().join(format!("zenko_bundle_test_{}", zenko_core::new_id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let store = SqliteStore::open(&dir.join("test.db")).expect("sqlite");
+        let chunks = vec![zenko_core::WebResearchChunkInput {
+            heading_path: "Rust Guide > Async".into(),
+            chunk_index: 0,
+            content: "Tokio uses work-stealing queues. Leak sk-bundle-secret-777".into(),
+        }];
+        store
+            .upsert_web_research_page(
+                "https://docs.rs/tokio",
+                "https://docs.rs/tokio",
+                "Tokio Docs",
+                "it",
+                &chunks,
+                3600,
+            )
+            .expect("upsert");
+
+        let (hub_path, p_cnt, c_cnt) = export_research_bundle(
+            &store,
+            &dir,
+            "tokio-research",
+            Some("docs.rs"),
+            Some("it"),
+            20,
+            &["sk-bundle-secret-777".to_string()],
+        )
+        .expect("export");
+        assert_eq!(hub_path, "hub:artifacts/research/tokio-research.json");
+        assert_eq!(p_cnt, 1);
+        assert_eq!(c_cnt, 1);
+
+        let raw = std::fs::read_to_string(
+            dir.join(HUB_SUBDIR_ARTIFACTS_RESEARCH)
+                .join("tokio-research.json"),
+        )
+        .expect("read bundle");
+        assert!(!raw.contains("sk-bundle-secret-777"), "secret must be scrubbed");
+
+        let _ = store.clear_web_research_cache().expect("clear");
+        let (_, imp_p, imp_c) =
+            import_research_bundle(&store, &dir, "tokio-research").expect("import");
+        assert_eq!(imp_p, 1);
+        assert_eq!(imp_c, 1);
+
+        let hits = store
+            .recall_web_research("work-stealing queues", Some("docs.rs"), Some("it"), 5)
+            .expect("recall after import");
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].content.contains("work-stealing"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -33,7 +33,7 @@ use crate::zcrawl::dom::{
 use crate::zcrawl::resilience::{
     DomainSessionPool, compute_autoscaled_concurrency, sample_host_health,
 };
-use crate::zcrawl::robots::{RobotsRules, load_robots_rules};
+use crate::zcrawl::robots::{RobotsRules, discover_sitemap_urls, load_robots_rules};
 use crate::zcrawl::structured::{
     extract_html_links_with_anchors, extract_structured_data, format_structured_markdown,
 };
@@ -42,6 +42,7 @@ use crate::zsearch::extract::{
     persist_page_chunks, read_capped_bytes,
 };
 use crate::zsearch::fusion::canonicalize_search_url;
+use crate::zsearch::pdf::{extract_pdf_text, is_pdf_payload};
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -68,8 +69,8 @@ use zenko_core::{
     ZCRAWL_MAX_CONCURRENCY, ZCRAWL_MIN_CONCURRENCY, ZCRAWL_RENDER_MODES, ZCRAWL_SCHEMA_MAX_RECORDS,
     ZCRAWL_SCORE_DEPTH_DECAY, ZCRAWL_SCORE_HIGH_SIGNAL_BONUS, ZCRAWL_SCORE_KEYWORD_BOOST,
     ZCRAWL_SCORE_LOW_SIGNAL_PENALTY, ZCRAWL_STRATEGIES, ZSEARCH_CHUNK_MAX_CHARS,
-    ZSEARCH_MAX_PAGE_BYTES, ZSEARCH_PAGE_TIMEOUT_SECS, ZenkoError, sanitize_untrusted_markup,
-    scrub_secrets,
+    ZSEARCH_MAX_PAGE_BYTES, ZSEARCH_PAGE_TIMEOUT_SECS, ZSEARCH_PDF_MAX_BYTES,
+    ZSEARCH_PDF_MAX_CHARS, ZenkoError, sanitize_untrusted_markup, scrub_secrets,
 };
 use zenko_memory::SqliteStore;
 use zenko_memory::algorithms::tokenize_terms;
@@ -161,6 +162,7 @@ impl Tool for ZCrawlTool {
                     "include_glob": { "type": "string", "description": "Optional path glob filter to include (e.g. `/docs/**`, `**/guide*`)." },
                     "exclude_glob": { "type": "string", "description": "Optional path glob filter to exclude (e.g. `**/blog/**`)." },
                     "respect_robots": { "type": "boolean", "description": "Respect cached `/robots.txt` Allow/Disallow & Crawl-delay rules (default true)." },
+                    "use_sitemap": { "type": "boolean", "description": "Seed the crawl frontier automatically from `robots.txt` `Sitemap:` entries or `/sitemap.xml` (supports `<sitemapindex>` and `.xml.gz`, default false)." },
                     "concurrency": { "type": "integer", "description": "Desired max parallel fetches (default 4, max 8; dynamically throttled by host RAM/CPU)." },
                     "max_chars": { "type": "integer", "description": "Output character budget (default 14000, max 32000)." }
                 }
@@ -251,6 +253,10 @@ impl Tool for ZCrawlTool {
             .get("respect_robots")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let use_sitemap = args
+            .get("use_sitemap")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let query = args
             .get("query")
             .and_then(Value::as_str)
@@ -368,6 +374,7 @@ impl Tool for ZCrawlTool {
             export_name,
             same_domain,
             respect_robots,
+            use_sitemap,
             query,
             include_glob,
             exclude_glob,
@@ -413,6 +420,7 @@ struct CrawlParams {
     export_name: Option<String>,
     same_domain: bool,
     respect_robots: bool,
+    use_sitemap: bool,
     query: String,
     include_glob: Option<CompiledGlob>,
     exclude_glob: Option<CompiledGlob>,
@@ -646,10 +654,14 @@ async fn run_adaptive_crawl(
         frontier.restore_entries(ck.frontier);
     }
 
+    let mut seed_origins: Vec<String> = Vec::new();
     for seed in &params.seeds {
         let parsed = parse_http_url(seed)?;
         verify_url_safe(seed).await?;
         allowed_hosts.insert(parsed.host.to_ascii_lowercase());
+        if !seed_origins.contains(&parsed.origin) {
+            seed_origins.push(parsed.origin.clone());
+        }
         let canon = canonicalize_search_url(seed);
         if seen.insert(canon) {
             let s = score_crawl_candidate(seed, "", 0, &params.keywords) + 5.0;
@@ -659,6 +671,36 @@ async fn run_adaptive_crawl(
 
     let sessions = Arc::new(Mutex::new(DomainSessionPool::default()));
     let mut robots_cache: HashMap<String, RobotsRules> = HashMap::new();
+    if params.use_sitemap {
+        for origin in &seed_origins {
+            let origin_key = origin.to_ascii_lowercase();
+            let rules = match robots_cache.get(&origin_key) {
+                Some(r) => r.clone(),
+                None => {
+                    let loaded = load_robots_rules(client, Some(store), origin, cancel).await;
+                    robots_cache.insert(origin_key, loaded.clone());
+                    loaded
+                }
+            };
+            let sm_urls = discover_sitemap_urls(client, origin, &rules.sitemaps, cancel).await;
+            for link in sm_urls {
+                if !passes_crawl_filters(
+                    &link,
+                    &allowed_hosts,
+                    params.same_domain,
+                    params.include_glob.as_ref(),
+                    params.exclude_glob.as_ref(),
+                ) {
+                    continue;
+                }
+                let canon = canonicalize_search_url(&link);
+                if seen.insert(canon) {
+                    let score = score_crawl_candidate(&link, "", 1, &params.keywords);
+                    frontier.push(link, 1, score);
+                }
+            }
+        }
+    }
     let mut results: Vec<CrawledPageResult> = Vec::new();
 
     let extract_opts = PageExtractOptions {
@@ -968,8 +1010,44 @@ async fn crawl_single_page(
         }
     }
 
-    let (final_url, content_type, body) =
+    let (final_url, content_type, raw_bytes) =
         fetch_with_session(client, sessions, store, url, cancel).await?;
+    if is_pdf_payload(content_type.as_deref(), &final_url, &raw_bytes)
+        && let Some(pdf_text) = extract_pdf_text(&raw_bytes, ZSEARCH_PDF_MAX_CHARS)
+    {
+        let safe_title = scrub_secrets(&sanitize_untrusted_markup(&final_url), secrets);
+        let safe_md = scrub_secrets(&sanitize_untrusted_markup(&pdf_text), secrets);
+        let chunks = chunk_markdown_by_headers(&safe_title, &safe_md, ZSEARCH_CHUNK_MAX_CHARS);
+        persist_page_chunks(
+            store_opt(store),
+            &final_url,
+            &canonical,
+            &safe_title,
+            "crawl",
+            &chunks,
+        );
+        return Ok(CrawledPageResult {
+            url: final_url.clone(),
+            depth,
+            title: safe_title.clone(),
+            markdown: safe_md,
+            structured: None,
+            schema_records: Vec::new(),
+            selector_matches: Vec::new(),
+            similar_matches: Vec::new(),
+            relocations: Vec::new(),
+            outbound_links: Vec::new(),
+            used_browser: false,
+            extracted_page: ExtractedPage {
+                url: final_url,
+                canonical_url: canonical,
+                title: safe_title,
+                chunks,
+                from_cache: false,
+            },
+        });
+    }
+    let body = String::from_utf8_lossy(&raw_bytes).into_owned();
     let parsed_final = parse_http_url(&final_url).ok();
     let final_host = parsed_final
         .as_ref()
@@ -1341,7 +1419,7 @@ async fn fetch_with_session(
     store: &SqliteStore,
     initial_url: &str,
     cancel: &CancellationToken,
-) -> Result<(String, Option<String>, String)> {
+) -> Result<(String, Option<String>, Vec<u8>)> {
     let mut attempt = 0u8;
     loop {
         let mut current = initial_url.to_string();
@@ -1425,9 +1503,16 @@ async fn fetch_with_session(
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .map(String::from);
-            let bytes = read_capped_bytes(resp, ZSEARCH_MAX_PAGE_BYTES).await?;
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            break Ok((current, ct, text));
+            let is_pdf = ct
+                .as_deref()
+                .is_some_and(|c| c.to_ascii_lowercase().contains("application/pdf"))
+                || extract_path_only(&current).to_ascii_lowercase().ends_with(".pdf");
+            let byte_cap = match is_pdf {
+                true => ZSEARCH_PDF_MAX_BYTES,
+                false => ZSEARCH_MAX_PAGE_BYTES,
+            };
+            let bytes = read_capped_bytes(resp, byte_cap).await?;
+            break Ok((current, ct, bytes));
         };
 
         match outcome {
@@ -1815,6 +1900,7 @@ mod tests {
             export_name: Some("My Releases!".into()),
             same_domain: true,
             respect_robots: true,
+            use_sitemap: false,
             query: "zenko".into(),
             include_glob: None,
             exclude_glob: None,

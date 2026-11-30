@@ -146,6 +146,7 @@ impl ToolRegistry {
         self.register(Arc::new(zsearch::ZSearchRecallTool::new(
             store.clone(),
             web_search_cfg.clone(),
+            vault.clone(),
         )));
         self.register(Arc::new(zcrawl::ZCrawlTool::new(
             http.clone(),

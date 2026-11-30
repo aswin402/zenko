@@ -8,6 +8,7 @@ license.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 croner.workspace = true
+flate2.workspace = true
 grep-regex.workspace = true
 grep-searcher.workspace = true
 hex.workspace = true

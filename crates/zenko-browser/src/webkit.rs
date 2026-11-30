@@ -18,7 +18,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot};
 use zenko_core::{
     BrowserDisplayMode, BrowserTabInfo, Result, ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_MAX_TABS,
-    ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS, ZenkoError,
+    ZBROWSER_WEBKIT_RAM_DIET_ENV, ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS, ZenkoError,
 };
 
 struct SidecarRpc {
@@ -115,6 +115,10 @@ impl WebKitBackend {
         if spec.no_focus_steal {
             cmd.arg("--no-focus-steal");
         }
+        for &(k, v) in ZBROWSER_WEBKIT_RAM_DIET_ENV {
+            cmd.env(k, v);
+        }
+
         if let Some(proxy) = spec
             .proxy_url
             .as_deref()

@@ -4,7 +4,7 @@
 use crate::html_md::{decode_html_entities, html_to_plain_text};
 use crate::web::verify_url_safe;
 use crate::web_search::{
-    parse_brave_json, parse_duckduckgo_html, parse_searxng_json, parse_tavily_json,
+    parse_brave_json, parse_duckduckgo_html, parse_searxng_full_json, parse_tavily_json,
 };
 use crate::zsearch::extract::read_capped_bytes;
 use crate::zsearch::xml_fsm::{parse_atom_entries, parse_rss_items};
@@ -18,18 +18,25 @@ use zenko_core::{
     ZSEARCH_CODE_API_STOPWORDS, ZSEARCH_CRATES_IO_URL, ZSEARCH_CRATES_PAGE_BASE,
     ZSEARCH_CROSSREF_URL, ZSEARCH_DDG_LITE_URL, ZSEARCH_FINANCE_API_STOPWORDS,
     ZSEARCH_GITHUB_REPOS_URL, ZSEARCH_GOOGLE_NEWS_RSS_URL, ZSEARCH_HN_ALGOLIA_URL,
-    ZSEARCH_HN_ITEM_BASE, ZSEARCH_NPM_SEARCH_URL, ZSEARCH_SCIENCE_API_STOPWORDS,
-    ZSEARCH_STACKEXCHANGE_URL, ZSEARCH_WIKIPEDIA_API_URL, ZSEARCH_WIKIPEDIA_PAGE_BASE,
-    ZSEARCH_YAHOO_FINANCE_CHART_URL, ZSEARCH_YAHOO_FINANCE_QUOTE_BASE,
-    ZSEARCH_YAHOO_FINANCE_SEARCH_URL, ZenkoError,
+    ZSEARCH_HN_ITEM_BASE, ZSEARCH_NPM_SEARCH_URL, ZSEARCH_PUBMED_ARTICLE_BASE,
+    ZSEARCH_PUBMED_ESEARCH_URL, ZSEARCH_PUBMED_ESUMMARY_URL, ZSEARCH_PYPI_JSON_BASE,
+    ZSEARCH_SCIENCE_API_STOPWORDS, ZSEARCH_SEMANTIC_SCHOLAR_URL, ZSEARCH_STACKEXCHANGE_URL,
+    ZSEARCH_WIKIPEDIA_API_URL, ZSEARCH_WIKIPEDIA_PAGE_BASE, ZSEARCH_YAHOO_FINANCE_CHART_URL,
+    ZSEARCH_YAHOO_FINANCE_QUOTE_BASE, ZSEARCH_YAHOO_FINANCE_SEARCH_URL, ZSearchCategory,
+    ZenkoError,
 };
 
 #[derive(Debug, Clone)]
 pub struct SearchQueryCtx {
     pub query: String,
     pub domain_scoped_query: String,
+    pub category: ZSearchCategory,
     pub limit: usize,
     pub recency: Option<&'static str>,
+    pub pageno: usize,
+    pub language: Option<String>,
+    pub safesearch: Option<u8>,
+    pub explicit_engines: Vec<String>,
     pub allowed_domains: Vec<String>,
     pub blocked_domains: Vec<String>,
     pub config: WebSearchConfig,
@@ -37,10 +44,24 @@ pub struct SearchQueryCtx {
     pub brave_key: Option<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ConnectorOutput {
+    pub items: Vec<WebSearchResultItem>,
+    pub answers: Vec<String>,
+    pub infoboxes: Vec<String>,
+    pub suggestions: Vec<String>,
+}
+
 #[async_trait]
 pub trait SearchConnector: Send + Sync {
     fn id(&self) -> &'static str;
     async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>>;
+    async fn search_full(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<ConnectorOutput> {
+        Ok(ConnectorOutput {
+            items: self.search(client, ctx).await?,
+            ..Default::default()
+        })
+    }
 }
 
 /// Pure `match` connector dispatcher — zero `if/else` ladders, zero dynamic string hacks.
@@ -50,10 +71,13 @@ pub fn resolve_connector(engine_id: &str) -> Option<Box<dyn SearchConnector>> {
         "wikipedia" => Some(Box::new(WikipediaConnector)),
         "github" => Some(Box::new(GitHubConnector)),
         "crates_io" => Some(Box::new(CratesIoConnector)),
+        "pypi" => Some(Box::new(PyPiConnector)),
         "npm" => Some(Box::new(NpmConnector)),
         "stackexchange" => Some(Box::new(StackExchangeConnector)),
         "arxiv" => Some(Box::new(ArxivConnector)),
+        "semantic_scholar" => Some(Box::new(SemanticScholarConnector)),
         "crossref" => Some(Box::new(CrossRefConnector)),
+        "pubmed" => Some(Box::new(PubMedConnector)),
         "hackernews" => Some(Box::new(HackerNewsConnector)),
         "google_news" => Some(Box::new(GoogleNewsRssConnector)),
         "bing_news" => Some(Box::new(BingNewsRssConnector)),
@@ -1092,6 +1116,10 @@ impl SearchConnector for SearxngConnector {
     }
 
     async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        self.search_full(client, ctx).await.map(|o| o.items)
+    }
+
+    async fn search_full(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<ConnectorOutput> {
         let base = ctx.config.searxng_url.trim().trim_end_matches('/');
         if base.is_empty() {
             return Err(ZenkoError::Config("searxng_url is empty".into()));
@@ -1100,13 +1128,38 @@ impl SearchConnector for SearxngConnector {
         if !ctx.config.allow_private_searxng {
             verify_url_safe(&endpoint).await?;
         }
+        let pageno_str = ctx.pageno.max(1).to_string();
+        let safe_str = ctx.safesearch.map(|s| s.min(2).to_string());
+        let searx_category = map_searxng_category(ctx.category);
+        let passthrough_engines: Vec<&str> = ctx
+            .explicit_engines
+            .iter()
+            .map(String::as_str)
+            .filter(|e| !e.eq_ignore_ascii_case("searxng"))
+            .collect();
+        let engines_csv = passthrough_engines.join(",");
+
         let mut params: Vec<(&str, &str)> = vec![
             ("q", ctx.domain_scoped_query.as_str()),
             ("format", "json"),
+            ("categories", searx_category),
+            ("pageno", pageno_str.as_str()),
         ];
         if let Some(tr) = ctx.recency {
             params.push(("time_range", tr));
         }
+        if let Some(ref lang) = ctx.language
+            && !lang.trim().is_empty()
+        {
+            params.push(("language", lang.trim()));
+        }
+        if let Some(ref ss) = safe_str {
+            params.push(("safesearch", ss.as_str()));
+        }
+        if !engines_csv.is_empty() {
+            params.push(("engines", engines_csv.as_str()));
+        }
+
         let resp = client
             .get(&endpoint)
             .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
@@ -1119,8 +1172,349 @@ impl SearchConnector for SearxngConnector {
         }
         let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
         let payload: Value = serde_json::from_slice(&bytes)?;
-        Ok(parse_searxng_json(&payload, ctx.limit))
+        let parsed = parse_searxng_full_json(&payload, ctx.limit);
+        Ok(ConnectorOutput {
+            items: parsed.items,
+            answers: parsed.answers,
+            infoboxes: parsed.infoboxes,
+            suggestions: parsed.suggestions,
+        })
     }
+}
+
+fn map_searxng_category(cat: ZSearchCategory) -> &'static str {
+    match cat {
+        ZSearchCategory::Auto | ZSearchCategory::General | ZSearchCategory::Finance => "general",
+        ZSearchCategory::It => "it",
+        ZSearchCategory::Science => "science",
+        ZSearchCategory::News => "news",
+        ZSearchCategory::Videos => "videos",
+    }
+}
+
+// ─── 13. PyPI JSON API (zero-key Python package metadata) ───────────────────
+
+struct PyPiConnector;
+
+#[async_trait]
+impl SearchConnector for PyPiConnector {
+    fn id(&self) -> &'static str {
+        "pypi"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let clean = strip_api_stopwords(&ctx.query, ZSEARCH_CODE_API_STOPWORDS, 3);
+        let candidates: Vec<String> = build_pypi_package_candidates(&clean);
+        let mut results = Vec::new();
+
+        for pkg in candidates.into_iter().take(ctx.limit.min(3)) {
+            let url = format!("{ZSEARCH_PYPI_JSON_BASE}/{}/json", percent_encode_segment(&pkg));
+            let Ok(resp) = client
+                .get(&url)
+                .header("User-Agent", ZSEARCH_API_USER_AGENT)
+                .header("Accept", "application/json")
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(bytes) = read_capped_bytes(resp, 256 * 1024).await else {
+                continue;
+            };
+            let Ok(payload) = serde_json::from_slice::<Value>(&bytes) else {
+                continue;
+            };
+            if let Some(item) = parse_pypi_json(&payload) {
+                results.push(item);
+            }
+        }
+        Ok(results)
+    }
+}
+
+fn build_pypi_package_candidates(cleaned: &str) -> Vec<String> {
+    let tokens: Vec<String> = cleaned
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+                .to_ascii_lowercase()
+        })
+        .filter(|w| w.len() >= 2 && w != "python" && w != "pip" && w != "pypi")
+        .collect();
+    let mut out = Vec::new();
+    if tokens.len() >= 2 {
+        out.push(tokens[..2].join("-"));
+    }
+    for tok in tokens {
+        if !out.contains(&tok) {
+            out.push(tok);
+        }
+    }
+    out
+}
+
+pub fn parse_pypi_json(payload: &Value) -> Option<WebSearchResultItem> {
+    let info = payload.get("info")?;
+    let name = info.get("name").and_then(Value::as_str)?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let version = info.get("version").and_then(Value::as_str).unwrap_or("").trim();
+    let summary = info.get("summary").and_then(Value::as_str).unwrap_or("").trim();
+    let req_py = info
+        .get("requires_python")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let url = info
+        .get("package_url")
+        .or_else(|| info.get("project_url"))
+        .and_then(Value::as_str)
+        .filter(|s| s.starts_with("http"))
+        .map(String::from)
+        .unwrap_or_else(|| format!("https://pypi.org/project/{name}/"));
+    let title = match version.is_empty() {
+        true => format!("{name} — PyPI"),
+        false => format!("{name} {version} — PyPI"),
+    };
+    let mut snippet = summary.to_string();
+    if !req_py.is_empty() {
+        if !snippet.is_empty() {
+            snippet.push_str(" · ");
+        }
+        snippet.push_str(&format!("Python {req_py}"));
+    }
+    Some(WebSearchResultItem::basic(
+        title,
+        url,
+        snippet,
+        Some("pypi".into()),
+    ))
+}
+
+// ─── 14. Semantic Scholar Graph API (zero-key academic citations) ───────────
+
+struct SemanticScholarConnector;
+
+#[async_trait]
+impl SearchConnector for SemanticScholarConnector {
+    fn id(&self) -> &'static str {
+        "semantic_scholar"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let clean_q = strip_api_stopwords(&ctx.query, ZSEARCH_SCIENCE_API_STOPWORDS, 8);
+        let lim = ctx.limit.min(8).to_string();
+        let offset = (ctx.pageno.saturating_sub(1) * ctx.limit.min(8)).to_string();
+        let resp = client
+            .get(ZSEARCH_SEMANTIC_SCHOLAR_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .header("Accept", "application/json")
+            .query(&[
+                ("query", clean_q.as_str()),
+                ("limit", lim.as_str()),
+                ("offset", offset.as_str()),
+                ("fields", "title,url,abstract,year,citationCount,authors"),
+            ])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("semantic_scholar failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!(
+                "semantic_scholar HTTP {}",
+                resp.status()
+            )));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_semantic_scholar_json(&payload, ctx.limit))
+    }
+}
+
+pub fn parse_semantic_scholar_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    payload
+        .get("data")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| {
+                    let title = p.get("title").and_then(Value::as_str)?.trim();
+                    let url = p.get("url").and_then(Value::as_str)?.trim();
+                    if title.is_empty() || url.is_empty() {
+                        return None;
+                    }
+                    let year = p.get("year").and_then(Value::as_u64);
+                    let cites = p.get("citationCount").and_then(Value::as_u64).unwrap_or(0);
+                    let authors: Vec<&str> = p
+                        .get("authors")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|au| au.get("name").and_then(Value::as_str))
+                                .take(3)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let abs = p
+                        .get("abstract")
+                        .and_then(Value::as_str)
+                        .map(collapse_ws)
+                        .unwrap_or_default();
+                    let clipped_abs = match abs.len() > 220 {
+                        true => format!("{}…", &abs[..abs.floor_char_boundary(219)]),
+                        false => abs,
+                    };
+                    let mut meta = vec![format!("citations={cites}")];
+                    if !authors.is_empty() {
+                        meta.push(authors.join(", "));
+                    }
+                    let snippet = match clipped_abs.is_empty() {
+                        true => meta.join(" · "),
+                        false => format!("{} — {clipped_abs}", meta.join(" · ")),
+                    };
+                    let mut item = WebSearchResultItem::basic(
+                        title,
+                        url,
+                        snippet,
+                        Some("semantic_scholar".into()),
+                    );
+                    item.published = year.map(|y| y.to_string());
+                    Some(item)
+                })
+                .take(limit)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ─── 15. PubMed NCBI E-Utilities API (zero-key biomedical literature) ───────
+
+struct PubMedConnector;
+
+#[async_trait]
+impl SearchConnector for PubMedConnector {
+    fn id(&self) -> &'static str {
+        "pubmed"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let clean_q = strip_api_stopwords(&ctx.query, ZSEARCH_SCIENCE_API_STOPWORDS, 8);
+        let lim = ctx.limit.min(8).to_string();
+        let retstart = (ctx.pageno.saturating_sub(1) * ctx.limit.min(8)).to_string();
+        let search_resp = client
+            .get(ZSEARCH_PUBMED_ESEARCH_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .query(&[
+                ("db", "pubmed"),
+                ("retmode", "json"),
+                ("retmax", lim.as_str()),
+                ("retstart", retstart.as_str()),
+                ("term", clean_q.as_str()),
+            ])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("pubmed esearch failed: {e}")))?;
+        if !search_resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!(
+                "pubmed esearch HTTP {}",
+                search_resp.status()
+            )));
+        }
+        let search_bytes = read_capped_bytes(search_resp, 256 * 1024).await?;
+        let search_val: Value = serde_json::from_slice(&search_bytes)?;
+        let ids: Vec<String> = search_val
+            .get("esearchresult")
+            .and_then(|r| r.get("idlist"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .take(ctx.limit.min(8))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let id_csv = ids.join(",");
+        let sum_resp = client
+            .get(ZSEARCH_PUBMED_ESUMMARY_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .query(&[("db", "pubmed"), ("retmode", "json"), ("id", id_csv.as_str())])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("pubmed esummary failed: {e}")))?;
+        if !sum_resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!(
+                "pubmed esummary HTTP {}",
+                sum_resp.status()
+            )));
+        }
+        let sum_bytes = read_capped_bytes(sum_resp, WEB_SEARCH_MAX_BYTES).await?;
+        let sum_val: Value = serde_json::from_slice(&sum_bytes)?;
+        Ok(parse_pubmed_esummary_json(&sum_val, &ids, ctx.limit))
+    }
+}
+
+pub fn parse_pubmed_esummary_json(
+    payload: &Value,
+    ordered_ids: &[String],
+    limit: usize,
+) -> Vec<WebSearchResultItem> {
+    let Some(res_obj) = payload.get("result").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    ordered_ids
+        .iter()
+        .filter_map(|pmid| {
+            let entry = res_obj.get(pmid)?;
+            let title = entry.get("title").and_then(Value::as_str)?.trim();
+            if title.is_empty() {
+                return None;
+            }
+            let journal = entry
+                .get("fulljournalname")
+                .or_else(|| entry.get("source"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let pubdate = entry
+                .get("pubdate")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let authors: Vec<&str> = entry
+                .get("authors")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|au| au.get("name").and_then(Value::as_str))
+                        .take(3)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let snippet = [journal, &authors.join(", ")]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let mut item = WebSearchResultItem::basic(
+                title,
+                format!("{ZSEARCH_PUBMED_ARTICLE_BASE}/{pmid}/"),
+                snippet,
+                Some("pubmed".into()),
+            );
+            if !pubdate.is_empty() {
+                item.published = Some(pubdate.to_string());
+            }
+            Some(item)
+        })
+        .take(limit)
+        .collect()
 }
 
 struct TavilyConnector;
