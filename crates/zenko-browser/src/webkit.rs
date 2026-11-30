@@ -112,6 +112,19 @@ impl WebKitBackend {
         if spec.block_images && spec.mode == BrowserDisplayMode::Headless {
             cmd.arg("--block-images");
         }
+        if spec.no_focus_steal {
+            cmd.arg("--no-focus-steal");
+        }
+        if let Some(proxy) = spec
+            .proxy_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            cmd.env("http_proxy", proxy);
+            cmd.env("https_proxy", proxy);
+            cmd.env("all_proxy", proxy);
+        }
 
         if let Some(ref disp) = virtual_display {
             // Isolate headless WebKit strictly inside private Xvfb framebuffer (never touch real Wayland/X11 desktop),
@@ -329,6 +342,10 @@ impl BrowserBackend for WebKitBackend {
         }
     }
 
+    fn process_id(&self) -> Option<u32> {
+        self.child.as_ref().and_then(Child::id)
+    }
+
     async fn list_tabs(&mut self) -> Result<Vec<BrowserTabInfo>> {
         let val = self.rpc.call("list_tabs", json!({}), 8).await?;
         let tabs = val
@@ -372,6 +389,7 @@ impl BrowserBackend for WebKitBackend {
                 .unwrap_or(url)
                 .to_string(),
             active: true,
+            ..BrowserTabInfo::default()
         })
     }
 
@@ -516,6 +534,17 @@ impl BrowserBackend for WebKitBackend {
         base64::engine::general_purpose::STANDARD
             .decode(b64)
             .map_err(|e| ZenkoError::Tool(format!("invalid WebKit PNG base64: {e}")))
+    }
+
+    async fn suspend_tab_target(&mut self, target_id: &str) -> Result<bool> {
+        let val = self
+            .rpc
+            .call("suspend_tab", json!({"tab": target_id}), 8)
+            .await?;
+        Ok(val
+            .get("suspended")
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
     }
 
     async fn shutdown(&mut self) -> Result<()> {

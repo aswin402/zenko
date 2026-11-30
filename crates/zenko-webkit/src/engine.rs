@@ -30,6 +30,7 @@ pub struct SidecarLaunchConfig {
     pub width: i32,
     pub height: i32,
     pub block_images: bool,
+    pub no_focus_steal: bool,
 }
 
 struct TabEntry {
@@ -731,6 +732,24 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 );
             }
         }
+        "suspend_tab" => {
+            let tab_ref = params.get("tab").and_then(Value::as_str).unwrap_or("").trim();
+            let target_idx = if let Ok(idx) = tab_ref.parse::<usize>() {
+                (idx < state.tabs.len()).then_some(idx)
+            } else {
+                state.tabs.iter().position(|t| t.id == tab_ref)
+            };
+            let suspended = match target_idx {
+                Some(idx) if idx != state.active_idx => {
+                    let view = state.tabs[idx].view;
+                    let blank = WebKitApi::cstring("about:blank");
+                    unsafe { (state.api.webkit_web_view_load_uri)(view, blank.as_ptr()) };
+                    true
+                }
+                _ => false,
+            };
+            send_response(RpcResponse::ok(id, json!({ "suspended": suspended })));
+        }
         "shutdown" => {
             send_response(RpcResponse::ok(id, json!({ "shutdown": true })));
             unsafe { (state.api.gtk_main_quit)() };
@@ -820,6 +839,9 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         (api.gtk_window_set_title)(window, title_c.as_ptr());
         (api.gtk_window_set_default_size)(window, cfg.width.max(320), cfg.height.max(320));
         (api.gtk_window_resize)(window, cfg.width.max(320), cfg.height.max(320));
+        if cfg.gui && cfg.no_focus_steal {
+            (api.gtk_window_set_focus_on_map)(window, 0);
+        }
 
         let notebook = (api.gtk_notebook_new)();
         (api.gtk_notebook_set_show_tabs)(notebook, match cfg.gui { true => 1, false => 0 });

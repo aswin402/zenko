@@ -21,6 +21,7 @@ fn main() {
     let mut width = ZBROWSER_DEFAULT_VIEWPORT_WIDTH as i32;
     let mut height = ZBROWSER_DEFAULT_VIEWPORT_HEIGHT as i32;
     let mut block_images = false;
+    let mut no_focus_steal = false;
     let mut check_only = false;
 
     while let Some(arg) = args.next() {
@@ -51,6 +52,9 @@ fn main() {
             }
             "--block-images" => {
                 block_images = true;
+            }
+            "--no-focus-steal" => {
+                no_focus_steal = true;
             }
             "--check" => {
                 check_only = true;
@@ -86,6 +90,7 @@ fn main() {
             width,
             height,
             block_images,
+            no_focus_steal,
         }) {
             eprintln!("zenko-webkit error: {err}");
             std::process::exit(1);
@@ -94,7 +99,7 @@ fn main() {
 
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (gui, profile_dir, width, height, block_images, check_only);
+        let _ = (gui, profile_dir, width, height, block_images, no_focus_steal, check_only);
         eprintln!("zenko-webkit sidecar is only supported on Linux with WebKit2GTK-4.1");
         std::process::exit(1);
     }

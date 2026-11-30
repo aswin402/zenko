@@ -4,6 +4,29 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.67] - 2026-11-30
+
+Completed **Phase 5 & Phase 6 of ZBrowser (3-Tier Lightpanda + CDP + WebKit2GTK Routing, Multi-Agent Browser Ergonomics, New Interactive/Export Actions & Live WebUI Mission Control)** — adding zero-paint `lightpanda` CDP discovery and automatic visual escalation, cross-engine proxy support, non-focus-stealing GUI windows, per-session subagent tab workspace isolation, idle background tab suspension with transparent restore, stable `@e1` DOM refs, `hover`, jailed `upload_file`, redacted `cookies`, `pdf` export to `hub:artifacts/`, Linux `/proc` process-tree RSS telemetry, and a live WebUI Browser Mission Control panel.
+
+### Added
+- **3-Tier Engine Router & Cross-Engine Proxy Support (`crates/zenko-core/src/{constants,types,config}.rs`, `crates/zenko-browser/src/{backend,discovery,cdp,webkit,lib}.rs`):**
+  - Added `BrowserBackendKind::Lightpanda` (`auto` -> `lightpanda` zero-paint headless CDP -> `cdp` Chromium -> `webkit` native Linux sidecar) with automatic `lightpanda` binary discovery (`PATH` / `~/.local/bin` / `/usr/local/bin`), `lightpanda serve --host 127.0.0.1 --port <free>` process management, and automatic transparent tab-preserving escalation to Chromium/WebKit whenever `screenshot`, `pdf`, or `show` (GUI) is requested.
+  - Added `[browser].proxy_url` applied consistently across Chromium (`--proxy-server`), WebKit2GTK (`http_proxy`/`https_proxy`/`all_proxy`), and Lightpanda (`--proxy`).
+  - Added Linux `/proc/<pid>/status` process-tree `VmRSS` aggregation (`measure_process_tree_rss_mb`) reporting live `rss_mb` across browser parent + renderer subprocesses.
+- **Zero-Focus-Stealing GUI & Multi-Agent Tab Governance (`crates/zenko-webkit/src/{ffi,main,engine}.rs`, `crates/zenko-browser/src/{bridge.js,lib.rs}`):**
+  - Dynamically loaded `gtk_window_set_focus_on_map` in `zenko-webkit` (`--no-focus-steal`, `[browser].no_focus_steal = true` default) so GUI browser windows never steal desktop keyboard focus on open while staying clickable for human logins/CAPTCHAs.
+  - Added per-session/subagent tab `workspace` tagging (defaulting to `ctx.session_id`) so parallel subagents automatically receive isolated tabs without clobbering each other's active page.
+  - Added `suspend_idle` (plus configurable `[browser].tab_suspend_secs = 120`) unloading idle background tabs to `about:blank` across both CDP (`Target.attachToTarget` -> `Page.navigate` -> `Target.detachFromTarget`) and WebKit2GTK (`suspend_tab` RPC) while preserving saved URLs/titles and transparently restoring them on `switch_tab`.
+- **Stable `@e1` Element Refs & High-Value `zbrowser` Actions (`crates/zenko-browser/src/bridge.js`, `crates/zenko-tools/src/browser_tool.rs`):**
+  - Upgraded `bridge.js` (`__v: 2`) with `WeakMap`-backed stable element refs (`[0] @e1 link "Next →"`) accepted via `ref` across `click`, `hover`, `type`, `fill_form`, `select`, `scroll`, and `upload_file` (zero regex).
+  - Added `hover` (pointer + mouse hover sequence with inline `ui_diff`), `upload_file` (strictly jailed through `resolve_readable_path` + CDP `DOM.setFileInputFiles`), `cookies` (`list` redacting sensitive token names as `[REDACTED]` by default + Vault scrubbing, and `clear`), `pdf` (CDP `Page.printToPDF` saved to `hub:artifacts/zbrowser_<ts>.pdf`), and `suspend_idle`, with accurate Plan Mode read-only vs. mutating classification in `is_zbrowser_args_mutating`.
+- **Live WebUI Browser Mission Control (`crates/zenko-webui/src/api/mcp_lsp.rs`, `webui/src/components/views/SetupView.tsx`):**
+  - Extended `/api/browser/status`, `/api/browser/config`, and `/api/browser/action` (`suspend_idle`, `lightpanda`, `proxy_url`, `no_focus_steal`, `tab_suspend_secs`, live `rss_mb`, `suspended_tab_count`, `workspaces`, `last_action`, per-tab metadata).
+  - Upgraded the Settings **ZBrowser** card into a live Mission Control panel displaying engine, live `MB RSS` badge, last action, open tabs with workspace/suspended badges, `GUI` / `Headless` / `Suspend Idle` / `Close` buttons, 3-tier engine selector, proxy URL, idle-tab suspend seconds, and `No focus steal (GUI windows)` toggle following Zenko's 60/30/10 theme tokens.
+
+### Fixed
+- Synced `browserBackend` cleanly in `SetupView.tsx`'s `config?.browser` effect so saved engine selections always reflect immediately on reload.
+
 ## [0.0.66] - 2026-11-30
 
 Introduced **Phase 4 (`zcrawl` + Crawlee Adaptive Resilience + Lightpanda-Style Structured Extraction)** — a native 100%-Rust, zero-regex multi-page site crawler with `/proc` CPU/RAM autoscaling, learned per-domain Static-HTTP vs. JS-Browser routing, per-domain session/backoff pooling, cached RFC 9309 `robots.txt` compliance, zero-regex JSON-LD/OpenGraph/HTML table extraction, and automatic SQLite FTS5 indexing into `zsearch_recall`.

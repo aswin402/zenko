@@ -892,7 +892,7 @@ fn default_zsearch_default_category() -> String {
 pub struct BrowserConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// `auto` | `cdp` | `webkit`
+    /// `auto` | `lightpanda` | `cdp` | `webkit`
     #[serde(default = "default_browser_backend")]
     pub backend: String,
     /// `headless` | `gui` | `attach`
@@ -902,6 +902,9 @@ pub struct BrowserConfig {
     pub binary_path: String,
     #[serde(default)]
     pub cdp_url: String,
+    /// Optional HTTP/HTTPS/SOCKS5 proxy URL applied across Chromium, WebKit2GTK, and Lightpanda.
+    #[serde(default)]
+    pub proxy_url: String,
     #[serde(default = "default_browser_profile")]
     pub default_profile: String,
     /// Allow browsing local dev servers (`localhost` / `127.0.0.1`) while still blocking cloud metadata & LAN IPs.
@@ -913,8 +916,14 @@ pub struct BrowserConfig {
     pub block_images_in_headless: bool,
     #[serde(default = "default_true")]
     pub auto_escalate_spa: bool,
+    /// Keep GUI browser windows from stealing keyboard focus when opened (`gtk_window_set_focus_on_map(false)`).
+    #[serde(default = "default_true")]
+    pub no_focus_steal: bool,
     #[serde(default = "default_browser_idle_timeout")]
     pub idle_timeout_secs: u64,
+    /// Idle duration in seconds before inactive background tabs are auto-suspended to `about:blank` (0 disables).
+    #[serde(default = "default_browser_tab_suspend_secs")]
+    pub tab_suspend_secs: u64,
     #[serde(default = "default_browser_viewport_width")]
     pub viewport_width: u32,
     #[serde(default = "default_browser_viewport_height")]
@@ -929,12 +938,15 @@ impl Default for BrowserConfig {
             default_mode: default_browser_mode(),
             binary_path: String::new(),
             cdp_url: String::new(),
+            proxy_url: String::new(),
             default_profile: default_browser_profile(),
             allow_localhost: true,
             allow_private_lan: false,
             block_images_in_headless: false,
             auto_escalate_spa: true,
+            no_focus_steal: true,
             idle_timeout_secs: default_browser_idle_timeout(),
+            tab_suspend_secs: default_browser_tab_suspend_secs(),
             viewport_width: default_browser_viewport_width(),
             viewport_height: default_browser_viewport_height(),
         }
@@ -952,6 +964,9 @@ fn default_browser_profile() -> String {
 }
 fn default_browser_idle_timeout() -> u64 {
     ZBROWSER_DEFAULT_IDLE_TIMEOUT_SECS
+}
+fn default_browser_tab_suspend_secs() -> u64 {
+    ZBROWSER_DEFAULT_TAB_SUSPEND_SECS
 }
 fn default_browser_viewport_width() -> u32 {
     ZBROWSER_DEFAULT_VIEWPORT_WIDTH

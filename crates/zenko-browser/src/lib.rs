@@ -12,30 +12,43 @@ pub mod webkit;
 use crate::backend::{BrowserBackend, LaunchSpec};
 use crate::cdp::CdpBackend;
 use crate::discovery::{
-    discover_available_backends, discover_chromium_binary, discover_webkit_sidecar,
-    is_webkit_lib_installed,
+    discover_available_backends, discover_chromium_binary, discover_lightpanda_binary,
+    discover_webkit_sidecar, is_webkit_lib_installed,
 };
 use crate::ssrf::validate_browser_url;
 use crate::webkit::WebKitBackend;
 use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
 use zenko_core::{
     BrowserBackendKind, BrowserConfig, BrowserDisplayMode, BrowserRuntimeStatus, BrowserTabInfo,
-    Result, SecretVault, ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_WEBKIT,
-    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DEFAULT_MAX_CHARS,
+    Result, SecretVault, ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_LIGHTPANDA,
+    ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DEFAULT_MAX_CHARS,
     ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PROFILE, ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS,
     ZBROWSER_HARD_MAX_CHARS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT,
-    ZBROWSER_PROFILES_DIR_NAME, ZBROWSER_SENSITIVE_ACTION_KEYWORDS, ZenkoError,
-    sanitize_untrusted_markup, scrub_secrets,
+    ZBROWSER_PROFILES_DIR_NAME, ZBROWSER_SENSITIVE_ACTION_KEYWORDS,
+    ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZenkoError, sanitize_untrusted_markup, scrub_secrets,
 };
+
+#[derive(Debug, Clone)]
+struct TabRuntimeMeta {
+    workspace: String,
+    last_used: Instant,
+    suspended_url: Option<String>,
+    suspended_title: Option<String>,
+    last_action: Option<String>,
+}
 
 struct ActiveSession {
     backend: Box<dyn BrowserBackend>,
     profile: String,
     last_used: Instant,
+    last_action: Option<String>,
+    tab_meta: HashMap<String, TabRuntimeMeta>,
+    workspace_active_tab: HashMap<String, String>,
 }
 
 /// Thread-safe, `0 MB` idle browser controller shared across `zbrowser`, `zsearch`, and WebUI.
@@ -149,6 +162,175 @@ impl BrowserManager {
         self.activity_wake.notify_one();
     }
 
+    fn sanitize_workspace(raw: Option<&str>) -> String {
+        let src = raw.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(ZBROWSER_DEFAULT_PROFILE);
+        let clean: String = src
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .take(48)
+            .collect();
+        match clean.is_empty() {
+            true => ZBROWSER_DEFAULT_PROFILE.to_string(),
+            false => clean,
+        }
+    }
+
+    fn record_tab_activity(
+        active: &mut ActiveSession,
+        tab_id: &str,
+        workspace: Option<&str>,
+        action_label: &str,
+    ) {
+        let now = Instant::now();
+        active.last_used = now;
+        active.last_action = Some(action_label.to_string());
+        let ws_clean = workspace.map(|w| Self::sanitize_workspace(Some(w)));
+        let entry = active
+            .tab_meta
+            .entry(tab_id.to_string())
+            .or_insert_with(|| TabRuntimeMeta {
+                workspace: ws_clean
+                    .clone()
+                    .unwrap_or_else(|| ZBROWSER_DEFAULT_PROFILE.to_string()),
+                last_used: now,
+                suspended_url: None,
+                suspended_title: None,
+                last_action: None,
+            });
+        if let Some(ws) = ws_clean {
+            entry.workspace = ws.clone();
+            active.workspace_active_tab.insert(ws, tab_id.to_string());
+        }
+        entry.last_used = now;
+        entry.last_action = Some(action_label.to_string());
+    }
+
+    fn decorate_tabs(
+        tabs: Vec<BrowserTabInfo>,
+        active: &ActiveSession,
+    ) -> (Vec<BrowserTabInfo>, usize, Vec<String>) {
+        let mut suspended_count = 0usize;
+        let mut ws_set: BTreeSet<String> = BTreeSet::new();
+        let decorated = tabs
+            .into_iter()
+            .map(|mut t| {
+                if let Some(meta) = active.tab_meta.get(&t.id) {
+                    t.workspace = meta.workspace.clone();
+                    t.last_action = meta.last_action.clone();
+                    if let Some(ref saved_url) = meta.suspended_url {
+                        t.suspended = true;
+                        t.url = saved_url.clone();
+                        if let Some(ref saved_title) = meta.suspended_title
+                            && !saved_title.is_empty()
+                        {
+                            t.title = saved_title.clone();
+                        }
+                        suspended_count += 1;
+                    }
+                } else {
+                    t.workspace = ZBROWSER_DEFAULT_PROFILE.to_string();
+                }
+                ws_set.insert(t.workspace.clone());
+                t
+            })
+            .collect();
+        (decorated, suspended_count, ws_set.into_iter().collect())
+    }
+
+    async fn restore_if_suspended(active: &mut ActiveSession, tab: &mut BrowserTabInfo) -> Result<()> {
+        let saved_url = active
+            .tab_meta
+            .get_mut(&tab.id)
+            .and_then(|m| m.suspended_url.take());
+        if let Some(url) = saved_url {
+            let (final_url, final_title) = active
+                .backend
+                .navigate(&url, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
+                .await?;
+            tab.url = final_url;
+            tab.title = final_title;
+            tab.suspended = false;
+            if let Some(meta) = active.tab_meta.get_mut(&tab.id) {
+                meta.suspended_title = None;
+                meta.last_used = Instant::now();
+                meta.last_action = Some("restored".into());
+            }
+        }
+        Ok(())
+    }
+
+    async fn ensure_workspace_tab_locked(
+        active: &mut ActiveSession,
+        workspace: Option<&str>,
+    ) -> Result<Option<String>> {
+        let tabs = active.backend.list_tabs().await.unwrap_or_default();
+        let current_active_id = tabs.iter().find(|t| t.active).map(|t| t.id.clone());
+        let Some(raw_ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(current_active_id);
+        };
+        let ws = Self::sanitize_workspace(Some(raw_ws));
+        if let Some(target_id) = active.workspace_active_tab.get(&ws).cloned()
+            && tabs.iter().any(|t| t.id == target_id)
+        {
+            if current_active_id.as_deref() != Some(target_id.as_str()) {
+                let mut switched = active.backend.switch_tab(&target_id).await?;
+                Self::restore_if_suspended(active, &mut switched).await?;
+            }
+            return Ok(Some(target_id));
+        }
+        Ok(current_active_id)
+    }
+
+    async fn suspend_stale_tabs_locked(active: &mut ActiveSession, min_idle_secs: u64) -> usize {
+        let Ok(tabs) = active.backend.list_tabs().await else {
+            return 0;
+        };
+        let mut suspended = 0usize;
+        for tab in tabs {
+            if tab.active {
+                continue;
+            }
+            let already_suspended = active
+                .tab_meta
+                .get(&tab.id)
+                .is_some_and(|m| m.suspended_url.is_some());
+            if already_suspended {
+                continue;
+            }
+            if !(tab.url.starts_with("http://") || tab.url.starts_with("https://")) {
+                continue;
+            }
+            let idle_secs = active
+                .tab_meta
+                .get(&tab.id)
+                .map(|m| m.last_used.elapsed().as_secs())
+                .unwrap_or_else(|| active.last_used.elapsed().as_secs());
+            if idle_secs < min_idle_secs {
+                continue;
+            }
+            if let Ok(true) = active.backend.suspend_tab_target(&tab.id).await {
+                let entry = active
+                    .tab_meta
+                    .entry(tab.id.clone())
+                    .or_insert_with(|| TabRuntimeMeta {
+                        workspace: ZBROWSER_DEFAULT_PROFILE.to_string(),
+                        last_used: Instant::now(),
+                        suspended_url: None,
+                        suspended_title: None,
+                        last_action: None,
+                    });
+                entry.suspended_url = Some(tab.url);
+                entry.suspended_title = Some(tab.title);
+                entry.last_action = Some("suspended".into());
+                suspended += 1;
+            }
+        }
+        if suspended > 0 {
+            active.last_action = Some(format!("suspended {suspended} idle tab(s)"));
+        }
+        suspended
+    }
+
     pub async fn status(&self) -> BrowserRuntimeStatus {
         let cfg = self.current_config();
         let default_mode = BrowserDisplayMode::parse(&cfg.default_mode).unwrap_or_default();
@@ -159,8 +341,10 @@ impl BrowserManager {
             if !active.backend.is_alive() {
                 *guard = None;
             } else {
-                let tabs = active.backend.list_tabs().await.unwrap_or_default();
+                let raw_tabs = active.backend.list_tabs().await.unwrap_or_default();
+                let (tabs, suspended_tab_count, workspaces) = Self::decorate_tabs(raw_tabs, active);
                 let active_tab = tabs.iter().find(|t| t.active).or_else(|| tabs.first());
+                let rss_mb = active.backend.process_id().and_then(measure_process_tree_rss_mb);
                 return BrowserRuntimeStatus {
                     enabled: cfg.enabled,
                     running: true,
@@ -172,9 +356,13 @@ impl BrowserManager {
                     binary_path: active.backend.binary_path().map(String::from),
                     cdp_endpoint: active.backend.cdp_endpoint().map(String::from),
                     tab_count: tabs.len(),
+                    suspended_tab_count,
                     active_url: active_tab.map(|t| t.url.clone()),
                     active_title: active_tab.map(|t| t.title.clone()),
                     tabs,
+                    workspaces,
+                    rss_mb,
+                    last_action: active.last_action.clone(),
                     idle_secs: active.last_used.elapsed().as_secs(),
                     idle_timeout_secs: cfg.idle_timeout_secs,
                 };
@@ -182,6 +370,10 @@ impl BrowserManager {
         }
         let resolved = resolve_effective_backend(configured, default_mode, &cfg);
         let (backend_id, binary_path) = match resolved {
+            BrowserBackendKind::Lightpanda => (
+                ZBROWSER_BACKEND_ID_LIGHTPANDA.to_string(),
+                discover_lightpanda_binary().map(|p| p.to_string_lossy().into_owned()),
+            ),
             BrowserBackendKind::Webkit => (
                 ZBROWSER_BACKEND_ID_WEBKIT.to_string(),
                 discover_webkit_sidecar().map(|p| p.to_string_lossy().into_owned()),
@@ -206,7 +398,11 @@ impl BrowserManager {
                 false => Some(cfg.cdp_url.clone()),
             },
             tab_count: 0,
+            suspended_tab_count: 0,
             tabs: Vec::new(),
+            workspaces: Vec::new(),
+            rss_mb: None,
+            last_action: None,
             idle_secs: 0,
             idle_timeout_secs: cfg.idle_timeout_secs,
             active_url: None,
@@ -240,6 +436,7 @@ impl BrowserManager {
             .unwrap_or_default();
         let effective_backend = resolve_effective_backend(requested_backend, mode, &cfg);
         let desired_backend_id = match effective_backend {
+            BrowserBackendKind::Lightpanda => ZBROWSER_BACKEND_ID_LIGHTPANDA,
             BrowserBackendKind::Webkit => ZBROWSER_BACKEND_ID_WEBKIT,
             BrowserBackendKind::Cdp | BrowserBackendKind::Auto => ZBROWSER_BACKEND_ID_CDP,
         };
@@ -261,13 +458,19 @@ impl BrowserManager {
             };
 
             if needs_relaunch {
-                // Preserve open HTTP(S) tab URLs across Headless <-> GUI AND CDP <-> WebKit handoffs!
+                // Preserve open (and suspended!) HTTP(S) tab URLs across Headless <-> GUI AND engine handoffs.
                 let mut carry_urls: Vec<String> = Vec::new();
                 if let Some(mut prev) = guard.take() {
                     if let Ok(tabs) = prev.backend.list_tabs().await {
                         for t in tabs {
-                            if t.url.starts_with("http://") || t.url.starts_with("https://") {
-                                carry_urls.push(t.url);
+                            let url = prev
+                                .tab_meta
+                                .get(&t.id)
+                                .and_then(|m| m.suspended_url.as_ref())
+                                .cloned()
+                                .unwrap_or(t.url);
+                            if url.starts_with("http://") || url.starts_with("https://") {
+                                carry_urls.push(url);
                             }
                         }
                     }
@@ -285,6 +488,13 @@ impl BrowserManager {
                             false => Some(u.to_string()),
                         }
                     });
+                let proxy_url = {
+                    let p = cfg.proxy_url.trim();
+                    match p.is_empty() {
+                        true => None,
+                        false => Some(p.to_string()),
+                    }
+                };
                 let binary_path = match cfg.binary_path.trim().is_empty() {
                     true => None,
                     false => Some(PathBuf::from(cfg.binary_path.trim())),
@@ -294,16 +504,20 @@ impl BrowserManager {
                     mode,
                     binary_path,
                     cdp_url,
+                    proxy_url,
                     profile_dir: self.profile_dir_for(&profile),
                     viewport_width: vw,
                     viewport_height: vh,
-                    block_images: cfg.block_images_in_headless && mode == BrowserDisplayMode::Headless,
+                    block_images: cfg.block_images_in_headless
+                        && mode == BrowserDisplayMode::Headless,
+                    no_focus_steal: cfg.no_focus_steal,
+                    lightpanda: effective_backend == BrowserBackendKind::Lightpanda,
                 };
                 let mut backend: Box<dyn BrowserBackend> = match effective_backend {
                     BrowserBackendKind::Webkit => Box::new(WebKitBackend::launch(spec).await?),
-                    BrowserBackendKind::Cdp | BrowserBackendKind::Auto => {
-                        Box::new(CdpBackend::launch(spec).await?)
-                    }
+                    BrowserBackendKind::Lightpanda
+                    | BrowserBackendKind::Cdp
+                    | BrowserBackendKind::Auto => Box::new(CdpBackend::launch(spec).await?),
                 };
 
                 if let Some(u) = initial_url.map(str::trim).filter(|s| !s.is_empty()) {
@@ -326,6 +540,9 @@ impl BrowserManager {
                     backend,
                     profile,
                     last_used: Instant::now(),
+                    last_action: Some(format!("opened ({desired_backend_id}/{})", mode.as_str())),
+                    tab_meta: HashMap::new(),
+                    workspace_active_tab: HashMap::new(),
                 });
             } else if let Some(active) = guard.as_mut() {
                 active.last_used = Instant::now();
@@ -334,6 +551,7 @@ impl BrowserManager {
                         .backend
                         .navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
                         .await?;
+                    active.last_action = Some(format!("navigate {u}"));
                 }
             }
         }
@@ -347,10 +565,19 @@ impl BrowserManager {
             let guard = self.session.lock().await;
             (
                 guard.as_ref().map(|a| a.profile.clone()),
-                guard.as_ref().and_then(|a| BrowserBackendKind::parse(a.backend.backend_name())),
+                guard
+                    .as_ref()
+                    .and_then(|a| BrowserBackendKind::parse(a.backend.backend_name())),
             )
         };
-        self.open(Some(mode), active_backend, profile.as_deref(), None, None, None)
+        // Escalate away from zero-paint Lightpanda automatically when switching to visible GUI.
+        let target_backend = match (mode, active_backend) {
+            (BrowserDisplayMode::Gui, Some(BrowserBackendKind::Lightpanda)) => {
+                Some(BrowserBackendKind::Auto)
+            }
+            (_, other) => other,
+        };
+        self.open(Some(mode), target_backend, profile.as_deref(), None, None, None)
             .await
     }
 
@@ -386,7 +613,42 @@ impl BrowserManager {
         Ok(())
     }
 
-    pub async fn navigate(&self, url: &str, new_tab: bool) -> Result<(String, String, BrowserTabInfo)> {
+    async fn ensure_visual_backend(&self, require_pdf: bool) -> Result<()> {
+        self.ensure_running().await?;
+        let needs_cdp = {
+            let guard = self.session.lock().await;
+            match guard.as_ref() {
+                Some(active) => {
+                    !active.backend.supports_visual_capture()
+                        || (require_pdf
+                            && active.backend.backend_name() != ZBROWSER_BACKEND_ID_CDP)
+                }
+                None => false,
+            }
+        };
+        if needs_cdp {
+            let cfg = self.current_config();
+            let mode = BrowserDisplayMode::parse(&cfg.default_mode).unwrap_or_default();
+            if !cfg.cdp_url.trim().is_empty()
+                || discover_chromium_binary(&cfg.binary_path, mode).is_some()
+            {
+                let _ = self.set_backend(BrowserBackendKind::Cdp).await?;
+            } else if !require_pdf
+                && discover_webkit_sidecar().is_some()
+                && is_webkit_lib_installed()
+            {
+                let _ = self.set_backend(BrowserBackendKind::Webkit).await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn navigate(
+        &self,
+        url: &str,
+        new_tab: bool,
+        workspace: Option<&str>,
+    ) -> Result<(String, String, BrowserTabInfo)> {
         let cfg = self.current_config();
         let validated = validate_browser_url(url, &cfg).await?;
         self.ensure_running().await?;
@@ -396,9 +658,54 @@ impl BrowserManager {
             .as_mut()
             .ok_or_else(|| ZenkoError::Tool("browser session unavailable".into()))?;
         active.last_used = Instant::now();
-        let res = match new_tab {
+
+        let ws_clean = workspace
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|w| Self::sanitize_workspace(Some(w)));
+
+        // Auto-isolate parallel agent workspaces: if caller has no tab yet and the active tab
+        // is actively owned by a *different* workspace, spawn a dedicated tab automatically.
+        let force_new_tab = if new_tab {
+            true
+        } else if let Some(ref ws) = ws_clean {
+            let tabs = active.backend.list_tabs().await.unwrap_or_default();
+            if let Some(existing_id) = active.workspace_active_tab.get(ws).cloned()
+                && tabs.iter().any(|t| t.id == existing_id)
+            {
+                let cur_id = tabs.iter().find(|t| t.active).map(|t| t.id.as_str());
+                if cur_id != Some(existing_id.as_str()) {
+                    let mut sw = active.backend.switch_tab(&existing_id).await?;
+                    Self::restore_if_suspended(active, &mut sw).await?;
+                }
+                false
+            } else {
+                tabs.iter()
+                    .find(|t| t.active)
+                    .and_then(|t| active.tab_meta.get(&t.id))
+                    .is_some_and(|m| m.workspace != *ws && m.workspace != ZBROWSER_DEFAULT_PROFILE)
+            }
+        } else {
+            false
+        };
+
+        if force_new_tab && cfg.tab_suspend_secs > 0 {
+            let _ = Self::suspend_stale_tabs_locked(active, cfg.tab_suspend_secs).await;
+        }
+
+        let res = match force_new_tab {
             true => {
-                let tab = active.backend.open_tab(&validated.normalized).await?;
+                let mut tab = active.backend.open_tab(&validated.normalized).await?;
+                Self::record_tab_activity(
+                    active,
+                    &tab.id,
+                    ws_clean.as_deref(),
+                    &format!("open_tab {}", validated.normalized),
+                );
+                tab.workspace = ws_clean
+                    .clone()
+                    .unwrap_or_else(|| ZBROWSER_DEFAULT_PROFILE.to_string());
+                tab.last_action = active.last_action.clone();
                 (tab.url.clone(), tab.title.clone(), tab)
             }
             false => {
@@ -407,7 +714,7 @@ impl BrowserManager {
                     .navigate(&validated.normalized, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
                     .await?;
                 let tabs = active.backend.list_tabs().await.unwrap_or_default();
-                let cur = tabs
+                let mut cur = tabs
                     .into_iter()
                     .find(|x| x.active)
                     .unwrap_or(BrowserTabInfo {
@@ -416,7 +723,20 @@ impl BrowserManager {
                         title: t.clone(),
                         url: u.clone(),
                         active: true,
+                        ..BrowserTabInfo::default()
                     });
+                Self::record_tab_activity(
+                    active,
+                    &cur.id,
+                    ws_clean.as_deref(),
+                    &format!("navigate {}", validated.normalized),
+                );
+                cur.workspace = active
+                    .tab_meta
+                    .get(&cur.id)
+                    .map(|m| m.workspace.clone())
+                    .unwrap_or_else(|| ZBROWSER_DEFAULT_PROFILE.to_string());
+                cur.last_action = active.last_action.clone();
                 (u, t, cur)
             }
         };
@@ -425,34 +745,43 @@ impl BrowserManager {
         Ok(res)
     }
 
-    pub async fn back(&self) -> Result<(String, String)> {
+    pub async fn back(&self, workspace: Option<&str>) -> Result<(String, String)> {
         self.ensure_running().await?;
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
-        active.last_used = Instant::now();
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         let res = active.backend.history_delta(-1).await?;
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, "back");
+        }
         drop(guard);
         self.touch_activity();
         Ok(res)
     }
 
-    pub async fn forward(&self) -> Result<(String, String)> {
+    pub async fn forward(&self, workspace: Option<&str>) -> Result<(String, String)> {
         self.ensure_running().await?;
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
-        active.last_used = Instant::now();
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         let res = active.backend.history_delta(1).await?;
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, "forward");
+        }
         drop(guard);
         self.touch_activity();
         Ok(res)
     }
 
-    pub async fn reload(&self) -> Result<(String, String)> {
+    pub async fn reload(&self, workspace: Option<&str>) -> Result<(String, String)> {
         self.ensure_running().await?;
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
-        active.last_used = Instant::now();
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         let res = active.backend.reload().await?;
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, "reload");
+        }
         drop(guard);
         self.touch_activity();
         Ok(res)
@@ -463,18 +792,46 @@ impl BrowserManager {
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         active.last_used = Instant::now();
-        let tabs = active.backend.list_tabs().await?;
+        let raw_tabs = active.backend.list_tabs().await?;
+        let (tabs, _, _) = Self::decorate_tabs(raw_tabs, active);
         drop(guard);
         self.touch_activity();
         Ok(tabs)
     }
 
-    pub async fn switch_tab(&self, tab_ref: &str) -> Result<BrowserTabInfo> {
+    pub async fn switch_tab(
+        &self,
+        tab_ref: &str,
+        workspace: Option<&str>,
+    ) -> Result<BrowserTabInfo> {
         self.ensure_running().await?;
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         active.last_used = Instant::now();
-        let tab = active.backend.switch_tab(tab_ref).await?;
+
+        // Allow matching by saved suspended URL substring even while underlying tab sits at about:blank.
+        let resolved_ref = {
+            let raw_tabs = active.backend.list_tabs().await.unwrap_or_default();
+            let (decorated, _, _) = Self::decorate_tabs(raw_tabs, active);
+            let needle = tab_ref.trim();
+            if needle.parse::<usize>().is_ok() {
+                needle.to_string()
+            } else {
+                decorated
+                    .iter()
+                    .find(|t| t.id == needle || t.url.contains(needle) || t.workspace == needle)
+                    .map(|t| t.id.clone())
+                    .unwrap_or_else(|| needle.to_string())
+            }
+        };
+
+        let mut tab = active.backend.switch_tab(&resolved_ref).await?;
+        Self::restore_if_suspended(active, &mut tab).await?;
+        Self::record_tab_activity(active, &tab.id, workspace, "switch_tab");
+        if let Some(meta) = active.tab_meta.get(&tab.id) {
+            tab.workspace = meta.workspace.clone();
+            tab.last_action = meta.last_action.clone();
+        }
         drop(guard);
         self.touch_activity();
         Ok(tab)
@@ -485,10 +842,33 @@ impl BrowserManager {
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         active.last_used = Instant::now();
-        let tabs = active.backend.close_tab(tab_ref).await?;
+        let remaining = active.backend.close_tab(tab_ref).await?;
+        let live_ids: HashSet<&str> = remaining.iter().map(|t| t.id.as_str()).collect();
+        active.tab_meta.retain(|id, _| live_ids.contains(id.as_str()));
+        active
+            .workspace_active_tab
+            .retain(|_, id| live_ids.contains(id.as_str()));
+        active.last_action = Some("close_tab".into());
+        let (decorated, _, _) = Self::decorate_tabs(remaining, active);
         drop(guard);
         self.touch_activity();
-        Ok(tabs)
+        Ok(decorated)
+    }
+
+    pub async fn suspend_idle_tabs(&self, min_idle_secs: Option<u64>) -> Result<usize> {
+        let mut guard = self.session.lock().await;
+        let Some(active) = guard.as_mut() else {
+            return Ok(0);
+        };
+        if !active.backend.is_alive() {
+            *guard = None;
+            return Ok(0);
+        }
+        let threshold = min_idle_secs.unwrap_or(0);
+        let count = Self::suspend_stale_tabs_locked(active, threshold).await;
+        drop(guard);
+        self.touch_activity();
+        Ok(count)
     }
 
     pub async fn call_bridge_method(
@@ -496,10 +876,12 @@ impl BrowserManager {
         method: &str,
         mut payload: Value,
         timeout_secs: u64,
+        workspace: Option<&str>,
     ) -> Result<Value> {
         self.ensure_running().await?;
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         active.last_used = Instant::now();
         if let Some(obj) = payload.as_object_mut() {
             obj.insert(
@@ -516,8 +898,10 @@ impl BrowserManager {
         let val = match eval_res {
             Ok(v) => v,
             Err(err)
-                if matches!(method, "click" | "type" | "fillForm" | "select" | "waitFor")
-                    && is_navigation_context_error(&err) =>
+                if matches!(
+                    method,
+                    "click" | "hover" | "type" | "fillForm" | "select" | "waitFor"
+                ) && is_navigation_context_error(&err) =>
             {
                 let (url, title) = active
                     .backend
@@ -539,30 +923,41 @@ impl BrowserManager {
             }
             Err(err) => return Err(err),
         };
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, method);
+        }
         drop(guard);
         self.touch_activity();
         Ok(self.scrub_json_value(val))
     }
 
-    pub async fn eval_js(&self, expression: &str) -> Result<Value> {
+    pub async fn eval_js(&self, expression: &str, workspace: Option<&str>) -> Result<Value> {
         self.ensure_running().await?;
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
-        active.last_used = Instant::now();
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         let val = active
             .backend
             .eval_bridge(expression, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS)
             .await?;
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, "eval_js");
+        }
         drop(guard);
         self.touch_activity();
         Ok(self.scrub_json_value(val))
     }
 
-    pub async fn press_key(&self, key: &str, modifiers: u8) -> Result<Value> {
+    pub async fn press_key(
+        &self,
+        key: &str,
+        modifiers: u8,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
         self.ensure_running().await?;
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
-        active.last_used = Instant::now();
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         active.backend.dispatch_key(key, modifiers).await?;
         tokio::time::sleep(Duration::from_millis(220)).await;
         let diff = match active
@@ -584,16 +979,24 @@ impl BrowserManager {
             }
             Err(_) => Value::Null,
         };
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, &format!("press_key {key}"));
+        }
         drop(guard);
         self.touch_activity();
         Ok(self.scrub_json_value(diff))
     }
 
-    pub async fn screenshot(&self, annotated: bool, full_page: bool) -> Result<(Vec<u8>, String, String)> {
-        self.ensure_running().await?;
+    pub async fn screenshot(
+        &self,
+        annotated: bool,
+        full_page: bool,
+        workspace: Option<&str>,
+    ) -> Result<(Vec<u8>, String, String)> {
+        self.ensure_visual_backend(false).await?;
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
-        active.last_used = Instant::now();
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
 
         if annotated {
             let mark_expr = format!(
@@ -618,9 +1021,122 @@ impl BrowserManager {
             .unwrap_or(Value::Null);
         let url = info.get("url").and_then(Value::as_str).unwrap_or("").to_string();
         let title = info.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, "screenshot");
+        }
         drop(guard);
         self.touch_activity();
         Ok((png, url, self.scrub_output(&title)))
+    }
+
+    pub async fn export_pdf(&self, workspace: Option<&str>) -> Result<(Vec<u8>, String, String)> {
+        self.ensure_visual_backend(true).await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        let pdf = active.backend.print_pdf().await?;
+        let info = active
+            .backend
+            .eval_bridge("window.__zbrowser.info()", 5)
+            .await
+            .unwrap_or(Value::Null);
+        let url = info.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+        let title = info.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, "pdf");
+        }
+        drop(guard);
+        self.touch_activity();
+        Ok((pdf, url, self.scrub_output(&title)))
+    }
+
+    pub async fn cookies(
+        &self,
+        op: &str,
+        reveal: bool,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        let normalized = op.trim().to_ascii_lowercase();
+        let out = match normalized.as_str() {
+            "clear" | "delete" | "remove" => {
+                active.backend.clear_cookies().await?;
+                if let Some(id) = tid {
+                    Self::record_tab_activity(active, &id, workspace, "cookies:clear");
+                }
+                json!({ "ok": true, "op": "clear", "cleared": true })
+            }
+            _ => {
+                let raw = active.backend.list_cookies().await?;
+                let cookies = redact_cookies(raw, reveal);
+                let redacted_count = cookies
+                    .iter()
+                    .filter(|c| c.get("redacted").and_then(Value::as_bool) == Some(true))
+                    .count();
+                if let Some(id) = tid {
+                    Self::record_tab_activity(active, &id, workspace, "cookies:list");
+                }
+                json!({
+                    "ok": true,
+                    "op": "list",
+                    "count": cookies.len(),
+                    "redacted_count": redacted_count,
+                    "cookies": cookies,
+                })
+            }
+        };
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(out))
+    }
+
+    pub async fn upload_file(
+        &self,
+        target: Value,
+        paths: &[String],
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        let arg_json = serde_json::to_string(&target)?;
+        let tag_res = active
+            .backend
+            .eval_bridge(
+                &format!("window.__zbrowser.tagUploadTarget({arg_json})"),
+                ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+            )
+            .await?;
+        if tag_res.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Ok(self.scrub_json_value(tag_res));
+        }
+        let selector = tag_res
+            .get("selector")
+            .and_then(Value::as_str)
+            .unwrap_or("[data-zbrowser-upload=\"1\"]");
+        active.backend.upload_files(selector, paths).await?;
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        let diff = active
+            .backend
+            .eval_bridge("window.__zbrowser.tree({diff:true,maxChars:3000})", 8)
+            .await
+            .unwrap_or(Value::Null);
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, "upload_file");
+        }
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(json!({
+            "ok": true,
+            "attached_count": paths.len(),
+            "target": tag_res.get("label").and_then(Value::as_str).unwrap_or(""),
+            "ref": tag_res.get("ref").and_then(Value::as_str).unwrap_or(""),
+            "ui_diff": diff.get("text").and_then(Value::as_str).unwrap_or(""),
+        })))
     }
 
     /// Automatic JS-SPA escalation hook used by `zsearch(read_top=...)`:
@@ -639,16 +1155,17 @@ impl BrowserManager {
         self.ensure_running().await?;
 
         let cap = max_chars.clamp(ZBROWSER_MIN_MAX_CHARS, ZBROWSER_HARD_MAX_CHARS);
-        let (_, _, tab) = self.navigate(url, true).await?;
+        let (_, _, tab) = self.navigate(url, true, Some("zsearch_spa")).await?;
         let _ = self
             .call_bridge_method(
                 "waitFor",
                 json!({"networkIdle": true, "timeoutMs": 5000}),
                 8,
+                Some("zsearch_spa"),
             )
             .await;
         let extracted = self
-            .call_bridge_method("extract", json!({"maxChars": cap}), 10)
+            .call_bridge_method("extract", json!({"maxChars": cap}), 10, Some("zsearch_spa"))
             .await;
         let _ = self.close_tab(Some(&tab.id)).await;
 
@@ -704,6 +1221,94 @@ pub fn clamp_browser_chars(raw: Option<u64>) -> usize {
         .clamp(ZBROWSER_MIN_MAX_CHARS, ZBROWSER_HARD_MAX_CHARS)
 }
 
+fn redact_cookies(cookies: Vec<Value>, reveal: bool) -> Vec<Value> {
+    cookies
+        .into_iter()
+        .map(|mut item| {
+            if let Some(obj) = item.as_object_mut() {
+                let name = obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let is_sensitive = ZBROWSER_SENSITIVE_COOKIE_TOKENS
+                    .iter()
+                    .any(|tok| name.contains(tok));
+                if !reveal && is_sensitive {
+                    obj.insert("value".into(), json!("[REDACTED]"));
+                    obj.insert("redacted".into(), json!(true));
+                } else {
+                    obj.insert("redacted".into(), json!(false));
+                }
+            }
+            item
+        })
+        .collect()
+}
+
+/// Sums `VmRSS` across `root_pid` and all descendant processes from Linux `/proc/<pid>/status`.
+#[cfg(target_os = "linux")]
+pub fn measure_process_tree_rss_mb(root_pid: u32) -> Option<u64> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    let mut rss_kb: HashMap<u32, u64> = HashMap::new();
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(String::from) else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        let Ok(status) = std::fs::read_to_string(entry.path().join("status")) else {
+            continue;
+        };
+        let mut ppid: Option<u32> = None;
+        let mut vm_rss: u64 = 0;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("PPid:") {
+                ppid = rest.trim().parse::<u32>().ok();
+            } else if let Some(rest) = line.strip_prefix("VmRSS:") {
+                vm_rss = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .unwrap_or(0);
+            }
+        }
+        rss_kb.insert(pid, vm_rss);
+        if let Some(parent) = ppid {
+            children.entry(parent).or_default().push(pid);
+        }
+    }
+
+    if !rss_kb.contains_key(&root_pid) {
+        return None;
+    }
+    let mut total_kb: u64 = 0;
+    let mut visited: HashSet<u32> = HashSet::new();
+    let mut queue: VecDeque<u32> = VecDeque::from([root_pid]);
+    while let Some(pid) = queue.pop_front() {
+        if !visited.insert(pid) {
+            continue;
+        }
+        if let Some(&kb) = rss_kb.get(&pid) {
+            total_kb = total_kb.saturating_add(kb);
+        }
+        if let Some(kids) = children.get(&pid) {
+            for &kid in kids {
+                queue.push_back(kid);
+            }
+        }
+    }
+    Some(total_kb.div_ceil(1024))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn measure_process_tree_rss_mb(_root_pid: u32) -> Option<u64> {
+    None
+}
+
 fn resolve_effective_backend(
     requested: BrowserBackendKind,
     mode: BrowserDisplayMode,
@@ -713,10 +1318,24 @@ fn resolve_effective_backend(
         return BrowserBackendKind::Cdp;
     }
     match requested {
+        BrowserBackendKind::Lightpanda => match mode {
+            BrowserDisplayMode::Headless => BrowserBackendKind::Lightpanda,
+            BrowserDisplayMode::Gui | BrowserDisplayMode::Attach => {
+                if discover_chromium_binary(&cfg.binary_path, mode).is_some() {
+                    BrowserBackendKind::Cdp
+                } else if discover_webkit_sidecar().is_some() && is_webkit_lib_installed() {
+                    BrowserBackendKind::Webkit
+                } else {
+                    BrowserBackendKind::Cdp
+                }
+            }
+        },
         BrowserBackendKind::Webkit => BrowserBackendKind::Webkit,
         BrowserBackendKind::Cdp => BrowserBackendKind::Cdp,
         BrowserBackendKind::Auto => {
-            if discover_chromium_binary(&cfg.binary_path, mode).is_some() {
+            if mode == BrowserDisplayMode::Headless && discover_lightpanda_binary().is_some() {
+                BrowserBackendKind::Lightpanda
+            } else if discover_chromium_binary(&cfg.binary_path, mode).is_some() {
                 BrowserBackendKind::Cdp
             } else if discover_webkit_sidecar().is_some() && is_webkit_lib_installed() {
                 BrowserBackendKind::Webkit
@@ -784,8 +1403,60 @@ mod tests {
             resolve_effective_backend(BrowserBackendKind::Cdp, BrowserDisplayMode::Headless, &cfg),
             BrowserBackendKind::Cdp
         );
+        assert_eq!(
+            resolve_effective_backend(
+                BrowserBackendKind::Lightpanda,
+                BrowserDisplayMode::Headless,
+                &cfg
+            ),
+            BrowserBackendKind::Lightpanda
+        );
+        assert_ne!(
+            resolve_effective_backend(BrowserBackendKind::Lightpanda, BrowserDisplayMode::Gui, &cfg),
+            BrowserBackendKind::Lightpanda
+        );
         assert_eq!(BrowserBackendKind::parse("webkit2gtk"), Some(BrowserBackendKind::Webkit));
         assert_eq!(BrowserBackendKind::parse("cdp_chromium"), Some(BrowserBackendKind::Cdp));
+        assert_eq!(BrowserBackendKind::parse("lightpanda"), Some(BrowserBackendKind::Lightpanda));
+    }
+
+    #[test]
+    fn cookie_redactor_masks_sensitive_tokens_by_default_and_preserves_benign_cookies() {
+        let input = vec![
+            json!({"name": "session_id", "value": "secret-abc-123"}),
+            json!({"name": "theme", "value": "obsidian"}),
+            json!({"name": "XSRF-TOKEN", "value": "csrf-xyz"}),
+        ];
+        let masked = redact_cookies(input.clone(), false);
+        assert_eq!(masked[0]["value"], "[REDACTED]");
+        assert_eq!(masked[0]["redacted"], true);
+        assert_eq!(masked[1]["value"], "obsidian");
+        assert_eq!(masked[1]["redacted"], false);
+        assert_eq!(masked[2]["value"], "[REDACTED]");
+        assert_eq!(masked[2]["redacted"], true);
+
+        let revealed = redact_cookies(input, true);
+        assert_eq!(revealed[0]["value"], "secret-abc-123");
+        assert_eq!(revealed[0]["redacted"], false);
+    }
+
+    #[test]
+    fn mutating_classifier_distinguishes_read_only_vs_mutating_browser_actions() {
+        use zenko_core::is_zbrowser_args_mutating;
+        assert!(!is_zbrowser_args_mutating(&json!({"action": "pdf"})));
+        assert!(!is_zbrowser_args_mutating(&json!({"action": "suspend_idle"})));
+        assert!(!is_zbrowser_args_mutating(&json!({"action": "cookies"})));
+        assert!(!is_zbrowser_args_mutating(&json!({"action": "cookies", "cookie_op": "list"})));
+        assert!(is_zbrowser_args_mutating(&json!({"action": "cookies", "cookie_op": "clear"})));
+        assert!(is_zbrowser_args_mutating(&json!({"action": "hover"})));
+        assert!(is_zbrowser_args_mutating(&json!({"action": "upload_file"})));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn process_tree_rss_measures_current_process_on_linux() {
+        let rss = measure_process_tree_rss_mb(std::process::id());
+        assert!(rss.is_some_and(|mb| mb > 0));
     }
 
     #[test]

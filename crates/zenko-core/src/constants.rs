@@ -564,19 +564,23 @@ pub const ZCRAWL_SKIP_EXTENSIONS: &[&str] = &[
     ".wasm", ".dmg", ".exe", ".msi", ".deb", ".rpm", ".apk",
 ];
 
-// Phase 10 / ZBrowser: Dual-Mode (Headless + GUI) Native Pure-Rust CDP Agent Browser
+// Phase 10 / ZBrowser: Dual-Mode (Headless + GUI) Native Pure-Rust Multi-Engine Agent Browser
 pub const ZBROWSER_DEFAULT_MODE: &str = "headless";
 pub const ZBROWSER_DEFAULT_BACKEND: &str = "auto";
 pub const ZBROWSER_BACKEND_AUTO: &str = "auto";
+pub const ZBROWSER_BACKEND_LIGHTPANDA: &str = "lightpanda";
 pub const ZBROWSER_BACKEND_CDP: &str = "cdp";
 pub const ZBROWSER_BACKEND_WEBKIT: &str = "webkit";
 pub const ZBROWSER_BACKENDS: &[&str] = &[
     ZBROWSER_BACKEND_AUTO,
+    ZBROWSER_BACKEND_LIGHTPANDA,
     ZBROWSER_BACKEND_CDP,
     ZBROWSER_BACKEND_WEBKIT,
 ];
+pub const ZBROWSER_BACKEND_ID_LIGHTPANDA: &str = "lightpanda";
 pub const ZBROWSER_BACKEND_ID_CDP: &str = "cdp_chromium";
 pub const ZBROWSER_BACKEND_ID_WEBKIT: &str = "webkit2gtk";
+pub const ZBROWSER_LIGHTPANDA_BINARIES: &[&str] = &["lightpanda"];
 pub const ZBROWSER_WEBKIT_SIDECAR_BINARY: &str = "zenko-webkit";
 pub const ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS: u64 = 10_000;
 pub const ZBROWSER_XVFB_BINARY: &str = "Xvfb";
@@ -597,6 +601,7 @@ pub const ZBROWSER_DEFAULT_VIEWPORT_HEIGHT: u32 = 840;
 pub const ZBROWSER_MIN_VIEWPORT: u32 = 320;
 pub const ZBROWSER_MAX_VIEWPORT: u32 = 3840;
 pub const ZBROWSER_DEFAULT_IDLE_TIMEOUT_SECS: u64 = 300;
+pub const ZBROWSER_DEFAULT_TAB_SUSPEND_SECS: u64 = 120;
 pub const ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS: u64 = 25;
 pub const ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS: u64 = 30;
 pub const ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS: u64 = 12;
@@ -612,6 +617,23 @@ pub const ZBROWSER_SPA_MIN_HTML_BYTES: usize = 6_000;
 pub const ZBROWSER_SPA_MAX_TEXT_CHARS: usize = 240;
 pub const ZBROWSER_PLAYWRIGHT_CACHE_REL: &str = ".cache/ms-playwright";
 pub const ZBROWSER_DISPLAY_MODES: &[&str] = &["headless", "gui", "attach"];
+pub const ZBROWSER_COOKIE_OPS: &[&str] = &["list", "clear"];
+pub const ZBROWSER_SENSITIVE_COOKIE_TOKENS: &[&str] = &[
+    "session",
+    "token",
+    "auth",
+    "jwt",
+    "sid",
+    "csrf",
+    "xsrf",
+    "secret",
+    "key",
+    "pass",
+    "oauth",
+    "bearer",
+    "credential",
+    "login",
+];
 pub const ZBROWSER_ALL_ACTIONS: &[&str] = &[
     "status",
     "open",
@@ -624,18 +646,23 @@ pub const ZBROWSER_ALL_ACTIONS: &[&str] = &[
     "tabs",
     "switch_tab",
     "close_tab",
+    "suspend_idle",
     "tree",
     "extract",
     "click",
+    "hover",
     "type",
     "fill_form",
     "select",
+    "upload_file",
     "scroll",
     "press_key",
     "wait_for",
     "network",
     "console",
+    "cookies",
     "screenshot",
+    "pdf",
     "eval_js",
     "close",
 ];
@@ -651,6 +678,7 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "tabs",
     "switch_tab",
     "close_tab",
+    "suspend_idle",
     "tree",
     "extract",
     "scroll",
@@ -658,6 +686,7 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "network",
     "console",
     "screenshot",
+    "pdf",
     "close",
 ];
 pub const ZBROWSER_SPA_SHELL_MARKERS: &[&str] = &[
@@ -714,7 +743,7 @@ pub const ZBROWSER_LOW_RAM_FLAGS: &[&str] = &[
     "--use-mock-keychain",
 ];
 /// Declarative Tier-1 browser directive (zero hardcoding in prompt builders; KV-cache frozen).
-pub const ZBROWSER_ENVIRONMENT_POLICY: &str = "browser_policy: Prefer `zsearch` / `web_fetch` for static pages. When a site requires JavaScript rendering, live interactive UI control, form filling, multi-tab workflows, DOM/console/network inspection, or visual screenshots, use `zbrowser` (starts lazily in headless mode and auto-hibernates to 0 MB when idle). Use `tree(diff=true, query=...)` to inspect compact `[0],[1]` interactive elements and batch forms with `fill_form`. Never attempt to bypass CAPTCHAs or anti-bot walls — switch to visible GUI (`action=\"show\"`) and call `ask_user` so the human can sign in or complete verification.";
+pub const ZBROWSER_ENVIRONMENT_POLICY: &str = "browser_policy: Prefer `zsearch` / `zcrawl` / `web_fetch` for static pages. When a site requires JavaScript rendering, live interactive UI control, form filling, hover menus, file uploads, PDF export, cookie inspection, multi-tab workflows, DOM/console/network inspection, or visual screenshots, use `zbrowser` (starts lazily in headless mode and auto-hibernates to 0 MB when idle). Use `tree(diff=true, query=...)` to inspect compact `[0] @e1` stable interactive refs and batch forms with `fill_form`. Never attempt to bypass CAPTCHAs or anti-bot walls — switch to visible GUI (`action=\"show\"`) and call `ask_user` so the human can sign in or complete verification.";
 
 /// Returns `true` when `zbrowser` args invoke a page-mutating / interactive action
 /// (blocks unintended remote mutations in Read-Only Plan Mode while permitting inspection).
@@ -724,7 +753,16 @@ pub fn is_zbrowser_args_mutating(args: &serde_json::Value) -> bool {
         .and_then(serde_json::Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    !ZBROWSER_READ_ONLY_ACTIONS.contains(&action.as_str())
+    match action.as_str() {
+        "cookies" => matches!(
+            args.get("cookie_op")
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("clear" | "delete" | "remove")
+        ),
+        other => !ZBROWSER_READ_ONLY_ACTIONS.contains(&other),
+    }
 }
 
 pub const LSP_REQUEST_TIMEOUT_SECS: u64 = 15;

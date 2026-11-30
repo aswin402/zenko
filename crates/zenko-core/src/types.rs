@@ -3915,12 +3915,13 @@ impl BrowserDisplayMode {
     }
 }
 
-/// Declarative `zbrowser` rendering engine selector (`auto`, `cdp` Chromium, or `webkit` native Linux sidecar).
+/// Declarative `zbrowser` rendering engine selector (`auto`, `lightpanda` zero-paint CDP, `cdp` Chromium, or `webkit` native Linux sidecar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserBackendKind {
     #[default]
     Auto,
+    Lightpanda,
     Cdp,
     Webkit,
 }
@@ -3929,6 +3930,7 @@ impl BrowserBackendKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
+            Self::Lightpanda => "lightpanda",
             Self::Cdp => "cdp",
             Self::Webkit => "webkit",
         }
@@ -3937,6 +3939,7 @@ impl BrowserBackendKind {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "auto" | "default" => Some(Self::Auto),
+            "lightpanda" | "lp" | "panda" => Some(Self::Lightpanda),
             "cdp" | "chromium" | "chrome" | "cdp_chromium" => Some(Self::Cdp),
             "webkit" | "webkit2gtk" | "gtk" | "lite" | "ultralight" => Some(Self::Webkit),
             _ => None,
@@ -3959,18 +3962,23 @@ pub enum BrowserAction {
     Tabs,
     SwitchTab,
     CloseTab,
+    SuspendIdle,
     Tree,
     Extract,
     Click,
+    Hover,
     Type,
     FillForm,
     Select,
+    UploadFile,
     Scroll,
     PressKey,
     WaitFor,
     Network,
     Console,
+    Cookies,
     Screenshot,
+    Pdf,
     EvalJs,
     Close,
 }
@@ -3989,18 +3997,23 @@ impl BrowserAction {
             Self::Tabs => "tabs",
             Self::SwitchTab => "switch_tab",
             Self::CloseTab => "close_tab",
+            Self::SuspendIdle => "suspend_idle",
             Self::Tree => "tree",
             Self::Extract => "extract",
             Self::Click => "click",
+            Self::Hover => "hover",
             Self::Type => "type",
             Self::FillForm => "fill_form",
             Self::Select => "select",
+            Self::UploadFile => "upload_file",
             Self::Scroll => "scroll",
             Self::PressKey => "press_key",
             Self::WaitFor => "wait_for",
             Self::Network => "network",
             Self::Console => "console",
+            Self::Cookies => "cookies",
             Self::Screenshot => "screenshot",
+            Self::Pdf => "pdf",
             Self::EvalJs => "eval_js",
             Self::Close => "close",
         }
@@ -4019,18 +4032,23 @@ impl BrowserAction {
             "tabs" | "list_tabs" => Some(Self::Tabs),
             "switch_tab" | "focus_tab" => Some(Self::SwitchTab),
             "close_tab" => Some(Self::CloseTab),
+            "suspend_idle" | "suspend_tabs" | "freeze_idle" => Some(Self::SuspendIdle),
             "tree" | "snapshot" | "dom" => Some(Self::Tree),
             "extract" | "read" | "markdown" => Some(Self::Extract),
             "click" => Some(Self::Click),
+            "hover" | "mouseover" => Some(Self::Hover),
             "type" | "input" => Some(Self::Type),
             "fill_form" | "fill" => Some(Self::FillForm),
             "select" => Some(Self::Select),
+            "upload_file" | "upload" | "attach_file" => Some(Self::UploadFile),
             "scroll" => Some(Self::Scroll),
             "press_key" | "key" => Some(Self::PressKey),
             "wait_for" | "wait" => Some(Self::WaitFor),
             "network" | "requests" => Some(Self::Network),
             "console" | "logs" => Some(Self::Console),
+            "cookies" | "cookie" => Some(Self::Cookies),
             "screenshot" | "capture" => Some(Self::Screenshot),
+            "pdf" | "print_pdf" => Some(Self::Pdf),
             "eval_js" | "eval" | "js" => Some(Self::EvalJs),
             "close" | "stop" | "shutdown" => Some(Self::Close),
             _ => None,
@@ -4038,13 +4056,19 @@ impl BrowserAction {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BrowserTabInfo {
     pub id: String,
     pub index: usize,
     pub title: String,
     pub url: String,
     pub active: bool,
+    #[serde(default)]
+    pub workspace: String,
+    #[serde(default)]
+    pub suspended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_action: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -4064,7 +4088,15 @@ pub struct BrowserRuntimeStatus {
     pub cdp_endpoint: Option<String>,
     pub tab_count: usize,
     #[serde(default)]
+    pub suspended_tab_count: usize,
+    #[serde(default)]
     pub tabs: Vec<BrowserTabInfo>,
+    #[serde(default)]
+    pub workspaces: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rss_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_action: Option<String>,
     pub idle_secs: u64,
     pub idle_timeout_secs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1,5 +1,5 @@
 (() => {
-  if (window.__zbrowser && window.__zbrowser.__v === 1) return;
+  if (window.__zbrowser && window.__zbrowser.__v === 2) return;
 
   const MAX_RING = 60;
   const NOISE_TOKENS = [
@@ -21,10 +21,32 @@
 
   const netRing = [];
   const consoleRing = [];
+  const nodeToRef = new WeakMap();
+  const refToNode = new Map();
+  let nextRefSeq = 1;
   let inflight = 0;
   let lastNodes = [];
   let lastNodeMeta = [];
   let prevSnapshotMap = new Map();
+
+  function getStableRef(el) {
+    if (!el) return '';
+    const existing = nodeToRef.get(el);
+    if (existing) {
+      refToNode.set(existing, el);
+      return existing;
+    }
+    const id = 'e' + String(nextRefSeq++);
+    nodeToRef.set(el, id);
+    refToNode.set(id, el);
+    if (refToNode.size > 1200) {
+      for (const [k, node] of refToNode.entries()) {
+        if (!node || !node.isConnected) refToNode.delete(k);
+        if (refToNode.size <= 800) break;
+      }
+    }
+    return id;
+  }
 
   function pushRing(ring, item) {
     ring.push(item);
@@ -330,7 +352,8 @@
 
   function describeNode(item, idx) {
     const el = item.el;
-    const bits = ['[' + idx + '] ' + item.role];
+    const refId = getStableRef(el);
+    const bits = ['[' + idx + '] @' + refId + ' ' + item.role];
     if (item.label) bits.push('"' + item.label + '"');
     const tag = el.tagName.toUpperCase();
     if (tag === 'INPUT' || tag === 'TEXTAREA') {
@@ -422,6 +445,13 @@
   }
 
   function resolveElement(target) {
+    if (!target) return null;
+    if (target.ref) {
+      let key = String(target.ref).trim();
+      while (key.startsWith('@')) key = key.slice(1);
+      const byRef = refToNode.get(key);
+      if (byRef && byRef.isConnected) return byRef;
+    }
     if (typeof target.index === 'number' && target.index >= 0 && target.index < lastNodes.length) {
       const el = lastNodes[target.index];
       if (el && el.isConnected) return el;
@@ -528,6 +558,66 @@
     };
   }
 
+  async function hoverAction(opts = {}) {
+    const el = resolveElement(opts);
+    if (!el) return { ok: false, error: 'Element not found for hover target' };
+    const label = elementLabel(el);
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    pulseHighlight(el, opts.gui);
+    showBanner(opts.gui, 'Hover ' + cleanText(label, 28));
+    const rect = el.getBoundingClientRect();
+    const cx = Math.round(rect.left + rect.width / 2);
+    const cy = Math.round(rect.top + rect.height / 2);
+    const evInit = { bubbles: true, cancelable: true, clientX: cx, clientY: cy, view: window };
+    el.dispatchEvent(new PointerEvent('pointerover', evInit));
+    el.dispatchEvent(new PointerEvent('pointerenter', { ...evInit, bubbles: false }));
+    el.dispatchEvent(new MouseEvent('mouseover', evInit));
+    el.dispatchEvent(new MouseEvent('mouseenter', { ...evInit, bubbles: false }));
+    el.dispatchEvent(new MouseEvent('mousemove', evInit));
+    await settle(240);
+    const diff = snapshotTree({ diff: true, maxChars: 3000 });
+    return {
+      ok: true,
+      hovered: cleanText(label, 90),
+      ref: getStableRef(el),
+      url: location.href,
+      title: document.title || '',
+      ui_diff: diff.text,
+    };
+  }
+
+  function tagUploadTarget(opts = {}) {
+    for (const prev of document.querySelectorAll('[data-zbrowser-upload="1"]')) {
+      prev.removeAttribute('data-zbrowser-upload');
+    }
+    let el = resolveElement(opts);
+    if (!el) {
+      el = document.querySelector('input[type="file"]');
+    }
+    if (!el) {
+      return { ok: false, error: 'No file input element found on page' };
+    }
+    if (el.tagName.toUpperCase() === 'LABEL') {
+      const targetId = el.getAttribute('for');
+      const inner = (targetId ? document.getElementById(targetId) : null) || el.querySelector('input[type="file"]');
+      if (inner) el = inner;
+    }
+    const isFileInput = el.tagName.toUpperCase() === 'INPUT'
+      && (el.getAttribute('type') || '').toLowerCase() === 'file';
+    if (!isFileInput) {
+      const nested = el.querySelector && el.querySelector('input[type="file"]');
+      if (nested) el = nested;
+      else return { ok: false, error: 'Resolved target is not an <input type="file"> element' };
+    }
+    el.setAttribute('data-zbrowser-upload', '1');
+    return {
+      ok: true,
+      selector: '[data-zbrowser-upload="1"]',
+      label: cleanText(elementLabel(el), 80),
+      ref: getStableRef(el),
+    };
+  }
+
   async function typeAction(opts = {}) {
     const el = resolveElement(opts);
     if (!el) return { ok: false, error: 'Element not found for type target' };
@@ -565,7 +655,7 @@
     for (const f of fields) {
       const el = resolveElement(f);
       if (!el) {
-        missing.push(f.label || f.selector || String(f.index));
+        missing.push(f.ref || f.label || f.selector || String(f.index));
         continue;
       }
       el.scrollIntoView({ block: 'center', behavior: 'instant' });
@@ -637,7 +727,7 @@
   async function scrollAction(opts = {}) {
     const dir = (opts.direction || 'down').toLowerCase();
     const amount = Number(opts.amount) || Math.round((window.innerHeight || 800) * 0.75);
-    const target = opts.index !== undefined || opts.selector ? resolveElement(opts) : null;
+    const target = opts.ref || opts.index !== undefined || opts.selector ? resolveElement(opts) : null;
     if (target && target !== document.body) {
       if (dir === 'up') target.scrollTop -= amount;
       else if (dir === 'top') target.scrollTop = 0;
@@ -961,11 +1051,13 @@
   }
 
   window.__zbrowser = {
-    __v: 1,
+    __v: 2,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,
     click: clickAction,
+    hover: hoverAction,
+    tagUploadTarget,
     type: typeAction,
     fillForm: fillFormAction,
     select: selectAction,

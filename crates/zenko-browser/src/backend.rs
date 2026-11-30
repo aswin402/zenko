@@ -1,21 +1,24 @@
 //! Unified `BrowserBackend` trait for `zenko-browser`.
-//! Pure-Rust CDP WebSocket implements this today; native WebKit2GTK sidecar drops in
-//! behind the exact same trait in Phase 3 without changing a single tool or runtime call.
+//! Implemented by pure-Rust Chromium CDP, Lightpanda zero-paint CDP, and the native Linux
+//! WebKit2GTK-4.1 sidecar behind one declarative interface.
 
 use async_trait::async_trait;
 use serde_json::Value;
 use std::path::PathBuf;
-use zenko_core::{BrowserDisplayMode, BrowserTabInfo, Result};
+use zenko_core::{BrowserDisplayMode, BrowserTabInfo, Result, ZenkoError};
 
 #[derive(Debug, Clone)]
 pub struct LaunchSpec {
     pub mode: BrowserDisplayMode,
     pub binary_path: Option<PathBuf>,
     pub cdp_url: Option<String>,
+    pub proxy_url: Option<String>,
     pub profile_dir: PathBuf,
     pub viewport_width: u32,
     pub viewport_height: u32,
     pub block_images: bool,
+    pub no_focus_steal: bool,
+    pub lightpanda: bool,
 }
 
 #[async_trait]
@@ -25,6 +28,16 @@ pub trait BrowserBackend: Send + Sync {
     fn binary_path(&self) -> Option<&str>;
     fn cdp_endpoint(&self) -> Option<&str>;
     fn is_alive(&mut self) -> bool;
+
+    /// Primary child process PID when managed locally (used for Linux `/proc` RSS telemetry).
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
+
+    /// Whether this engine paints pixels (false for zero-paint engines like Lightpanda).
+    fn supports_visual_capture(&self) -> bool {
+        true
+    }
 
     async fn list_tabs(&mut self) -> Result<Vec<BrowserTabInfo>>;
     async fn open_tab(&mut self, url: &str) -> Result<BrowserTabInfo>;
@@ -40,6 +53,55 @@ pub trait BrowserBackend: Send + Sync {
     async fn wait_settle_and_url(&mut self, timeout_secs: u64) -> Result<(String, String)>;
     async fn dispatch_key(&mut self, key: &str, modifiers: u8) -> Result<()>;
     async fn capture_png(&mut self, full_page: bool) -> Result<Vec<u8>>;
+
+    async fn print_pdf(&mut self) -> Result<Vec<u8>> {
+        Err(ZenkoError::Tool(format!(
+            "`pdf` export is not supported on backend `{}`; switch to `cdp` Chromium.",
+            self.backend_name()
+        )))
+    }
+
+    async fn list_cookies(&mut self) -> Result<Vec<Value>> {
+        let js = r#"(() => {
+            const raw = document.cookie || '';
+            if (!raw.trim()) return [];
+            return raw.split(';').map((pair) => {
+                const idx = pair.indexOf('=');
+                const name = (idx >= 0 ? pair.slice(0, idx) : pair).trim();
+                const value = idx >= 0 ? pair.slice(idx + 1).trim() : '';
+                return { name, value, domain: location.hostname, path: '/', httpOnly: false, secure: location.protocol === 'https:' };
+            }).filter((c) => c.name.length > 0);
+        })()"#;
+        let val = self.eval_bridge(js, 8).await?;
+        Ok(val.as_array().cloned().unwrap_or_default())
+    }
+
+    async fn clear_cookies(&mut self) -> Result<()> {
+        let js = r#"(() => {
+            for (const part of (document.cookie || '').split(';')) {
+                const eq = part.indexOf('=');
+                const name = (eq >= 0 ? part.slice(0, eq) : part).trim();
+                if (name) {
+                    document.cookie = name + '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';
+                }
+            }
+            return true;
+        })()"#;
+        let _ = self.eval_bridge(js, 8).await?;
+        Ok(())
+    }
+
+    async fn upload_files(&mut self, _selector: &str, _paths: &[String]) -> Result<()> {
+        Err(ZenkoError::Tool(format!(
+            "`upload_file` requires CDP backend (active: `{}`); switch to `cdp`.",
+            self.backend_name()
+        )))
+    }
+
+    /// Unloads a non-active background tab to `about:blank` without changing the active tab.
+    async fn suspend_tab_target(&mut self, _target_id: &str) -> Result<bool> {
+        Ok(false)
+    }
 
     async fn shutdown(&mut self) -> Result<()>;
 }

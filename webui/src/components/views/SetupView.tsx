@@ -172,17 +172,24 @@ export function SetupView({
   const [tavilyKey, setTavilyKey] = useState('')
   const [savingSearch, setSavingSearch] = useState(false)
 
-  // Phase 10: ZBrowser Native Dual-Mode Agent Browser (CDP + WebKit2GTK sidecar)
+  // Phase 10: ZBrowser Native Multi-Engine Agent Browser (Lightpanda + CDP + WebKit2GTK)
   const [browserEnabled, setBrowserEnabled] = useState(config?.browser?.enabled ?? true)
   const [browserBackend, setBrowserBackend] = useState(config?.browser?.backend || 'auto')
   const [browserMode, setBrowserMode] = useState(config?.browser?.default_mode || 'headless')
   const [browserBinary, setBrowserBinary] = useState(config?.browser?.binary_path || '')
   const [browserCdpUrl, setBrowserCdpUrl] = useState(config?.browser?.cdp_url || '')
+  const [browserProxyUrl, setBrowserProxyUrl] = useState(config?.browser?.proxy_url || '')
   const [browserAllowLocalhost, setBrowserAllowLocalhost] = useState(
     config?.browser?.allow_localhost ?? true,
   )
   const [browserAutoSpa, setBrowserAutoSpa] = useState(
     config?.browser?.auto_escalate_spa ?? true,
+  )
+  const [browserNoFocusSteal, setBrowserNoFocusSteal] = useState(
+    config?.browser?.no_focus_steal ?? true,
+  )
+  const [browserTabSuspendSecs, setBrowserTabSuspendSecs] = useState(
+    String(config?.browser?.tab_suspend_secs ?? 120),
   )
   const [browserStatus, setBrowserStatus] = useState<{
     running: boolean
@@ -191,6 +198,20 @@ export function SetupView({
     available_backends?: string[]
     mode: string
     tab_count: number
+    suspended_tab_count?: number
+    rss_mb?: number | null
+    last_action?: string | null
+    workspaces?: string[]
+    tabs?: Array<{
+      id: string
+      index: number
+      title: string
+      url: string
+      active: boolean
+      workspace?: string
+      suspended?: boolean
+      last_action?: string | null
+    }>
     binary_path?: string
     active_url?: string
   } | null>(null)
@@ -230,11 +251,15 @@ export function SetupView({
   useEffect(() => {
     if (config?.browser) {
       setBrowserEnabled(config.browser.enabled ?? true)
+      setBrowserBackend(config.browser.backend || 'auto')
       setBrowserMode(config.browser.default_mode || 'headless')
       setBrowserBinary(config.browser.binary_path || '')
       setBrowserCdpUrl(config.browser.cdp_url || '')
+      setBrowserProxyUrl(config.browser.proxy_url || '')
       setBrowserAllowLocalhost(config.browser.allow_localhost ?? true)
       setBrowserAutoSpa(config.browser.auto_escalate_spa ?? true)
+      setBrowserNoFocusSteal(config.browser.no_focus_steal ?? true)
+      setBrowserTabSuspendSecs(String(config.browser.tab_suspend_secs ?? 120))
     }
     void refreshBrowserStatus()
   }, [config?.browser])
@@ -963,41 +988,83 @@ export function SetupView({
               </label>
             </div>
             <p className="text-[11.5px] leading-relaxed text-[var(--muted)]">
-              Native Rust dual-engine browser (Chromium CDP or ultra-light Linux WebKit2GTK sidecar). Starts lazily on demand and auto-hibernates to 0 MB when idle.
+              Native Rust 3-tier agent browser (Lightpanda zero-paint CDP, Chromium CDP, or WebKit2GTK sidecar). Lazy-started, workspace-isolated tabs, idle tab suspension, and 0 MB RAM auto-hibernation.
             </p>
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-[11px]">
-              <span className="text-[var(--text)]">
-                {browserStatus?.running
-                  ? `Running (${browserStatus.backend || 'cdp'} · ${browserStatus.mode} · ${browserStatus.tab_count} tab${browserStatus.tab_count === 1 ? '' : 's'})`
-                  : `Hibernated · 0 MB RAM${browserStatus?.available_backends?.length ? ` · ready: ${browserStatus.available_backends.join(', ')}` : ''}`}
-              </span>
-              <div className="flex items-center gap-1.5">
-                {(['show', 'hide', 'close'] as const).map((act) => (
-                  <button
-                    key={act}
-                    type="button"
-                    disabled={browserActionBusy !== null}
-                    onClick={async () => {
-                      setBrowserActionBusy(act)
-                      try {
-                        await api('/api/browser/action', {
-                          method: 'POST',
-                          body: JSON.stringify({ action: act }),
-                        })
-                        await refreshBrowserStatus()
-                        toast(`Browser ${act} succeeded`, 'success')
-                      } catch (e: any) {
-                        toast(e.message, 'error')
-                      } finally {
-                        setBrowserActionBusy(null)
-                      }
-                    }}
-                    className="z-btn z-btn-secondary z-btn-sm"
-                  >
-                    {browserActionBusy === act ? '...' : act === 'show' ? 'GUI' : act === 'hide' ? 'Headless' : 'Close'}
-                  </button>
-                ))}
+            <div className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-[var(--text)]">
+                  <span>
+                    {browserStatus?.running
+                      ? `Running · ${browserStatus.backend || 'cdp'} · ${browserStatus.mode} · ${browserStatus.tab_count} tab${browserStatus.tab_count === 1 ? '' : 's'}${browserStatus.suspended_tab_count ? ` (${browserStatus.suspended_tab_count} idle)` : ''}`
+                      : `Hibernated · 0 MB RAM${browserStatus?.available_backends?.length ? ` · ready: ${browserStatus.available_backends.join(', ')}` : ''}`}
+                  </span>
+                  {browserStatus?.running && typeof browserStatus.rss_mb === 'number' && (
+                    <span className="rounded-[var(--radius-xs)] border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
+                      {browserStatus.rss_mb} MB RSS
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { act: 'show', label: 'GUI' },
+                      { act: 'hide', label: 'Headless' },
+                      { act: 'suspend_idle', label: 'Suspend Idle' },
+                      { act: 'close', label: 'Close' },
+                    ] as const
+                  ).map(({ act, label }) => (
+                    <button
+                      key={act}
+                      type="button"
+                      disabled={browserActionBusy !== null}
+                      onClick={async () => {
+                        setBrowserActionBusy(act)
+                        try {
+                          await api('/api/browser/action', {
+                            method: 'POST',
+                            body: JSON.stringify({ action: act }),
+                          })
+                          await refreshBrowserStatus()
+                          toast(`Browser ${label} succeeded`, 'success')
+                        } catch (e: any) {
+                          toast(e.message, 'error')
+                        } finally {
+                          setBrowserActionBusy(null)
+                        }
+                      }}
+                      className="z-btn z-btn-secondary z-btn-sm"
+                    >
+                      {browserActionBusy === act ? '...' : label}
+                    </button>
+                  ))}
+                </div>
               </div>
+              {browserStatus?.running && browserStatus.last_action && (
+                <div className="truncate text-[10.5px] text-[var(--muted)]">
+                  last: {browserStatus.last_action}
+                </div>
+              )}
+              {browserStatus?.running && Array.isArray(browserStatus.tabs) && browserStatus.tabs.length > 0 && (
+                <div className="flex flex-col gap-1 border-t border-[var(--border)] pt-2">
+                  {browserStatus.tabs.map((tab) => (
+                    <div
+                      key={tab.id}
+                      className="flex items-center justify-between gap-2 rounded-[var(--radius-xs)] bg-[var(--bg)] px-2 py-1 text-[10.5px]"
+                    >
+                      <span className="truncate text-[var(--text)]">
+                        <span className={tab.active ? 'text-[var(--accent)]' : 'text-[var(--muted)]'}>
+                          {tab.active ? '● ' : '○ '}[{tab.index}]
+                        </span>{' '}
+                        {tab.title || tab.url || 'about:blank'}
+                      </span>
+                      <span className="shrink-0 text-[10px] text-[var(--muted)]">
+                        {tab.workspace || 'default'}
+                        {tab.suspended ? ' · suspended' : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
@@ -1007,8 +1074,9 @@ export function SetupView({
                   value={browserBackend}
                   onChange={setBrowserBackend}
                   options={[
-                    { value: 'auto', label: 'Auto (CDP or WebKit2GTK)' },
-                    { value: 'cdp', label: 'Chromium CDP (Full Web)' },
+                    { value: 'auto', label: 'Auto (Lightpanda -> CDP -> WebKit)' },
+                    { value: 'lightpanda', label: 'Lightpanda (Zero-Paint Ultra-Fast)' },
+                    { value: 'cdp', label: 'Chromium CDP (Full Web + PDF)' },
                     { value: 'webkit', label: 'WebKit2GTK (Ultra-Light Linux)' },
                   ]}
                 />
@@ -1043,6 +1111,22 @@ export function SetupView({
                 mono
               />
             </div>
+            <div className="grid grid-cols-2 gap-3">
+              <InputField
+                label="Proxy URL (HTTP/SOCKS5, optional)"
+                value={browserProxyUrl}
+                onChange={setBrowserProxyUrl}
+                placeholder="http://127.0.0.1:8080 or socks5://..."
+                mono
+              />
+              <InputField
+                label="Auto-Suspend Idle Tabs (secs, 0=off)"
+                value={browserTabSuspendSecs}
+                onChange={setBrowserTabSuspendSecs}
+                placeholder="120"
+                mono
+              />
+            </div>
             <div className="flex flex-wrap items-center gap-4 text-[12px] text-[var(--muted)]">
               <label className="flex cursor-pointer items-center gap-2">
                 <input
@@ -1062,6 +1146,15 @@ export function SetupView({
                 />
                 <span>Allow localhost dev servers</span>
               </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={browserNoFocusSteal}
+                  onChange={(e) => setBrowserNoFocusSteal(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>No focus steal (GUI windows)</span>
+              </label>
             </div>
             <button
               type="button"
@@ -1069,6 +1162,7 @@ export function SetupView({
               onClick={async () => {
                 setSavingBrowser(true)
                 try {
+                  const parsedSuspend = Number.parseInt(browserTabSuspendSecs, 10)
                   await api('/api/browser/config', {
                     method: 'PUT',
                     body: JSON.stringify({
@@ -1077,8 +1171,11 @@ export function SetupView({
                       default_mode: browserMode,
                       binary_path: browserBinary,
                       cdp_url: browserCdpUrl,
+                      proxy_url: browserProxyUrl,
                       allow_localhost: browserAllowLocalhost,
                       auto_escalate_spa: browserAutoSpa,
+                      no_focus_steal: browserNoFocusSteal,
+                      tab_suspend_secs: Number.isFinite(parsedSuspend) && parsedSuspend >= 0 ? parsedSuspend : 120,
                     }),
                   })
                   await refreshBrowserStatus()

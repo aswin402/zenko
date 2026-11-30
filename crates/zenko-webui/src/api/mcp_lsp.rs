@@ -317,11 +317,14 @@ pub struct UpdateBrowserConfigReq {
     pub default_mode: Option<String>,
     pub binary_path: Option<String>,
     pub cdp_url: Option<String>,
+    pub proxy_url: Option<String>,
     pub allow_localhost: Option<bool>,
     pub allow_private_lan: Option<bool>,
     pub block_images_in_headless: Option<bool>,
     pub auto_escalate_spa: Option<bool>,
+    pub no_focus_steal: Option<bool>,
     pub idle_timeout_secs: Option<u64>,
+    pub tab_suspend_secs: Option<u64>,
 }
 
 pub async fn api_update_browser_config(
@@ -333,7 +336,7 @@ pub async fn api_update_browser_config(
     {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({"error": format!("Invalid browser backend `{b}` (expected auto, cdp, or webkit)")})),
+            Json(json!({"error": format!("Invalid browser backend `{b}` (expected auto, lightpanda, cdp, or webkit)")})),
         )
             .into_response();
     }
@@ -370,6 +373,9 @@ pub async fn api_update_browser_config(
         if let Some(ref u) = req.cdp_url {
             cfg.browser.cdp_url = u.trim().to_string();
         }
+        if let Some(ref p) = req.proxy_url {
+            cfg.browser.proxy_url = p.trim().to_string();
+        }
         if let Some(v) = req.allow_localhost {
             cfg.browser.allow_localhost = v;
         }
@@ -382,8 +388,14 @@ pub async fn api_update_browser_config(
         if let Some(v) = req.auto_escalate_spa {
             cfg.browser.auto_escalate_spa = v;
         }
+        if let Some(v) = req.no_focus_steal {
+            cfg.browser.no_focus_steal = v;
+        }
         if let Some(s) = req.idle_timeout_secs {
             cfg.browser.idle_timeout_secs = s.clamp(30, 3600);
+        }
+        if let Some(s) = req.tab_suspend_secs {
+            cfg.browser.tab_suspend_secs = s.min(3600);
         }
     }) {
         Ok(updated) => {
@@ -428,6 +440,18 @@ pub async fn api_browser_control(
         "close" | "stop" => state.runtime.browser.close().await.map(|closed| {
             json!({"ok": true, "closed": closed})
         }),
+        "suspend_idle" | "suspend" => state
+            .runtime
+            .browser
+            .suspend_idle_tabs(Some(0))
+            .await
+            .map(|suspended| json!({"ok": true, "suspended": suspended})),
+        "lightpanda" | "lp" => state
+            .runtime
+            .browser
+            .set_backend(zenko_core::BrowserBackendKind::Lightpanda)
+            .await
+            .map(|st| json!({"ok": true, "status": st})),
         "webkit" | "webkit2gtk" => state
             .runtime
             .browser
@@ -443,7 +467,7 @@ pub async fn api_browser_control(
         other => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": format!("Unsupported browser control action `{other}` (expected show, hide, close, cdp, or webkit)")})),
+                Json(json!({"error": format!("Unsupported browser control action `{other}` (expected show, hide, suspend_idle, close, lightpanda, cdp, or webkit)")})),
             )
                 .into_response();
         }

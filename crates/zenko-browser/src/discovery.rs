@@ -3,10 +3,10 @@
 
 use std::path::{Path, PathBuf};
 use zenko_core::{
-    BrowserConfig, BrowserDisplayMode, ZBROWSER_BACKEND_CDP, ZBROWSER_BACKEND_WEBKIT,
-    ZBROWSER_CHROMIUM_BINARIES, ZBROWSER_CHROMIUM_MACOS_PATHS, ZBROWSER_PLAYWRIGHT_CACHE_REL,
-    ZBROWSER_WEBKIT_SIDECAR_BINARY, ZBROWSER_WEBKIT_SO_CANDIDATES, ZBROWSER_XVFB_BINARY,
-    expand_tilde,
+    BrowserConfig, BrowserDisplayMode, ZBROWSER_BACKEND_CDP, ZBROWSER_BACKEND_LIGHTPANDA,
+    ZBROWSER_BACKEND_WEBKIT, ZBROWSER_CHROMIUM_BINARIES, ZBROWSER_CHROMIUM_MACOS_PATHS,
+    ZBROWSER_LIGHTPANDA_BINARIES, ZBROWSER_PLAYWRIGHT_CACHE_REL, ZBROWSER_WEBKIT_SIDECAR_BINARY,
+    ZBROWSER_WEBKIT_SO_CANDIDATES, ZBROWSER_XVFB_BINARY, expand_tilde,
 };
 
 #[derive(Debug, Clone)]
@@ -212,9 +212,32 @@ pub fn is_webkit_lib_installed() -> bool {
     false
 }
 
-/// Reports which rendering engines are ready on the current machine (`cdp`, `webkit`).
+/// Discovers the ultra-fast zero-paint `lightpanda` binary on `PATH` or `~/.local/bin`.
+pub fn discover_lightpanda_binary() -> Option<PathBuf> {
+    for bin in ZBROWSER_LIGHTPANDA_BINARIES {
+        if let Some(p) = find_in_path(bin) {
+            return Some(p);
+        }
+        if let Some(home) = dirs::home_dir() {
+            let local = home.join(".local/bin").join(bin);
+            if is_executable_file(&local) {
+                return Some(local);
+            }
+        }
+        let usr_local = PathBuf::from("/usr/local/bin").join(bin);
+        if is_executable_file(&usr_local) {
+            return Some(usr_local);
+        }
+    }
+    None
+}
+
+/// Reports which rendering engines are ready on the current machine (`lightpanda`, `cdp`, `webkit`).
 pub fn discover_available_backends(cfg: &BrowserConfig, mode: BrowserDisplayMode) -> Vec<String> {
     let mut out = Vec::new();
+    if discover_lightpanda_binary().is_some() {
+        out.push(ZBROWSER_BACKEND_LIGHTPANDA.to_string());
+    }
     if !cfg.cdp_url.trim().is_empty() || discover_chromium_binary(&cfg.binary_path, mode).is_some()
     {
         out.push(ZBROWSER_BACKEND_CDP.to_string());
