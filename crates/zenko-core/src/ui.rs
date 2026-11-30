@@ -1028,6 +1028,106 @@ fn default_dashboard_chart_theme() -> String { "monochrome_accent".into() }
 fn default_dashboard_heatmap_shape() -> String { "rounded".into() }
 fn default_dashboard_heatmap_range() -> String { "year".into() }
 
+/// Zenko Browser appearance, Border Beam / Aura, Bibata AI Cursor, and Floating Menu customization
+/// exposed inside Theme Studio (`AppearanceStudio`) and kept in sync with `[browser].overlay`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserSlotConfig {
+    #[serde(default = "default_browser_chrome_style")]
+    pub chrome_style: String,
+    #[serde(default = "default_browser_window_controls")]
+    pub window_controls: String,
+    #[serde(default = "default_true_ui")]
+    pub beam_enabled: bool,
+    #[serde(default = "default_browser_beam_style")]
+    pub beam_style: String,
+    #[serde(default = "default_browser_beam_color")]
+    pub beam_color_variant: String,
+    #[serde(default = "default_browser_beam_strength")]
+    pub beam_strength: f32,
+    #[serde(default = "default_true_ui")]
+    pub cursor_enabled: bool,
+    #[serde(default = "default_browser_cursor_style")]
+    pub cursor_style: String,
+    #[serde(default = "default_browser_cursor_size")]
+    pub cursor_size_px: u16,
+    #[serde(default = "default_true_ui")]
+    pub floating_menu_enabled: bool,
+    #[serde(default = "default_browser_menu_position")]
+    pub floating_menu_position: String,
+    #[serde(default = "default_true_ui")]
+    pub page_agent_hud: bool,
+}
+
+impl Default for BrowserSlotConfig {
+    fn default() -> Self {
+        Self {
+            chrome_style: default_browser_chrome_style(),
+            window_controls: default_browser_window_controls(),
+            beam_enabled: true,
+            beam_style: default_browser_beam_style(),
+            beam_color_variant: default_browser_beam_color(),
+            beam_strength: default_browser_beam_strength(),
+            cursor_enabled: true,
+            cursor_style: default_browser_cursor_style(),
+            cursor_size_px: default_browser_cursor_size(),
+            floating_menu_enabled: true,
+            floating_menu_position: default_browser_menu_position(),
+            page_agent_hud: true,
+        }
+    }
+}
+
+impl BrowserSlotConfig {
+    pub fn to_overlay_config(&self) -> crate::config::BrowserOverlayConfig {
+        crate::config::BrowserOverlayConfig {
+            chrome_style: self.chrome_style.clone(),
+            window_controls: self.window_controls.clone(),
+            beam_enabled: self.beam_enabled,
+            beam_style: self.beam_style.clone(),
+            beam_color_variant: self.beam_color_variant.clone(),
+            beam_strength: self.beam_strength.clamp(0.0, 1.0),
+            cursor_enabled: self.cursor_enabled,
+            cursor_style: self.cursor_style.clone(),
+            cursor_size_px: self.cursor_size_px.clamp(
+                crate::ZBROWSER_MIN_CURSOR_SIZE_PX,
+                crate::ZBROWSER_MAX_CURSOR_SIZE_PX,
+            ),
+            floating_menu_enabled: self.floating_menu_enabled,
+            floating_menu_position: self.floating_menu_position.clone(),
+            page_agent_hud: self.page_agent_hud,
+        }
+    }
+
+    pub fn from_overlay_config(ov: &crate::config::BrowserOverlayConfig) -> Self {
+        Self {
+            chrome_style: ov.chrome_style.clone(),
+            window_controls: ov.window_controls.clone(),
+            beam_enabled: ov.beam_enabled,
+            beam_style: ov.beam_style.clone(),
+            beam_color_variant: ov.beam_color_variant.clone(),
+            beam_strength: ov.beam_strength.clamp(0.0, 1.0),
+            cursor_enabled: ov.cursor_enabled,
+            cursor_style: ov.cursor_style.clone(),
+            cursor_size_px: ov.cursor_size_px.clamp(
+                crate::ZBROWSER_MIN_CURSOR_SIZE_PX,
+                crate::ZBROWSER_MAX_CURSOR_SIZE_PX,
+            ),
+            floating_menu_enabled: ov.floating_menu_enabled,
+            floating_menu_position: ov.floating_menu_position.clone(),
+            page_agent_hud: ov.page_agent_hud,
+        }
+    }
+}
+
+fn default_browser_chrome_style() -> String { crate::ZBROWSER_DEFAULT_CHROME_STYLE.into() }
+fn default_browser_window_controls() -> String { crate::ZBROWSER_DEFAULT_WINDOW_CONTROLS.into() }
+fn default_browser_beam_style() -> String { crate::ZBROWSER_DEFAULT_BEAM_STYLE.into() }
+fn default_browser_beam_color() -> String { crate::ZBROWSER_DEFAULT_BEAM_COLOR.into() }
+fn default_browser_beam_strength() -> f32 { crate::ZBROWSER_DEFAULT_BEAM_STRENGTH }
+fn default_browser_cursor_style() -> String { crate::ZBROWSER_DEFAULT_CURSOR_STYLE.into() }
+fn default_browser_cursor_size() -> u16 { crate::ZBROWSER_DEFAULT_CURSOR_SIZE_PX }
+fn default_browser_menu_position() -> String { crate::ZBROWSER_DEFAULT_MENU_POSITION.into() }
+
 /// Per-component structural customization (colors & dark/light strictly inherit global theme).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ComponentSlots {
@@ -1041,6 +1141,8 @@ pub struct ComponentSlots {
     pub chat_page: ChatPageSlotConfig,
     #[serde(default)]
     pub dashboard: DashboardSlotConfig,
+    #[serde(default)]
+    pub browser: BrowserSlotConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

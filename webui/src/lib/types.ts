@@ -813,6 +813,7 @@ export interface ComponentSlots {
     show_logs: boolean
     show_faq?: boolean
   }
+  browser?: BrowserOverlayConfig
 }
 
 export interface StudioOption {
@@ -1849,6 +1850,8 @@ export interface BrowserMenuPositionDescriptor {
 }
 
 export interface BrowserOverlayConfig {
+  chrome_style?: string
+  window_controls?: string
   beam_enabled: boolean
   beam_style: string
   beam_color_variant: string

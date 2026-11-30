@@ -85,6 +85,22 @@ pub struct GdkEventButton {
 }
 
 #[repr(C)]
+pub struct GtkAllocation {
+    pub x: c_int,
+    pub y: c_int,
+    pub width: c_int,
+    pub height: c_int,
+}
+
+#[repr(C)]
+pub struct GdkRGBA {
+    pub red: f64,
+    pub green: f64,
+    pub blue: f64,
+    pub alpha: f64,
+}
+
+#[repr(C)]
 pub struct GError {
     pub domain: u32,
     pub code: c_int,
@@ -165,6 +181,12 @@ pub struct WebKitApi {
     pub gtk_widget_set_name: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
     pub gtk_widget_set_tooltip_text: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
     pub gtk_widget_get_window: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    pub gtk_widget_get_has_window: Option<unsafe extern "C" fn(*mut c_void) -> GBoolean>,
+    pub gtk_widget_get_allocation: Option<unsafe extern "C" fn(*mut c_void, *mut GtkAllocation)>,
+    pub gtk_widget_translate_coordinates: Option<
+        unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, c_int, *mut c_int, *mut c_int) -> GBoolean,
+    >,
+    pub gtk_widget_get_toplevel: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     pub gtk_widget_grab_focus: Option<unsafe extern "C" fn(*mut c_void)>,
     pub gtk_label_set_text: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
     pub gtk_label_set_ellipsize: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
@@ -184,6 +206,7 @@ pub struct WebKitApi {
     pub gdk_event_new: Option<unsafe extern "C" fn(c_int) -> *mut c_void>,
     pub gdk_event_free: Option<unsafe extern "C" fn(*mut c_void)>,
     pub gdk_event_set_device: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    pub gdk_window_get_origin: Option<unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int) -> c_int>,
 
     // Optional glibc heap trim (`flutterff-rs` RAM diet)
     pub malloc_trim: Option<unsafe extern "C" fn(usize) -> c_int>,
@@ -239,8 +262,20 @@ pub struct WebKitApi {
         Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_settings_set_enable_developer_extras:
         Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_settings_set_enable_mediasource:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_settings_set_enable_webgl:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_settings_set_enable_webaudio:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_settings_set_enable_smooth_scrolling:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_settings_set_enable_encrypted_media:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_settings_set_user_agent:
         Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub webkit_web_view_set_background_color:
+        Option<unsafe extern "C" fn(*mut c_void, *const GdkRGBA)>,
     pub webkit_web_view_get_inspector: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     pub webkit_web_inspector_show: Option<unsafe extern "C" fn(*mut c_void)>,
     pub webkit_web_inspector_close: Option<unsafe extern "C" fn(*mut c_void)>,
@@ -415,6 +450,13 @@ impl WebKitApi {
                 gtk_widget_set_name: load_opt_sym(gtk, "gtk_widget_set_name"),
                 gtk_widget_set_tooltip_text: load_opt_sym(gtk, "gtk_widget_set_tooltip_text"),
                 gtk_widget_get_window: load_opt_sym(gtk, "gtk_widget_get_window"),
+                gtk_widget_get_has_window: load_opt_sym(gtk, "gtk_widget_get_has_window"),
+                gtk_widget_get_allocation: load_opt_sym(gtk, "gtk_widget_get_allocation"),
+                gtk_widget_translate_coordinates: load_opt_sym(
+                    gtk,
+                    "gtk_widget_translate_coordinates",
+                ),
+                gtk_widget_get_toplevel: load_opt_sym(gtk, "gtk_widget_get_toplevel"),
                 gtk_widget_grab_focus: load_opt_sym(gtk, "gtk_widget_grab_focus"),
                 gtk_label_set_text: load_opt_sym(gtk, "gtk_label_set_text"),
                 gtk_label_set_ellipsize: load_opt_sym(gtk, "gtk_label_set_ellipsize"),
@@ -442,6 +484,7 @@ impl WebKitApi {
                 gdk_event_new: load_opt_sym(gdk, "gdk_event_new"),
                 gdk_event_free: load_opt_sym(gdk, "gdk_event_free"),
                 gdk_event_set_device: load_opt_sym(gdk, "gdk_event_set_device"),
+                gdk_window_get_origin: load_opt_sym(gdk, "gdk_window_get_origin"),
 
                 malloc_trim: load_opt_sym(std::ptr::null_mut(), "malloc_trim"),
 
@@ -510,9 +553,33 @@ impl WebKitApi {
                     wk,
                     "webkit_settings_set_enable_developer_extras",
                 ),
+                webkit_settings_set_enable_mediasource: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_enable_mediasource",
+                ),
+                webkit_settings_set_enable_webgl: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_enable_webgl",
+                ),
+                webkit_settings_set_enable_webaudio: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_enable_webaudio",
+                ),
+                webkit_settings_set_enable_smooth_scrolling: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_enable_smooth_scrolling",
+                ),
+                webkit_settings_set_enable_encrypted_media: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_enable_encrypted_media",
+                ),
                 webkit_settings_set_user_agent: load_opt_sym(
                     wk,
                     "webkit_settings_set_user_agent",
+                ),
+                webkit_web_view_set_background_color: load_opt_sym(
+                    wk,
+                    "webkit_web_view_set_background_color",
                 ),
                 webkit_web_view_get_inspector: load_opt_sym(wk, "webkit_web_view_get_inspector"),
                 webkit_web_inspector_show: load_opt_sym(wk, "webkit_web_inspector_show"),

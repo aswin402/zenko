@@ -233,6 +233,8 @@ export function SetupView({
     String(config?.browser?.viewport_height ?? 800),
   )
   const [browserOverlay, setBrowserOverlay] = useState<BrowserOverlayConfig>({
+    chrome_style: config?.browser?.overlay?.chrome_style || 'minimal',
+    window_controls: config?.browser?.overlay?.window_controls || 'minimal_glyphs',
     beam_enabled: config?.browser?.overlay?.beam_enabled ?? true,
     beam_style: config?.browser?.overlay?.beam_style || 'md',
     beam_color_variant: config?.browser?.overlay?.beam_color_variant || 'theme_accent',
@@ -248,6 +250,8 @@ export function SetupView({
   const [browserBeamColors, setBrowserBeamColors] = useState<BrowserBeamColorDescriptor[]>([])
   const [browserCursorStyles, setBrowserCursorStyles] = useState<BrowserCursorStyleDescriptor[]>([])
   const [browserMenuPositions, setBrowserMenuPositions] = useState<BrowserMenuPositionDescriptor[]>([])
+  const [browserChromeStyles, setBrowserChromeStyles] = useState<BrowserMenuPositionDescriptor[]>([])
+  const [browserWindowControlStyles, setBrowserWindowControlStyles] = useState<BrowserMenuPositionDescriptor[]>([])
   const [browserStatus, setBrowserStatus] = useState<BrowserStatusPayload | null>(null)
   const [savingBrowser, setSavingBrowser] = useState(false)
   const [browserActionBusy, setBrowserActionBusy] = useState<string | null>(null)
@@ -263,6 +267,8 @@ export function SetupView({
         beam_colors?: BrowserBeamColorDescriptor[]
         cursor_styles?: BrowserCursorStyleDescriptor[]
         menu_positions?: BrowserMenuPositionDescriptor[]
+        chrome_styles?: BrowserMenuPositionDescriptor[]
+        window_control_styles?: BrowserMenuPositionDescriptor[]
       }>('/api/browser/status')
       if (res?.status) setBrowserStatus(res.status)
       if (Array.isArray(res?.engines)) setBrowserEngines(res.engines)
@@ -270,6 +276,8 @@ export function SetupView({
       if (Array.isArray(res?.beam_colors)) setBrowserBeamColors(res.beam_colors)
       if (Array.isArray(res?.cursor_styles)) setBrowserCursorStyles(res.cursor_styles)
       if (Array.isArray(res?.menu_positions)) setBrowserMenuPositions(res.menu_positions)
+      if (Array.isArray(res?.chrome_styles)) setBrowserChromeStyles(res.chrome_styles)
+      if (Array.isArray(res?.window_control_styles)) setBrowserWindowControlStyles(res.window_control_styles)
       if (res?.config?.overlay) {
         setBrowserOverlay((prev) => ({ ...prev, ...res.config.overlay }))
       }
@@ -1495,6 +1503,8 @@ export function SetupView({
               beamColors={browserBeamColors}
               cursorStyles={browserCursorStyles}
               menuPositions={browserMenuPositions}
+              chromeStyles={browserChromeStyles}
+              windowControlStyles={browserWindowControlStyles}
             />
             <button
               type="button"

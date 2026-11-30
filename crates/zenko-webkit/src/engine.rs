@@ -13,10 +13,10 @@ use crate::ffi::{
     CAIRO_STATUS_SUCCESS, G_SOURCE_REMOVE, GBoolean, GDK_2BUTTON_PRESS, GDK_BUTTON_PRESS,
     GDK_BUTTON_RELEASE, GDK_BUTTON1_MASK, GDK_BUTTON2_MASK, GDK_BUTTON3_MASK, GDK_KEY_PRESS,
     GDK_KEY_RELEASE, GDK_MOTION_NOTIFY, GError, GTK_WINDOW_TOPLEVEL, GdkEventButton,
-    GdkEventMotion, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER, WEBKIT_CACHE_MODEL_WEB_BROWSER,
-    WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_LOAD_FINISHED, WEBKIT_SCRIPT_DIALOG_ALERT,
-    WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM, WEBKIT_SCRIPT_DIALOG_CONFIRM,
-    WEBKIT_SCRIPT_DIALOG_PROMPT, WEBKIT_SNAPSHOT_OPTIONS_NONE,
+    GdkEventMotion, GdkRGBA, GtkAllocation, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
+    WEBKIT_CACHE_MODEL_WEB_BROWSER, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_LOAD_FINISHED,
+    WEBKIT_SCRIPT_DIALOG_ALERT, WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM,
+    WEBKIT_SCRIPT_DIALOG_CONFIRM, WEBKIT_SCRIPT_DIALOG_PROMPT, WEBKIT_SNAPSHOT_OPTIONS_NONE,
     WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT, WEBKIT_SNAPSHOT_REGION_VISIBLE,
     WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, WebKitApi,
 };
@@ -31,8 +31,12 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::ptr;
 use std::rc::Rc;
-use std::sync::Mutex;
-use zenko_core::{BrowserThemeColors, ZBROWSER_BRIDGE_VERSION};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+use zenko_core::{
+    BrowserThemeColors, ZBROWSER_BRIDGE_VERSION, ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB,
+    ZBROWSER_WEBKIT_RAM_LIMIT_MB, parse_hex_rgb,
+};
 
 const ZBROWSER_BRIDGE_JS: &str = include_str!("../../zenko-browser/src/bridge.js");
 
@@ -79,6 +83,8 @@ struct EngineState {
     user_content: *mut c_void,
     settings: *mut c_void,
     chrome: ChromeHandles,
+    theme: BrowserThemeColors,
+    overlay_config_json: Option<String>,
     devtools_open: bool,
     tabs: Vec<TabEntry>,
     active_idx: usize,
@@ -160,6 +166,86 @@ extern "C" fn on_view_title_changed(view: *mut c_void, _pspec: *mut c_void, _use
             update_header_title(&state.api, &state.chrome, &title, &url);
         }
     });
+}
+
+extern "C" fn on_overlay_reinject_done(
+    source_obj: *mut c_void,
+    res: *mut c_void,
+    user_data: *mut c_void,
+) {
+    let api = unsafe { *Box::from_raw(user_data as *mut WebKitApi) };
+    let mut err: *mut GError = ptr::null_mut();
+    let val = unsafe {
+        (api.webkit_web_view_call_async_javascript_function_finish)(source_obj, res, &mut err)
+    };
+    if !err.is_null() {
+        let _ = unsafe { api.take_gerror(err) };
+    }
+    if !val.is_null() {
+        unsafe { (api.g_object_unref)(val) };
+    }
+}
+
+fn fire_and_forget_js(api: WebKitApi, view: *mut c_void, expr: &str) {
+    let wrapped = format!(
+        "if (!window.__zbrowser || window.__zbrowser.__v !== {ZBROWSER_BRIDGE_VERSION}) {{\n{ZBROWSER_BRIDGE_JS}\n}}\nreturn await (\n{expr}\n);"
+    );
+    let c_body = WebKitApi::cstring(&wrapped);
+    let ctx = Box::new(api);
+    unsafe {
+        (api.webkit_web_view_call_async_javascript_function)(
+            view,
+            c_body.as_ptr(),
+            -1,
+            ptr::null_mut(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null_mut(),
+            on_overlay_reinject_done,
+            Box::into_raw(ctx) as *mut c_void,
+        );
+    }
+}
+
+/// Automatically re-applies the active Border Beam / Aura + Bibata Cursor + Floating Menu
+/// whenever any document finishes loading in GUI mode so overlays never vanish on navigation.
+extern "C" fn on_view_load_overlay_sync(
+    view: *mut c_void,
+    load_event: c_int,
+    _user: *mut c_void,
+) {
+    if load_event != WEBKIT_LOAD_FINISHED {
+        return;
+    }
+    ENGINE.with(|cell| {
+        let borrow = cell.borrow();
+        let Some(state) = borrow.as_ref() else {
+            return;
+        };
+        if !state.gui {
+            return;
+        }
+        if let Some(ref cfg_json) = state.overlay_config_json {
+            let expr = format!(
+                "window.__zbrowser && window.__zbrowser.configureOverlay && window.__zbrowser.configureOverlay({cfg_json})"
+            );
+            fire_and_forget_js(state.api, view, &expr);
+        }
+    });
+}
+
+fn apply_webview_background(api: &WebKitApi, view: *mut c_void, theme: &BrowserThemeColors) {
+    let Some(set_bg) = api.webkit_web_view_set_background_color else {
+        return;
+    };
+    let (r, g, b) = parse_hex_rgb(&theme.bg).unwrap_or((10, 10, 11));
+    let rgba = GdkRGBA {
+        red: f64::from(r) / 255.0,
+        green: f64::from(g) / 255.0,
+        blue: f64::from(b) / 255.0,
+        alpha: 1.0,
+    };
+    unsafe { set_bg(view, &rgba) };
 }
 
 extern "C" fn on_script_dialog(
@@ -467,8 +553,10 @@ impl EngineState {
             (self.api.gtk_notebook_set_current_page)(self.notebook, idx);
             idx.max(0) as usize
         };
+        apply_webview_background(&self.api, view, &self.theme);
         let sig_title = WebKitApi::cstring("notify::title");
         let sig_dialog = WebKitApi::cstring("script-dialog");
+        let sig_load = WebKitApi::cstring("load-changed");
         unsafe {
             (self.api.g_signal_connect_data)(
                 view,
@@ -482,6 +570,14 @@ impl EngineState {
                 view,
                 sig_dialog.as_ptr(),
                 on_script_dialog as *const c_void,
+                ptr::null_mut(),
+                ptr::null(),
+                0,
+            );
+            (self.api.g_signal_connect_data)(
+                view,
+                sig_load.as_ptr(),
+                on_view_load_overlay_sync as *const c_void,
                 ptr::null_mut(),
                 ptr::null(),
                 0,
@@ -558,21 +654,97 @@ fn default_pointer_device(api: &WebKitApi) -> *mut c_void {
     }
 }
 
+fn gdk_event_timestamp_ms() -> u32 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let origin = START.get_or_init(Instant::now);
+    1000u32.wrapping_add(origin.elapsed().as_millis() as u32)
+}
+
+/// Translates WebKit viewport CSS `(x, y)` coordinates into exact `GdkWindow`-local
+/// and root coordinates, properly accounting for GTK3 CSD shadows, HeaderBar height,
+/// and notebook tab bar offsets when `WebKitWebView` shares its toplevel `GdkWindow`
+/// (critical on Wayland and GTK3 CSD windows!).
+fn widget_to_gdk_window_coords(
+    api: &WebKitApi,
+    view: *mut c_void,
+    x: f64,
+    y: f64,
+) -> Option<(*mut c_void, f64, f64, f64, f64)> {
+    let get_win = api.gtk_widget_get_window?;
+    unsafe {
+        let gdk_win = get_win(view);
+        if gdk_win.is_null() {
+            return None;
+        }
+        let has_window = api
+            .gtk_widget_get_has_window
+            .map(|f| f(view) != 0)
+            .unwrap_or(false);
+        let toplevel = api
+            .gtk_widget_get_toplevel
+            .map(|f| f(view))
+            .unwrap_or(ptr::null_mut());
+        let top_win = match toplevel.is_null() {
+            true => ptr::null_mut(),
+            false => get_win(toplevel),
+        };
+        let (dx, dy) = if !has_window || (!top_win.is_null() && gdk_win == top_win) {
+            let mut tx: c_int = 0;
+            let mut ty: c_int = 0;
+            let translated = if !toplevel.is_null()
+                && let Some(tr_fn) = api.gtk_widget_translate_coordinates
+            {
+                tr_fn(view, toplevel, 0, 0, &mut tx, &mut ty) != 0
+            } else {
+                false
+            };
+            if translated {
+                (f64::from(tx), f64::from(ty))
+            } else if let Some(alloc_fn) = api.gtk_widget_get_allocation {
+                let mut alloc = GtkAllocation {
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 0,
+                };
+                alloc_fn(view, &mut alloc);
+                (f64::from(alloc.x), f64::from(alloc.y))
+            } else {
+                (0.0, 0.0)
+            }
+        } else {
+            (0.0, 0.0)
+        };
+        let win_x = x + dx;
+        let win_y = y + dy;
+        let (ox, oy) = match api.gdk_window_get_origin {
+            Some(orig_fn) => {
+                let mut rx: c_int = 0;
+                let mut ry: c_int = 0;
+                let _ = orig_fn(gdk_win, &mut rx, &mut ry);
+                (f64::from(rx), f64::from(ry))
+            }
+            None => (0.0, 0.0),
+        };
+        Some((gdk_win, win_x, win_y, ox + win_x, oy + win_y))
+    }
+}
+
 /// Dispatches a genuine OS-level GDK3 `GDK_MOTION_NOTIFY` event to `WebKitWebView`.
 fn synthesize_gdk_motion(api: &WebKitApi, view: *mut c_void, x: f64, y: f64, state: u32) -> bool {
-    let (Some(get_win), Some(ev_new), Some(ev_free), Some(do_ev)) = (
-        api.gtk_widget_get_window,
+    let (Some(ev_new), Some(ev_free), Some(do_ev)) = (
         api.gdk_event_new,
         api.gdk_event_free,
         api.gtk_main_do_event,
     ) else {
         return false;
     };
+    let Some((gdk_win, win_x, win_y, root_x, root_y)) =
+        widget_to_gdk_window_coords(api, view, x, y)
+    else {
+        return false;
+    };
     unsafe {
-        let gdk_win = get_win(view);
-        if gdk_win.is_null() {
-            return false;
-        }
         let ev = ev_new(GDK_MOTION_NOTIFY);
         if ev.is_null() {
             return false;
@@ -589,13 +761,13 @@ fn synthesize_gdk_motion(api: &WebKitApi, view: *mut c_void, x: f64, y: f64, sta
         let m = &mut *(ev as *mut GdkEventMotion);
         m.window = gdk_win;
         m.send_event = 1;
-        m.time = 0;
-        m.x = x;
-        m.y = y;
+        m.time = gdk_event_timestamp_ms();
+        m.x = win_x;
+        m.y = win_y;
         m.state = state;
         m.is_hint = 0;
-        m.x_root = x;
-        m.y_root = y;
+        m.x_root = root_x;
+        m.y_root = root_y;
         do_ev(ev);
         ev_free(ev);
         true
@@ -611,8 +783,7 @@ fn synthesize_gdk_click(
     button: &str,
     click_count: u8,
 ) -> bool {
-    let (Some(get_win), Some(ev_new), Some(ev_free), Some(do_ev)) = (
-        api.gtk_widget_get_window,
+    let (Some(ev_new), Some(ev_free), Some(do_ev)) = (
         api.gdk_event_new,
         api.gdk_event_free,
         api.gtk_main_do_event,
@@ -624,13 +795,14 @@ fn synthesize_gdk_click(
         "right" => (3u32, GDK_BUTTON3_MASK),
         _ => (1u32, GDK_BUTTON1_MASK),
     };
+    let Some((gdk_win, win_x, win_y, root_x, root_y)) =
+        widget_to_gdk_window_coords(api, view, x, y)
+    else {
+        return false;
+    };
     unsafe {
         if let Some(grab) = api.gtk_widget_grab_focus {
             grab(view);
-        }
-        let gdk_win = get_win(view);
-        if gdk_win.is_null() {
-            return false;
         }
         let _ = synthesize_gdk_motion(api, view, x, y, 0);
         let dev = default_pointer_device(api);
@@ -652,13 +824,13 @@ fn synthesize_gdk_click(
             let b = &mut *(ev as *mut GdkEventButton);
             b.window = gdk_win;
             b.send_event = 1;
-            b.time = 0;
-            b.x = x;
-            b.y = y;
+            b.time = gdk_event_timestamp_ms();
+            b.x = win_x;
+            b.y = win_y;
             b.state = state;
             b.button = gdk_btn;
-            b.x_root = x;
-            b.y_root = y;
+            b.x_root = root_x;
+            b.y_root = root_y;
             do_ev(ev);
             ev_free(ev);
         };
@@ -684,21 +856,26 @@ fn synthesize_gdk_drag(
     y2: f64,
     steps: u8,
 ) -> bool {
-    let (Some(get_win), Some(ev_new), Some(ev_free), Some(do_ev)) = (
-        api.gtk_widget_get_window,
+    let (Some(ev_new), Some(ev_free), Some(do_ev)) = (
         api.gdk_event_new,
         api.gdk_event_free,
         api.gtk_main_do_event,
     ) else {
         return false;
     };
+    let Some((gdk_win, win_x1, win_y1, root_x1, root_y1)) =
+        widget_to_gdk_window_coords(api, view, x1, y1)
+    else {
+        return false;
+    };
+    let Some((_, win_x2, win_y2, root_x2, root_y2)) =
+        widget_to_gdk_window_coords(api, view, x2, y2)
+    else {
+        return false;
+    };
     unsafe {
-        let gdk_win = get_win(view);
-        if gdk_win.is_null() {
-            return false;
-        }
         let dev = default_pointer_device(api);
-        let emit_btn = |ev_type: c_int, x: f64, y: f64, state: u32| {
+        let emit_btn = |ev_type: c_int, wx: f64, wy: f64, rx: f64, ry: f64, state: u32| {
             let ev = ev_new(ev_type);
             if ev.is_null() {
                 return;
@@ -714,18 +891,18 @@ fn synthesize_gdk_drag(
             let b = &mut *(ev as *mut GdkEventButton);
             b.window = gdk_win;
             b.send_event = 1;
-            b.time = 0;
-            b.x = x;
-            b.y = y;
+            b.time = gdk_event_timestamp_ms();
+            b.x = wx;
+            b.y = wy;
             b.state = state;
             b.button = 1;
-            b.x_root = x;
-            b.y_root = y;
+            b.x_root = rx;
+            b.y_root = ry;
             do_ev(ev);
             ev_free(ev);
         };
         let _ = synthesize_gdk_motion(api, view, x1, y1, 0);
-        emit_btn(GDK_BUTTON_PRESS, x1, y1, 0);
+        emit_btn(GDK_BUTTON_PRESS, win_x1, win_y1, root_x1, root_y1, 0);
         let n = steps.clamp(2, 24);
         for i in 1..=n {
             let t = f64::from(i) / f64::from(n);
@@ -733,7 +910,14 @@ fn synthesize_gdk_drag(
             let yi = y1 + (y2 - y1) * t;
             let _ = synthesize_gdk_motion(api, view, xi, yi, GDK_BUTTON1_MASK);
         }
-        emit_btn(GDK_BUTTON_RELEASE, x2, y2, GDK_BUTTON1_MASK);
+        emit_btn(
+            GDK_BUTTON_RELEASE,
+            win_x2,
+            win_y2,
+            root_x2,
+            root_y2,
+            GDK_BUTTON1_MASK,
+        );
         true
     }
 }
@@ -1401,9 +1585,29 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
         "set_theme" => {
             if let Ok(theme) = serde_json::from_value::<BrowserThemeColors>(params) {
                 apply_theme_css(&state.api, state.chrome.css_provider, &theme);
+                for tab in &state.tabs {
+                    apply_webview_background(&state.api, tab.view, &theme);
+                }
+                state.theme = theme;
                 send_response(RpcResponse::ok(id, json!({ "ok": true })));
             } else {
                 send_response(RpcResponse::err(id, "invalid theme payload"));
+            }
+        }
+        "set_overlay" => {
+            if let Ok(cfg_json) = serde_json::to_string(&params) {
+                state.overlay_config_json = Some(cfg_json.clone());
+                if state.gui
+                    && let Some(view) = state.active_view()
+                {
+                    let expr = format!(
+                        "window.__zbrowser && window.__zbrowser.configureOverlay && window.__zbrowser.configureOverlay({cfg_json})"
+                    );
+                    fire_and_forget_js(state.api, view, &expr);
+                }
+                send_response(RpcResponse::ok(id, json!({ "ok": true })));
+            } else {
+                send_response(RpcResponse::err(id, "invalid overlay payload"));
             }
         }
         "devtools" => {
@@ -1474,12 +1678,51 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 send_response(RpcResponse::err(id, "no active WebKit view"));
                 return;
             };
+            let prev_url = state.tab_url_and_title(view).0;
             let native_ok = synthesize_gtk_key(&state.api, view, key, modifiers);
             if native_ok {
-                // For Enter inside SPA search boxes where native key may not submit, run light JS check only if Enter
+                // For Enter, wait briefly (50ms) to check if native GTK Enter already triggered
+                // navigation/loading so we never double-submit forms, falling back to SPA JS submit otherwise.
                 if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") {
-                    let js = build_key_dispatch_js(key, modifiers);
-                    eval_async_js(state.api, id, view, &js);
+                    struct EnterFallbackCtx {
+                        api: WebKitApi,
+                        req_id: u64,
+                        view: *mut c_void,
+                        prev_url: String,
+                        modifiers: u8,
+                    }
+                    extern "C" fn on_enter_check(user_data: *mut c_void) -> GBoolean {
+                        let ctx = unsafe { *Box::from_raw(user_data as *mut EnterFallbackCtx) };
+                        let loading =
+                            unsafe { (ctx.api.webkit_web_view_is_loading)(ctx.view) != 0 };
+                        let cur_url = unsafe {
+                            WebKitApi::cstr_to_string((ctx.api.webkit_web_view_get_uri)(ctx.view))
+                        };
+                        if loading || (!cur_url.is_empty() && cur_url != ctx.prev_url) {
+                            send_response(RpcResponse::ok(
+                                ctx.req_id,
+                                json!({ "ok": true, "native": true }),
+                            ));
+                        } else {
+                            let js = build_key_dispatch_js("Enter", ctx.modifiers);
+                            eval_async_js(ctx.api, ctx.req_id, ctx.view, &js);
+                        }
+                        G_SOURCE_REMOVE
+                    }
+                    let ctx = Box::new(EnterFallbackCtx {
+                        api: state.api,
+                        req_id: id,
+                        view,
+                        prev_url,
+                        modifiers,
+                    });
+                    unsafe {
+                        (state.api.g_timeout_add)(
+                            50,
+                            on_enter_check,
+                            Box::into_raw(ctx) as *mut c_void,
+                        );
+                    }
                 } else {
                     send_response(RpcResponse::ok(id, json!({ "ok": true, "native": true })));
                 }
@@ -1641,7 +1884,7 @@ extern "C" fn on_window_destroy(_widget: *mut c_void, user_data: *mut c_void) {
     unsafe { quit_fn() };
 }
 
-fn apply_webkit_memory_pressure_diet(api: &WebKitApi) {
+fn apply_webkit_memory_pressure_diet(api: &WebKitApi, gui: bool) {
     if let (Some(new_fn), Some(set_limit), Some(set_mgr), Some(free_fn)) = (
         api.webkit_memory_pressure_settings_new,
         api.webkit_memory_pressure_settings_set_memory_limit,
@@ -1651,12 +1894,16 @@ fn apply_webkit_memory_pressure_diet(api: &WebKitApi) {
         unsafe {
             let mps = new_fn();
             if !mps.is_null() {
-                set_limit(mps, zenko_core::ZBROWSER_WEBKIT_RAM_LIMIT_MB);
+                let limit_mb = match gui {
+                    true => ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB,
+                    false => ZBROWSER_WEBKIT_RAM_LIMIT_MB,
+                };
+                set_limit(mps, limit_mb);
                 if let Some(set_cons) = api.webkit_memory_pressure_settings_set_conservative_threshold {
-                    set_cons(mps, 0.50);
+                    set_cons(mps, 0.55);
                 }
                 if let Some(set_strict) = api.webkit_memory_pressure_settings_set_strict_threshold {
-                    set_strict(mps, 0.75);
+                    set_strict(mps, 0.80);
                 }
                 if let Some(set_kill) = api.webkit_memory_pressure_settings_set_kill_threshold {
                     set_kill(mps, 0.0);
@@ -1692,7 +1939,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
     let v_cookies = WebKitApi::cstring(&cookies_path.to_string_lossy());
 
     let (window, notebook, web_context, user_content, settings, chrome) = unsafe {
-        apply_webkit_memory_pressure_diet(&api);
+        apply_webkit_memory_pressure_diet(&api, cfg.gui);
         let wdm = (api.webkit_website_data_manager_new_2props)(
             k_data.as_ptr(),
             v_data.as_ptr(),
@@ -1744,7 +1991,22 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         if cfg.block_images && !cfg.gui {
             (api.webkit_settings_set_auto_load_images)(settings, 0);
         }
+        if let Some(set_ms) = api.webkit_settings_set_enable_mediasource {
+            set_ms(settings, 1);
+        }
+        if let Some(set_gl) = api.webkit_settings_set_enable_webgl {
+            set_gl(settings, 1);
+        }
+        if let Some(set_wa) = api.webkit_settings_set_enable_webaudio {
+            set_wa(settings, 1);
+        }
+        if let Some(set_em) = api.webkit_settings_set_enable_encrypted_media {
+            set_em(settings, 1);
+        }
         if cfg.gui {
+            if let Some(set_smooth) = api.webkit_settings_set_enable_smooth_scrolling {
+                set_smooth(settings, 1);
+            }
             if let Some(set_gesture) = api.webkit_settings_set_media_playback_requires_user_gesture
             {
                 set_gesture(settings, 0);
@@ -1806,6 +2068,8 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         user_content,
         settings,
         chrome,
+        theme: cfg.theme,
+        overlay_config_json: None,
         devtools_open: false,
         tabs: Vec::new(),
         active_idx: 0,

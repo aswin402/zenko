@@ -48,6 +48,80 @@ pub fn build_zenko_gtk_css(theme: &BrowserThemeColors) -> String {
     let muted = sanitize_css_color(&theme.muted, "#a1a1aa");
     let accent = sanitize_css_color(&theme.accent, "#ea5829");
 
+    let (bar_min_h, bar_pad, bar_border, btn_min_h) = match theme.chrome_style.trim() {
+        "compact" => ("26px", "1px 6px", format!("1px solid {border}"), "20px"),
+        "stealth" => ("24px", "0px 6px", "none".to_string(), "18px"),
+        _ => ("32px", "2px 8px", format!("1px solid {border}"), "22px"),
+    };
+
+    let win_ctrl_css = match theme.window_controls.trim() {
+        "macos_dots" => format!(
+            r#"
+headerbar#zenko-topbar button#zenko-win-min,
+headerbar#zenko-topbar button#zenko-win-max,
+headerbar#zenko-topbar button#zenko-win-close {{
+    min-width: 14px;
+    min-height: 14px;
+    padding: 0;
+    margin: 0 3px;
+    border-radius: 999px;
+    background-color: {surface};
+    border: 1px solid {border};
+    color: transparent;
+    font-size: 1px;
+}}
+headerbar#zenko-topbar button#zenko-win-min:hover,
+headerbar#zenko-topbar button#zenko-win-max:hover {{
+    background-color: {muted};
+    border-color: {muted};
+    color: {bg};
+    font-size: 9px;
+}}
+headerbar#zenko-topbar button#zenko-win-close {{
+    background-color: {accent};
+    border-color: {accent};
+    opacity: 0.78;
+}}
+headerbar#zenko-topbar button#zenko-win-close:hover {{
+    opacity: 1.0;
+    background-color: {accent};
+    color: {bg};
+    font-size: 10px;
+}}
+"#
+        ),
+        "pill_icons" => format!(
+            r#"
+headerbar#zenko-topbar button#zenko-win-min,
+headerbar#zenko-topbar button#zenko-win-max,
+headerbar#zenko-topbar button#zenko-win-close {{
+    min-width: 24px;
+    min-height: {btn_min_h};
+    padding: 0 7px;
+    margin: 0 2px;
+    border-radius: 999px;
+    background-color: {surface};
+    border: 1px solid {border};
+    color: {text};
+}}
+headerbar#zenko-topbar button#zenko-win-close:hover {{
+    background-color: {accent};
+    color: {bg};
+    border-color: {accent};
+}}
+"#
+        ),
+        _ => format!(
+            r#"
+headerbar#zenko-topbar button#zenko-win-close:hover {{
+    background-color: {accent};
+    color: {bg};
+    border-color: {accent};
+}}
+"#
+        ),
+    };
+
     format!(
         r#"
 window#zenko-window {{
@@ -55,17 +129,17 @@ window#zenko-window {{
     color: {text};
 }}
 headerbar#zenko-topbar {{
-    min-height: 32px;
-    padding: 2px 8px;
+    min-height: {bar_min_h};
+    padding: {bar_pad};
     background-color: {bg};
     background-image: none;
     color: {text};
-    border-bottom: 1px solid {border};
+    border-bottom: {bar_border};
     box-shadow: none;
 }}
 headerbar#zenko-topbar button,
 headerbar#zenko-topbar togglebutton {{
-    min-height: 22px;
+    min-height: {btn_min_h};
     min-width: 24px;
     padding: 0 7px;
     margin: 0 1px;
@@ -85,11 +159,7 @@ headerbar#zenko-topbar togglebutton:hover {{
     color: {text};
     border-color: {border};
 }}
-headerbar#zenko-topbar button#zenko-win-close:hover {{
-    background-color: {accent};
-    color: {bg};
-    border-color: {accent};
-}}
+{win_ctrl_css}
 headerbar#zenko-topbar togglebutton#zenko-takeover {{
     padding: 0 9px;
     border-radius: 999px;
@@ -124,6 +194,7 @@ notebook#zenko-notebook {{
 }}
 notebook#zenko-notebook > header {{
     background-color: {bg};
+    background-image: none;
     border-bottom: 1px solid {border};
     padding: 0 6px;
 }}

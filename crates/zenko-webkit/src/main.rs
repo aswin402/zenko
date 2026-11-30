@@ -99,6 +99,16 @@ fn main() {
                     theme.mode = val;
                 }
             }
+            "--theme-chrome" => {
+                if let Some(val) = args.next() {
+                    theme.chrome_style = val;
+                }
+            }
+            "--theme-controls" => {
+                if let Some(val) = args.next() {
+                    theme.window_controls = val;
+                }
+            }
             _ => {}
         }
     }

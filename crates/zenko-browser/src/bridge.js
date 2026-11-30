@@ -1,5 +1,5 @@
 (() => {
-  if (window.__zbrowser && window.__zbrowser.__v === 6) return;
+  if (window.__zbrowser && window.__zbrowser.__v === 7) return;
 
   const MAX_RING = 60;
   const NOISE_TOKENS = [
@@ -540,7 +540,9 @@
     }
     prevSnapshotMap = newMap;
 
+    const mediaLine = quickMediaStatusLine(doc, found);
     const header = 'URL: ' + location.href + '\nTitle: ' + cleanText(document.title || '', 120)
+      + (mediaLine ? '\n' + mediaLine : '')
       + '\nElements: ' + found.length + ' visible (' + lines.length + ' shown)\n';
 
     let body = '';
@@ -630,32 +632,148 @@
   let cursorBadgeTimer = null;
   let overlayHiddenForCapture = false;
 
-  function buildBibataSvg(styleId, mode, sizePx) {
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  function quickMediaStatusLine(doc, found) {
+    try {
+      const videos = Array.from((doc || document).querySelectorAll('video, audio')).slice(0, 3);
+      const adShowing = (doc || document).querySelectorAll(
+        '.ad-showing, .ytp-ad-player-overlay, [class*="ad-interrupting"]'
+      ).length > 0;
+      let skipRef = null;
+      let skipLabel = '';
+      if (Array.isArray(found)) {
+        for (let i = 0; i < found.length; i += 1) {
+          const f = found[i];
+          if (!f || !f.interactive) continue;
+          const low = (f.label || '').toLowerCase();
+          if (low === 'skip' || low.includes('skip ad') || low.includes('skip ads')) {
+            skipRef = '@' + getStableRef(f.el);
+            skipLabel = f.label;
+            break;
+          }
+        }
+      }
+      if (videos.length === 0 && !adShowing && !skipRef) return '';
+      const parts = [];
+      if (videos.length > 0) {
+        const v = videos[0];
+        const ct = Number.isFinite(v.currentTime) ? (Math.round(v.currentTime * 10) / 10) : 0;
+        const dur = Number.isFinite(v.duration) ? (Math.round(v.duration * 10) / 10) : '?';
+        const vol = Number.isFinite(v.volume) ? (Math.round(v.volume * 100) / 100) : 1;
+        parts.push(
+          'Media[' + v.tagName.toLowerCase() + ']: ' + (v.paused ? 'PAUSED' : 'PLAYING')
+          + ' muted=' + Boolean(v.muted) + ' vol=' + vol + ' t=' + ct + '/' + dur + 's'
+        );
+      }
+      if (adShowing) parts.push('[AD_SHOWING]');
+      if (skipRef) parts.push('[SKIP_AVAILABLE: ' + skipRef + ' "' + cleanText(skipLabel, 30) + '"]');
+      return parts.join(' ');
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function svgEl(tag, attrs) {
+    const node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      for (const k of Object.keys(attrs)) {
+        node.setAttribute(k, String(attrs[k]));
+      }
+    }
+    return node;
+  }
+
+  // Zero-innerHTML TrustedHTML-compliant SVG builder for all 7 ful1e5/Bibata_Cursor presets.
+  function createBibataSvgElement(styleId, mode, sizePx) {
     const preset = BIBATA_PRESETS[styleId] || BIBATA_PRESETS.bibata_modern_classic;
     const body = preset.body === 'theme_accent' ? (overlayState.theme.accent || '#ea5829') : preset.body;
     const outline = preset.outline;
     const watch = preset.accent;
     const sz = Math.max(18, Math.min(48, Number(sizePx) || 26));
+    const svg = svgEl('svg', {
+      width: sz,
+      height: sz,
+      viewBox: '0 0 32 32',
+      fill: 'none',
+    });
+    svg.style.cssText = 'display:block;filter:drop-shadow(0 3px 6px rgba(0,0,0,0.48));';
+
     if (mode === 'text') {
-      return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">'
-        + '<path d="M12 5h8M12 27h8M16 5v22" stroke="' + outline + '" stroke-width="5" stroke-linecap="round"/>'
-        + '<path d="M12 5h8M12 27h8M16 5v22" stroke="' + body + '" stroke-width="2.4" stroke-linecap="round"/></svg>';
+      svg.appendChild(svgEl('path', {
+        d: 'M12 5h8M12 27h8M16 5v22',
+        stroke: outline,
+        'stroke-width': '5',
+        'stroke-linecap': 'round',
+      }));
+      svg.appendChild(svgEl('path', {
+        d: 'M12 5h8M12 27h8M16 5v22',
+        stroke: body,
+        'stroke-width': '2.4',
+        'stroke-linecap': 'round',
+      }));
+      return svg;
     }
     if (mode === 'pointer') {
-      return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">'
-        + '<path d="M13 5.5a2 2 0 0 1 4 0v8.2l1.2-.5a2 2 0 0 1 2.7 1.2l.4 1.1 1.1-.3a2 2 0 0 1 2.5 1.8l.4 4.8c.2 3.1-2.2 5.7-5.3 5.7h-4.6c-2.5 0-4.7-1.4-5.8-3.6l-2.6-5.2a2 2 0 0 1 3.3-2.1l2.7 2.5V5.5z" fill="' + body + '" stroke="' + outline + '" stroke-width="2.2" stroke-linejoin="round"/></svg>';
+      svg.appendChild(svgEl('path', {
+        d: 'M13 5.5a2 2 0 0 1 4 0v8.2l1.2-.5a2 2 0 0 1 2.7 1.2l.4 1.1 1.1-.3a2 2 0 0 1 2.5 1.8l.4 4.8c.2 3.1-2.2 5.7-5.3 5.7h-4.6c-2.5 0-4.7-1.4-5.8-3.6l-2.6-5.2a2 2 0 0 1 3.3-2.1l2.7 2.5V5.5z',
+        fill: body,
+        stroke: outline,
+        'stroke-width': '2.2',
+        'stroke-linejoin': 'round',
+      }));
+      return svg;
     }
     const arrowPath = preset.shape === 'original'
       ? 'M6 4 L6 25.5 L12.2 20.2 L16.2 28.2 L19.4 26.6 L15.5 18.8 L23.5 18.4 Z'
       : 'M6.8 5.2 C6.8 4.1 8.1 3.5 8.9 4.2 L23.6 16.9 C24.5 17.7 24.0 19.2 22.8 19.3 L15.9 19.8 L19.2 26.2 C19.6 27.0 19.3 28.0 18.5 28.4 L16.6 29.3 C15.8 29.7 14.8 29.4 14.4 28.6 L11.2 22.1 L8.5 25.1 C7.7 26.0 6.8 25.5 6.8 24.3 Z';
-    let extra = '';
+    svg.appendChild(svgEl('path', {
+      d: arrowPath,
+      fill: body,
+      stroke: outline,
+      'stroke-width': '2.1',
+      'stroke-linejoin': preset.shape === 'original' ? 'miter' : 'round',
+    }));
     if (mode === 'wait') {
-      extra = '<circle cx="23" cy="23" r="6" fill="' + outline + '" stroke="' + body + '" stroke-width="1.6"/>'
-        + '<circle cx="23" cy="23" r="3.2" fill="none" stroke="' + watch + '" stroke-width="2" stroke-dasharray="10 10"><animateTransform attributeName="transform" type="rotate" from="0 23 23" to="360 23 23" dur="0.9s" repeatCount="indefinite"/></circle>';
+      svg.appendChild(svgEl('circle', {
+        cx: '23',
+        cy: '23',
+        r: '6',
+        fill: outline,
+        stroke: body,
+        'stroke-width': '1.6',
+      }));
+      const spin = svgEl('circle', {
+        cx: '23',
+        cy: '23',
+        r: '3.2',
+        fill: 'none',
+        stroke: watch,
+        'stroke-width': '2',
+        'stroke-dasharray': '10 10',
+      });
+      spin.appendChild(svgEl('animateTransform', {
+        attributeName: 'transform',
+        type: 'rotate',
+        from: '0 23 23',
+        to: '360 23 23',
+        dur: '0.9s',
+        repeatCount: 'indefinite',
+      }));
+      svg.appendChild(spin);
     }
-    return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 3px 6px rgba(0,0,0,0.45));">'
-      + '<path d="' + arrowPath + '" fill="' + body + '" stroke="' + outline + '" stroke-width="2.1" stroke-linejoin="' + (preset.shape === 'original' ? 'miter' : 'round') + '"/>'
-      + extra + '</svg>';
+    return svg;
+  }
+
+  function renderCursorInto(container, styleId, mode, sizePx) {
+    if (!container) return;
+    const svg = createBibataSvgElement(styleId, mode, sizePx);
+    if (typeof container.replaceChildren === 'function') {
+      container.replaceChildren(svg);
+    } else {
+      while (container.firstChild) container.removeChild(container.firstChild);
+      container.appendChild(svg);
+    }
   }
 
   function resolveBeamColors() {
@@ -665,6 +783,8 @@
     return [ac, '#ffffff', ac, ac, '#ffffff', ac];
   }
 
+  // GPU-composited Shadow DOM CSS (ZERO @property rules — rotates via transform:rotate so
+  // Border Beam & Ambient Aura animate smoothly at 60fps across WebKit2GTK, Chromium, and Firefox!).
   function buildOverlayCss() {
     const t = overlayState.theme || {};
     const bg = t.bg || '#0a0a0b';
@@ -674,7 +794,7 @@
     const muted = t.muted || '#a1a1aa';
     const accent = t.accent || '#ea5829';
     const cols = resolveBeamColors();
-    const strength = Math.max(0, Math.min(1, Number(overlayState.beam_strength ?? 0.75)));
+    const strength = Math.max(0.1, Math.min(1, Number(overlayState.beam_strength ?? 0.75)));
     const style = String(overlayState.beam_style || 'md').toLowerCase();
     const beamActive = Boolean(overlayState.beam_enabled && overlayState.active && !overlayState.paused && style !== 'none');
     const pos = String(overlayState.floating_menu_position || 'bottom-center');
@@ -686,56 +806,88 @@
           ? 'bottom:14px;left:14px;'
           : 'bottom:14px;left:50%;transform:translateX(-50%);';
 
-    const gradRing = 'conic-gradient(from var(--zb-angle, 0deg),'
-      + cols[0] + ' 0deg,' + cols[1] + ' 60deg,' + cols[2] + ' 120deg,'
-      + cols[3] + ' 180deg,' + cols[4] + ' 240deg,' + cols[5] + ' 300deg,' + cols[0] + ' 360deg)';
-    const bw = style === 'sm' ? '2px' : style === 'orbit' ? '2.5px' : '3px';
-    const glowBlur = style === 'sm' ? '10px' : style === 'pulse-outside' ? '26px' : '18px';
-    const insetGlow = style === 'pulse-inner'
-      ? 'inset 0 0 28px 4px ' + cols[0] + ', inset 0 0 10px 1px ' + cols[1]
-      : style === 'pulse-outside'
-        ? 'inset 0 0 36px 8px ' + cols[0] + ', inset 0 0 14px 2px ' + cols[2]
-        : 'inset 0 0 ' + glowBlur + ' 2px ' + cols[0];
+    const spinGrad = style === 'orbit'
+      ? 'conic-gradient(from 0deg, transparent 0deg, ' + cols[0] + ' 32deg, ' + cols[1] + ' 54deg, transparent 88deg, transparent 180deg, ' + cols[2] + ' 212deg, ' + cols[3] + ' 234deg, transparent 268deg, transparent 360deg)'
+      : 'conic-gradient(from 0deg, ' + cols[0] + ' 0deg, ' + cols[1] + ' 58deg, ' + cols[2] + ' 118deg, ' + cols[3] + ' 180deg, ' + cols[4] + ' 242deg, ' + cols[5] + ' 302deg, ' + cols[0] + ' 360deg)';
+    const bw = style === 'sm' ? '2px' : style === 'aura' ? '3px' : style === 'orbit' ? '3px' : '3.5px';
+    const spinDur = style === 'orbit' ? '2.1s' : style === 'aura' ? '5.5s' : style === 'sm' ? '2.6s' : '3.0s';
 
-    return '@property --zb-angle { syntax: "<angle>"; initial-value: 0deg; inherits: false; }\n'
-      + '@keyframes zb-spin { from { --zb-angle: 0deg; } to { --zb-angle: 360deg; } }\n'
-      + '@keyframes zb-pulse { 0%,100% { opacity: ' + (strength * 0.45).toFixed(2) + '; } 50% { opacity: ' + strength.toFixed(2) + '; } }\n'
-      + '@keyframes zb-line { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }\n'
-      + '@keyframes zb-ripple { 0% { transform: translate(-50%,-50%) scale(0.25); opacity: 0.9; } 100% { transform: translate(-50%,-50%) scale(2.4); opacity: 0; } }\n'
+    let beamRules = '';
+    if (style === 'md' || style === 'sm' || style === 'orbit' || style === 'aura') {
+      const auraBlur = style === 'aura' ? '28px' : style === 'sm' ? '10px' : '18px';
+      const auraSpread = style === 'aura' ? '6px' : style === 'sm' ? '1px' : '3px';
+      const auraOp = style === 'aura' ? (strength * 0.85).toFixed(2) : (strength * 0.48).toFixed(2);
+      const auraEdgeOp = style === 'aura' ? (strength * 0.42).toFixed(2) : (strength * 0.2).toFixed(2);
+      beamRules = ''
+        + '.zb-beam-ring { position:fixed; inset:0; padding:' + bw + '; overflow:hidden;'
+        + ' -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);'
+        + ' -webkit-mask-composite: xor; mask-composite: exclude; }\n'
+        + '.zb-beam-spinner { position:absolute; left:50%; top:50%; width:220vmax; height:220vmax;'
+        + ' background:' + spinGrad + '; will-change:transform;'
+        + ' animation: zb-spin-tf ' + spinDur + ' linear infinite; }\n'
+        + '.zb-beam-aura { position:fixed; inset:0; pointer-events:none;'
+        + ' box-shadow: inset 0 0 ' + auraBlur + ' ' + auraSpread + ' ' + cols[0] + ', inset 0 0 8px 1px ' + cols[1] + ';'
+        + ' opacity:' + auraOp + '; animation: zb-breathe 3.2s ease-in-out infinite; }\n'
+        + (style === 'aura'
+          ? '.zb-beam-aura::before { content:""; position:fixed; inset:-4px; pointer-events:none;'
+            + ' background: radial-gradient(ellipse 46% 14% at 50% 0%, ' + cols[0] + ', transparent 72%),'
+            + ' radial-gradient(ellipse 46% 14% at 50% 100%, ' + cols[2] + ', transparent 72%),'
+            + ' radial-gradient(ellipse 12% 46% at 0% 50%, ' + cols[1] + ', transparent 72%),'
+            + ' radial-gradient(ellipse 12% 46% at 100% 50%, ' + cols[4] + ', transparent 72%);'
+            + ' opacity:' + auraEdgeOp + '; animation: zb-aura-shift 4.4s ease-in-out infinite; }\n'
+          : '');
+    } else if (style === 'line') {
+      beamRules = ''
+        + '.zb-beam-ring { position:fixed; left:0; right:0; bottom:0; height:4px; overflow:hidden; }\n'
+        + '.zb-beam-spinner { position:absolute; inset:0; width:200%; left:-50%;'
+        + ' background:linear-gradient(90deg, transparent 0%, ' + cols[0] + ' 20%, ' + cols[1] + ' 50%, ' + cols[2] + ' 80%, transparent 100%);'
+        + ' animation:zb-slide-x 2.2s linear infinite; }\n'
+        + '.zb-beam-aura { position:fixed; left:0; right:0; bottom:0; height:22px; pointer-events:none;'
+        + ' background:linear-gradient(to top, ' + cols[0] + ', transparent); opacity:' + (strength * 0.45).toFixed(2) + '; animation:zb-breathe 2.4s ease-in-out infinite; }\n';
+    } else if (style === 'pulse-inner' || style === 'pulse-outside') {
+      const blur = style === 'pulse-outside' ? '38px' : '24px';
+      const spread = style === 'pulse-outside' ? '9px' : '4px';
+      beamRules = ''
+        + '.zb-beam-ring { position:fixed; inset:0; border:3px solid ' + cols[0] + '; box-shadow:inset 0 0 ' + blur + ' ' + spread + ' ' + cols[0] + ', inset 0 0 12px 1px ' + cols[1] + ';'
+        + ' animation:zb-breathe 2.2s ease-in-out infinite; }\n'
+        + '.zb-beam-spinner { display:none; }\n'
+        + '.zb-beam-aura { display:none; }\n';
+    } else if (style === 'corners') {
+      beamRules = ''
+        + '.zb-beam-ring { position:fixed; inset:6px; background:'
+        + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') left top/32px 3px no-repeat,'
+        + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') left top/3px 32px no-repeat,'
+        + 'linear-gradient(' + cols[1] + ',' + cols[1] + ') right top/32px 3px no-repeat,'
+        + 'linear-gradient(' + cols[1] + ',' + cols[1] + ') right top/3px 32px no-repeat,'
+        + 'linear-gradient(' + cols[2] + ',' + cols[2] + ') left bottom/32px 3px no-repeat,'
+        + 'linear-gradient(' + cols[2] + ',' + cols[2] + ') left bottom/3px 32px no-repeat,'
+        + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') right bottom/32px 3px no-repeat,'
+        + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') right bottom/3px 32px no-repeat;'
+        + ' filter:drop-shadow(0 0 8px ' + cols[0] + '); animation:zb-breathe 2s ease-in-out infinite; }\n'
+        + '.zb-beam-spinner { display:none; }\n'
+        + '.zb-beam-aura { display:none; }\n';
+    }
+
+    return ''
+      + '@keyframes zb-spin-tf { from { transform: translate(-50%,-50%) rotate(0deg); } to { transform: translate(-50%,-50%) rotate(360deg); } }\n'
+      + '@keyframes zb-slide-x { 0% { transform: translateX(-25%); } 100% { transform: translateX(25%); } }\n'
+      + '@keyframes zb-breathe { 0%,100% { opacity: ' + (strength * 0.42).toFixed(2) + '; } 50% { opacity: ' + strength.toFixed(2) + '; } }\n'
+      + '@keyframes zb-aura-shift { 0%,100% { transform: scale(1); filter: hue-rotate(0deg); } 50% { transform: scale(1.015); filter: hue-rotate(14deg); } }\n'
+      + '@keyframes zb-ripple { 0% { transform: translate(-50%,-50%) scale(0.25); opacity: 0.92; } 100% { transform: translate(-50%,-50%) scale(2.6); opacity: 0; } }\n'
       + '@keyframes zb-dot { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }\n'
       + '.zb-root { position:fixed; inset:0; pointer-events:none; z-index:2147483646; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; }\n'
-      + '.zb-beam { position:fixed; inset:0; pointer-events:none; opacity:' + (beamActive ? strength.toFixed(2) : '0') + '; transition:opacity 260ms ease; }\n'
-      + (style === 'md' || style === 'sm' || style === 'orbit'
-        ? '.zb-beam::before { content:""; position:absolute; inset:0; padding:' + bw + '; background:' + gradRing + ';'
-          + ' -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;'
-          + ' animation: zb-spin ' + (style === 'orbit' ? '1.8s' : '2.2s') + ' linear infinite; }\n'
-          + '.zb-beam::after { content:""; position:absolute; inset:0; box-shadow:' + insetGlow + '; opacity:0.42; pointer-events:none; }\n'
-        : style === 'line'
-          ? '.zb-beam::before { content:""; position:absolute; left:0; right:0; bottom:0; height:3px;'
-            + ' background:linear-gradient(90deg, transparent 0%, ' + cols[0] + ' 20%, ' + cols[1] + ' 50%, ' + cols[2] + ' 80%, transparent 100%);'
-            + ' background-size:200% 100%; animation:zb-line 2.2s linear infinite; box-shadow:0 0 18px 2px ' + cols[0] + '; }\n'
-          : style === 'pulse-inner' || style === 'pulse-outside'
-            ? '.zb-beam::before { content:""; position:absolute; inset:0; border:' + bw + ' solid ' + cols[0] + '; box-shadow:' + insetGlow + '; animation:zb-pulse 2.2s ease-in-out infinite; }\n'
-            : style === 'corners'
-              ? '.zb-beam::before { content:""; position:absolute; inset:6px; background:'
-                + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') left top/28px 3px no-repeat,'
-                + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') left top/3px 28px no-repeat,'
-                + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') right top/28px 3px no-repeat,'
-                + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') right top/3px 28px no-repeat,'
-                + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') left bottom/28px 3px no-repeat,'
-                + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') left bottom/3px 28px no-repeat,'
-                + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') right bottom/28px 3px no-repeat,'
-                + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') right bottom/3px 28px no-repeat;'
-                + ' filter:drop-shadow(0 0 8px ' + cols[0] + '); animation:zb-pulse 2s ease-in-out infinite; }\n'
-              : '')
-      + '.zb-cursor-wrap { position:fixed; left:0; top:0; pointer-events:none; will-change:transform; transition:transform 260ms cubic-bezier(0.22,1,0.36,1), opacity 220ms ease; opacity:0; z-index:2147483647; }\n'
+      + '.zb-beam { position:fixed; inset:0; pointer-events:none; opacity:' + (beamActive ? strength.toFixed(2) : '0') + '; transition:opacity 240ms ease; }\n'
+      + beamRules
+      + '.zb-cursor-wrap { position:fixed; left:-4px; top:-3px; pointer-events:none; will-change:transform; transition:transform 260ms cubic-bezier(0.22,1,0.36,1), opacity 220ms ease; opacity:0; z-index:2147483647; }\n'
       + '.zb-cursor-wrap.visible { opacity:1; }\n'
-      + '.zb-cursor-tag { position:absolute; left:22px; top:18px; white-space:nowrap; background:' + bg + '; color:' + text + ';'
+      + '.zb-cursor-svg { transition:transform 110ms ease; transform-origin:4px 4px; }\n'
+      + '.zb-cursor-wrap.clicking .zb-cursor-svg { transform:scale(0.84); }\n'
+      + '.zb-cursor-tag { position:absolute; left:24px; top:20px; white-space:nowrap; background:' + bg + '; color:' + text + ';'
       + ' border:1px solid ' + accent + '; border-radius:999px; padding:2px 8px; font:600 10.5px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;'
       + ' box-shadow:0 4px 14px rgba(0,0,0,0.45); opacity:0; transition:opacity 180ms ease; }\n'
       + '.zb-cursor-tag.show { opacity:1; }\n'
       + '.zb-ripple { position:fixed; width:18px; height:18px; border-radius:999px; border:2px solid ' + accent + ';'
-      + ' box-shadow:0 0 12px ' + accent + '; pointer-events:none; animation:zb-ripple 440ms cubic-bezier(0.2,0.8,0.2,1) forwards; }\n'
+      + ' box-shadow:0 0 14px ' + accent + '; pointer-events:none; animation:zb-ripple 440ms cubic-bezier(0.2,0.8,0.2,1) forwards; }\n'
       + '.zb-menu { position:fixed; ' + posCss + ' pointer-events:auto; display:flex; align-items:center; gap:6px;'
       + ' background:' + bg + '; color:' + text + '; border:1px solid ' + border + '; border-radius:999px;'
       + ' padding:5px 10px; box-shadow:0 10px 30px rgba(0,0,0,0.52); font-size:11.5px; backdrop-filter:blur(10px);'
@@ -754,163 +906,191 @@
   }
 
   function ensureOverlay() {
-    if (!document.documentElement) return null;
-    if (overlayHost && overlayHost.isConnected && overlayEls) return overlayEls;
-    const prev = document.getElementById('__zbrowser_overlay_host');
-    if (prev) prev.remove();
-    overlayHost = document.createElement('div');
-    overlayHost.id = '__zbrowser_overlay_host';
-    overlayHost.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
-    overlayShadow = overlayHost.attachShadow({ mode: 'open' });
+    try {
+      if (!document.documentElement) return null;
+      if (overlayHost && overlayHost.isConnected && overlayEls) return overlayEls;
+      const prev = document.getElementById('__zbrowser_overlay_host');
+      if (prev) prev.remove();
+      overlayHost = document.createElement('div');
+      overlayHost.id = '__zbrowser_overlay_host';
+      overlayHost.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+      overlayShadow = overlayHost.attachShadow({ mode: 'open' });
 
-    const styleEl = document.createElement('style');
-    styleEl.textContent = buildOverlayCss();
-    const root = document.createElement('div');
-    root.className = 'zb-root';
+      const styleEl = document.createElement('style');
+      styleEl.textContent = buildOverlayCss();
+      const root = document.createElement('div');
+      root.className = 'zb-root';
 
-    const beam = document.createElement('div');
-    beam.className = 'zb-beam';
+      const beam = document.createElement('div');
+      beam.className = 'zb-beam';
+      const beamRing = document.createElement('div');
+      beamRing.className = 'zb-beam-ring';
+      const beamSpinner = document.createElement('div');
+      beamSpinner.className = 'zb-beam-spinner';
+      beamRing.appendChild(beamSpinner);
+      const beamAura = document.createElement('div');
+      beamAura.className = 'zb-beam-aura';
+      beam.appendChild(beamRing);
+      beam.appendChild(beamAura);
 
-    const cursorWrap = document.createElement('div');
-    cursorWrap.className = 'zb-cursor-wrap';
-    cursorWrap.style.transform = 'translate3d(' + overlayState.cursorX + 'px,' + overlayState.cursorY + 'px,0)';
-    const cursorSvg = document.createElement('div');
-    cursorSvg.innerHTML = buildBibataSvg(overlayState.cursor_style, overlayState.cursorMode, overlayState.cursor_size_px);
-    const cursorTag = document.createElement('div');
-    cursorTag.className = 'zb-cursor-tag';
-    cursorWrap.appendChild(cursorSvg);
-    cursorWrap.appendChild(cursorTag);
+      const cursorWrap = document.createElement('div');
+      cursorWrap.className = 'zb-cursor-wrap';
+      cursorWrap.style.transform = 'translate3d(' + overlayState.cursorX + 'px,' + overlayState.cursorY + 'px,0)';
+      const cursorSvg = document.createElement('div');
+      cursorSvg.className = 'zb-cursor-svg';
+      renderCursorInto(cursorSvg, overlayState.cursor_style, overlayState.cursorMode, overlayState.cursor_size_px);
+      const cursorTag = document.createElement('div');
+      cursorTag.className = 'zb-cursor-tag';
+      cursorWrap.appendChild(cursorSvg);
+      cursorWrap.appendChild(cursorTag);
 
-    const menu = document.createElement('div');
-    menu.className = 'zb-menu' + ((!overlayState.floating_menu_enabled || overlayState.menuHidden) ? ' hidden' : '');
-    const dot = document.createElement('span');
-    dot.className = 'zb-dot' + (overlayState.paused ? ' paused' : '');
-    const status = document.createElement('span');
-    status.className = 'zb-status';
-    status.textContent = overlayState.lastStatus || 'Zenko Active';
-    const sep = document.createElement('span');
-    sep.className = 'zb-sep';
-    const pauseBtn = document.createElement('button');
-    pauseBtn.type = 'button';
-    pauseBtn.className = 'zb-btn' + (overlayState.paused ? ' active' : '');
-    pauseBtn.textContent = overlayState.paused ? 'Resume' : 'Pause';
-    pauseBtn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      overlayState.paused = !overlayState.paused;
-      window.__zbrowser_takeover = overlayState.paused;
-      syncOverlayVisuals();
-    });
-    const marksBtn = document.createElement('button');
-    marksBtn.type = 'button';
-    marksBtn.className = 'zb-btn' + (overlayState.marksOn ? ' active' : '');
-    marksBtn.textContent = 'Page Agent';
-    marksBtn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      overlayState.marksOn = !overlayState.marksOn;
-      pageAgentHighlight(overlayState.marksOn);
-      syncOverlayVisuals();
-    });
-    const hideBtn = document.createElement('button');
-    hideBtn.type = 'button';
-    hideBtn.className = 'zb-btn zb-btn-x';
-    hideBtn.textContent = '×';
-    hideBtn.title = 'Hide floating bar';
-    hideBtn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      overlayState.menuHidden = true;
-      syncOverlayVisuals();
-    });
+      const menu = document.createElement('div');
+      menu.className = 'zb-menu' + ((!overlayState.floating_menu_enabled || overlayState.menuHidden) ? ' hidden' : '');
+      const dot = document.createElement('span');
+      dot.className = 'zb-dot' + (overlayState.paused ? ' paused' : '');
+      const status = document.createElement('span');
+      status.className = 'zb-status';
+      status.textContent = overlayState.lastStatus || 'Zenko Active';
+      const sep = document.createElement('span');
+      sep.className = 'zb-sep';
+      const pauseBtn = document.createElement('button');
+      pauseBtn.type = 'button';
+      pauseBtn.className = 'zb-btn' + (overlayState.paused ? ' active' : '');
+      pauseBtn.textContent = overlayState.paused ? 'Resume' : 'Pause';
+      pauseBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        overlayState.paused = !overlayState.paused;
+        window.__zbrowser_takeover = overlayState.paused;
+        syncOverlayVisuals();
+      });
+      const marksBtn = document.createElement('button');
+      marksBtn.type = 'button';
+      marksBtn.className = 'zb-btn' + (overlayState.marksOn ? ' active' : '');
+      marksBtn.textContent = 'Page Agent';
+      marksBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        overlayState.marksOn = !overlayState.marksOn;
+        pageAgentHighlight(overlayState.marksOn);
+        syncOverlayVisuals();
+      });
+      const hideBtn = document.createElement('button');
+      hideBtn.type = 'button';
+      hideBtn.className = 'zb-btn zb-btn-x';
+      hideBtn.textContent = '×';
+      hideBtn.title = 'Hide floating bar';
+      hideBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        overlayState.menuHidden = true;
+        syncOverlayVisuals();
+      });
 
-    menu.appendChild(dot);
-    menu.appendChild(status);
-    menu.appendChild(sep);
-    menu.appendChild(pauseBtn);
-    menu.appendChild(marksBtn);
-    menu.appendChild(hideBtn);
+      menu.appendChild(dot);
+      menu.appendChild(status);
+      menu.appendChild(sep);
+      menu.appendChild(pauseBtn);
+      menu.appendChild(marksBtn);
+      menu.appendChild(hideBtn);
 
-    root.appendChild(beam);
-    root.appendChild(cursorWrap);
-    root.appendChild(menu);
-    overlayShadow.appendChild(styleEl);
-    overlayShadow.appendChild(root);
-    document.documentElement.appendChild(overlayHost);
+      root.appendChild(beam);
+      root.appendChild(cursorWrap);
+      root.appendChild(menu);
+      overlayShadow.appendChild(styleEl);
+      overlayShadow.appendChild(root);
+      document.documentElement.appendChild(overlayHost);
 
-    overlayEls = { styleEl, root, beam, cursorWrap, cursorSvg, cursorTag, menu, dot, status, pauseBtn, marksBtn };
-    return overlayEls;
+      overlayEls = { styleEl, root, beam, cursorWrap, cursorSvg, cursorTag, menu, dot, status, pauseBtn, marksBtn };
+      return overlayEls;
+    } catch (_) {
+      return null;
+    }
   }
 
   function syncOverlayVisuals() {
-    const els = ensureOverlay();
-    if (!els) return;
-    els.styleEl.textContent = buildOverlayCss();
-    els.cursorSvg.innerHTML = buildBibataSvg(overlayState.cursor_style, overlayState.cursorMode, overlayState.cursor_size_px);
-    const showMenu = Boolean(overlayState.floating_menu_enabled && overlayState.active && !overlayState.menuHidden);
-    els.menu.className = 'zb-menu' + (showMenu ? '' : ' hidden');
-    els.dot.className = 'zb-dot' + (overlayState.paused ? ' paused' : '');
-    els.status.textContent = overlayState.paused ? 'Human Control' : (overlayState.lastStatus || 'Zenko Active');
-    els.pauseBtn.className = 'zb-btn' + (overlayState.paused ? ' active' : '');
-    els.pauseBtn.textContent = overlayState.paused ? 'Resume' : 'Pause';
-    els.marksBtn.className = 'zb-btn' + (overlayState.marksOn ? ' active' : '');
-    if (!overlayState.cursor_enabled || !overlayState.active || overlayState.paused) {
-      els.cursorWrap.classList.remove('visible');
-    }
-    if (overlayHost) {
-      overlayHost.style.display = overlayHiddenForCapture ? 'none' : '';
-    }
+    try {
+      const els = ensureOverlay();
+      if (!els) return;
+      els.styleEl.textContent = buildOverlayCss();
+      renderCursorInto(els.cursorSvg, overlayState.cursor_style, overlayState.cursorMode, overlayState.cursor_size_px);
+      const showMenu = Boolean(overlayState.floating_menu_enabled && overlayState.active && !overlayState.menuHidden);
+      els.menu.className = 'zb-menu' + (showMenu ? '' : ' hidden');
+      els.dot.className = 'zb-dot' + (overlayState.paused ? ' paused' : '');
+      els.status.textContent = overlayState.paused ? 'Human Control' : (overlayState.lastStatus || 'Zenko Active');
+      els.pauseBtn.className = 'zb-btn' + (overlayState.paused ? ' active' : '');
+      els.pauseBtn.textContent = overlayState.paused ? 'Resume' : 'Pause';
+      els.marksBtn.className = 'zb-btn' + (overlayState.marksOn ? ' active' : '');
+      if (overlayState.cursor_enabled && overlayState.active && !overlayState.paused) {
+        els.cursorWrap.classList.add('visible');
+      } else {
+        els.cursorWrap.classList.remove('visible');
+      }
+      if (overlayHost) {
+        overlayHost.style.display = overlayHiddenForCapture ? 'none' : '';
+      }
+    } catch (_) {}
   }
 
   function configureOverlay(cfg = {}) {
-    if (cfg && typeof cfg === 'object') {
-      const keys = [
-        'beam_enabled', 'beam_style', 'beam_color_variant', 'beam_strength',
-        'cursor_enabled', 'cursor_style', 'cursor_size_px',
-        'floating_menu_enabled', 'floating_menu_position', 'page_agent_hud',
-      ];
-      for (const k of keys) {
-        if (cfg[k] !== undefined) overlayState[k] = cfg[k];
+    try {
+      if (cfg && typeof cfg === 'object') {
+        const keys = [
+          'beam_enabled', 'beam_style', 'beam_color_variant', 'beam_strength',
+          'cursor_enabled', 'cursor_style', 'cursor_size_px',
+          'floating_menu_enabled', 'floating_menu_position', 'page_agent_hud',
+        ];
+        for (const k of keys) {
+          if (cfg[k] !== undefined) overlayState[k] = cfg[k];
+        }
+        if (cfg.theme && typeof cfg.theme === 'object') {
+          overlayState.theme = { ...overlayState.theme, ...cfg.theme };
+        }
+        if (typeof cfg.paused === 'boolean') {
+          overlayState.paused = cfg.paused;
+          window.__zbrowser_takeover = cfg.paused;
+        }
+        if (typeof cfg.active === 'boolean') overlayState.active = cfg.active;
       }
-      if (cfg.theme && typeof cfg.theme === 'object') {
-        overlayState.theme = { ...overlayState.theme, ...cfg.theme };
-      }
-      if (typeof cfg.active === 'boolean') overlayState.active = cfg.active;
-    }
-    if (overlayState.active) syncOverlayVisuals();
+      if (overlayState.active) syncOverlayVisuals();
+    } catch (_) {}
     return { ok: true, overlay: overlayState };
   }
 
   async function glideCursorTo(x, y, opts = {}) {
-    const gui = opts.gui !== false && overlayState.active;
-    if (!gui || !overlayState.cursor_enabled || overlayState.paused) return;
-    const els = ensureOverlay();
-    if (!els) return;
-    const nx = Math.max(2, Math.min((window.innerWidth || 1280) - 4, Math.round(x)));
-    const ny = Math.max(2, Math.min((window.innerHeight || 840) - 4, Math.round(y)));
-    const mode = opts.mode || 'default';
-    if (mode !== overlayState.cursorMode) {
-      overlayState.cursorMode = mode;
-      els.cursorSvg.innerHTML = buildBibataSvg(overlayState.cursor_style, mode, overlayState.cursor_size_px);
-    }
-    overlayState.cursorX = nx;
-    overlayState.cursorY = ny;
-    els.cursorWrap.classList.add('visible');
-    els.cursorWrap.style.transform = 'translate3d(' + nx + 'px,' + ny + 'px,0)';
-    if (opts.label && overlayState.page_agent_hud) {
-      els.cursorTag.textContent = cleanText(opts.label, 34);
-      els.cursorTag.classList.add('show');
-      if (cursorBadgeTimer) clearTimeout(cursorBadgeTimer);
-      cursorBadgeTimer = setTimeout(() => {
-        if (els.cursorTag) els.cursorTag.classList.remove('show');
-      }, 1500);
-    }
-    await settle(opts.fast ? 90 : 190);
-    if (opts.ripple) {
-      const rip = document.createElement('div');
-      rip.className = 'zb-ripple';
-      rip.style.left = nx + 'px';
-      rip.style.top = ny + 'px';
-      els.root.appendChild(rip);
-      setTimeout(() => rip.remove(), 480);
-    }
+    try {
+      const gui = opts.gui !== false && overlayState.active;
+      if (!gui || !overlayState.cursor_enabled || overlayState.paused) return;
+      const els = ensureOverlay();
+      if (!els) return;
+      const nx = Math.max(2, Math.min((window.innerWidth || 1280) - 4, Math.round(x)));
+      const ny = Math.max(2, Math.min((window.innerHeight || 840) - 4, Math.round(y)));
+      const mode = opts.mode || 'default';
+      if (mode !== overlayState.cursorMode) {
+        overlayState.cursorMode = mode;
+        renderCursorInto(els.cursorSvg, overlayState.cursor_style, mode, overlayState.cursor_size_px);
+      }
+      overlayState.cursorX = nx;
+      overlayState.cursorY = ny;
+      els.cursorWrap.classList.add('visible');
+      els.cursorWrap.style.transform = 'translate3d(' + nx + 'px,' + ny + 'px,0)';
+      if (opts.label && overlayState.page_agent_hud) {
+        els.cursorTag.textContent = cleanText(opts.label, 34);
+        els.cursorTag.classList.add('show');
+        if (cursorBadgeTimer) clearTimeout(cursorBadgeTimer);
+        cursorBadgeTimer = setTimeout(() => {
+          if (els.cursorTag) els.cursorTag.classList.remove('show');
+        }, 1500);
+      }
+      await settle(opts.fast ? 95 : 195);
+      if (opts.ripple) {
+        els.cursorWrap.classList.add('clicking');
+        setTimeout(() => els.cursorWrap.classList.remove('clicking'), 150);
+        const rip = document.createElement('div');
+        rip.className = 'zb-ripple';
+        rip.style.left = nx + 'px';
+        rip.style.top = ny + 'px';
+        els.root.appendChild(rip);
+        setTimeout(() => rip.remove(), 480);
+      }
+    } catch (_) {}
   }
 
   function pulseHighlight(el, gui) {
@@ -2341,7 +2521,7 @@
   }
 
   window.__zbrowser = {
-    __v: 6,
+    __v: 7,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,

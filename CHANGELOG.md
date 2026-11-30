@@ -4,6 +4,37 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.76] - 2026-11-30
+
+Completed **Phase 14 (Zenko Browser Reliability & Parity Overhaul: TrustedHTML CSP Fix, Wayland/GTK3 CSD Click Precision, GPU Border Beam & Ambient Aura, Media/Video Playback & GUI Memory Headroom, and Theme Studio Zenko Browser Customization)** — resolving every root cause audited from live GUI session `01M8PQKCFYNP6TR7F47C7W73D6` so Zenko's native `zenko-webkit` browser matches or beats Chromium on complex modern sites (YouTube, Google, strict Trusted Types apps) with zero overlay breakage, pixel-accurate GUI clicks, smooth GPU aura/beam visuals, working video rendering, and full Theme Studio customization.
+
+### Fixed
+- **Strict `TrustedHTML` CSP Crash on YouTube & Modern Web Apps (`crates/zenko-browser/src/bridge.js`, `__v: 7`):**
+  - Replaced every `.innerHTML` assignment in `bridge.js` (0 remaining) with pure `document.createElementNS('http://www.w3.org/2000/svg', ...)` + `replaceChildren` (`createBibataSvgElement`) and defensive `try/catch` guards around overlay rendering.
+  - Eliminated `TypeError: This assignment requires a TrustedHTML` that previously broke `fill_form`, `type`, Border Beam, Bibata Cursor, and Floating Menu mounting on YouTube and strict Trusted Types CSP pages.
+- **Wayland / GTK3 CSD `GtkHeaderBar` GUI Click Offset (`crates/zenko-webkit/src/{ffi,engine}.rs`):**
+  - Added `widget_to_gdk_window_coords` (`gtk_widget_get_has_window`, `gtk_widget_get_toplevel`, `gtk_widget_translate_coordinates`, `gtk_widget_get_allocation`, `gdk_window_get_origin`) plus monotonic `gdk_event_timestamp_ms()` across `synthesize_gdk_motion`, `synthesize_gdk_click`, and `synthesize_gdk_drag`.
+  - Fixed ~60px vertical click drift in GTK3 `--mode gui` windows with `GtkHeaderBar` CSD (where clicking `@e22` previously hit elements above it), verified end-to-end against real `zenko-webkit --mode gui`.
+- **Frozen Border Beam Animation in Shadow DOM & Bibata Cursor Polish (`crates/zenko-browser/src/bridge.js`):**
+  - Replaced CSS `@property --zb-angle` inside Shadow DOM (ignored by CSS spec in WebKit2GTK and Chromium) with GPU-composited `transform: translate(-50%,-50%) rotate(...)` keyframes so `md`, `sm`, `line`, `orbit`, `pulse-inner`, `pulse-outside`, `corners`, and the new `aura` styles animate smoothly across all engines.
+  - Aligned the `ful1e5/Bibata_Cursor` pointer hotspot (`left:-4px;top:-3px`), added tactile click-press dip (`scale(0.84)`), and ensured immediate GUI visibility on `syncOverlayVisuals`.
+- **Blank White `<video>` & GUI Memory Starvation on WebKit2GTK (`crates/zenko-core/src/constants.rs`, `crates/zenko-webkit/src/{ffi,engine}.rs`, `crates/zenko-browser/src/webkit.rs`):**
+  - Separated GUI memory headroom (`ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB = 640`, `ZBROWSER_WEBKIT_GUI_ENV`) from headless RAM diet (`192 MB`) so heavy media pages don't thrash or drop frames in GUI mode.
+  - Defaulted `WEBKIT_DISABLE_DMABUF_RENDERER=1` for Linux GUI `zenko-webkit` (unless overridden by user env), enabled MediaSource/WebGL/WebAudio/EncryptedMedia/SmoothScrolling via `WebKitSettings`, and matched `webkit_web_view_set_background_color` to active theme `bg` to prevent white flashes.
+- **WebKit Parity & Agent Tool Loop Polish (`crates/zenko-browser/src/{backend,webkit,lib}.rs`, `crates/zenko-webkit/src/engine.rs`, `crates/zenko-runtime/src/tool_router.rs`):**
+  - Added `set_overlay` RPC + `on_view_load_overlay_sync` so Border Beam, Bibata Cursor, and Floating Menu automatically re-inject and survive full page navigations, plus synced `human_takeover_toggled` events back to `WebKitBackend`.
+  - Fixed `ensure_visual_backend(require_pdf=true)` omitting `ZBROWSER_BACKEND_ID_WEBKIT`, avoided double-submit in `dispatch_key("Enter")`, added 1-line automatic media/ad/skip telemetry to `snapshotTree` headers, and limited `Expected params for ...` hints in `tool_router.rs` strictly to argument-validation errors.
+
+### Added
+- **Ambient Aura Border Style & Customizable Zenko Browser Chrome (`crates/zenko-core/src/{constants,types,config,registry}.rs`, `crates/zenko-webkit/src/{main,chrome}.rs`):**
+  - Added **Ambient Aura** (`aura`) soft breathing multi-edge border glow alongside existing Libraries.dev Border Beam presets.
+  - Added customizable Zenko Browser Top Bar styles (`minimal`, `compact`, `stealth`) and Window Control styles (`minimal_glyphs`, `macos_dots`, `pill_icons`) wired through `--theme-chrome` / `--theme-controls` and live `set_theme` updates, strictly honoring Zenko's 60/30/10 theme palette.
+- **Zenko Browser Live Customization in Theme Studio + 2-Way Settings Sync (`crates/zenko-core/src/{ui,studio_schema}.rs`, `crates/zenko-webui/src/api/{ui_models,mcp_lsp}.rs`, `webui/src/lib/{types,api}.ts`, `webui/src/components/views/{AppearanceStudio,BrowserOverlayStudio,StudioPreviews,SetupView}.tsx`):**
+  - Added a dedicated **Zenko Browser** category (`Top Bar & Chrome`, `Border Beam & Ambient Aura`, `Bibata Cursor & HUD`) right inside **Theme Studio (`AppearanceStudio`)** with an interactive live gliding-cursor & beam/aura preview (`ZenkoBrowserLivePreview`) and inline Bibata SVG previews on cursor cards.
+  - Wired bidirectional live persistence between Theme Studio (`PUT /api/ui/customization`, `POST /api/ui/profiles/:id/activate`), Settings -> Browser (`PUT /api/browser/config`), `zenko.toml`, and running `zenko-webkit` windows.
+- **Phase 14 Live E2E Regression Test (`crates/zenko-browser/src/lib.rs`):**
+  - Added `live_phase14_webkit_trusted_html_and_gui_headerbar_click_precision_e2e` proving zero `TrustedHTML` errors under `Content-Security-Policy: require-trusted-types-for 'script'`, live GPU Ambient Aura + Bibata Cursor mounting, and pixel-accurate GTK3 `--mode gui` `GtkHeaderBar` click delivery.
+
 ## [0.0.75] - 2026-11-30
 
 Completed **Phase 13 (Themed Zenko Browser Chrome, Full Chrome-Parity WebKit Controls & DevTools, Animated Border Beam + Bibata Cursor + Floating Menu, First-Class Page Agent, Multimodal Browser Sight, and Session `01M8PG5VVKDKETMC232GANR06Y` Bug Fixes)** — upgrading Zenko's native `zenko-webkit` browser to match Chromium's full interactive/debug control set, adding customizable live viewport overlays, giving agents true visual + structured browser sight, and fixing form/key focus bugs found during live YouTube GUI testing.

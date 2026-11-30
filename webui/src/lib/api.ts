@@ -97,6 +97,20 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     show_logs: false,
     show_faq: false,
   },
+  browser: {
+    chrome_style: 'minimal',
+    window_controls: 'minimal_glyphs',
+    beam_enabled: true,
+    beam_style: 'md',
+    beam_color_variant: 'theme_accent',
+    beam_strength: 0.75,
+    cursor_enabled: true,
+    cursor_style: 'bibata_modern_classic',
+    cursor_size_px: 26,
+    floating_menu_enabled: true,
+    floating_menu_position: 'bottom-center',
+    page_agent_hud: true,
+  },
 }
 
 export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization {
@@ -136,6 +150,7 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
       right_menubar: { ...DEFAULT_COMPONENT_SLOTS.right_menubar, ...(c?.right_menubar || {}) },
       chat_page: { ...DEFAULT_COMPONENT_SLOTS.chat_page, ...(c?.chat_page || {}) },
       dashboard: { ...DEFAULT_COMPONENT_SLOTS.dashboard!, ...(c?.dashboard || {}) },
+      browser: { ...DEFAULT_COMPONENT_SLOTS.browser!, ...(c?.browser || {}) },
     },
   }
 }

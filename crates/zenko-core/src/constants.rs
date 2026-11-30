@@ -464,11 +464,15 @@ pub const ZCRAWL_MAX_SITEMAP_BYTES: usize = 512 * 1024;
 pub const ZCRAWL_MAX_SITEMAP_URLS: usize = 200;
 pub const ZCRAWL_MAX_SITEMAP_CHILDREN: usize = 4;
 pub const ZBROWSER_WEBKIT_RAM_LIMIT_MB: u32 = 192;
+pub const ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB: u32 = 640;
 pub const ZBROWSER_WEBKIT_RAM_DIET_ENV: &[(&str, &str)] = &[
     ("JavaScriptCoreUseBMalloc", "0"),
     ("MALLOC_ARENA_MAX", "2"),
     ("JSC_forceRAMSize", "134217728"),
     ("G_SLICE", "always-malloc"),
+];
+pub const ZBROWSER_WEBKIT_GUI_ENV: &[(&str, &str)] = &[
+    ("MALLOC_ARENA_MAX", "2"),
 ];
 pub const ZSEARCH_DDG_LITE_URL: &str = "https://lite.duckduckgo.com/lite/";
 pub const ZSEARCH_GITHUB_RAW_BASE: &str = "https://raw.githubusercontent.com";
@@ -988,7 +992,9 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "devtools",
     "close",
 ];
-pub const ZBROWSER_BRIDGE_VERSION: u32 = 6;
+pub const ZBROWSER_BRIDGE_VERSION: u32 = 7;
+pub const ZBROWSER_DEFAULT_CHROME_STYLE: &str = "minimal";
+pub const ZBROWSER_DEFAULT_WINDOW_CONTROLS: &str = "minimal_glyphs";
 pub const ZBROWSER_DEFAULT_BEAM_STYLE: &str = "md";
 pub const ZBROWSER_DEFAULT_BEAM_COLOR: &str = "theme_accent";
 pub const ZBROWSER_DEFAULT_BEAM_STRENGTH: f32 = 0.75;

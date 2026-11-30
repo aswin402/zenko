@@ -892,12 +892,18 @@ fn default_zsearch_default_category() -> String {
     ZSEARCH_DEFAULT_CATEGORY.to_string()
 }
 
-/// In-viewport agent overlay customization (Border Beam, Bibata Cursor, Floating Menu, Page-Agent HUD).
+/// In-viewport agent overlay & native chrome customization (Top Bar, Border Beam/Aura, Bibata Cursor, Floating Menu, Page-Agent HUD).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserOverlayConfig {
+    /// `minimal` | `compact` | `stealth`
+    #[serde(default = "default_chrome_style")]
+    pub chrome_style: String,
+    /// `minimal_glyphs` | `macos_dots` | `pill_icons`
+    #[serde(default = "default_window_controls")]
+    pub window_controls: String,
     #[serde(default = "default_true")]
     pub beam_enabled: bool,
-    /// `md` | `sm` | `line` | `pulse-inner` | `pulse-outside` | `orbit` | `corners` | `none`
+    /// `md` | `aura` | `sm` | `line` | `pulse-inner` | `pulse-outside` | `orbit` | `corners` | `none`
     #[serde(default = "default_beam_style")]
     pub beam_style: String,
     /// `theme_accent` | `colorful` | `mono` | `ocean` | `sunset` | `forest` | `candy` | `ice` | `gold`
@@ -925,6 +931,8 @@ pub struct BrowserOverlayConfig {
 impl Default for BrowserOverlayConfig {
     fn default() -> Self {
         Self {
+            chrome_style: default_chrome_style(),
+            window_controls: default_window_controls(),
             beam_enabled: true,
             beam_style: default_beam_style(),
             beam_color_variant: default_beam_color(),
@@ -939,6 +947,12 @@ impl Default for BrowserOverlayConfig {
     }
 }
 
+fn default_chrome_style() -> String {
+    ZBROWSER_DEFAULT_CHROME_STYLE.to_string()
+}
+fn default_window_controls() -> String {
+    ZBROWSER_DEFAULT_WINDOW_CONTROLS.to_string()
+}
 fn default_beam_style() -> String {
     ZBROWSER_DEFAULT_BEAM_STYLE.to_string()
 }

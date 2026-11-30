@@ -123,6 +123,10 @@ pub trait BrowserBackend: Send + Sync {
     async fn update_theme(&mut self, _theme: &BrowserThemeColors) -> Result<()> {
         Ok(())
     }
+
+    async fn set_overlay(&mut self, _overlay: &Value) -> Result<()> {
+        Ok(())
+    }
     async fn capture_png(&mut self, full_page: bool) -> Result<Vec<u8>>;
 
     async fn print_pdf(&mut self) -> Result<Vec<u8>> {

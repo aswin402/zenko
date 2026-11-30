@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -23,7 +23,8 @@ use zenko_core::{
     BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserEmulateSpec,
     BrowserFrameInfo, BrowserRouteRule, BrowserTabInfo, BrowserThemeColors,
     HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result, ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_MAX_TABS,
-    ZBROWSER_WEBKIT_RAM_DIET_ENV, ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS, ZenkoError,
+    ZBROWSER_WEBKIT_GUI_ENV, ZBROWSER_WEBKIT_RAM_DIET_ENV, ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS,
+    ZenkoError,
 };
 
 struct SidecarRpc {
@@ -75,6 +76,7 @@ pub struct WebKitBackend {
     child: Option<Child>,
     xvfb: Option<Child>,
     routes: Vec<BrowserRouteRule>,
+    human_takeover: Arc<AtomicBool>,
 }
 
 impl WebKitBackend {
@@ -124,14 +126,29 @@ impl WebKitBackend {
         cmd.arg("--theme-muted").arg(&spec.theme.muted);
         cmd.arg("--theme-accent").arg(&spec.theme.accent);
         cmd.arg("--theme-mode").arg(&spec.theme.mode);
+        cmd.arg("--theme-chrome").arg(&spec.theme.chrome_style);
+        cmd.arg("--theme-controls").arg(&spec.theme.window_controls);
         if spec.block_images && spec.mode == BrowserDisplayMode::Headless {
             cmd.arg("--block-images");
         }
         if spec.no_focus_steal {
             cmd.arg("--no-focus-steal");
         }
-        for &(k, v) in ZBROWSER_WEBKIT_RAM_DIET_ENV {
+        let env_table = match spec.mode {
+            BrowserDisplayMode::Gui => ZBROWSER_WEBKIT_GUI_ENV,
+            BrowserDisplayMode::Headless | BrowserDisplayMode::Attach => {
+                ZBROWSER_WEBKIT_RAM_DIET_ENV
+            }
+        };
+        for &(k, v) in env_table {
             cmd.env(k, v);
+        }
+        // Prevent blank white `<video>` surfaces & Cairo snapshot readbacks under Wayland DMA-BUF
+        // unless the user explicitly overrides `WEBKIT_DISABLE_DMABUF_RENDERER` in their environment.
+        if spec.mode == BrowserDisplayMode::Gui
+            && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+        {
+            cmd.env("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
         }
 
         if let Some(proxy) = spec
@@ -217,12 +234,22 @@ impl WebKitBackend {
 
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let human_takeover = Arc::new(AtomicBool::new(false));
         let pending_reader = pending.clone();
+        let takeover_reader = human_takeover.clone();
         let reader_task = tokio::spawn(async move {
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(val) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
+                if val.get("event").and_then(Value::as_str) == Some("human_takeover_toggled") {
+                    let paused = val
+                        .get("human_control")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    takeover_reader.store(paused, Ordering::Relaxed);
+                    continue;
+                }
                 let Some(id) = val.get("id").and_then(Value::as_u64) else {
                     continue;
                 };
@@ -261,6 +288,7 @@ impl WebKitBackend {
             child: Some(child),
             xvfb,
             routes: Vec::new(),
+            human_takeover,
         })
     }
 
@@ -664,6 +692,18 @@ impl BrowserBackend for WebKitBackend {
     async fn update_theme(&mut self, theme: &BrowserThemeColors) -> Result<()> {
         let payload = serde_json::to_value(theme)?;
         let _ = self.rpc.call("set_theme", payload, 5).await;
+        Ok(())
+    }
+
+    async fn set_overlay(&mut self, overlay: &Value) -> Result<()> {
+        let mut payload = overlay.clone();
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "paused".into(),
+                json!(self.human_takeover.load(Ordering::Relaxed)),
+            );
+        }
+        let _ = self.rpc.call("set_overlay", payload, 5).await;
         Ok(())
     }
 

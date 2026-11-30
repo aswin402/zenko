@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { BorderBeam, type BorderBeamColorVariant, type BorderBeamSize } from 'border-beam'
 import type {
   BrowserBeamColorDescriptor,
@@ -29,10 +29,32 @@ const VALID_BEAM_COLORS = new Set<BorderBeamColorVariant>([
   'gold',
 ])
 
+const AURA_PALETTE_CSS: Record<string, [string, string, string]> = {
+  theme_accent: ['var(--accent)', 'var(--accent)', 'var(--fg)'],
+  colorful: ['#ff3264', '#288cff', '#32c850'],
+  mono: ['#e4e4e7', '#a1a1aa', '#f4f4f5'],
+  ocean: ['#6450dc', '#3c78ff', '#328cdc'],
+  sunset: ['#ff5032', '#ffa028', '#ff783c'],
+  forest: ['#2ea05a', '#1ebe78', '#5ac850'],
+  candy: ['#f046aa', '#ff5a8c', '#c850f0'],
+  ice: ['#5ac8f0', '#3cafe6', '#82dcfa'],
+  gold: ['#f0be3c', '#ffd25a', '#e1a528'],
+}
+
+export const FALLBACK_BIBATA_PRESETS: ReadonlyArray<BrowserCursorStyleDescriptor> = [
+  { id: 'bibata_modern_classic', label: 'Bibata Modern Classic', shape: 'modern', body: '#000000', outline: '#ffffff', accent: '#000000' },
+  { id: 'bibata_modern_ice', label: 'Bibata Modern Ice', shape: 'modern', body: '#ffffff', outline: '#000000', accent: '#ffffff' },
+  { id: 'bibata_modern_amber', label: 'Bibata Modern Amber', shape: 'modern', body: '#ff8300', outline: '#ffffff', accent: '#001524' },
+  { id: 'bibata_zenko', label: 'Bibata Modern Zenko', shape: 'modern', body: 'theme_accent', outline: '#ffffff', accent: '#0a0a0b' },
+  { id: 'bibata_original_classic', label: 'Bibata Original Classic', shape: 'original', body: '#000000', outline: '#ffffff', accent: '#000000' },
+  { id: 'bibata_original_ice', label: 'Bibata Original Ice', shape: 'original', body: '#ffffff', outline: '#000000', accent: '#ffffff' },
+  { id: 'bibata_original_amber', label: 'Bibata Original Amber', shape: 'original', body: '#ff8300', outline: '#ffffff', accent: '#001524' },
+]
+
 function resolveBeamSize(style: string): BorderBeamSize {
   if (VALID_BEAM_SIZES.has(style as BorderBeamSize)) return style as BorderBeamSize
   if (style === 'orbit') return 'md'
-  if (style === 'corners') return 'pulse-inner'
+  if (style === 'corners' || style === 'aura') return 'pulse-inner'
   return 'md'
 }
 
@@ -50,25 +72,57 @@ function resolveBeamColor(colorVariant: string): {
 }
 
 /**
- * Reusable `<BorderBeam>` wrapper (Libraries.dev `border-beam`) for live browser mission control
- * and interactive overlay preview cards.
+ * Reusable `<BorderBeam>` + Ambient Aura wrapper (Libraries.dev `border-beam` + living aura glow)
+ * for live browser mission control, Settings, and Theme Studio previews.
  */
 export function BrowserBeamFrame({
   overlay,
   active,
   borderRadius = 10,
+  themeMode = 'dark',
   children,
 }: {
   overlay: BrowserOverlayConfig
   active: boolean
   borderRadius?: number
+  themeMode?: 'dark' | 'light'
   children: ReactNode
 }) {
   const isOn = Boolean(active && overlay.beam_enabled && overlay.beam_style !== 'none')
   if (!isOn) return <>{children}</>
+  const strength = Math.max(0.1, Math.min(1, Number(overlay.beam_strength) || 0.75))
+
+  if (overlay.beam_style === 'aura') {
+    const [c1, c2] = AURA_PALETTE_CSS[overlay.beam_color_variant] || AURA_PALETTE_CSS.theme_accent
+    return (
+      <div
+        className="relative w-full p-[2px]"
+        style={{
+          borderRadius: `${borderRadius + 2}px`,
+          background: `linear-gradient(135deg, ${c1}, ${c2}, ${c1})`,
+          boxShadow: `0 0 ${Math.round(18 + strength * 22)}px color-mix(in srgb, ${c1} ${Math.round(strength * 55)}%, transparent), inset 0 0 ${Math.round(14 + strength * 16)}px color-mix(in srgb, ${c2} ${Math.round(strength * 45)}%, transparent)`,
+        }}
+      >
+        <div
+          className="relative w-full overflow-hidden"
+          style={{ borderRadius: `${borderRadius}px` }}
+        >
+          {children}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 animate-pulse"
+            style={{
+              borderRadius: `${borderRadius}px`,
+              boxShadow: `inset 0 0 ${Math.round(20 + strength * 24)}px ${Math.round(2 + strength * 4)}px color-mix(in srgb, ${c1} ${Math.round(strength * 45)}%, transparent)`,
+            }}
+          />
+        </div>
+      </div>
+    )
+  }
+
   const size = resolveBeamSize(overlay.beam_style)
   const { variant, isThemeAccent } = resolveBeamColor(overlay.beam_color_variant)
-  const strength = Math.max(0.1, Math.min(1, Number(overlay.beam_strength) || 0.75))
 
   return (
     <BorderBeam
@@ -76,7 +130,7 @@ export function BrowserBeamFrame({
       colorVariant={variant}
       strength={strength}
       active={isOn}
-      theme="dark"
+      theme={themeMode}
       borderRadius={borderRadius}
       staticColors={isThemeAccent}
       className="block w-full"
@@ -123,6 +177,189 @@ export function BibataCursorPreview({
   )
 }
 
+/**
+ * Full interactive live preview of Zenko Browser: themed top bar (`minimal` | `compact` | `stealth`),
+ * custom window controls (`minimal_glyphs` | `macos_dots` | `pill_icons`), Libraries.dev Border Beam
+ * / Ambient Aura, live gliding `ful1e5/Bibata_Cursor`, Page-Agent HUD, and Floating Control Menu.
+ */
+export function ZenkoBrowserLivePreview({
+  overlay,
+  cursorStyles = FALLBACK_BIBATA_PRESETS,
+  themeMode = 'dark',
+  tall = false,
+}: {
+  overlay: BrowserOverlayConfig
+  cursorStyles?: ReadonlyArray<BrowserCursorStyleDescriptor>
+  themeMode?: 'dark' | 'light'
+  tall?: boolean
+}) {
+  const [step, setStep] = useState(0)
+  useEffect(() => {
+    const id = window.setInterval(() => setStep((s) => (s + 1) % 2), 2300)
+    return () => window.clearInterval(id)
+  }, [])
+
+  const activeCursor =
+    cursorStyles.find((c) => c.id === overlay.cursor_style) ||
+    FALLBACK_BIBATA_PRESETS[0]
+
+  const chromeStyle = overlay.chrome_style || 'minimal'
+  const winControls = overlay.window_controls || 'minimal_glyphs'
+  const barHeightClass =
+    chromeStyle === 'stealth' ? 'h-6 border-transparent' : chromeStyle === 'compact' ? 'h-6.5 border-[var(--border)]' : 'h-8 border-[var(--border)]'
+
+  const menuPosClass =
+    overlay.floating_menu_position === 'bottom-right'
+      ? 'bottom-2.5 right-2.5'
+      : overlay.floating_menu_position === 'top-right'
+        ? 'top-2.5 right-2.5'
+        : overlay.floating_menu_position === 'bottom-left'
+          ? 'bottom-2.5 left-2.5'
+          : 'bottom-2.5 left-1/2 -translate-x-1/2'
+
+  const cursorPos = step === 0
+    ? { left: tall ? 156 : 122, top: tall ? 38 : 26, label: 'Type "dance monkey"' }
+    : { left: tall ? 305 : 230, top: tall ? 78 : 54, label: 'Click "Play Official"' }
+
+  return (
+    <BrowserBeamFrame overlay={overlay} active={true} borderRadius={10} themeMode={themeMode}>
+      <div
+        className={cn(
+          'relative w-full overflow-hidden rounded-[10px] border border-[var(--border)] bg-[var(--bg)]',
+          tall ? 'h-[214px]' : 'h-[144px]',
+        )}
+      >
+        {/* Minimal Theme-Matched Zenko Browser Top Bar */}
+        <div
+          className={cn(
+            'flex items-center justify-between border-b bg-[var(--bg)] px-2.5 text-[10px]',
+            barHeightClass,
+          )}
+        >
+          <div className="flex items-center gap-1.5 text-[var(--muted)]">
+            <span className="inline-block h-2 w-2 rounded-full bg-[var(--accent)]" />
+            <span>‹</span>
+            <span>›</span>
+            <span>↻</span>
+            <span className="font-mono text-[9px]">&lt;/&gt;</span>
+          </div>
+          <div className="truncate font-mono text-[10px] text-[var(--fg)]">
+            YouTube · Dance Monkey <span className="text-[var(--muted)]">· Zenko Active</span>
+          </div>
+          <div className="flex items-center gap-1.5 text-[var(--muted)]">
+            <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[9px] text-[var(--fg)]">
+              Take Over
+            </span>
+            {winControls === 'macos_dots' ? (
+              <div className="flex items-center gap-1 pl-0.5">
+                <span className="h-2.5 w-2.5 rounded-full border border-[var(--border)] bg-[var(--surface)]" />
+                <span className="h-2.5 w-2.5 rounded-full border border-[var(--border)] bg-[var(--surface)]" />
+                <span className="h-2.5 w-2.5 rounded-full bg-[var(--accent)]" />
+              </div>
+            ) : winControls === 'pill_icons' ? (
+              <div className="flex items-center gap-1 text-[9px] text-[var(--fg)]">
+                <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5">—</span>
+                <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5">□</span>
+                <span className="rounded-full border border-[var(--accent)] bg-[var(--accent)] px-1.5 text-[var(--bg)]">×</span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 pl-0.5">
+                <span>—</span>
+                <span>□</span>
+                <span className="text-[var(--accent)]">×</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Simulated Live Viewport with Page-Agent Targets + Animated Bibata Cursor + Floating Menu */}
+        <div
+          className={cn(
+            'relative w-full bg-[var(--surface)]/40 p-3',
+            tall ? 'h-[182px]' : 'h-[112px]',
+          )}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className={cn(
+                'inline-flex items-center gap-2 rounded-[var(--radius-xs)] border bg-[var(--bg)] px-2.5 py-1 text-[10.5px] text-[var(--fg)] transition-colors',
+                step === 0 ? 'border-[var(--accent)]' : 'border-[var(--border)]',
+              )}
+            >
+              {overlay.page_agent_hud && (
+                <span className="rounded bg-[var(--accent)] px-1 py-0.5 font-mono text-[9px] font-bold text-[var(--bg)]">
+                  @e5
+                </span>
+              )}
+              <span>Search YouTube...</span>
+            </div>
+            <div
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border bg-[var(--bg)] px-2.5 py-1 text-[10.5px] text-[var(--fg)] transition-colors',
+                step === 1 ? 'border-[var(--accent)]' : 'border-[var(--border)]',
+              )}
+            >
+              {overlay.page_agent_hud && (
+                <span className="rounded bg-[var(--accent)] px-1 py-0.5 font-mono text-[9px] font-bold text-[var(--bg)]">
+                  @e22
+                </span>
+              )}
+              <span>▶ Play Official Video</span>
+            </div>
+          </div>
+
+          {tall && (
+            <div className="mt-2.5 inline-flex items-center gap-2 rounded-md border border-[var(--border)]/70 bg-[var(--bg)]/80 px-2.5 py-1 font-mono text-[9.5px] text-[var(--muted)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+              <span>Media[video]: PLAYING · muted=false · 0:19 / 3:56</span>
+            </div>
+          )}
+
+          {overlay.cursor_enabled && (
+            <div
+              className="pointer-events-none absolute flex items-start gap-1 transition-all duration-500 ease-out"
+              style={{ left: `${cursorPos.left}px`, top: `${cursorPos.top}px` }}
+            >
+              <span
+                aria-hidden="true"
+                className="absolute -left-1.5 -top-1.5 h-5 w-5 animate-ping rounded-full border border-[var(--accent)]/60"
+              />
+              <BibataCursorPreview
+                preset={activeCursor}
+                size={Math.max(18, Math.min(36, overlay.cursor_size_px))}
+              />
+              {overlay.page_agent_hud && (
+                <span className="mt-3 whitespace-nowrap rounded-full border border-[var(--accent)] bg-[var(--bg)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--fg)] shadow-sm">
+                  {cursorPos.label}
+                </span>
+              )}
+            </div>
+          )}
+
+          {overlay.floating_menu_enabled && (
+            <div
+              className={cn(
+                'absolute flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg)]/95 px-2.5 py-1 text-[9.5px] shadow-md',
+                menuPosClass,
+              )}
+            >
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+              <span className="font-mono text-[var(--fg)]">Zenko · Live</span>
+              <span className="h-2.5 w-px bg-[var(--border)]" />
+              <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[var(--fg)]">
+                Pause
+              </span>
+              <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[var(--fg)]">
+                Page Agent
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+    </BrowserBeamFrame>
+  )
+}
+
 export function BrowserOverlayStudio({
   overlay,
   onChange,
@@ -130,6 +367,8 @@ export function BrowserOverlayStudio({
   beamColors,
   cursorStyles,
   menuPositions,
+  chromeStyles,
+  windowControlStyles,
 }: {
   overlay: BrowserOverlayConfig
   onChange: (next: BrowserOverlayConfig) => void
@@ -137,116 +376,67 @@ export function BrowserOverlayStudio({
   beamColors: BrowserBeamColorDescriptor[]
   cursorStyles: BrowserCursorStyleDescriptor[]
   menuPositions: BrowserMenuPositionDescriptor[]
+  chromeStyles?: BrowserMenuPositionDescriptor[]
+  windowControlStyles?: BrowserMenuPositionDescriptor[]
 }) {
-  const activeCursor =
-    cursorStyles.find((c) => c.id === overlay.cursor_style) ||
-    cursorStyles[0] || {
-      id: 'bibata_modern_classic',
-      label: 'Bibata Modern Classic',
-      shape: 'modern',
-      body: '#000000',
-      outline: '#ffffff',
-      accent: '#000000',
-    }
-
-  const menuPosClass =
-    overlay.floating_menu_position === 'bottom-right'
-      ? 'bottom-2 right-2'
-      : overlay.floating_menu_position === 'top-right'
-        ? 'top-9 right-2'
-        : overlay.floating_menu_position === 'bottom-left'
-          ? 'bottom-2 left-2'
-          : 'bottom-2 left-1/2 -translate-x-1/2'
+  const effectiveChromeStyles =
+    chromeStyles && chromeStyles.length > 0
+      ? chromeStyles
+      : [
+          { id: 'minimal', label: 'Minimal Bar' },
+          { id: 'compact', label: 'Compact Slim' },
+          { id: 'stealth', label: 'Stealth Borderless' },
+        ]
+  const effectiveWinControls =
+    windowControlStyles && windowControlStyles.length > 0
+      ? windowControlStyles
+      : [
+          { id: 'minimal_glyphs', label: 'Minimal Glyphs' },
+          { id: 'macos_dots', label: 'Monochrome Dots' },
+          { id: 'pill_icons', label: 'Surface Pills' },
+        ]
 
   return (
     <div className="flex flex-col gap-3 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-col">
           <span className="text-[12px] font-medium text-[var(--text)]">
-            Agent Visual Overlay, Border Beam &amp; Bibata Cursor
+            Zenko Browser Chrome, Border Beam / Aura &amp; Bibata Cursor
           </span>
           <span className="text-[10.5px] text-[var(--muted)]">
-            Customize the live Border Beam, Bibata AI pointer, Floating Menu, and Page-Agent HUD shown while Zenko controls the browser.
+            Synced automatically with Theme Studio → Zenko Browser and pushed live into your browser window.
           </span>
         </div>
       </div>
 
-      {/* Live Preview Mini Zenko Browser wrapped in real Libraries.dev <BorderBeam> */}
-      <BrowserBeamFrame overlay={overlay} active={true} borderRadius={10}>
-        <div className="relative h-[132px] w-full overflow-hidden rounded-[10px] border border-[var(--border)] bg-[var(--bg)]">
-          {/* Simulated minimal theme-matched Zenko Browser Top Bar */}
-          <div className="flex h-7 items-center justify-between border-b border-[var(--border)] bg-[var(--bg)] px-2.5 text-[10px]">
-            <div className="flex items-center gap-1.5 text-[var(--muted)]">
-              <span className="inline-block h-2 w-2 rounded-full bg-[var(--accent)]" />
-              <span>‹</span>
-              <span>›</span>
-              <span>↻</span>
-              <span className="font-mono text-[9px]">&lt;/&gt;</span>
-            </div>
-            <div className="truncate font-mono text-[10px] text-[var(--text)]">
-              Zenko Browser <span className="text-[var(--muted)]">· Zenko Active</span>
-            </div>
-            <div className="flex items-center gap-1.5 text-[var(--muted)]">
-              <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[9px] text-[var(--text)]">
-                Take Over
-              </span>
-              <span>—</span>
-              <span>□</span>
-              <span>×</span>
-            </div>
-          </div>
+      <ZenkoBrowserLivePreview overlay={overlay} cursorStyles={cursorStyles} />
 
-          {/* Simulated Viewport Canvas with Page-Agent target + Bibata Cursor + Floating Menu */}
-          <div className="relative h-[104px] w-full bg-[var(--surface)]/40 p-3">
-            <div className="inline-flex items-center gap-2 rounded-[var(--radius-xs)] border border-[var(--accent)]/70 bg-[var(--bg)] px-2.5 py-1 text-[10.5px] text-[var(--text)]">
-              {overlay.page_agent_hud && (
-                <span className="rounded bg-[var(--accent)] px-1 py-0.5 font-mono text-[9px] font-bold text-[var(--bg)]">
-                  @e3
-                </span>
-              )}
-              <span>Search YouTube...</span>
-            </div>
-
-            {overlay.cursor_enabled && (
-              <div className="pointer-events-none absolute left-[128px] top-[26px] flex items-start gap-1">
-                <BibataCursorPreview
-                  preset={activeCursor}
-                  size={Math.max(18, Math.min(34, overlay.cursor_size_px))}
-                />
-                {overlay.page_agent_hud && (
-                  <span className="mt-3 rounded-full border border-[var(--accent)] bg-[var(--bg)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--text)]">
-                    Click &ldquo;Search&rdquo;
-                  </span>
-                )}
-              </div>
-            )}
-
-            {overlay.floating_menu_enabled && (
-              <div
-                className={cn(
-                  'absolute flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg)]/95 px-2.5 py-1 text-[9.5px] shadow-md',
-                  menuPosClass,
-                )}
-              >
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                <span className="font-mono text-[var(--text)]">Zenko · Live</span>
-                <span className="h-2.5 w-px bg-[var(--border)]" />
-                <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[var(--text)]">
-                  Pause
-                </span>
-                <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[var(--text)]">
-                  Page Agent
-                </span>
-              </div>
-            )}
-          </div>
+      {/* Top Bar Style + Window Controls */}
+      <div className="grid grid-cols-2 gap-2.5">
+        <div className="flex flex-col gap-1 text-[11px] text-[var(--muted)]">
+          <span>Top Bar Style</span>
+          <ZenkoSelect
+            ariaLabel="Zenko Browser Top Bar Style"
+            value={overlay.chrome_style || 'minimal'}
+            onChange={(v) => onChange({ ...overlay, chrome_style: v })}
+            options={effectiveChromeStyles.map((s) => ({ value: s.id, label: s.label }))}
+          />
         </div>
-      </BrowserBeamFrame>
+        <div className="flex flex-col gap-1 text-[11px] text-[var(--muted)]">
+          <span>Window Controls</span>
+          <ZenkoSelect
+            ariaLabel="Zenko Browser Window Controls"
+            value={overlay.window_controls || 'minimal_glyphs'}
+            onChange={(v) => onChange({ ...overlay, window_controls: v })}
+            options={effectiveWinControls.map((s) => ({ value: s.id, label: s.label }))}
+          />
+        </div>
+      </div>
 
-      {/* Border Beam Style + Color + Floating Menu Position */}
+      {/* Border Beam / Aura Style + Color + Floating Menu Position */}
       <div className="grid grid-cols-3 gap-2.5">
         <div className="flex flex-col gap-1 text-[11px] text-[var(--muted)]">
-          <span>Border Beam Style</span>
+          <span>Beam &amp; Aura Style</span>
           <ZenkoSelect
             ariaLabel="Browser Border Beam Style"
             value={overlay.beam_style}
@@ -278,7 +468,7 @@ export function BrowserOverlayStudio({
       <div className="grid grid-cols-2 gap-3 text-[11px] text-[var(--muted)]">
         <label className="flex flex-col gap-1">
           <div className="flex items-center justify-between">
-            <span>Beam Glow Strength</span>
+            <span>Beam &amp; Aura Strength</span>
             <span className="font-mono text-[var(--text)]">
               {Math.round(overlay.beam_strength * 100)}%
             </span>
@@ -351,7 +541,7 @@ export function BrowserOverlayStudio({
             onChange={(e) => onChange({ ...overlay, beam_enabled: e.target.checked })}
             className="accent-[var(--accent)]"
           />
-          <span>Border Beam active</span>
+          <span>Border Beam / Aura active</span>
         </label>
         <label className="flex cursor-pointer items-center gap-2">
           <input

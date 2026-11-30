@@ -55,6 +55,10 @@ pub async fn api_update_active_ui(
     active.updated_at = Utc::now();
     match state.runtime.store.save_ui_profile(&active) {
         Ok(()) => {
+            let next_overlay = active.config.components.browser.to_overlay_config();
+            let _ = state.runtime.update_config(|c| {
+                c.browser.overlay = next_overlay.clone();
+            });
             let theme = zenko_core::BrowserThemeColors::from_ui(&active.config);
             state.runtime.browser.update_theme(theme).await;
             Json(active).into_response()
@@ -97,6 +101,10 @@ pub async fn api_apply_ui_preset(
     active.updated_at = Utc::now();
     match state.runtime.store.save_ui_profile(&active) {
         Ok(()) => {
+            let next_overlay = active.config.components.browser.to_overlay_config();
+            let _ = state.runtime.update_config(|c| {
+                c.browser.overlay = next_overlay.clone();
+            });
             let theme = zenko_core::BrowserThemeColors::from_ui(&active.config);
             state.runtime.browser.update_theme(theme).await;
             Json(active).into_response()
@@ -144,6 +152,10 @@ pub async fn api_activate_ui_profile(
         Ok(ok) => {
             let active = state.runtime.store.get_active_ui_profile().ok();
             if let Some(ref prof) = active {
+                let next_overlay = prof.config.components.browser.to_overlay_config();
+                let _ = state.runtime.update_config(|c| {
+                    c.browser.overlay = next_overlay.clone();
+                });
                 let theme = zenko_core::BrowserThemeColors::from_ui(&prof.config);
                 state.runtime.browser.update_theme(theme).await;
             }

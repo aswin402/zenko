@@ -1539,7 +1539,7 @@ enabled: true\n\
 ---\n\n\
 - RIGHT-TOOL LADDER: Use `zsearch` for discovery, `zcrawl` for multi-page site indexing/structured data, and `zbrowser` for live JS apps, interactive flows, downloads, PDFs, or visual verification.\n\
 - SNAPSHOT-ACT-VERIFY LOOP: Prefer `zbrowser(action=\"page_agent\", page_agent_op=\"observe\")` for one unified view (indexed targets + active video/audio + ad/skip state + modals), `zbrowser(action=\"tree\", axtree=true)` (whose `[axN]` refs are directly clickable via `click(ref=\"axN\")`), or `tree(diff=true, query=...)` for stable `@eN` refs. Batch multi-field inputs with `fill_form` or multi-step UI sequences with `page_agent(page_agent_op=\"act\", steps=[...])`.\n\
-- INTERACTION, CURSOR, WAITS & DEBUG: `click(ref=...)`, `move_cursor`, `hover`, `drag_drop`, and `press_key(key=\"Enter\", ref=\"@eN\")` glide the live cursor and dispatch trusted pointer/key events across Zenko Browser (WebKit2GTK), Firefox BiDi, and Chromium CDP. Before waiting out a video ad, check `page_agent(page_agent_op=\"observe\")` or `tree(query=\"skip\")` and click any Skip button first. For timed delays, ALWAYS use `zbrowser(action=\"wait_for\", wait_ms=3000)` -- NEVER run `shell_exec(\"sleep ...\")`. Use `devtools(devtools_op=\"open\"|\"close\")` to toggle native browser DevTools, `inspect(ref=\"@eN\")` / `inspect(audit=true)` for geometry and WCAG checks, `frame(frame_op=\"list\"|\"select\"|\"main\")` for iframes, `screenshot` (attaches visual state + PNG), and `scroll(virtual_scroll=true, steps=6)` for infinite feeds.\n\
+- INTERACTION, CURSOR, WAITS & DEBUG: `click(ref=...)`, `move_cursor`, `hover`, `drag_drop`, and `press_key(key=\"Enter\", ref=\"@eN\")` glide the live Bibata cursor and dispatch trusted OS-level pointer/key events across Zenko Browser (WebKit2GTK), Firefox BiDi, and Chromium CDP. `navigate`, `tree`, and `click` automatically include a 1-line `Media[video]: ... [AD_SHOWING] [SKIP_AVAILABLE: @eN]` status line whenever audio/video or skippable ads are present, so click any Skip button first instead of polling with `eval_js`. For timed delays, ALWAYS use `zbrowser(action=\"wait_for\", wait_ms=3000)` -- NEVER run `shell_exec(\"sleep ...\")`. Use `devtools(devtools_op=\"open\"|\"close\")` to toggle native browser DevTools, `inspect(ref=\"@eN\")` / `inspect(audit=true)` for geometry and WCAG checks, `frame(frame_op=\"list\"|\"select\"|\"main\")` for iframes, `screenshot` (attaches visual state + PNG), and `scroll(virtual_scroll=true, steps=6)` for infinite feeds.\n\
 - EMULATION, ISOLATION, STATE & TRACES: Use `emulate(device=\"mobile\"|\"tablet\"|\"desktop\", timezone=..., color_scheme=...)` for responsive/locale QA; pass `isolated=true` on `navigate` for clean BrowserContext Spaces; persist test sessions via `state(state_op=\"save\"|\"load\")`; mock APIs with `route(route_op=\"mock\"|\"block\")`; export HAR 1.2 traces via `network(export_name=...)`; verify visual regressions with `diff(visual=true, diff_op=\"baseline\"|\"compare\")`.\n\
 - HUMAN-IN-THE-LOOP SAFETY: Never attempt to bypass CAPTCHAs or anti-bot walls. Switch to a visible window (`zbrowser(action=\"show\")`) and call `ask_user` so the human completes authentication or verification.\n",
     },
@@ -1742,7 +1742,13 @@ pub const ZBROWSER_BEAM_STYLES: &[BrowserBeamStyleDescriptor] = &[
         id: "md",
         label: "Beam Full (md)",
         family: "rotate",
-        description: "Libraries.dev full-border traveling glow around the live viewport.",
+        description: "Libraries.dev full-border traveling glow with soft inner aura.",
+    },
+    BrowserBeamStyleDescriptor {
+        id: "aura",
+        label: "Ambient Aura",
+        family: "aura",
+        description: "Dreamy multi-edge living glow radiating softly around the entire viewport.",
     },
     BrowserBeamStyleDescriptor {
         id: "sm",
@@ -1889,6 +1895,18 @@ pub const ZBROWSER_MENU_POSITIONS: &[BrowserMenuPositionDescriptor] = &[
     BrowserMenuPositionDescriptor { id: "bottom-right", label: "Bottom Right" },
     BrowserMenuPositionDescriptor { id: "top-right", label: "Top Right" },
     BrowserMenuPositionDescriptor { id: "bottom-left", label: "Bottom Left" },
+];
+
+pub const ZBROWSER_CHROME_STYLES: &[BrowserMenuPositionDescriptor] = &[
+    BrowserMenuPositionDescriptor { id: "minimal", label: "Minimal Bar" },
+    BrowserMenuPositionDescriptor { id: "compact", label: "Compact Slim" },
+    BrowserMenuPositionDescriptor { id: "stealth", label: "Stealth Borderless" },
+];
+
+pub const ZBROWSER_WINDOW_CONTROL_STYLES: &[BrowserMenuPositionDescriptor] = &[
+    BrowserMenuPositionDescriptor { id: "minimal_glyphs", label: "Minimal Glyphs" },
+    BrowserMenuPositionDescriptor { id: "macos_dots", label: "Monochrome Dots" },
+    BrowserMenuPositionDescriptor { id: "pill_icons", label: "Surface Pills" },
 ];
 
 /// Declarative single-source-of-truth table mapping unpiped shell file-reading binaries

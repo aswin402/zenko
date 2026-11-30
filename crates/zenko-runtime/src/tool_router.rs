@@ -122,10 +122,26 @@ fn resolve_tool_for_session(
     Ok(tool)
 }
 
+fn is_argument_validation_error(msg: &str) -> bool {
+    let low = msg.to_ascii_lowercase();
+    const PARAM_ERROR_CUES: &[&str] = &[
+        "missing ",
+        "requires ",
+        "required",
+        "invalid ",
+        "unknown action",
+        "expected ",
+        "must be ",
+        "cannot be empty",
+        "not a valid",
+    ];
+    PARAM_ERROR_CUES.iter().any(|cue| low.contains(cue))
+}
+
 fn format_tool_error_with_schema(spec: &ToolSpec, err: ZenkoError) -> ToolOutput {
     let base = format!("Tool error: {err}");
     match err {
-        ZenkoError::Tool(_) => {
+        ZenkoError::Tool(ref msg) if is_argument_validation_error(msg) => {
             let schema_hint = format_compact_schema_hint(spec);
             match schema_hint.is_empty() {
                 true => ToolOutput::err(base),

@@ -4280,7 +4280,7 @@ impl BrowserAction {
     }
 }
 
-/// Active theme palette forwarded to native Zenko Browser chrome & in-viewport overlay (60/30/10).
+/// Active theme palette & chrome styling forwarded to native Zenko Browser & in-viewport overlay (60/30/10).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserThemeColors {
     pub bg: String,
@@ -4290,6 +4290,18 @@ pub struct BrowserThemeColors {
     pub muted: String,
     pub accent: String,
     pub mode: String,
+    #[serde(default = "default_browser_chrome_style_str")]
+    pub chrome_style: String,
+    #[serde(default = "default_browser_window_controls_str")]
+    pub window_controls: String,
+}
+
+fn default_browser_chrome_style_str() -> String {
+    crate::ZBROWSER_DEFAULT_CHROME_STYLE.into()
+}
+
+fn default_browser_window_controls_str() -> String {
+    crate::ZBROWSER_DEFAULT_WINDOW_CONTROLS.into()
 }
 
 impl Default for BrowserThemeColors {
@@ -4302,6 +4314,8 @@ impl Default for BrowserThemeColors {
             muted: "#a1a1aa".into(),
             accent: "#ea5829".into(),
             mode: "dark".into(),
+            chrome_style: default_browser_chrome_style_str(),
+            window_controls: default_browser_window_controls_str(),
         }
     }
 }
@@ -4316,6 +4330,8 @@ impl BrowserThemeColors {
             muted: ui.colors.muted.clone(),
             accent: ui.colors.accent.clone(),
             mode: ui.mode.as_str().to_string(),
+            chrome_style: ui.components.browser.chrome_style.clone(),
+            window_controls: ui.components.browser.window_controls.clone(),
         }
     }
 }

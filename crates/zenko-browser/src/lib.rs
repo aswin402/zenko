@@ -208,6 +208,7 @@ impl BrowserManager {
             return;
         }
         let payload = Self::overlay_payload(cfg, theme, true);
+        let _ = active.backend.set_overlay(&payload).await;
         if let Ok(arg_json) = serde_json::to_string(&payload) {
             let _ = active
                 .backend
@@ -744,9 +745,10 @@ impl BrowserManager {
                     }
                 }
                 if mode == BrowserDisplayMode::Gui {
+                    let overlay_val = Self::overlay_payload(&cfg, &theme, true);
+                    let _ = backend.set_overlay(&overlay_val).await;
                     let overlay_json =
-                        serde_json::to_string(&Self::overlay_payload(&cfg, &theme, true))
-                            .unwrap_or_else(|_| "{}".into());
+                        serde_json::to_string(&overlay_val).unwrap_or_else(|_| "{}".into());
                     let _ = backend
                         .eval_bridge(
                             &format!(
@@ -850,7 +852,9 @@ impl BrowserManager {
                         || (require_pdf
                             && !matches!(
                                 active.backend.backend_name(),
-                                ZBROWSER_BACKEND_ID_CDP | ZBROWSER_BACKEND_ID_FIREFOX
+                                ZBROWSER_BACKEND_ID_CDP
+                                    | ZBROWSER_BACKEND_ID_FIREFOX
+                                    | ZBROWSER_BACKEND_ID_WEBKIT
                             ))
                 }
                 None => false,
@@ -1147,7 +1151,21 @@ impl BrowserManager {
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         active.last_used = Instant::now();
         let is_gui = active.backend.mode() == BrowserDisplayMode::Gui;
-        if is_gui && matches!(method, "click" | "hover" | "type" | "fillForm" | "select" | "scroll" | "moveCursor" | "pageAgentAct") {
+        if is_gui
+            && matches!(
+                method,
+                "tree"
+                    | "pageAgentObserve"
+                    | "click"
+                    | "hover"
+                    | "type"
+                    | "fillForm"
+                    | "select"
+                    | "scroll"
+                    | "moveCursor"
+                    | "pageAgentAct"
+            )
+        {
             Self::sync_overlay_locked(active, &cfg, &theme).await;
         }
         if let Some(obj) = payload.as_object_mut() {
@@ -3548,10 +3566,181 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
         assert!(summary.as_deref().unwrap_or("").contains("PageAgent Observe:"));
         let (pdf, _, _) = mgr.export_pdf(None).await.expect("export_pdf");
         assert!(pdf.starts_with(b"%PDF-"), "expected valid PDF header from WebKit");
+        // Verify export_pdf stayed on webkit2gtk and did not switch away to CDP.
+        let st_after_pdf = mgr.status().await;
+        assert_eq!(st_after_pdf.backend, ZBROWSER_BACKEND_ID_WEBKIT);
 
         let closed = mgr.close().await.expect("close");
         assert!(closed);
         server_task.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    #[ignore = "launches real zenko-webkit under Xvfb with strict TrustedHTML CSP and GTK3 GUI HeaderBar click precision"]
+    async fn live_phase14_webkit_trusted_html_and_gui_headerbar_click_precision_e2e() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        if !is_webkit_ready(BrowserDisplayMode::Headless) {
+            eprintln!("skipping live_phase14_webkit_e2e: zenko-webkit or Xvfb not available");
+            return;
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        // Serve page with strict YouTube-style Trusted Types CSP (`require-trusted-types-for 'script'`)
+        // AND two vertically stacked buttons 42px apart to detect any GTK3 HeaderBar/CSD click offset!
+        let html = r#"<!doctype html>
+<html><head><meta charset="utf-8"><title>TrustedHTML + Click Precision</title></head>
+<body style="margin:0;padding:16px;background:#0a0a0b;color:#f5f5f6;font:14px sans-serif">
+  <form id="sf" onsubmit="event.preventDefault(); document.getElementById('out').textContent='SEARCH:' + document.getElementById('q').value;">
+    <input id="q" role="combobox" aria-label="Search" placeholder="Search" style="width:260px;height:32px" />
+  </form>
+  <div style="margin-top:24px;display:flex;flex-direction:column;gap:8px;width:240px">
+    <button id="btn-top" type="button" style="height:36px" onclick="document.getElementById('hit').textContent='TOP:' + event.isTrusted;">Top Button</button>
+    <button id="btn-bottom" type="button" style="height:36px" onclick="document.getElementById('hit').textContent='BOTTOM:' + event.isTrusted;">Bottom Button</button>
+  </div>
+  <div id="out">IDLE</div>
+  <div id="hit">NONE</div>
+</body></html>"#;
+
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let body = html.as_bytes().to_vec();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: require-trusted-types-for 'script'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                });
+            }
+        });
+
+        // Spawn a private Xvfb display and launch `zenko-webkit` in real GUI mode (`--mode gui`)
+        // so `attach_minimal_chrome` (GtkHeaderBar + CSD) is actually realized and tested!
+        let xvfb_bin = crate::discovery::discover_xvfb_binary().expect("xvfb");
+        let mut xvfb = tokio::process::Command::new(&xvfb_bin)
+            .args(["-displayfd", "1", "-screen", "0", "1280x840x24", "-nolisten", "tcp", "-noreset"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn xvfb");
+        use tokio::io::AsyncBufReadExt;
+        let mut disp_lines = tokio::io::BufReader::new(xvfb.stdout.take().expect("stdout")).lines();
+        let disp_num = disp_lines.next_line().await.expect("line").expect("num").trim().to_string();
+        let disp = format!(":{disp_num}");
+
+        // SAFETY: isolated single-threaded test setting DISPLAY for our child GUI webkit process.
+        let prev_display = std::env::var_os("DISPLAY");
+        let prev_wayland = std::env::var_os("WAYLAND_DISPLAY");
+        let prev_gdk = std::env::var_os("GDK_BACKEND");
+        unsafe {
+            std::env::set_var("DISPLAY", &disp);
+            std::env::remove_var("WAYLAND_DISPLAY");
+            std::env::set_var("GDK_BACKEND", "x11");
+        }
+
+        let tmp = std::env::temp_dir().join(format!("zenko_wk_p14_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        let mut bcfg = BrowserConfig {
+            backend: "webkit".into(),
+            default_mode: "gui".into(),
+            allow_localhost: true,
+            ..BrowserConfig::default()
+        };
+        bcfg.overlay.beam_style = "aura".into();
+        let cfg = Arc::new(RwLock::new(bcfg));
+        let vault = Arc::new(SecretVault::open(tmp.join("vault.enc"), tmp.join("vault.key")));
+        let mgr = BrowserManager::new_with_hub(tmp.clone(), tmp.clone(), cfg, vault);
+
+        let url = format!("http://127.0.0.1:{port}/");
+        let _ = mgr
+            .open(
+                Some(BrowserDisplayMode::Gui),
+                Some(BrowserBackendKind::Webkit),
+                None,
+                None,
+                None,
+                Some(&url),
+            )
+            .await
+            .expect("open gui webkit");
+
+        // 1. Verify overlay (Border Beam/Aura + Bibata Cursor + Floating Menu) mounted cleanly under TrustedHTML CSP!
+        let overlay_ok = mgr
+            .eval_js(
+                "Boolean(document.getElementById('__zbrowser_overlay_host') && document.getElementById('__zbrowser_overlay_host').shadowRoot && document.getElementById('__zbrowser_overlay_host').shadowRoot.querySelector('.zb-cursor-svg svg'))",
+                None,
+            )
+            .await
+            .expect("check overlay");
+        assert_eq!(overlay_ok, json!(true), "overlay + Bibata SVG must mount under strict TrustedHTML CSP");
+
+        // 2. Verify fill_form + type + Enter NEVER throw TrustedHTML!
+        let fill = mgr
+            .call_bridge_method(
+                "fillForm",
+                json!({"fields": [{"selector": "#q", "value": "dance monkey"}]}),
+                10,
+                None,
+            )
+            .await
+            .expect("fillForm under TrustedHTML");
+        assert_eq!(fill["ok"], true);
+        let _ = mgr
+            .press_key("Enter", 0, Some(json!({"selector": "#q"})), None)
+            .await
+            .expect("press Enter");
+        let out_txt = mgr
+            .eval_js("document.getElementById('out').textContent", None)
+            .await
+            .expect("read out");
+        assert_eq!(out_txt, json!("SEARCH:dance monkey"));
+
+        // 3. Verify GUI click with GTK3 HeaderBar hits #btn-bottom (EXACT pixel, NOT #btn-top 44px above!)
+        let click_res = mgr
+            .click_smart(json!({"selector": "#btn-bottom"}), "left", 1, None, None)
+            .await
+            .expect("click #btn-bottom");
+        assert_eq!(click_res["ok"], true);
+        let hit_txt = mgr
+            .eval_js("document.getElementById('hit').textContent", None)
+            .await
+            .expect("read hit");
+        assert_eq!(
+            hit_txt,
+            json!("BOTTOM:true"),
+            "GUI click with GTK3 HeaderBar must hit exact #btn-bottom with isTrusted=true, got {hit_txt}"
+        );
+
+        let _ = mgr.close().await;
+        let _ = xvfb.kill().await;
+        server_task.abort();
+        unsafe {
+            match prev_display {
+                Some(v) => std::env::set_var("DISPLAY", v),
+                None => std::env::remove_var("DISPLAY"),
+            }
+            match prev_wayland {
+                Some(v) => std::env::set_var("WAYLAND_DISPLAY", v),
+                None => std::env::remove_var("WAYLAND_DISPLAY"),
+            }
+            match prev_gdk {
+                Some(v) => std::env::set_var("GDK_BACKEND", v),
+                None => std::env::remove_var("GDK_BACKEND"),
+            }
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

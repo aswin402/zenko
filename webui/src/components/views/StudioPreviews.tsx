@@ -48,6 +48,7 @@ import { ZModeControl } from '@/components/chat/ZModeControl'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { PromptComposer } from '@/components/chat/PromptComposer'
 import { Sidebar } from '@/components/chat/Sidebar'
+import { ZenkoBrowserLivePreview } from '@/components/views/BrowserOverlayStudio'
 import { MODEL_BADGE_CLASS, MarkdownProse, USER_BUBBLE_CLASS } from '@/components/chat/ChatStream'
 import {
   ActivityDisplay,
@@ -2289,6 +2290,72 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     overlays: () => <OverlaysPreview ctx={ctx} />,
 
     toasts: () => <ToastPreview ctx={ctx} />,
+
+    browser_chrome: () => {
+      const b = ui.components.browser || {
+        chrome_style: 'minimal',
+        window_controls: 'minimal_glyphs',
+        beam_enabled: true,
+        beam_style: 'md',
+        beam_color_variant: 'theme_accent',
+        beam_strength: 0.75,
+        cursor_enabled: true,
+        cursor_style: 'bibata_modern_classic',
+        cursor_size_px: 26,
+        floating_menu_enabled: true,
+        floating_menu_position: 'bottom-center',
+        page_agent_hud: true,
+      }
+      return (
+        <div className="w-full max-w-[660px]">
+          <ZenkoBrowserLivePreview overlay={b} themeMode={activeMode} tall />
+        </div>
+      )
+    },
+
+    browser_beam: () => {
+      const b = ui.components.browser || {
+        chrome_style: 'minimal',
+        window_controls: 'minimal_glyphs',
+        beam_enabled: true,
+        beam_style: 'md',
+        beam_color_variant: 'theme_accent',
+        beam_strength: 0.75,
+        cursor_enabled: true,
+        cursor_style: 'bibata_modern_classic',
+        cursor_size_px: 26,
+        floating_menu_enabled: true,
+        floating_menu_position: 'bottom-center',
+        page_agent_hud: true,
+      }
+      return (
+        <div className="w-full max-w-[660px]">
+          <ZenkoBrowserLivePreview overlay={b} themeMode={activeMode} tall />
+        </div>
+      )
+    },
+
+    browser_cursor: () => {
+      const b = ui.components.browser || {
+        chrome_style: 'minimal',
+        window_controls: 'minimal_glyphs',
+        beam_enabled: true,
+        beam_style: 'md',
+        beam_color_variant: 'theme_accent',
+        beam_strength: 0.75,
+        cursor_enabled: true,
+        cursor_style: 'bibata_modern_classic',
+        cursor_size_px: 26,
+        floating_menu_enabled: true,
+        floating_menu_position: 'bottom-center',
+        page_agent_hud: true,
+      }
+      return (
+        <div className="w-full max-w-[660px]">
+          <ZenkoBrowserLivePreview overlay={b} themeMode={activeMode} tall />
+        </div>
+      )
+    },
   }
 
   return (MAP[previewKey] || MAP.surfaces)()

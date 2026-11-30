@@ -59,6 +59,7 @@ import { CustomFontStudio } from '@/components/ui/CustomFontStudio'
 import { ThemeSelector } from '@/components/ui/ThemeSelector'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
+import { BibataCursorPreview, FALLBACK_BIBATA_PRESETS } from '@/components/views/BrowserOverlayStudio'
 import { renderStudioPreview } from '@/components/views/StudioPreviews'
 
 const CURATED_ACCENT_SWATCHES: ReadonlyArray<{ id: string; label: string; color: string }> = [
@@ -460,6 +461,8 @@ export function AppearanceStudio({
       const isAgentFrameOption = ctrl.path === 'components.chat_page.agent_avatar_frame'
       const isUserAvatarOption = ctrl.path === 'components.chat_page.user_avatar'
       const isUserFrameOption = ctrl.path === 'components.chat_page.user_avatar_frame'
+      const isBibataCursorOption = ctrl.path === 'components.browser.cursor_style'
+      const isBrowserBeamStyleOption = ctrl.path === 'components.browser.beam_style'
 
       return (
         <div
@@ -503,6 +506,12 @@ export function AppearanceStudio({
                       ) {
                         draft.components.dashboard.show_recap_card = true
                         draft.components.dashboard.show_quota_gauges = true
+                      }
+                      if (isBrowserBeamStyleOption && draft.components.browser) {
+                        draft.components.browser.beam_enabled = opt.value !== 'none'
+                      }
+                      if (isBibataCursorOption && draft.components.browser) {
+                        draft.components.browser.cursor_enabled = true
                       }
                     })
                   }
@@ -574,6 +583,11 @@ export function AppearanceStudio({
                           size={22}
                         />
                       )}
+                      {isBibataCursorOption &&
+                        (() => {
+                          const preset = FALLBACK_BIBATA_PRESETS.find((p) => p.id === opt.value)
+                          return preset ? <BibataCursorPreview preset={preset} size={20} /> : null
+                        })()}
                       <span className="truncate">{opt.label}</span>
                     </span>
                     <div className="flex shrink-0 items-center gap-1.5">

@@ -312,12 +312,16 @@ pub async fn api_browser_status(State(state): State<WebState>) -> Response {
         "beam_colors": zenko_core::ZBROWSER_BEAM_COLORS,
         "cursor_styles": zenko_core::ZBROWSER_CURSOR_STYLES,
         "menu_positions": zenko_core::ZBROWSER_MENU_POSITIONS,
+        "chrome_styles": zenko_core::ZBROWSER_CHROME_STYLES,
+        "window_control_styles": zenko_core::ZBROWSER_WINDOW_CONTROL_STYLES,
     }))
     .into_response()
 }
 
 #[derive(Deserialize)]
 pub struct UpdateBrowserOverlayReq {
+    pub chrome_style: Option<String>,
+    pub window_controls: Option<String>,
     pub beam_enabled: Option<bool>,
     pub beam_style: Option<String>,
     pub beam_color_variant: Option<String>,
@@ -466,6 +470,16 @@ pub async fn api_update_browser_config(
             );
         }
         if let Some(ref ov) = req.overlay {
+            if let Some(ref cs) = ov.chrome_style
+                && zenko_core::ZBROWSER_CHROME_STYLES.iter().any(|d| d.id == cs.trim())
+            {
+                cfg.browser.overlay.chrome_style = cs.trim().to_string();
+            }
+            if let Some(ref wc) = ov.window_controls
+                && zenko_core::ZBROWSER_WINDOW_CONTROL_STYLES.iter().any(|d| d.id == wc.trim())
+            {
+                cfg.browser.overlay.window_controls = wc.trim().to_string();
+            }
             if let Some(v) = ov.beam_enabled {
                 cfg.browser.overlay.beam_enabled = v;
             }
@@ -512,7 +526,16 @@ pub async fn api_update_browser_config(
         }
     }) {
         Ok(updated) => {
-            state.runtime.browser.sync_overlay().await;
+            if let Ok(mut active_ui) = state.runtime.store.get_active_ui_profile() {
+                active_ui.config.components.browser =
+                    zenko_core::ui::BrowserSlotConfig::from_overlay_config(&updated.browser.overlay);
+                active_ui.updated_at = chrono::Utc::now();
+                let _ = state.runtime.store.save_ui_profile(&active_ui);
+                let theme = zenko_core::BrowserThemeColors::from_ui(&active_ui.config);
+                state.runtime.browser.update_theme(theme).await;
+            } else {
+                state.runtime.browser.sync_overlay().await;
+            }
             let status = state.runtime.browser.status().await;
             Json(json!({
                 "ok": true,
