@@ -1268,6 +1268,16 @@ impl BrowserBackend for CdpBackend {
         Ok(())
     }
 
+    async fn dispatch_mouse_move(&mut self, x: f64, y: f64) -> Result<()> {
+        self.call_active(
+            "Input.dispatchMouseEvent",
+            json!({"type": "mouseMoved", "x": x, "y": y, "buttons": 0}),
+            8,
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn dispatch_mouse_click(
         &mut self,
         x: f64,

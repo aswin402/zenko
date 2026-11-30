@@ -1,17 +1,28 @@
 //! Event-driven GTK3 + WebKit2GTK-4.1 browser engine running on the GTK main thread.
 //! Communicates with the parent `zenko-browser` via 1-line NDJSON over stdin/stdout.
+//! Supports minimal theme-matched GTK3 chrome, native GDK pointer/key synthesis, WebKit DevTools,
+//! JS script-dialog interception, jailed download tracking, and in-memory Cairo PDF export.
 
 #![cfg(target_os = "linux")]
 
-use crate::ffi::{
-    CAIRO_STATUS_SUCCESS, G_SOURCE_REMOVE, GBoolean, GError, GTK_WINDOW_TOPLEVEL,
-    WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER, WEBKIT_CACHE_MODEL_WEB_BROWSER,
-    WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_LOAD_FINISHED,
-    WEBKIT_SNAPSHOT_OPTIONS_NONE, WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT,
-    WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
-    WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, WebKitApi,
+use crate::chrome::{
+    ChromeHandles, apply_theme_css, attach_minimal_chrome, make_clean_tab_title, set_widget_name,
+    update_header_title,
 };
-use crate::protocol::{RpcRequest, RpcResponse, SidecarTab, build_key_dispatch_js};
+use crate::ffi::{
+    CAIRO_STATUS_SUCCESS, G_SOURCE_REMOVE, GBoolean, GDK_2BUTTON_PRESS, GDK_BUTTON_PRESS,
+    GDK_BUTTON_RELEASE, GDK_BUTTON1_MASK, GDK_BUTTON2_MASK, GDK_BUTTON3_MASK, GDK_KEY_PRESS,
+    GDK_KEY_RELEASE, GDK_MOTION_NOTIFY, GError, GTK_WINDOW_TOPLEVEL, GdkEventButton,
+    GdkEventMotion, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER, WEBKIT_CACHE_MODEL_WEB_BROWSER,
+    WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_LOAD_FINISHED, WEBKIT_SCRIPT_DIALOG_ALERT,
+    WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM, WEBKIT_SCRIPT_DIALOG_CONFIRM,
+    WEBKIT_SCRIPT_DIALOG_PROMPT, WEBKIT_SNAPSHOT_OPTIONS_NONE,
+    WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT, WEBKIT_SNAPSHOT_REGION_VISIBLE,
+    WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, WebKitApi,
+};
+use crate::protocol::{
+    RpcRequest, RpcResponse, SidecarTab, build_key_dispatch_js, map_key_descriptor,
+};
 use base64::Engine;
 use libc::{c_char, c_int, c_uint, c_ulong, c_void};
 use serde_json::{Value, json};
@@ -21,16 +32,19 @@ use std::path::PathBuf;
 use std::ptr;
 use std::rc::Rc;
 use std::sync::Mutex;
+use zenko_core::{BrowserThemeColors, ZBROWSER_BRIDGE_VERSION};
 
 const ZBROWSER_BRIDGE_JS: &str = include_str!("../../zenko-browser/src/bridge.js");
 
 pub struct SidecarLaunchConfig {
     pub gui: bool,
     pub profile_dir: PathBuf,
+    pub downloads_dir: PathBuf,
     pub width: i32,
     pub height: i32,
     pub block_images: bool,
     pub no_focus_steal: bool,
+    pub theme: BrowserThemeColors,
 }
 
 struct TabEntry {
@@ -38,16 +52,40 @@ struct TabEntry {
     view: *mut c_void,
 }
 
+struct PendingScriptDialog {
+    ptr: *mut c_void,
+    dialog_type: String,
+    message: String,
+    url: String,
+}
+
+#[derive(Clone)]
+struct TrackedDownload {
+    id: String,
+    url: String,
+    filename: String,
+    saved_path: String,
+    received_bytes: u64,
+    state: String,
+}
+
 struct EngineState {
     api: WebKitApi,
+    gui: bool,
+    downloads_dir: PathBuf,
     window: *mut c_void,
     notebook: *mut c_void,
     web_context: *mut c_void,
     user_content: *mut c_void,
     settings: *mut c_void,
+    chrome: ChromeHandles,
+    devtools_open: bool,
     tabs: Vec<TabEntry>,
     active_idx: usize,
     next_tab_seq: u64,
+    next_dl_seq: u64,
+    pending_dialog: Option<PendingScriptDialog>,
+    downloads: Vec<TrackedDownload>,
 }
 
 static STDOUT_LOCK: Mutex<()> = Mutex::new(());
@@ -61,6 +99,10 @@ fn send_json_line(val: &Value) {
     }
 }
 
+fn send_json_event(val: Value) {
+    send_json_line(&val);
+}
+
 fn send_response(resp: RpcResponse) {
     if let Ok(val) = serde_json::to_value(resp) {
         send_json_line(&val);
@@ -71,7 +113,333 @@ thread_local! {
     static ENGINE: RefCell<Option<EngineState>> = const { RefCell::new(None) };
 }
 
+fn on_chrome_nav_action(action: &'static str) {
+    ENGINE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(state) = borrow.as_mut() else {
+            return;
+        };
+        let Some(view) = state.active_view() else {
+            return;
+        };
+        unsafe {
+            match action {
+                "back" => {
+                    if (state.api.webkit_web_view_can_go_back)(view) != 0 {
+                        (state.api.webkit_web_view_go_back)(view);
+                    }
+                }
+                "forward" => {
+                    if (state.api.webkit_web_view_can_go_forward)(view) != 0 {
+                        (state.api.webkit_web_view_go_forward)(view);
+                    }
+                }
+                "reload" => (state.api.webkit_web_view_reload)(view),
+                "devtools" => {
+                    state.toggle_devtools(None);
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+extern "C" fn on_view_title_changed(view: *mut c_void, _pspec: *mut c_void, _user: *mut c_void) {
+    ENGINE.with(|cell| {
+        let borrow = cell.borrow();
+        let Some(state) = borrow.as_ref() else {
+            return;
+        };
+        let (url, title) = state.tab_url_and_title(view);
+        let label = make_clean_tab_title(&title, &url);
+        if let Some(set_tab) = state.api.gtk_notebook_set_tab_label_text {
+            let c = WebKitApi::cstring(&label);
+            unsafe { set_tab(state.notebook, view, c.as_ptr()) };
+        }
+        if state.active_view() == Some(view) {
+            update_header_title(&state.api, &state.chrome, &title, &url);
+        }
+    });
+}
+
+extern "C" fn on_script_dialog(
+    view: *mut c_void,
+    dialog: *mut c_void,
+    _user: *mut c_void,
+) -> GBoolean {
+    if dialog.is_null() {
+        return 0;
+    }
+    ENGINE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(state) = borrow.as_mut() else {
+            return 0;
+        };
+        let (Some(ref_fn), Some(type_fn), Some(msg_fn)) = (
+            state.api.webkit_script_dialog_ref,
+            state.api.webkit_script_dialog_get_dialog_type,
+            state.api.webkit_script_dialog_get_message,
+        ) else {
+            return 0;
+        };
+        unsafe {
+            // Release any previously held dialog cleanly before replacing
+            if let Some(prev) = state.pending_dialog.take() {
+                if let Some(close_fn) = state.api.webkit_script_dialog_close {
+                    close_fn(prev.ptr);
+                }
+                if let Some(unref_fn) = state.api.webkit_script_dialog_unref {
+                    unref_fn(prev.ptr);
+                }
+            }
+            let held = ref_fn(dialog);
+            let raw_ty = type_fn(held);
+            let dtype = match raw_ty {
+                WEBKIT_SCRIPT_DIALOG_CONFIRM => "confirm",
+                WEBKIT_SCRIPT_DIALOG_PROMPT => "prompt",
+                WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM => "beforeunload",
+                WEBKIT_SCRIPT_DIALOG_ALERT => "alert",
+                _ => "alert",
+            }
+            .to_string();
+            let message = WebKitApi::cstr_to_string(msg_fn(held));
+            let (url, _) = state.tab_url_and_title(view);
+            state.pending_dialog = Some(PendingScriptDialog {
+                ptr: held,
+                dialog_type: dtype.clone(),
+                message: message.clone(),
+                url: url.clone(),
+            });
+            send_json_line(&json!({
+                "event": "script_dialog",
+                "dialog_type": dtype,
+                "message": message,
+                "url": url,
+            }));
+        }
+        // Return TRUE to handle asynchronously without popping a blocking modal GTK dialog.
+        1
+    })
+}
+
+struct DownloadSignalCtx {
+    dl_id: String,
+}
+
+extern "C" fn on_download_received_data(
+    download: *mut c_void,
+    _data_len: u64,
+    user_data: *mut c_void,
+) {
+    if user_data.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(user_data as *const DownloadSignalCtx) };
+    ENGINE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(state) = borrow.as_mut() else {
+            return;
+        };
+        let bytes = state
+            .api
+            .webkit_download_get_received_data_length
+            .map(|f| unsafe { f(download) })
+            .unwrap_or(0);
+        if let Some(entry) = state.downloads.iter_mut().find(|d| d.id == ctx.dl_id) {
+            entry.received_bytes = bytes;
+        }
+    });
+}
+
+extern "C" fn on_download_finished(download: *mut c_void, user_data: *mut c_void) {
+    if user_data.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(user_data as *const DownloadSignalCtx) };
+    ENGINE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(state) = borrow.as_mut() else {
+            return;
+        };
+        let bytes = state
+            .api
+            .webkit_download_get_received_data_length
+            .map(|f| unsafe { f(download) })
+            .unwrap_or(0);
+        if let Some(entry) = state.downloads.iter_mut().find(|d| d.id == ctx.dl_id) {
+            entry.received_bytes = bytes;
+            entry.state = "completed".into();
+        }
+    });
+}
+
+extern "C" fn on_download_failed(
+    _download: *mut c_void,
+    _err: *mut GError,
+    user_data: *mut c_void,
+) {
+    if user_data.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(user_data as *const DownloadSignalCtx) };
+    ENGINE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(state) = borrow.as_mut() else {
+            return;
+        };
+        if let Some(entry) = state.downloads.iter_mut().find(|d| d.id == ctx.dl_id) {
+            entry.state = "failed".into();
+        }
+    });
+}
+
+extern "C" fn drop_download_ctx(data: *mut c_void, _closure: *mut c_void) {
+    if !data.is_null() {
+        let _ = unsafe { Box::from_raw(data as *mut DownloadSignalCtx) };
+    }
+}
+
+fn sanitize_download_filename(raw_url: &str, seq: u64) -> String {
+    let tail = raw_url
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    let clean: String = tail
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .take(80)
+        .collect();
+    if clean.is_empty() || clean.starts_with('.') {
+        format!("download_{seq}.bin")
+    } else {
+        clean
+    }
+}
+
+extern "C" fn on_download_started(_ctx: *mut c_void, download: *mut c_void, _user: *mut c_void) {
+    if download.is_null() {
+        return;
+    }
+    ENGINE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(state) = borrow.as_mut() else {
+            return;
+        };
+        state.next_dl_seq += 1;
+        let seq = state.next_dl_seq;
+        let url = match (
+            state.api.webkit_download_get_request,
+            state.api.webkit_uri_request_get_uri,
+        ) {
+            (Some(get_req), Some(get_uri)) => unsafe {
+                let req = get_req(download);
+                match req.is_null() {
+                    true => String::new(),
+                    false => WebKitApi::cstr_to_string(get_uri(req)),
+                }
+            },
+            _ => String::new(),
+        };
+        let filename = sanitize_download_filename(&url, seq);
+        let _ = std::fs::create_dir_all(&state.downloads_dir);
+        let dest_path = state.downloads_dir.join(&filename);
+        let dest_uri = format!("file://{}", dest_path.display());
+        if let Some(set_dest) = state.api.webkit_download_set_destination {
+            let c_uri = WebKitApi::cstring(&dest_uri);
+            unsafe { set_dest(download, c_uri.as_ptr()) };
+        }
+        let dl_id = format!("wk-dl-{seq}");
+        state.downloads.push(TrackedDownload {
+            id: dl_id.clone(),
+            url,
+            filename,
+            saved_path: dest_path.display().to_string(),
+            received_bytes: 0,
+            state: "in_progress".into(),
+        });
+        if state.downloads.len() > 64 {
+            state.downloads.remove(0);
+        }
+
+        let sig_recv = WebKitApi::cstring("received-data");
+        let sig_fin = WebKitApi::cstring("finished");
+        let sig_fail = WebKitApi::cstring("failed");
+        unsafe {
+            (state.api.g_signal_connect_data)(
+                download,
+                sig_recv.as_ptr(),
+                on_download_received_data as *const c_void,
+                Box::into_raw(Box::new(DownloadSignalCtx {
+                    dl_id: dl_id.clone(),
+                })) as *mut c_void,
+                drop_download_ctx as *const c_void,
+                0,
+            );
+            (state.api.g_signal_connect_data)(
+                download,
+                sig_fin.as_ptr(),
+                on_download_finished as *const c_void,
+                Box::into_raw(Box::new(DownloadSignalCtx {
+                    dl_id: dl_id.clone(),
+                })) as *mut c_void,
+                drop_download_ctx as *const c_void,
+                0,
+            );
+            (state.api.g_signal_connect_data)(
+                download,
+                sig_fail.as_ptr(),
+                on_download_failed as *const c_void,
+                Box::into_raw(Box::new(DownloadSignalCtx { dl_id })) as *mut c_void,
+                drop_download_ctx as *const c_void,
+                0,
+            );
+        }
+    });
+}
+
 impl EngineState {
+    fn sync_tab_bar_visibility(&self) {
+        let show = self.gui && self.tabs.len() > 1;
+        unsafe {
+            (self.api.gtk_notebook_set_show_tabs)(self.notebook, i32::from(show));
+        }
+    }
+
+    fn sync_active_header(&self) {
+        if let Some(view) = self.active_view() {
+            let (url, title) = self.tab_url_and_title(view);
+            update_header_title(&self.api, &self.chrome, &title, &url);
+        }
+    }
+
+    fn toggle_devtools(&mut self, desired: Option<bool>) -> bool {
+        let Some(view) = self.active_view() else {
+            return self.devtools_open;
+        };
+        let (Some(get_insp), Some(show_fn), Some(close_fn)) = (
+            self.api.webkit_web_view_get_inspector,
+            self.api.webkit_web_inspector_show,
+            self.api.webkit_web_inspector_close,
+        ) else {
+            return self.devtools_open;
+        };
+        let next = desired.unwrap_or(!self.devtools_open);
+        unsafe {
+            let insp = get_insp(view);
+            if !insp.is_null() {
+                match next {
+                    true => show_fn(insp),
+                    false => close_fn(insp),
+                }
+                self.devtools_open = next;
+            }
+        }
+        self.devtools_open
+    }
+
     fn create_tab(&mut self, initial_url: Option<&str>) -> usize {
         self.next_tab_seq += 1;
         let id = format!("wk-tab-{}", self.next_tab_seq);
@@ -91,7 +459,7 @@ impl EngineState {
                 ptr::null(),
             )
         };
-        let lbl_c = WebKitApi::cstring(&id);
+        let lbl_c = WebKitApi::cstring("New Tab");
         let label = unsafe { (self.api.gtk_label_new)(lbl_c.as_ptr()) };
         let page_idx = unsafe {
             let idx = (self.api.gtk_notebook_append_page)(self.notebook, view, label);
@@ -99,12 +467,34 @@ impl EngineState {
             (self.api.gtk_notebook_set_current_page)(self.notebook, idx);
             idx.max(0) as usize
         };
+        let sig_title = WebKitApi::cstring("notify::title");
+        let sig_dialog = WebKitApi::cstring("script-dialog");
+        unsafe {
+            (self.api.g_signal_connect_data)(
+                view,
+                sig_title.as_ptr(),
+                on_view_title_changed as *const c_void,
+                ptr::null_mut(),
+                ptr::null(),
+                0,
+            );
+            (self.api.g_signal_connect_data)(
+                view,
+                sig_dialog.as_ptr(),
+                on_script_dialog as *const c_void,
+                ptr::null_mut(),
+                ptr::null(),
+                0,
+            );
+        }
         if let Some(url) = initial_url {
             let c_url = WebKitApi::cstring(url);
             unsafe { (self.api.webkit_web_view_load_uri)(view, c_url.as_ptr()) };
         }
         self.tabs.push(TabEntry { id, view });
         self.active_idx = page_idx.min(self.tabs.len().saturating_sub(1));
+        self.sync_tab_bar_visibility();
+        self.sync_active_header();
         self.active_idx
     }
 
@@ -143,6 +533,240 @@ impl EngineState {
                 }
             })
             .collect()
+    }
+}
+
+/// Resolves the default GDK pointer device for native event synthesis.
+fn default_pointer_device(api: &WebKitApi) -> *mut c_void {
+    let (Some(disp_fn), Some(seat_fn), Some(ptr_fn)) = (
+        api.gdk_display_get_default,
+        api.gdk_display_get_default_seat,
+        api.gdk_seat_get_pointer,
+    ) else {
+        return ptr::null_mut();
+    };
+    unsafe {
+        let disp = disp_fn();
+        if disp.is_null() {
+            return ptr::null_mut();
+        }
+        let seat = seat_fn(disp);
+        if seat.is_null() {
+            return ptr::null_mut();
+        }
+        ptr_fn(seat)
+    }
+}
+
+/// Dispatches a genuine OS-level GDK3 `GDK_MOTION_NOTIFY` event to `WebKitWebView`.
+fn synthesize_gdk_motion(api: &WebKitApi, view: *mut c_void, x: f64, y: f64, state: u32) -> bool {
+    let (Some(get_win), Some(ev_new), Some(ev_free), Some(do_ev)) = (
+        api.gtk_widget_get_window,
+        api.gdk_event_new,
+        api.gdk_event_free,
+        api.gtk_main_do_event,
+    ) else {
+        return false;
+    };
+    unsafe {
+        let gdk_win = get_win(view);
+        if gdk_win.is_null() {
+            return false;
+        }
+        let ev = ev_new(GDK_MOTION_NOTIFY);
+        if ev.is_null() {
+            return false;
+        }
+        if let Some(ref_fn) = api.g_object_ref {
+            let _ = ref_fn(gdk_win);
+        }
+        let dev = default_pointer_device(api);
+        if !dev.is_null()
+            && let Some(set_dev) = api.gdk_event_set_device
+        {
+            set_dev(ev, dev);
+        }
+        let m = &mut *(ev as *mut GdkEventMotion);
+        m.window = gdk_win;
+        m.send_event = 1;
+        m.time = 0;
+        m.x = x;
+        m.y = y;
+        m.state = state;
+        m.is_hint = 0;
+        m.x_root = x;
+        m.y_root = y;
+        do_ev(ev);
+        ev_free(ev);
+        true
+    }
+}
+
+/// Dispatches a genuine OS-level GDK3 mouse press/release sequence (`isTrusted === true`).
+fn synthesize_gdk_click(
+    api: &WebKitApi,
+    view: *mut c_void,
+    x: f64,
+    y: f64,
+    button: &str,
+    click_count: u8,
+) -> bool {
+    let (Some(get_win), Some(ev_new), Some(ev_free), Some(do_ev)) = (
+        api.gtk_widget_get_window,
+        api.gdk_event_new,
+        api.gdk_event_free,
+        api.gtk_main_do_event,
+    ) else {
+        return false;
+    };
+    let (gdk_btn, btn_mask) = match button.trim().to_ascii_lowercase().as_str() {
+        "middle" => (2u32, GDK_BUTTON2_MASK),
+        "right" => (3u32, GDK_BUTTON3_MASK),
+        _ => (1u32, GDK_BUTTON1_MASK),
+    };
+    unsafe {
+        if let Some(grab) = api.gtk_widget_grab_focus {
+            grab(view);
+        }
+        let gdk_win = get_win(view);
+        if gdk_win.is_null() {
+            return false;
+        }
+        let _ = synthesize_gdk_motion(api, view, x, y, 0);
+        let dev = default_pointer_device(api);
+        let count = click_count.clamp(1, 2);
+
+        let emit_btn = |ev_type: c_int, state: u32| {
+            let ev = ev_new(ev_type);
+            if ev.is_null() {
+                return;
+            }
+            if let Some(ref_fn) = api.g_object_ref {
+                let _ = ref_fn(gdk_win);
+            }
+            if !dev.is_null()
+                && let Some(set_dev) = api.gdk_event_set_device
+            {
+                set_dev(ev, dev);
+            }
+            let b = &mut *(ev as *mut GdkEventButton);
+            b.window = gdk_win;
+            b.send_event = 1;
+            b.time = 0;
+            b.x = x;
+            b.y = y;
+            b.state = state;
+            b.button = gdk_btn;
+            b.x_root = x;
+            b.y_root = y;
+            do_ev(ev);
+            ev_free(ev);
+        };
+
+        emit_btn(GDK_BUTTON_PRESS, 0);
+        emit_btn(GDK_BUTTON_RELEASE, btn_mask);
+        if count >= 2 {
+            emit_btn(GDK_BUTTON_PRESS, 0);
+            emit_btn(GDK_2BUTTON_PRESS, 0);
+            emit_btn(GDK_BUTTON_RELEASE, btn_mask);
+        }
+        true
+    }
+}
+
+/// Dispatches an interpolated native GDK3 drag-and-drop pointer sequence.
+fn synthesize_gdk_drag(
+    api: &WebKitApi,
+    view: *mut c_void,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    steps: u8,
+) -> bool {
+    let (Some(get_win), Some(ev_new), Some(ev_free), Some(do_ev)) = (
+        api.gtk_widget_get_window,
+        api.gdk_event_new,
+        api.gdk_event_free,
+        api.gtk_main_do_event,
+    ) else {
+        return false;
+    };
+    unsafe {
+        let gdk_win = get_win(view);
+        if gdk_win.is_null() {
+            return false;
+        }
+        let dev = default_pointer_device(api);
+        let emit_btn = |ev_type: c_int, x: f64, y: f64, state: u32| {
+            let ev = ev_new(ev_type);
+            if ev.is_null() {
+                return;
+            }
+            if let Some(ref_fn) = api.g_object_ref {
+                let _ = ref_fn(gdk_win);
+            }
+            if !dev.is_null()
+                && let Some(set_dev) = api.gdk_event_set_device
+            {
+                set_dev(ev, dev);
+            }
+            let b = &mut *(ev as *mut GdkEventButton);
+            b.window = gdk_win;
+            b.send_event = 1;
+            b.time = 0;
+            b.x = x;
+            b.y = y;
+            b.state = state;
+            b.button = 1;
+            b.x_root = x;
+            b.y_root = y;
+            do_ev(ev);
+            ev_free(ev);
+        };
+        let _ = synthesize_gdk_motion(api, view, x1, y1, 0);
+        emit_btn(GDK_BUTTON_PRESS, x1, y1, 0);
+        let n = steps.clamp(2, 24);
+        for i in 1..=n {
+            let t = f64::from(i) / f64::from(n);
+            let xi = x1 + (x2 - x1) * t;
+            let yi = y1 + (y2 - y1) * t;
+            let _ = synthesize_gdk_motion(api, view, xi, yi, GDK_BUTTON1_MASK);
+        }
+        emit_btn(GDK_BUTTON_RELEASE, x2, y2, GDK_BUTTON1_MASK);
+        true
+    }
+}
+
+/// Dispatches native GTK key press + release into the WebView via `gtk_test_widget_send_key`.
+fn synthesize_gtk_key(api: &WebKitApi, view: *mut c_void, key: &str, modifiers: u8) -> bool {
+    let Some(send_key) = api.gtk_test_widget_send_key else {
+        return false;
+    };
+    let (_, _, _, keyval) = map_key_descriptor(key);
+    if keyval == 0 {
+        return false;
+    }
+    let mut gdk_mods: c_uint = 0;
+    if (modifiers & 8) != 0 {
+        gdk_mods |= 1; // GDK_SHIFT_MASK
+    }
+    if (modifiers & 2) != 0 {
+        gdk_mods |= 1 << 2; // GDK_CONTROL_MASK
+    }
+    if (modifiers & 1) != 0 {
+        gdk_mods |= 1 << 3; // GDK_MOD1_MASK (Alt)
+    }
+    if (modifiers & 4) != 0 {
+        gdk_mods |= 1 << 26; // GDK_SUPER_MASK
+    }
+    unsafe {
+        if let Some(grab) = api.gtk_widget_grab_focus {
+            grab(view);
+        }
+        let pressed = send_key(view, keyval, gdk_mods, GDK_KEY_PRESS) != 0;
+        let _ = send_key(view, keyval, gdk_mods, GDK_KEY_RELEASE);
+        pressed
     }
 }
 
@@ -187,7 +811,6 @@ impl NavWaiter {
             w.done = true;
             w.disconnect_signals();
         }
-        // Brief 200ms hydration settle before returning URL/title to caller (matches CDP backend).
         let api = waiter_rc.borrow().api;
         let boxed = Box::new(waiter_rc);
         unsafe {
@@ -217,6 +840,18 @@ extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
     };
     let url = unsafe { WebKitApi::cstr_to_string((api.webkit_web_view_get_uri)(view)) };
     let title = unsafe { WebKitApi::cstr_to_string((api.webkit_web_view_get_title)(view)) };
+    ENGINE.with(|cell| {
+        if let Some(st) = cell.borrow().as_ref() {
+            let lbl = make_clean_tab_title(&title, &url);
+            if let Some(set_tab) = st.api.gtk_notebook_set_tab_label_text {
+                let c = WebKitApi::cstring(&lbl);
+                unsafe { set_tab(st.notebook, view, c.as_ptr()) };
+            }
+            if st.active_view() == Some(view) {
+                update_header_title(&st.api, &st.chrome, &title, &url);
+            }
+        }
+    });
     let mut payload = json!({
         "url": match url.is_empty() { true => "about:blank", false => url.as_str() },
         "title": title,
@@ -234,7 +869,6 @@ extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
 
 extern "C" fn on_load_changed(_view: *mut c_void, load_event: c_int, user_data: *mut c_void) {
     let waiter_rc = unsafe { &*(user_data as *const Rc<RefCell<NavWaiter>>) }.clone();
-    // WebKitLoadEvent: 0=STARTED, 1=REDIRECTED, 2=COMMITTED, 3=FINISHED.
     if load_event == 0 || load_event == 2 {
         waiter_rc.borrow_mut().saw_started = true;
         return;
@@ -265,7 +899,6 @@ extern "C" fn on_load_failed(
     } else {
         unsafe { WebKitApi::cstr_to_string((*error).message) }
     };
-    // Ignore benign frame-load-interrupted/cancelled notices during redirects
     let lower = msg.to_ascii_lowercase();
     if lower.contains("cancelled") || lower.contains("interrupted by policy") {
         return 0;
@@ -280,7 +913,6 @@ extern "C" fn on_nav_timeout(user_data: *mut c_void) -> GBoolean {
         let mut w = waiter_rc.borrow_mut();
         w.timeout_sid = 0;
     }
-    // Even if subresources are still streaming, return current loaded document cleanly.
     NavWaiter::finish_with_settle(waiter_rc);
     G_SOURCE_REMOVE
 }
@@ -397,9 +1029,8 @@ extern "C" fn on_eval_finished(
 }
 
 fn eval_async_js(api: WebKitApi, req_id: u64, view: *mut c_void, expr: &str) {
-    // Ensure bridge is installed even on `about:blank` or after hard reloads, then await `expr`.
     let wrapped = format!(
-        "if (!window.__zbrowser || window.__zbrowser.__v !== 1) {{\n{ZBROWSER_BRIDGE_JS}\n}}\nreturn await (\n{expr}\n);"
+        "if (!window.__zbrowser || window.__zbrowser.__v !== {ZBROWSER_BRIDGE_VERSION}) {{\n{ZBROWSER_BRIDGE_JS}\n}}\nreturn await (\n{expr}\n);"
     );
     let c_body = WebKitApi::cstring(&wrapped);
     let ctx = Box::new(EvalContext { api, req_id });
@@ -418,9 +1049,15 @@ fn eval_async_js(api: WebKitApi, req_id: u64, view: *mut c_void, expr: &str) {
     }
 }
 
+enum SnapshotOutput {
+    Png,
+    Pdf,
+}
+
 struct SnapshotContext {
     api: WebKitApi,
     req_id: u64,
+    format: SnapshotOutput,
 }
 
 extern "C" fn cairo_vec_writer(
@@ -458,24 +1095,84 @@ extern "C" fn on_snapshot_finished(
         ));
         return;
     }
-    let mut png_bytes: Vec<u8> = Vec::with_capacity(64 * 1024);
-    let status = unsafe {
-        (ctx.api.cairo_surface_write_to_png_stream)(
-            surface,
-            cairo_vec_writer,
-            (&mut png_bytes as *mut Vec<u8>) as *mut c_void,
-        )
-    };
-    unsafe { (ctx.api.cairo_surface_destroy)(surface) };
-    if status != CAIRO_STATUS_SUCCESS {
-        send_response(RpcResponse::err(
-            ctx.req_id,
-            format!("Cairo PNG encode failed (status={status})"),
-        ));
-        return;
+    match ctx.format {
+        SnapshotOutput::Png => {
+            let mut png_bytes: Vec<u8> = Vec::with_capacity(64 * 1024);
+            let status = unsafe {
+                (ctx.api.cairo_surface_write_to_png_stream)(
+                    surface,
+                    cairo_vec_writer,
+                    (&mut png_bytes as *mut Vec<u8>) as *mut c_void,
+                )
+            };
+            unsafe { (ctx.api.cairo_surface_destroy)(surface) };
+            if status != CAIRO_STATUS_SUCCESS {
+                send_response(RpcResponse::err(
+                    ctx.req_id,
+                    format!("Cairo PNG encode failed (status={status})"),
+                ));
+                return;
+            }
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+            send_response(RpcResponse::ok(ctx.req_id, json!({ "png_base64": b64 })));
+        }
+        SnapshotOutput::Pdf => {
+            let pdf_res: Result<Vec<u8>, String> = match (
+                ctx.api.cairo_image_surface_get_width,
+                ctx.api.cairo_image_surface_get_height,
+                ctx.api.cairo_pdf_surface_create_for_stream,
+                ctx.api.cairo_create,
+                ctx.api.cairo_set_source_surface,
+                ctx.api.cairo_paint,
+                ctx.api.cairo_show_page,
+                ctx.api.cairo_destroy,
+            ) {
+                (
+                    Some(get_w),
+                    Some(get_h),
+                    Some(pdf_create),
+                    Some(cr_new),
+                    Some(set_src),
+                    Some(paint),
+                    Some(show_page),
+                    Some(cr_destroy),
+                ) => unsafe {
+                    let w = (get_w(surface).max(320)) as f64;
+                    let h = (get_h(surface).max(320)) as f64;
+                    let mut pdf_bytes: Vec<u8> = Vec::with_capacity(96 * 1024);
+                    let pdf_surface = pdf_create(
+                        cairo_vec_writer,
+                        (&mut pdf_bytes as *mut Vec<u8>) as *mut c_void,
+                        w,
+                        h,
+                    );
+                    if pdf_surface.is_null() {
+                        Err("Cairo PDF surface allocation failed".into())
+                    } else {
+                        let cr = cr_new(pdf_surface);
+                        set_src(cr, surface, 0.0, 0.0);
+                        paint(cr);
+                        show_page(cr);
+                        cr_destroy(cr);
+                        if let Some(fin) = ctx.api.cairo_surface_finish {
+                            fin(pdf_surface);
+                        }
+                        (ctx.api.cairo_surface_destroy)(pdf_surface);
+                        Ok(pdf_bytes)
+                    }
+                },
+                _ => Err("Cairo PDF surface symbols unavailable on this host".into()),
+            };
+            unsafe { (ctx.api.cairo_surface_destroy)(surface) };
+            match pdf_res {
+                Ok(bytes) => {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    send_response(RpcResponse::ok(ctx.req_id, json!({ "pdf_base64": b64 })));
+                }
+                Err(e) => send_response(RpcResponse::err(ctx.req_id, e)),
+            }
+        }
     }
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
-    send_response(RpcResponse::ok(ctx.req_id, json!({ "png_base64": b64 })));
 }
 
 enum IncomingEvent {
@@ -540,6 +1237,7 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                     unsafe {
                         (state.api.gtk_notebook_set_current_page)(state.notebook, idx as c_int);
                     }
+                    state.sync_active_header();
                     let tabs = state.list_tabs();
                     if let Some(tab) = tabs.into_iter().nth(idx) {
                         send_response(RpcResponse::ok(id, json!({ "tab": tab })));
@@ -571,10 +1269,10 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 return;
             };
             if state.tabs.len() <= 1 {
-                // Keep one blank tab alive so the GTK window stays reusable
                 let view = state.tabs[0].view;
                 let blank = WebKitApi::cstring("about:blank");
                 unsafe { (state.api.webkit_web_view_load_uri)(view, blank.as_ptr()) };
+                state.sync_active_header();
                 send_response(RpcResponse::ok(id, json!({ "tabs": state.list_tabs() })));
                 return;
             }
@@ -595,6 +1293,8 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                     state.active_idx as c_int,
                 );
             }
+            state.sync_tab_bar_visibility();
+            state.sync_active_header();
             send_response(RpcResponse::ok(id, json!({ "tabs": state.list_tabs() })));
         }
         "navigate" => {
@@ -686,16 +1386,86 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
             }
             send_response(RpcResponse::ok(id, json!({ "width": width, "height": height })));
         }
-        "eval_bridge" => {
-            let expr = params
-                .get("expr")
+        "set_user_agent" => {
+            let ua = params.get("user_agent").and_then(Value::as_str).unwrap_or("");
+            if let Some(set_ua) = state.api.webkit_settings_set_user_agent {
+                if ua.trim().is_empty() {
+                    unsafe { set_ua(state.settings, ptr::null()) };
+                } else {
+                    let c = WebKitApi::cstring(ua);
+                    unsafe { set_ua(state.settings, c.as_ptr()) };
+                }
+            }
+            send_response(RpcResponse::ok(id, json!({ "user_agent": ua })));
+        }
+        "set_theme" => {
+            if let Ok(theme) = serde_json::from_value::<BrowserThemeColors>(params) {
+                apply_theme_css(&state.api, state.chrome.css_provider, &theme);
+                send_response(RpcResponse::ok(id, json!({ "ok": true })));
+            } else {
+                send_response(RpcResponse::err(id, "invalid theme payload"));
+            }
+        }
+        "devtools" => {
+            let op = params
+                .get("op")
                 .and_then(Value::as_str)
-                .unwrap_or("null");
+                .unwrap_or("toggle")
+                .trim()
+                .to_ascii_lowercase();
+            let desired = match op.as_str() {
+                "open" | "show" | "on" => Some(true),
+                "close" | "hide" | "off" => Some(false),
+                _ => None,
+            };
+            let open = state.toggle_devtools(desired);
+            send_response(RpcResponse::ok(id, json!({ "open": open })));
+        }
+        "eval_bridge" => {
+            let expr = params.get("expr").and_then(Value::as_str).unwrap_or("null");
             let Some(view) = state.active_view() else {
                 send_response(RpcResponse::err(id, "no active WebKit view"));
                 return;
             };
             eval_async_js(state.api, id, view, expr);
+        }
+        "mouse_move" => {
+            let x = params.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let y = params.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            let Some(view) = state.active_view() else {
+                send_response(RpcResponse::err(id, "no active WebKit view"));
+                return;
+            };
+            let native = synthesize_gdk_motion(&state.api, view, x, y, 0);
+            send_response(RpcResponse::ok(id, json!({ "ok": true, "native": native, "x": x, "y": y })));
+        }
+        "mouse_click" => {
+            let x = params.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let y = params.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            let button = params.get("button").and_then(Value::as_str).unwrap_or("left");
+            let click_count = params.get("click_count").and_then(Value::as_u64).unwrap_or(1) as u8;
+            let Some(view) = state.active_view() else {
+                send_response(RpcResponse::err(id, "no active WebKit view"));
+                return;
+            };
+            let native = synthesize_gdk_click(&state.api, view, x, y, button, click_count);
+            send_response(RpcResponse::ok(
+                id,
+                json!({ "ok": true, "native": native, "x": x, "y": y }),
+            ));
+        }
+        "drag_drop" => {
+            let x1 = params.get("x1").and_then(Value::as_f64).unwrap_or(0.0);
+            let y1 = params.get("y1").and_then(Value::as_f64).unwrap_or(0.0);
+            let x2 = params.get("x2").and_then(Value::as_f64).unwrap_or(0.0);
+            let y2 = params.get("y2").and_then(Value::as_f64).unwrap_or(0.0);
+            let steps = params.get("steps").and_then(Value::as_u64).unwrap_or(8) as u8;
+            let Some(view) = state.active_view() else {
+                send_response(RpcResponse::err(id, "no active WebKit view"));
+                return;
+            };
+            let native = synthesize_gdk_drag(&state.api, view, x1, y1, x2, y2, steps);
+            send_response(RpcResponse::ok(id, json!({ "ok": true, "native": native })));
         }
         "dispatch_key" => {
             let key = params.get("key").and_then(Value::as_str).unwrap_or("Enter");
@@ -704,8 +1474,81 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 send_response(RpcResponse::err(id, "no active WebKit view"));
                 return;
             };
-            let js = build_key_dispatch_js(key, modifiers);
-            eval_async_js(state.api, id, view, &js);
+            let native_ok = synthesize_gtk_key(&state.api, view, key, modifiers);
+            if native_ok {
+                // For Enter inside SPA search boxes where native key may not submit, run light JS check only if Enter
+                if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") {
+                    let js = build_key_dispatch_js(key, modifiers);
+                    eval_async_js(state.api, id, view, &js);
+                } else {
+                    send_response(RpcResponse::ok(id, json!({ "ok": true, "native": true })));
+                }
+            } else {
+                let js = build_key_dispatch_js(key, modifiers);
+                eval_async_js(state.api, id, view, &js);
+            }
+        }
+        "pending_dialog" => {
+            let payload = match state.pending_dialog.as_ref() {
+                Some(d) => json!({
+                    "dialog": {
+                        "dialog_type": d.dialog_type,
+                        "message": d.message,
+                        "url": d.url,
+                    }
+                }),
+                None => json!({ "dialog": Value::Null }),
+            };
+            send_response(RpcResponse::ok(id, payload));
+        }
+        "handle_dialog" => {
+            let accept = params.get("accept").and_then(Value::as_bool).unwrap_or(true);
+            let prompt_text = params.get("prompt_text").and_then(Value::as_str);
+            let Some(dlg) = state.pending_dialog.take() else {
+                send_response(RpcResponse::err(id, "no active JavaScript dialog"));
+                return;
+            };
+            unsafe {
+                if dlg.dialog_type == "confirm" || dlg.dialog_type == "beforeunload" {
+                    if let Some(f) = state.api.webkit_script_dialog_confirm_set_confirmed {
+                        f(dlg.ptr, i32::from(accept));
+                    }
+                } else if dlg.dialog_type == "prompt" {
+                    if accept {
+                        if let Some(f) = state.api.webkit_script_dialog_prompt_set_text {
+                            let c = WebKitApi::cstring(prompt_text.unwrap_or(""));
+                            f(dlg.ptr, c.as_ptr());
+                        }
+                    } else if let Some(f) = state.api.webkit_script_dialog_prompt_set_text {
+                        f(dlg.ptr, ptr::null());
+                    }
+                }
+                if let Some(close_fn) = state.api.webkit_script_dialog_close {
+                    close_fn(dlg.ptr);
+                }
+                if let Some(unref_fn) = state.api.webkit_script_dialog_unref {
+                    unref_fn(dlg.ptr);
+                }
+            }
+            send_response(RpcResponse::ok(id, json!({ "handled": true })));
+        }
+        "list_downloads" => {
+            let items: Vec<Value> = state
+                .downloads
+                .iter()
+                .map(|d| {
+                    json!({
+                        "guid": d.id,
+                        "url": d.url,
+                        "filename": d.filename,
+                        "saved_path": d.saved_path,
+                        "received_bytes": d.received_bytes,
+                        "total_bytes": d.received_bytes,
+                        "state": d.state,
+                    })
+                })
+                .collect();
+            send_response(RpcResponse::ok(id, json!({ "downloads": items })));
         }
         "capture_png" => {
             let full_page = params
@@ -723,11 +1566,33 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
             let ctx = Box::new(SnapshotContext {
                 api: state.api,
                 req_id: id,
+                format: SnapshotOutput::Png,
             });
             unsafe {
                 (state.api.webkit_web_view_get_snapshot)(
                     view,
                     region,
+                    WEBKIT_SNAPSHOT_OPTIONS_NONE,
+                    ptr::null_mut(),
+                    on_snapshot_finished,
+                    Box::into_raw(ctx) as *mut c_void,
+                );
+            }
+        }
+        "print_pdf" => {
+            let Some(view) = state.active_view() else {
+                send_response(RpcResponse::err(id, "no active WebKit view"));
+                return;
+            };
+            let ctx = Box::new(SnapshotContext {
+                api: state.api,
+                req_id: id,
+                format: SnapshotOutput::Pdf,
+            });
+            unsafe {
+                (state.api.webkit_web_view_get_snapshot)(
+                    view,
+                    WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT,
                     WEBKIT_SNAPSHOT_OPTIONS_NONE,
                     ptr::null_mut(),
                     on_snapshot_finished,
@@ -771,39 +1636,6 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
     }
 }
 
-struct TakeoverBarCtx {
-    api: WebKitApi,
-    header_bar: *mut c_void,
-}
-
-extern "C" fn on_takeover_toggled(button: *mut c_void, user_data: *mut c_void) {
-    if user_data.is_null() {
-        return;
-    }
-    let ctx = unsafe { &*(user_data as *const TakeoverBarCtx) };
-    let active = ctx
-        .api
-        .gtk_toggle_button_get_active
-        .map(|f| unsafe { f(button) != 0 })
-        .unwrap_or(false);
-    let (btn_lbl, sub_lbl) = match active {
-        true => ("Hand Back to Zenko", "Human Control Active"),
-        false => ("Take Over", "Zenko Active"),
-    };
-    if let Some(set_lbl) = ctx.api.gtk_button_set_label {
-        let c = WebKitApi::cstring(btn_lbl);
-        unsafe { set_lbl(button, c.as_ptr()) };
-    }
-    if let Some(set_sub) = ctx.api.gtk_header_bar_set_subtitle {
-        let c = WebKitApi::cstring(sub_lbl);
-        unsafe { set_sub(ctx.header_bar, c.as_ptr()) };
-    }
-    send_json_line(&json!({
-        "event": "human_takeover_toggled",
-        "human_control": active,
-    }));
-}
-
 extern "C" fn on_window_destroy(_widget: *mut c_void, user_data: *mut c_void) {
     let quit_fn: unsafe extern "C" fn() = unsafe { std::mem::transmute(user_data) };
     unsafe { quit_fn() };
@@ -836,53 +1668,6 @@ fn apply_webkit_memory_pressure_diet(api: &WebKitApi) {
     }
 }
 
-fn attach_gui_takeover_header_bar(api: &WebKitApi, window: *mut c_void) {
-    if let (
-        Some(hb_new),
-        Some(hb_title),
-        Some(hb_sub),
-        Some(hb_close),
-        Some(hb_pack),
-        Some(win_titlebar),
-        Some(toggle_new),
-    ) = (
-        api.gtk_header_bar_new,
-        api.gtk_header_bar_set_title,
-        api.gtk_header_bar_set_subtitle,
-        api.gtk_header_bar_set_show_close_button,
-        api.gtk_header_bar_pack_end,
-        api.gtk_window_set_titlebar,
-        api.gtk_toggle_button_new_with_label,
-    ) {
-        unsafe {
-            let hb = hb_new();
-            let title_c = WebKitApi::cstring("Zenko Browser");
-            let sub_c = WebKitApi::cstring("Zenko Active");
-            let btn_c = WebKitApi::cstring("Take Over");
-            hb_title(hb, title_c.as_ptr());
-            hb_sub(hb, sub_c.as_ptr());
-            hb_close(hb, 1);
-
-            let btn = toggle_new(btn_c.as_ptr());
-            let ctx = Box::new(TakeoverBarCtx {
-                api: *api,
-                header_bar: hb,
-            });
-            let sig = WebKitApi::cstring("toggled");
-            (api.g_signal_connect_data)(
-                btn,
-                sig.as_ptr(),
-                on_takeover_toggled as *const c_void,
-                Box::into_raw(ctx) as *mut c_void,
-                ptr::null(),
-                0,
-            );
-            hb_pack(hb, btn);
-            win_titlebar(window, hb);
-        }
-    }
-}
-
 pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
     let api = WebKitApi::load()?;
 
@@ -897,6 +1682,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
     let cache_dir = cfg.profile_dir.join("webkit_cache");
     let _ = std::fs::create_dir_all(&data_dir);
     let _ = std::fs::create_dir_all(&cache_dir);
+    let _ = std::fs::create_dir_all(&cfg.downloads_dir);
     let cookies_path = data_dir.join("cookies.sqlite");
 
     let k_data = WebKitApi::cstring("base-data-directory");
@@ -905,7 +1691,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
     let v_cache = WebKitApi::cstring(&cache_dir.to_string_lossy());
     let v_cookies = WebKitApi::cstring(&cookies_path.to_string_lossy());
 
-    let (window, notebook, web_context, user_content, settings) = unsafe {
+    let (window, notebook, web_context, user_content, settings, chrome) = unsafe {
         apply_webkit_memory_pressure_diet(&api);
         let wdm = (api.webkit_website_data_manager_new_2props)(
             k_data.as_ptr(),
@@ -930,6 +1716,15 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
                 false => WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
             },
         );
+        let sig_dl = WebKitApi::cstring("download-started");
+        (api.g_signal_connect_data)(
+            web_context,
+            sig_dl.as_ptr(),
+            on_download_started as *const c_void,
+            ptr::null_mut(),
+            ptr::null(),
+            0,
+        );
         (api.g_object_unref)(wdm);
 
         let user_content = (api.webkit_user_content_manager_new)();
@@ -949,27 +1744,43 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         if cfg.block_images && !cfg.gui {
             (api.webkit_settings_set_auto_load_images)(settings, 0);
         }
-        if cfg.gui
-            && let Some(set_gesture) = api.webkit_settings_set_media_playback_requires_user_gesture
-        {
-            set_gesture(settings, 0);
+        if cfg.gui {
+            if let Some(set_gesture) = api.webkit_settings_set_media_playback_requires_user_gesture
+            {
+                set_gesture(settings, 0);
+            }
+            if let Some(set_dev) = api.webkit_settings_set_enable_developer_extras {
+                set_dev(settings, 1);
+            }
         }
 
         let window = (api.gtk_window_new)(GTK_WINDOW_TOPLEVEL);
-        let title_c = WebKitApi::cstring("Zenko Browser (WebKit2GTK)");
+        let title_c = WebKitApi::cstring("Zenko Browser");
         (api.gtk_window_set_title)(window, title_c.as_ptr());
         (api.gtk_window_set_default_size)(window, cfg.width.max(320), cfg.height.max(320));
         (api.gtk_window_resize)(window, cfg.width.max(320), cfg.height.max(320));
-        if cfg.gui {
+        let chrome = if cfg.gui {
             if cfg.no_focus_steal {
                 (api.gtk_window_set_focus_on_map)(window, 0);
             }
-            attach_gui_takeover_header_bar(&api, window);
-        }
+            attach_minimal_chrome(
+                &api,
+                window,
+                &cfg.theme,
+                send_json_event,
+                on_chrome_nav_action,
+            )
+        } else {
+            ChromeHandles::default()
+        };
 
         let notebook = (api.gtk_notebook_new)();
-        (api.gtk_notebook_set_show_tabs)(notebook, match cfg.gui { true => 1, false => 0 });
+        set_widget_name(&api, notebook, "zenko-notebook");
+        (api.gtk_notebook_set_show_tabs)(notebook, 0);
         (api.gtk_notebook_set_show_border)(notebook, 0);
+        if let Some(scroll_fn) = api.gtk_notebook_set_scrollable {
+            scroll_fn(notebook, 1);
+        }
         (api.gtk_container_add)(window, notebook);
 
         let sig_destroy = WebKitApi::cstring("destroy");
@@ -982,19 +1793,26 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
             0,
         );
 
-        (window, notebook, web_context, user_content, settings)
+        (window, notebook, web_context, user_content, settings, chrome)
     };
 
     let mut state = EngineState {
         api,
+        gui: cfg.gui,
+        downloads_dir: cfg.downloads_dir,
         window,
         notebook,
         web_context,
         user_content,
         settings,
+        chrome,
+        devtools_open: false,
         tabs: Vec::new(),
         active_idx: 0,
         next_tab_seq: 0,
+        next_dl_seq: 0,
+        pending_dialog: None,
+        downloads: Vec::new(),
     };
     state.create_tab(None);
     unsafe { (api.gtk_widget_show_all)(state.window) };
@@ -1003,7 +1821,6 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         *cell.borrow_mut() = Some(state);
     });
 
-    // Spawn event-driven stdin reader thread; posts parsed RPC frames into GTK main loop via `g_idle_add`.
     let idle_fn = api.g_idle_add;
     std::thread::spawn(move || {
         let stdin = io::stdin();
@@ -1029,7 +1846,6 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         unsafe { idle_fn(on_idle_dispatch, Box::into_raw(eof) as *mut c_void) };
     });
 
-    // Signal readiness to parent `WebKitBackend`.
     send_json_line(&json!({
         "ready": true,
         "backend": zenko_core::ZBROWSER_BACKEND_ID_WEBKIT,
@@ -1038,10 +1854,20 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
 
     unsafe { (api.gtk_main)() };
 
-    // Release GObject references cleanly on exit.
     ENGINE.with(|cell| {
-        if let Some(st) = cell.borrow_mut().take() {
+        if let Some(mut st) = cell.borrow_mut().take() {
             unsafe {
+                if let Some(dlg) = st.pending_dialog.take() {
+                    if let Some(close_fn) = st.api.webkit_script_dialog_close {
+                        close_fn(dlg.ptr);
+                    }
+                    if let Some(unref_fn) = st.api.webkit_script_dialog_unref {
+                        unref_fn(dlg.ptr);
+                    }
+                }
+                if !st.chrome.css_provider.is_null() {
+                    (st.api.g_object_unref)(st.chrome.css_provider);
+                }
                 (st.api.g_object_unref)(st.settings);
                 (st.api.g_object_unref)(st.user_content);
                 (st.api.g_object_unref)(st.web_context);

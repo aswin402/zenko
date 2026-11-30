@@ -568,6 +568,7 @@ mod tests {
             tool_call_id: None,
             name: None,
             reasoning_content: None,
+            images: Vec::new(),
         }
     }
 

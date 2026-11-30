@@ -932,6 +932,7 @@ pub const ZBROWSER_ALL_ACTIONS: &[&str] = &[
     "diff",
     "click",
     "hover",
+    "move_cursor",
     "drag_drop",
     "type",
     "fill_form",
@@ -953,6 +954,8 @@ pub const ZBROWSER_ALL_ACTIONS: &[&str] = &[
     "pdf",
     "eval_js",
     "cdp",
+    "page_agent",
+    "devtools",
     "close",
 ];
 pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
@@ -972,6 +975,7 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "extract",
     "inspect",
     "diff",
+    "move_cursor",
     "emulate",
     "frame",
     "scroll",
@@ -981,8 +985,20 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "console",
     "screenshot",
     "pdf",
+    "devtools",
     "close",
 ];
+pub const ZBROWSER_BRIDGE_VERSION: u32 = 6;
+pub const ZBROWSER_DEFAULT_BEAM_STYLE: &str = "md";
+pub const ZBROWSER_DEFAULT_BEAM_COLOR: &str = "theme_accent";
+pub const ZBROWSER_DEFAULT_BEAM_STRENGTH: f32 = 0.75;
+pub const ZBROWSER_DEFAULT_CURSOR_STYLE: &str = "bibata_modern_classic";
+pub const ZBROWSER_DEFAULT_CURSOR_SIZE_PX: u16 = 26;
+pub const ZBROWSER_MIN_CURSOR_SIZE_PX: u16 = 18;
+pub const ZBROWSER_MAX_CURSOR_SIZE_PX: u16 = 48;
+pub const ZBROWSER_DEFAULT_MENU_POSITION: &str = "bottom-center";
+pub const ZBROWSER_VISION_MAX_IMAGE_BYTES: usize = 1_500_000;
+pub const ZBROWSER_VISION_MAX_ATTACHMENTS_PER_TURN: usize = 2;
 pub const ZBROWSER_SPA_SHELL_MARKERS: &[&str] = &[
     "id=\"root\"",
     "id=\"app\"",
@@ -1108,6 +1124,14 @@ pub fn is_zbrowser_args_mutating(args: &serde_json::Value) -> bool {
                 .map(|s| s.trim().to_ascii_lowercase())
                 .as_deref(),
             Some("block" | "mock" | "clear" | "remove")
+        ),
+        "page_agent" => matches!(
+            args.get("page_agent_op")
+                .or_else(|| args.get("op"))
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("act" | "run" | "execute")
         ),
         other => !ZBROWSER_READ_ONLY_ACTIONS.contains(&other),
     }

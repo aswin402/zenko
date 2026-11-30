@@ -236,6 +236,7 @@ pub fn sanitize_message_tool_pairs(messages: Vec<ChatMessage>) -> Vec<ChatMessag
                     tool_calls: Vec::new(),
                     tool_call_id: Some(call_id),
                     name: Some(tool_name),
+                    images: Vec::new(),
                 });
             }
         }
@@ -1222,6 +1223,7 @@ pub fn prepend_checkpoint_to_messages(
                     tool_calls: Vec::new(),
                     tool_call_id: None,
                     name: None,
+                    images: Vec::new(),
                 },
             );
         }
@@ -1876,6 +1878,7 @@ pub fn compact_messages_to_budget_calibrated(
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 name: None,
+                images: Vec::new(),
             });
             out.extend(tail);
         }
@@ -1897,6 +1900,7 @@ mod tests {
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
+            images: Vec::new(),
         }
     }
 
@@ -1933,6 +1937,7 @@ mod tests {
                 }],
                 tool_call_id: None,
                 name: None,
+                images: Vec::new(),
             });
             msgs.push(ChatMessage {
                 role: EventRole::Tool,
@@ -1941,6 +1946,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 tool_call_id: Some(format!("call_{i}")),
                 name: Some("read_file".into()),
+                images: Vec::new(),
             });
         }
 
@@ -1979,6 +1985,7 @@ mod tests {
             }],
             tool_call_id: None,
             name: None,
+            images: Vec::new(),
         });
         msgs.push(ChatMessage {
             role: EventRole::Tool,
@@ -1987,6 +1994,7 @@ mod tests {
             tool_calls: Vec::new(),
             tool_call_id: Some("c_inv_web".into()),
             name: Some(TOOL_INVOKE_TOOL.into()),
+            images: Vec::new(),
         });
         // Unit 2: invoke_tool wrapping PROTECTED `plan_update` -> MUST NEVER microcompact!
         msgs.push(ChatMessage {
@@ -2000,6 +2008,7 @@ mod tests {
             }],
             tool_call_id: None,
             name: None,
+            images: Vec::new(),
         });
         let plan_body = format!("PLAN_KEEP {}", "detail ".repeat(300));
         msgs.push(ChatMessage {
@@ -2009,6 +2018,7 @@ mod tests {
             tool_calls: Vec::new(),
             tool_call_id: Some("c_inv_plan".into()),
             name: Some(TOOL_INVOKE_TOOL.into()),
+            images: Vec::new(),
         });
         // Unit 3: batch_tools of non-protected reads -> MUST microcompact!
         msgs.push(ChatMessage {
@@ -2022,6 +2032,7 @@ mod tests {
             }],
             tool_call_id: None,
             name: None,
+            images: Vec::new(),
         });
         msgs.push(ChatMessage {
             role: EventRole::Tool,
@@ -2030,6 +2041,7 @@ mod tests {
             tool_calls: Vec::new(),
             tool_call_id: Some("c_batch".into()),
             name: Some(TOOL_BATCH_TOOLS.into()),
+            images: Vec::new(),
         });
         // Unit 4: Recent unit right on quantized epoch boundary (epoch_end = 4 for 8..11 units)
         msgs.push(ChatMessage {
@@ -2043,6 +2055,7 @@ mod tests {
             }],
             tool_call_id: None,
             name: None,
+            images: Vec::new(),
         });
         let boundary_body = "boundary code line\n".repeat(200);
         msgs.push(ChatMessage {
@@ -2052,6 +2065,7 @@ mod tests {
             tool_calls: Vec::new(),
             tool_call_id: Some("c_boundary".into()),
             name: Some(TOOL_READ_FILE.into()),
+            images: Vec::new(),
         });
         // Units 5..8: 4 recent turns (total = 9 units -> raw_protected_start = 5, quantized = 4!)
         for i in 0..MICROCOMPACT_PROTECT_RECENT_EXCHANGES {
@@ -2104,6 +2118,7 @@ mod tests {
             }],
             tool_call_id: None,
             name: None,
+            images: Vec::new(),
         });
         let scoped_block = "<scoped_repo_rules path=\"crates/api/AGENTS.md\">\n# API\nAlways validate auth header.\n</scoped_repo_rules>";
         let bulky_body = format!("{}\n\n{scoped_block}", "pub fn route() {}\n".repeat(120));
@@ -2114,6 +2129,7 @@ mod tests {
             tool_calls: Vec::new(),
             tool_call_id: Some("c_scoped".into()),
             name: Some("read_file".into()),
+            images: Vec::new(),
         });
 
         for i in 0..MICROCOMPACT_PROTECT_RECENT_EXCHANGES {
@@ -2229,6 +2245,7 @@ mod tests {
                 }],
                 tool_call_id: None,
                 name: None,
+                images: Vec::new(),
             },
             ChatMessage {
                 role: EventRole::Tool,
@@ -2237,6 +2254,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 tool_call_id: Some("c_big".into()),
                 name: Some("shell_exec".into()),
+                images: Vec::new(),
             },
         ];
 
@@ -2256,6 +2274,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 tool_call_id: Some("ghost".into()),
                 name: Some("read_file".into()),
+                images: Vec::new(),
             },
         );
         msgs.push(ChatMessage {
@@ -2269,6 +2288,7 @@ mod tests {
             }],
             tool_call_id: None,
             name: None,
+            images: Vec::new(),
         });
         let clean = sanitize_message_tool_pairs(msgs);
         assert_eq!(clean[0].role, EventRole::User);
@@ -2340,6 +2360,7 @@ mod tests {
             }],
             tool_call_id: None,
             name: None,
+            images: Vec::new(),
         });
         msgs.push(ChatMessage {
             role: EventRole::Tool,
@@ -2348,6 +2369,7 @@ mod tests {
             tool_calls: Vec::new(),
             tool_call_id: Some("w1".into()),
             name: Some(TOOL_WRITE_FILE.into()),
+            images: Vec::new(),
         });
         // Add 10 more small exchanges (total 12 units: 0..12, raw_protected_start = 8 -> cut = 8)
         for i in 0..10 {
@@ -2363,6 +2385,7 @@ mod tests {
                 }],
                 tool_call_id: None,
                 name: None,
+                images: Vec::new(),
             });
             msgs.push(ChatMessage {
                 role: EventRole::Tool,
@@ -2371,6 +2394,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 tool_call_id: Some(cid),
                 name: Some(TOOL_READ_FILE.into()),
+                images: Vec::new(),
             });
         }
 

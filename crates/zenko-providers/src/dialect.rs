@@ -74,7 +74,21 @@ pub fn build_request_body(dialect: ProviderDialect, req: &ChatRequest) -> Value 
                 messages.push(json!({ "role": "system", "content": msg.content }));
             }
             EventRole::User => {
-                messages.push(json!({ "role": "user", "content": msg.content }));
+                if msg.images.is_empty() {
+                    messages.push(json!({ "role": "user", "content": msg.content }));
+                } else {
+                    let mut parts = Vec::with_capacity(msg.images.len() + 1);
+                    parts.push(json!({ "type": "text", "text": msg.content }));
+                    for img in &msg.images {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:{};base64,{}", img.mime_type, img.data_base64)
+                            }
+                        }));
+                    }
+                    messages.push(json!({ "role": "user", "content": parts }));
+                }
             }
             EventRole::Assistant => {
                 let mut obj = serde_json::Map::new();
@@ -329,6 +343,7 @@ mod tests {
                     tool_calls: vec![],
                     tool_call_id: None,
                     name: None,
+                    images: Vec::new(),
                 },
                 ChatMessage {
                     role: EventRole::Assistant,
@@ -341,6 +356,7 @@ mod tests {
                     }],
                     tool_call_id: None,
                     name: None,
+                    images: Vec::new(),
                 },
             ],
             tools: vec![],
@@ -405,6 +421,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: Some("call_1".into()),
             name: Some("read_file".into()),
+            images: Vec::new(),
         });
         req.messages.push(ChatMessage {
             role: EventRole::User,
@@ -413,6 +430,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: None,
             name: None,
+            images: Vec::new(),
         });
         let body = build_request_body(ProviderDialect::OpenRouter, &req);
         assert!(body["messages"][0]["content"].is_array());

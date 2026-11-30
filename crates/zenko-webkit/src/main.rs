@@ -2,6 +2,8 @@
 //! Launched lazily on demand by `zenko-browser::WebKitBackend` and hibernated to 0 MB when idle.
 
 #[cfg(target_os = "linux")]
+mod chrome;
+#[cfg(target_os = "linux")]
 mod engine;
 #[cfg(target_os = "linux")]
 mod ffi;
@@ -9,7 +11,9 @@ mod protocol;
 
 use mimalloc::MiMalloc;
 use std::path::PathBuf;
-use zenko_core::{ZBROWSER_DEFAULT_VIEWPORT_HEIGHT, ZBROWSER_DEFAULT_VIEWPORT_WIDTH};
+use zenko_core::{
+    BrowserThemeColors, ZBROWSER_DEFAULT_VIEWPORT_HEIGHT, ZBROWSER_DEFAULT_VIEWPORT_WIDTH,
+};
 
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
@@ -18,11 +22,13 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut gui = false;
     let mut profile_dir = PathBuf::from("/tmp/zenko_webkit_profile");
+    let mut downloads_dir: Option<PathBuf> = None;
     let mut width = ZBROWSER_DEFAULT_VIEWPORT_WIDTH as i32;
     let mut height = ZBROWSER_DEFAULT_VIEWPORT_HEIGHT as i32;
     let mut block_images = false;
     let mut no_focus_steal = false;
     let mut check_only = false;
+    let mut theme = BrowserThemeColors::default();
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -34,6 +40,11 @@ fn main() {
             "--profile-dir" => {
                 if let Some(val) = args.next() {
                     profile_dir = PathBuf::from(val);
+                }
+            }
+            "--downloads-dir" => {
+                if let Some(val) = args.next() {
+                    downloads_dir = Some(PathBuf::from(val));
                 }
             }
             "--width" => {
@@ -50,18 +61,49 @@ fn main() {
                     height = n.clamp(320, 3840);
                 }
             }
-            "--block-images" => {
-                block_images = true;
+            "--block-images" => block_images = true,
+            "--no-focus-steal" => no_focus_steal = true,
+            "--check" => check_only = true,
+            "--theme-bg" => {
+                if let Some(val) = args.next() {
+                    theme.bg = val;
+                }
             }
-            "--no-focus-steal" => {
-                no_focus_steal = true;
+            "--theme-surface" => {
+                if let Some(val) = args.next() {
+                    theme.surface = val;
+                }
             }
-            "--check" => {
-                check_only = true;
+            "--theme-border" => {
+                if let Some(val) = args.next() {
+                    theme.border = val;
+                }
+            }
+            "--theme-text" => {
+                if let Some(val) = args.next() {
+                    theme.text = val;
+                }
+            }
+            "--theme-muted" => {
+                if let Some(val) = args.next() {
+                    theme.muted = val;
+                }
+            }
+            "--theme-accent" => {
+                if let Some(val) = args.next() {
+                    theme.accent = val;
+                }
+            }
+            "--theme-mode" => {
+                if let Some(val) = args.next() {
+                    theme.mode = val;
+                }
             }
             _ => {}
         }
     }
+
+    let resolved_downloads = downloads_dir.unwrap_or_else(|| profile_dir.join("downloads"));
 
     #[cfg(target_os = "linux")]
     {
@@ -87,10 +129,12 @@ fn main() {
         if let Err(err) = engine::run_sidecar(engine::SidecarLaunchConfig {
             gui,
             profile_dir,
+            downloads_dir: resolved_downloads,
             width,
             height,
             block_images,
             no_focus_steal,
+            theme,
         }) {
             eprintln!("zenko-webkit error: {err}");
             std::process::exit(1);
@@ -99,7 +143,17 @@ fn main() {
 
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (gui, profile_dir, width, height, block_images, no_focus_steal, check_only);
+        let _ = (
+            gui,
+            profile_dir,
+            resolved_downloads,
+            width,
+            height,
+            block_images,
+            no_focus_steal,
+            check_only,
+            theme,
+        );
         eprintln!("zenko-webkit sidecar is only supported on Linux with WebKit2GTK-4.1");
         std::process::exit(1);
     }

@@ -308,8 +308,26 @@ pub async fn api_browser_status(State(state): State<WebState>) -> Response {
         "backends": zenko_core::ZBROWSER_BACKENDS,
         "engines": zenko_core::ZBROWSER_ENGINE_DESCRIPTORS,
         "default_priority_order": zenko_core::ZBROWSER_DEFAULT_PRIORITY_ORDER,
+        "beam_styles": zenko_core::ZBROWSER_BEAM_STYLES,
+        "beam_colors": zenko_core::ZBROWSER_BEAM_COLORS,
+        "cursor_styles": zenko_core::ZBROWSER_CURSOR_STYLES,
+        "menu_positions": zenko_core::ZBROWSER_MENU_POSITIONS,
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct UpdateBrowserOverlayReq {
+    pub beam_enabled: Option<bool>,
+    pub beam_style: Option<String>,
+    pub beam_color_variant: Option<String>,
+    pub beam_strength: Option<f32>,
+    pub cursor_enabled: Option<bool>,
+    pub cursor_style: Option<String>,
+    pub cursor_size_px: Option<u16>,
+    pub floating_menu_enabled: Option<bool>,
+    pub floating_menu_position: Option<String>,
+    pub page_agent_hud: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -333,6 +351,7 @@ pub struct UpdateBrowserConfigReq {
     pub tab_suspend_secs: Option<u64>,
     pub viewport_width: Option<u32>,
     pub viewport_height: Option<u32>,
+    pub overlay: Option<UpdateBrowserOverlayReq>,
 }
 
 pub async fn api_update_browser_config(
@@ -446,8 +465,54 @@ pub async fn api_update_browser_config(
                 zenko_core::ZBROWSER_MAX_VIEWPORT,
             );
         }
+        if let Some(ref ov) = req.overlay {
+            if let Some(v) = ov.beam_enabled {
+                cfg.browser.overlay.beam_enabled = v;
+            }
+            if let Some(ref s) = ov.beam_style
+                && zenko_core::ZBROWSER_BEAM_STYLES.iter().any(|d| d.id == s.trim())
+            {
+                cfg.browser.overlay.beam_style = s.trim().to_string();
+            }
+            if let Some(ref c) = ov.beam_color_variant
+                && zenko_core::ZBROWSER_BEAM_COLORS.iter().any(|d| d.id == c.trim())
+            {
+                cfg.browser.overlay.beam_color_variant = c.trim().to_string();
+            }
+            if let Some(st) = ov.beam_strength
+                && st.is_finite()
+            {
+                cfg.browser.overlay.beam_strength = st.clamp(0.0, 1.0);
+            }
+            if let Some(v) = ov.cursor_enabled {
+                cfg.browser.overlay.cursor_enabled = v;
+            }
+            if let Some(ref cs) = ov.cursor_style
+                && zenko_core::ZBROWSER_CURSOR_STYLES.iter().any(|d| d.id == cs.trim())
+            {
+                cfg.browser.overlay.cursor_style = cs.trim().to_string();
+            }
+            if let Some(sz) = ov.cursor_size_px {
+                cfg.browser.overlay.cursor_size_px = sz.clamp(
+                    zenko_core::ZBROWSER_MIN_CURSOR_SIZE_PX,
+                    zenko_core::ZBROWSER_MAX_CURSOR_SIZE_PX,
+                );
+            }
+            if let Some(v) = ov.floating_menu_enabled {
+                cfg.browser.overlay.floating_menu_enabled = v;
+            }
+            if let Some(ref pos) = ov.floating_menu_position
+                && zenko_core::ZBROWSER_MENU_POSITIONS.iter().any(|d| d.id == pos.trim())
+            {
+                cfg.browser.overlay.floating_menu_position = pos.trim().to_string();
+            }
+            if let Some(v) = ov.page_agent_hud {
+                cfg.browser.overlay.page_agent_hud = v;
+            }
+        }
     }) {
         Ok(updated) => {
+            state.runtime.browser.sync_overlay().await;
             let status = state.runtime.browser.status().await;
             Json(json!({
                 "ok": true,
@@ -507,6 +572,12 @@ pub async fn api_browser_control(
             .dialog("dismiss", None, None)
             .await
             .map(|v| json!({"ok": true, "dialog": v})),
+        "devtools" => state
+            .runtime
+            .browser
+            .devtools("toggle", None)
+            .await
+            .map(|v| json!({"ok": true, "devtools": v})),
         other => {
             if let Some(kind) = zenko_core::BrowserBackendKind::parse(other) {
                 state

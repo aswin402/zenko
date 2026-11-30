@@ -16,7 +16,12 @@ import {
 } from 'lucide-react'
 import { api, formatCompactTokens } from '@/lib/api'
 import type {
+  BrowserBeamColorDescriptor,
+  BrowserBeamStyleDescriptor,
+  BrowserCursorStyleDescriptor,
   BrowserEngineDescriptor,
+  BrowserMenuPositionDescriptor,
+  BrowserOverlayConfig,
   BrowserStatusPayload,
   ConciseMode,
   ConciseModeDescriptor,
@@ -40,6 +45,7 @@ import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs'
 import { TokenEconomyPanel } from './TokenEconomyPanel'
+import { BrowserBeamFrame, BrowserOverlayStudio } from './BrowserOverlayStudio'
 import { InputField, ScrollPage, splitShellArgs, type SecondaryTabsVariant } from './shared'
 
 // ─── Setup & Settings View ────────────────────────────────────────────────────
@@ -226,6 +232,22 @@ export function SetupView({
   const [browserViewportHeight, setBrowserViewportHeight] = useState(
     String(config?.browser?.viewport_height ?? 800),
   )
+  const [browserOverlay, setBrowserOverlay] = useState<BrowserOverlayConfig>({
+    beam_enabled: config?.browser?.overlay?.beam_enabled ?? true,
+    beam_style: config?.browser?.overlay?.beam_style || 'md',
+    beam_color_variant: config?.browser?.overlay?.beam_color_variant || 'theme_accent',
+    beam_strength: config?.browser?.overlay?.beam_strength ?? 0.75,
+    cursor_enabled: config?.browser?.overlay?.cursor_enabled ?? true,
+    cursor_style: config?.browser?.overlay?.cursor_style || 'bibata_modern_classic',
+    cursor_size_px: config?.browser?.overlay?.cursor_size_px ?? 26,
+    floating_menu_enabled: config?.browser?.overlay?.floating_menu_enabled ?? true,
+    floating_menu_position: config?.browser?.overlay?.floating_menu_position || 'bottom-center',
+    page_agent_hud: config?.browser?.overlay?.page_agent_hud ?? true,
+  })
+  const [browserBeamStyles, setBrowserBeamStyles] = useState<BrowserBeamStyleDescriptor[]>([])
+  const [browserBeamColors, setBrowserBeamColors] = useState<BrowserBeamColorDescriptor[]>([])
+  const [browserCursorStyles, setBrowserCursorStyles] = useState<BrowserCursorStyleDescriptor[]>([])
+  const [browserMenuPositions, setBrowserMenuPositions] = useState<BrowserMenuPositionDescriptor[]>([])
   const [browserStatus, setBrowserStatus] = useState<BrowserStatusPayload | null>(null)
   const [savingBrowser, setSavingBrowser] = useState(false)
   const [browserActionBusy, setBrowserActionBusy] = useState<string | null>(null)
@@ -237,9 +259,20 @@ export function SetupView({
         config?: any
         engines?: BrowserEngineDescriptor[]
         default_priority_order?: string[]
+        beam_styles?: BrowserBeamStyleDescriptor[]
+        beam_colors?: BrowserBeamColorDescriptor[]
+        cursor_styles?: BrowserCursorStyleDescriptor[]
+        menu_positions?: BrowserMenuPositionDescriptor[]
       }>('/api/browser/status')
       if (res?.status) setBrowserStatus(res.status)
       if (Array.isArray(res?.engines)) setBrowserEngines(res.engines)
+      if (Array.isArray(res?.beam_styles)) setBrowserBeamStyles(res.beam_styles)
+      if (Array.isArray(res?.beam_colors)) setBrowserBeamColors(res.beam_colors)
+      if (Array.isArray(res?.cursor_styles)) setBrowserCursorStyles(res.cursor_styles)
+      if (Array.isArray(res?.menu_positions)) setBrowserMenuPositions(res.menu_positions)
+      if (res?.config?.overlay) {
+        setBrowserOverlay((prev) => ({ ...prev, ...res.config.overlay }))
+      }
       if (Array.isArray(res?.default_priority_order)) {
         setBrowserDefaultPriority(res.default_priority_order)
         setBrowserPriority((prev) =>
@@ -325,6 +358,9 @@ export function SetupView({
       setBrowserTabSuspendSecs(String(config.browser.tab_suspend_secs ?? 120))
       setBrowserViewportWidth(String(config.browser.viewport_width ?? 1280))
       setBrowserViewportHeight(String(config.browser.viewport_height ?? 800))
+      if (config.browser.overlay) {
+        setBrowserOverlay((prev) => ({ ...prev, ...config.browser.overlay }))
+      }
     }
     void refreshBrowserStatus()
   }, [config?.browser])
@@ -1055,6 +1091,7 @@ export function SetupView({
             <p className="text-[11.5px] leading-relaxed text-[var(--muted)]">
               Native Rust multi-engine browser prioritizing Zenko Browser (WebKit2GTK) first, then Firefox (native WebDriver BiDi), your chosen browser (Helium, Safari, Brave, Vivaldi, Edge), and Chrome/Chromium (CDP) for both GUI and Headless modes.
             </p>
+            <BrowserBeamFrame overlay={browserOverlay} active={Boolean(browserStatus?.running)} borderRadius={10}>
             <div className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-[11px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 text-[var(--text)]">
@@ -1074,6 +1111,7 @@ export function SetupView({
                     [
                       { act: 'show', label: 'GUI' },
                       { act: 'hide', label: 'Headless' },
+                      { act: 'devtools', label: 'DevTools' },
                       { act: 'suspend_idle', label: 'Suspend Idle' },
                       { act: 'close', label: 'Close' },
                     ] as const
@@ -1171,6 +1209,7 @@ export function SetupView({
                 </div>
               )}
             </div>
+            </BrowserBeamFrame>
             <div className="grid grid-cols-2 gap-3">
               <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
                 <span>Rendering Engine</span>
@@ -1449,6 +1488,14 @@ export function SetupView({
                 <span>No focus steal (GUI windows)</span>
               </label>
             </div>
+            <BrowserOverlayStudio
+              overlay={browserOverlay}
+              onChange={setBrowserOverlay}
+              beamStyles={browserBeamStyles}
+              beamColors={browserBeamColors}
+              cursorStyles={browserCursorStyles}
+              menuPositions={browserMenuPositions}
+            />
             <button
               type="button"
               disabled={savingBrowser}
@@ -1485,6 +1532,7 @@ export function SetupView({
                       tab_suspend_secs: Number.isFinite(parsedSuspend) && parsedSuspend >= 0 ? parsedSuspend : 120,
                       viewport_width: Number.isFinite(parsedW) && parsedW >= 320 ? parsedW : 1280,
                       viewport_height: Number.isFinite(parsedH) && parsedH >= 320 ? parsedH : 800,
+                      overlay: browserOverlay,
                     }),
                   })
                   await refreshBrowserStatus()

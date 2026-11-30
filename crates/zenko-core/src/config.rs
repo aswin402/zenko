@@ -892,6 +892,72 @@ fn default_zsearch_default_category() -> String {
     ZSEARCH_DEFAULT_CATEGORY.to_string()
 }
 
+/// In-viewport agent overlay customization (Border Beam, Bibata Cursor, Floating Menu, Page-Agent HUD).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserOverlayConfig {
+    #[serde(default = "default_true")]
+    pub beam_enabled: bool,
+    /// `md` | `sm` | `line` | `pulse-inner` | `pulse-outside` | `orbit` | `corners` | `none`
+    #[serde(default = "default_beam_style")]
+    pub beam_style: String,
+    /// `theme_accent` | `colorful` | `mono` | `ocean` | `sunset` | `forest` | `candy` | `ice` | `gold`
+    #[serde(default = "default_beam_color")]
+    pub beam_color_variant: String,
+    /// Glow intensity `0.0..=1.0`
+    #[serde(default = "default_beam_strength")]
+    pub beam_strength: f32,
+    #[serde(default = "default_true")]
+    pub cursor_enabled: bool,
+    /// `bibata_modern_classic` | `bibata_modern_ice` | `bibata_modern_amber` | `bibata_original_classic` | `bibata_original_ice` | `bibata_original_amber` | `bibata_zenko`
+    #[serde(default = "default_cursor_style")]
+    pub cursor_style: String,
+    #[serde(default = "default_cursor_size_px")]
+    pub cursor_size_px: u16,
+    #[serde(default = "default_true")]
+    pub floating_menu_enabled: bool,
+    /// `bottom-center` | `bottom-right` | `top-right` | `bottom-left`
+    #[serde(default = "default_menu_position")]
+    pub floating_menu_position: String,
+    #[serde(default = "default_true")]
+    pub page_agent_hud: bool,
+}
+
+impl Default for BrowserOverlayConfig {
+    fn default() -> Self {
+        Self {
+            beam_enabled: true,
+            beam_style: default_beam_style(),
+            beam_color_variant: default_beam_color(),
+            beam_strength: default_beam_strength(),
+            cursor_enabled: true,
+            cursor_style: default_cursor_style(),
+            cursor_size_px: default_cursor_size_px(),
+            floating_menu_enabled: true,
+            floating_menu_position: default_menu_position(),
+            page_agent_hud: true,
+        }
+    }
+}
+
+fn default_beam_style() -> String {
+    ZBROWSER_DEFAULT_BEAM_STYLE.to_string()
+}
+fn default_beam_color() -> String {
+    ZBROWSER_DEFAULT_BEAM_COLOR.to_string()
+}
+fn default_beam_strength() -> f32 {
+    ZBROWSER_DEFAULT_BEAM_STRENGTH
+}
+fn default_cursor_style() -> String {
+    ZBROWSER_DEFAULT_CURSOR_STYLE.to_string()
+}
+fn default_cursor_size_px() -> u16 {
+    ZBROWSER_DEFAULT_CURSOR_SIZE_PX
+}
+fn default_menu_position() -> String {
+    ZBROWSER_DEFAULT_MENU_POSITION.to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserConfig {
     #[serde(default = "default_true")]
@@ -945,6 +1011,9 @@ pub struct BrowserConfig {
     pub viewport_width: u32,
     #[serde(default = "default_browser_viewport_height")]
     pub viewport_height: u32,
+    /// Visual agent overlay customization (Border Beam, Bibata Cursor, Floating Menu, Page-Agent HUD).
+    #[serde(default)]
+    pub overlay: BrowserOverlayConfig,
 }
 
 impl Default for BrowserConfig {
@@ -970,6 +1039,7 @@ impl Default for BrowserConfig {
             tab_suspend_secs: default_browser_tab_suspend_secs(),
             viewport_width: default_browser_viewport_width(),
             viewport_height: default_browser_viewport_height(),
+            overlay: BrowserOverlayConfig::default(),
         }
     }
 }

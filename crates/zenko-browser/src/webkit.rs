@@ -1,6 +1,9 @@
 //! Ultra-light native Linux WebKit2GTK-4.1 `BrowserBackend` speaking framed NDJSON
 //! over stdin/stdout to the `zenko-webkit` sidecar (zero open ports, zero Node.js).
-//! In `Headless` mode, manages a private `Xvfb -displayfd 1` framebuffer with `kill_on_drop`.
+//! Provides full Chrome-parity controls: native GDK pointer/click/drag/key synthesis,
+//! Accessibility Tree + `[axN]` resolution, JS dialog interception, jailed downloads,
+//! in-memory Cairo PDF export, iframe targeting, route mocking, DevTools toggle,
+//! and live Zenko theme-matched minimal window chrome.
 
 use crate::backend::{BrowserBackend, LaunchSpec};
 use crate::discovery::{discover_webkit_sidecar, discover_xvfb_binary};
@@ -17,7 +20,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot};
 use zenko_core::{
-    BrowserDisplayMode, BrowserTabInfo, Result, ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_MAX_TABS,
+    BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserEmulateSpec,
+    BrowserFrameInfo, BrowserRouteRule, BrowserTabInfo, BrowserThemeColors,
+    HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result, ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_MAX_TABS,
     ZBROWSER_WEBKIT_RAM_DIET_ENV, ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS, ZenkoError,
 };
 
@@ -69,6 +74,7 @@ pub struct WebKitBackend {
     rpc: SidecarRpc,
     child: Option<Child>,
     xvfb: Option<Child>,
+    routes: Vec<BrowserRouteRule>,
 }
 
 impl WebKitBackend {
@@ -85,6 +91,7 @@ impl WebKitBackend {
         })?;
 
         std::fs::create_dir_all(&spec.profile_dir)?;
+        std::fs::create_dir_all(&spec.downloads_dir)?;
 
         let (xvfb, virtual_display) = match spec.mode {
             BrowserDisplayMode::Headless => {
@@ -107,8 +114,16 @@ impl WebKitBackend {
             BrowserDisplayMode::Headless | BrowserDisplayMode::Attach => "headless",
         });
         cmd.arg("--profile-dir").arg(&spec.profile_dir);
+        cmd.arg("--downloads-dir").arg(&spec.downloads_dir);
         cmd.arg("--width").arg(spec.viewport_width.to_string());
         cmd.arg("--height").arg(spec.viewport_height.to_string());
+        cmd.arg("--theme-bg").arg(&spec.theme.bg);
+        cmd.arg("--theme-surface").arg(&spec.theme.surface);
+        cmd.arg("--theme-border").arg(&spec.theme.border);
+        cmd.arg("--theme-text").arg(&spec.theme.text);
+        cmd.arg("--theme-muted").arg(&spec.theme.muted);
+        cmd.arg("--theme-accent").arg(&spec.theme.accent);
+        cmd.arg("--theme-mode").arg(&spec.theme.mode);
         if spec.block_images && spec.mode == BrowserDisplayMode::Headless {
             cmd.arg("--block-images");
         }
@@ -131,8 +146,6 @@ impl WebKitBackend {
         }
 
         if let Some(ref disp) = virtual_display {
-            // Isolate headless WebKit strictly inside private Xvfb framebuffer (never touch real Wayland/X11 desktop),
-            // and disable GPU/software-GL compositing so Mesa llvmpipe isn't loaded into RAM.
             cmd.env("DISPLAY", disp);
             cmd.env_remove("WAYLAND_DISPLAY");
             cmd.env("GDK_BACKEND", "x11");
@@ -195,7 +208,6 @@ impl WebKitBackend {
             }
         }
 
-        // Drain stderr asynchronously so WebKit warnings never block the pipe buffer.
         if let Some(err_stream) = stderr {
             tokio::spawn(async move {
                 let mut rdr = BufReader::new(err_stream).lines();
@@ -248,7 +260,25 @@ impl WebKitBackend {
             },
             child: Some(child),
             xvfb,
+            routes: Vec::new(),
         })
+    }
+
+    async fn sync_routes_to_page(&mut self) {
+        if self.routes.is_empty() {
+            let _ = self
+                .eval_bridge("window.__zbrowser && window.__zbrowser.setRoutes([])", 5)
+                .await;
+            return;
+        }
+        if let Ok(rules_json) = serde_json::to_string(&self.routes) {
+            let _ = self
+                .eval_bridge(
+                    &format!("window.__zbrowser && window.__zbrowser.setRoutes({rules_json})"),
+                    5,
+                )
+                .await;
+        }
     }
 }
 
@@ -350,6 +380,36 @@ impl BrowserBackend for WebKitBackend {
         self.child.as_ref().and_then(Child::id)
     }
 
+    fn prefers_compositor_click(&self) -> bool {
+        true
+    }
+
+    async fn resolve_backend_node_center(&mut self, backend_node_id: i64) -> Result<(f64, f64)> {
+        let val = self
+            .eval_bridge(
+                &format!("window.__zbrowser.resolveAxNode({backend_node_id})"),
+                8,
+            )
+            .await?;
+        let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        if !ok {
+            let msg = val
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("AXTree node not found on active WebKit page");
+            return Err(ZenkoError::Tool(msg.to_string()));
+        }
+        let cx = val
+            .get("x")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| ZenkoError::Tool("AXTree node missing x coordinate".into()))?;
+        let cy = val
+            .get("y")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| ZenkoError::Tool("AXTree node missing y coordinate".into()))?;
+        Ok((cx, cy))
+    }
+
     async fn list_tabs(&mut self) -> Result<Vec<BrowserTabInfo>> {
         let val = self.rpc.call("list_tabs", json!({}), 8).await?;
         let tabs = val
@@ -371,6 +431,9 @@ impl BrowserBackend for WebKitBackend {
             .rpc
             .call("open_tab", json!({"url": url, "timeout_secs": 25}), 30)
             .await?;
+        if !self.routes.is_empty() {
+            self.sync_routes_to_page().await;
+        }
         Ok(BrowserTabInfo {
             id: val
                 .get("id")
@@ -432,6 +495,9 @@ impl BrowserBackend for WebKitBackend {
                 timeout_secs + 5,
             )
             .await?;
+        if !self.routes.is_empty() {
+            self.sync_routes_to_page().await;
+        }
         let final_url = val
             .get("url")
             .and_then(Value::as_str)
@@ -465,6 +531,9 @@ impl BrowserBackend for WebKitBackend {
 
     async fn reload(&mut self) -> Result<(String, String)> {
         let val = self.rpc.call("reload", json!({}), 25).await?;
+        if !self.routes.is_empty() {
+            self.sync_routes_to_page().await;
+        }
         let url = val
             .get("url")
             .and_then(Value::as_str)
@@ -526,6 +595,78 @@ impl BrowserBackend for WebKitBackend {
         Ok(())
     }
 
+    async fn dispatch_mouse_move(&mut self, x: f64, y: f64) -> Result<()> {
+        let _ = self
+            .rpc
+            .call("mouse_move", json!({"x": x, "y": y}), 6)
+            .await?;
+        Ok(())
+    }
+
+    async fn dispatch_mouse_click(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: &str,
+        click_count: u8,
+    ) -> Result<()> {
+        let res = self
+            .rpc
+            .call(
+                "mouse_click",
+                json!({
+                    "x": x,
+                    "y": y,
+                    "button": button,
+                    "click_count": click_count,
+                }),
+                8,
+            )
+            .await?;
+        // If native GDK pointer synthesis wasn't realized (e.g. unmapped window), dispatch DOM click at (x, y).
+        if res.get("native").and_then(Value::as_bool) != Some(true) {
+            let _ = self
+                .eval_bridge(
+                    &format!(
+                        "window.__zbrowser.clickAt({{\"x\":{x},\"y\":{y},\"button\":{},\"clickCount\":{click_count}}})",
+                        serde_json::to_string(button)?
+                    ),
+                    8,
+                )
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn dispatch_drag_drop(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        steps: u8,
+    ) -> Result<()> {
+        let _ = self
+            .rpc
+            .call(
+                "drag_drop",
+                json!({"x1": x1, "y1": y1, "x2": x2, "y2": y2, "steps": steps}),
+                10,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn toggle_devtools(&mut self, op: &str) -> Result<Value> {
+        self.rpc.call("devtools", json!({"op": op}), 6).await
+    }
+
+    async fn update_theme(&mut self, theme: &BrowserThemeColors) -> Result<()> {
+        let payload = serde_json::to_value(theme)?;
+        let _ = self.rpc.call("set_theme", payload, 5).await;
+        Ok(())
+    }
+
     async fn capture_png(&mut self, full_page: bool) -> Result<Vec<u8>> {
         let val = self
             .rpc
@@ -538,6 +679,201 @@ impl BrowserBackend for WebKitBackend {
         base64::engine::general_purpose::STANDARD
             .decode(b64)
             .map_err(|e| ZenkoError::Tool(format!("invalid WebKit PNG base64: {e}")))
+    }
+
+    async fn print_pdf(&mut self) -> Result<Vec<u8>> {
+        let val = self.rpc.call("print_pdf", json!({}), 25).await?;
+        let b64 = val
+            .get("pdf_base64")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ZenkoError::Tool("zenko-webkit PDF export returned no data".into()))?;
+        base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| ZenkoError::Tool(format!("invalid WebKit PDF base64: {e}")))
+    }
+
+    async fn pending_dialog(&self) -> Option<BrowserDialogInfo> {
+        let val = self.rpc.call("pending_dialog", json!({}), 4).await.ok()?;
+        let d = val.get("dialog")?;
+        if d.is_null() {
+            return None;
+        }
+        Some(BrowserDialogInfo {
+            dialog_type: d
+                .get("dialog_type")
+                .and_then(Value::as_str)
+                .unwrap_or("alert")
+                .to_string(),
+            message: d
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            url: d
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            default_prompt: String::new(),
+        })
+    }
+
+    async fn handle_dialog(&mut self, accept: bool, prompt_text: Option<&str>) -> Result<()> {
+        let _ = self
+            .rpc
+            .call(
+                "handle_dialog",
+                json!({"accept": accept, "prompt_text": prompt_text}),
+                8,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn list_downloads(&self) -> Vec<BrowserDownloadInfo> {
+        let Ok(val) = self.rpc.call("list_downloads", json!({}), 5).await else {
+            return Vec::new();
+        };
+        val.get("downloads")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|d| {
+                        let filename = d
+                            .get("filename")
+                            .and_then(Value::as_str)
+                            .unwrap_or("download.bin")
+                            .to_string();
+                        BrowserDownloadInfo {
+                            guid: d
+                                .get("guid")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            url: d
+                                .get("url")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            filename: filename.clone(),
+                            saved_path: d
+                                .get("saved_path")
+                                .and_then(Value::as_str)
+                                .map(String::from),
+                            hub_path: Some(format!(
+                                "hub:{HUB_SUBDIR_ARTIFACTS_DOWNLOADS}/{filename}"
+                            )),
+                            total_bytes: d
+                                .get("total_bytes")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0),
+                            received_bytes: d
+                                .get("received_bytes")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0),
+                            state: d
+                                .get("state")
+                                .and_then(Value::as_str)
+                                .unwrap_or("unknown")
+                                .to_string(),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    async fn accessibility_tree(&mut self) -> Result<Option<Vec<Value>>> {
+        let val = self
+            .eval_bridge("window.__zbrowser.axSnapshot()", 10)
+            .await?;
+        Ok(val.as_array().cloned())
+    }
+
+    async fn add_route(&mut self, rule: BrowserRouteRule) -> Result<()> {
+        self.routes.retain(|r| r.pattern != rule.pattern);
+        self.routes.push(rule);
+        self.sync_routes_to_page().await;
+        Ok(())
+    }
+
+    async fn list_routes(&self) -> Vec<BrowserRouteRule> {
+        self.routes.clone()
+    }
+
+    async fn clear_routes(&mut self) -> Result<usize> {
+        let n = self.routes.len();
+        self.routes.clear();
+        self.sync_routes_to_page().await;
+        Ok(n)
+    }
+
+    async fn emulate(&mut self, spec: &BrowserEmulateSpec) -> Result<Value> {
+        if let (Some(w), Some(h)) = (spec.viewport_width, spec.viewport_height) {
+            self.set_viewport(w, h).await?;
+        }
+        if spec.reset {
+            let _ = self
+                .rpc
+                .call("set_user_agent", json!({"user_agent": ""}), 6)
+                .await;
+        } else if spec.mobile == Some(true) {
+            let _ = self
+                .rpc
+                .call(
+                    "set_user_agent",
+                    json!({"user_agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36"}),
+                    6,
+                )
+                .await;
+        }
+        let spec_json = serde_json::to_string(spec)?;
+        let _ = self
+            .eval_bridge(
+                &format!("window.__zbrowser.applyEmulation({spec_json})"),
+                8,
+            )
+            .await;
+        Ok(json!({
+            "ok": true,
+            "backend": self.backend_name(),
+            "applied": spec,
+        }))
+    }
+
+    async fn list_frames(&mut self) -> Result<Vec<BrowserFrameInfo>> {
+        let val = self
+            .eval_bridge("window.__zbrowser.listFrames()", 6)
+            .await?;
+        let frames = val
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| serde_json::from_value::<BrowserFrameInfo>(v.clone()).ok())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Ok(frames)
+    }
+
+    async fn select_frame(&mut self, target: Option<&str>) -> Result<BrowserFrameInfo> {
+        let arg = serde_json::to_string(&target.unwrap_or("main"))?;
+        let val = self
+            .eval_bridge(&format!("window.__zbrowser.selectFrame({arg})"), 6)
+            .await?;
+        if val.get("ok").and_then(Value::as_bool) != Some(true) {
+            let err = val
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("frame not found");
+            return Err(ZenkoError::Tool(err.to_string()));
+        }
+        let frame = val
+            .get("frame")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<BrowserFrameInfo>(v).ok())
+            .ok_or_else(|| ZenkoError::Tool("invalid frame metadata".into()))?;
+        Ok(frame)
     }
 
     async fn suspend_tab_target(&mut self, target_id: &str) -> Result<bool> {

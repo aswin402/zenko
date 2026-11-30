@@ -298,30 +298,53 @@ impl LlmProvider for UnifiedLlmProvider {
         }
 
         let endpoint = format!("{base}/chat/completions");
-        let body = build_request_body(dialect, &req);
+        let has_images = req.messages.iter().any(|m| !m.images.is_empty());
         let accept = match req.enable_streaming {
             true => "text/event-stream",
             false => "application/json",
         };
 
-        let mut http_req = self
-            .client
-            .post(&endpoint)
-            .header("Content-Type", "application/json")
-            .header("Accept", accept);
-
-        if let Some(k) = key
-            && !k.trim().is_empty() {
+        let send_once = |payload_req: &ChatRequest| {
+            let body = build_request_body(dialect, payload_req);
+            let mut http_req = self
+                .client
+                .post(&endpoint)
+                .header("Content-Type", "application/json")
+                .header("Accept", accept);
+            if let Some(ref k) = key
+                && !k.trim().is_empty()
+            {
                 http_req = http_req.bearer_auth(k.as_str());
             }
-        http_req = apply_chat_headers(dialect, http_req, &req);
+            http_req = apply_chat_headers(dialect, http_req, payload_req);
+            http_req.json(&body).send()
+        };
 
-        let resp = tokio::select! {
+        let mut resp = tokio::select! {
             _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
-            res = http_req.json(&body).send() => {
+            res = send_once(&req) => {
                 res.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?
             }
         };
+
+        // Graceful 1-shot fallback when a text-only upstream rejects multimodal `image_url` blocks.
+        if has_images
+            && matches!(
+                resp.status(),
+                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+            )
+        {
+            let mut text_only_req = req.clone();
+            for m in &mut text_only_req.messages {
+                m.images.clear();
+            }
+            resp = tokio::select! {
+                _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
+                res = send_once(&text_only_req) => {
+                    res.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?
+                }
+            };
+        }
 
         if !resp.status().is_success() {
             let status = resp.status();

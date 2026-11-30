@@ -17,9 +17,9 @@ use zenko_core::{
     ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DIALOG_OPS, ZBROWSER_DIFF_OPS,
     ZBROWSER_DISPLAY_MODES, ZBROWSER_EMULATE_DEVICES, ZBROWSER_FRAME_OPS, ZBROWSER_MOUSE_BUTTONS,
     ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE, ZBROWSER_ROUTE_OPS, ZBROWSER_STATE_OPS,
-    ZBROWSER_WAIT_MS_MAX, ZBROWSER_WAIT_MS_MIN, ZBROWSER_WCAG_AA_LARGE_RATIO,
-    ZBROWSER_WCAG_AA_NORMAL_RATIO, ZCRAWL_EXTRACT_FORMATS, ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS,
-    ZCRAWL_VIRTUAL_SCROLL_MAX_STEPS, ZenkoError,
+    ZBROWSER_VISION_MAX_IMAGE_BYTES, ZBROWSER_WAIT_MS_MAX, ZBROWSER_WAIT_MS_MIN,
+    ZBROWSER_WCAG_AA_LARGE_RATIO, ZBROWSER_WCAG_AA_NORMAL_RATIO, ZCRAWL_EXTRACT_FORMATS,
+    ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS, ZCRAWL_VIRTUAL_SCROLL_MAX_STEPS, ZenkoError,
 };
 
 pub struct ZBrowserTool {
@@ -92,6 +92,10 @@ impl Tool for ZBrowserTool {
             ("prompt_text", json!({ "type": "string", "description": "Text for JS prompt()." })),
             ("cdp_method", json!({ "type": "string", "description": "Raw CDP Domain.method." })),
             ("cdp_params", json!({ "type": "object", "description": "Raw CDP params object." })),
+            ("page_agent_op", json!({ "type": "string", "enum": ["observe", "act", "highlight", "status"], "description": "Page-Agent op: observe|act|highlight|status." })),
+            ("page_agent_steps", json!({ "type": "array", "description": "Steps array for page_agent(act).", "items": { "type": "object" } })),
+            ("devtools_op", json!({ "type": "string", "enum": ["open", "close", "toggle"], "description": "WebKit DevTools op." })),
+            ("enable", json!({ "type": "boolean", "description": "Toggle for page_agent(highlight)." })),
             ("clear", json!({ "type": "boolean", "description": "Clear input/ring buffer." })),
             ("submit", json!({ "type": "boolean", "description": "Submit after type/fill_form." })),
             ("confirm_sensitive", json!({ "type": "boolean", "description": "True only after user confirmation." })),
@@ -727,6 +731,23 @@ impl ZBrowserTool {
                     .await?;
                 Ok(format_action_receipt("Hover", val))
             }
+            BrowserAction::MoveCursor => {
+                let xy = match (
+                    args.get("x").and_then(Value::as_f64),
+                    args.get("y").and_then(Value::as_f64),
+                ) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    _ => None,
+                };
+                let target = json!({
+                    "ref": args.get("ref").and_then(Value::as_str),
+                    "index": args.get("index").and_then(Value::as_u64),
+                    "selector": args.get("selector").and_then(Value::as_str),
+                    "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
+                });
+                let val = self.manager.move_cursor(target, xy, ws).await?;
+                Ok(format_action_receipt("MoveCursor", val))
+            }
             BrowserAction::DragDrop => {
                 let from_xy = match (
                     args.get("x").and_then(Value::as_f64),
@@ -900,7 +921,23 @@ impl ZBrowserTool {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| ZenkoError::Tool("`press_key` requires `key`".into()))?;
-                let diff = self.manager.press_key(key, 0, ws).await?;
+                let has_target = args.get("ref").and_then(Value::as_str).is_some()
+                    || args.get("index").and_then(Value::as_u64).is_some()
+                    || args.get("selector").and_then(Value::as_str).is_some()
+                    || args
+                        .get("text")
+                        .or_else(|| args.get("label"))
+                        .and_then(Value::as_str)
+                        .is_some();
+                let target = has_target.then(|| {
+                    json!({
+                        "ref": args.get("ref").and_then(Value::as_str),
+                        "index": args.get("index").and_then(Value::as_u64),
+                        "selector": args.get("selector").and_then(Value::as_str),
+                        "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
+                    })
+                });
+                let diff = self.manager.press_key(key, 0, target, ws).await?;
                 let diff_txt = diff
                     .get("text")
                     .and_then(Value::as_str)
@@ -1242,14 +1279,15 @@ impl ZBrowserTool {
             BrowserAction::Screenshot => {
                 let annotated = args.get("annotated").and_then(Value::as_bool).unwrap_or(false);
                 let full_page = args.get("full_page").and_then(Value::as_bool).unwrap_or(false);
-                let (png, url, title) = self.manager.screenshot(annotated, full_page, ws).await?;
+                let (png, url, title, visual_summary) =
+                    self.manager.screenshot(annotated, full_page, ws).await?;
                 let dir = ctx.hub_dir.join(HUB_SUBDIR_MEDIA_IMAGES);
                 std::fs::create_dir_all(&dir)?;
                 let filename = format!("zbrowser_{}.png", Utc::now().format("%Y%m%dT%H%M%S%.3fZ"));
                 let file_path = dir.join(&filename);
                 std::fs::write(&file_path, &png)?;
                 let hub_ref = format!("hub:{HUB_SUBDIR_MEDIA_IMAGES}/{filename}");
-                let mut out = ToolOutput::ok(format!(
+                let mut text = format!(
                     "Captured {} screenshot ({} bytes) -> `{}` ({})\nURL: {} ({})",
                     match annotated {
                         true => "annotated Set-of-Mark",
@@ -1260,7 +1298,15 @@ impl ZBrowserTool {
                     file_path.display(),
                     url,
                     title
-                ));
+                );
+                if let Some(ref summary) = visual_summary
+                    && !summary.trim().is_empty()
+                {
+                    text.push_str("\n\n");
+                    text.push_str(summary);
+                }
+                let mut out = ToolOutput::ok(text);
+                let vision_attached = !png.is_empty() && png.len() <= ZBROWSER_VISION_MAX_IMAGE_BYTES;
                 out.metadata = Some(json!({
                     "path": file_path.display().to_string(),
                     "hub_path": hub_ref,
@@ -1268,6 +1314,7 @@ impl ZBrowserTool {
                     "annotated": annotated,
                     "url": url,
                     "title": title,
+                    "vision_attached": vision_attached,
                 }));
                 Ok(out)
             }
@@ -1339,6 +1386,41 @@ impl ZBrowserTool {
                     rendered.push('…');
                 }
                 let mut out = ToolOutput::ok(format!("CDP `{method}` result:\n{rendered}"));
+                out.metadata = Some(val);
+                Ok(out)
+            }
+            BrowserAction::PageAgent => {
+                let op = args
+                    .get("page_agent_op")
+                    .or_else(|| args.get("op"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("observe");
+                let payload = json!({
+                    "viewportOnly": args.get("viewport_only").and_then(Value::as_bool).unwrap_or(false),
+                    "enable": args.get("enable").and_then(Value::as_bool).unwrap_or(true),
+                    "steps": args.get("page_agent_steps").or_else(|| args.get("steps")).cloned().unwrap_or_else(|| json!([])),
+                });
+                let val = self.manager.page_agent(op, payload, ws).await?;
+                let text = val
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .unwrap_or_else(|| {
+                        serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into())
+                    });
+                let mut out = ToolOutput::ok(text);
+                out.metadata = Some(val);
+                Ok(out)
+            }
+            BrowserAction::DevTools => {
+                let op = args
+                    .get("devtools_op")
+                    .or_else(|| args.get("op"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("toggle");
+                let val = self.manager.devtools(op, ws).await?;
+                let rendered = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
+                let mut out = ToolOutput::ok(format!("DevTools ({op}):\n{rendered}"));
                 out.metadata = Some(val);
                 Ok(out)
             }

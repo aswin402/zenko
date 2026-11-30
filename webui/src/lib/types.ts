@@ -1821,6 +1821,46 @@ export interface BrowserEngineDescriptor {
   description: string
 }
 
+export interface BrowserBeamStyleDescriptor {
+  id: string
+  label: string
+  family: string
+  description: string
+}
+
+export interface BrowserBeamColorDescriptor {
+  id: string
+  label: string
+  swatch: string
+}
+
+export interface BrowserCursorStyleDescriptor {
+  id: string
+  label: string
+  shape: string
+  body: string
+  outline: string
+  accent: string
+}
+
+export interface BrowserMenuPositionDescriptor {
+  id: string
+  label: string
+}
+
+export interface BrowserOverlayConfig {
+  beam_enabled: boolean
+  beam_style: string
+  beam_color_variant: string
+  beam_strength: number
+  cursor_enabled: boolean
+  cursor_style: string
+  cursor_size_px: number
+  floating_menu_enabled: boolean
+  floating_menu_position: string
+  page_agent_hud: boolean
+}
+
 export interface BrowserStatusPayload {
   running: boolean
   backend?: string

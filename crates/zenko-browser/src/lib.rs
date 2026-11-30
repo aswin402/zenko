@@ -35,15 +35,16 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
 use zenko_core::{
     BrowserBackendKind, BrowserConfig, BrowserDisplayMode, BrowserDownloadInfo, BrowserEmulateSpec,
-    BrowserRouteRule, BrowserRuntimeStatus, BrowserTabInfo, HUB_SUBDIR_ARTIFACTS_DOWNLOADS,
-    HUB_SUBDIR_ARTIFACTS_STATES, Result, SecretVault, ZBROWSER_BACKEND_ID_CDP,
-    ZBROWSER_BACKEND_ID_FIREFOX, ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI,
-    ZBROWSER_BACKEND_ID_OBSCURA, ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
-    ZBROWSER_DEFAULT_MAX_CHARS, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PRIORITY_ORDER,
-    ZBROWSER_DEFAULT_PROFILE, ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS, ZBROWSER_HARD_MAX_CHARS,
-    ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT,
-    ZBROWSER_PROFILES_DIR_NAME, ZBROWSER_SENSITIVE_ACTION_KEYWORDS,
-    ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZenkoError, sanitize_untrusted_markup, scrub_secrets,
+    BrowserRouteRule, BrowserRuntimeStatus, BrowserTabInfo, BrowserThemeColors,
+    HUB_SUBDIR_ARTIFACTS_DOWNLOADS, HUB_SUBDIR_ARTIFACTS_STATES, Result, SecretVault,
+    ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_FIREFOX, ZBROWSER_BACKEND_ID_LIGHTPANDA,
+    ZBROWSER_BACKEND_ID_MOLI, ZBROWSER_BACKEND_ID_OBSCURA, ZBROWSER_BACKEND_ID_WEBKIT,
+    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DEFAULT_MAX_CHARS,
+    ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PRIORITY_ORDER, ZBROWSER_DEFAULT_PROFILE,
+    ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS, ZBROWSER_HARD_MAX_CHARS, ZBROWSER_MAX_VIEWPORT,
+    ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT, ZBROWSER_PROFILES_DIR_NAME,
+    ZBROWSER_SENSITIVE_ACTION_KEYWORDS, ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZenkoError,
+    sanitize_untrusted_markup, scrub_secrets,
 };
 
 #[derive(Debug, Clone)]
@@ -79,6 +80,7 @@ pub struct BrowserManager {
     downloads_dir: PathBuf,
     states_dir: PathBuf,
     config: Arc<RwLock<BrowserConfig>>,
+    theme: Arc<RwLock<BrowserThemeColors>>,
     vault: Arc<SecretVault>,
     session: Arc<Mutex<Option<ActiveSession>>>,
     baselines: Arc<Mutex<HashMap<String, String>>>,
@@ -120,6 +122,7 @@ impl BrowserManager {
             downloads_dir,
             states_dir,
             config,
+            theme: Arc::new(RwLock::new(BrowserThemeColors::default())),
             vault,
             session: Arc::new(Mutex::new(None)),
             baselines: Arc::new(Mutex::new(HashMap::new())),
@@ -135,6 +138,85 @@ impl BrowserManager {
             .read()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    pub fn current_theme(&self) -> BrowserThemeColors {
+        self.theme
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// Synchronously sets the initial active theme palette (used during runtime bootstrap).
+    pub fn set_theme_colors(&self, theme: BrowserThemeColors) {
+        if let Ok(mut guard) = self.theme.write() {
+            *guard = theme;
+        }
+    }
+
+    /// Updates Zenko's active theme palette for native Zenko Browser chrome & live in-page overlay.
+    pub async fn update_theme(&self, theme: BrowserThemeColors) {
+        if let Ok(mut guard) = self.theme.write() {
+            *guard = theme.clone();
+        }
+        let cfg = self.current_config();
+        let mut guard = self.session.lock().await;
+        if let Some(active) = guard.as_mut()
+            && active.backend.is_alive()
+        {
+            let _ = active.backend.update_theme(&theme).await;
+            Self::sync_overlay_locked(active, &cfg, &theme).await;
+        }
+    }
+
+    /// Pushes updated `[browser].overlay` settings live into an open GUI browser session.
+    pub async fn sync_overlay(&self) {
+        let cfg = self.current_config();
+        let theme = self.current_theme();
+        let mut guard = self.session.lock().await;
+        if let Some(active) = guard.as_mut()
+            && active.backend.is_alive()
+        {
+            Self::sync_overlay_locked(active, &cfg, &theme).await;
+        }
+    }
+
+    fn overlay_payload(cfg: &BrowserConfig, theme: &BrowserThemeColors, active: bool) -> Value {
+        json!({
+            "beam_enabled": cfg.overlay.beam_enabled,
+            "beam_style": cfg.overlay.beam_style,
+            "beam_color_variant": cfg.overlay.beam_color_variant,
+            "beam_strength": cfg.overlay.beam_strength,
+            "cursor_enabled": cfg.overlay.cursor_enabled,
+            "cursor_style": cfg.overlay.cursor_style,
+            "cursor_size_px": cfg.overlay.cursor_size_px,
+            "floating_menu_enabled": cfg.overlay.floating_menu_enabled,
+            "floating_menu_position": cfg.overlay.floating_menu_position,
+            "page_agent_hud": cfg.overlay.page_agent_hud,
+            "theme": theme,
+            "active": active,
+        })
+    }
+
+    async fn sync_overlay_locked(
+        active: &mut ActiveSession,
+        cfg: &BrowserConfig,
+        theme: &BrowserThemeColors,
+    ) {
+        let is_gui = active.backend.mode() == BrowserDisplayMode::Gui;
+        if !is_gui {
+            return;
+        }
+        let payload = Self::overlay_payload(cfg, theme, true);
+        if let Ok(arg_json) = serde_json::to_string(&payload) {
+            let _ = active
+                .backend
+                .eval_bridge(
+                    &format!("window.__zbrowser && window.__zbrowser.configureOverlay && window.__zbrowser.configureOverlay({arg_json})"),
+                    4,
+                )
+                .await;
+        }
     }
 
     /// Event-driven idle reaper: sleeps strictly until `idle_timeout_secs` after last activity,
@@ -613,6 +695,7 @@ impl BrowserManager {
                     BrowserBackendKind::Lightpanda => CdpEngineFlavor::Lightpanda,
                     _ => CdpEngineFlavor::Chromium,
                 };
+                let theme = self.current_theme();
                 let spec = LaunchSpec {
                     mode,
                     binary_path,
@@ -628,6 +711,7 @@ impl BrowserManager {
                     mute_audio: mode == BrowserDisplayMode::Headless || cfg.mute_audio_in_gui,
                     no_focus_steal: cfg.no_focus_steal,
                     flavor,
+                    theme: theme.clone(),
                 };
                 let mut backend: Box<dyn BrowserBackend> = match effective_backend {
                     BrowserBackendKind::Webkit => Box::new(WebKitBackend::launch(spec).await?),
@@ -660,8 +744,16 @@ impl BrowserManager {
                     }
                 }
                 if mode == BrowserDisplayMode::Gui {
+                    let overlay_json =
+                        serde_json::to_string(&Self::overlay_payload(&cfg, &theme, true))
+                            .unwrap_or_else(|_| "{}".into());
                     let _ = backend
-                        .eval_bridge("window.__zbrowser && window.__zbrowser.showBanner(true, 'Live')", 4)
+                        .eval_bridge(
+                            &format!(
+                                "window.__zbrowser && window.__zbrowser.configureOverlay && window.__zbrowser.configureOverlay({overlay_json}); window.__zbrowser && window.__zbrowser.showBanner(true, 'Live')"
+                            ),
+                            4,
+                        )
                         .await;
                 }
 
@@ -903,6 +995,8 @@ impl BrowserManager {
             }
         };
         active.ax_backend_nodes.clear();
+        let theme = self.current_theme();
+        Self::sync_overlay_locked(active, &cfg, &theme).await;
         drop(guard);
         self.touch_activity();
         Ok(res)
@@ -1046,15 +1140,18 @@ impl BrowserManager {
         workspace: Option<&str>,
     ) -> Result<Value> {
         self.ensure_running().await?;
+        let cfg = self.current_config();
+        let theme = self.current_theme();
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         active.last_used = Instant::now();
+        let is_gui = active.backend.mode() == BrowserDisplayMode::Gui;
+        if is_gui && matches!(method, "click" | "hover" | "type" | "fillForm" | "select" | "scroll" | "moveCursor" | "pageAgentAct") {
+            Self::sync_overlay_locked(active, &cfg, &theme).await;
+        }
         if let Some(obj) = payload.as_object_mut() {
-            obj.insert(
-                "gui".into(),
-                json!(active.backend.mode() == BrowserDisplayMode::Gui),
-            );
+            obj.insert("gui".into(), json!(is_gui));
         }
         let arg_json = serde_json::to_string(&payload)?;
         let expr = format!("window.__zbrowser.{method}({arg_json})");
@@ -1119,14 +1216,44 @@ impl BrowserManager {
         &self,
         key: &str,
         modifiers: u8,
+        target: Option<Value>,
         workspace: Option<&str>,
     ) -> Result<Value> {
         self.ensure_running().await?;
+        let cfg = self.current_config();
+        let theme = self.current_theme();
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        let is_gui = active.backend.mode() == BrowserDisplayMode::Gui;
+        if is_gui {
+            Self::sync_overlay_locked(active, &cfg, &theme).await;
+        }
+        if let Some(t) = target
+            && let Ok(arg_json) = serde_json::to_string(&t)
+        {
+            if let Ok(focused) = active
+                .backend
+                .eval_bridge(&format!("window.__zbrowser.focusElement({arg_json})"), 6)
+                .await
+                && is_gui
+                && let (Some(cx), Some(cy)) = (
+                    focused.get("x").and_then(Value::as_f64),
+                    focused.get("y").and_then(Value::as_f64),
+                )
+            {
+                let lbl = serde_json::to_string(&format!("Key {key}")).unwrap_or_else(|_| "\"Key\"".into());
+                let _ = active
+                    .backend
+                    .eval_bridge(
+                        &format!("window.__zbrowser.glideCursorTo({cx},{cy},{{\"gui\":true,\"mode\":\"text\",\"label\":{lbl},\"fast\":true}})"),
+                        4,
+                    )
+                    .await;
+            }
+        }
         active.backend.dispatch_key(key, modifiers).await?;
-        tokio::time::sleep(Duration::from_millis(220)).await;
+        tokio::time::sleep(Duration::from_millis(260)).await;
         let diff = match active
             .backend
             .eval_bridge("window.__zbrowser.tree({diff:true,maxChars:3000})", 8)
@@ -1159,7 +1286,7 @@ impl BrowserManager {
         annotated: bool,
         full_page: bool,
         workspace: Option<&str>,
-    ) -> Result<(Vec<u8>, String, String)> {
+    ) -> Result<(Vec<u8>, String, String, Option<String>)> {
         self.ensure_visual_backend(false).await?;
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
@@ -1167,7 +1294,10 @@ impl BrowserManager {
 
         let _ = active
             .backend
-            .eval_bridge("window.__zbrowser && window.__zbrowser.hideBanner && window.__zbrowser.hideBanner()", 4)
+            .eval_bridge(
+                "window.__zbrowser && window.__zbrowser.hideOverlayForCapture && window.__zbrowser.hideOverlayForCapture()",
+                4,
+            )
             .await;
         if annotated {
             let mark_expr = format!(
@@ -1184,20 +1314,34 @@ impl BrowserManager {
                 .eval_bridge("window.__zbrowser.mark(false)", 6)
                 .await;
         }
-        let png = png_res?;
-        let info = active
+        let _ = active
             .backend
-            .eval_bridge("window.__zbrowser.info()", 5)
+            .eval_bridge(
+                "window.__zbrowser && window.__zbrowser.restoreOverlayAfterCapture && window.__zbrowser.restoreOverlayAfterCapture()",
+                4,
+            )
+            .await;
+        let png = png_res?;
+        let obs = active
+            .backend
+            .eval_bridge(
+                "window.__zbrowser && window.__zbrowser.pageAgentObserve ? window.__zbrowser.pageAgentObserve({viewportOnly:true,maxItems:24}) : window.__zbrowser.info()",
+                6,
+            )
             .await
             .unwrap_or(Value::Null);
-        let url = info.get("url").and_then(Value::as_str).unwrap_or("").to_string();
-        let title = info.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+        let url = obs.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+        let title = obs.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+        let visual_summary = obs
+            .get("summary")
+            .and_then(Value::as_str)
+            .map(|s| self.scrub_output(s));
         if let Some(id) = tid {
             Self::record_tab_activity(active, &id, workspace, "screenshot");
         }
         drop(guard);
         self.touch_activity();
-        Ok((png, url, self.scrub_output(&title)))
+        Ok((png, url, self.scrub_output(&title), visual_summary))
     }
 
     pub async fn export_pdf(&self, workspace: Option<&str>) -> Result<(Vec<u8>, String, String)> {
@@ -1319,9 +1463,23 @@ impl BrowserManager {
         workspace: Option<&str>,
     ) -> Result<Value> {
         self.ensure_running().await?;
+        let cfg = self.current_config();
+        let theme = self.current_theme();
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        if active.backend.mode() == BrowserDisplayMode::Gui {
+            Self::sync_overlay_locked(active, &cfg, &theme).await;
+            let _ = active
+                .backend
+                .eval_bridge(
+                    &format!(
+                        "window.__zbrowser && window.__zbrowser.glideCursorTo && window.__zbrowser.glideCursorTo({x},{y},{{\"gui\":true,\"mode\":\"pointer\",\"label\":\"Click\",\"ripple\":true}})"
+                    ),
+                    4,
+                )
+                .await;
+        }
         active
             .backend
             .dispatch_mouse_click(x, y, button, click_count)
@@ -1603,6 +1761,131 @@ impl BrowserManager {
             "url": diff.get("url").and_then(Value::as_str).unwrap_or(""),
             "ui_diff": diff.get("text").and_then(Value::as_str).unwrap_or(""),
         })))
+    }
+
+    pub async fn move_cursor(
+        &self,
+        mut target: Value,
+        xy: Option<(f64, f64)>,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        self.ensure_running().await?;
+        let cfg = self.current_config();
+        let theme = self.current_theme();
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        let is_gui = active.backend.mode() == BrowserDisplayMode::Gui;
+        if is_gui {
+            Self::sync_overlay_locked(active, &cfg, &theme).await;
+        }
+        if let Some((x, y)) = xy
+            && let Some(obj) = target.as_object_mut()
+        {
+            obj.insert("x".into(), json!(x));
+            obj.insert("y".into(), json!(y));
+        }
+        if let Some(obj) = target.as_object_mut() {
+            obj.insert("gui".into(), json!(is_gui));
+        }
+        let arg_json = serde_json::to_string(&target)?;
+        let res = active
+            .backend
+            .eval_bridge(&format!("window.__zbrowser.moveCursor({arg_json})"), 8)
+            .await?;
+        if let (Some(cx), Some(cy)) = (
+            res.get("x").and_then(Value::as_f64),
+            res.get("y").and_then(Value::as_f64),
+        ) {
+            let _ = active.backend.dispatch_mouse_move(cx, cy).await;
+        }
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, "move_cursor");
+        }
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(res))
+    }
+
+    pub async fn devtools(&self, op: &str, workspace: Option<&str>) -> Result<Value> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        let res = active.backend.toggle_devtools(op).await?;
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, &format!("devtools:{op}"));
+        }
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(res))
+    }
+
+    pub async fn page_agent(
+        &self,
+        op: &str,
+        mut payload: Value,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        self.ensure_running().await?;
+        let cfg = self.current_config();
+        let theme = self.current_theme();
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        let is_gui = active.backend.mode() == BrowserDisplayMode::Gui;
+        if is_gui {
+            Self::sync_overlay_locked(active, &cfg, &theme).await;
+        }
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("gui".into(), json!(is_gui));
+        }
+        let norm = op.trim().to_ascii_lowercase();
+        let res = match norm.as_str() {
+            "highlight" | "marks" => {
+                let enable = payload
+                    .get("enable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                active
+                    .backend
+                    .eval_bridge(&format!("window.__zbrowser.pageAgentHighlight({enable})"), 8)
+                    .await?
+            }
+            "act" | "run" | "execute" => {
+                let arg = serde_json::to_string(&payload)?;
+                active
+                    .backend
+                    .eval_bridge(&format!("window.__zbrowser.pageAgentAct({arg})"), 30)
+                    .await?
+            }
+            "status" => {
+                let info = active
+                    .backend
+                    .eval_bridge("window.__zbrowser.info()", 6)
+                    .await?;
+                json!({
+                    "ok": true,
+                    "backend": active.backend.backend_name(),
+                    "mode": active.backend.mode().as_str(),
+                    "overlay": cfg.overlay,
+                    "page": info,
+                })
+            }
+            _ => {
+                let arg = serde_json::to_string(&payload)?;
+                active
+                    .backend
+                    .eval_bridge(&format!("window.__zbrowser.pageAgentObserve({arg})"), 10)
+                    .await?
+            }
+        };
+        if let Some(id) = tid {
+            Self::record_tab_activity(active, &id, workspace, &format!("page_agent:{norm}"));
+        }
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(res))
     }
 
     pub async fn dialog(
@@ -2041,7 +2324,7 @@ impl BrowserManager {
         workspace: Option<&str>,
     ) -> Result<(Value, Option<Vec<u8>>)> {
         let name = Self::sanitize_workspace(Some(baseline_name));
-        let (png, url, title) = self.screenshot(false, full_page, workspace).await?;
+        let (png, url, title, _) = self.screenshot(false, full_page, workspace).await?;
         match op.trim().to_ascii_lowercase().as_str() {
             "baseline" | "save" | "record" => {
                 let decoded = decode_png_rgba(&png)?;
@@ -3124,12 +3407,150 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
         assert_eq!(har["log"]["version"], "1.2");
         assert!(har_count >= 1);
 
-        // 17. Clean close -> 0 MB RAM
+        // 17. Phase 13: MoveCursor + PageAgent Observe/Act + Screenshot visual summary
+        let mv = mgr
+            .move_cursor(json!({}), Some((120.0, 90.0)), Some("main_ws"))
+            .await
+            .expect("move cursor");
+        assert_eq!(mv["ok"], true);
+        let obs = mgr
+            .page_agent("observe", json!({"viewportOnly": false}), Some("main_ws"))
+            .await
+            .expect("page agent observe");
+        assert_eq!(obs["ok"], true);
+        assert!(
+            obs["summary"]
+                .as_str()
+                .unwrap_or("")
+                .contains("PageAgent Observe:"),
+            "expected PageAgent summary, got {obs}"
+        );
+        let (shot_png, _, _, shot_summary) = mgr
+            .screenshot(false, false, Some("main_ws"))
+            .await
+            .expect("screenshot with summary");
+        assert!(shot_png.len() > 200);
+        assert!(
+            shot_summary
+                .as_deref()
+                .unwrap_or("")
+                .contains("PageAgent Observe:")
+        );
+
+        // 18. Clean close -> 0 MB RAM
         let closed = mgr.close().await.expect("close");
         assert!(closed);
         let st = mgr.status().await;
         assert!(!st.running);
 
+        server_task.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    #[ignore = "launches real headless zenko-webkit under Xvfb against localhost test server"]
+    async fn live_phase13_webkit_e2e_verifies_click_cursor_page_agent_axtree_dialog_and_pdf() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let html = r#"<!doctype html>
+<html><head><meta charset="utf-8"><title>Zenko WebKit Parity</title></head>
+<body style="margin:0;background:#0a0a0b;color:#f5f5f6;font:14px sans-serif">
+  <form id="sf" onsubmit="event.preventDefault(); document.getElementById('out').textContent='SUBMITTED:' + document.getElementById('q').value;">
+    <input id="q" role="combobox" aria-label="Search" placeholder="Search" />
+    <button id="go" type="submit" aria-label="Search">Search</button>
+  </form>
+  <button id="dlg" onclick="window.__dlg = confirm('Proceed WebKit?');">Open Confirm</button>
+  <div id="out">IDLE</div>
+</body></html>"#;
+
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let body = html.as_bytes().to_vec();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                });
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("zenko_wk_p13_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        let cfg = Arc::new(RwLock::new(BrowserConfig {
+            backend: "webkit".into(),
+            default_mode: "headless".into(),
+            allow_localhost: true,
+            ..BrowserConfig::default()
+        }));
+        let vault = Arc::new(SecretVault::open(tmp.join("vault.enc"), tmp.join("vault.key")));
+        let mgr = BrowserManager::new_with_hub(tmp.clone(), tmp.clone(), cfg, vault);
+
+        let url = format!("http://127.0.0.1:{port}/");
+        let (final_url, title, _) = mgr.navigate(&url, false, None, false).await.expect("nav");
+        assert!(final_url.contains(&format!("127.0.0.1:{port}")));
+        assert_eq!(title, "Zenko WebKit Parity");
+
+        // 1. Page-Agent Observe + MoveCursor
+        let obs = mgr
+            .page_agent("observe", json!({"viewportOnly": false}), None)
+            .await
+            .expect("observe");
+        assert_eq!(obs["ok"], true);
+        let mv = mgr
+            .move_cursor(json!({"selector": "#q"}), None, None)
+            .await
+            .expect("move_cursor");
+        assert_eq!(mv["ok"], true);
+
+        // 2. FillForm + press_key(Enter, ref=...) fixes session 01M8PG5VVKDKETMC232GANR06Y Bug A!
+        let _ = mgr
+            .call_bridge_method(
+                "fillForm",
+                json!({"fields": [{"selector": "#q", "value": "dance monkey"}]}),
+                10,
+                None,
+            )
+            .await
+            .expect("fillForm");
+        let _ = mgr
+            .press_key("Enter", 0, Some(json!({"selector": "#q"})), None)
+            .await
+            .expect("press Enter");
+        let out_txt = mgr
+            .eval_js("document.getElementById('out').textContent", None)
+            .await
+            .expect("read out");
+        assert_eq!(out_txt, json!("SUBMITTED:dance monkey"));
+
+        // 3. AXTree + direct [axN] click on WebKit!
+        let ax = mgr
+            .snapshot_axtree("Search", "", 4000, false, None)
+            .await
+            .expect("axtree");
+        let ax_text = ax["text"].as_str().unwrap_or("");
+        assert!(ax_text.contains("[ax"), "expected [axN] on WebKit, got {ax_text}");
+
+        // 4. In-memory Cairo PDF export + PNG screenshot with Page-Agent summary!
+        let (png, _, _, summary) = mgr.screenshot(false, false, None).await.expect("screenshot");
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+        assert!(summary.as_deref().unwrap_or("").contains("PageAgent Observe:"));
+        let (pdf, _, _) = mgr.export_pdf(None).await.expect("export_pdf");
+        assert!(pdf.starts_with(b"%PDF-"), "expected valid PDF header from WebKit");
+
+        let closed = mgr.close().await.expect("close");
+        assert!(closed);
         server_task.abort();
         let _ = std::fs::remove_dir_all(&tmp);
     }

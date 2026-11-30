@@ -538,6 +538,7 @@ async fn execute_dream_stages(
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
+            images: Vec::new(),
         }],
         tools: Vec::new(),
         disable_tool_calls: false,

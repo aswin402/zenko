@@ -575,6 +575,9 @@ impl AgentRuntime {
             browser_cfg.clone(),
             vault.clone(),
         );
+        if let Ok(active_ui) = store.get_active_ui_profile() {
+            browser.set_theme_colors(zenko_core::BrowserThemeColors::from_ui(&active_ui.config));
+        }
         let lsp = LspPoolManager::new(lsp_cfg.clone());
         let mcp_clients = McpClientManager::new(
             mcp_servers_cfg.clone(),
@@ -2576,6 +2579,7 @@ impl AgentRuntime {
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 name: None,
+                images: Vec::new(),
             }],
             tools: Vec::new(),
             disable_tool_calls: false,
@@ -2677,6 +2681,7 @@ impl AgentRuntime {
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 name: None,
+                images: Vec::new(),
             }],
             tools: Vec::new(),
             disable_tool_calls: false,
@@ -3757,14 +3762,50 @@ fn append_cache_safe_reminder(messages: &mut Vec<ChatMessage>, reminder: String)
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 name: None,
+                images: Vec::new(),
             });
         }
     }
 }
 
 fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) -> Vec<ChatMessage> {
+    use base64::Engine as _;
     let mut out = Vec::with_capacity(events.len());
-    for ev in events.iter().copied() {
+    // Attach at most the latest N screenshot images from disk so vision-capable models directly see the browser
+    // without bloating SQLite or earlier turns' context windows.
+    let mut vision_event_indices: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, ev)| {
+            ev.role == EventRole::Tool
+                && ev
+                    .content_json
+                    .get("image_path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| !p.trim().is_empty())
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+    if vision_event_indices.len() > zenko_core::ZBROWSER_VISION_MAX_ATTACHMENTS_PER_TURN {
+        let keep_from =
+            vision_event_indices.len() - zenko_core::ZBROWSER_VISION_MAX_ATTACHMENTS_PER_TURN;
+        vision_event_indices = vision_event_indices.split_off(keep_from);
+    }
+
+    let mut pending_images: Vec<zenko_core::ImageAttachment> = Vec::new();
+
+    for (ev_idx, ev) in events.iter().copied().enumerate() {
+        if ev.role != EventRole::Tool && !pending_images.is_empty() {
+            out.push(ChatMessage {
+                role: EventRole::User,
+                content: "Attached browser screenshot(s) from the previous tool call for visual inspection.".into(),
+                reasoning_content: None,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                name: None,
+                images: std::mem::take(&mut pending_images),
+            });
+        }
         match ev.role {
             EventRole::User => {
                 let text = ev
@@ -3780,6 +3821,7 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
                     tool_calls: Vec::new(),
                     tool_call_id: None,
                     name: None,
+                    images: Vec::new(),
                 });
             }
             EventRole::Assistant => {
@@ -3789,8 +3831,6 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                // Only replay interleaved `reasoning_content` to the SAME model family that produced it
-                // (prevents provider rejection after mid-turn model escalation!).
                 let same_model = ev
                     .content_json
                     .get("model")
@@ -3817,6 +3857,7 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
                     tool_calls,
                     tool_call_id: None,
                     name: None,
+                    images: Vec::new(),
                 });
             }
             EventRole::Tool => {
@@ -3843,10 +3884,34 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
                     tool_calls: Vec::new(),
                     tool_call_id: call_id,
                     name,
+                    images: Vec::new(),
                 });
+                if vision_event_indices.contains(&ev_idx)
+                    && let Some(path) = ev.content_json.get("image_path").and_then(Value::as_str)
+                    && let Ok(bytes) = std::fs::read(path)
+                    && !bytes.is_empty()
+                    && bytes.len() <= zenko_core::ZBROWSER_VISION_MAX_IMAGE_BYTES
+                {
+                    pending_images.push(zenko_core::ImageAttachment {
+                        mime_type: "image/png".into(),
+                        data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                        label: Some(path.to_string()),
+                    });
+                }
             }
             EventRole::System => {}
         }
+    }
+    if !pending_images.is_empty() {
+        out.push(ChatMessage {
+            role: EventRole::User,
+            content: "Attached browser screenshot(s) from the previous tool call for visual inspection.".into(),
+            reasoning_content: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+            images: pending_images,
+        });
     }
     out
 }

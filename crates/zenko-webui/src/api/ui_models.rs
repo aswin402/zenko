@@ -54,7 +54,11 @@ pub async fn api_update_active_ui(
     active.config = cfg;
     active.updated_at = Utc::now();
     match state.runtime.store.save_ui_profile(&active) {
-        Ok(()) => Json(active).into_response(),
+        Ok(()) => {
+            let theme = zenko_core::BrowserThemeColors::from_ui(&active.config);
+            state.runtime.browser.update_theme(theme).await;
+            Json(active).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": e.to_string()})),
@@ -92,7 +96,11 @@ pub async fn api_apply_ui_preset(
     active.config.colors = new_preset.colors;
     active.updated_at = Utc::now();
     match state.runtime.store.save_ui_profile(&active) {
-        Ok(()) => Json(active).into_response(),
+        Ok(()) => {
+            let theme = zenko_core::BrowserThemeColors::from_ui(&active.config);
+            state.runtime.browser.update_theme(theme).await;
+            Json(active).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": e.to_string()})),
@@ -135,6 +143,10 @@ pub async fn api_activate_ui_profile(
     match state.runtime.store.activate_ui_profile(&id) {
         Ok(ok) => {
             let active = state.runtime.store.get_active_ui_profile().ok();
+            if let Some(ref prof) = active {
+                let theme = zenko_core::BrowserThemeColors::from_ui(&prof.config);
+                state.runtime.browser.update_theme(theme).await;
+            }
             Json(json!({"activated": ok, "active_profile": active})).into_response()
         }
         Err(e) => (

@@ -2399,6 +2399,23 @@ impl AgentRuntime {
                 {
                     obj.insert(zenko_core::DOX_SCOPED_RULES_META_KEY.into(), scoped_meta.clone());
                 }
+                if done
+                    .output
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.get("vision_attached"))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                    && let Some(img_path) = done
+                        .output
+                        .metadata
+                        .as_ref()
+                        .and_then(|m| m.get("path"))
+                        .and_then(Value::as_str)
+                    && let Some(obj) = tool_payload.as_object_mut()
+                {
+                    obj.insert("image_path".into(), json!(img_path));
+                }
                 let ev = self.store.append_event(
                     &session_id,
                     head_id.as_deref(),

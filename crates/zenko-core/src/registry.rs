@@ -1538,8 +1538,8 @@ description: Token-efficient web automation, SPA scraping, form filling, QA test
 enabled: true\n\
 ---\n\n\
 - RIGHT-TOOL LADDER: Use `zsearch` for discovery, `zcrawl` for multi-page site indexing/structured data, and `zbrowser` for live JS apps, interactive flows, downloads, PDFs, or visual verification.\n\
-- SNAPSHOT-ACT-VERIFY LOOP: Prefer `zbrowser(action=\"tree\", axtree=true)` (ultra-compact CDP Accessibility Tree whose `[axN]` refs are directly clickable via `click(ref=\"axN\")`) or `tree(diff=true, query=...)` for stable `@eN` refs instead of dumping full HTML; batch multi-field inputs with `fill_form`.\n\
-- INTERACTION, WAITS & FRAMES: `click(ref=...)` automatically uses trusted compositor mouse events on CDP (granting user activation for audio/video/popups). For timed delays (e.g. ad/video transitions), ALWAYS use `zbrowser(action=\"wait_for\", wait_ms=3000)` -- NEVER run `shell_exec(\"sleep ...\")`. Run `inspect(ref=\"@eN\")` to check bounding geometry and `occluded_by`, `inspect(audit=true)` for layout/WCAG contrast checks, `frame(frame_op=\"list\"|\"select\"|\"main\")` for nested iframes, `scroll(ref=\"@eN\")` for inner containers, and `scroll(virtual_scroll=true, steps=6)` for infinite feeds.\n\
+- SNAPSHOT-ACT-VERIFY LOOP: Prefer `zbrowser(action=\"page_agent\", page_agent_op=\"observe\")` for one unified view (indexed targets + active video/audio + ad/skip state + modals), `zbrowser(action=\"tree\", axtree=true)` (whose `[axN]` refs are directly clickable via `click(ref=\"axN\")`), or `tree(diff=true, query=...)` for stable `@eN` refs. Batch multi-field inputs with `fill_form` or multi-step UI sequences with `page_agent(page_agent_op=\"act\", steps=[...])`.\n\
+- INTERACTION, CURSOR, WAITS & DEBUG: `click(ref=...)`, `move_cursor`, `hover`, `drag_drop`, and `press_key(key=\"Enter\", ref=\"@eN\")` glide the live cursor and dispatch trusted pointer/key events across Zenko Browser (WebKit2GTK), Firefox BiDi, and Chromium CDP. Before waiting out a video ad, check `page_agent(page_agent_op=\"observe\")` or `tree(query=\"skip\")` and click any Skip button first. For timed delays, ALWAYS use `zbrowser(action=\"wait_for\", wait_ms=3000)` -- NEVER run `shell_exec(\"sleep ...\")`. Use `devtools(devtools_op=\"open\"|\"close\")` to toggle native browser DevTools, `inspect(ref=\"@eN\")` / `inspect(audit=true)` for geometry and WCAG checks, `frame(frame_op=\"list\"|\"select\"|\"main\")` for iframes, `screenshot` (attaches visual state + PNG), and `scroll(virtual_scroll=true, steps=6)` for infinite feeds.\n\
 - EMULATION, ISOLATION, STATE & TRACES: Use `emulate(device=\"mobile\"|\"tablet\"|\"desktop\", timezone=..., color_scheme=...)` for responsive/locale QA; pass `isolated=true` on `navigate` for clean BrowserContext Spaces; persist test sessions via `state(state_op=\"save\"|\"load\")`; mock APIs with `route(route_op=\"mock\"|\"block\")`; export HAR 1.2 traces via `network(export_name=...)`; verify visual regressions with `diff(visual=true, diff_op=\"baseline\"|\"compare\")`.\n\
 - HUMAN-IN-THE-LOOP SAFETY: Never attempt to bypass CAPTCHAs or anti-bot walls. Switch to a visible window (`zbrowser(action=\"show\")`) and call `ask_user` so the human completes authentication or verification.\n",
     },
@@ -1726,6 +1726,169 @@ pub const ZBROWSER_ENGINE_DESCRIPTORS: &[BrowserEngineDescriptor] = &[
         supports_headless: true,
         description: "Optional zero-paint Zig headless CDP engine.",
     },
+];
+
+/// Declarative Border Beam animation styles (Libraries.dev `border-beam` + Zenko styles).
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct BrowserBeamStyleDescriptor {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub family: &'static str,
+    pub description: &'static str,
+}
+
+pub const ZBROWSER_BEAM_STYLES: &[BrowserBeamStyleDescriptor] = &[
+    BrowserBeamStyleDescriptor {
+        id: "md",
+        label: "Beam Full (md)",
+        family: "rotate",
+        description: "Libraries.dev full-border traveling glow around the live viewport.",
+    },
+    BrowserBeamStyleDescriptor {
+        id: "sm",
+        label: "Beam Compact (sm)",
+        family: "rotate",
+        description: "Tighter crisp traveling edge beam with refined bloom.",
+    },
+    BrowserBeamStyleDescriptor {
+        id: "line",
+        label: "Bottom Line (line)",
+        family: "rotate",
+        description: "Minimal bottom-edge traveling beam with breathing accent spike.",
+    },
+    BrowserBeamStyleDescriptor {
+        id: "pulse-inner",
+        label: "Pulse Inner",
+        family: "pulse",
+        description: "Contained breathing border glow hugging inside the viewport edge.",
+    },
+    BrowserBeamStyleDescriptor {
+        id: "pulse-outside",
+        label: "Pulse Outside",
+        family: "pulse",
+        description: "Radiant outward breathing halo around the active frame.",
+    },
+    BrowserBeamStyleDescriptor {
+        id: "orbit",
+        label: "Conic Orbit",
+        family: "rotate",
+        description: "Smooth high-precision conic spotlight orbiting the viewport frame.",
+    },
+    BrowserBeamStyleDescriptor {
+        id: "corners",
+        label: "Precision Corners",
+        family: "minimal",
+        description: "Minimal glowing corner brackets framing the active agent viewport.",
+    },
+    BrowserBeamStyleDescriptor {
+        id: "none",
+        label: "None (Off)",
+        family: "none",
+        description: "Disable the border beam effect while keeping cursor or menu optional.",
+    },
+];
+
+/// Declarative Border Beam color variants (Libraries.dev palettes + Zenko active theme accent).
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct BrowserBeamColorDescriptor {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub swatch: &'static str,
+}
+
+pub const ZBROWSER_BEAM_COLORS: &[BrowserBeamColorDescriptor] = &[
+    BrowserBeamColorDescriptor { id: "theme_accent", label: "Theme Accent (60/30/10)", swatch: "#ea5829" },
+    BrowserBeamColorDescriptor { id: "colorful", label: "Colorful Spectrum", swatch: "#ff3264" },
+    BrowserBeamColorDescriptor { id: "mono", label: "Monochrome", swatch: "#a1a1aa" },
+    BrowserBeamColorDescriptor { id: "ocean", label: "Ocean Blue", swatch: "#3c78ff" },
+    BrowserBeamColorDescriptor { id: "sunset", label: "Sunset Warm", swatch: "#ff5032" },
+    BrowserBeamColorDescriptor { id: "forest", label: "Forest Emerald", swatch: "#2ea05a" },
+    BrowserBeamColorDescriptor { id: "candy", label: "Candy Magenta", swatch: "#f046aa" },
+    BrowserBeamColorDescriptor { id: "ice", label: "Ice Cyan", swatch: "#5ac8f0" },
+    BrowserBeamColorDescriptor { id: "gold", label: "Gold Amber", swatch: "#f0be3c" },
+];
+
+/// Declarative Bibata Cursor (`ful1e5/Bibata_Cursor`) styles for the live agent pointer.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct BrowserCursorStyleDescriptor {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub shape: &'static str,
+    pub body: &'static str,
+    pub outline: &'static str,
+    pub accent: &'static str,
+}
+
+pub const ZBROWSER_CURSOR_STYLES: &[BrowserCursorStyleDescriptor] = &[
+    BrowserCursorStyleDescriptor {
+        id: "bibata_modern_classic",
+        label: "Bibata Modern Classic",
+        shape: "modern",
+        body: "#000000",
+        outline: "#ffffff",
+        accent: "#000000",
+    },
+    BrowserCursorStyleDescriptor {
+        id: "bibata_modern_ice",
+        label: "Bibata Modern Ice",
+        shape: "modern",
+        body: "#ffffff",
+        outline: "#000000",
+        accent: "#ffffff",
+    },
+    BrowserCursorStyleDescriptor {
+        id: "bibata_modern_amber",
+        label: "Bibata Modern Amber",
+        shape: "modern",
+        body: "#ff8300",
+        outline: "#ffffff",
+        accent: "#001524",
+    },
+    BrowserCursorStyleDescriptor {
+        id: "bibata_zenko",
+        label: "Bibata Modern Zenko",
+        shape: "modern",
+        body: "theme_accent",
+        outline: "#ffffff",
+        accent: "#0a0a0b",
+    },
+    BrowserCursorStyleDescriptor {
+        id: "bibata_original_classic",
+        label: "Bibata Original Classic",
+        shape: "original",
+        body: "#000000",
+        outline: "#ffffff",
+        accent: "#000000",
+    },
+    BrowserCursorStyleDescriptor {
+        id: "bibata_original_ice",
+        label: "Bibata Original Ice",
+        shape: "original",
+        body: "#ffffff",
+        outline: "#000000",
+        accent: "#ffffff",
+    },
+    BrowserCursorStyleDescriptor {
+        id: "bibata_original_amber",
+        label: "Bibata Original Amber",
+        shape: "original",
+        body: "#ff8300",
+        outline: "#ffffff",
+        accent: "#001524",
+    },
+];
+
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct BrowserMenuPositionDescriptor {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+pub const ZBROWSER_MENU_POSITIONS: &[BrowserMenuPositionDescriptor] = &[
+    BrowserMenuPositionDescriptor { id: "bottom-center", label: "Bottom Center" },
+    BrowserMenuPositionDescriptor { id: "bottom-right", label: "Bottom Right" },
+    BrowserMenuPositionDescriptor { id: "top-right", label: "Top Right" },
+    BrowserMenuPositionDescriptor { id: "bottom-left", label: "Bottom Left" },
 ];
 
 /// Declarative single-source-of-truth table mapping unpiped shell file-reading binaries

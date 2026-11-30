@@ -535,6 +535,30 @@ impl BrowserBackend for BidiBackend {
         Ok(())
     }
 
+    async fn dispatch_mouse_move(&mut self, x: f64, y: f64) -> Result<()> {
+        self.rpc
+            .call(
+                "input.performActions",
+                json!({
+                    "context": self.active_context,
+                    "actions": [{
+                        "type": "pointer",
+                        "id": "mouse",
+                        "parameters": {"pointerType": "mouse"},
+                        "actions": [{
+                            "type": "pointerMove",
+                            "x": x.round() as i64,
+                            "y": y.round() as i64,
+                            "origin": "viewport"
+                        }]
+                    }]
+                }),
+                8,
+            )
+            .await?;
+        Ok(())
+    }
+
     async fn dispatch_mouse_click(
         &mut self,
         x: f64,
@@ -573,6 +597,68 @@ impl BrowserBackend for BidiBackend {
             )
             .await?;
         Ok(())
+    }
+
+    async fn dispatch_drag_drop(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        steps: u8,
+    ) -> Result<()> {
+        let n = steps.clamp(2, 24);
+        let mut seq = vec![
+            json!({"type": "pointerMove", "x": x1.round() as i64, "y": y1.round() as i64, "origin": "viewport"}),
+            json!({"type": "pointerDown", "button": 0}),
+        ];
+        for i in 1..=n {
+            let t = f64::from(i) / f64::from(n);
+            let xi = (x1 + (x2 - x1) * t).round() as i64;
+            let yi = (y1 + (y2 - y1) * t).round() as i64;
+            seq.push(json!({"type": "pointerMove", "x": xi, "y": yi, "duration": 15, "origin": "viewport"}));
+        }
+        seq.push(json!({"type": "pointerUp", "button": 0}));
+        self.rpc
+            .call(
+                "input.performActions",
+                json!({
+                    "context": self.active_context,
+                    "actions": [{
+                        "type": "pointer",
+                        "id": "mouse",
+                        "parameters": {"pointerType": "mouse"},
+                        "actions": seq
+                    }]
+                }),
+                10,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn accessibility_tree(&mut self) -> Result<Option<Vec<Value>>> {
+        let val = self.eval_bridge("window.__zbrowser.axSnapshot()", 10).await?;
+        Ok(val.as_array().cloned())
+    }
+
+    async fn resolve_backend_node_center(&mut self, backend_node_id: i64) -> Result<(f64, f64)> {
+        let val = self
+            .eval_bridge(&format!("window.__zbrowser.resolveAxNode({backend_node_id})"), 8)
+            .await?;
+        let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        if !ok {
+            return Err(ZenkoError::Tool("AXTree node not found on Firefox page".into()));
+        }
+        let cx = val
+            .get("x")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| ZenkoError::Tool("missing x".into()))?;
+        let cy = val
+            .get("y")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| ZenkoError::Tool("missing y".into()))?;
+        Ok((cx, cy))
     }
 
     async fn capture_png(&mut self, full_page: bool) -> Result<Vec<u8>> {

@@ -174,6 +174,14 @@ pub struct ToolCall {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageAttachment {
+    pub mime_type: String,
+    pub data_base64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: EventRole,
     pub content: String,
@@ -185,6 +193,8 @@ pub struct ChatMessage {
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -4144,6 +4154,7 @@ pub enum BrowserAction {
     Diff,
     Click,
     Hover,
+    MoveCursor,
     DragDrop,
     Type,
     FillForm,
@@ -4165,6 +4176,8 @@ pub enum BrowserAction {
     Pdf,
     EvalJs,
     Cdp,
+    PageAgent,
+    DevTools,
     Close,
 }
 
@@ -4189,6 +4202,7 @@ impl BrowserAction {
             Self::Diff => "diff",
             Self::Click => "click",
             Self::Hover => "hover",
+            Self::MoveCursor => "move_cursor",
             Self::DragDrop => "drag_drop",
             Self::Type => "type",
             Self::FillForm => "fill_form",
@@ -4210,6 +4224,8 @@ impl BrowserAction {
             Self::Pdf => "pdf",
             Self::EvalJs => "eval_js",
             Self::Cdp => "cdp",
+            Self::PageAgent => "page_agent",
+            Self::DevTools => "devtools",
             Self::Close => "close",
         }
     }
@@ -4234,6 +4250,7 @@ impl BrowserAction {
             "diff" | "compare" => Some(Self::Diff),
             "click" => Some(Self::Click),
             "hover" | "mouseover" => Some(Self::Hover),
+            "move_cursor" | "mouse_move" | "cursor" | "move" => Some(Self::MoveCursor),
             "drag_drop" | "drag" | "dnd" => Some(Self::DragDrop),
             "type" | "input" => Some(Self::Type),
             "fill_form" | "fill" => Some(Self::FillForm),
@@ -4255,8 +4272,50 @@ impl BrowserAction {
             "pdf" | "print_pdf" => Some(Self::Pdf),
             "eval_js" | "eval" | "js" => Some(Self::EvalJs),
             "cdp" | "raw_cdp" => Some(Self::Cdp),
+            "page_agent" | "pageagent" | "observe" => Some(Self::PageAgent),
+            "devtools" | "inspector" | "debug_tools" => Some(Self::DevTools),
             "close" | "stop" | "shutdown" => Some(Self::Close),
             _ => None,
+        }
+    }
+}
+
+/// Active theme palette forwarded to native Zenko Browser chrome & in-viewport overlay (60/30/10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserThemeColors {
+    pub bg: String,
+    pub surface: String,
+    pub border: String,
+    pub text: String,
+    pub muted: String,
+    pub accent: String,
+    pub mode: String,
+}
+
+impl Default for BrowserThemeColors {
+    fn default() -> Self {
+        Self {
+            bg: "#0a0a0b".into(),
+            surface: "#141417".into(),
+            border: "#26262b".into(),
+            text: "#f5f5f6".into(),
+            muted: "#a1a1aa".into(),
+            accent: "#ea5829".into(),
+            mode: "dark".into(),
+        }
+    }
+}
+
+impl BrowserThemeColors {
+    pub fn from_ui(ui: &crate::ui::UiCustomization) -> Self {
+        Self {
+            bg: ui.colors.background.clone(),
+            surface: ui.colors.surface.clone(),
+            border: ui.colors.border.clone(),
+            text: ui.colors.foreground.clone(),
+            muted: ui.colors.muted.clone(),
+            accent: ui.colors.accent.clone(),
+            mode: ui.mode.as_str().to_string(),
         }
     }
 }

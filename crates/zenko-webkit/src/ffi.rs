@@ -20,6 +20,18 @@ pub type CairoWriteFunc = extern "C" fn(*mut c_void, *const u8, c_uint) -> c_int
 
 pub const G_SOURCE_REMOVE: GBoolean = 0;
 pub const GTK_WINDOW_TOPLEVEL: c_int = 0;
+pub const GTK_ORIENTATION_HORIZONTAL: c_int = 0;
+pub const GTK_STYLE_PROVIDER_PRIORITY_USER: c_uint = 800;
+pub const PANGO_ELLIPSIZE_END: c_int = 3;
+pub const GDK_MOTION_NOTIFY: c_int = 3;
+pub const GDK_BUTTON_PRESS: c_int = 4;
+pub const GDK_2BUTTON_PRESS: c_int = 5;
+pub const GDK_BUTTON_RELEASE: c_int = 7;
+pub const GDK_KEY_PRESS: c_int = 8;
+pub const GDK_KEY_RELEASE: c_int = 9;
+pub const GDK_BUTTON1_MASK: c_uint = 1 << 8;
+pub const GDK_BUTTON2_MASK: c_uint = 1 << 9;
+pub const GDK_BUTTON3_MASK: c_uint = 1 << 10;
 pub const WEBKIT_LOAD_FINISHED: c_int = 3;
 pub const WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES: c_int = 0;
 pub const WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START: c_int = 0;
@@ -29,7 +41,48 @@ pub const WEBKIT_CACHE_MODEL_WEB_BROWSER: c_int = 1;
 pub const WEBKIT_SNAPSHOT_REGION_VISIBLE: c_int = 0;
 pub const WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT: c_int = 1;
 pub const WEBKIT_SNAPSHOT_OPTIONS_NONE: c_int = 0;
+pub const WEBKIT_SCRIPT_DIALOG_ALERT: c_int = 0;
+pub const WEBKIT_SCRIPT_DIALOG_CONFIRM: c_int = 1;
+pub const WEBKIT_SCRIPT_DIALOG_PROMPT: c_int = 2;
+pub const WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM: c_int = 3;
 pub const CAIRO_STATUS_SUCCESS: c_int = 0;
+
+#[repr(C)]
+pub struct GdkEventMotion {
+    pub event_type: c_int,
+    pub _pad0: c_int,
+    pub window: *mut c_void,
+    pub send_event: i8,
+    pub _pad1: [u8; 3],
+    pub time: u32,
+    pub x: f64,
+    pub y: f64,
+    pub axes: *mut f64,
+    pub state: u32,
+    pub is_hint: i16,
+    pub _pad2: [u8; 2],
+    pub device: *mut c_void,
+    pub x_root: f64,
+    pub y_root: f64,
+}
+
+#[repr(C)]
+pub struct GdkEventButton {
+    pub event_type: c_int,
+    pub _pad0: c_int,
+    pub window: *mut c_void,
+    pub send_event: i8,
+    pub _pad1: [u8; 3],
+    pub time: u32,
+    pub x: f64,
+    pub y: f64,
+    pub axes: *mut f64,
+    pub state: u32,
+    pub button: u32,
+    pub device: *mut c_void,
+    pub x_root: f64,
+    pub y_root: f64,
+}
 
 #[repr(C)]
 pub struct GError {
@@ -48,6 +101,7 @@ pub struct WebKitApi {
     pub g_source_remove: unsafe extern "C" fn(c_uint) -> GBoolean,
 
     // GObject
+    pub g_object_ref: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     pub g_object_ref_sink: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     pub g_object_unref: unsafe extern "C" fn(*mut c_void),
     pub g_object_new_3props: unsafe extern "C" fn(
@@ -92,22 +146,62 @@ pub struct WebKitApi {
     pub gtk_notebook_remove_page: unsafe extern "C" fn(*mut c_void, c_int),
     pub gtk_label_new: unsafe extern "C" fn(*const c_char) -> *mut c_void,
     pub gtk_header_bar_new: Option<unsafe extern "C" fn() -> *mut c_void>,
-    pub gtk_header_bar_set_title: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
-    pub gtk_header_bar_set_subtitle: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
     pub gtk_header_bar_set_show_close_button: Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub gtk_header_bar_set_custom_title: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    pub gtk_header_bar_pack_start: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     pub gtk_header_bar_pack_end: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     pub gtk_window_set_titlebar: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    pub gtk_window_iconify: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub gtk_window_maximize: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub gtk_window_unmaximize: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub gtk_window_is_maximized: Option<unsafe extern "C" fn(*mut c_void) -> GBoolean>,
+    pub gtk_window_close: Option<unsafe extern "C" fn(*mut c_void)>,
     pub gtk_toggle_button_new_with_label: Option<unsafe extern "C" fn(*const c_char) -> *mut c_void>,
     pub gtk_toggle_button_get_active: Option<unsafe extern "C" fn(*mut c_void) -> GBoolean>,
+    pub gtk_button_new_with_label: Option<unsafe extern "C" fn(*const c_char) -> *mut c_void>,
     pub gtk_button_set_label: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub gtk_box_new: Option<unsafe extern "C" fn(c_int, c_int) -> *mut c_void>,
+    pub gtk_box_pack_start: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, GBoolean, GBoolean, c_uint)>,
+    pub gtk_widget_set_name: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub gtk_widget_set_tooltip_text: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub gtk_widget_get_window: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    pub gtk_widget_grab_focus: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub gtk_label_set_text: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub gtk_label_set_ellipsize: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    pub gtk_notebook_set_tab_label_text: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char)>,
+    pub gtk_notebook_set_scrollable: Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub gtk_css_provider_new: Option<unsafe extern "C" fn() -> *mut c_void>,
+    pub gtk_css_provider_load_from_data: Option<unsafe extern "C" fn(*mut c_void, *const c_char, isize, *mut *mut GError) -> GBoolean>,
+    pub gtk_style_context_add_provider_for_screen: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, c_uint)>,
+    pub gtk_main_do_event: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub gtk_test_widget_send_key: Option<unsafe extern "C" fn(*mut c_void, c_uint, c_uint, c_int) -> GBoolean>,
+
+    // GDK3 (Theme CSS Screen + Native Pointer/Keyboard Synthesis)
+    pub gdk_screen_get_default: Option<unsafe extern "C" fn() -> *mut c_void>,
+    pub gdk_display_get_default: Option<unsafe extern "C" fn() -> *mut c_void>,
+    pub gdk_display_get_default_seat: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    pub gdk_seat_get_pointer: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    pub gdk_event_new: Option<unsafe extern "C" fn(c_int) -> *mut c_void>,
+    pub gdk_event_free: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub gdk_event_set_device: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
 
     // Optional glibc heap trim (`flutterff-rs` RAM diet)
     pub malloc_trim: Option<unsafe extern "C" fn(usize) -> c_int>,
 
-    // Cairo
+    // Cairo (PNG snapshots + in-memory PDF export)
     pub cairo_surface_write_to_png_stream:
         unsafe extern "C" fn(*mut c_void, CairoWriteFunc, *mut c_void) -> c_int,
     pub cairo_surface_destroy: unsafe extern "C" fn(*mut c_void),
+    pub cairo_surface_finish: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub cairo_image_surface_get_width: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    pub cairo_image_surface_get_height: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    pub cairo_pdf_surface_create_for_stream:
+        Option<unsafe extern "C" fn(CairoWriteFunc, *mut c_void, f64, f64) -> *mut c_void>,
+    pub cairo_create: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    pub cairo_set_source_surface: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, f64, f64)>,
+    pub cairo_paint: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub cairo_show_page: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub cairo_destroy: Option<unsafe extern "C" fn(*mut c_void)>,
 
     // JavaScriptCore
     pub jsc_value_is_undefined: unsafe extern "C" fn(*mut c_void) -> GBoolean,
@@ -143,6 +237,24 @@ pub struct WebKitApi {
     pub webkit_settings_set_auto_load_images: unsafe extern "C" fn(*mut c_void, GBoolean),
     pub webkit_settings_set_media_playback_requires_user_gesture:
         Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_settings_set_enable_developer_extras:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_settings_set_user_agent:
+        Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub webkit_web_view_get_inspector: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    pub webkit_web_inspector_show: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub webkit_web_inspector_close: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub webkit_script_dialog_ref: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    pub webkit_script_dialog_unref: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub webkit_script_dialog_close: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub webkit_script_dialog_get_dialog_type: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    pub webkit_script_dialog_get_message: Option<unsafe extern "C" fn(*mut c_void) -> *const c_char>,
+    pub webkit_script_dialog_confirm_set_confirmed: Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_script_dialog_prompt_set_text: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub webkit_download_get_request: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    pub webkit_uri_request_get_uri: Option<unsafe extern "C" fn(*mut c_void) -> *const c_char>,
+    pub webkit_download_set_destination: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub webkit_download_get_received_data_length: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
     pub webkit_web_view_get_type: unsafe extern "C" fn() -> GType,
     pub webkit_web_view_load_uri: unsafe extern "C" fn(*mut c_void, *const c_char),
     pub webkit_web_view_is_loading: unsafe extern "C" fn(*mut c_void) -> GBoolean,
@@ -235,7 +347,7 @@ impl WebKitApi {
         unsafe {
             let glib = open_lib(ZBROWSER_GLIB_SO_CANDIDATES, "GLib")?;
             let gobj = open_lib(ZBROWSER_GOBJECT_SO_CANDIDATES, "GObject")?;
-            let _gdk = open_lib(ZBROWSER_GDK_SO_CANDIDATES, "GDK3")?;
+            let gdk = open_lib(ZBROWSER_GDK_SO_CANDIDATES, "GDK3")?;
             let gtk = open_lib(ZBROWSER_GTK_SO_CANDIDATES, "GTK3")?;
             let cairo = open_lib(ZBROWSER_CAIRO_SO_CANDIDATES, "Cairo")?;
             let jsc = open_lib(ZBROWSER_JSC_SO_CANDIDATES, "JavaScriptCoreGTK 4.1")?;
@@ -248,6 +360,7 @@ impl WebKitApi {
                 g_timeout_add: load_sym(glib, "g_timeout_add")?,
                 g_source_remove: load_sym(glib, "g_source_remove")?,
 
+                g_object_ref: load_opt_sym(gobj, "g_object_ref"),
                 g_object_ref_sink: load_sym(gobj, "g_object_ref_sink")?,
                 g_object_unref: load_sym(gobj, "g_object_unref")?,
                 g_object_new_3props: load_sym(gobj, "g_object_new")?,
@@ -274,20 +387,62 @@ impl WebKitApi {
                 gtk_notebook_remove_page: load_sym(gtk, "gtk_notebook_remove_page")?,
                 gtk_label_new: load_sym(gtk, "gtk_label_new")?,
                 gtk_header_bar_new: load_opt_sym(gtk, "gtk_header_bar_new"),
-                gtk_header_bar_set_title: load_opt_sym(gtk, "gtk_header_bar_set_title"),
-                gtk_header_bar_set_subtitle: load_opt_sym(gtk, "gtk_header_bar_set_subtitle"),
                 gtk_header_bar_set_show_close_button: load_opt_sym(
                     gtk,
                     "gtk_header_bar_set_show_close_button",
                 ),
+                gtk_header_bar_set_custom_title: load_opt_sym(
+                    gtk,
+                    "gtk_header_bar_set_custom_title",
+                ),
+                gtk_header_bar_pack_start: load_opt_sym(gtk, "gtk_header_bar_pack_start"),
                 gtk_header_bar_pack_end: load_opt_sym(gtk, "gtk_header_bar_pack_end"),
                 gtk_window_set_titlebar: load_opt_sym(gtk, "gtk_window_set_titlebar"),
+                gtk_window_iconify: load_opt_sym(gtk, "gtk_window_iconify"),
+                gtk_window_maximize: load_opt_sym(gtk, "gtk_window_maximize"),
+                gtk_window_unmaximize: load_opt_sym(gtk, "gtk_window_unmaximize"),
+                gtk_window_is_maximized: load_opt_sym(gtk, "gtk_window_is_maximized"),
+                gtk_window_close: load_opt_sym(gtk, "gtk_window_close"),
                 gtk_toggle_button_new_with_label: load_opt_sym(
                     gtk,
                     "gtk_toggle_button_new_with_label",
                 ),
                 gtk_toggle_button_get_active: load_opt_sym(gtk, "gtk_toggle_button_get_active"),
+                gtk_button_new_with_label: load_opt_sym(gtk, "gtk_button_new_with_label"),
                 gtk_button_set_label: load_opt_sym(gtk, "gtk_button_set_label"),
+                gtk_box_new: load_opt_sym(gtk, "gtk_box_new"),
+                gtk_box_pack_start: load_opt_sym(gtk, "gtk_box_pack_start"),
+                gtk_widget_set_name: load_opt_sym(gtk, "gtk_widget_set_name"),
+                gtk_widget_set_tooltip_text: load_opt_sym(gtk, "gtk_widget_set_tooltip_text"),
+                gtk_widget_get_window: load_opt_sym(gtk, "gtk_widget_get_window"),
+                gtk_widget_grab_focus: load_opt_sym(gtk, "gtk_widget_grab_focus"),
+                gtk_label_set_text: load_opt_sym(gtk, "gtk_label_set_text"),
+                gtk_label_set_ellipsize: load_opt_sym(gtk, "gtk_label_set_ellipsize"),
+                gtk_notebook_set_tab_label_text: load_opt_sym(
+                    gtk,
+                    "gtk_notebook_set_tab_label_text",
+                ),
+                gtk_notebook_set_scrollable: load_opt_sym(gtk, "gtk_notebook_set_scrollable"),
+                gtk_css_provider_new: load_opt_sym(gtk, "gtk_css_provider_new"),
+                gtk_css_provider_load_from_data: load_opt_sym(
+                    gtk,
+                    "gtk_css_provider_load_from_data",
+                ),
+                gtk_style_context_add_provider_for_screen: load_opt_sym(
+                    gtk,
+                    "gtk_style_context_add_provider_for_screen",
+                ),
+                gtk_main_do_event: load_opt_sym(gtk, "gtk_main_do_event"),
+                gtk_test_widget_send_key: load_opt_sym(gtk, "gtk_test_widget_send_key"),
+
+                gdk_screen_get_default: load_opt_sym(gdk, "gdk_screen_get_default"),
+                gdk_display_get_default: load_opt_sym(gdk, "gdk_display_get_default"),
+                gdk_display_get_default_seat: load_opt_sym(gdk, "gdk_display_get_default_seat"),
+                gdk_seat_get_pointer: load_opt_sym(gdk, "gdk_seat_get_pointer"),
+                gdk_event_new: load_opt_sym(gdk, "gdk_event_new"),
+                gdk_event_free: load_opt_sym(gdk, "gdk_event_free"),
+                gdk_event_set_device: load_opt_sym(gdk, "gdk_event_set_device"),
+
                 malloc_trim: load_opt_sym(std::ptr::null_mut(), "malloc_trim"),
 
                 cairo_surface_write_to_png_stream: load_sym(
@@ -295,6 +450,21 @@ impl WebKitApi {
                     "cairo_surface_write_to_png_stream",
                 )?,
                 cairo_surface_destroy: load_sym(cairo, "cairo_surface_destroy")?,
+                cairo_surface_finish: load_opt_sym(cairo, "cairo_surface_finish"),
+                cairo_image_surface_get_width: load_opt_sym(cairo, "cairo_image_surface_get_width"),
+                cairo_image_surface_get_height: load_opt_sym(
+                    cairo,
+                    "cairo_image_surface_get_height",
+                ),
+                cairo_pdf_surface_create_for_stream: load_opt_sym(
+                    cairo,
+                    "cairo_pdf_surface_create_for_stream",
+                ),
+                cairo_create: load_opt_sym(cairo, "cairo_create"),
+                cairo_set_source_surface: load_opt_sym(cairo, "cairo_set_source_surface"),
+                cairo_paint: load_opt_sym(cairo, "cairo_paint"),
+                cairo_show_page: load_opt_sym(cairo, "cairo_show_page"),
+                cairo_destroy: load_opt_sym(cairo, "cairo_destroy"),
 
                 jsc_value_is_undefined: load_sym(jsc, "jsc_value_is_undefined")?,
                 jsc_value_to_json: load_sym(jsc, "jsc_value_to_json")?,
@@ -335,6 +505,46 @@ impl WebKitApi {
                 webkit_settings_set_media_playback_requires_user_gesture: load_opt_sym(
                     wk,
                     "webkit_settings_set_media_playback_requires_user_gesture",
+                ),
+                webkit_settings_set_enable_developer_extras: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_enable_developer_extras",
+                ),
+                webkit_settings_set_user_agent: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_user_agent",
+                ),
+                webkit_web_view_get_inspector: load_opt_sym(wk, "webkit_web_view_get_inspector"),
+                webkit_web_inspector_show: load_opt_sym(wk, "webkit_web_inspector_show"),
+                webkit_web_inspector_close: load_opt_sym(wk, "webkit_web_inspector_close"),
+                webkit_script_dialog_ref: load_opt_sym(wk, "webkit_script_dialog_ref"),
+                webkit_script_dialog_unref: load_opt_sym(wk, "webkit_script_dialog_unref"),
+                webkit_script_dialog_close: load_opt_sym(wk, "webkit_script_dialog_close"),
+                webkit_script_dialog_get_dialog_type: load_opt_sym(
+                    wk,
+                    "webkit_script_dialog_get_dialog_type",
+                ),
+                webkit_script_dialog_get_message: load_opt_sym(
+                    wk,
+                    "webkit_script_dialog_get_message",
+                ),
+                webkit_script_dialog_confirm_set_confirmed: load_opt_sym(
+                    wk,
+                    "webkit_script_dialog_confirm_set_confirmed",
+                ),
+                webkit_script_dialog_prompt_set_text: load_opt_sym(
+                    wk,
+                    "webkit_script_dialog_prompt_set_text",
+                ),
+                webkit_download_get_request: load_opt_sym(wk, "webkit_download_get_request"),
+                webkit_uri_request_get_uri: load_opt_sym(wk, "webkit_uri_request_get_uri"),
+                webkit_download_set_destination: load_opt_sym(
+                    wk,
+                    "webkit_download_set_destination",
+                ),
+                webkit_download_get_received_data_length: load_opt_sym(
+                    wk,
+                    "webkit_download_get_received_data_length",
                 ),
                 webkit_web_view_get_type: load_sym(wk, "webkit_web_view_get_type")?,
                 webkit_web_view_load_uri: load_sym(wk, "webkit_web_view_load_uri")?,

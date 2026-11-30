@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 use zenko_core::{
     BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserEmulateSpec,
-    BrowserFrameInfo, BrowserRouteRule, BrowserTabInfo, Result, ZenkoError,
+    BrowserFrameInfo, BrowserRouteRule, BrowserTabInfo, BrowserThemeColors, Result, ZenkoError,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -34,6 +34,7 @@ pub struct LaunchSpec {
     pub mute_audio: bool,
     pub no_focus_steal: bool,
     pub flavor: CdpEngineFlavor,
+    pub theme: BrowserThemeColors,
 }
 
 #[async_trait]
@@ -84,6 +85,9 @@ pub trait BrowserBackend: Send + Sync {
     async fn eval_bridge(&mut self, expr: &str, timeout_secs: u64) -> Result<Value>;
     async fn wait_settle_and_url(&mut self, timeout_secs: u64) -> Result<(String, String)>;
     async fn dispatch_key(&mut self, key: &str, modifiers: u8) -> Result<()>;
+    async fn dispatch_mouse_move(&mut self, _x: f64, _y: f64) -> Result<()> {
+        Ok(())
+    }
     async fn dispatch_mouse_click(
         &mut self,
         _x: f64,
@@ -92,7 +96,7 @@ pub trait BrowserBackend: Send + Sync {
         _click_count: u8,
     ) -> Result<()> {
         Err(ZenkoError::Tool(format!(
-            "compositor coordinate click requires CDP backend (active: `{}`).",
+            "compositor coordinate click requires CDP/WebKit/BiDi backend (active: `{}`).",
             self.backend_name()
         )))
     }
@@ -105,9 +109,19 @@ pub trait BrowserBackend: Send + Sync {
         _steps: u8,
     ) -> Result<()> {
         Err(ZenkoError::Tool(format!(
-            "compositor `drag_drop` requires CDP backend (active: `{}`).",
+            "compositor `drag_drop` requires CDP/WebKit/BiDi backend (active: `{}`).",
             self.backend_name()
         )))
+    }
+    async fn toggle_devtools(&mut self, _op: &str) -> Result<Value> {
+        Ok(serde_json::json!({
+            "ok": true,
+            "backend": self.backend_name(),
+            "note": "DevTools toggle is native on Zenko Browser (WebKit2GTK); on CDP attach/open chrome://inspect."
+        }))
+    }
+    async fn update_theme(&mut self, _theme: &BrowserThemeColors) -> Result<()> {
+        Ok(())
     }
     async fn capture_png(&mut self, full_page: bool) -> Result<Vec<u8>>;
 
