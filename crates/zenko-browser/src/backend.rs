@@ -31,6 +31,7 @@ pub struct LaunchSpec {
     pub viewport_height: u32,
     pub block_images: bool,
     pub block_trackers: bool,
+    pub mute_audio: bool,
     pub no_focus_steal: bool,
     pub flavor: CdpEngineFlavor,
 }
@@ -51,6 +52,20 @@ pub trait BrowserBackend: Send + Sync {
     /// Whether this engine paints pixels (false for zero-paint engines like Lightpanda / Moli).
     fn supports_visual_capture(&self) -> bool {
         true
+    }
+
+    /// Whether default `click(ref=...)` should use trusted compositor/WebDriver pointer events
+    /// (grants real browser User Activation for media playback, popups, and clipboard APIs).
+    fn prefers_compositor_click(&self) -> bool {
+        false
+    }
+
+    /// Resolves a CDP Accessibility Tree `backendDOMNodeId` to viewport center `(x, y)` coordinates.
+    async fn resolve_backend_node_center(&mut self, _backend_node_id: i64) -> Result<(f64, f64)> {
+        Err(ZenkoError::Tool(format!(
+            "direct `[axN]` backend node clicking requires CDP backend (active: `{}`).",
+            self.backend_name()
+        )))
     }
 
     async fn list_tabs(&mut self) -> Result<Vec<BrowserTabInfo>>;

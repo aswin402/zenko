@@ -17,8 +17,9 @@ use zenko_core::{
     ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DIALOG_OPS, ZBROWSER_DIFF_OPS,
     ZBROWSER_DISPLAY_MODES, ZBROWSER_EMULATE_DEVICES, ZBROWSER_FRAME_OPS, ZBROWSER_MOUSE_BUTTONS,
     ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE, ZBROWSER_ROUTE_OPS, ZBROWSER_STATE_OPS,
-    ZBROWSER_WCAG_AA_LARGE_RATIO, ZBROWSER_WCAG_AA_NORMAL_RATIO, ZCRAWL_EXTRACT_FORMATS,
-    ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS, ZCRAWL_VIRTUAL_SCROLL_MAX_STEPS, ZenkoError,
+    ZBROWSER_WAIT_MS_MAX, ZBROWSER_WAIT_MS_MIN, ZBROWSER_WCAG_AA_LARGE_RATIO,
+    ZBROWSER_WCAG_AA_NORMAL_RATIO, ZCRAWL_EXTRACT_FORMATS, ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS,
+    ZCRAWL_VIRTUAL_SCROLL_MAX_STEPS, ZenkoError,
 };
 
 pub struct ZBrowserTool {
@@ -52,102 +53,103 @@ impl Tool for ZBrowserTool {
     fn spec(&self) -> ToolSpec {
         let mut props = serde_json::Map::new();
         for (k, v) in [
-            ("action", json!({ "type": "string", "enum": ZBROWSER_ALL_ACTIONS, "description": "Browser operation to execute." })),
-            ("url", json!({ "type": "string", "description": "HTTP/HTTPS URL for `open` or `navigate`." })),
-            ("mode", json!({ "type": "string", "enum": ZBROWSER_DISPLAY_MODES, "description": "Display mode for `open` (`headless`, `gui`, `attach`)." })),
-            ("backend", json!({ "type": "string", "enum": ZBROWSER_BACKENDS, "description": "Rendering engine override for `open` (`auto`, `moli`, `obscura`, `lightpanda`, `cdp` Chromium, or `webkit` native Linux sidecar)." })),
-            ("profile", json!({ "type": "string", "description": "Optional persistent profile slug (default `default`)." })),
-            ("workspace", json!({ "type": "string", "description": "Optional tab workspace namespace (defaults to current session/subagent ID so parallel agents do not clobber tabs)." })),
-            ("isolated", json!({ "type": "boolean", "description": "Open a cookie/storage-isolated BrowserContext Space tab during `navigate` (inside the same browser process)." })),
-            ("cdp_url", json!({ "type": "string", "description": "Optional CDP HTTP endpoint for `attach` mode (auto-discovers live Chrome/Brave `DevToolsActivePort` when omitted)." })),
-            ("new_tab", json!({ "type": "boolean", "description": "Open URL in a new tab during `navigate`." })),
-            ("tab", json!({ "type": "string", "description": "Tab index, targetId, or URL substring for `switch_tab` / `close_tab`." })),
-            ("min_idle_secs", json!({ "type": "integer", "description": "Minimum idle seconds before suspending background tabs during `suspend_idle` (default 0 suspends all inactive HTTP tabs immediately)." })),
-            ("ref", json!({ "type": "string", "description": "Stable element ref (e.g. `e1` or `@e1`) from `tree` for `click`/`hover`/`inspect`/`type`/`select`/`scroll`/`upload_file`." })),
-            ("index", json!({ "type": "integer", "description": "Element index `[N]` from `tree` for `click`/`hover`/`inspect`/`type`/`select`/`scroll`/`upload_file`." })),
-            ("selector", json!({ "type": "string", "description": "Optional CSS selector fallback." })),
-            ("x", json!({ "type": "number", "description": "Viewport X coordinate for compositor-level `click` (pierces cross-origin iframes/canvas) or `drag_drop` start." })),
-            ("y", json!({ "type": "number", "description": "Viewport Y coordinate for compositor-level `click` or `drag_drop` start." })),
-            ("to_x", json!({ "type": "number", "description": "Destination viewport X coordinate for `drag_drop`." })),
-            ("to_y", json!({ "type": "number", "description": "Destination viewport Y coordinate for `drag_drop`." })),
-            ("from_ref", json!({ "type": "string", "description": "Source element ref (`@eN`) for `drag_drop`." })),
-            ("from_index", json!({ "type": "integer", "description": "Source element index `[N]` for `drag_drop`." })),
-            ("from_selector", json!({ "type": "string", "description": "Source CSS selector for `drag_drop`." })),
-            ("to_ref", json!({ "type": "string", "description": "Destination element ref (`@eN`) for `drag_drop`." })),
-            ("to_index", json!({ "type": "integer", "description": "Destination element index `[N]` for `drag_drop`." })),
-            ("to_selector", json!({ "type": "string", "description": "Destination CSS selector for `drag_drop`." })),
-            ("steps", json!({ "type": "integer", "description": "Interpolation steps for `drag_drop` (2..30, default 10)." })),
-            ("button", json!({ "type": "string", "enum": ZBROWSER_MOUSE_BUTTONS, "description": "Mouse button for compositor `click` (`left`, `right`, `middle`)." })),
-            ("double_click", json!({ "type": "boolean", "description": "Dispatch a double-click via compositor mouse events." })),
-            ("compositor", json!({ "type": "boolean", "description": "Force CDP compositor mouse click at element center (pierces cross-origin iframes/closed Shadow DOM)." })),
-            ("text", json!({ "type": "string", "description": "Text to type, match for `click`/`hover`/`inspect`/`wait_for`, or search." })),
-            ("label", json!({ "type": "string", "description": "Accessible label or select option label." })),
-            ("value", json!({ "type": "string", "description": "Option value for `select`." })),
-            ("fields", json!({ "type": "array", "description": "Batch fields for `fill_form`: `[{\"ref\"|\"index\"|\"selector\"|\"label\", \"value\"}]`.", "items": { "type": "object" } })),
-            ("file_paths", json!({ "type": "array", "description": "Workspace or `hub:` jailed file path(s) to attach for `upload_file`.", "items": { "type": "string" } })),
-            ("cookie_op", json!({ "type": "string", "enum": ZBROWSER_COOKIE_OPS, "description": "Cookie operation for `cookies`: `list` (default, sensitive tokens redacted) or `clear`." })),
-            ("reveal", json!({ "type": "boolean", "description": "Reveal sensitive cookie values during `cookies(list)` (default false; Vault secrets are always scrubbed)." })),
-            ("dialog_op", json!({ "type": "string", "enum": ZBROWSER_DIALOG_OPS, "description": "JavaScript dialog operation for `dialog`: `status` (default), `accept`, or `dismiss`." })),
-            ("prompt_text", json!({ "type": "string", "description": "Optional text to submit when accepting a JavaScript `prompt()` dialog." })),
-            ("cdp_method", json!({ "type": "string", "description": "Raw DevTools `Domain.method` for `cdp` escape hatch (e.g. `Emulation.setTimezoneOverride`, `Accessibility.getFullAXTree`)." })),
-            ("cdp_params", json!({ "type": "object", "description": "Optional JSON params object for raw `cdp` escape hatch." })),
-            ("clear", json!({ "type": "boolean", "description": "Clear input before typing (default true)." })),
-            ("submit", json!({ "type": "boolean", "description": "Submit form / press Enter after `type` or `fill_form`." })),
-            ("confirm_sensitive", json!({ "type": "boolean", "description": "Set true ONLY after explicit user confirmation for checkout/payment/delete actions." })),
-            ("diff", json!({ "type": "boolean", "description": "Return only added/changed/removed elements in `tree`." })),
-            ("axtree", json!({ "type": "boolean", "description": "Use native CDP Accessibility Tree compression (`3x-23x` fewer tokens) in `tree` or `diff`." })),
-            ("wait_stable", json!({ "type": "boolean", "description": "Wait for 2 identical tree fingerprints across a short quiet window before returning `tree(axtree=true)`." })),
-            ("diff_op", json!({ "type": "string", "enum": ZBROWSER_DIFF_OPS, "description": "Snapshot diff op for `diff`: `baseline` (save named snapshot) or `compare` (diff current page vs baseline)." })),
-            ("visual", json!({ "type": "boolean", "description": "Use pure-Rust PNG pixel-diff for `diff` (captures clean screenshot, compares against named baseline, and saves a Vermilion diff PNG under `hub:media/images/`)." })),
-            ("tolerance", json!({ "type": "integer", "description": "Per-channel RGB/A tolerance (0..255, default 16) for `diff(visual=true)`." })),
-            ("audit", json!({ "type": "boolean", "description": "Run a Netzhaut-style page-wide layout, overflow, clipped-text, broken-image, overlapping-control, and WCAG 2.1 AA contrast audit in `inspect`." })),
-            ("virtual_scroll", json!({ "type": "boolean", "description": "Perform incremental infinite-scroll / virtual-list capture in `scroll` (auto-halts when scrollHeight settles)." })),
-            ("device", json!({ "type": "string", "enum": ZBROWSER_EMULATE_DEVICES, "description": "Device preset for `emulate`: `desktop`, `laptop`, `tablet`, `mobile`, `iphone`, `pixel`, or `reset`." })),
-            ("device_scale_factor", json!({ "type": "number", "description": "Optional pixel ratio override (1.0..4.0) for `emulate`." })),
-            ("mobile", json!({ "type": "boolean", "description": "Enable mobile viewport/touch emulation in `emulate`." })),
-            ("timezone", json!({ "type": "string", "description": "IANA timezone override for `emulate` (e.g. `Asia/Tokyo`, `UTC`)." })),
-            ("locale", json!({ "type": "string", "description": "BCP-47 locale override for `emulate` (e.g. `en-US`, `ja-JP`)." })),
-            ("latitude", json!({ "type": "number", "description": "Geolocation latitude override for `emulate`." })),
-            ("longitude", json!({ "type": "number", "description": "Geolocation longitude override for `emulate`." })),
-            ("accuracy", json!({ "type": "number", "description": "Geolocation accuracy in meters for `emulate` (default 50)." })),
-            ("color_scheme", json!({ "type": "string", "enum": ZBROWSER_COLOR_SCHEMES, "description": "CSS `prefers-color-scheme` override for `emulate` (`light`, `dark`, `no-preference`)." })),
-            ("reduced_motion", json!({ "type": "boolean", "description": "Emulate `prefers-reduced-motion: reduce` in `emulate`." })),
-            ("reset", json!({ "type": "boolean", "description": "Reset active emulation overrides back to defaults in `emulate`." })),
-            ("frame_op", json!({ "type": "string", "enum": ZBROWSER_FRAME_OPS, "description": "Iframe targeting operation for `frame`: `list`, `select`, or `main`." })),
-            ("frame", json!({ "type": "string", "description": "Target iframe index, frameId, name, or URL substring for `frame(frame_op=\"select\")`." })),
-            ("export_name", json!({ "type": "string", "description": "Optional filename slug for `network` to export a secret-scrubbed HAR 1.2 trace under `hub:artifacts/traces/<slug>.har`." })),
-            ("name", json!({ "type": "string", "description": "Named slug for `diff` baselines or `state` save/load snapshots." })),
-            ("state_op", json!({ "type": "string", "enum": ZBROWSER_STATE_OPS, "description": "Portable session state operation for `state`: `save`, `load`, or `list` (jailed under `hub:artifacts/browser_states/`)." })),
-            ("route_op", json!({ "type": "string", "enum": ZBROWSER_ROUTE_OPS, "description": "Network route interception operation for `route`: `block`, `mock`, `list`, or `clear`." })),
-            ("pattern", json!({ "type": "string", "description": "Wildcard URL pattern for `route` (e.g. `*/api/v1/users*`)." })),
-            ("status_code", json!({ "type": "integer", "description": "HTTP status code for `route(mock)` (default 200)." })),
-            ("content_type", json!({ "type": "string", "description": "Response Content-Type for `route(mock)` (default `application/json`)." })),
-            ("body", json!({ "type": "string", "description": "Response body string for `route(mock)`." })),
-            ("query", json!({ "type": "string", "description": "Prune4Web keyword filter for `tree` or URL substring filter for `network`." })),
-            ("role", json!({ "type": "string", "description": "ARIA/tag role filter for `tree` (e.g. `button`, `link`, `textbox`)." })),
-            ("viewport_only", json!({ "type": "boolean", "description": "Restrict `tree` to elements inside the current viewport." })),
+            ("action", json!({ "type": "string", "enum": ZBROWSER_ALL_ACTIONS, "description": "Operation to execute." })),
+            ("url", json!({ "type": "string", "description": "HTTP(S) URL for open/navigate." })),
+            ("mode", json!({ "type": "string", "enum": ZBROWSER_DISPLAY_MODES, "description": "Launch mode: headless|gui|attach." })),
+            ("backend", json!({ "type": "string", "enum": ZBROWSER_BACKENDS, "description": "Engine override (default auto follows priority order)." })),
+            ("profile", json!({ "type": "string", "description": "Persistent profile slug." })),
+            ("workspace", json!({ "type": "string", "description": "Tab workspace namespace." })),
+            ("isolated", json!({ "type": "boolean", "description": "Isolated BrowserContext Space tab." })),
+            ("cdp_url", json!({ "type": "string", "description": "CDP endpoint for attach mode." })),
+            ("new_tab", json!({ "type": "boolean", "description": "Open navigate URL in new tab." })),
+            ("tab", json!({ "type": "string", "description": "Tab index/id/URL for switch_tab/close_tab." })),
+            ("min_idle_secs", json!({ "type": "integer", "description": "Min idle seconds for suspend_idle." })),
+            ("ref", json!({ "type": "string", "description": "Element ref (`@eN` or `axN`) from tree." })),
+            ("index", json!({ "type": "integer", "description": "Element index `[N]` from tree." })),
+            ("selector", json!({ "type": "string", "description": "CSS selector target." })),
+            ("x", json!({ "type": "number", "description": "Viewport X for click/drag_drop." })),
+            ("y", json!({ "type": "number", "description": "Viewport Y for click/drag_drop." })),
+            ("to_x", json!({ "type": "number", "description": "Destination X for drag_drop." })),
+            ("to_y", json!({ "type": "number", "description": "Destination Y for drag_drop." })),
+            ("from_ref", json!({ "type": "string", "description": "Source ref for drag_drop." })),
+            ("from_index", json!({ "type": "integer", "description": "Source index for drag_drop." })),
+            ("from_selector", json!({ "type": "string", "description": "Source CSS selector for drag_drop." })),
+            ("to_ref", json!({ "type": "string", "description": "Destination ref for drag_drop." })),
+            ("to_index", json!({ "type": "integer", "description": "Destination index for drag_drop." })),
+            ("to_selector", json!({ "type": "string", "description": "Destination CSS selector for drag_drop." })),
+            ("steps", json!({ "type": "integer", "description": "Steps for drag_drop or virtual_scroll." })),
+            ("button", json!({ "type": "string", "enum": ZBROWSER_MOUSE_BUTTONS, "description": "Mouse button." })),
+            ("double_click", json!({ "type": "boolean", "description": "Double-click via compositor." })),
+            ("compositor", json!({ "type": "boolean", "description": "Override trusted compositor mouse click (auto on CDP/BiDi)." })),
+            ("text", json!({ "type": "string", "description": "Text to type or match." })),
+            ("label", json!({ "type": "string", "description": "Accessible label or select option." })),
+            ("value", json!({ "type": "string", "description": "Option value for select." })),
+            ("fields", json!({ "type": "array", "description": "Fields for fill_form.", "items": { "type": "object" } })),
+            ("file_paths", json!({ "type": "array", "description": "Jailed file paths for upload_file.", "items": { "type": "string" } })),
+            ("cookie_op", json!({ "type": "string", "enum": ZBROWSER_COOKIE_OPS, "description": "list|clear." })),
+            ("reveal", json!({ "type": "boolean", "description": "Reveal sensitive cookie values." })),
+            ("dialog_op", json!({ "type": "string", "enum": ZBROWSER_DIALOG_OPS, "description": "status|accept|dismiss." })),
+            ("prompt_text", json!({ "type": "string", "description": "Text for JS prompt()." })),
+            ("cdp_method", json!({ "type": "string", "description": "Raw CDP Domain.method." })),
+            ("cdp_params", json!({ "type": "object", "description": "Raw CDP params object." })),
+            ("clear", json!({ "type": "boolean", "description": "Clear input/ring buffer." })),
+            ("submit", json!({ "type": "boolean", "description": "Submit after type/fill_form." })),
+            ("confirm_sensitive", json!({ "type": "boolean", "description": "True only after user confirmation." })),
+            ("diff", json!({ "type": "boolean", "description": "Differential tree output." })),
+            ("axtree", json!({ "type": "boolean", "description": "Compact CDP AXTree (`axN` refs clickable)." })),
+            ("wait_stable", json!({ "type": "boolean", "description": "Quiet-window settle for axtree." })),
+            ("diff_op", json!({ "type": "string", "enum": ZBROWSER_DIFF_OPS, "description": "baseline|compare." })),
+            ("visual", json!({ "type": "boolean", "description": "Pure-Rust PNG pixel-diff in diff." })),
+            ("tolerance", json!({ "type": "integer", "description": "Pixel tolerance 0..255 for visual diff." })),
+            ("audit", json!({ "type": "boolean", "description": "Layout + WCAG AA contrast audit in inspect." })),
+            ("virtual_scroll", json!({ "type": "boolean", "description": "Infinite-scroll capture in scroll." })),
+            ("device", json!({ "type": "string", "enum": ZBROWSER_EMULATE_DEVICES, "description": "Emulate preset or reset." })),
+            ("device_scale_factor", json!({ "type": "number", "description": "Emulate DPR 1..4." })),
+            ("mobile", json!({ "type": "boolean", "description": "Emulate mobile viewport." })),
+            ("timezone", json!({ "type": "string", "description": "Emulate IANA timezone." })),
+            ("locale", json!({ "type": "string", "description": "Emulate BCP-47 locale." })),
+            ("latitude", json!({ "type": "number", "description": "Emulate geolocation lat." })),
+            ("longitude", json!({ "type": "number", "description": "Emulate geolocation lon." })),
+            ("accuracy", json!({ "type": "number", "description": "Geolocation accuracy (m)." })),
+            ("color_scheme", json!({ "type": "string", "enum": ZBROWSER_COLOR_SCHEMES, "description": "Emulate color scheme." })),
+            ("reduced_motion", json!({ "type": "boolean", "description": "Emulate reduced motion." })),
+            ("reset", json!({ "type": "boolean", "description": "Reset emulation overrides." })),
+            ("frame_op", json!({ "type": "string", "enum": ZBROWSER_FRAME_OPS, "description": "list|select|main." })),
+            ("frame", json!({ "type": "string", "description": "Target iframe index/id/name/url." })),
+            ("export_name", json!({ "type": "string", "description": "HAR 1.2 export slug for network." })),
+            ("name", json!({ "type": "string", "description": "Baseline/state snapshot slug." })),
+            ("state_op", json!({ "type": "string", "enum": ZBROWSER_STATE_OPS, "description": "save|load|list." })),
+            ("route_op", json!({ "type": "string", "enum": ZBROWSER_ROUTE_OPS, "description": "block|mock|list|clear." })),
+            ("pattern", json!({ "type": "string", "description": "Wildcard URL pattern for route." })),
+            ("status_code", json!({ "type": "integer", "description": "HTTP status for route(mock)." })),
+            ("content_type", json!({ "type": "string", "description": "Content-Type for route(mock)." })),
+            ("body", json!({ "type": "string", "description": "Body for route(mock)." })),
+            ("query", json!({ "type": "string", "description": "Filter string for tree/network." })),
+            ("role", json!({ "type": "string", "description": "ARIA role filter for tree." })),
+            ("viewport_only", json!({ "type": "boolean", "description": "Viewport-only tree elements." })),
             ("direction", json!({ "type": "string", "enum": ["down", "up", "top", "bottom"], "description": "Scroll direction." })),
-            ("amount", json!({ "type": "integer", "description": "Scroll distance in pixels." })),
-            ("key", json!({ "type": "string", "description": "Key name for `press_key` (e.g. `Enter`, `Escape`, `Tab`, `ArrowDown`)." })),
-            ("url_contains", json!({ "type": "string", "description": "URL substring condition for `wait_for`." })),
-            ("network_idle", json!({ "type": "boolean", "description": "Wait until inflight fetch/XHR count reaches 0." })),
-            ("gone", json!({ "type": "boolean", "description": "Invert `wait_for` to wait until element/text disappears." })),
-            ("timeout_ms", json!({ "type": "integer", "description": "Timeout in milliseconds for `wait_for` (500..30000)." })),
-            ("annotated", json!({ "type": "boolean", "description": "Overlay numbered `[0],[1]` Set-of-Mark badges on `screenshot`." })),
-            ("full_page", json!({ "type": "boolean", "description": "Capture beyond viewport in `screenshot`." })),
+            ("amount", json!({ "type": "integer", "description": "Scroll pixels." })),
+            ("key", json!({ "type": "string", "description": "Key for press_key." })),
+            ("url_contains", json!({ "type": "string", "description": "URL substring for wait_for." })),
+            ("network_idle", json!({ "type": "boolean", "description": "Wait for network idle." })),
+            ("gone", json!({ "type": "boolean", "description": "Invert wait_for condition." })),
+            ("wait_ms", json!({ "type": "integer", "description": "Timed delay ms (100..15000) in wait_for; never use shell sleep." })),
+            ("timeout_ms", json!({ "type": "integer", "description": "wait_for timeout ms (500..30000)." })),
+            ("annotated", json!({ "type": "boolean", "description": "Set-of-Mark badges on screenshot." })),
+            ("full_page", json!({ "type": "boolean", "description": "Full-page screenshot." })),
             ("level", json!({ "type": "string", "enum": ["error", "warn", "log"], "description": "Console level filter." })),
-            ("limit", json!({ "type": "integer", "description": "Max ring-buffer entries for `network`/`console`." })),
-            ("expression", json!({ "type": "string", "description": "JavaScript expression for `eval_js`." })),
-            ("format", json!({ "type": "string", "enum": ZCRAWL_EXTRACT_FORMATS, "description": "Extraction mode for `extract`: `markdown` (default), `structured` (live JSON-LD, OpenGraph, feeds, HTML tables), or `both`." })),
-            ("max_chars", json!({ "type": "integer", "description": "Output char budget (800..24000, default 9000)." })),
-            ("viewport_width", json!({ "type": "integer", "description": "Optional viewport width for `open`." })),
-            ("viewport_height", json!({ "type": "integer", "description": "Optional viewport height for `open`." })),
+            ("limit", json!({ "type": "integer", "description": "Max ring entries." })),
+            ("expression", json!({ "type": "string", "description": "JS expression for eval_js." })),
+            ("format", json!({ "type": "string", "enum": ZCRAWL_EXTRACT_FORMATS, "description": "extract: markdown|structured|both." })),
+            ("max_chars", json!({ "type": "integer", "description": "Output char cap (800..24000)." })),
+            ("viewport_width", json!({ "type": "integer", "description": "Viewport width." })),
+            ("viewport_height", json!({ "type": "integer", "description": "Viewport height." })),
         ] {
             props.insert(k.into(), v);
         }
         ToolSpec {
             name: TOOL_ZBROWSER.into(),
-            description: "Unified native Rust agent browser (`headless`, `gui`, or `attach` with auto `DevToolsActivePort` discovery; 5-tier engines: `auto`, `moli` Rust structure-first CDP, `obscura` Rust V8 CDP, `lightpanda` zero-paint CDP, `cdp` Chromium, or `webkit` native Linux WebKit2GTK sidecar; lazy-started & auto-hibernates to 0 MB when idle). Supports stable `@e1` element refs (`tree` with `diff`/`query`/`role`, native CDP Accessibility Tree `axtree=true`, and quiet-window `wait_stable=true`), named structural `diff` (`baseline`/`compare`), DOM/CSS geometry & occlusion `inspect`, live Markdown & structured JSON-LD/OpenGraph/table `extract`, framework-safe & compositor-level `click`/`hover`/`drag_drop`/`type`/`fill_form`/`select`/`upload_file`/`scroll`/`press_key` returning inline `ui_diff`, JS `dialog` (`alert`/`confirm`/`prompt`), jailed `downloads` (`hub:artifacts/downloads/`), portable jailed `state` (`save`/`load`/`list` under `hub:artifacts/browser_states/`), event-driven CDP Fetch `route` (`block`/`mock`/`list`/`clear`), isolated BrowserContext Spaces (`isolated=true`), idle background tab suspension (`suspend_idle`), `network`/`console`/`cookies`, Set-of-Mark `screenshot`, `pdf` export (`hub:artifacts/`), safe raw `cdp` overrides, and live Headless<->GUI switching (`show`/`hide`).".into(),
+            description: "Native Rust multi-engine agent browser (`webkit` Zenko Browser -> `firefox` BiDi -> `helium`/`safari`/`brave`/`vivaldi`/`edge` -> `cdp` Chrome; `headless`|`gui`|`attach`, auto-hibernates to 0 MB). Supports `@eN` & clickable `axN` AXTree refs, trusted compositor clicks/drag_drop, `wait_for(wait_ms=...)`, `inspect(audit=true)` WCAG/layout audits, `diff(visual=true)` PNG pixel-diff, `emulate`, `frame`, `route`, `state`, `dialog`, `downloads`, HAR 1.2 `network(export_name)`, `screenshot`, `pdf`, and `show`/`hide`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": Value::Object(props),
@@ -688,12 +690,7 @@ impl ZBrowserTool {
                     true => 2,
                     false => 1,
                 };
-                let force_compositor = args
-                    .get("compositor")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-                    || click_count > 1
-                    || !button.eq_ignore_ascii_case("left");
+                let compositor_override = args.get("compositor").and_then(Value::as_bool);
                 let val = match (
                     args.get("x").and_then(Value::as_f64),
                     args.get("y").and_then(Value::as_f64),
@@ -703,7 +700,7 @@ impl ZBrowserTool {
                             .click_compositor(x, y, button, click_count, ws)
                             .await?
                     }
-                    _ if force_compositor => {
+                    _ => {
                         let target = json!({
                             "ref": args.get("ref").and_then(Value::as_str),
                             "index": args.get("index").and_then(Value::as_u64),
@@ -711,23 +708,7 @@ impl ZBrowserTool {
                             "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
                         });
                         self.manager
-                            .click_element_compositor(target, button, click_count, ws)
-                            .await?
-                    }
-                    _ => {
-                        let payload = json!({
-                            "ref": args.get("ref").and_then(Value::as_str),
-                            "index": args.get("index").and_then(Value::as_u64),
-                            "selector": args.get("selector").and_then(Value::as_str),
-                            "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
-                        });
-                        self.manager
-                            .call_bridge_method(
-                                "click",
-                                payload,
-                                ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
-                                ws,
-                            )
+                            .click_smart(target, button, click_count, compositor_override, ws)
                             .await?
                     }
                 };
@@ -929,6 +910,36 @@ impl ZBrowserTool {
                 Ok(out)
             }
             BrowserAction::WaitFor => {
+                let has_condition = args.get("text").and_then(Value::as_str).is_some()
+                    || args.get("selector").and_then(Value::as_str).is_some()
+                    || args.get("url_contains").and_then(Value::as_str).is_some()
+                    || args
+                        .get("network_idle")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                if let Some(raw_wait_ms) = args.get("wait_ms").and_then(Value::as_u64)
+                    && !has_condition
+                {
+                    let delay_ms = raw_wait_ms.clamp(ZBROWSER_WAIT_MS_MIN, ZBROWSER_WAIT_MS_MAX);
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                    let info = self
+                        .manager
+                        .call_bridge_method("info", json!({}), 6, ws)
+                        .await
+                        .unwrap_or(Value::Null);
+                    let url = info.get("url").and_then(Value::as_str).unwrap_or("");
+                    let title = info.get("title").and_then(Value::as_str).unwrap_or("");
+                    let mut out = ToolOutput::ok(format!(
+                        "Waited {delay_ms}ms (url={url}, title={title})."
+                    ));
+                    out.metadata = Some(json!({
+                        "ok": true,
+                        "waited_ms": delay_ms,
+                        "url": url,
+                        "title": title,
+                    }));
+                    return Ok(out);
+                }
                 let timeout_ms = args
                     .get("timeout_ms")
                     .and_then(Value::as_u64)

@@ -86,6 +86,7 @@ pub fn compress_ax_tree(
     let mut lines: Vec<String> = Vec::new();
     let mut total_kept = 0usize;
     let mut visited: HashSet<&str> = HashSet::new();
+    let mut ax_backend_ids: serde_json::Map<String, Value> = serde_json::Map::new();
 
     if let Some(rid) = root_id {
         let mut stack: Vec<(&str, usize, String)> = vec![(rid, 0, String::new())];
@@ -148,8 +149,12 @@ pub fn compress_ax_tree(
                         }
                     }
                 }
+                let ax_ref = format!("ax{}", total_kept + 1);
+                if let Some(bid) = node.get("backendDOMNodeId").and_then(Value::as_i64) {
+                    ax_backend_ids.insert(ax_ref.clone(), json!(bid));
+                }
                 let indent = "  ".repeat(depth.min(6));
-                let mut parts = vec![format!("{indent}[ax{}] {role}", total_kept + 1)];
+                let mut parts = vec![format!("{indent}[{ax_ref}] {role}")];
                 if !name.is_empty() {
                     parts.push(format!("\"{name}\""));
                 }
@@ -200,6 +205,7 @@ pub fn compress_ax_tree(
         "total": total_kept,
         "shown": lines.len(),
         "fingerprint": format!("{fp:016x}"),
+        "ax_backend_ids": Value::Object(ax_backend_ids),
         "text": text,
     })
 }

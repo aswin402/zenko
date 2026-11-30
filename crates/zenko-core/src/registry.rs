@@ -1538,8 +1538,8 @@ description: Token-efficient web automation, SPA scraping, form filling, QA test
 enabled: true\n\
 ---\n\n\
 - RIGHT-TOOL LADDER: Use `zsearch` for discovery, `zcrawl` for multi-page site indexing/structured data, and `zbrowser` for live JS apps, interactive flows, downloads, PDFs, or visual verification.\n\
-- SNAPSHOT-ACT-VERIFY LOOP: Prefer `zbrowser(action=\"tree\", axtree=true)` (ultra-compact CDP Accessibility Tree) or `tree(diff=true, query=...)` for stable `@eN` element refs instead of dumping full HTML; batch multi-field inputs with `fill_form`.\n\
-- INTERACTION RECOVERY & FRAMES: If a DOM click fails, run `inspect(ref=\"@eN\")` for bounding geometry and `occluded_by`, or `inspect(audit=true)` for page-wide layout/WCAG contrast checks. Use `frame(frame_op=\"list\"|\"select\"|\"main\")` to target nested iframes, `scroll(ref=\"@eN\")` to scroll inner overflow containers, `scroll(virtual_scroll=true, steps=6)` for infinite feeds, and compositor `click(compositor=true)` / `drag_drop` to pierce cross-origin surfaces.\n\
+- SNAPSHOT-ACT-VERIFY LOOP: Prefer `zbrowser(action=\"tree\", axtree=true)` (ultra-compact CDP Accessibility Tree whose `[axN]` refs are directly clickable via `click(ref=\"axN\")`) or `tree(diff=true, query=...)` for stable `@eN` refs instead of dumping full HTML; batch multi-field inputs with `fill_form`.\n\
+- INTERACTION, WAITS & FRAMES: `click(ref=...)` automatically uses trusted compositor mouse events on CDP (granting user activation for audio/video/popups). For timed delays (e.g. ad/video transitions), ALWAYS use `zbrowser(action=\"wait_for\", wait_ms=3000)` -- NEVER run `shell_exec(\"sleep ...\")`. Run `inspect(ref=\"@eN\")` to check bounding geometry and `occluded_by`, `inspect(audit=true)` for layout/WCAG contrast checks, `frame(frame_op=\"list\"|\"select\"|\"main\")` for nested iframes, `scroll(ref=\"@eN\")` for inner containers, and `scroll(virtual_scroll=true, steps=6)` for infinite feeds.\n\
 - EMULATION, ISOLATION, STATE & TRACES: Use `emulate(device=\"mobile\"|\"tablet\"|\"desktop\", timezone=..., color_scheme=...)` for responsive/locale QA; pass `isolated=true` on `navigate` for clean BrowserContext Spaces; persist test sessions via `state(state_op=\"save\"|\"load\")`; mock APIs with `route(route_op=\"mock\"|\"block\")`; export HAR 1.2 traces via `network(export_name=...)`; verify visual regressions with `diff(visual=true, diff_op=\"baseline\"|\"compare\")`.\n\
 - HUMAN-IN-THE-LOOP SAFETY: Never attempt to bypass CAPTCHAs or anti-bot walls. Switch to a visible window (`zbrowser(action=\"show\")`) and call `ask_user` so the human completes authentication or verification.\n",
     },
@@ -1625,6 +1625,108 @@ pub fn find_device_preset(raw: &str) -> Option<&'static BrowserDevicePreset> {
     let needle = raw.trim().to_ascii_lowercase();
     ZBROWSER_DEVICE_PRESETS.iter().find(|p| p.id == needle)
 }
+
+/// Declarative browser/engine descriptor for Settings UI & automatic priority resolution.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct BrowserEngineDescriptor {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub category: &'static str,
+    pub supports_gui: bool,
+    pub supports_headless: bool,
+    pub description: &'static str,
+}
+
+pub const ZBROWSER_ENGINE_DESCRIPTORS: &[BrowserEngineDescriptor] = &[
+    BrowserEngineDescriptor {
+        id: "webkit",
+        label: "Zenko Browser (Native WebKit2GTK)",
+        category: "primary",
+        supports_gui: true,
+        supports_headless: true,
+        description: "Zenko's own ultra-light native browser with GTK3 Take-Over header bar and RAM diet.",
+    },
+    BrowserEngineDescriptor {
+        id: "firefox",
+        label: "Firefox / LibreWolf / Zen (WebDriver BiDi)",
+        category: "secondary",
+        supports_gui: true,
+        supports_headless: true,
+        description: "Native pure-Rust W3C WebDriver BiDi controller for Firefox-family browsers.",
+    },
+    BrowserEngineDescriptor {
+        id: "helium",
+        label: "Helium Browser (CDP)",
+        category: "user_choice",
+        supports_gui: true,
+        supports_headless: true,
+        description: "Privacy-first Helium Chromium browser controlled over native Rust CDP.",
+    },
+    BrowserEngineDescriptor {
+        id: "safari",
+        label: "Safari (macOS WebKit)",
+        category: "user_choice",
+        supports_gui: true,
+        supports_headless: false,
+        description: "Apple Safari detection on macOS (gracefully skipped on Linux/Windows).",
+    },
+    BrowserEngineDescriptor {
+        id: "brave",
+        label: "Brave Browser (CDP)",
+        category: "user_choice",
+        supports_gui: true,
+        supports_headless: true,
+        description: "Brave browser controlled over native Rust CDP.",
+    },
+    BrowserEngineDescriptor {
+        id: "vivaldi",
+        label: "Vivaldi Browser (CDP)",
+        category: "user_choice",
+        supports_gui: true,
+        supports_headless: true,
+        description: "Vivaldi browser controlled over native Rust CDP.",
+    },
+    BrowserEngineDescriptor {
+        id: "edge",
+        label: "Microsoft Edge (CDP)",
+        category: "user_choice",
+        supports_gui: true,
+        supports_headless: true,
+        description: "Microsoft Edge controlled over native Rust CDP.",
+    },
+    BrowserEngineDescriptor {
+        id: "cdp",
+        label: "Chrome / Chromium (CDP)",
+        category: "fallback",
+        supports_gui: true,
+        supports_headless: true,
+        description: "Full Chrome/Chromium or Playwright Chromium over native Rust CDP.",
+    },
+    BrowserEngineDescriptor {
+        id: "moli",
+        label: "Moli (Headless Rust)",
+        category: "headless_fast",
+        supports_gui: false,
+        supports_headless: true,
+        description: "Optional structure-first Rust headless CDP engine.",
+    },
+    BrowserEngineDescriptor {
+        id: "obscura",
+        label: "Obscura (Headless Rust V8)",
+        category: "headless_fast",
+        supports_gui: false,
+        supports_headless: true,
+        description: "Optional lightweight Rust V8 headless CDP engine.",
+    },
+    BrowserEngineDescriptor {
+        id: "lightpanda",
+        label: "Lightpanda (Headless Zero-Paint)",
+        category: "headless_fast",
+        supports_gui: false,
+        supports_headless: true,
+        description: "Optional zero-paint Zig headless CDP engine.",
+    },
+];
 
 /// Declarative single-source-of-truth table mapping unpiped shell file-reading binaries
 /// to their output-bound semantics for Zenko's tier-aware Shunt gate.

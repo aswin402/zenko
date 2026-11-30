@@ -1812,6 +1812,43 @@ export interface ZPowersSessionView {
   docs: ZPowersArtifactDoc[]
 }
 
+export interface BrowserEngineDescriptor {
+  id: string
+  label: string
+  category: string
+  supports_gui: boolean
+  supports_headless: boolean
+  description: string
+}
+
+export interface BrowserStatusPayload {
+  running: boolean
+  backend?: string
+  configured_backend?: string
+  available_backends?: string[]
+  mode: string
+  tab_count: number
+  suspended_tab_count?: number
+  rss_mb?: number | null
+  last_action?: string | null
+  pending_dialog?: { dialog_type: string; message: string; url?: string } | null
+  downloads_count?: number
+  workspaces?: string[]
+  tabs?: Array<{
+    id: string
+    index: number
+    title: string
+    url: string
+    active: boolean
+    workspace?: string
+    isolated?: boolean
+    suspended?: boolean
+    last_action?: string | null
+  }>
+  binary_path?: string
+  active_url?: string
+}
+
 export type ActiveView =
   | 'chat'
   | 'telemetry'

@@ -4,6 +4,31 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.74] - 2026-11-30
+
+Completed **Phase 12 (Customizable Browser Priority Order, Native Firefox BiDi Backend, and Live Session Bug Fixes)** — prioritizing Zenko's native browser first (`zenko-browser` -> `firefox` -> user choice `helium`/`safari`/`brave`/`vivaldi`/`edge` -> `chrome`) for both GUI and Headless modes, exposing full browser customization in WebUI Settings, and fixing all 7 defects identified from real-world GUI browser testing.
+
+### Added
+- **Customizable Browser Priority Order for GUI & Headless (`crates/zenko-core/src/{constants,types,config,registry}.rs`, `crates/zenko-browser/src/{discovery,lib}.rs`):**
+  - Default `backend = "auto"` now follows `ZBROWSER_DEFAULT_PRIORITY_ORDER` (`webkit -> firefox -> helium -> safari -> brave -> vivaldi -> edge -> cdp`) identically in both `gui` and `headless` modes, with full user override via `[browser].priority_order` in `zenko.toml` or WebUI Settings.
+  - Added `BrowserBackendKind` variants and binary/macOS app discovery tables for **`firefox`** (Firefox / LibreWolf / Zen), **`helium`**, **`safari`**, **`brave`**, **`vivaldi`**, and **`edge`**, plus `BrowserEngineDescriptor` registry (`ZBROWSER_ENGINE_DESCRIPTORS`).
+  - Added Ubuntu snap-stub detection inside `is_executable_file` so placeholder `/usr/bin/firefox` installer wrappers are skipped cleanly instead of failing at launch.
+  - Added `is_webkit_ready(mode)` verifying `zenko-webkit` (plus `Xvfb` for headless mode) before selecting `webkit`.
+- **Native Pure-Rust Firefox WebDriver BiDi Backend (`crates/zenko-browser/src/bidi.rs`):**
+  - Implemented `BidiBackend` speaking W3C WebDriver BiDi over WebSocket (`--remote-debugging-port`, `session.new`, `script.addPreloadScript`, `browsingContext.*`, `script.evaluate`, `input.performActions`, `captureScreenshot`, `print`) with automatic `user.js` GUI audio/autoplay preferences — zero Node.js, zero geckodriver.
+- **Full Browser Customization in WebUI Settings (`crates/zenko-webui/src/api/mcp_lsp.rs`, `webui/src/components/views/SetupView.tsx`, `webui/src/lib/types.ts`, `webui/src/lib/themed-lucide.tsx`):**
+  - Extended `/api/browser/status` with `engines` and `default_priority_order`, extended `PUT /api/browser/config` with `priority_order`, `mute_audio_in_gui`, `viewport_width`, and `viewport_height`, and generalized `/api/browser/action` to switch cleanly to any registered backend.
+  - Added an interactive **Browser Priority Order** editor in `SetupView` (reorder up/down, remove, add engine, reset default, live `ready` / `not found` status pills) plus controls for `mute_audio_in_gui`, `block_images_in_headless`, `allow_private_lan`, `idle_timeout_secs`, `viewport_width`, and `viewport_height` following Zenko's strict 60/30/10 theme tokens.
+- **Bounded `wait_ms` Delay in `zbrowser(action="wait_for")` (`crates/zenko-tools/src/browser_tool.rs`):**
+  - Added bounded `wait_ms` (`100..=15000`) to `wait_for` so agents wait for ads, media, or async UI transitions inside `zbrowser` without resorting to `shell_exec("sleep")` or triggering workspace shadow checkpoints.
+
+### Fixed
+- **Silent Audio in GUI Mode (`crates/zenko-core/src/{constants,config}.rs`, `crates/zenko-browser/src/{backend,cdp,bidi}.rs`, `crates/zenko-webkit/src/{ffi,engine}.rs`):** Removed `--mute-audio` from shared `ZBROWSER_LOW_RAM_FLAGS` so Chromium/Firefox/Zenko Browser play audible media in GUI mode by default (`mute_audio_in_gui = false`), while remaining muted in headless mode; added `--autoplay-policy=no-user-gesture-required` in GUI Chromium and `webkit_settings_set_media_playback_requires_user_gesture(FALSE)` in `zenko-webkit` GUI.
+- **Untrusted Synthetic Clicks Blocking Media Autoplay (`crates/zenko-browser/src/{backend,cdp,bidi,lib}.rs`, `crates/zenko-tools/src/browser_tool.rs`):** `zbrowser(action="click")` now defaults to trusted OS-level compositor clicks (`click_smart`) on CDP and Firefox BiDi whenever the target element is visible and unoccluded, falling back cleanly to DOM JS click only if needed.
+- **Unclickable `[axN]` Accessibility Tree Refs (`crates/zenko-browser/src/{axtree,backend,cdp,lib}.rs`):** Cached `axN -> backendDOMNodeId` per active page (cleared on navigation/reload/tab switch) so `zbrowser(action="click", ref="axN")` scrolls via `DOM.scrollIntoViewIfNeeded`, resolves box coordinates via `DOM.getBoxModel`, and dispatches a trusted compositor click.
+- **Stale Overlay Banner & Off-Screen Video Scroll Clipping (`crates/zenko-browser/src/{bridge.js,lib.rs}`):** Auto-faded the `"Zenko Browser · ..."` toast banner after 2.4s, hid it automatically before `screenshot()`, and replaced unconditional `scrollIntoView({block:'center'})` with viewport-aware `ensureInViewport()` (`block:'nearest'` only when out of view).
+- **`zbrowser` Schema Bloat & `zsearch` Token Economy Soft-Pruning (`crates/zenko-tools/src/browser_tool.rs`, `crates/zenko-core/src/{constants,registry}.rs`):** Tightened `zbrowser` tool & parameter descriptions (~50% smaller per-turn schema budget) while preserving all actions/parameters, protected `zsearch`, `zcrawl`, and `zbrowser` in `ECONOMY_PROTECTED_CORE_TOOLS`, and refreshed `zbrowser-automation.md`.
+
 ## [0.0.73] - 2026-11-30
 
 Completed **Phase 11 (Full Legitimate Parity Across Remaining Web, Scraping, Browser & QA Projects — `Scrapling`, `Crawl4AI`, `Crawlee`, `Agent-Browser`, `Browser-Harness`, `Netzhaut`, `Page-Agent`, and `Kitesurf`)** — all in 100% pure Rust with zero new external Cargo dependencies and zero regex.

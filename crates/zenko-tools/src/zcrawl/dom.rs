@@ -891,7 +891,7 @@ fn parse_pseudo_selector(src: &str, start: usize) -> Result<(Option<PseudoMatche
         while i < bytes.len() && depth > 0 {
             let b = bytes[i];
             match quote {
-                Some(q) if b == b'\\' && i + 1 < bytes.len() => {
+                Some(_) if b == b'\\' && i + 1 < bytes.len() => {
                     i += 2;
                     continue;
                 }

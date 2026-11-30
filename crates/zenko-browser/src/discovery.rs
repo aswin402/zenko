@@ -5,11 +5,17 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use zenko_core::{
-    BrowserConfig, BrowserDisplayMode, ZBROWSER_BACKEND_CDP, ZBROWSER_BACKEND_LIGHTPANDA,
-    ZBROWSER_BACKEND_MOLI, ZBROWSER_BACKEND_OBSCURA, ZBROWSER_BACKEND_WEBKIT,
+    BrowserBackendKind, BrowserConfig, BrowserDisplayMode, ZBROWSER_BACKEND_BRAVE,
+    ZBROWSER_BACKEND_CDP, ZBROWSER_BACKEND_EDGE, ZBROWSER_BACKEND_FIREFOX,
+    ZBROWSER_BACKEND_HELIUM, ZBROWSER_BACKEND_LIGHTPANDA, ZBROWSER_BACKEND_MOLI,
+    ZBROWSER_BACKEND_OBSCURA, ZBROWSER_BACKEND_SAFARI, ZBROWSER_BACKEND_VIVALDI,
+    ZBROWSER_BACKEND_WEBKIT, ZBROWSER_BRAVE_BINARIES, ZBROWSER_BRAVE_MACOS_PATHS,
     ZBROWSER_CHROMIUM_BINARIES, ZBROWSER_CHROMIUM_MACOS_PATHS, ZBROWSER_DEVTOOLS_ACTIVE_PORT_DIRS,
+    ZBROWSER_EDGE_BINARIES, ZBROWSER_EDGE_MACOS_PATHS, ZBROWSER_FIREFOX_BINARIES,
+    ZBROWSER_FIREFOX_MACOS_PATHS, ZBROWSER_HELIUM_BINARIES, ZBROWSER_HELIUM_MACOS_PATHS,
     ZBROWSER_LIGHTPANDA_BINARIES, ZBROWSER_MOLI_BINARIES, ZBROWSER_OBSCURA_BINARIES,
-    ZBROWSER_PLAYWRIGHT_CACHE_REL, ZBROWSER_WEBKIT_SIDECAR_BINARY, ZBROWSER_WEBKIT_SO_CANDIDATES,
+    ZBROWSER_PLAYWRIGHT_CACHE_REL, ZBROWSER_SAFARI_MACOS_PATHS, ZBROWSER_VIVALDI_BINARIES,
+    ZBROWSER_VIVALDI_MACOS_PATHS, ZBROWSER_WEBKIT_SIDECAR_BINARY, ZBROWSER_WEBKIT_SO_CANDIDATES,
     ZBROWSER_XVFB_BINARY, expand_tilde,
 };
 
@@ -150,11 +156,142 @@ fn is_executable_file(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
+        if meta.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+        // Reject Ubuntu/Debian snap-installer placeholder shell stubs (e.g. `/usr/bin/firefox`).
+        if meta.len() < 4_096
+            && let Ok(head) = std::fs::read(path)
+            && head.starts_with(b"#!")
+        {
+            let text = String::from_utf8_lossy(&head);
+            if text.contains("snap install") || text.contains("requires the") && text.contains("snap")
+            {
+                return false;
+            }
+        }
+        true
     }
     #[cfg(not(unix))]
     {
         true
+    }
+}
+
+/// Discovers a specific user-selected Chromium-family browser (`helium`, `brave`, `vivaldi`, `edge`)
+/// or falls back to general Chromium discovery for `cdp`.
+pub fn discover_named_chromium_binary(
+    kind: BrowserBackendKind,
+    override_path: &str,
+    mode: BrowserDisplayMode,
+) -> Option<DiscoveredBrowser> {
+    let (bins, mac_paths): (&[&str], &[&str]) = match kind {
+        BrowserBackendKind::Helium => (ZBROWSER_HELIUM_BINARIES, ZBROWSER_HELIUM_MACOS_PATHS),
+        BrowserBackendKind::Brave => (ZBROWSER_BRAVE_BINARIES, ZBROWSER_BRAVE_MACOS_PATHS),
+        BrowserBackendKind::Vivaldi => (ZBROWSER_VIVALDI_BINARIES, ZBROWSER_VIVALDI_MACOS_PATHS),
+        BrowserBackendKind::Edge => (ZBROWSER_EDGE_BINARIES, ZBROWSER_EDGE_MACOS_PATHS),
+        _ => return discover_chromium_binary(override_path, mode),
+    };
+
+    for bin in bins {
+        if let Some(p) = find_in_path(bin) {
+            return Some(DiscoveredBrowser {
+                path: p,
+                is_headless_shell: false,
+            });
+        }
+        if let Some(home) = dirs::home_dir() {
+            for rel in [".local/bin", ".cargo/bin"] {
+                let cand = home.join(rel).join(bin);
+                if is_executable_file(&cand) {
+                    return Some(DiscoveredBrowser {
+                        path: cand,
+                        is_headless_shell: false,
+                    });
+                }
+            }
+        }
+        for opt_dir in ["/opt/helium", "/usr/local/bin"] {
+            let cand = PathBuf::from(opt_dir).join(bin);
+            if is_executable_file(&cand) {
+                return Some(DiscoveredBrowser {
+                    path: cand,
+                    is_headless_shell: false,
+                });
+            }
+        }
+    }
+    for mac in mac_paths {
+        let p = PathBuf::from(mac);
+        if is_executable_file(&p) {
+            return Some(DiscoveredBrowser {
+                path: p,
+                is_headless_shell: false,
+            });
+        }
+    }
+    None
+}
+
+/// Discovers a real Firefox / Firefox ESR / LibreWolf / Zen binary (ignoring Ubuntu snap stubs).
+pub fn discover_firefox_binary(override_path: &str) -> Option<PathBuf> {
+    let trimmed = override_path.trim();
+    if !trimmed.is_empty() {
+        let p = expand_tilde(trimmed);
+        let lower = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if (lower.contains("firefox")
+            || lower.contains("librewolf")
+            || lower.contains("zen")
+            || lower.contains("waterfox"))
+            && is_executable_file(&p)
+        {
+            return Some(p);
+        }
+    }
+    for bin in ZBROWSER_FIREFOX_BINARIES {
+        if let Some(p) = find_in_path(bin) {
+            return Some(p);
+        }
+    }
+    for extra in ["/snap/bin/firefox", "/usr/lib/firefox/firefox", "/opt/firefox/firefox"] {
+        let p = PathBuf::from(extra);
+        if is_executable_file(&p) {
+            return Some(p);
+        }
+    }
+    for mac in ZBROWSER_FIREFOX_MACOS_PATHS {
+        let p = PathBuf::from(mac);
+        if is_executable_file(&p) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Discovers Safari on macOS (returns `None` cleanly on Linux/Windows).
+pub fn discover_safari_binary() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    ZBROWSER_SAFARI_MACOS_PATHS
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| is_executable_file(p))
+}
+
+/// Returns `true` when Zenko's native `zenko-webkit` browser is ready for the requested display mode.
+pub fn is_webkit_ready(mode: BrowserDisplayMode) -> bool {
+    if discover_webkit_sidecar().is_none() || !is_webkit_lib_installed() {
+        return false;
+    }
+    match mode {
+        BrowserDisplayMode::Gui => true,
+        BrowserDisplayMode::Headless => discover_xvfb_binary().is_some(),
+        BrowserDisplayMode::Attach => false,
     }
 }
 
@@ -305,9 +442,36 @@ pub fn discover_running_cdp_endpoint() -> Option<String> {
     None
 }
 
-/// Reports which rendering engines are ready on the current machine (`moli`, `obscura`, `lightpanda`, `cdp`, `webkit`).
+/// Reports which rendering engines & browsers are ready on the current machine.
 pub fn discover_available_backends(cfg: &BrowserConfig, mode: BrowserDisplayMode) -> Vec<String> {
     let mut out = Vec::new();
+    if is_webkit_ready(mode) {
+        out.push(ZBROWSER_BACKEND_WEBKIT.to_string());
+    }
+    if discover_firefox_binary(&cfg.binary_path).is_some() {
+        out.push(ZBROWSER_BACKEND_FIREFOX.to_string());
+    }
+    if discover_named_chromium_binary(BrowserBackendKind::Helium, "", mode).is_some() {
+        out.push(ZBROWSER_BACKEND_HELIUM.to_string());
+    }
+    if discover_safari_binary().is_some() {
+        out.push(ZBROWSER_BACKEND_SAFARI.to_string());
+    }
+    if discover_named_chromium_binary(BrowserBackendKind::Brave, "", mode).is_some() {
+        out.push(ZBROWSER_BACKEND_BRAVE.to_string());
+    }
+    if discover_named_chromium_binary(BrowserBackendKind::Vivaldi, "", mode).is_some() {
+        out.push(ZBROWSER_BACKEND_VIVALDI.to_string());
+    }
+    if discover_named_chromium_binary(BrowserBackendKind::Edge, "", mode).is_some() {
+        out.push(ZBROWSER_BACKEND_EDGE.to_string());
+    }
+    if !cfg.cdp_url.trim().is_empty()
+        || discover_running_cdp_endpoint().is_some()
+        || discover_chromium_binary(&cfg.binary_path, mode).is_some()
+    {
+        out.push(ZBROWSER_BACKEND_CDP.to_string());
+    }
     if discover_moli_binary().is_some() {
         out.push(ZBROWSER_BACKEND_MOLI.to_string());
     }
@@ -316,15 +480,6 @@ pub fn discover_available_backends(cfg: &BrowserConfig, mode: BrowserDisplayMode
     }
     if discover_lightpanda_binary().is_some() {
         out.push(ZBROWSER_BACKEND_LIGHTPANDA.to_string());
-    }
-    if !cfg.cdp_url.trim().is_empty()
-        || discover_running_cdp_endpoint().is_some()
-        || discover_chromium_binary(&cfg.binary_path, mode).is_some()
-    {
-        out.push(ZBROWSER_BACKEND_CDP.to_string());
-    }
-    if discover_webkit_sidecar().is_some() && is_webkit_lib_installed() {
-        out.push(ZBROWSER_BACKEND_WEBKIT.to_string());
     }
     out
 }

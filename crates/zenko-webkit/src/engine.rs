@@ -949,6 +949,11 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         if cfg.block_images && !cfg.gui {
             (api.webkit_settings_set_auto_load_images)(settings, 0);
         }
+        if cfg.gui
+            && let Some(set_gesture) = api.webkit_settings_set_media_playback_requires_user_gesture
+        {
+            set_gesture(settings, 0);
+        }
 
         let window = (api.gtk_window_new)(GTK_WINDOW_TOPLEVEL);
         let title_c = WebKitApi::cstring("Zenko Browser (WebKit2GTK)");

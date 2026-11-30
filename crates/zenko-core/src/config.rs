@@ -896,9 +896,13 @@ fn default_zsearch_default_category() -> String {
 pub struct BrowserConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// `auto` | `moli` | `obscura` | `lightpanda` | `cdp` | `webkit`
+    /// `auto` | `webkit` | `firefox` | `helium` | `safari` | `brave` | `vivaldi` | `edge` | `cdp` | `moli` | `obscura` | `lightpanda`
     #[serde(default = "default_browser_backend")]
     pub backend: String,
+    /// Ordered priority list used when `backend = "auto"` (for BOTH `gui` and `headless`).
+    /// Defaults to `["webkit", "firefox", "helium", "safari", "brave", "vivaldi", "edge", "cdp"]`.
+    #[serde(default = "default_browser_priority_order")]
+    pub priority_order: Vec<String>,
     /// `headless` | `gui` | `attach`
     #[serde(default = "default_browser_mode")]
     pub default_mode: String,
@@ -906,7 +910,7 @@ pub struct BrowserConfig {
     pub binary_path: String,
     #[serde(default)]
     pub cdp_url: String,
-    /// Optional HTTP/HTTPS/SOCKS5 proxy URL applied across Chromium, WebKit2GTK, Lightpanda, Moli, and Obscura.
+    /// Optional HTTP/HTTPS/SOCKS5 proxy URL applied across all browser engines.
     #[serde(default)]
     pub proxy_url: String,
     #[serde(default = "default_browser_profile")]
@@ -924,6 +928,9 @@ pub struct BrowserConfig {
     /// Block known analytics/ad/telemetry tracker hosts in headless Chromium while preserving CSS layout.
     #[serde(default = "default_true")]
     pub block_trackers: bool,
+    /// Keep audio muted when launching visible GUI browser windows (default `false` so video/music playback is audible).
+    #[serde(default)]
+    pub mute_audio_in_gui: bool,
     #[serde(default = "default_true")]
     pub auto_escalate_spa: bool,
     /// Keep GUI browser windows from stealing keyboard focus when opened (`gtk_window_set_focus_on_map(false)`).
@@ -945,6 +952,7 @@ impl Default for BrowserConfig {
         Self {
             enabled: true,
             backend: default_browser_backend(),
+            priority_order: default_browser_priority_order(),
             default_mode: default_browser_mode(),
             binary_path: String::new(),
             cdp_url: String::new(),
@@ -955,6 +963,7 @@ impl Default for BrowserConfig {
             allow_private_lan: false,
             block_images_in_headless: false,
             block_trackers: true,
+            mute_audio_in_gui: false,
             auto_escalate_spa: true,
             no_focus_steal: true,
             idle_timeout_secs: default_browser_idle_timeout(),
@@ -967,6 +976,12 @@ impl Default for BrowserConfig {
 
 fn default_browser_backend() -> String {
     ZBROWSER_DEFAULT_BACKEND.to_string()
+}
+fn default_browser_priority_order() -> Vec<String> {
+    ZBROWSER_DEFAULT_PRIORITY_ORDER
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
 }
 fn default_browser_mode() -> String {
     ZBROWSER_DEFAULT_MODE.to_string()

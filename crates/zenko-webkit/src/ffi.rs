@@ -141,6 +141,8 @@ pub struct WebKitApi {
     pub webkit_user_script_unref: unsafe extern "C" fn(*mut c_void),
     pub webkit_settings_new: unsafe extern "C" fn() -> *mut c_void,
     pub webkit_settings_set_auto_load_images: unsafe extern "C" fn(*mut c_void, GBoolean),
+    pub webkit_settings_set_media_playback_requires_user_gesture:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_web_view_get_type: unsafe extern "C" fn() -> GType,
     pub webkit_web_view_load_uri: unsafe extern "C" fn(*mut c_void, *const c_char),
     pub webkit_web_view_is_loading: unsafe extern "C" fn(*mut c_void) -> GBoolean,
@@ -330,6 +332,10 @@ impl WebKitApi {
                     wk,
                     "webkit_settings_set_auto_load_images",
                 )?,
+                webkit_settings_set_media_playback_requires_user_gesture: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_media_playback_requires_user_gesture",
+                ),
                 webkit_web_view_get_type: load_sym(wk, "webkit_web_view_get_type")?,
                 webkit_web_view_load_uri: load_sym(wk, "webkit_web_view_load_uri")?,
                 webkit_web_view_is_loading: load_sym(wk, "webkit_web_view_is_loading")?,

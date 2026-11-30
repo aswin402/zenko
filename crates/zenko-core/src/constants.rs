@@ -742,24 +742,53 @@ pub const ZCRAWL_SKIP_EXTENSIONS: &[&str] = &[
 pub const ZBROWSER_DEFAULT_MODE: &str = "headless";
 pub const ZBROWSER_DEFAULT_BACKEND: &str = "auto";
 pub const ZBROWSER_BACKEND_AUTO: &str = "auto";
+pub const ZBROWSER_BACKEND_WEBKIT: &str = "webkit";
+pub const ZBROWSER_BACKEND_FIREFOX: &str = "firefox";
+pub const ZBROWSER_BACKEND_HELIUM: &str = "helium";
+pub const ZBROWSER_BACKEND_SAFARI: &str = "safari";
+pub const ZBROWSER_BACKEND_BRAVE: &str = "brave";
+pub const ZBROWSER_BACKEND_VIVALDI: &str = "vivaldi";
+pub const ZBROWSER_BACKEND_EDGE: &str = "edge";
 pub const ZBROWSER_BACKEND_MOLI: &str = "moli";
 pub const ZBROWSER_BACKEND_OBSCURA: &str = "obscura";
 pub const ZBROWSER_BACKEND_LIGHTPANDA: &str = "lightpanda";
 pub const ZBROWSER_BACKEND_CDP: &str = "cdp";
-pub const ZBROWSER_BACKEND_WEBKIT: &str = "webkit";
 pub const ZBROWSER_BACKENDS: &[&str] = &[
     ZBROWSER_BACKEND_AUTO,
+    ZBROWSER_BACKEND_WEBKIT,
+    ZBROWSER_BACKEND_FIREFOX,
+    ZBROWSER_BACKEND_HELIUM,
+    ZBROWSER_BACKEND_SAFARI,
+    ZBROWSER_BACKEND_BRAVE,
+    ZBROWSER_BACKEND_VIVALDI,
+    ZBROWSER_BACKEND_EDGE,
+    ZBROWSER_BACKEND_CDP,
     ZBROWSER_BACKEND_MOLI,
     ZBROWSER_BACKEND_OBSCURA,
     ZBROWSER_BACKEND_LIGHTPANDA,
-    ZBROWSER_BACKEND_CDP,
+];
+/// Default priority order for BOTH GUI and Headless auto-selection:
+/// 1. Zenko Browser (`webkit`) -> 2. Firefox (`firefox`) -> 3. User choice (`helium`/`safari`/`brave`/`vivaldi`/`edge`) -> 4. Chrome/Chromium (`cdp`).
+pub const ZBROWSER_DEFAULT_PRIORITY_ORDER: &[&str] = &[
     ZBROWSER_BACKEND_WEBKIT,
+    ZBROWSER_BACKEND_FIREFOX,
+    ZBROWSER_BACKEND_HELIUM,
+    ZBROWSER_BACKEND_SAFARI,
+    ZBROWSER_BACKEND_BRAVE,
+    ZBROWSER_BACKEND_VIVALDI,
+    ZBROWSER_BACKEND_EDGE,
+    ZBROWSER_BACKEND_CDP,
 ];
 pub const ZBROWSER_BACKEND_ID_MOLI: &str = "moli";
 pub const ZBROWSER_BACKEND_ID_OBSCURA: &str = "obscura";
 pub const ZBROWSER_BACKEND_ID_LIGHTPANDA: &str = "lightpanda";
 pub const ZBROWSER_BACKEND_ID_CDP: &str = "cdp_chromium";
+pub const ZBROWSER_BACKEND_ID_FIREFOX: &str = "firefox_bidi";
 pub const ZBROWSER_BACKEND_ID_WEBKIT: &str = "webkit2gtk";
+pub const ZBROWSER_WAIT_MS_MIN: u64 = 100;
+pub const ZBROWSER_WAIT_MS_MAX: u64 = 15_000;
+pub const ZBROWSER_HEADLESS_AUDIO_FLAG: &str = "--mute-audio";
+pub const ZBROWSER_GUI_AUTOPLAY_FLAG: &str = "--autoplay-policy=no-user-gesture-required";
 pub const ZBROWSER_MOLI_BINARIES: &[&str] = &["moli"];
 pub const ZBROWSER_OBSCURA_BINARIES: &[&str] = &["obscura"];
 pub const ZBROWSER_LIGHTPANDA_BINARIES: &[&str] = &["lightpanda"];
@@ -973,11 +1002,44 @@ pub const ZBROWSER_SENSITIVE_ACTION_KEYWORDS: &[&str] = &[
     "delete account",
     "permanently delete",
 ];
+pub const ZBROWSER_FIREFOX_BINARIES: &[&str] = &[
+    "firefox",
+    "firefox-esr",
+    "librewolf",
+    "zen-browser",
+    "waterfox",
+];
+pub const ZBROWSER_FIREFOX_MACOS_PATHS: &[&str] = &[
+    "/Applications/Firefox.app/Contents/MacOS/firefox",
+    "/Applications/LibreWolf.app/Contents/MacOS/librewolf",
+    "/Applications/Zen Browser.app/Contents/MacOS/zen",
+];
+pub const ZBROWSER_HELIUM_BINARIES: &[&str] = &["helium", "helium-browser"];
+pub const ZBROWSER_HELIUM_MACOS_PATHS: &[&str] = &[
+    "/Applications/Helium.app/Contents/MacOS/Helium",
+];
+pub const ZBROWSER_SAFARI_MACOS_PATHS: &[&str] = &[
+    "/Applications/Safari.app/Contents/MacOS/Safari",
+];
+pub const ZBROWSER_BRAVE_BINARIES: &[&str] = &["brave-browser", "brave"];
+pub const ZBROWSER_BRAVE_MACOS_PATHS: &[&str] = &[
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+];
+pub const ZBROWSER_VIVALDI_BINARIES: &[&str] = &["vivaldi", "vivaldi-stable"];
+pub const ZBROWSER_VIVALDI_MACOS_PATHS: &[&str] = &[
+    "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi",
+];
+pub const ZBROWSER_EDGE_BINARIES: &[&str] = &["microsoft-edge", "microsoft-edge-stable"];
+pub const ZBROWSER_EDGE_MACOS_PATHS: &[&str] = &[
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+];
 pub const ZBROWSER_CHROMIUM_BINARIES: &[&str] = &[
     "chromium",
     "chromium-browser",
     "google-chrome",
     "google-chrome-stable",
+    "helium",
+    "helium-browser",
     "brave-browser",
     "brave",
     "microsoft-edge",
@@ -987,6 +1049,7 @@ pub const ZBROWSER_CHROMIUM_BINARIES: &[&str] = &[
 pub const ZBROWSER_CHROMIUM_MACOS_PATHS: &[&str] = &[
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Helium.app/Contents/MacOS/Helium",
     "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
     "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 ];
@@ -1001,7 +1064,6 @@ pub const ZBROWSER_LOW_RAM_FLAGS: &[&str] = &[
     "--disable-domain-reliability",
     "--disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication",
     "--metrics-recording-only",
-    "--mute-audio",
     "--renderer-process-limit=2",
     "--js-flags=--max-old-space-size=192",
     "--password-store=basic",
@@ -2387,6 +2449,9 @@ pub const ECONOMY_PROTECTED_CORE_TOOLS: &[&str] = &[
     TOOL_ORCHESTRATE_CONTROL,
     TOOL_TOKEN_ECONOMY,
     TOOL_CODE_MINIMALISM,
+    TOOL_ZSEARCH,
+    TOOL_ZCRAWL,
+    TOOL_ZBROWSER,
 ];
 
 /// Declarative shell wrapper prefixes skipped when extracting the primary executable command.

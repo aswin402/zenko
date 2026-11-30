@@ -5,6 +5,7 @@
 
 pub mod axtree;
 pub mod backend;
+pub mod bidi;
 pub mod cdp;
 pub mod discovery;
 pub mod har;
@@ -14,11 +15,13 @@ pub mod webkit;
 
 use crate::axtree::{compress_ax_tree, diff_snapshots, fingerprint_text};
 use crate::backend::{BrowserBackend, CdpEngineFlavor, LaunchSpec};
+use crate::bidi::BidiBackend;
 use crate::cdp::{CdpBackend, is_cdp_method_denied};
 use crate::discovery::{
-    discover_available_backends, discover_chromium_binary, discover_lightpanda_binary,
-    discover_moli_binary, discover_obscura_binary, discover_running_cdp_endpoint,
-    discover_webkit_sidecar, is_webkit_lib_installed,
+    discover_available_backends, discover_chromium_binary, discover_firefox_binary,
+    discover_lightpanda_binary, discover_moli_binary, discover_named_chromium_binary,
+    discover_obscura_binary, discover_running_cdp_endpoint, discover_safari_binary,
+    discover_webkit_sidecar, is_webkit_lib_installed, is_webkit_ready,
 };
 use crate::har::build_har_1_2;
 use crate::png_diff::{decode_png_rgba, diff_png_bytes};
@@ -34,10 +37,11 @@ use zenko_core::{
     BrowserBackendKind, BrowserConfig, BrowserDisplayMode, BrowserDownloadInfo, BrowserEmulateSpec,
     BrowserRouteRule, BrowserRuntimeStatus, BrowserTabInfo, HUB_SUBDIR_ARTIFACTS_DOWNLOADS,
     HUB_SUBDIR_ARTIFACTS_STATES, Result, SecretVault, ZBROWSER_BACKEND_ID_CDP,
-    ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI, ZBROWSER_BACKEND_ID_OBSCURA,
-    ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DEFAULT_MAX_CHARS,
-    ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PROFILE, ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS,
-    ZBROWSER_HARD_MAX_CHARS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT,
+    ZBROWSER_BACKEND_ID_FIREFOX, ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI,
+    ZBROWSER_BACKEND_ID_OBSCURA, ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+    ZBROWSER_DEFAULT_MAX_CHARS, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PRIORITY_ORDER,
+    ZBROWSER_DEFAULT_PROFILE, ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS, ZBROWSER_HARD_MAX_CHARS,
+    ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT,
     ZBROWSER_PROFILES_DIR_NAME, ZBROWSER_SENSITIVE_ACTION_KEYWORDS,
     ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZenkoError, sanitize_untrusted_markup, scrub_secrets,
 };
@@ -66,6 +70,7 @@ struct ActiveSession {
     last_action: Option<String>,
     tab_meta: HashMap<String, TabRuntimeMeta>,
     workspace_active_tab: HashMap<String, String>,
+    ax_backend_nodes: HashMap<String, i64>,
 }
 
 /// Thread-safe, `0 MB` idle browser controller shared across `zbrowser`, `zsearch`, and WebUI.
@@ -443,6 +448,22 @@ impl BrowserManager {
                 ZBROWSER_BACKEND_ID_WEBKIT.to_string(),
                 discover_webkit_sidecar().map(|p| p.to_string_lossy().into_owned()),
             ),
+            BrowserBackendKind::Firefox => (
+                ZBROWSER_BACKEND_ID_FIREFOX.to_string(),
+                discover_firefox_binary(&cfg.binary_path).map(|p| p.to_string_lossy().into_owned()),
+            ),
+            BrowserBackendKind::Safari => (
+                "safari".to_string(),
+                discover_safari_binary().map(|p| p.to_string_lossy().into_owned()),
+            ),
+            BrowserBackendKind::Helium
+            | BrowserBackendKind::Brave
+            | BrowserBackendKind::Vivaldi
+            | BrowserBackendKind::Edge => (
+                ZBROWSER_BACKEND_ID_CDP.to_string(),
+                discover_named_chromium_binary(resolved, &cfg.binary_path, default_mode)
+                    .map(|d| d.path.to_string_lossy().into_owned()),
+            ),
             BrowserBackendKind::Cdp | BrowserBackendKind::Auto => (
                 ZBROWSER_BACKEND_ID_CDP.to_string(),
                 discover_chromium_binary(&cfg.binary_path, default_mode)
@@ -508,7 +529,14 @@ impl BrowserManager {
             BrowserBackendKind::Obscura => ZBROWSER_BACKEND_ID_OBSCURA,
             BrowserBackendKind::Lightpanda => ZBROWSER_BACKEND_ID_LIGHTPANDA,
             BrowserBackendKind::Webkit => ZBROWSER_BACKEND_ID_WEBKIT,
-            BrowserBackendKind::Cdp | BrowserBackendKind::Auto => ZBROWSER_BACKEND_ID_CDP,
+            BrowserBackendKind::Firefox => ZBROWSER_BACKEND_ID_FIREFOX,
+            BrowserBackendKind::Helium
+            | BrowserBackendKind::Safari
+            | BrowserBackendKind::Brave
+            | BrowserBackendKind::Vivaldi
+            | BrowserBackendKind::Edge
+            | BrowserBackendKind::Cdp
+            | BrowserBackendKind::Auto => ZBROWSER_BACKEND_ID_CDP,
         };
         let profile = Self::sanitize_profile_name(profile_override, &cfg.default_profile);
         let (vw, vh) = viewport.unwrap_or((cfg.viewport_width, cfg.viewport_height));
@@ -565,18 +593,25 @@ impl BrowserManager {
                         false => Some(p.to_string()),
                     }
                 };
-                let binary_path = match cfg.binary_path.trim().is_empty() {
-                    true => None,
-                    false => Some(PathBuf::from(cfg.binary_path.trim())),
+                let binary_path = match effective_backend {
+                    BrowserBackendKind::Helium
+                    | BrowserBackendKind::Brave
+                    | BrowserBackendKind::Vivaldi
+                    | BrowserBackendKind::Edge => {
+                        discover_named_chromium_binary(effective_backend, &cfg.binary_path, mode)
+                            .map(|d| d.path)
+                    }
+                    _ => match cfg.binary_path.trim().is_empty() {
+                        true => None,
+                        false => Some(PathBuf::from(cfg.binary_path.trim())),
+                    },
                 };
 
                 let flavor = match effective_backend {
                     BrowserBackendKind::Moli => CdpEngineFlavor::Moli,
                     BrowserBackendKind::Obscura => CdpEngineFlavor::Obscura,
                     BrowserBackendKind::Lightpanda => CdpEngineFlavor::Lightpanda,
-                    BrowserBackendKind::Cdp
-                    | BrowserBackendKind::Webkit
-                    | BrowserBackendKind::Auto => CdpEngineFlavor::Chromium,
+                    _ => CdpEngineFlavor::Chromium,
                 };
                 let spec = LaunchSpec {
                     mode,
@@ -590,14 +625,26 @@ impl BrowserManager {
                     block_images: cfg.block_images_in_headless
                         && mode == BrowserDisplayMode::Headless,
                     block_trackers: cfg.block_trackers && mode == BrowserDisplayMode::Headless,
+                    mute_audio: mode == BrowserDisplayMode::Headless || cfg.mute_audio_in_gui,
                     no_focus_steal: cfg.no_focus_steal,
                     flavor,
                 };
                 let mut backend: Box<dyn BrowserBackend> = match effective_backend {
                     BrowserBackendKind::Webkit => Box::new(WebKitBackend::launch(spec).await?),
+                    BrowserBackendKind::Firefox => Box::new(BidiBackend::launch(spec).await?),
+                    BrowserBackendKind::Safari => {
+                        return Err(ZenkoError::Config(
+                            "Safari WebDriver automation is only available on macOS; pick Zenko Browser (`webkit`), Firefox, Helium, or Chrome in Settings."
+                                .into(),
+                        ));
+                    }
                     BrowserBackendKind::Moli
                     | BrowserBackendKind::Obscura
                     | BrowserBackendKind::Lightpanda
+                    | BrowserBackendKind::Helium
+                    | BrowserBackendKind::Brave
+                    | BrowserBackendKind::Vivaldi
+                    | BrowserBackendKind::Edge
                     | BrowserBackendKind::Cdp
                     | BrowserBackendKind::Auto => Box::new(CdpBackend::launch(spec).await?),
                 };
@@ -625,6 +672,7 @@ impl BrowserManager {
                     last_action: Some(format!("opened ({desired_backend_id}/{})", mode.as_str())),
                     tab_meta: HashMap::new(),
                     workspace_active_tab: HashMap::new(),
+                    ax_backend_nodes: HashMap::new(),
                 });
             } else if let Some(active) = guard.as_mut() {
                 active.last_used = Instant::now();
@@ -708,7 +756,10 @@ impl BrowserManager {
                 Some(active) => {
                     !active.backend.supports_visual_capture()
                         || (require_pdf
-                            && active.backend.backend_name() != ZBROWSER_BACKEND_ID_CDP)
+                            && !matches!(
+                                active.backend.backend_name(),
+                                ZBROWSER_BACKEND_ID_CDP | ZBROWSER_BACKEND_ID_FIREFOX
+                            ))
                 }
                 None => false,
             }
@@ -851,6 +902,7 @@ impl BrowserManager {
                 (u, t, cur)
             }
         };
+        active.ax_backend_nodes.clear();
         drop(guard);
         self.touch_activity();
         Ok(res)
@@ -862,6 +914,7 @@ impl BrowserManager {
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         let res = active.backend.history_delta(-1).await?;
+        active.ax_backend_nodes.clear();
         if let Some(id) = tid {
             Self::record_tab_activity(active, &id, workspace, "back");
         }
@@ -876,6 +929,7 @@ impl BrowserManager {
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         let res = active.backend.history_delta(1).await?;
+        active.ax_backend_nodes.clear();
         if let Some(id) = tid {
             Self::record_tab_activity(active, &id, workspace, "forward");
         }
@@ -890,6 +944,7 @@ impl BrowserManager {
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         let res = active.backend.reload().await?;
+        active.ax_backend_nodes.clear();
         if let Some(id) = tid {
             Self::record_tab_activity(active, &id, workspace, "reload");
         }
@@ -937,6 +992,7 @@ impl BrowserManager {
         };
 
         let mut tab = active.backend.switch_tab(&resolved_ref).await?;
+        active.ax_backend_nodes.clear();
         Self::restore_if_suspended(active, &mut tab).await?;
         Self::record_tab_activity(active, &tab.id, workspace, "switch_tab");
         if let Some(meta) = active.tab_meta.get(&tab.id) {
@@ -1109,6 +1165,10 @@ impl BrowserManager {
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
 
+        let _ = active
+            .backend
+            .eval_bridge("window.__zbrowser && window.__zbrowser.hideBanner && window.__zbrowser.hideBanner()", 4)
+            .await;
         if annotated {
             let mark_expr = format!(
                 "window.__zbrowser.mark(true, {{\"fullPage\":{}}})",
@@ -1320,6 +1380,11 @@ impl BrowserManager {
         click_count: u8,
         workspace: Option<&str>,
     ) -> Result<Value> {
+        if let Some(ax_key) = extract_ax_ref(&target) {
+            return self
+                .click_ax_ref(&ax_key, button, click_count, workspace)
+                .await;
+        }
         if let Some(obj) = target.as_object_mut() {
             obj.insert("scrollIntoView".into(), json!(true));
         }
@@ -1344,6 +1409,103 @@ impl BrowserManager {
             .and_then(|r| r.get("center_y"))
             .and_then(Value::as_f64)
             .ok_or_else(|| ZenkoError::Tool("element has no visible bounding box".into()))?;
+        self.click_compositor(cx, cy, button, click_count, workspace)
+            .await
+    }
+
+    /// Smart click: resolves `[axN]` Accessibility Tree refs directly via CDP `DOM.getBoxModel`,
+    /// uses trusted compositor pointer clicks by default on CDP/BiDi backends when the element is
+    /// visible & unoccluded (granting real User Activation for media/popups), and falls back cleanly
+    /// to bridge DOM click on WebKit or off-screen elements.
+    pub async fn click_smart(
+        &self,
+        mut target: Value,
+        button: &str,
+        click_count: u8,
+        compositor_override: Option<bool>,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        if let Some(ax_key) = extract_ax_ref(&target) {
+            return self
+                .click_ax_ref(&ax_key, button, click_count, workspace)
+                .await;
+        }
+        let force_comp = compositor_override == Some(true)
+            || click_count > 1
+            || !button.eq_ignore_ascii_case("left");
+        if force_comp {
+            return self
+                .click_element_compositor(target, button, click_count, workspace)
+                .await;
+        }
+        let prefers_comp = match compositor_override {
+            Some(false) => false,
+            _ => {
+                self.ensure_running().await?;
+                let guard = self.session.lock().await;
+                guard
+                    .as_ref()
+                    .is_some_and(|a| a.backend.prefers_compositor_click())
+            }
+        };
+        if prefers_comp {
+            let mut inspect_target = target.clone();
+            if let Some(obj) = inspect_target.as_object_mut() {
+                obj.insert("scrollIntoView".into(), json!(true));
+            }
+            if let Ok(inspected) = self
+                .call_bridge_method(
+                    "inspect",
+                    inspect_target,
+                    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                    workspace,
+                )
+                .await
+                && inspected.get("ok").and_then(Value::as_bool) == Some(true)
+                && inspected.get("occluded").and_then(Value::as_bool) != Some(true)
+                && let Some(rect) = inspected.get("rect")
+                && rect.get("in_viewport").and_then(Value::as_bool) == Some(true)
+                && rect.get("width").and_then(Value::as_f64).unwrap_or(0.0) >= 2.0
+                && rect.get("height").and_then(Value::as_f64).unwrap_or(0.0) >= 2.0
+                && let (Some(cx), Some(cy)) = (
+                    rect.get("center_x").and_then(Value::as_f64),
+                    rect.get("center_y").and_then(Value::as_f64),
+                )
+                && let Ok(res) = self
+                    .click_compositor(cx, cy, button, click_count, workspace)
+                    .await
+            {
+                return Ok(res);
+            }
+        }
+        if let Some(obj) = target.as_object_mut() {
+            obj.remove("scrollIntoView");
+        }
+        self.call_bridge_method("click", target, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, workspace)
+            .await
+    }
+
+    async fn click_ax_ref(
+        &self,
+        ax_key: &str,
+        button: &str,
+        click_count: u8,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        self.ensure_running().await?;
+        let (cx, cy) = {
+            let mut guard = self.session.lock().await;
+            let active = guard
+                .as_mut()
+                .ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+            let _ = Self::ensure_workspace_tab_locked(active, workspace).await?;
+            let bid = active.ax_backend_nodes.get(ax_key).copied().ok_or_else(|| {
+                ZenkoError::NotFound(format!(
+                    "AXTree ref `{ax_key}` not found -- call `tree(axtree=true)` first"
+                ))
+            })?;
+            active.backend.resolve_backend_node_center(bid).await?
+        };
         self.click_compositor(cx, cy, button, click_count, workspace)
             .await
     }
@@ -1539,6 +1701,17 @@ impl BrowserManager {
             if step + 1 < attempts {
                 tokio::time::sleep(Duration::from_millis(120)).await;
             }
+        }
+        if let Some(map) = latest.get("ax_backend_ids").and_then(Value::as_object) {
+            active.ax_backend_nodes.clear();
+            for (k, v) in map {
+                if let Some(bid) = v.as_i64() {
+                    active.ax_backend_nodes.insert(k.clone(), bid);
+                }
+            }
+        }
+        if let Some(obj) = latest.as_object_mut() {
+            obj.remove("ax_backend_ids");
         }
         if let Some(id) = tid {
             Self::record_tab_activity(active, &id, workspace, "tree:axtree");
@@ -2242,18 +2415,15 @@ pub fn measure_process_tree_rss_mb(_root_pid: u32) -> Option<u64> {
     None
 }
 
-const HEADLESS_AUTO_PRIORITY: &[BrowserBackendKind] = &[
-    BrowserBackendKind::Moli,
-    BrowserBackendKind::Obscura,
-    BrowserBackendKind::Lightpanda,
-    BrowserBackendKind::Cdp,
-    BrowserBackendKind::Webkit,
-];
-
-const VISUAL_AUTO_PRIORITY: &[BrowserBackendKind] = &[
-    BrowserBackendKind::Cdp,
-    BrowserBackendKind::Webkit,
-];
+fn extract_ax_ref(target: &Value) -> Option<String> {
+    let raw = target.get("ref").and_then(Value::as_str)?.trim();
+    let norm = raw.strip_prefix('@').unwrap_or(raw).to_ascii_lowercase();
+    let digits = norm.strip_prefix("ax")?;
+    match !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        true => Some(norm),
+        false => None,
+    }
+}
 
 fn is_backend_available(
     kind: BrowserBackendKind,
@@ -2261,13 +2431,45 @@ fn is_backend_available(
     cfg: &BrowserConfig,
 ) -> bool {
     match kind {
-        BrowserBackendKind::Moli => discover_moli_binary().is_some(),
-        BrowserBackendKind::Obscura => discover_obscura_binary().is_some(),
-        BrowserBackendKind::Lightpanda => discover_lightpanda_binary().is_some(),
+        BrowserBackendKind::Webkit => is_webkit_ready(mode),
+        BrowserBackendKind::Firefox => discover_firefox_binary(&cfg.binary_path).is_some(),
+        BrowserBackendKind::Helium
+        | BrowserBackendKind::Brave
+        | BrowserBackendKind::Vivaldi
+        | BrowserBackendKind::Edge => {
+            discover_named_chromium_binary(kind, "", mode).is_some()
+        }
+        BrowserBackendKind::Safari => {
+            mode == BrowserDisplayMode::Gui && discover_safari_binary().is_some()
+        }
         BrowserBackendKind::Cdp => discover_chromium_binary(&cfg.binary_path, mode).is_some(),
-        BrowserBackendKind::Webkit => discover_webkit_sidecar().is_some() && is_webkit_lib_installed(),
+        BrowserBackendKind::Moli => {
+            mode == BrowserDisplayMode::Headless && discover_moli_binary().is_some()
+        }
+        BrowserBackendKind::Obscura => {
+            mode == BrowserDisplayMode::Headless && discover_obscura_binary().is_some()
+        }
+        BrowserBackendKind::Lightpanda => {
+            mode == BrowserDisplayMode::Headless && discover_lightpanda_binary().is_some()
+        }
         BrowserBackendKind::Auto => false,
     }
+}
+
+fn resolve_priority_order(cfg: &BrowserConfig) -> Vec<BrowserBackendKind> {
+    let mut order: Vec<BrowserBackendKind> = cfg
+        .priority_order
+        .iter()
+        .filter_map(|raw| BrowserBackendKind::parse(raw))
+        .filter(|&k| k != BrowserBackendKind::Auto)
+        .collect();
+    if order.is_empty() {
+        order = ZBROWSER_DEFAULT_PRIORITY_ORDER
+            .iter()
+            .filter_map(|raw| BrowserBackendKind::parse(raw))
+            .collect();
+    }
+    order
 }
 
 fn select_first_available(
@@ -2290,6 +2492,7 @@ fn resolve_effective_backend(
     if mode == BrowserDisplayMode::Attach || !cfg.cdp_url.trim().is_empty() {
         return BrowserBackendKind::Cdp;
     }
+    let priority = resolve_priority_order(cfg);
     match (requested, mode) {
         (
             BrowserBackendKind::Moli | BrowserBackendKind::Obscura | BrowserBackendKind::Lightpanda,
@@ -2298,15 +2501,9 @@ fn resolve_effective_backend(
         (
             BrowserBackendKind::Moli | BrowserBackendKind::Obscura | BrowserBackendKind::Lightpanda,
             BrowserDisplayMode::Gui | BrowserDisplayMode::Attach,
-        ) => select_first_available(VISUAL_AUTO_PRIORITY, mode, cfg),
-        (BrowserBackendKind::Webkit, _) => BrowserBackendKind::Webkit,
-        (BrowserBackendKind::Cdp, _) => BrowserBackendKind::Cdp,
-        (BrowserBackendKind::Auto, BrowserDisplayMode::Headless) => {
-            select_first_available(HEADLESS_AUTO_PRIORITY, mode, cfg)
-        }
-        (BrowserBackendKind::Auto, BrowserDisplayMode::Gui | BrowserDisplayMode::Attach) => {
-            select_first_available(VISUAL_AUTO_PRIORITY, mode, cfg)
-        }
+        ) => select_first_available(&priority, mode, cfg),
+        (BrowserBackendKind::Auto, _) => select_first_available(&priority, mode, cfg),
+        (explicit, _) => explicit,
     }
 }
 
@@ -2717,13 +2914,30 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
             .is_err()
         );
 
-        // 8. Phase 8: Native CDP AXTree compression + quiet-window stability
+        // 8. Phase 8 + 12: Native CDP AXTree compression + direct `[axN]` clickable ref!
         let ax = mgr
             .snapshot_axtree("", "", 4000, true, Some("main_ws"))
             .await
             .expect("axtree");
         assert_eq!(ax["mode"], "axtree");
-        assert!(ax["text"].as_str().unwrap_or("").contains("Clear Action"));
+        let ax_txt = ax["text"].as_str().unwrap_or("");
+        assert!(ax_txt.contains("Clear Action"));
+        if let Some(ax_line) = ax_txt.lines().find(|l| l.contains("button \"Clear Action\""))
+            && let Some(start) = ax_line.find("[ax")
+            && let Some(end) = ax_line[start..].find(']')
+        {
+            let ax_ref = &ax_line[start + 1..start + end];
+            let ax_clk = mgr
+                .click_smart(json!({"ref": ax_ref}), "left", 1, None, Some("main_ws"))
+                .await
+                .expect("direct axN ref click");
+            assert_eq!(ax_clk["ok"], true);
+            let clicks_after_ax = mgr
+                .eval_js("window.__clicks", Some("main_ws"))
+                .await
+                .expect("clicks after ax");
+            assert_eq!(clicks_after_ax, json!(2));
+        }
 
         // 9. Phase 8: Named snapshot diff (baseline -> mutate DOM -> compare)
         let base = mgr
@@ -2952,5 +3166,21 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
             BrowserManager::sanitize_profile_name(Some("   "), "default"),
             "default"
         );
+    }
+
+    #[test]
+    fn browser_priority_order_defaults_to_zenko_firefox_user_choice_chrome_and_extracts_ax_refs() {
+        let cfg = BrowserConfig::default();
+        let order = resolve_priority_order(&cfg);
+        assert_eq!(order[0], BrowserBackendKind::Webkit);
+        assert_eq!(order[1], BrowserBackendKind::Firefox);
+        assert_eq!(order[2], BrowserBackendKind::Helium);
+        assert_eq!(order[3], BrowserBackendKind::Safari);
+        assert_eq!(*order.last().expect("last"), BrowserBackendKind::Cdp);
+        assert!(!cfg.mute_audio_in_gui);
+
+        assert_eq!(extract_ax_ref(&json!({"ref": "ax14"})).as_deref(), Some("ax14"));
+        assert_eq!(extract_ax_ref(&json!({"ref": "@ax7"})).as_deref(), Some("ax7"));
+        assert_eq!(extract_ax_ref(&json!({"ref": "@e12"})), None);
     }
 }

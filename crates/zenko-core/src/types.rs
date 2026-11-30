@@ -4061,39 +4061,62 @@ impl BrowserDisplayMode {
     }
 }
 
-/// Declarative `zbrowser` rendering engine selector (`auto`, `moli`, `obscura`, `lightpanda`, `cdp` Chromium, or `webkit` native Linux sidecar).
+/// Declarative `zbrowser` rendering engine / browser selector supporting Zenko Browser (`webkit`),
+/// Firefox (`firefox`), user-choice Chromium/WebKit apps (`helium`, `safari`, `brave`, `vivaldi`, `edge`),
+/// Chrome/Chromium (`cdp`), and specialized headless engines (`moli`, `obscura`, `lightpanda`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserBackendKind {
     #[default]
     Auto,
+    Webkit,
+    Firefox,
+    Helium,
+    Safari,
+    Brave,
+    Vivaldi,
+    Edge,
+    Cdp,
     Moli,
     Obscura,
     Lightpanda,
-    Cdp,
-    Webkit,
 }
 
 impl BrowserBackendKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
+            Self::Webkit => "webkit",
+            Self::Firefox => "firefox",
+            Self::Helium => "helium",
+            Self::Safari => "safari",
+            Self::Brave => "brave",
+            Self::Vivaldi => "vivaldi",
+            Self::Edge => "edge",
+            Self::Cdp => "cdp",
             Self::Moli => "moli",
             Self::Obscura => "obscura",
             Self::Lightpanda => "lightpanda",
-            Self::Cdp => "cdp",
-            Self::Webkit => "webkit",
         }
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "auto" | "default" => Some(Self::Auto),
+            "webkit" | "webkit2gtk" | "gtk" | "lite" | "ultralight" | "zenko" | "zenko-browser"
+            | "zenko_browser" => Some(Self::Webkit),
+            "firefox" | "ff" | "firefox_bidi" | "librewolf" | "zen" | "waterfox" => {
+                Some(Self::Firefox)
+            }
+            "helium" | "helium-browser" => Some(Self::Helium),
+            "safari" => Some(Self::Safari),
+            "brave" | "brave-browser" => Some(Self::Brave),
+            "vivaldi" => Some(Self::Vivaldi),
+            "edge" | "msedge" | "microsoft-edge" => Some(Self::Edge),
+            "cdp" | "chromium" | "chrome" | "cdp_chromium" | "google-chrome" => Some(Self::Cdp),
             "moli" | "lexmount" => Some(Self::Moli),
             "obscura" => Some(Self::Obscura),
             "lightpanda" | "lp" | "panda" => Some(Self::Lightpanda),
-            "cdp" | "chromium" | "chrome" | "cdp_chromium" => Some(Self::Cdp),
-            "webkit" | "webkit2gtk" | "gtk" | "lite" | "ultralight" => Some(Self::Webkit),
             _ => None,
         }
     }

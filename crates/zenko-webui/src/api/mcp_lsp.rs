@@ -306,6 +306,8 @@ pub async fn api_browser_status(State(state): State<WebState>) -> Response {
         "config": config,
         "modes": zenko_core::ZBROWSER_DISPLAY_MODES,
         "backends": zenko_core::ZBROWSER_BACKENDS,
+        "engines": zenko_core::ZBROWSER_ENGINE_DESCRIPTORS,
+        "default_priority_order": zenko_core::ZBROWSER_DEFAULT_PRIORITY_ORDER,
     }))
     .into_response()
 }
@@ -314,6 +316,7 @@ pub async fn api_browser_status(State(state): State<WebState>) -> Response {
 pub struct UpdateBrowserConfigReq {
     pub enabled: Option<bool>,
     pub backend: Option<String>,
+    pub priority_order: Option<Vec<String>>,
     pub default_mode: Option<String>,
     pub binary_path: Option<String>,
     pub cdp_url: Option<String>,
@@ -323,10 +326,13 @@ pub struct UpdateBrowserConfigReq {
     pub allow_private_lan: Option<bool>,
     pub block_images_in_headless: Option<bool>,
     pub block_trackers: Option<bool>,
+    pub mute_audio_in_gui: Option<bool>,
     pub auto_escalate_spa: Option<bool>,
     pub no_focus_steal: Option<bool>,
     pub idle_timeout_secs: Option<u64>,
     pub tab_suspend_secs: Option<u64>,
+    pub viewport_width: Option<u32>,
+    pub viewport_height: Option<u32>,
 }
 
 pub async fn api_update_browser_config(
@@ -338,7 +344,7 @@ pub async fn api_update_browser_config(
     {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({"error": format!("Invalid browser backend `{b}` (expected auto, moli, obscura, lightpanda, cdp, or webkit)")})),
+            Json(json!({"error": format!("Invalid browser backend `{b}` (expected one of: {})", zenko_core::ZBROWSER_BACKENDS.join(", "))})),
         )
             .into_response();
     }
@@ -361,6 +367,22 @@ pub async fn api_update_browser_config(
             .and_then(zenko_core::BrowserBackendKind::parse)
         {
             cfg.browser.backend = b.as_str().to_string();
+        }
+        if let Some(ref order) = req.priority_order {
+            let mut clean: Vec<String> = Vec::new();
+            for item in order {
+                if let Some(kind) = zenko_core::BrowserBackendKind::parse(item)
+                    && kind != zenko_core::BrowserBackendKind::Auto
+                {
+                    let id = kind.as_str().to_string();
+                    if !clean.contains(&id) {
+                        clean.push(id);
+                    }
+                }
+            }
+            if !clean.is_empty() {
+                cfg.browser.priority_order = clean;
+            }
         }
         if let Some(m) = req
             .default_mode
@@ -397,6 +419,9 @@ pub async fn api_update_browser_config(
         if let Some(v) = req.block_trackers {
             cfg.browser.block_trackers = v;
         }
+        if let Some(v) = req.mute_audio_in_gui {
+            cfg.browser.mute_audio_in_gui = v;
+        }
         if let Some(v) = req.auto_escalate_spa {
             cfg.browser.auto_escalate_spa = v;
         }
@@ -408,6 +433,18 @@ pub async fn api_update_browser_config(
         }
         if let Some(s) = req.tab_suspend_secs {
             cfg.browser.tab_suspend_secs = s.min(3600);
+        }
+        if let Some(w) = req.viewport_width {
+            cfg.browser.viewport_width = w.clamp(
+                zenko_core::ZBROWSER_MIN_VIEWPORT,
+                zenko_core::ZBROWSER_MAX_VIEWPORT,
+            );
+        }
+        if let Some(h) = req.viewport_height {
+            cfg.browser.viewport_height = h.clamp(
+                zenko_core::ZBROWSER_MIN_VIEWPORT,
+                zenko_core::ZBROWSER_MAX_VIEWPORT,
+            );
         }
     }) {
         Ok(updated) => {
@@ -458,36 +495,6 @@ pub async fn api_browser_control(
             .suspend_idle_tabs(Some(0))
             .await
             .map(|suspended| json!({"ok": true, "suspended": suspended})),
-        "moli" => state
-            .runtime
-            .browser
-            .set_backend(zenko_core::BrowserBackendKind::Moli)
-            .await
-            .map(|st| json!({"ok": true, "status": st})),
-        "obscura" => state
-            .runtime
-            .browser
-            .set_backend(zenko_core::BrowserBackendKind::Obscura)
-            .await
-            .map(|st| json!({"ok": true, "status": st})),
-        "lightpanda" | "lp" => state
-            .runtime
-            .browser
-            .set_backend(zenko_core::BrowserBackendKind::Lightpanda)
-            .await
-            .map(|st| json!({"ok": true, "status": st})),
-        "webkit" | "webkit2gtk" => state
-            .runtime
-            .browser
-            .set_backend(zenko_core::BrowserBackendKind::Webkit)
-            .await
-            .map(|st| json!({"ok": true, "status": st})),
-        "cdp" | "chromium" => state
-            .runtime
-            .browser
-            .set_backend(zenko_core::BrowserBackendKind::Cdp)
-            .await
-            .map(|st| json!({"ok": true, "status": st})),
         "dialog_accept" => state
             .runtime
             .browser
@@ -501,11 +508,20 @@ pub async fn api_browser_control(
             .await
             .map(|v| json!({"ok": true, "dialog": v})),
         other => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": format!("Unsupported browser control action `{other}` (expected show, hide, suspend_idle, close, moli, obscura, lightpanda, cdp, webkit, dialog_accept, or dialog_dismiss)")})),
-            )
-                .into_response();
+            if let Some(kind) = zenko_core::BrowserBackendKind::parse(other) {
+                state
+                    .runtime
+                    .browser
+                    .set_backend(kind)
+                    .await
+                    .map(|st| json!({"ok": true, "status": st}))
+            } else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": format!("Unsupported browser control action `{other}` (expected show, hide, suspend_idle, close, dialog_accept, dialog_dismiss, or a backend id: {})", zenko_core::ZBROWSER_BACKENDS.join(", "))})),
+                )
+                    .into_response();
+            }
         }
     };
     match res {

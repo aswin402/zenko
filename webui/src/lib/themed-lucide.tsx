@@ -33,6 +33,7 @@ import CheckRaw from 'lucide-react/dist/esm/icons/check.js'
 import ChevronDownRaw from 'lucide-react/dist/esm/icons/chevron-down.js'
 import ChevronLeftRaw from 'lucide-react/dist/esm/icons/chevron-left.js'
 import ChevronRightRaw from 'lucide-react/dist/esm/icons/chevron-right.js'
+import ChevronUpRaw from 'lucide-react/dist/esm/icons/chevron-up.js'
 import ChevronsUpDownRaw from 'lucide-react/dist/esm/icons/chevrons-up-down.js'
 import CircleAlertRaw from 'lucide-react/dist/esm/icons/circle-alert.js'
 import CircleCheckRaw from 'lucide-react/dist/esm/icons/circle-check.js'
@@ -193,6 +194,8 @@ export const ChevronDownIcon = ChevronDown
 export const ChevronLeft = createThemedIcon('chevronLeft', ChevronLeftRaw)
 export const ChevronRight = createThemedIcon('chevronRight', ChevronRightRaw)
 export const ChevronRightIcon = ChevronRight
+export const ChevronUp = createThemedIcon('chevronUp', ChevronUpRaw)
+export const ChevronUpIcon = ChevronUp
 export const ChevronsUpDown = createThemedIcon('chevronDown', ChevronsUpDownRaw)
 export const Circle = createThemedIcon('circle', CircleRaw)
 export const CircleX = createThemedIcon('circleX', CircleXRaw)

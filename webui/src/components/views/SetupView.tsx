@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Check,
   ChevronDown,
+  ChevronUp,
   Globe,
   Layers,
   Palette,
@@ -15,6 +16,8 @@ import {
 } from 'lucide-react'
 import { api, formatCompactTokens } from '@/lib/api'
 import type {
+  BrowserEngineDescriptor,
+  BrowserStatusPayload,
   ConciseMode,
   ConciseModeDescriptor,
   LspServerDescriptor,
@@ -172,9 +175,15 @@ export function SetupView({
   const [tavilyKey, setTavilyKey] = useState('')
   const [savingSearch, setSavingSearch] = useState(false)
 
-  // Phase 10: ZBrowser Native Multi-Engine Agent Browser (Lightpanda + CDP + WebKit2GTK)
+  // Phase 12: ZBrowser Native Multi-Engine Agent Browser (Customizable Priority Order)
   const [browserEnabled, setBrowserEnabled] = useState(config?.browser?.enabled ?? true)
   const [browserBackend, setBrowserBackend] = useState(config?.browser?.backend || 'auto')
+  const [browserPriority, setBrowserPriority] = useState<string[]>(
+    Array.isArray(config?.browser?.priority_order) ? config.browser.priority_order : [],
+  )
+  const [browserDefaultPriority, setBrowserDefaultPriority] = useState<string[]>([])
+  const [browserEngines, setBrowserEngines] = useState<BrowserEngineDescriptor[]>([])
+  const [browserAddEngine, setBrowserAddEngine] = useState('')
   const [browserMode, setBrowserMode] = useState(config?.browser?.default_mode || 'headless')
   const [browserBinary, setBrowserBinary] = useState(config?.browser?.binary_path || '')
   const [browserCdpUrl, setBrowserCdpUrl] = useState(config?.browser?.cdp_url || '')
@@ -187,8 +196,17 @@ export function SetupView({
   const [browserBlockTrackers, setBrowserBlockTrackers] = useState(
     config?.browser?.block_trackers ?? true,
   )
+  const [browserBlockImagesHeadless, setBrowserBlockImagesHeadless] = useState(
+    config?.browser?.block_images_in_headless ?? true,
+  )
+  const [browserMuteAudioInGui, setBrowserMuteAudioInGui] = useState(
+    config?.browser?.mute_audio_in_gui ?? false,
+  )
   const [browserAllowLocalhost, setBrowserAllowLocalhost] = useState(
     config?.browser?.allow_localhost ?? true,
+  )
+  const [browserAllowPrivateLan, setBrowserAllowPrivateLan] = useState(
+    config?.browser?.allow_private_lan ?? false,
   )
   const [browserAutoSpa, setBrowserAutoSpa] = useState(
     config?.browser?.auto_escalate_spa ?? true,
@@ -196,46 +214,67 @@ export function SetupView({
   const [browserNoFocusSteal, setBrowserNoFocusSteal] = useState(
     config?.browser?.no_focus_steal ?? true,
   )
+  const [browserIdleTimeoutSecs, setBrowserIdleTimeoutSecs] = useState(
+    String(config?.browser?.idle_timeout_secs ?? 300),
+  )
   const [browserTabSuspendSecs, setBrowserTabSuspendSecs] = useState(
     String(config?.browser?.tab_suspend_secs ?? 120),
   )
-  const [browserStatus, setBrowserStatus] = useState<{
-    running: boolean
-    backend?: string
-    configured_backend?: string
-    available_backends?: string[]
-    mode: string
-    tab_count: number
-    suspended_tab_count?: number
-    rss_mb?: number | null
-    last_action?: string | null
-    pending_dialog?: { dialog_type: string; message: string; url?: string } | null
-    downloads_count?: number
-    workspaces?: string[]
-    tabs?: Array<{
-      id: string
-      index: number
-      title: string
-      url: string
-      active: boolean
-      workspace?: string
-      isolated?: boolean
-      suspended?: boolean
-      last_action?: string | null
-    }>
-    binary_path?: string
-    active_url?: string
-  } | null>(null)
+  const [browserViewportWidth, setBrowserViewportWidth] = useState(
+    String(config?.browser?.viewport_width ?? 1280),
+  )
+  const [browserViewportHeight, setBrowserViewportHeight] = useState(
+    String(config?.browser?.viewport_height ?? 800),
+  )
+  const [browserStatus, setBrowserStatus] = useState<BrowserStatusPayload | null>(null)
   const [savingBrowser, setSavingBrowser] = useState(false)
   const [browserActionBusy, setBrowserActionBusy] = useState<string | null>(null)
 
   const refreshBrowserStatus = async () => {
     try {
-      const res = await api<{ status: any; config?: any }>('/api/browser/status')
+      const res = await api<{
+        status: BrowserStatusPayload
+        config?: any
+        engines?: BrowserEngineDescriptor[]
+        default_priority_order?: string[]
+      }>('/api/browser/status')
       if (res?.status) setBrowserStatus(res.status)
+      if (Array.isArray(res?.engines)) setBrowserEngines(res.engines)
+      if (Array.isArray(res?.default_priority_order)) {
+        setBrowserDefaultPriority(res.default_priority_order)
+        setBrowserPriority((prev) =>
+          prev.length > 0
+            ? prev
+            : Array.isArray(res?.config?.priority_order) && res.config.priority_order.length > 0
+              ? res.config.priority_order
+              : res.default_priority_order || [],
+        )
+      }
     } catch {
       /* ignore when offline */
     }
+  }
+
+  const moveBrowserPriority = (idx: number, delta: -1 | 1) => {
+    setBrowserPriority((prev) => {
+      const nextIdx = idx + delta
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev
+      const copy = [...prev]
+      const [item] = copy.splice(idx, 1)
+      copy.splice(nextIdx, 0, item)
+      return copy
+    })
+  }
+
+  const removeBrowserPriority = (id: string) => {
+    setBrowserPriority((prev) => (prev.length <= 1 ? prev : prev.filter((item) => item !== id)))
+  }
+
+  const addBrowserPriority = (id: string) => {
+    const clean = id.trim()
+    if (!clean) return
+    setBrowserPriority((prev) => (prev.includes(clean) ? prev : [...prev, clean]))
+    setBrowserAddEngine('')
   }
 
   const [mcpAddOpen, setMcpAddOpen] = useState(false)
@@ -263,6 +302,9 @@ export function SetupView({
     if (config?.browser) {
       setBrowserEnabled(config.browser.enabled ?? true)
       setBrowserBackend(config.browser.backend || 'auto')
+      if (Array.isArray(config.browser.priority_order) && config.browser.priority_order.length > 0) {
+        setBrowserPriority(config.browser.priority_order)
+      }
       setBrowserMode(config.browser.default_mode || 'headless')
       setBrowserBinary(config.browser.binary_path || '')
       setBrowserCdpUrl(config.browser.cdp_url || '')
@@ -273,10 +315,16 @@ export function SetupView({
           : '',
       )
       setBrowserBlockTrackers(config.browser.block_trackers ?? true)
+      setBrowserBlockImagesHeadless(config.browser.block_images_in_headless ?? true)
+      setBrowserMuteAudioInGui(config.browser.mute_audio_in_gui ?? false)
       setBrowserAllowLocalhost(config.browser.allow_localhost ?? true)
+      setBrowserAllowPrivateLan(config.browser.allow_private_lan ?? false)
       setBrowserAutoSpa(config.browser.auto_escalate_spa ?? true)
       setBrowserNoFocusSteal(config.browser.no_focus_steal ?? true)
+      setBrowserIdleTimeoutSecs(String(config.browser.idle_timeout_secs ?? 300))
       setBrowserTabSuspendSecs(String(config.browser.tab_suspend_secs ?? 120))
+      setBrowserViewportWidth(String(config.browser.viewport_width ?? 1280))
+      setBrowserViewportHeight(String(config.browser.viewport_height ?? 800))
     }
     void refreshBrowserStatus()
   }, [config?.browser])
@@ -1005,7 +1053,7 @@ export function SetupView({
               </label>
             </div>
             <p className="text-[11.5px] leading-relaxed text-[var(--muted)]">
-              Native Rust 4-tier agent browser (Moli Rust kernel, Lightpanda zero-paint CDP, Chromium CDP, or WebKit2GTK sidecar). Lazy-started, isolated BrowserContext Spaces, compositor input, jailed downloads, and 0 MB RAM auto-hibernation.
+              Native Rust multi-engine browser prioritizing Zenko Browser (WebKit2GTK) first, then Firefox (native WebDriver BiDi), your chosen browser (Helium, Safari, Brave, Vivaldi, Edge), and Chrome/Chromium (CDP) for both GUI and Headless modes.
             </p>
             <div className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-[11px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1131,12 +1179,12 @@ export function SetupView({
                   value={browserBackend}
                   onChange={setBrowserBackend}
                   options={[
-                    { value: 'auto', label: 'Auto (Moli -> Obscura -> Lightpanda -> CDP -> WebKit)' },
-                    { value: 'moli', label: 'Moli (Rust Structure-First)' },
-                    { value: 'obscura', label: 'Obscura (Rust V8 Lightweight)' },
-                    { value: 'lightpanda', label: 'Lightpanda (Zero-Paint Ultra-Fast)' },
-                    { value: 'cdp', label: 'Chromium CDP (Full Web + PDF)' },
-                    { value: 'webkit', label: 'WebKit2GTK (Ultra-Light Linux)' },
+                    { value: 'auto', label: 'Auto (Follow Priority Order Below)' },
+                    ...browserEngines.map((eng) => ({
+                      value: eng.id,
+                      label: eng.label,
+                      hint: browserStatus?.available_backends?.includes(eng.id) ? 'ready' : undefined,
+                    })),
                   ]}
                 />
               </div>
@@ -1154,9 +1202,129 @@ export function SetupView({
                 />
               </div>
             </div>
+
+            <div className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-col">
+                  <span className="text-[12px] font-medium text-[var(--text)]">
+                    Browser Priority Order (GUI &amp; Headless)
+                  </span>
+                  <span className="text-[10.5px] text-[var(--muted)]">
+                    Used when Rendering Engine is Auto. First ready browser wins for both GUI and Headless.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={browserDefaultPriority.length === 0}
+                  onClick={() => setBrowserPriority([...browserDefaultPriority])}
+                  className="z-btn z-btn-secondary z-btn-sm"
+                  title="Reset to default: Zenko Browser -> Firefox -> User Choice -> Chrome"
+                >
+                  <RotateCcw size={11} />
+                  <span>Reset Default</span>
+                </button>
+              </div>
+              <div className="flex flex-col gap-1">
+                {browserPriority.map((id, idx) => {
+                  const meta = browserEngines.find((e) => e.id === id)
+                  const ready = Boolean(browserStatus?.available_backends?.includes(id))
+                  return (
+                    <div
+                      key={id}
+                      className="flex items-center justify-between gap-2 rounded-[var(--radius-xs)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[11.5px]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="w-5 shrink-0 font-mono text-[10.5px] text-[var(--accent)]">
+                          #{idx + 1}
+                        </span>
+                        <span className="truncate text-[var(--text)]">
+                          {meta?.label || id}
+                        </span>
+                        <span className="hidden font-mono text-[10px] text-[var(--muted)] sm:inline">
+                          {id}
+                        </span>
+                        <span
+                          className={cn(
+                            'shrink-0 rounded-[var(--radius-xs)] border px-1.5 py-0.5 font-mono text-[9.5px]',
+                            ready
+                              ? 'border-[var(--accent)] text-[var(--accent)]'
+                              : 'border-[var(--border)] text-[var(--muted)]',
+                          )}
+                        >
+                          {ready ? 'ready' : 'not found'}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label={`Move ${id} up`}
+                          disabled={idx === 0}
+                          onClick={() => moveBrowserPriority(idx, -1)}
+                          className="z-btn z-btn-secondary z-btn-sm px-1.5"
+                        >
+                          <ChevronUp size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Move ${id} down`}
+                          disabled={idx === browserPriority.length - 1}
+                          onClick={() => moveBrowserPriority(idx, 1)}
+                          className="z-btn z-btn-secondary z-btn-sm px-1.5"
+                        >
+                          <ChevronDown size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${id} from priority`}
+                          disabled={browserPriority.length <= 1}
+                          onClick={() => removeBrowserPriority(id)}
+                          className="z-btn z-btn-secondary z-btn-sm px-1.5"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+              {(() => {
+                const availableToAdd = browserEngines.filter(
+                  (eng) => !browserPriority.includes(eng.id),
+                )
+                if (availableToAdd.length === 0) return null
+                const selectedAdd = browserAddEngine || availableToAdd[0].id
+                return (
+                  <div className="flex items-center gap-2 pt-1">
+                    <div className="flex-1">
+                      <ZenkoSelect
+                        ariaLabel="Add browser engine to priority list"
+                        value={selectedAdd}
+                        onChange={setBrowserAddEngine}
+                        options={availableToAdd.map((eng) => ({
+                          value: eng.id,
+                          label: eng.label,
+                          hint: browserStatus?.available_backends?.includes(eng.id)
+                            ? 'ready'
+                            : eng.category,
+                        }))}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => addBrowserPriority(selectedAdd)}
+                      className="z-btn z-btn-secondary z-btn-sm shrink-0"
+                    >
+                      <Plus size={12} />
+                      <span>Add</span>
+                    </button>
+                  </div>
+                )
+              })()}
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
               <InputField
-                label="Chromium Binary (optional)"
+                label="Custom Browser Binary (optional)"
                 value={browserBinary}
                 onChange={setBrowserBinary}
                 placeholder={browserStatus?.binary_path || 'Auto-discovered'}
@@ -1186,6 +1354,29 @@ export function SetupView({
                 mono
               />
             </div>
+            <div className="grid grid-cols-3 gap-3">
+              <InputField
+                label="Idle Hibernate (secs)"
+                value={browserIdleTimeoutSecs}
+                onChange={setBrowserIdleTimeoutSecs}
+                placeholder="300"
+                mono
+              />
+              <InputField
+                label="Viewport Width (px)"
+                value={browserViewportWidth}
+                onChange={setBrowserViewportWidth}
+                placeholder="1280"
+                mono
+              />
+              <InputField
+                label="Viewport Height (px)"
+                value={browserViewportHeight}
+                onChange={setBrowserViewportHeight}
+                placeholder="800"
+                mono
+              />
+            </div>
             <InputField
               label="Allowed Domains Whitelist (comma-separated, optional)"
               value={browserAllowedDomains}
@@ -1206,6 +1397,15 @@ export function SetupView({
               <label className="flex cursor-pointer items-center gap-2">
                 <input
                   type="checkbox"
+                  checked={browserMuteAudioInGui}
+                  onChange={(e) => setBrowserMuteAudioInGui(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>Mute audio in GUI windows</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
                   checked={browserBlockTrackers}
                   onChange={(e) => setBrowserBlockTrackers(e.target.checked)}
                   className="accent-[var(--accent)]"
@@ -1215,11 +1415,29 @@ export function SetupView({
               <label className="flex cursor-pointer items-center gap-2">
                 <input
                   type="checkbox"
+                  checked={browserBlockImagesHeadless}
+                  onChange={(e) => setBrowserBlockImagesHeadless(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>Block images (headless)</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
                   checked={browserAllowLocalhost}
                   onChange={(e) => setBrowserAllowLocalhost(e.target.checked)}
                   className="accent-[var(--accent)]"
                 />
                 <span>Allow localhost dev servers</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={browserAllowPrivateLan}
+                  onChange={(e) => setBrowserAllowPrivateLan(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>Allow private LAN (RFC1918)</span>
               </label>
               <label className="flex cursor-pointer items-center gap-2">
                 <input
@@ -1238,6 +1456,9 @@ export function SetupView({
                 setSavingBrowser(true)
                 try {
                   const parsedSuspend = Number.parseInt(browserTabSuspendSecs, 10)
+                  const parsedIdle = Number.parseInt(browserIdleTimeoutSecs, 10)
+                  const parsedW = Number.parseInt(browserViewportWidth, 10)
+                  const parsedH = Number.parseInt(browserViewportHeight, 10)
                   const allowedList = browserAllowedDomains
                     .split(',')
                     .map((s: string) => s.trim())
@@ -1247,16 +1468,23 @@ export function SetupView({
                     body: JSON.stringify({
                       enabled: browserEnabled,
                       backend: browserBackend,
+                      priority_order: browserPriority,
                       default_mode: browserMode,
                       binary_path: browserBinary,
                       cdp_url: browserCdpUrl,
                       proxy_url: browserProxyUrl,
                       allowed_domains: allowedList,
                       allow_localhost: browserAllowLocalhost,
+                      allow_private_lan: browserAllowPrivateLan,
+                      block_images_in_headless: browserBlockImagesHeadless,
                       block_trackers: browserBlockTrackers,
+                      mute_audio_in_gui: browserMuteAudioInGui,
                       auto_escalate_spa: browserAutoSpa,
                       no_focus_steal: browserNoFocusSteal,
+                      idle_timeout_secs: Number.isFinite(parsedIdle) && parsedIdle >= 30 ? parsedIdle : 300,
                       tab_suspend_secs: Number.isFinite(parsedSuspend) && parsedSuspend >= 0 ? parsedSuspend : 120,
+                      viewport_width: Number.isFinite(parsedW) && parsedW >= 320 ? parsedW : 1280,
+                      viewport_height: Number.isFinite(parsedH) && parsedH >= 320 ? parsedH : 800,
                     }),
                   })
                   await refreshBrowserStatus()

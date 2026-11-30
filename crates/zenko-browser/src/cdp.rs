@@ -27,8 +27,9 @@ use zenko_core::{
     BrowserFrameInfo, BrowserRouteRule, BrowserTabInfo, HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result,
     ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI,
     ZBROWSER_BACKEND_ID_OBSCURA, ZBROWSER_BLOCKED_ASSET_PATTERNS, ZBROWSER_CDP_POLL_INTERVAL_MS,
-    ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_DENIED_CDP_METHODS, ZBROWSER_IGNORED_URL_PREFIXES,
-    ZBROWSER_LOW_RAM_FLAGS, ZBROWSER_MAX_TABS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_VIEWPORT,
+    ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_DENIED_CDP_METHODS, ZBROWSER_GUI_AUTOPLAY_FLAG,
+    ZBROWSER_HEADLESS_AUDIO_FLAG, ZBROWSER_IGNORED_URL_PREFIXES, ZBROWSER_LOW_RAM_FLAGS,
+    ZBROWSER_MAX_TABS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_VIEWPORT,
     ZBROWSER_TRACKER_URL_PATTERNS, ZenkoError, find_device_preset,
 };
 
@@ -620,6 +621,7 @@ impl CdpBackend {
                             spec.viewport_width,
                             spec.viewport_height,
                             proxy_clean,
+                            spec.mute_audio,
                         )?;
                         (
                             format!("http://127.0.0.1:{port}"),
@@ -879,6 +881,45 @@ impl BrowserBackend for CdpBackend {
 
     fn supports_visual_capture(&self) -> bool {
         self.flavor == CdpEngineFlavor::Chromium
+    }
+
+    fn prefers_compositor_click(&self) -> bool {
+        self.flavor == CdpEngineFlavor::Chromium
+    }
+
+    async fn resolve_backend_node_center(&mut self, backend_node_id: i64) -> Result<(f64, f64)> {
+        let _ = self.call_active("DOM.enable", json!({}), 6).await;
+        let _ = self
+            .call_active(
+                "DOM.scrollIntoViewIfNeeded",
+                json!({"backendNodeId": backend_node_id}),
+                6,
+            )
+            .await;
+        let model = self
+            .call_active(
+                "DOM.getBoxModel",
+                json!({"backendNodeId": backend_node_id}),
+                6,
+            )
+            .await?;
+        let quad = model
+            .get("model")
+            .and_then(|m| m.get("content").or_else(|| m.get("border")))
+            .and_then(Value::as_array)
+            .filter(|q| q.len() >= 8)
+            .ok_or_else(|| {
+                ZenkoError::Tool("AXTree element has no visible box model in viewport".into())
+            })?;
+        let mut xs = [0.0f64; 4];
+        let mut ys = [0.0f64; 4];
+        for i in 0..4 {
+            xs[i] = quad[i * 2].as_f64().unwrap_or(0.0);
+            ys[i] = quad[i * 2 + 1].as_f64().unwrap_or(0.0);
+        }
+        let cx = xs.iter().sum::<f64>() / 4.0;
+        let cy = ys.iter().sum::<f64>() / 4.0;
+        Ok((cx, cy))
     }
 
     async fn list_tabs(&mut self) -> Result<Vec<BrowserTabInfo>> {
@@ -1875,6 +1916,7 @@ fn spawn_chromium_process(
     width: u32,
     height: u32,
     proxy_url: Option<&str>,
+    mute_audio: bool,
 ) -> Result<Child> {
     let mut cmd = Command::new(binary);
     cmd.stdin(Stdio::null())
@@ -1891,6 +1933,9 @@ fn spawn_chromium_process(
     for flag in ZBROWSER_LOW_RAM_FLAGS {
         cmd.arg(flag);
     }
+    if mute_audio || mode == BrowserDisplayMode::Headless {
+        cmd.arg(ZBROWSER_HEADLESS_AUDIO_FLAG);
+    }
 
     match mode {
         BrowserDisplayMode::Headless => {
@@ -1901,7 +1946,10 @@ fn spawn_chromium_process(
             cmd.arg("--disable-software-rasterizer");
         }
         BrowserDisplayMode::Gui => {
-            // Visible desktop window; keep GPU enabled if available for smooth GUI rendering.
+            // Visible desktop window: keep GPU and audio enabled; allow immediate playback on user command.
+            if !mute_audio {
+                cmd.arg(ZBROWSER_GUI_AUTOPLAY_FLAG);
+            }
         }
         BrowserDisplayMode::Attach => {}
     }

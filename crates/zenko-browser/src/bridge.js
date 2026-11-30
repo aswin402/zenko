@@ -1,5 +1,5 @@
 (() => {
-  if (window.__zbrowser && window.__zbrowser.__v === 4) return;
+  if (window.__zbrowser && window.__zbrowser.__v === 5) return;
 
   const MAX_RING = 60;
   const NOISE_TOKENS = [
@@ -511,12 +511,38 @@
     } catch (_) {}
   }
 
+  let bannerTimer = null;
+
+  function ensureInViewport(el) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return;
+    const r = el.getBoundingClientRect();
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 840;
+    const alreadyVisible = r.top >= 0 && r.left >= 0 && r.bottom <= vh && r.right <= vw;
+    if (!alreadyVisible) {
+      try { el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }); } catch (_) {}
+    }
+  }
+
+  function hideBanner() {
+    if (bannerTimer) {
+      clearTimeout(bannerTimer);
+      bannerTimer = null;
+    }
+    const existing = document.getElementById('__zbrowser_banner');
+    if (existing) existing.remove();
+  }
+
   function showBanner(gui, statusText) {
     const id = '__zbrowser_banner';
     const existing = document.getElementById(id);
     if (!gui) {
-      if (existing) existing.remove();
+      hideBanner();
       return;
+    }
+    if (bannerTimer) {
+      clearTimeout(bannerTimer);
+      bannerTimer = null;
     }
     const el = existing || document.createElement('div');
     el.id = id;
@@ -524,8 +550,14 @@
     el.style.cssText = 'position:fixed;top:10px;right:10px;z-index:2147483646;pointer-events:none;'
       + 'background:#0a0a0b;color:#f5f5f6;border:1px solid #ea5829;border-radius:999px;'
       + 'padding:4px 11px;font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;'
-      + 'box-shadow:0 6px 20px rgba(0,0,0,0.45);';
+      + 'box-shadow:0 6px 20px rgba(0,0,0,0.45);opacity:1;transition:opacity 300ms ease;';
     if (!existing && document.documentElement) document.documentElement.appendChild(el);
+    bannerTimer = setTimeout(() => {
+      el.style.opacity = '0';
+      setTimeout(() => {
+        if (el.style.opacity === '0' && el.parentNode) el.remove();
+      }, 320);
+    }, 2400);
   }
 
   function settle(ms = 220) {
@@ -554,7 +586,7 @@
     if (!el) return { ok: false, error: 'Element not found for click target' };
     const beforeUrl = location.href;
     const label = elementLabel(el);
-    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    ensureInViewport(el);
     pulseHighlight(el, opts.gui);
     showBanner(opts.gui, 'Click ' + cleanText(label, 28));
     try { el.focus({ preventScroll: true }); } catch (_) {}
@@ -579,7 +611,7 @@
     const el = resolveElement(opts);
     if (!el) return { ok: false, error: 'Element not found for hover target' };
     const label = elementLabel(el);
-    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    ensureInViewport(el);
     pulseHighlight(el, opts.gui);
     showBanner(opts.gui, 'Hover ' + cleanText(label, 28));
     const rect = el.getBoundingClientRect();
@@ -639,7 +671,7 @@
     const el = resolveElement(opts);
     if (!el) return { ok: false, error: 'Element not found for type target' };
     const beforeUrl = location.href;
-    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    ensureInViewport(el);
     pulseHighlight(el, opts.gui);
     showBanner(opts.gui, 'Typing');
     try { el.focus({ preventScroll: true }); } catch (_) {}
@@ -1138,9 +1170,7 @@
     const el = resolveElement(opts);
     if (!el) return { ok: false, error: 'Element not found for inspect target' };
     if (opts.scrollIntoView) {
-      try {
-        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-      } catch (_) {}
+      ensureInViewport(el);
     }
     const r = el.getBoundingClientRect();
     const cx = Math.round((r.left + r.width / 2) * 10) / 10;
@@ -1409,7 +1439,7 @@
   }
 
   window.__zbrowser = {
-    __v: 4,
+    __v: 5,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,
@@ -1428,6 +1458,7 @@
     network: getNetwork,
     console: getConsole,
     showBanner,
+    hideBanner,
     info: () => ({ url: location.href, title: document.title || '', readyState: document.readyState, inflight }),
   };
 })();
