@@ -1947,6 +1947,18 @@ fn apply_webkit_memory_pressure_diet(api: &WebKitApi, gui: bool) {
 pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
     let api = WebKitApi::load()?;
 
+    if cfg.gui {
+        crate::chrome::install_xdg_app_icon_and_desktop();
+    }
+    if let Some(set_prg) = api.g_set_prgname {
+        let c = WebKitApi::cstring(zenko_core::ZBROWSER_APP_ID);
+        unsafe { set_prg(c.as_ptr()) };
+    }
+    if let Some(set_app) = api.g_set_application_name {
+        let c = WebKitApi::cstring(zenko_core::ZBROWSER_APP_NAME);
+        unsafe { set_app(c.as_ptr()) };
+    }
+
     let ok = unsafe { (api.gtk_init_check)(ptr::null_mut(), ptr::null_mut()) };
     if ok == 0 {
         return Err(

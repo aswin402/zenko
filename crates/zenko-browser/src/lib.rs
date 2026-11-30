@@ -3686,18 +3686,19 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
             .await
             .expect("open gui webkit");
 
-        // 1. Verify overlay (Border Beam/Aura + Bibata Cursor + Floating Menu) mounted cleanly under TrustedHTML CSP
-        //    AND applied customized `aura` + `bibata_modern_ice` immediately on `open()` (no SyntaxError!).
+        // 1. Verify overlay (authentic Libraries.dev 3-layer aura + Bibata Cursor + Floating Menu)
+        //    mounted cleanly under TrustedHTML CSP AND applied customized `aura` + `bibata_modern_ice` immediately on `open()`!
         let overlay_check = mgr
             .eval_js(
-                "(() => { const h = document.getElementById('__zbrowser_overlay_host'); const sr = h && h.shadowRoot; const css = sr && sr.querySelector('style') ? sr.querySelector('style').textContent : ''; const ov = window.__zbrowser && window.__zbrowser.configureOverlay ? window.__zbrowser.configureOverlay({}).overlay : {}; return { svg: Boolean(sr && sr.querySelector('.zb-cursor-svg svg')), hasBoxSizing: css.includes('box-sizing:border-box'), hasAura: css.includes('zb-aura-shift'), beamStyle: ov.beam_style, cursorStyle: ov.cursor_style }; })()",
+                "(() => { const h = document.getElementById('__zbrowser_overlay_host'); const sr = h && h.shadowRoot; const css = sr && sr.querySelector('style') ? sr.querySelector('style').textContent : ''; const ov = window.__zbrowser && window.__zbrowser.configureOverlay ? window.__zbrowser.configureOverlay({}).overlay : {}; return { svg: Boolean(sr && sr.querySelector('.zb-cursor-svg svg')), hasBloom: Boolean(sr && sr.querySelector('.zb-beam-bloom')), hasBoxSizing: css.includes('box-sizing:border-box'), hasAura: css.includes('radial-gradient(ellipse calc(') && css.includes('blur(22px)'), beamStyle: ov.beam_style, cursorStyle: ov.cursor_style }; })()",
                 None,
             )
             .await
             .expect("check overlay");
         assert_eq!(overlay_check["svg"], json!(true), "Bibata SVG must mount under strict TrustedHTML CSP: {overlay_check}");
+        assert_eq!(overlay_check["hasBloom"], json!(true), "Libraries.dev bloom layer must mount: {overlay_check}");
         assert_eq!(overlay_check["hasBoxSizing"], json!(true), "overlay CSS must use border-box: {overlay_check}");
-        assert_eq!(overlay_check["hasAura"], json!(true), "aura style must apply on open(): {overlay_check}");
+        assert_eq!(overlay_check["hasAura"], json!(true), "authentic Libraries.dev organic aura must apply on open(): {overlay_check}");
         assert_eq!(overlay_check["beamStyle"], json!("aura"));
         assert_eq!(overlay_check["cursorStyle"], json!("bibata_modern_ice"));
 

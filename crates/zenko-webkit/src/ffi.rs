@@ -7,9 +7,9 @@
 use libc::{RTLD_GLOBAL, RTLD_NOW, c_char, c_int, c_uint, c_ulong, c_void, dlerror, dlopen, dlsym};
 use std::ffi::{CStr, CString};
 use zenko_core::{
-    ZBROWSER_CAIRO_SO_CANDIDATES, ZBROWSER_GDK_SO_CANDIDATES, ZBROWSER_GLIB_SO_CANDIDATES,
-    ZBROWSER_GOBJECT_SO_CANDIDATES, ZBROWSER_GTK_SO_CANDIDATES, ZBROWSER_JSC_SO_CANDIDATES,
-    ZBROWSER_WEBKIT_SO_CANDIDATES,
+    ZBROWSER_CAIRO_SO_CANDIDATES, ZBROWSER_GDK_PIXBUF_SO_CANDIDATES, ZBROWSER_GDK_SO_CANDIDATES,
+    ZBROWSER_GLIB_SO_CANDIDATES, ZBROWSER_GOBJECT_SO_CANDIDATES, ZBROWSER_GTK_SO_CANDIDATES,
+    ZBROWSER_JSC_SO_CANDIDATES, ZBROWSER_WEBKIT_SO_CANDIDATES,
 };
 
 pub type GBoolean = c_int;
@@ -46,6 +46,7 @@ pub const WEBKIT_SCRIPT_DIALOG_CONFIRM: c_int = 1;
 pub const WEBKIT_SCRIPT_DIALOG_PROMPT: c_int = 2;
 pub const WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM: c_int = 3;
 pub const CAIRO_STATUS_SUCCESS: c_int = 0;
+pub const GDK_INTERP_BILINEAR: c_int = 2;
 
 #[repr(C)]
 pub struct GdkEventMotion {
@@ -115,6 +116,8 @@ pub struct WebKitApi {
     pub g_idle_add: unsafe extern "C" fn(GSourceFunc, *mut c_void) -> c_uint,
     pub g_timeout_add: unsafe extern "C" fn(c_uint, GSourceFunc, *mut c_void) -> c_uint,
     pub g_source_remove: unsafe extern "C" fn(c_uint) -> GBoolean,
+    pub g_set_prgname: Option<unsafe extern "C" fn(*const c_char)>,
+    pub g_set_application_name: Option<unsafe extern "C" fn(*const c_char)>,
 
     // GObject
     pub g_object_ref: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
@@ -167,6 +170,10 @@ pub struct WebKitApi {
     pub gtk_header_bar_pack_start: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     pub gtk_header_bar_pack_end: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     pub gtk_window_set_titlebar: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    pub gtk_window_set_icon: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    pub gtk_window_set_default_icon: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub gtk_window_set_icon_name: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub gtk_image_new_from_pixbuf: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     pub gtk_window_iconify: Option<unsafe extern "C" fn(*mut c_void)>,
     pub gtk_window_maximize: Option<unsafe extern "C" fn(*mut c_void)>,
     pub gtk_window_unmaximize: Option<unsafe extern "C" fn(*mut c_void)>,
@@ -207,6 +214,13 @@ pub struct WebKitApi {
     pub gdk_event_free: Option<unsafe extern "C" fn(*mut c_void)>,
     pub gdk_event_set_device: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     pub gdk_window_get_origin: Option<unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int) -> c_int>,
+
+    // Optional GdkPixbuf (embedded Zenko Browser PNG app & topbar icon)
+    pub gdk_pixbuf_loader_new: Option<unsafe extern "C" fn() -> *mut c_void>,
+    pub gdk_pixbuf_loader_write: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut *mut GError) -> GBoolean>,
+    pub gdk_pixbuf_loader_close: Option<unsafe extern "C" fn(*mut c_void, *mut *mut GError) -> GBoolean>,
+    pub gdk_pixbuf_loader_get_pixbuf: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    pub gdk_pixbuf_scale_simple: Option<unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int) -> *mut c_void>,
 
     // Optional glibc heap trim (`flutterff-rs` RAM diet)
     pub malloc_trim: Option<unsafe extern "C" fn(usize) -> c_int>,
@@ -383,6 +397,7 @@ impl WebKitApi {
             let glib = open_lib(ZBROWSER_GLIB_SO_CANDIDATES, "GLib")?;
             let gobj = open_lib(ZBROWSER_GOBJECT_SO_CANDIDATES, "GObject")?;
             let gdk = open_lib(ZBROWSER_GDK_SO_CANDIDATES, "GDK3")?;
+            let pixbuf = open_lib(ZBROWSER_GDK_PIXBUF_SO_CANDIDATES, "GdkPixbuf").ok();
             let gtk = open_lib(ZBROWSER_GTK_SO_CANDIDATES, "GTK3")?;
             let cairo = open_lib(ZBROWSER_CAIRO_SO_CANDIDATES, "Cairo")?;
             let jsc = open_lib(ZBROWSER_JSC_SO_CANDIDATES, "JavaScriptCoreGTK 4.1")?;
@@ -394,6 +409,8 @@ impl WebKitApi {
                 g_idle_add: load_sym(glib, "g_idle_add")?,
                 g_timeout_add: load_sym(glib, "g_timeout_add")?,
                 g_source_remove: load_sym(glib, "g_source_remove")?,
+                g_set_prgname: load_opt_sym(glib, "g_set_prgname"),
+                g_set_application_name: load_opt_sym(glib, "g_set_application_name"),
 
                 g_object_ref: load_opt_sym(gobj, "g_object_ref"),
                 g_object_ref_sink: load_sym(gobj, "g_object_ref_sink")?,
@@ -433,6 +450,10 @@ impl WebKitApi {
                 gtk_header_bar_pack_start: load_opt_sym(gtk, "gtk_header_bar_pack_start"),
                 gtk_header_bar_pack_end: load_opt_sym(gtk, "gtk_header_bar_pack_end"),
                 gtk_window_set_titlebar: load_opt_sym(gtk, "gtk_window_set_titlebar"),
+                gtk_window_set_icon: load_opt_sym(gtk, "gtk_window_set_icon"),
+                gtk_window_set_default_icon: load_opt_sym(gtk, "gtk_window_set_default_icon"),
+                gtk_window_set_icon_name: load_opt_sym(gtk, "gtk_window_set_icon_name"),
+                gtk_image_new_from_pixbuf: load_opt_sym(gtk, "gtk_image_new_from_pixbuf"),
                 gtk_window_iconify: load_opt_sym(gtk, "gtk_window_iconify"),
                 gtk_window_maximize: load_opt_sym(gtk, "gtk_window_maximize"),
                 gtk_window_unmaximize: load_opt_sym(gtk, "gtk_window_unmaximize"),
@@ -485,6 +506,12 @@ impl WebKitApi {
                 gdk_event_free: load_opt_sym(gdk, "gdk_event_free"),
                 gdk_event_set_device: load_opt_sym(gdk, "gdk_event_set_device"),
                 gdk_window_get_origin: load_opt_sym(gdk, "gdk_window_get_origin"),
+
+                gdk_pixbuf_loader_new: pixbuf.and_then(|h| load_opt_sym(h, "gdk_pixbuf_loader_new")),
+                gdk_pixbuf_loader_write: pixbuf.and_then(|h| load_opt_sym(h, "gdk_pixbuf_loader_write")),
+                gdk_pixbuf_loader_close: pixbuf.and_then(|h| load_opt_sym(h, "gdk_pixbuf_loader_close")),
+                gdk_pixbuf_loader_get_pixbuf: pixbuf.and_then(|h| load_opt_sym(h, "gdk_pixbuf_loader_get_pixbuf")),
+                gdk_pixbuf_scale_simple: pixbuf.and_then(|h| load_opt_sym(h, "gdk_pixbuf_scale_simple")),
 
                 malloc_trim: load_opt_sym(std::ptr::null_mut(), "malloc_trim"),
 

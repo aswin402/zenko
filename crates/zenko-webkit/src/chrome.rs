@@ -6,12 +6,135 @@
 #![cfg(target_os = "linux")]
 
 use crate::ffi::{
-    GTK_ORIENTATION_HORIZONTAL, GTK_STYLE_PROVIDER_PRIORITY_USER, PANGO_ELLIPSIZE_END, WebKitApi,
+    GDK_INTERP_BILINEAR, GTK_ORIENTATION_HORIZONTAL, GTK_STYLE_PROVIDER_PRIORITY_USER,
+    PANGO_ELLIPSIZE_END, WebKitApi,
 };
 use libc::c_void;
 use serde_json::json;
+use std::path::PathBuf;
 use std::ptr;
-use zenko_core::BrowserThemeColors;
+use zenko_core::{BrowserThemeColors, ZBROWSER_APP_ID, ZBROWSER_APP_NAME};
+
+pub const ZENKO_BROWSER_ICON_PNG: &[u8] = include_bytes!("../../../assets/zenko-browser-icon.png");
+
+/// Writes the embedded Zenko Browser icon & `.desktop` entry into the user's XDG data dir
+/// (`~/.local/share/{icons/hicolor/256x256/apps,applications}/`) so Wayland compositors
+/// (KDE/GNOME/Hyprland) and X11 docks display the Zenko Fox-Z app icon automatically.
+pub fn install_xdg_app_icon_and_desktop() {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local").join("share"))
+        });
+    let Some(xdg_data) = base else {
+        return;
+    };
+    let icon_dir = xdg_data.join("icons").join("hicolor").join("256x256").join("apps");
+    let icon_path = icon_dir.join(format!("{ZBROWSER_APP_ID}.png"));
+    let needs_icon = std::fs::metadata(&icon_path)
+        .map(|m| m.len() != ZENKO_BROWSER_ICON_PNG.len() as u64)
+        .unwrap_or(true);
+    if needs_icon && std::fs::create_dir_all(&icon_dir).is_ok() {
+        let _ = std::fs::write(&icon_path, ZENKO_BROWSER_ICON_PNG);
+    }
+
+    let apps_dir = xdg_data.join("applications");
+    let desktop_path = apps_dir.join(format!("{ZBROWSER_APP_ID}.desktop"));
+    let desktop_body = format!(
+        "[Desktop Entry]\nType=Application\nName={ZBROWSER_APP_NAME}\nIcon={icon_path}\nStartupWMClass={ZBROWSER_APP_ID}\nCategories=Network;WebBrowser;\nNoDisplay=true\n",
+        icon_path = icon_path.display()
+    );
+    let needs_desktop = std::fs::read_to_string(&desktop_path)
+        .map(|cur| cur != desktop_body)
+        .unwrap_or(true);
+    if needs_desktop && std::fs::create_dir_all(&apps_dir).is_ok() {
+        let _ = std::fs::write(&desktop_path, desktop_body);
+    }
+}
+
+/// Decodes the embedded PNG into a newly-referenced `GdkPixbuf*` (caller must `g_object_unref`).
+fn decode_embedded_icon_pixbuf(api: &WebKitApi) -> *mut c_void {
+    let (Some(new_fn), Some(write_fn), Some(close_fn), Some(get_fn)) = (
+        api.gdk_pixbuf_loader_new,
+        api.gdk_pixbuf_loader_write,
+        api.gdk_pixbuf_loader_close,
+        api.gdk_pixbuf_loader_get_pixbuf,
+    ) else {
+        return ptr::null_mut();
+    };
+    unsafe {
+        let loader = new_fn();
+        if loader.is_null() {
+            return ptr::null_mut();
+        }
+        let mut err: *mut crate::ffi::GError = ptr::null_mut();
+        let wrote = write_fn(
+            loader,
+            ZENKO_BROWSER_ICON_PNG.as_ptr(),
+            ZENKO_BROWSER_ICON_PNG.len(),
+            &mut err,
+        );
+        if !err.is_null() {
+            let _ = api.take_gerror(err);
+            err = ptr::null_mut();
+        }
+        let closed = close_fn(loader, &mut err);
+        if !err.is_null() {
+            let _ = api.take_gerror(err);
+        }
+        let mut out = ptr::null_mut();
+        if wrote != 0 && closed != 0 {
+            let pb = get_fn(loader);
+            if !pb.is_null() {
+                if let Some(ref_fn) = api.g_object_ref {
+                    let _ = ref_fn(pb);
+                }
+                out = pb;
+            }
+        }
+        (api.g_object_unref)(loader);
+        out
+    }
+}
+
+/// Applies the embedded Zenko Fox-Z icon to the GTK window & default icon list, returning
+/// an optional crisp 18x18 `GtkImage*` widget for the minimal top bar.
+fn apply_window_app_icon(api: &WebKitApi, window: *mut c_void) -> *mut c_void {
+    if let Some(set_name) = api.gtk_window_set_icon_name {
+        let c = WebKitApi::cstring(ZBROWSER_APP_ID);
+        unsafe { set_name(window, c.as_ptr()) };
+    }
+    let pixbuf = decode_embedded_icon_pixbuf(api);
+    if pixbuf.is_null() {
+        return ptr::null_mut();
+    }
+    unsafe {
+        if let Some(set_def) = api.gtk_window_set_default_icon {
+            set_def(pixbuf);
+        }
+        if let Some(set_win) = api.gtk_window_set_icon {
+            set_win(window, pixbuf);
+        }
+        let topbar_img = match (api.gdk_pixbuf_scale_simple, api.gtk_image_new_from_pixbuf) {
+            (Some(scale_fn), Some(img_fn)) => {
+                let small = scale_fn(pixbuf, 18, 18, GDK_INTERP_BILINEAR);
+                if !small.is_null() {
+                    let widget = img_fn(small);
+                    (api.g_object_unref)(small);
+                    widget
+                } else {
+                    ptr::null_mut()
+                }
+            }
+            _ => ptr::null_mut(),
+        };
+        (api.g_object_unref)(pixbuf);
+        topbar_img
+    }
+}
 
 pub struct ChromeHandles {
     pub css_provider: *mut c_void,
@@ -453,17 +576,24 @@ pub fn attach_minimal_chrome(
     };
 
     unsafe {
+        let app_icon_img = apply_window_app_icon(api, window);
         let hb = hb_new();
         set_widget_name(api, hb, "zenko-topbar");
         // Disable chunky default Adwaita buttons; use minimal themed controls below.
         hb_close(hb, 0);
 
-        // Left: accent indicator + minimal nav & DevTools buttons
+        // Left: Zenko Fox-Z app icon + minimal nav & DevTools buttons
         let left_box = box_new(GTK_ORIENTATION_HORIZONTAL, 2);
-        let dot_c = WebKitApi::cstring("●");
-        let dot = (api.gtk_label_new)(dot_c.as_ptr());
-        set_widget_name(api, dot, "zenko-accent-dot");
-        box_pack_start(left_box, dot, 0, 0, 2);
+        if !app_icon_img.is_null() {
+            set_widget_name(api, app_icon_img, "zenko-app-icon");
+            set_tooltip(api, app_icon_img, ZBROWSER_APP_NAME);
+            box_pack_start(left_box, app_icon_img, 0, 0, 3);
+        } else {
+            let dot_c = WebKitApi::cstring("●");
+            let dot = (api.gtk_label_new)(dot_c.as_ptr());
+            set_widget_name(api, dot, "zenko-accent-dot");
+            box_pack_start(left_box, dot, 0, 0, 2);
+        }
 
         let nav_specs: [(&str, &'static str, &str); 4] = [
             ("‹", "back", "Back"),

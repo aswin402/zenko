@@ -806,6 +806,10 @@ pub const ZBROWSER_JSC_SO_CANDIDATES: &[&str] = &[
 ];
 pub const ZBROWSER_GTK_SO_CANDIDATES: &[&str] = &["libgtk-3.so.0", "libgtk-3.so"];
 pub const ZBROWSER_GDK_SO_CANDIDATES: &[&str] = &["libgdk-3.so.0", "libgdk-3.so"];
+pub const ZBROWSER_GDK_PIXBUF_SO_CANDIDATES: &[&str] =
+    &["libgdk_pixbuf-2.0.so.0", "libgdk_pixbuf-2.0.so"];
+pub const ZBROWSER_APP_ID: &str = "zenko-browser";
+pub const ZBROWSER_APP_NAME: &str = "Zenko Browser";
 pub const ZBROWSER_GLIB_SO_CANDIDATES: &[&str] = &["libglib-2.0.so.0", "libglib-2.0.so"];
 pub const ZBROWSER_GOBJECT_SO_CANDIDATES: &[&str] = &["libgobject-2.0.so.0", "libgobject-2.0.so"];
 pub const ZBROWSER_CAIRO_SO_CANDIDATES: &[&str] = &["libcairo.so.2", "libcairo.so"];
@@ -992,7 +996,7 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "devtools",
     "close",
 ];
-pub const ZBROWSER_BRIDGE_VERSION: u32 = 8;
+pub const ZBROWSER_BRIDGE_VERSION: u32 = 9;
 pub const ZBROWSER_DEFAULT_CHROME_STYLE: &str = "minimal";
 pub const ZBROWSER_DEFAULT_WINDOW_CONTROLS: &str = "minimal_glyphs";
 pub const ZBROWSER_DEFAULT_BEAM_STYLE: &str = "md";

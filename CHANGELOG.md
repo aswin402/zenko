@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.78] - 2026-12-01
+
+Restored the **authentic Libraries.dev `border-beam` organic multi-blob Aura Glow** across both live Zenko Browser viewports and WebUI Theme Studio / Settings previews, and integrated the new **Zenko Fox-Z Browser App Icon** across native GTK3 chrome, Wayland/X11 docks, and WebUI.
+
+### Added
+- **Zenko Fox-Z Browser App Icon (`assets/zenko-browser-icon.png`, `webui/public/zenko-browser-icon.png`, `crates/zenko-webkit/src/{ffi,chrome,engine}.rs`, `crates/zenko-core/src/constants.rs`, `webui/src/components/views/BrowserOverlayStudio.tsx`):**
+  - Embedded a crisp 256×256 rounded Zenko Fox-Z PNG directly into `zenko-webkit` via `include_bytes!` and decoded it dynamically through `libgdk_pixbuf-2.0.so.0` (`gdk_pixbuf_loader_*`, `gdk_pixbuf_scale_simple`) to set `gtk_window_set_icon`, `gtk_window_set_default_icon`, and a crisp 18×18 top-bar app badge inside `headerbar#zenko-topbar`.
+  - Wired `g_set_prgname("zenko-browser")`, `g_set_application_name("Zenko Browser")`, `gtk_window_set_icon_name`, and automatic user XDG icon + `.desktop` registration (`~/.local/share/icons/hicolor/256x256/apps/zenko-browser.png`, `~/.local/share/applications/zenko-browser.desktop`) so Wayland compositors (KDE/GNOME/Hyprland) and X11 taskbars/docks display the Zenko Fox-Z icon cleanly.
+  - Added the matching Fox-Z icon (`webui/public/zenko-browser-icon.png`) into the Theme Studio / Settings live browser preview top bar.
+
+### Changed
+- **Authentic Libraries.dev `border-beam` 3-Layer Organic Aura Engine (`crates/zenko-browser/src/bridge.js`, `__v: 9`):**
+  - Replaced the flat conic border stroke with Libraries.dev's signature 3-layer organic light-on-glass architecture: 9 drifting perimeter `radial-gradient` light blobs bleeding softly inward (`.zb-beam-inner`), a delicate 1.5px specular edge rim (`.zb-beam-stroke`), and a blurred atmospheric bloom halo (`.zb-beam-bloom`, `blur(10px..26px)`).
+  - Ported Libraries.dev's lightweight 30fps `requestAnimationFrame` oscillator loop to drive organic 4-quadrant breathing, hue cycling, conic sweep (`md`/`sm`), and traveling bottom glow (`line`) directly via CSS custom properties—working 100% natively inside Shadow DOM on WebKit2GTK, Chromium, and Firefox with zero `@property` issues and 0% CPU when paused or hidden.
+- **Real `<BorderBeam>` Component Restored Across Theme Studio & Settings (`webui/src/components/views/BrowserOverlayStudio.tsx`):**
+  - Restored Libraries.dev's `<BorderBeam>` (`npm: border-beam`) across `md`, `sm`, `line`, `pulse-inner`, `pulse-outside`, `aura` (`size="pulse-inner"`, boosted `glowSize={1.65}`), and `orbit`, using `<BorderBeam>`'s official `css` prop to tint the 9 organic blobs cleanly to `var(--accent)` whenever `theme_accent` is selected.
+
 ## [0.0.77] - 2026-12-01
 
 Fixed the **`zenko-webkit` YouTube `SIGSEGV` crash**, the **Border Beam & Ambient Aura customization bugs** (both in live browsers and Theme Studio live previews), and WebKit2GTK diagnostics audited from session `01M8PTTKE0KJRYCVH7GKRGB3AK`.
