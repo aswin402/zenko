@@ -4,6 +4,27 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.77] - 2026-12-01
+
+Fixed the **`zenko-webkit` YouTube `SIGSEGV` crash**, the **Border Beam & Ambient Aura customization bugs** (both in live browsers and Theme Studio live previews), and WebKit2GTK diagnostics audited from session `01M8PTTKE0KJRYCVH7GKRGB3AK`.
+
+### Fixed
+- **`zenko-webkit` `SIGSEGV` (`exit code -11`) Crash on YouTube & Video Sites (`crates/zenko-browser/src/webkit.rs`, `crates/zenko-webkit/src/engine.rs`):**
+  - Removed forced `WEBKIT_DISABLE_DMABUF_RENDERER=1` in GUI mode after 5-case live bisect & GDB backtrace proved WebKit2GTK 2.52.6 segfaults inside `libwebkit2gtk-4.1.so.0` when DMABUF/GL is disabled during accelerated `<video>` playback (kept DMABUF disabled only in headless Xvfb software rendering).
+  - Fixed WebKit `CRITICAL` startup assertion (`webkit_memory_pressure_settings_set_conservative_threshold`: `value < strictThresholdFraction`) by setting `strict_threshold(0.80)` before `conservative_threshold(0.55)`.
+  - Connected WebKit's `web-process-terminated` signal to emit structured NDJSON events and captured the last 10 `zenko-webkit` stderr lines in `SidecarRpc` so any unexpected sidecar exit includes diagnostic context instead of a bare broken pipe.
+- **Border Beam & Ambient Aura Not Applying on `open()` & Navigation (`crates/zenko-browser/src/{lib,cdp,bridge.js}`, `crates/zenko-core/src/constants.rs`):**
+  - Fixed a JavaScript `SyntaxError` in `BrowserManager::open()` (`configureOverlay(...); showBanner(...)` had a bare semicolon inside `zenko-webkit`'s `return await (<expr>);` wrapper), which had silently discarded user-customized beam/aura/cursor settings on initial launch.
+  - Wired `set_overlay` **before** `navigate()` on `open()`, synced overlays when reusing open GUI sessions, and implemented persistent `set_overlay` via `Page.addScriptToEvaluateOnNewDocument` on `CdpBackend` so Chrome/Chromium also keeps customized Border Beam / Aura / Bibata Cursor across every navigation.
+  - Added `box-sizing: border-box` and explicit `mask-clip`/`mask-origin` to `.zb-beam-ring` in `bridge.js` (`__v: 8`), enhanced `corners` and `aura` visibility, and added `window.__zbrowser_pending_overlay` handoff so document-start scripts and bridge init never race.
+- **Theme Studio & Settings Live Preview Parity (`webui/src/components/views/{BrowserOverlayStudio,AppearanceStudio}.tsx`, `webui/src/index.css`):**
+  - Rebuilt `BrowserBeamFrame` so every beam style (`md`, `aura`, `sm`, `line`, `pulse-inner`, `pulse-outside`, `orbit`, `corners`, `none`) and color variant—including true `var(--accent)` for `theme_accent` instead of hardcoded orange `sunset`—renders a distinct, GPU-animated 1:1 live preview matching the real browser, and keyed `<BorderBeam>` cleanly so prop changes update immediately.
+  - Fixed decimal formatting on `0.05`-step Theme Studio sliders (`beam_strength`) to display `0.75` instead of rounding to `0.8`.
+
+### Verified
+- Verified live on `https://www.youtube.com/watch?v=q0hyYWKXF0Q` in `zenko-webkit --mode gui`: `EXIT CODE: 0`, zero CRITICAL warnings, `<video>` buffered at `readyState: 4` (`854px`), `corners` + Bibata SVG mounted immediately, and live switch to `aura` + `ocean` updated Shadow DOM instantly.
+- Expanded `live_phase14_webkit_trusted_html_and_gui_headerbar_click_precision_e2e` to assert immediate `aura` + `bibata_modern_ice` application on `open()` and live `sync_overlay()` switch to `corners`; all 3 live E2E suites (`live_phase13`, `live_phase14`, `live_phase7`) and full workspace unit tests passed.
+
 ## [0.0.76] - 2026-11-30
 
 Completed **Phase 14 (Zenko Browser Reliability & Parity Overhaul: TrustedHTML CSP Fix, Wayland/GTK3 CSD Click Precision, GPU Border Beam & Ambient Aura, Media/Video Playback & GUI Memory Headroom, and Theme Studio Zenko Browser Customization)** — resolving every root cause audited from live GUI session `01M8PQKCFYNP6TR7F47C7W73D6` so Zenko's native `zenko-webkit` browser matches or beats Chromium on complex modern sites (YouTube, Google, strict Trusted Types apps) with zero overlay breakage, pixel-accurate GUI clicks, smooth GPU aura/beam visuals, working video rendering, and full Theme Studio customization.

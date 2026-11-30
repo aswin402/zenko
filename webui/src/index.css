@@ -1642,10 +1642,24 @@ html, body, #root {
   15% { background-color: var(--matrix-active); }
 }
 
+@keyframes zb-preview-spin {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+@keyframes zb-preview-slide {
+  0% { transform: translateX(-28%); }
+  100% { transform: translateX(28%); }
+}
+@keyframes zb-preview-breathe {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .t-think-text { transition: none !important; transform: none !important; filter: none !important; }
   .t-think-text::before { display: none !important; }
   .t-reason-scroll { transition: none !important; transform: none !important; }
   .t-stream-w { transition: none !important; filter: none !important; opacity: 1 !important; }
   .t-matrix i { animation: none !important; }
+  .zb-preview-anim { animation: none !important; }
 }

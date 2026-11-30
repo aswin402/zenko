@@ -10,7 +10,7 @@ use crate::discovery::{discover_webkit_sidecar, discover_xvfb_binary};
 use async_trait::async_trait;
 use base64::Engine;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -31,10 +31,20 @@ struct SidecarRpc {
     stdin: Mutex<ChildStdin>,
     next_id: AtomicU64,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
     _reader_task: tokio::task::JoinHandle<()>,
 }
 
 impl SidecarRpc {
+    async fn stderr_summary(&self) -> String {
+        let guard = self.stderr_tail.lock().await;
+        if guard.is_empty() {
+            return String::new();
+        }
+        let joined = guard.iter().cloned().collect::<Vec<_>>().join(" | ");
+        format!(" (stderr: {joined})")
+    }
+
     async fn call(&self, method: &str, params: Value, timeout_secs: u64) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -50,15 +60,21 @@ impl SidecarRpc {
             let mut stdin = self.stdin.lock().await;
             if let Err(e) = stdin.write_all(format!("{line}\n").as_bytes()).await {
                 self.pending.lock().await.remove(&id);
-                return Err(ZenkoError::Tool(format!("zenko-webkit write failed: {e}")));
+                let tail = self.stderr_summary().await;
+                return Err(ZenkoError::Tool(format!(
+                    "zenko-webkit write failed: {e}{tail}"
+                )));
             }
             let _ = stdin.flush().await;
         }
         match tokio::time::timeout(Duration::from_secs(timeout_secs.max(2)), rx).await {
             Ok(Ok(res)) => res,
-            Ok(Err(_)) => Err(ZenkoError::Tool(
-                "zenko-webkit sidecar closed before replying".into(),
-            )),
+            Ok(Err(_)) => {
+                let tail = self.stderr_summary().await;
+                Err(ZenkoError::Tool(format!(
+                    "zenko-webkit sidecar closed before replying{tail}"
+                )))
+            }
             Err(_) => {
                 self.pending.lock().await.remove(&id);
                 Err(ZenkoError::Tool(format!(
@@ -143,13 +159,9 @@ impl WebKitBackend {
         for &(k, v) in env_table {
             cmd.env(k, v);
         }
-        // Prevent blank white `<video>` surfaces & Cairo snapshot readbacks under Wayland DMA-BUF
-        // unless the user explicitly overrides `WEBKIT_DISABLE_DMABUF_RENDERER` in their environment.
-        if spec.mode == BrowserDisplayMode::Gui
-            && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
-        {
-            cmd.env("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-        }
+        // Keep WebKit2GTK's native DMABUF + EGL/GL video compositor enabled in GUI mode:
+        // forcing `WEBKIT_DISABLE_DMABUF_RENDERER=1` on WebKit2GTK 2.52+ causes SIGSEGV (-11)
+        // in `libwebkit2gtk-4.1.so.0` when hardware-accelerated `<video>` (e.g. YouTube) starts.
 
         if let Some(proxy) = spec
             .proxy_url
@@ -225,10 +237,22 @@ impl WebKitBackend {
             }
         }
 
+        let stderr_tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::with_capacity(12)));
         if let Some(err_stream) = stderr {
+            let tail_ref = stderr_tail.clone();
             tokio::spawn(async move {
                 let mut rdr = BufReader::new(err_stream).lines();
-                while let Ok(Some(_)) = rdr.next_line().await {}
+                while let Ok(Some(line)) = rdr.next_line().await {
+                    let clean = line.trim();
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    let mut guard = tail_ref.lock().await;
+                    if guard.len() >= 10 {
+                        guard.pop_front();
+                    }
+                    guard.push_back(clean.chars().take(180).collect());
+                }
             });
         }
 
@@ -237,6 +261,7 @@ impl WebKitBackend {
         let human_takeover = Arc::new(AtomicBool::new(false));
         let pending_reader = pending.clone();
         let takeover_reader = human_takeover.clone();
+        let tail_reader = stderr_tail.clone();
         let reader_task = tokio::spawn(async move {
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(val) = serde_json::from_str::<Value>(&line) else {
@@ -268,11 +293,19 @@ impl WebKitBackend {
                     let _ = tx.send(result);
                 }
             }
+            let tail = {
+                let g = tail_reader.lock().await;
+                if g.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (stderr: {})", g.iter().cloned().collect::<Vec<_>>().join(" | "))
+                }
+            };
             let mut map = pending_reader.lock().await;
             for (_, tx) in map.drain() {
-                let _ = tx.send(Err(ZenkoError::Tool(
-                    "zenko-webkit sidecar disconnected".into(),
-                )));
+                let _ = tx.send(Err(ZenkoError::Tool(format!(
+                    "zenko-webkit sidecar disconnected{tail}"
+                ))));
             }
         });
 
@@ -283,6 +316,7 @@ impl WebKitBackend {
                 stdin: Mutex::new(stdin),
                 next_id: AtomicU64::new(1),
                 pending,
+                stderr_tail,
                 _reader_task: reader_task,
             },
             child: Some(child),

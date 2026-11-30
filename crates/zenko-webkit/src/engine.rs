@@ -207,6 +207,25 @@ fn fire_and_forget_js(api: WebKitApi, view: *mut c_void, expr: &str) {
     }
 }
 
+/// Emits a structured NDJSON event when a WebKit renderer subprocess crashes or OOMs.
+extern "C" fn on_web_process_terminated(
+    _view: *mut c_void,
+    reason: c_int,
+    _user: *mut c_void,
+) {
+    let reason_str = match reason {
+        0 => "crashed",
+        1 => "exceeded_memory_limit",
+        2 => "terminated_by_api",
+        _ => "unknown",
+    };
+    send_json_line(&json!({
+        "event": "web_process_terminated",
+        "reason": reason_str,
+        "code": reason,
+    }));
+}
+
 /// Automatically re-applies the active Border Beam / Aura + Bibata Cursor + Floating Menu
 /// whenever any document finishes loading in GUI mode so overlays never vanish on navigation.
 extern "C" fn on_view_load_overlay_sync(
@@ -557,6 +576,7 @@ impl EngineState {
         let sig_title = WebKitApi::cstring("notify::title");
         let sig_dialog = WebKitApi::cstring("script-dialog");
         let sig_load = WebKitApi::cstring("load-changed");
+        let sig_term = WebKitApi::cstring("web-process-terminated");
         unsafe {
             (self.api.g_signal_connect_data)(
                 view,
@@ -578,6 +598,14 @@ impl EngineState {
                 view,
                 sig_load.as_ptr(),
                 on_view_load_overlay_sync as *const c_void,
+                ptr::null_mut(),
+                ptr::null(),
+                0,
+            );
+            (self.api.g_signal_connect_data)(
+                view,
+                sig_term.as_ptr(),
+                on_web_process_terminated as *const c_void,
                 ptr::null_mut(),
                 ptr::null(),
                 0,
@@ -1899,11 +1927,12 @@ fn apply_webkit_memory_pressure_diet(api: &WebKitApi, gui: bool) {
                     false => ZBROWSER_WEBKIT_RAM_LIMIT_MB,
                 };
                 set_limit(mps, limit_mb);
-                if let Some(set_cons) = api.webkit_memory_pressure_settings_set_conservative_threshold {
-                    set_cons(mps, 0.55);
-                }
+                // WebKit asserts `conservative < strict` (default strict is 0.50), so raise strict FIRST!
                 if let Some(set_strict) = api.webkit_memory_pressure_settings_set_strict_threshold {
                     set_strict(mps, 0.80);
+                }
+                if let Some(set_cons) = api.webkit_memory_pressure_settings_set_conservative_threshold {
+                    set_cons(mps, 0.55);
                 }
                 if let Some(set_kill) = api.webkit_memory_pressure_settings_set_kill_threshold {
                     set_kill(mps, 0.0);

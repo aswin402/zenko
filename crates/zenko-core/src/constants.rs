@@ -992,7 +992,7 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "devtools",
     "close",
 ];
-pub const ZBROWSER_BRIDGE_VERSION: u32 = 7;
+pub const ZBROWSER_BRIDGE_VERSION: u32 = 8;
 pub const ZBROWSER_DEFAULT_CHROME_STYLE: &str = "minimal";
 pub const ZBROWSER_DEFAULT_WINDOW_CONTROLS: &str = "minimal_glyphs";
 pub const ZBROWSER_DEFAULT_BEAM_STYLE: &str = "md";

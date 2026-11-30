@@ -53,27 +53,20 @@ export const FALLBACK_BIBATA_PRESETS: ReadonlyArray<BrowserCursorStyleDescriptor
 
 function resolveBeamSize(style: string): BorderBeamSize {
   if (VALID_BEAM_SIZES.has(style as BorderBeamSize)) return style as BorderBeamSize
-  if (style === 'orbit') return 'md'
-  if (style === 'corners' || style === 'aura') return 'pulse-inner'
   return 'md'
 }
 
-function resolveBeamColor(colorVariant: string): {
-  variant: BorderBeamColorVariant
-  isThemeAccent: boolean
-} {
-  if (colorVariant === 'theme_accent') {
-    return { variant: 'sunset', isThemeAccent: true }
-  }
+function resolveBeamColor(colorVariant: string): BorderBeamColorVariant {
   if (VALID_BEAM_COLORS.has(colorVariant as BorderBeamColorVariant)) {
-    return { variant: colorVariant as BorderBeamColorVariant, isThemeAccent: false }
+    return colorVariant as BorderBeamColorVariant
   }
-  return { variant: 'mono', isThemeAccent: true }
+  return 'mono'
 }
 
 /**
- * Reusable `<BorderBeam>` + Ambient Aura wrapper (Libraries.dev `border-beam` + living aura glow)
- * for live browser mission control, Settings, and Theme Studio previews.
+ * Reusable `<BorderBeam>` + Ambient Aura / Dual Orbit / Corner Brackets wrapper
+ * (Libraries.dev `border-beam` + exact 1:1 CSS parity with live Zenko Browser `bridge.js`)
+ * for Browser Mission Control, Settings, and Theme Studio live previews.
  */
 export function BrowserBeamFrame({
   overlay,
@@ -91,48 +84,172 @@ export function BrowserBeamFrame({
   const isOn = Boolean(active && overlay.beam_enabled && overlay.beam_style !== 'none')
   if (!isOn) return <>{children}</>
   const strength = Math.max(0.1, Math.min(1, Number(overlay.beam_strength) || 0.75))
+  const style = (overlay.beam_style || 'md').toLowerCase()
+  const colorKey = (overlay.beam_color_variant || 'theme_accent').toLowerCase()
+  const [c1, c2, c3] = AURA_PALETTE_CSS[colorKey] || AURA_PALETTE_CSS.theme_accent
 
-  if (overlay.beam_style === 'aura') {
-    const [c1, c2] = AURA_PALETTE_CSS[overlay.beam_color_variant] || AURA_PALETTE_CSS.theme_accent
+  // Dedicated 1:1 GPU-animated previews for custom Zenko styles (`aura`, `orbit`, `corners`)
+  // AND true `var(--accent)` rendering whenever `theme_accent` is chosen.
+  const useCustomRenderer =
+    style === 'aura' ||
+    style === 'orbit' ||
+    style === 'corners' ||
+    colorKey === 'theme_accent'
+
+  if (useCustomRenderer) {
+    if (style === 'corners') {
+      return (
+        <div className="relative w-full" style={{ borderRadius: `${borderRadius}px` }}>
+          {children}
+          <div
+            aria-hidden="true"
+            className="zb-preview-anim pointer-events-none absolute inset-[5px]"
+            style={{
+              background: [
+                `linear-gradient(${c1}, ${c1}) left top / 28px 3px no-repeat`,
+                `linear-gradient(${c1}, ${c1}) left top / 3px 28px no-repeat`,
+                `linear-gradient(${c2}, ${c2}) right top / 28px 3px no-repeat`,
+                `linear-gradient(${c2}, ${c2}) right top / 3px 28px no-repeat`,
+                `linear-gradient(${c3}, ${c3}) left bottom / 28px 3px no-repeat`,
+                `linear-gradient(${c3}, ${c3}) left bottom / 3px 28px no-repeat`,
+                `linear-gradient(${c1}, ${c1}) right bottom / 28px 3px no-repeat`,
+                `linear-gradient(${c1}, ${c1}) right bottom / 3px 28px no-repeat`,
+              ].join(','),
+              filter: `drop-shadow(0 0 ${Math.round(6 + strength * 8)}px ${c1})`,
+              opacity: strength,
+              animation: 'zb-preview-breathe 1.9s ease-in-out infinite',
+            }}
+          />
+        </div>
+      )
+    }
+
+    if (style === 'line') {
+      return (
+        <div className="relative w-full overflow-hidden" style={{ borderRadius: `${borderRadius}px` }}>
+          {children}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-[4px] overflow-hidden"
+            style={{ opacity: strength }}
+          >
+            <div
+              className="zb-preview-anim absolute inset-0 left-[-50%] w-[200%]"
+              style={{
+                background: `linear-gradient(90deg, transparent 0%, ${c1} 20%, ${c3} 50%, ${c2} 80%, transparent 100%)`,
+                animation: 'zb-preview-slide 2.0s linear infinite',
+              }}
+            />
+          </div>
+          <div
+            aria-hidden="true"
+            className="zb-preview-anim pointer-events-none absolute inset-x-0 bottom-0 h-[20px]"
+            style={{
+              background: `linear-gradient(to top, ${c1}, transparent)`,
+              opacity: strength * 0.45,
+              animation: 'zb-preview-breathe 2.2s ease-in-out infinite',
+            }}
+          />
+        </div>
+      )
+    }
+
+    if (style === 'pulse-inner' || style === 'pulse-outside') {
+      const blur = style === 'pulse-outside' ? 32 : 22
+      const spread = style === 'pulse-outside' ? 6 : 3
+      return (
+        <div
+          className="relative w-full"
+          style={{
+            borderRadius: `${borderRadius}px`,
+            boxShadow:
+              style === 'pulse-outside'
+                ? `0 0 ${Math.round(14 + strength * 22)}px ${Math.round(1 + strength * 4)}px color-mix(in srgb, ${c1} ${Math.round(strength * 65)}%, transparent)`
+                : undefined,
+          }}
+        >
+          {children}
+          <div
+            aria-hidden="true"
+            className="zb-preview-anim pointer-events-none absolute inset-0"
+            style={{
+              borderRadius: `${borderRadius}px`,
+              border: `2.5px solid ${c1}`,
+              boxShadow: `inset 0 0 ${blur}px ${spread}px color-mix(in srgb, ${c1} ${Math.round(strength * 55)}%, transparent)`,
+              opacity: strength,
+              animation: 'zb-preview-breathe 2.0s ease-in-out infinite',
+            }}
+          />
+        </div>
+      )
+    }
+
+    // Rotating GPU beam styles: `md`, `sm`, `orbit`, `aura`
+    const padPx = style === 'sm' ? 2 : style === 'aura' ? 2.5 : 3
+    const spinDur = style === 'orbit' ? '2.0s' : style === 'aura' ? '5.2s' : style === 'sm' ? '2.5s' : '3.0s'
+    const conicBg =
+      style === 'orbit'
+        ? `conic-gradient(from 0deg, transparent 0deg, ${c1} 34deg, ${c3} 58deg, transparent 92deg, transparent 180deg, ${c2} 214deg, ${c3} 238deg, transparent 272deg, transparent 360deg)`
+        : `conic-gradient(from 0deg, ${c1} 0deg, ${c2} 72deg, ${c3} 144deg, ${c1} 216deg, ${c2} 288deg, ${c1} 360deg)`
+
     return (
       <div
-        className="relative w-full p-[2px]"
+        className="relative w-full"
         style={{
-          borderRadius: `${borderRadius + 2}px`,
-          background: `linear-gradient(135deg, ${c1}, ${c2}, ${c1})`,
-          boxShadow: `0 0 ${Math.round(18 + strength * 22)}px color-mix(in srgb, ${c1} ${Math.round(strength * 55)}%, transparent), inset 0 0 ${Math.round(14 + strength * 16)}px color-mix(in srgb, ${c2} ${Math.round(strength * 45)}%, transparent)`,
+          borderRadius: `${borderRadius + padPx}px`,
+          padding: `${padPx}px`,
+          boxShadow:
+            style === 'aura'
+              ? `0 0 ${Math.round(18 + strength * 24)}px color-mix(in srgb, ${c1} ${Math.round(strength * 58)}%, transparent)`
+              : `0 0 ${Math.round(10 + strength * 14)}px color-mix(in srgb, ${c1} ${Math.round(strength * 32)}%, transparent)`,
         }}
       >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 overflow-hidden"
+          style={{ borderRadius: `${borderRadius + padPx}px`, opacity: strength }}
+        >
+          <div
+            className="zb-preview-anim absolute left-1/2 top-1/2 h-[220%] w-[220%]"
+            style={{
+              background: conicBg,
+              animation: `zb-preview-spin ${spinDur} linear infinite`,
+            }}
+          />
+        </div>
         <div
           className="relative w-full overflow-hidden"
           style={{ borderRadius: `${borderRadius}px` }}
         >
           {children}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 animate-pulse"
-            style={{
-              borderRadius: `${borderRadius}px`,
-              boxShadow: `inset 0 0 ${Math.round(20 + strength * 24)}px ${Math.round(2 + strength * 4)}px color-mix(in srgb, ${c1} ${Math.round(strength * 45)}%, transparent)`,
-            }}
-          />
+          {style === 'aura' && (
+            <div
+              aria-hidden="true"
+              className="zb-preview-anim pointer-events-none absolute inset-0"
+              style={{
+                borderRadius: `${borderRadius}px`,
+                boxShadow: `inset 0 0 ${Math.round(22 + strength * 26)}px ${Math.round(3 + strength * 5)}px color-mix(in srgb, ${c1} ${Math.round(strength * 52)}%, transparent)`,
+                animation: 'zb-preview-breathe 3.0s ease-in-out infinite',
+              }}
+            />
+          )}
         </div>
       </div>
     )
   }
 
-  const size = resolveBeamSize(overlay.beam_style)
-  const { variant, isThemeAccent } = resolveBeamColor(overlay.beam_color_variant)
+  const size = resolveBeamSize(style)
+  const variant = resolveBeamColor(colorKey)
 
   return (
     <BorderBeam
+      key={`${size}-${variant}-${themeMode}-${strength.toFixed(2)}`}
       size={size}
       colorVariant={variant}
       strength={strength}
       active={isOn}
       theme={themeMode}
       borderRadius={borderRadius}
-      staticColors={isThemeAccent}
       className="block w-full"
     >
       {children}

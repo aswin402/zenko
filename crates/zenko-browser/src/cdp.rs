@@ -463,6 +463,8 @@ pub struct CdpBackend {
     block_images: bool,
     block_trackers: bool,
     isolated_contexts: HashMap<String, String>,
+    overlay_payload: Option<Value>,
+    overlay_script_id: Option<String>,
 }
 
 impl CdpBackend {
@@ -671,6 +673,8 @@ impl CdpBackend {
             block_images: spec.block_images,
             block_trackers: spec.block_trackers,
             isolated_contexts: HashMap::new(),
+            overlay_payload: None,
+            overlay_script_id: None,
         };
 
         let tabs = backend.list_tabs().await?;
@@ -751,6 +755,10 @@ impl CdpBackend {
                 8,
             )
             .await;
+        self.overlay_script_id = None;
+        if let Some(payload) = self.overlay_payload.clone() {
+            let _ = self.install_overlay_document_script(&payload).await;
+        }
         if self.mode == BrowserDisplayMode::Headless {
             let _ = self
                 .set_viewport(self.viewport_width, self.viewport_height)
@@ -769,6 +777,34 @@ impl CdpBackend {
                 timeout_secs,
             )
             .await
+    }
+
+    async fn install_overlay_document_script(&mut self, overlay: &Value) -> Result<()> {
+        if let Some(prev_id) = self.overlay_script_id.take() {
+            let _ = self
+                .call_active(
+                    "Page.removeScriptToEvaluateOnNewDocument",
+                    json!({"identifier": prev_id}),
+                    5,
+                )
+                .await;
+        }
+        let cfg_json = serde_json::to_string(overlay)?;
+        let src = format!(
+            "(() => {{ try {{ const cfg = {cfg_json}; window.__zbrowser_pending_overlay = cfg; const apply = () => {{ try {{ if (window.__zbrowser && window.__zbrowser.configureOverlay) window.__zbrowser.configureOverlay(cfg); }} catch (_) {{}} }}; if (document.documentElement) apply(); document.addEventListener('DOMContentLoaded', apply, {{ once: true }}); window.addEventListener('load', apply, {{ once: true }}); }} catch (_) {{}} }})();"
+        );
+        if let Ok(res) = self
+            .call_active(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({"source": src}),
+                6,
+            )
+            .await
+            && let Some(id) = res.get("identifier").and_then(Value::as_str)
+        {
+            self.overlay_script_id = Some(id.to_string());
+        }
+        Ok(())
     }
 
     async fn ensure_bridge_installed(&self) -> Result<()> {
@@ -1894,6 +1930,11 @@ impl BrowserBackend for CdpBackend {
             }
         }
         Ok(())
+    }
+
+    async fn set_overlay(&mut self, overlay: &Value) -> Result<()> {
+        self.overlay_payload = Some(overlay.clone());
+        self.install_overlay_document_script(overlay).await
     }
 }
 

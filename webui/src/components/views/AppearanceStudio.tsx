@@ -671,10 +671,18 @@ export function AppearanceStudio({
             max={ctrl.max ?? 24}
             step={step}
             value={numVal}
-            format={(v) => `${Number.isInteger(step) ? Math.round(v) : v.toFixed(1)}${ctrl.unit}`}
+            format={(v) =>
+              `${Number.isInteger(step) ? Math.round(v) : step < 0.1 ? v.toFixed(2) : v.toFixed(1)}${ctrl.unit}`
+            }
             onValueChange={(v) =>
               onPatchUi((draft) =>
-                setByPath(draft, ctrl.path, Number.isInteger(step) ? Math.round(v) : Number(v.toFixed(1))),
+                setByPath(
+                  draft,
+                  ctrl.path,
+                  Number.isInteger(step)
+                    ? Math.round(v)
+                    : Number(v.toFixed(step < 0.1 ? 2 : 1)),
+                ),
               )
             }
             className="border border-[var(--border)] bg-[var(--surface)]"

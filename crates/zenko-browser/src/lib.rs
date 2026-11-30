@@ -734,6 +734,11 @@ impl BrowserManager {
                     | BrowserBackendKind::Auto => Box::new(CdpBackend::launch(spec).await?),
                 };
 
+                if mode == BrowserDisplayMode::Gui {
+                    let overlay_val = Self::overlay_payload(&cfg, &theme, true);
+                    let _ = backend.set_overlay(&overlay_val).await;
+                }
+
                 if let Some(u) = initial_url.map(str::trim).filter(|s| !s.is_empty()) {
                     backend.navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS).await?;
                 } else if let Some(first) = carry_urls.first() {
@@ -749,10 +754,11 @@ impl BrowserManager {
                     let _ = backend.set_overlay(&overlay_val).await;
                     let overlay_json =
                         serde_json::to_string(&overlay_val).unwrap_or_else(|_| "{}".into());
+                    // Must be a single JS expression (IIFE) because `zenko-webkit` wraps in `return await (<expr>);`.
                     let _ = backend
                         .eval_bridge(
                             &format!(
-                                "window.__zbrowser && window.__zbrowser.configureOverlay && window.__zbrowser.configureOverlay({overlay_json}); window.__zbrowser && window.__zbrowser.showBanner(true, 'Live')"
+                                "(() => {{ if (window.__zbrowser) {{ window.__zbrowser.configureOverlay({overlay_json}); window.__zbrowser.showBanner(true, 'Live'); }} return true; }})()"
                             ),
                             4,
                         )
@@ -777,6 +783,8 @@ impl BrowserManager {
                         .await?;
                     active.last_action = Some(format!("navigate {u}"));
                 }
+                let theme = self.current_theme();
+                Self::sync_overlay_locked(active, &cfg, &theme).await;
             }
         }
 
@@ -3660,9 +3668,10 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
             ..BrowserConfig::default()
         };
         bcfg.overlay.beam_style = "aura".into();
+        bcfg.overlay.cursor_style = "bibata_modern_ice".into();
         let cfg = Arc::new(RwLock::new(bcfg));
         let vault = Arc::new(SecretVault::open(tmp.join("vault.enc"), tmp.join("vault.key")));
-        let mgr = BrowserManager::new_with_hub(tmp.clone(), tmp.clone(), cfg, vault);
+        let mgr = BrowserManager::new_with_hub(tmp.clone(), tmp.clone(), cfg.clone(), vault);
 
         let url = format!("http://127.0.0.1:{port}/");
         let _ = mgr
@@ -3677,15 +3686,35 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
             .await
             .expect("open gui webkit");
 
-        // 1. Verify overlay (Border Beam/Aura + Bibata Cursor + Floating Menu) mounted cleanly under TrustedHTML CSP!
-        let overlay_ok = mgr
+        // 1. Verify overlay (Border Beam/Aura + Bibata Cursor + Floating Menu) mounted cleanly under TrustedHTML CSP
+        //    AND applied customized `aura` + `bibata_modern_ice` immediately on `open()` (no SyntaxError!).
+        let overlay_check = mgr
             .eval_js(
-                "Boolean(document.getElementById('__zbrowser_overlay_host') && document.getElementById('__zbrowser_overlay_host').shadowRoot && document.getElementById('__zbrowser_overlay_host').shadowRoot.querySelector('.zb-cursor-svg svg'))",
+                "(() => { const h = document.getElementById('__zbrowser_overlay_host'); const sr = h && h.shadowRoot; const css = sr && sr.querySelector('style') ? sr.querySelector('style').textContent : ''; const ov = window.__zbrowser && window.__zbrowser.configureOverlay ? window.__zbrowser.configureOverlay({}).overlay : {}; return { svg: Boolean(sr && sr.querySelector('.zb-cursor-svg svg')), hasBoxSizing: css.includes('box-sizing:border-box'), hasAura: css.includes('zb-aura-shift'), beamStyle: ov.beam_style, cursorStyle: ov.cursor_style }; })()",
                 None,
             )
             .await
             .expect("check overlay");
-        assert_eq!(overlay_ok, json!(true), "overlay + Bibata SVG must mount under strict TrustedHTML CSP");
+        assert_eq!(overlay_check["svg"], json!(true), "Bibata SVG must mount under strict TrustedHTML CSP: {overlay_check}");
+        assert_eq!(overlay_check["hasBoxSizing"], json!(true), "overlay CSS must use border-box: {overlay_check}");
+        assert_eq!(overlay_check["hasAura"], json!(true), "aura style must apply on open(): {overlay_check}");
+        assert_eq!(overlay_check["beamStyle"], json!("aura"));
+        assert_eq!(overlay_check["cursorStyle"], json!("bibata_modern_ice"));
+
+        // 1b. Verify live customization switch to `corners` updates the Shadow DOM CSS immediately!
+        if let Ok(mut w) = cfg.write() {
+            w.overlay.beam_style = "corners".into();
+        }
+        mgr.sync_overlay().await;
+        let corners_check = mgr
+            .eval_js(
+                "(() => { const h = document.getElementById('__zbrowser_overlay_host'); const css = h && h.shadowRoot && h.shadowRoot.querySelector('style') ? h.shadowRoot.querySelector('style').textContent : ''; const ov = window.__zbrowser.configureOverlay({}).overlay; return { hasCorners: css.includes('left top/42px 3.5px'), beamStyle: ov.beam_style }; })()",
+                None,
+            )
+            .await
+            .expect("check corners");
+        assert_eq!(corners_check["hasCorners"], json!(true), "live switch to corners must update Shadow DOM CSS: {corners_check}");
+        assert_eq!(corners_check["beamStyle"], json!("corners"));
 
         // 2. Verify fill_form + type + Enter NEVER throw TrustedHTML!
         let fill = mgr

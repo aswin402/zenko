@@ -1,5 +1,5 @@
 (() => {
-  if (window.__zbrowser && window.__zbrowser.__v === 7) return;
+  if (window.__zbrowser && window.__zbrowser.__v === 8) return;
 
   const MAX_RING = 60;
   const NOISE_TOKENS = [
@@ -780,7 +780,7 @@
     const v = String(overlayState.beam_color_variant || 'theme_accent').toLowerCase();
     if (v !== 'theme_accent' && BEAM_PALETTES[v]) return BEAM_PALETTES[v];
     const ac = (overlayState.theme && overlayState.theme.accent) || '#ea5829';
-    return [ac, '#ffffff', ac, ac, '#ffffff', ac];
+    return [ac, ac, '#ffffff', ac, ac, '#ffffff'];
   }
 
   // GPU-composited Shadow DOM CSS (ZERO @property rules — rotates via transform:rotate so
@@ -807,63 +807,67 @@
           : 'bottom:14px;left:50%;transform:translateX(-50%);';
 
     const spinGrad = style === 'orbit'
-      ? 'conic-gradient(from 0deg, transparent 0deg, ' + cols[0] + ' 32deg, ' + cols[1] + ' 54deg, transparent 88deg, transparent 180deg, ' + cols[2] + ' 212deg, ' + cols[3] + ' 234deg, transparent 268deg, transparent 360deg)'
+      ? 'conic-gradient(from 0deg, transparent 0deg, ' + cols[0] + ' 34deg, ' + cols[1] + ' 58deg, transparent 92deg, transparent 180deg, ' + cols[2] + ' 214deg, ' + cols[3] + ' 238deg, transparent 272deg, transparent 360deg)'
       : 'conic-gradient(from 0deg, ' + cols[0] + ' 0deg, ' + cols[1] + ' 58deg, ' + cols[2] + ' 118deg, ' + cols[3] + ' 180deg, ' + cols[4] + ' 242deg, ' + cols[5] + ' 302deg, ' + cols[0] + ' 360deg)';
-    const bw = style === 'sm' ? '2px' : style === 'aura' ? '3px' : style === 'orbit' ? '3px' : '3.5px';
-    const spinDur = style === 'orbit' ? '2.1s' : style === 'aura' ? '5.5s' : style === 'sm' ? '2.6s' : '3.0s';
+    const bw = style === 'sm' ? '2.5px' : style === 'aura' ? '3px' : style === 'orbit' ? '3.5px' : '4px';
+    const spinDur = style === 'orbit' ? '2.0s' : style === 'aura' ? '5.2s' : style === 'sm' ? '2.6s' : '3.0s';
 
     let beamRules = '';
     if (style === 'md' || style === 'sm' || style === 'orbit' || style === 'aura') {
-      const auraBlur = style === 'aura' ? '28px' : style === 'sm' ? '10px' : '18px';
-      const auraSpread = style === 'aura' ? '6px' : style === 'sm' ? '1px' : '3px';
-      const auraOp = style === 'aura' ? (strength * 0.85).toFixed(2) : (strength * 0.48).toFixed(2);
-      const auraEdgeOp = style === 'aura' ? (strength * 0.42).toFixed(2) : (strength * 0.2).toFixed(2);
+      const auraBlur = style === 'aura' ? '34px' : style === 'sm' ? '10px' : '18px';
+      const auraSpread = style === 'aura' ? '8px' : style === 'sm' ? '1px' : '3px';
+      const auraOp = style === 'aura' ? (strength * 0.92).toFixed(2) : (strength * 0.48).toFixed(2);
+      const auraEdgeOp = style === 'aura' ? (strength * 0.56).toFixed(2) : (strength * 0.2).toFixed(2);
       beamRules = ''
-        + '.zb-beam-ring { position:fixed; inset:0; padding:' + bw + '; overflow:hidden;'
-        + ' -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);'
-        + ' -webkit-mask-composite: xor; mask-composite: exclude; }\n'
+        + '.zb-beam-ring { box-sizing:border-box; position:fixed; inset:0; padding:' + bw + '; overflow:hidden;'
+        + ' -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0) border-box;'
+        + ' -webkit-mask-clip: content-box, border-box; -webkit-mask-origin: content-box, border-box;'
+        + ' -webkit-mask-composite: xor;'
+        + ' mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0) border-box;'
+        + ' mask-clip: content-box, border-box; mask-origin: content-box, border-box;'
+        + ' mask-composite: exclude; }\n'
         + '.zb-beam-spinner { position:absolute; left:50%; top:50%; width:220vmax; height:220vmax;'
         + ' background:' + spinGrad + '; will-change:transform;'
         + ' animation: zb-spin-tf ' + spinDur + ' linear infinite; }\n'
-        + '.zb-beam-aura { position:fixed; inset:0; pointer-events:none;'
-        + ' box-shadow: inset 0 0 ' + auraBlur + ' ' + auraSpread + ' ' + cols[0] + ', inset 0 0 8px 1px ' + cols[1] + ';'
-        + ' opacity:' + auraOp + '; animation: zb-breathe 3.2s ease-in-out infinite; }\n'
+        + '.zb-beam-aura { box-sizing:border-box; position:fixed; inset:0; pointer-events:none;'
+        + ' box-shadow: inset 0 0 ' + auraBlur + ' ' + auraSpread + ' ' + cols[0] + ', inset 0 0 10px 2px ' + cols[1] + ';'
+        + ' opacity:' + auraOp + '; animation: zb-breathe 3.0s ease-in-out infinite; }\n'
         + (style === 'aura'
           ? '.zb-beam-aura::before { content:""; position:fixed; inset:-4px; pointer-events:none;'
-            + ' background: radial-gradient(ellipse 46% 14% at 50% 0%, ' + cols[0] + ', transparent 72%),'
-            + ' radial-gradient(ellipse 46% 14% at 50% 100%, ' + cols[2] + ', transparent 72%),'
-            + ' radial-gradient(ellipse 12% 46% at 0% 50%, ' + cols[1] + ', transparent 72%),'
-            + ' radial-gradient(ellipse 12% 46% at 100% 50%, ' + cols[4] + ', transparent 72%);'
-            + ' opacity:' + auraEdgeOp + '; animation: zb-aura-shift 4.4s ease-in-out infinite; }\n'
+            + ' background: radial-gradient(ellipse 52% 16% at 50% 0%, ' + cols[0] + ', transparent 74%),'
+            + ' radial-gradient(ellipse 52% 16% at 50% 100%, ' + cols[2] + ', transparent 74%),'
+            + ' radial-gradient(ellipse 14% 52% at 0% 50%, ' + cols[1] + ', transparent 74%),'
+            + ' radial-gradient(ellipse 14% 52% at 100% 50%, ' + cols[4] + ', transparent 74%);'
+            + ' opacity:' + auraEdgeOp + '; animation: zb-aura-shift 4.2s ease-in-out infinite; }\n'
           : '');
     } else if (style === 'line') {
       beamRules = ''
-        + '.zb-beam-ring { position:fixed; left:0; right:0; bottom:0; height:4px; overflow:hidden; }\n'
+        + '.zb-beam-ring { box-sizing:border-box; position:fixed; left:0; right:0; bottom:0; height:4px; overflow:hidden; }\n'
         + '.zb-beam-spinner { position:absolute; inset:0; width:200%; left:-50%;'
         + ' background:linear-gradient(90deg, transparent 0%, ' + cols[0] + ' 20%, ' + cols[1] + ' 50%, ' + cols[2] + ' 80%, transparent 100%);'
-        + ' animation:zb-slide-x 2.2s linear infinite; }\n'
-        + '.zb-beam-aura { position:fixed; left:0; right:0; bottom:0; height:22px; pointer-events:none;'
-        + ' background:linear-gradient(to top, ' + cols[0] + ', transparent); opacity:' + (strength * 0.45).toFixed(2) + '; animation:zb-breathe 2.4s ease-in-out infinite; }\n';
+        + ' animation:zb-slide-x 2.0s linear infinite; }\n'
+        + '.zb-beam-aura { box-sizing:border-box; position:fixed; left:0; right:0; bottom:0; height:26px; pointer-events:none;'
+        + ' background:linear-gradient(to top, ' + cols[0] + ', transparent); opacity:' + (strength * 0.5).toFixed(2) + '; animation:zb-breathe 2.4s ease-in-out infinite; }\n';
     } else if (style === 'pulse-inner' || style === 'pulse-outside') {
-      const blur = style === 'pulse-outside' ? '38px' : '24px';
-      const spread = style === 'pulse-outside' ? '9px' : '4px';
+      const blur = style === 'pulse-outside' ? '40px' : '26px';
+      const spread = style === 'pulse-outside' ? '10px' : '5px';
       beamRules = ''
-        + '.zb-beam-ring { position:fixed; inset:0; border:3px solid ' + cols[0] + '; box-shadow:inset 0 0 ' + blur + ' ' + spread + ' ' + cols[0] + ', inset 0 0 12px 1px ' + cols[1] + ';'
-        + ' animation:zb-breathe 2.2s ease-in-out infinite; }\n'
+        + '.zb-beam-ring { box-sizing:border-box; position:fixed; inset:0; border:3.5px solid ' + cols[0] + '; box-shadow:inset 0 0 ' + blur + ' ' + spread + ' ' + cols[0] + ', inset 0 0 12px 2px ' + cols[1] + ';'
+        + ' animation:zb-breathe 2.1s ease-in-out infinite; }\n'
         + '.zb-beam-spinner { display:none; }\n'
         + '.zb-beam-aura { display:none; }\n';
     } else if (style === 'corners') {
       beamRules = ''
-        + '.zb-beam-ring { position:fixed; inset:6px; background:'
-        + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') left top/32px 3px no-repeat,'
-        + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') left top/3px 32px no-repeat,'
-        + 'linear-gradient(' + cols[1] + ',' + cols[1] + ') right top/32px 3px no-repeat,'
-        + 'linear-gradient(' + cols[1] + ',' + cols[1] + ') right top/3px 32px no-repeat,'
-        + 'linear-gradient(' + cols[2] + ',' + cols[2] + ') left bottom/32px 3px no-repeat,'
-        + 'linear-gradient(' + cols[2] + ',' + cols[2] + ') left bottom/3px 32px no-repeat,'
-        + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') right bottom/32px 3px no-repeat,'
-        + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') right bottom/3px 32px no-repeat;'
-        + ' filter:drop-shadow(0 0 8px ' + cols[0] + '); animation:zb-breathe 2s ease-in-out infinite; }\n'
+        + '.zb-beam-ring { box-sizing:border-box; position:fixed; inset:8px; background:'
+        + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') left top/42px 3.5px no-repeat,'
+        + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') left top/3.5px 42px no-repeat,'
+        + 'linear-gradient(' + cols[1] + ',' + cols[1] + ') right top/42px 3.5px no-repeat,'
+        + 'linear-gradient(' + cols[1] + ',' + cols[1] + ') right top/3.5px 42px no-repeat,'
+        + 'linear-gradient(' + cols[2] + ',' + cols[2] + ') left bottom/42px 3.5px no-repeat,'
+        + 'linear-gradient(' + cols[2] + ',' + cols[2] + ') left bottom/3.5px 42px no-repeat,'
+        + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') right bottom/42px 3.5px no-repeat,'
+        + 'linear-gradient(' + cols[0] + ',' + cols[0] + ') right bottom/3.5px 42px no-repeat;'
+        + ' filter:drop-shadow(0 0 10px ' + cols[0] + '); animation:zb-breathe 1.9s ease-in-out infinite; }\n'
         + '.zb-beam-spinner { display:none; }\n'
         + '.zb-beam-aura { display:none; }\n';
     }
@@ -871,12 +875,12 @@
     return ''
       + '@keyframes zb-spin-tf { from { transform: translate(-50%,-50%) rotate(0deg); } to { transform: translate(-50%,-50%) rotate(360deg); } }\n'
       + '@keyframes zb-slide-x { 0% { transform: translateX(-25%); } 100% { transform: translateX(25%); } }\n'
-      + '@keyframes zb-breathe { 0%,100% { opacity: ' + (strength * 0.42).toFixed(2) + '; } 50% { opacity: ' + strength.toFixed(2) + '; } }\n'
+      + '@keyframes zb-breathe { 0%,100% { opacity: ' + (strength * 0.45).toFixed(2) + '; } 50% { opacity: ' + strength.toFixed(2) + '; } }\n'
       + '@keyframes zb-aura-shift { 0%,100% { transform: scale(1); filter: hue-rotate(0deg); } 50% { transform: scale(1.015); filter: hue-rotate(14deg); } }\n'
       + '@keyframes zb-ripple { 0% { transform: translate(-50%,-50%) scale(0.25); opacity: 0.92; } 100% { transform: translate(-50%,-50%) scale(2.6); opacity: 0; } }\n'
       + '@keyframes zb-dot { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }\n'
-      + '.zb-root { position:fixed; inset:0; pointer-events:none; z-index:2147483646; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; }\n'
-      + '.zb-beam { position:fixed; inset:0; pointer-events:none; opacity:' + (beamActive ? strength.toFixed(2) : '0') + '; transition:opacity 240ms ease; }\n'
+      + '.zb-root { box-sizing:border-box; position:fixed; inset:0; pointer-events:none; z-index:2147483646; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; }\n'
+      + '.zb-beam { box-sizing:border-box; position:fixed; inset:0; pointer-events:none; opacity:' + (beamActive ? strength.toFixed(2) : '0') + '; transition:opacity 240ms ease; }\n'
       + beamRules
       + '.zb-cursor-wrap { position:fixed; left:-4px; top:-3px; pointer-events:none; will-change:transform; transition:transform 260ms cubic-bezier(0.22,1,0.36,1), opacity 220ms ease; opacity:0; z-index:2147483647; }\n'
       + '.zb-cursor-wrap.visible { opacity:1; }\n'
@@ -2521,7 +2525,7 @@
   }
 
   window.__zbrowser = {
-    __v: 7,
+    __v: 8,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,
@@ -2565,4 +2569,10 @@
       human_takeover: Boolean(overlayState.paused),
     }),
   };
+
+  if (window.__zbrowser_pending_overlay && typeof window.__zbrowser_pending_overlay === 'object') {
+    try {
+      configureOverlay(window.__zbrowser_pending_overlay);
+    } catch (_) {}
+  }
 })();
