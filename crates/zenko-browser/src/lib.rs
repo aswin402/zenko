@@ -2040,6 +2040,46 @@ pub fn measure_process_tree_rss_mb(_root_pid: u32) -> Option<u64> {
     None
 }
 
+const HEADLESS_AUTO_PRIORITY: &[BrowserBackendKind] = &[
+    BrowserBackendKind::Moli,
+    BrowserBackendKind::Obscura,
+    BrowserBackendKind::Lightpanda,
+    BrowserBackendKind::Cdp,
+    BrowserBackendKind::Webkit,
+];
+
+const VISUAL_AUTO_PRIORITY: &[BrowserBackendKind] = &[
+    BrowserBackendKind::Cdp,
+    BrowserBackendKind::Webkit,
+];
+
+fn is_backend_available(
+    kind: BrowserBackendKind,
+    mode: BrowserDisplayMode,
+    cfg: &BrowserConfig,
+) -> bool {
+    match kind {
+        BrowserBackendKind::Moli => discover_moli_binary().is_some(),
+        BrowserBackendKind::Obscura => discover_obscura_binary().is_some(),
+        BrowserBackendKind::Lightpanda => discover_lightpanda_binary().is_some(),
+        BrowserBackendKind::Cdp => discover_chromium_binary(&cfg.binary_path, mode).is_some(),
+        BrowserBackendKind::Webkit => discover_webkit_sidecar().is_some() && is_webkit_lib_installed(),
+        BrowserBackendKind::Auto => false,
+    }
+}
+
+fn select_first_available(
+    priority: &[BrowserBackendKind],
+    mode: BrowserDisplayMode,
+    cfg: &BrowserConfig,
+) -> BrowserBackendKind {
+    priority
+        .iter()
+        .copied()
+        .find(|&kind| is_backend_available(kind, mode, cfg))
+        .unwrap_or(BrowserBackendKind::Cdp)
+}
+
 fn resolve_effective_backend(
     requested: BrowserBackendKind,
     mode: BrowserDisplayMode,
@@ -2048,81 +2088,31 @@ fn resolve_effective_backend(
     if mode == BrowserDisplayMode::Attach || !cfg.cdp_url.trim().is_empty() {
         return BrowserBackendKind::Cdp;
     }
-    match requested {
-        BrowserBackendKind::Moli => match mode {
-            BrowserDisplayMode::Headless => BrowserBackendKind::Moli,
-            BrowserDisplayMode::Gui | BrowserDisplayMode::Attach => {
-                if discover_chromium_binary(&cfg.binary_path, mode).is_some() {
-                    BrowserBackendKind::Cdp
-                } else if discover_webkit_sidecar().is_some() && is_webkit_lib_installed() {
-                    BrowserBackendKind::Webkit
-                } else {
-                    BrowserBackendKind::Cdp
-                }
-            }
-        },
-        BrowserBackendKind::Obscura => match mode {
-            BrowserDisplayMode::Headless => BrowserBackendKind::Obscura,
-            BrowserDisplayMode::Gui | BrowserDisplayMode::Attach => {
-                if discover_chromium_binary(&cfg.binary_path, mode).is_some() {
-                    BrowserBackendKind::Cdp
-                } else if discover_webkit_sidecar().is_some() && is_webkit_lib_installed() {
-                    BrowserBackendKind::Webkit
-                } else {
-                    BrowserBackendKind::Cdp
-                }
-            }
-        },
-        BrowserBackendKind::Lightpanda => match mode {
-            BrowserDisplayMode::Headless => BrowserBackendKind::Lightpanda,
-            BrowserDisplayMode::Gui | BrowserDisplayMode::Attach => {
-                if discover_chromium_binary(&cfg.binary_path, mode).is_some() {
-                    BrowserBackendKind::Cdp
-                } else if discover_webkit_sidecar().is_some() && is_webkit_lib_installed() {
-                    BrowserBackendKind::Webkit
-                } else {
-                    BrowserBackendKind::Cdp
-                }
-            }
-        },
-        BrowserBackendKind::Webkit => BrowserBackendKind::Webkit,
-        BrowserBackendKind::Cdp => BrowserBackendKind::Cdp,
-        BrowserBackendKind::Auto => {
-            if mode == BrowserDisplayMode::Headless && discover_moli_binary().is_some() {
-                BrowserBackendKind::Moli
-            } else if mode == BrowserDisplayMode::Headless && discover_obscura_binary().is_some() {
-                BrowserBackendKind::Obscura
-            } else if mode == BrowserDisplayMode::Headless
-                && discover_lightpanda_binary().is_some()
-            {
-                BrowserBackendKind::Lightpanda
-            } else if discover_chromium_binary(&cfg.binary_path, mode).is_some() {
-                BrowserBackendKind::Cdp
-            } else if discover_webkit_sidecar().is_some() && is_webkit_lib_installed() {
-                BrowserBackendKind::Webkit
-            } else {
-                BrowserBackendKind::Cdp
-            }
+    match (requested, mode) {
+        (
+            BrowserBackendKind::Moli | BrowserBackendKind::Obscura | BrowserBackendKind::Lightpanda,
+            BrowserDisplayMode::Headless,
+        ) => requested,
+        (
+            BrowserBackendKind::Moli | BrowserBackendKind::Obscura | BrowserBackendKind::Lightpanda,
+            BrowserDisplayMode::Gui | BrowserDisplayMode::Attach,
+        ) => select_first_available(VISUAL_AUTO_PRIORITY, mode, cfg),
+        (BrowserBackendKind::Webkit, _) => BrowserBackendKind::Webkit,
+        (BrowserBackendKind::Cdp, _) => BrowserBackendKind::Cdp,
+        (BrowserBackendKind::Auto, BrowserDisplayMode::Headless) => {
+            select_first_available(HEADLESS_AUTO_PRIORITY, mode, cfg)
+        }
+        (BrowserBackendKind::Auto, BrowserDisplayMode::Gui | BrowserDisplayMode::Attach) => {
+            select_first_available(VISUAL_AUTO_PRIORITY, mode, cfg)
         }
     }
 }
 
 fn is_navigation_context_error(err: &ZenkoError) -> bool {
     let lower = err.to_string().to_ascii_lowercase();
-    [
-        "navigated or closed",
-        "execution context was destroyed",
-        "cannot find context with specified id",
-        "context with specified id",
-        "frame load interrupted",
-        "javascript evaluation was cancelled",
-        "evaluation was canceled",
-        "completion handler",
-        "no longer reachable",
-        "cancelled",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
+    zenko_core::ZBROWSER_NAV_CONTEXT_ERROR_MARKERS
+        .iter()
+        .any(|needle| lower.contains(needle))
 }
 
 #[cfg(test)]

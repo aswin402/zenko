@@ -6,7 +6,10 @@ use crate::zcrawl::dom::{DomTree, looks_hashed_token};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use zenko_core::{
-    ZCRAWL_ADAPTIVE_MAX_CANDIDATES, ZCRAWL_ADAPTIVE_STABLE_ATTRS, ZCRAWL_KV_ADAPTIVE_PREFIX,
+    ZCRAWL_ADAPTIVE_MAX_CANDIDATES, ZCRAWL_ADAPTIVE_PEER_BAND, ZCRAWL_ADAPTIVE_STABLE_ATTRS,
+    ZCRAWL_ADAPTIVE_WEIGHT_ATTRS, ZCRAWL_ADAPTIVE_WEIGHT_CLASSES, ZCRAWL_ADAPTIVE_WEIGHT_PARENT,
+    ZCRAWL_ADAPTIVE_WEIGHT_PATH, ZCRAWL_ADAPTIVE_WEIGHT_SIBLINGS, ZCRAWL_ADAPTIVE_WEIGHT_TAG,
+    ZCRAWL_ADAPTIVE_WEIGHT_TEXT, ZCRAWL_KV_ADAPTIVE_PREFIX,
 };
 use zenko_memory::SqliteStore;
 use zenko_memory::algorithms::tokenize_terms;
@@ -137,12 +140,12 @@ pub fn similarity_score(fp: &ElementFingerprint, dom: &DomTree, candidate_id: us
     let mut active_weight = 0.0f32;
 
     // 1. Tag similarity (exact = 1.0, same semantic family = 0.45)
-    active_weight += 0.18;
-    weighted_sum += 0.18 * tag_similarity(&fp.tag, &cand.tag);
+    active_weight += ZCRAWL_ADAPTIVE_WEIGHT_TAG;
+    weighted_sum += ZCRAWL_ADAPTIVE_WEIGHT_TAG * tag_similarity(&fp.tag, &cand.tag);
 
     // 2. Stable ID & semantic attributes (`role`, `itemprop`, `data-testid`, `aria-label`, etc.)
     if fp.id.is_some() || !fp.stable_attrs.is_empty() {
-        active_weight += 0.24;
+        active_weight += ZCRAWL_ADAPTIVE_WEIGHT_ATTRS;
         let mut hits = 0.0f32;
         let mut total = 0.0f32;
         if let Some(ref saved_id) = fp.id {
@@ -154,27 +157,26 @@ pub fn similarity_score(fp: &ElementFingerprint, dom: &DomTree, candidate_id: us
         for (k, v) in &fp.stable_attrs {
             total += 1.0;
             if let Some(cv) = cand.attrs.get(k) {
-                if cv == v {
-                    hits += 1.0;
-                } else {
-                    hits += 0.35 * char_bigram_dice(v, cv);
-                }
+                hits += match cv == v {
+                    true => 1.0,
+                    false => 0.35 * char_bigram_dice(v, cv),
+                };
             }
         }
-        weighted_sum += 0.24 * (hits / total.max(1.0));
+        weighted_sum += ZCRAWL_ADAPTIVE_WEIGHT_ATTRS * (hits / total.max(1.0));
     }
 
     // 3. Stable CSS classes Jaccard + partial stem overlap
     if !fp.classes.is_empty() {
-        active_weight += 0.14;
+        active_weight += ZCRAWL_ADAPTIVE_WEIGHT_CLASSES;
         let cand_classes = filter_stable_classes(&cand.classes);
         let jacc = string_slice_jaccard(&fp.classes, &cand_classes);
-        weighted_sum += 0.14 * jacc;
+        weighted_sum += ZCRAWL_ADAPTIVE_WEIGHT_CLASSES * jacc;
     }
 
     // 4. Parent & grandparent context
     if fp.parent_tag.is_some() {
-        active_weight += 0.18;
+        active_weight += ZCRAWL_ADAPTIVE_WEIGHT_PARENT;
         let cand_parent = cand.parent.and_then(|p| dom.node(p)).filter(|n| n.is_element());
         let mut ctx_score = 0.0f32;
         let mut ctx_parts = 0.0f32;
@@ -201,12 +203,12 @@ pub fn similarity_score(fp: &ElementFingerprint, dom: &DomTree, candidate_id: us
                 ctx_score += 0.6 * tag_similarity(gtag, &cg.tag);
             }
         }
-        weighted_sum += 0.18 * (ctx_score / ctx_parts.max(1.0));
+        weighted_sum += ZCRAWL_ADAPTIVE_WEIGHT_PARENT * (ctx_score / ctx_parts.max(1.0));
     }
 
     // 5. Sibling neighborhood (`prev` / `next` element tags; symmetric for repeating same-tag lists)
     if fp.prev_sibling_tag.is_some() || fp.next_sibling_tag.is_some() {
-        active_weight += 0.10;
+        active_weight += ZCRAWL_ADAPTIVE_WEIGHT_SIBLINGS;
         let cand_prev = dom
             .prev_element_sibling(candidate_id)
             .and_then(|id| dom.node(id))
@@ -240,12 +242,12 @@ pub fn similarity_score(fp: &ElementFingerprint, dom: &DomTree, candidate_id: us
                 sib_score / sib_parts.max(1.0)
             }
         };
-        weighted_sum += 0.10 * sib_ratio;
+        weighted_sum += ZCRAWL_ADAPTIVE_WEIGHT_SIBLINGS * sib_ratio;
     }
 
     // 6. Ancestor path LCS similarity
     if !fp.path_tags.is_empty() {
-        active_weight += 0.10;
+        active_weight += ZCRAWL_ADAPTIVE_WEIGHT_PATH;
         let mut cand_path = Vec::new();
         let mut cur = cand.parent;
         while let Some(anc) = cur {
@@ -259,12 +261,12 @@ pub fn similarity_score(fp: &ElementFingerprint, dom: &DomTree, candidate_id: us
             cur = an.parent;
         }
         let lcs = path_lcs_ratio(&fp.path_tags, &cand_path);
-        weighted_sum += 0.10 * lcs;
+        weighted_sum += ZCRAWL_ADAPTIVE_WEIGHT_PATH * lcs;
     }
 
     // 7. Text shape + token overlap
     if fp.text_shape != TextShape::Empty {
-        active_weight += 0.08;
+        active_weight += ZCRAWL_ADAPTIVE_WEIGHT_TEXT;
         let cand_text = dom.text_content(candidate_id);
         let cand_shape = classify_text_shape(&cand_text);
         let shape_hit = match cand_shape == fp.text_shape {
@@ -273,7 +275,7 @@ pub fn similarity_score(fp: &ElementFingerprint, dom: &DomTree, candidate_id: us
         };
         let cand_toks: Vec<String> = tokenize_terms(&cand_text).into_iter().take(8).collect();
         let tok_hit = 0.35 * string_slice_jaccard(&fp.text_tokens, &cand_toks);
-        weighted_sum += 0.08 * (shape_hit + tok_hit);
+        weighted_sum += ZCRAWL_ADAPTIVE_WEIGHT_TEXT * (shape_hit + tok_hit);
     }
 
     match active_weight > 0.0 {
@@ -328,7 +330,7 @@ pub fn relocate_all_matching(
     let Some(top_score) = scored.iter().map(|&(_, s)| s).reduce(f32::max) else {
         return Vec::new();
     };
-    let floor = (top_score - 0.12).max(min_score);
+    let floor = (top_score - ZCRAWL_ADAPTIVE_PEER_BAND).max(min_score);
     scored.retain(|&(_, s)| s >= floor);
     scored
         .into_iter()

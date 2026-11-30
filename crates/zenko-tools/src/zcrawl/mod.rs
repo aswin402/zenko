@@ -66,8 +66,10 @@ use zenko_core::{
     ZCRAWL_HARD_MAX_CHARS, ZCRAWL_HARD_MAX_DEPTH, ZCRAWL_HARD_MAX_PAGES,
     ZCRAWL_HIGH_SIGNAL_PATH_TOKENS, ZCRAWL_KV_CHECKPOINT_PREFIX, ZCRAWL_LOW_SIGNAL_PATH_TOKENS,
     ZCRAWL_MAX_CONCURRENCY, ZCRAWL_MIN_CONCURRENCY, ZCRAWL_RENDER_MODES, ZCRAWL_SCHEMA_MAX_RECORDS,
-    ZCRAWL_STRATEGIES, ZSEARCH_CHUNK_MAX_CHARS, ZSEARCH_MAX_PAGE_BYTES, ZSEARCH_PAGE_TIMEOUT_SECS,
-    ZenkoError, sanitize_untrusted_markup, scrub_secrets,
+    ZCRAWL_SCORE_DEPTH_DECAY, ZCRAWL_SCORE_HIGH_SIGNAL_BONUS, ZCRAWL_SCORE_KEYWORD_BOOST,
+    ZCRAWL_SCORE_LOW_SIGNAL_PENALTY, ZCRAWL_STRATEGIES, ZSEARCH_CHUNK_MAX_CHARS,
+    ZSEARCH_MAX_PAGE_BYTES, ZSEARCH_PAGE_TIMEOUT_SECS, ZenkoError, sanitize_untrusted_markup,
+    scrub_secrets,
 };
 use zenko_memory::SqliteStore;
 use zenko_memory::algorithms::tokenize_terms;
@@ -587,30 +589,28 @@ pub(crate) fn score_crawl_candidate(
 
     let mut score = 1.0f32;
     if !keywords.is_empty() {
-        let mut hits = 0usize;
-        for kw in keywords {
-            if cand_tokens.contains(kw) || path_lower.contains(kw.as_str()) {
-                hits += 1;
-            }
-        }
+        let hits = keywords
+            .iter()
+            .filter(|kw| cand_tokens.contains(kw.as_str()) || path_lower.contains(kw.as_str()))
+            .count();
         let overlap = (hits as f32) / (keywords.len().max(1) as f32);
-        score += overlap * 4.5;
+        score += overlap * ZCRAWL_SCORE_KEYWORD_BOOST;
     }
 
     if ZCRAWL_HIGH_SIGNAL_PATH_TOKENS
         .iter()
         .any(|tok| path_lower.contains(tok))
     {
-        score += 0.85;
+        score += ZCRAWL_SCORE_HIGH_SIGNAL_BONUS;
     }
     if ZCRAWL_LOW_SIGNAL_PATH_TOKENS
         .iter()
         .any(|tok| path_lower.contains(tok))
     {
-        score = (score - 1.25).max(0.05);
+        score = (score - ZCRAWL_SCORE_LOW_SIGNAL_PENALTY).max(0.05);
     }
 
-    let depth_decay = 1.0 / (1.0 + (depth as f32) * 0.35);
+    let depth_decay = 1.0 / (1.0 + (depth as f32) * ZCRAWL_SCORE_DEPTH_DECAY);
     (score * depth_decay).max(0.01)
 }
 
@@ -1130,84 +1130,43 @@ fn run_dom_extractions(
                 false => schema.name.as_str(),
             });
 
-        let (base_nodes, mut records) = extract_by_schema(&dom, schema, origin, base_dir)?;
-        if !base_nodes.is_empty() {
-            if opts.adaptive
-                && let Some(fp) = ElementFingerprint::capture(&dom, base_nodes[0], &schema.base_selector)
-            {
-                save_fingerprint(store, host, key, &fp);
-            }
-            schema_records = scrub_json_values(records, secrets);
-        } else if opts.adaptive
-            && let Some(saved_fp) = load_fingerprint(store, host, key)
-        {
-            let relocated = relocate_all_matching(
-                &dom,
-                0,
-                &saved_fp,
-                ZCRAWL_ADAPTIVE_MIN_SCORE,
-                ZCRAWL_SCHEMA_MAX_RECORDS,
-            );
-            if !relocated.is_empty() {
-                let ids: Vec<usize> = relocated.iter().map(|m| m.node_id).collect();
-                records = extract_records_from_base_nodes(&dom, &ids, &schema.fields, origin, base_dir)?;
-                schema_records = scrub_json_values(records, secrets);
-                let first = &relocated[0];
-                relocations.push(AdaptiveRelocationReceipt {
-                    key: key.to_string(),
-                    original_selector: schema.base_selector.clone(),
-                    relocated_selector: first.generated_selector.clone(),
-                    score: first.score,
-                    matched_count: relocated.len(),
-                });
-                if let Some(refreshed) =
-                    ElementFingerprint::capture(&dom, first.node_id, &first.generated_selector)
-                {
-                    save_fingerprint(store, host, key, &refreshed);
-                }
-            }
-        }
+        let (initial_nodes, initial_records) = extract_by_schema(&dom, schema, origin, base_dir)?;
+        let (resolved_nodes, relocated) = resolve_nodes_with_adaptive(
+            store,
+            host,
+            &dom,
+            &schema.base_selector,
+            key,
+            initial_nodes,
+            opts.adaptive,
+            &mut relocations,
+        );
+        let records = match relocated {
+            true => extract_records_from_base_nodes(&dom, &resolved_nodes, &schema.fields, origin, base_dir)?,
+            false => initial_records,
+        };
+        schema_records = scrub_json_values(records, secrets);
     }
 
     if let Some(ref sel) = opts.selector {
         let key = opts.adaptive_key.as_deref().unwrap_or(sel.as_str());
-        let (nodes, items) = extract_by_selector(&dom, sel, origin, base_dir, ZCRAWL_SCHEMA_MAX_RECORDS)?;
-        if !nodes.is_empty() {
-            if opts.adaptive
-                && let Some(fp) = ElementFingerprint::capture(&dom, nodes[0], sel)
-            {
-                save_fingerprint(store, host, key, &fp);
-            }
-            selector_matches = scrub_json_values(items, secrets);
-        } else if opts.adaptive
-            && let Some(saved_fp) = load_fingerprint(store, host, key)
-        {
-            let relocated = relocate_all_matching(
-                &dom,
-                0,
-                &saved_fp,
-                ZCRAWL_ADAPTIVE_MIN_SCORE,
-                ZCRAWL_SCHEMA_MAX_RECORDS,
-            );
-            if !relocated.is_empty() {
-                let ids: Vec<usize> = relocated.iter().map(|m| m.node_id).collect();
-                selector_matches =
-                    scrub_json_values(format_matched_nodes(&dom, &ids, origin, base_dir), secrets);
-                let first = &relocated[0];
-                relocations.push(AdaptiveRelocationReceipt {
-                    key: key.to_string(),
-                    original_selector: sel.clone(),
-                    relocated_selector: first.generated_selector.clone(),
-                    score: first.score,
-                    matched_count: relocated.len(),
-                });
-                if let Some(refreshed) =
-                    ElementFingerprint::capture(&dom, first.node_id, &first.generated_selector)
-                {
-                    save_fingerprint(store, host, key, &refreshed);
-                }
-            }
-        }
+        let (initial_nodes, initial_items) =
+            extract_by_selector(&dom, sel, origin, base_dir, ZCRAWL_SCHEMA_MAX_RECORDS)?;
+        let (resolved_nodes, relocated) = resolve_nodes_with_adaptive(
+            store,
+            host,
+            &dom,
+            sel,
+            key,
+            initial_nodes,
+            opts.adaptive,
+            &mut relocations,
+        );
+        let items = match relocated {
+            true => format_matched_nodes(&dom, &resolved_nodes, origin, base_dir),
+            false => initial_items,
+        };
+        selector_matches = scrub_json_values(items, secrets);
     }
 
     if let Some(ref seed_sel) = opts.similar_to {
@@ -1222,6 +1181,58 @@ fn run_dom_extractions(
     }
 
     Ok((schema_records, selector_matches, similar_matches, relocations))
+}
+
+/// Shared adaptive save/relocate resolver (zero duplication between `extract_schema` and `selector`).
+#[allow(clippy::too_many_arguments)]
+fn resolve_nodes_with_adaptive(
+    store: &SqliteStore,
+    host: &str,
+    dom: &DomTree,
+    original_selector: &str,
+    key: &str,
+    initial_nodes: Vec<usize>,
+    adaptive: bool,
+    relocations: &mut Vec<AdaptiveRelocationReceipt>,
+) -> (Vec<usize>, bool) {
+    match (initial_nodes.is_empty(), adaptive) {
+        (false, true) => {
+            if let Some(fp) = ElementFingerprint::capture(dom, initial_nodes[0], original_selector) {
+                save_fingerprint(store, host, key, &fp);
+            }
+            (initial_nodes, false)
+        }
+        (false, false) | (true, false) => (initial_nodes, false),
+        (true, true) => {
+            let Some(saved_fp) = load_fingerprint(store, host, key) else {
+                return (Vec::new(), false);
+            };
+            let relocated = relocate_all_matching(
+                dom,
+                0,
+                &saved_fp,
+                ZCRAWL_ADAPTIVE_MIN_SCORE,
+                ZCRAWL_SCHEMA_MAX_RECORDS,
+            );
+            let Some(first) = relocated.first() else {
+                return (Vec::new(), false);
+            };
+            let ids: Vec<usize> = relocated.iter().map(|m| m.node_id).collect();
+            relocations.push(AdaptiveRelocationReceipt {
+                key: key.to_string(),
+                original_selector: original_selector.to_string(),
+                relocated_selector: first.generated_selector.clone(),
+                score: first.score,
+                matched_count: relocated.len(),
+            });
+            if let Some(refreshed) =
+                ElementFingerprint::capture(dom, first.node_id, &first.generated_selector)
+            {
+                save_fingerprint(store, host, key, &refreshed);
+            }
+            (ids, true)
+        }
+    }
 }
 
 fn scrub_json_values(items: Vec<Value>, secrets: &[String]) -> Vec<Value> {
@@ -1299,12 +1310,16 @@ fn sanitize_slug(raw: &str) -> String {
     let mut out = String::new();
     let mut prev_sep = true;
     for ch in raw.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_sep = false;
-        } else if matches!(ch, '-' | '_' | ' ' | '.') && !prev_sep {
-            out.push('-');
-            prev_sep = true;
+        match ch {
+            c if c.is_ascii_alphanumeric() => {
+                out.push(c.to_ascii_lowercase());
+                prev_sep = false;
+            }
+            '-' | '_' | ' ' | '.' if !prev_sep => {
+                out.push('-');
+                prev_sep = true;
+            }
+            _ => {}
         }
         if out.len() >= 48 {
             break;
@@ -1578,28 +1593,35 @@ fn format_crawl_report(
     }
 
     let remaining_budget = params.max_chars.saturating_sub(out.len()).max(800);
-    if !params.query.is_empty() {
-        let extracted_pages: Vec<ExtractedPage> =
-            results.iter().map(|r| r.extracted_page.clone()).collect();
-        let packed = pack_excerpts_by_bm25(&params.query, &extracted_pages, remaining_budget);
-        out.push_str(&format!("## BM25 Ranked Excerpts for `{}`\n\n", params.query));
-        for p in results {
-            if let Some(excerpt) = packed.get(&p.url) {
-                out.push_str(&format!("### {} — {}\n{}\n\n", p.title, p.url, excerpt));
+    match (
+        params.query.is_empty(),
+        all_records.is_empty() && all_sel.is_empty() && all_sim.is_empty(),
+    ) {
+        (false, _) => {
+            let extracted_pages: Vec<ExtractedPage> =
+                results.iter().map(|r| r.extracted_page.clone()).collect();
+            let packed = pack_excerpts_by_bm25(&params.query, &extracted_pages, remaining_budget);
+            out.push_str(&format!("## BM25 Ranked Excerpts for `{}`\n\n", params.query));
+            for p in results {
+                if let Some(excerpt) = packed.get(&p.url) {
+                    out.push_str(&format!("### {} — {}\n{}\n\n", p.title, p.url, excerpt));
+                }
             }
         }
-    } else if all_records.is_empty() && all_sel.is_empty() && all_sim.is_empty() {
-        let per_page = (remaining_budget / results.len().max(1)).max(500);
-        for p in results {
-            let body = match p.markdown.len() > per_page {
-                true => format!(
-                    "{}…",
-                    &p.markdown[..p.markdown.floor_char_boundary(per_page.saturating_sub(1))]
-                ),
-                false => p.markdown.clone(),
-            };
-            out.push_str(&format!("### {} — {}\n{}\n\n", p.title, p.url, body));
+        (true, true) => {
+            let per_page = (remaining_budget / results.len().max(1)).max(500);
+            for p in results {
+                let body = match p.markdown.len() > per_page {
+                    true => format!(
+                        "{}…",
+                        &p.markdown[..p.markdown.floor_char_boundary(per_page.saturating_sub(1))]
+                    ),
+                    false => p.markdown.clone(),
+                };
+                out.push_str(&format!("### {} — {}\n{}\n\n", p.title, p.url, body));
+            }
         }
+        (true, false) => {}
     }
 
     if out.len() > params.max_chars {

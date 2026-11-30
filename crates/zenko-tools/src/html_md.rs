@@ -916,20 +916,6 @@ fn normalize_markdown_whitespace(raw: &str) -> String {
     lines_out.join("\n")
 }
 
-const FIT_BOILERPLATE_CUES: &[&str] = &[
-    "cookie",
-    "sign in",
-    "log in",
-    "subscribe",
-    "share on",
-    "all rights reserved",
-    "privacy policy",
-    "terms of service",
-    "skip to content",
-    "follow us",
-    "accept all",
-];
-
 #[derive(Debug, Clone)]
 enum MdBlockKind {
     Heading,
@@ -1094,7 +1080,9 @@ fn score_markdown_content_block(block: &str) -> f32 {
     };
     let lower = visible.to_ascii_lowercase();
     let boilerplate_penalty = match visible_words <= 14
-        && FIT_BOILERPLATE_CUES.iter().any(|cue| lower.contains(cue))
+        && zenko_core::ZCRAWL_FIT_BOILERPLATE_CUES
+            .iter()
+            .any(|cue| lower.contains(cue))
     {
         true => 0.40,
         false => 0.0,

@@ -7,15 +7,9 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 use zenko_core::{
     CssExtractField, CssExtractFieldKind, CssExtractSchema, Result, ZCRAWL_MAX_DOM_NODES,
-    ZCRAWL_SCHEMA_MAX_FIELDS, ZCRAWL_SCHEMA_MAX_RECORDS, ZenkoError,
+    ZCRAWL_RAW_TEXT_TAGS, ZCRAWL_SCHEMA_MAX_FIELDS, ZCRAWL_SCHEMA_MAX_RECORDS,
+    ZCRAWL_VOID_HTML_TAGS, ZCRAWL_VOLATILE_TOKEN_PREFIXES, ZenkoError,
 };
-
-const VOID_HTML_TAGS: &[&str] = &[
-    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
-    "track", "wbr",
-];
-
-const RAW_TEXT_TAGS: &[&str] = &["script", "style", "noscript", "template"];
 
 #[derive(Debug, Clone)]
 pub struct DomNode {
@@ -122,7 +116,7 @@ impl DomTree {
             }
 
             // Skip raw text blocks completely so script/style never pollute DOM text
-            if RAW_TEXT_TAGS.contains(&tag_name.as_str()) && !self_closing {
+            if ZCRAWL_RAW_TEXT_TAGS.contains(&tag_name.as_str()) && !self_closing {
                 let close_needle = format!("</{tag_name}");
                 pos = match lower[gt + 1..].find(&close_needle) {
                     Some(rel_close) => {
@@ -153,7 +147,7 @@ impl DomTree {
             });
             nodes[parent_id].children.push(new_id);
 
-            if !self_closing && !VOID_HTML_TAGS.contains(&tag_name.as_str()) {
+            if !self_closing && !ZCRAWL_VOID_HTML_TAGS.contains(&tag_name.as_str()) {
                 open_stack.push(new_id);
             }
             pos = gt + 1;
@@ -639,14 +633,16 @@ fn parse_compound_selector(src: &str, mut i: usize) -> Result<(CompoundSelector,
     let start_i = i;
 
     // Optional leading tag or `*`
-    if i < bytes.len() && bytes[i] == b'*' {
-        i += 1;
-    } else if i < bytes.len() && is_ident_start(bytes[i]) {
-        let t_start = i;
-        while i < bytes.len() && is_ident_char(bytes[i]) {
-            i += 1;
+    match bytes.get(i).copied() {
+        Some(b'*') => i += 1,
+        Some(b) if is_ident_start(b) => {
+            let t_start = i;
+            while i < bytes.len() && is_ident_char(bytes[i]) {
+                i += 1;
+            }
+            comp.tag = Some(src[t_start..i].to_ascii_lowercase());
         }
-        comp.tag = Some(src[t_start..i].to_ascii_lowercase());
+        _ => {}
     }
 
     while i < bytes.len() {
@@ -732,32 +728,37 @@ fn parse_attr_selector(src: &str, start: usize) -> Result<(AttrMatcher, usize)> 
         ));
     }
 
-    let op = if i + 1 < bytes.len() && bytes[i + 1] == b'=' {
-        let matched = match bytes[i] {
-            b'^' => Some(AttrOp::Prefix),
-            b'$' => Some(AttrOp::Suffix),
-            b'*' => Some(AttrOp::Contains),
-            b'~' => Some(AttrOp::Word),
-            _ => None,
-        };
-        match matched {
-            Some(op) => {
-                i += 2;
-                op
-            }
-            None => {
-                return Err(ZenkoError::Tool(format!(
-                    "unsupported attribute operator in `{src}`"
-                )));
-            }
+    let op = match (bytes.get(i).copied(), bytes.get(i + 1).copied()) {
+        (Some(b'^'), Some(b'=')) => {
+            i += 2;
+            AttrOp::Prefix
         }
-    } else if i < bytes.len() && bytes[i] == b'=' {
-        i += 1;
-        AttrOp::Equals
-    } else {
-        return Err(ZenkoError::Tool(format!(
-            "unclosed attribute selector in `{src}`"
-        )));
+        (Some(b'$'), Some(b'=')) => {
+            i += 2;
+            AttrOp::Suffix
+        }
+        (Some(b'*'), Some(b'=')) => {
+            i += 2;
+            AttrOp::Contains
+        }
+        (Some(b'~'), Some(b'=')) => {
+            i += 2;
+            AttrOp::Word
+        }
+        (Some(b'='), _) => {
+            i += 1;
+            AttrOp::Equals
+        }
+        (Some(_), Some(b'=')) => {
+            return Err(ZenkoError::Tool(format!(
+                "unsupported attribute operator in `{src}`"
+            )));
+        }
+        _ => {
+            return Err(ZenkoError::Tool(format!(
+                "unclosed attribute selector in `{src}`"
+            )));
+        }
     };
 
     while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -1124,7 +1125,7 @@ pub(crate) fn collapse_ws(s: &str) -> String {
 /// Deterministic zero-regex detector for hashed/volatile bundler tokens (e.g. `sc-1a2b3c`, `css-9k8p2q`).
 pub(crate) fn looks_hashed_token(token: &str) -> bool {
     let lower = token.to_ascii_lowercase();
-    for prefix in ["css-", "sc-", "jsx-", "emotion-", "styled-", "tw-"] {
+    for prefix in ZCRAWL_VOLATILE_TOKEN_PREFIXES {
         if let Some(rest) = lower.strip_prefix(prefix)
             && rest.len() >= 5
             && rest.bytes().any(|b| b.is_ascii_digit())

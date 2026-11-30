@@ -618,6 +618,82 @@ pub const ZCRAWL_ADAPTIVE_STABLE_ATTRS: &[&str] = &[
     "type",
     "rel",
 ];
+pub const ZCRAWL_VOID_HTML_TAGS: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
+pub const ZCRAWL_RAW_TEXT_TAGS: &[&str] = &["script", "style", "noscript", "template"];
+pub const ZCRAWL_VOLATILE_TOKEN_PREFIXES: &[&str] = &[
+    "css-", "sc-", "jsx-", "emotion-", "styled-", "tw-",
+];
+pub const ZCRAWL_FIT_BOILERPLATE_CUES: &[&str] = &[
+    "cookie",
+    "sign in",
+    "log in",
+    "subscribe",
+    "share on",
+    "all rights reserved",
+    "privacy policy",
+    "terms of service",
+    "skip to content",
+    "follow us",
+    "accept all",
+];
+pub const ZCRAWL_ADAPTIVE_WEIGHT_TAG: f32 = 0.18;
+pub const ZCRAWL_ADAPTIVE_WEIGHT_ATTRS: f32 = 0.24;
+pub const ZCRAWL_ADAPTIVE_WEIGHT_CLASSES: f32 = 0.14;
+pub const ZCRAWL_ADAPTIVE_WEIGHT_PARENT: f32 = 0.18;
+pub const ZCRAWL_ADAPTIVE_WEIGHT_SIBLINGS: f32 = 0.10;
+pub const ZCRAWL_ADAPTIVE_WEIGHT_PATH: f32 = 0.10;
+pub const ZCRAWL_ADAPTIVE_WEIGHT_TEXT: f32 = 0.08;
+pub const ZCRAWL_ADAPTIVE_PEER_BAND: f32 = 0.12;
+pub const ZCRAWL_SCORE_KEYWORD_BOOST: f32 = 4.5;
+pub const ZCRAWL_SCORE_HIGH_SIGNAL_BONUS: f32 = 0.85;
+pub const ZCRAWL_SCORE_LOW_SIGNAL_PENALTY: f32 = 1.25;
+pub const ZCRAWL_SCORE_DEPTH_DECAY: f32 = 0.35;
+pub const ZBROWSER_AXTREE_MAX_NODES: usize = 420;
+pub const ZBROWSER_AXTREE_MAX_DEPTH: usize = 14;
+pub const ZBROWSER_AXTREE_NOISE_ROLES: &[&str] = &[
+    "none",
+    "presentation",
+    "generic",
+    "InlineTextBox",
+    "LayoutTable",
+    "LayoutTableRow",
+    "LayoutTableCell",
+    "LineBreak",
+];
+pub const ZBROWSER_AXTREE_INTERACTIVE_ROLES: &[&str] = &[
+    "button",
+    "link",
+    "textbox",
+    "searchbox",
+    "combobox",
+    "listbox",
+    "option",
+    "checkbox",
+    "radio",
+    "switch",
+    "tab",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "slider",
+    "spinbutton",
+    "treeitem",
+];
+pub const ZBROWSER_NAV_CONTEXT_ERROR_MARKERS: &[&str] = &[
+    "navigated or closed",
+    "execution context was destroyed",
+    "cannot find context with specified id",
+    "context with specified id",
+    "frame load interrupted",
+    "javascript evaluation was cancelled",
+    "evaluation was canceled",
+    "completion handler",
+    "no longer reachable",
+    "cancelled",
+];
 pub const ZCRAWL_SKIP_EXTENSIONS: &[&str] = &[
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp", ".avif", ".pdf", ".zip",
     ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".mp4", ".mp3", ".wav", ".ogg", ".webm",

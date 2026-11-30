@@ -3,37 +3,10 @@
 
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-
-const NOISE_ROLES: &[&str] = &[
-    "none",
-    "presentation",
-    "generic",
-    "InlineTextBox",
-    "LayoutTable",
-    "LayoutTableRow",
-    "LayoutTableCell",
-    "LineBreak",
-];
-
-const INTERACTIVE_AX_ROLES: &[&str] = &[
-    "button",
-    "link",
-    "textbox",
-    "searchbox",
-    "combobox",
-    "listbox",
-    "option",
-    "checkbox",
-    "radio",
-    "switch",
-    "tab",
-    "menuitem",
-    "menuitemcheckbox",
-    "menuitemradio",
-    "slider",
-    "spinbutton",
-    "treeitem",
-];
+use zenko_core::{
+    ZBROWSER_AXTREE_INTERACTIVE_ROLES, ZBROWSER_AXTREE_MAX_DEPTH, ZBROWSER_AXTREE_MAX_NODES,
+    ZBROWSER_AXTREE_NOISE_ROLES,
+};
 
 /// Fast deterministic 64-bit FNV-1a fingerprint for quiet-window tree stability checks.
 pub fn fingerprint_text(raw: &str) -> u64 {
@@ -52,19 +25,26 @@ pub fn wildcard_match_ci(pattern: &str, text: &str) -> bool {
     let (mut pi, mut ti) = (0usize, 0usize);
     let (mut star_pi, mut star_ti) = (None::<usize>, 0usize);
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
-            star_pi = Some(pi);
-            pi += 1;
-            star_ti = ti;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
+        match (p.get(pi).copied(), star_pi) {
+            (Some(b'?'), _) => {
+                pi += 1;
+                ti += 1;
+            }
+            (Some(pb), _) if pb == t[ti] => {
+                pi += 1;
+                ti += 1;
+            }
+            (Some(b'*'), _) => {
+                star_pi = Some(pi);
+                pi += 1;
+                star_ti = ti;
+            }
+            (_, Some(sp)) => {
+                pi = sp + 1;
+                star_ti += 1;
+                ti = star_ti;
+            }
+            _ => return false,
         }
     }
     while pi < p.len() && p[pi] == b'*' {
@@ -110,7 +90,10 @@ pub fn compress_ax_tree(
     if let Some(rid) = root_id {
         let mut stack: Vec<(&str, usize, String)> = vec![(rid, 0, String::new())];
         while let Some((nid, depth, parent_name)) = stack.pop() {
-            if total_kept >= 420 || depth > 14 || !visited.insert(nid) {
+            if total_kept >= ZBROWSER_AXTREE_MAX_NODES
+                || depth > ZBROWSER_AXTREE_MAX_DEPTH
+                || !visited.insert(nid)
+            {
                 continue;
             }
             let Some(node) = by_id.get(nid).copied() else {
@@ -124,7 +107,8 @@ pub fn compress_ax_tree(
             let name = compact_inline(&ax_str(node, "name"), 140);
             let val = compact_inline(&ax_str(node, "value"), 80);
 
-            let is_noise = ignored || role.is_empty() || NOISE_ROLES.contains(&role.as_str());
+            let is_noise =
+                ignored || role.is_empty() || ZBROWSER_AXTREE_NOISE_ROLES.contains(&role.as_str());
             let is_dup_text = role == "StaticText" && !name.is_empty() && name == parent_name;
             let next_depth = match is_noise {
                 true => depth,
@@ -303,7 +287,7 @@ fn ax_str(node: &Value, field: &str) -> String {
 
 fn is_interactive_role(role: &str) -> bool {
     let lower = role.to_ascii_lowercase();
-    INTERACTIVE_AX_ROLES.contains(&lower.as_str())
+    ZBROWSER_AXTREE_INTERACTIVE_ROLES.contains(&lower.as_str())
 }
 
 fn compact_inline(raw: &str, max_len: usize) -> String {

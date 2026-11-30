@@ -4,6 +4,14 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.71] - 2026-11-30
+
+Hardened **Zero-Hardcoding & Declarative Dispatch Discipline** across `zenko-core`, `zenko-browser`, and `zenko-tools` following a full audit of Phase 8 & Phase 9 modules.
+
+### Changed
+- **Centralized All Remaining Tables & Scoring Weights (`crates/zenko-core/src/constants.rs`):** Moved local constant arrays and numeric scoring weights out of `axtree.rs`, `dom.rs`, `adaptive.rs`, `html_md.rs`, `zcrawl/mod.rs`, and `zenko-browser/src/lib.rs` into single-source-of-truth constants (`ZBROWSER_AXTREE_*`, `ZBROWSER_NAV_CONTEXT_ERROR_MARKERS`, `ZCRAWL_VOID_HTML_TAGS`, `ZCRAWL_RAW_TEXT_TAGS`, `ZCRAWL_VOLATILE_TOKEN_PREFIXES`, `ZCRAWL_FIT_BOILERPLATE_CUES`, `ZCRAWL_ADAPTIVE_WEIGHT_*`, `ZCRAWL_ADAPTIVE_PEER_BAND`, and `ZCRAWL_SCORE_*`).
+- **Declarative Table & `match` Dispatch Refactor (`crates/zenko-browser/src/{lib,axtree}.rs`, `crates/zenko-tools/src/zcrawl/{dom,mod,structured}.rs`):** Replaced the 6-branch imperative `if/else if` engine ladder and duplicated GUI fallbacks in `resolve_effective_backend` with declarative priority tables (`HEADLESS_AUTO_PRIORITY` / `VISUAL_AUTO_PRIORITY`) + `select_first_available`; deduplicated adaptive save/relocate logic into a shared `resolve_nodes_with_adaptive` helper; converted remaining `else if` chains in `wildcard_match_ci`, `parse_compound_selector`, `parse_attr_selector`, `structured.rs`, and `zcrawl/mod.rs` to pure `match` dispatch (zero regex across the entire web/browser/crawl stack).
+
 ## [0.0.70] - 2026-11-30
 
 Completed **Phase 9 of ZCrawl 2.0 (`BestFirst` Priority Deep Crawling, Pure-Rust Flat-Arena DOM & Zero-LLM CSS Schema Extraction, Scrapling-Style Adaptive Self-Healing Element Relocation & `find_similar`, Crawl4AI Fit Markdown Pruning & Numbered Citation Footnotes, Resumable SQLite Crawl Checkpoints, Jailed JSON Dataset Export & Built-In `zcrawl-scraping.md` Skill)** — synthesizing the best ideas from `unclecode/crawl4ai`, `D4Vinci/Scrapling`, and `jethronap/rust-webscraper` in 100% native Rust with zero new Cargo dependencies and zero regex.

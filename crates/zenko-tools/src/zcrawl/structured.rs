@@ -68,12 +68,19 @@ pub fn extract_structured_data(
                     .filter(|s| !s.is_empty());
                 if let Some(val) = content {
                     if let Some(prop) = attrs.get("property").map(|s| s.to_ascii_lowercase()) {
-                        if let Some(og_key) = prop.strip_prefix("og:") {
-                            out.open_graph.entry(og_key.to_string()).or_insert(val.clone());
-                        } else if prop == "article:published_time" && out.published_at.is_none() {
-                            out.published_at = Some(val.clone());
-                        } else if prop == "article:author" && out.author.is_none() {
-                            out.author = Some(val.clone());
+                        match prop.strip_prefix("og:") {
+                            Some(og_key) => {
+                                out.open_graph.entry(og_key.to_string()).or_insert(val.clone());
+                            }
+                            None => match prop.as_str() {
+                                "article:published_time" if out.published_at.is_none() => {
+                                    out.published_at = Some(val.clone());
+                                }
+                                "article:author" if out.author.is_none() => {
+                                    out.author = Some(val.clone());
+                                }
+                                _ => {}
+                            },
                         }
                     }
                     if let Some(name) = attrs.get("name").map(|s| s.to_ascii_lowercase()) {
