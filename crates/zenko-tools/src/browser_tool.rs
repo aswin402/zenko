@@ -11,9 +11,9 @@ use zenko_browser::{BrowserManager, clamp_browser_chars};
 use zenko_core::{
     BrowserAction, BrowserBackendKind, BrowserDisplayMode, HUB_SUBDIR_MEDIA_IMAGES,
     ResourceLockKey, Result, RiskLevel, TOOL_ZBROWSER, Tool, ToolAvailabilityContext,
-    ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec,
+    ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec, WebExtractFormat,
     ZBROWSER_ALL_ACTIONS, ZBROWSER_BACKENDS, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
-    ZBROWSER_DISPLAY_MODES, ZenkoError,
+    ZBROWSER_DISPLAY_MODES, ZCRAWL_EXTRACT_FORMATS, ZenkoError,
 };
 
 pub struct ZBrowserTool {
@@ -45,57 +45,54 @@ impl Tool for ZBrowserTool {
     }
 
     fn spec(&self) -> ToolSpec {
+        let mut props = serde_json::Map::new();
+        for (k, v) in [
+            ("action", json!({ "type": "string", "enum": ZBROWSER_ALL_ACTIONS, "description": "Browser operation to execute." })),
+            ("url", json!({ "type": "string", "description": "HTTP/HTTPS URL for `open` or `navigate`." })),
+            ("mode", json!({ "type": "string", "enum": ZBROWSER_DISPLAY_MODES, "description": "Display mode for `open` (`headless`, `gui`, `attach`)." })),
+            ("backend", json!({ "type": "string", "enum": ZBROWSER_BACKENDS, "description": "Rendering engine override for `open` (`auto`, `cdp` Chromium, or `webkit` ultra-light Linux WebKit2GTK sidecar)." })),
+            ("profile", json!({ "type": "string", "description": "Optional persistent profile slug (default `default`)." })),
+            ("cdp_url", json!({ "type": "string", "description": "Optional CDP HTTP endpoint for `attach` mode (e.g. `http://127.0.0.1:9222`)." })),
+            ("new_tab", json!({ "type": "boolean", "description": "Open URL in a new tab during `navigate`." })),
+            ("tab", json!({ "type": "string", "description": "Tab index or targetId for `switch_tab` / `close_tab`." })),
+            ("index", json!({ "type": "integer", "description": "Element index `[N]` from `tree` for `click`/`type`/`select`/`scroll`." })),
+            ("selector", json!({ "type": "string", "description": "Optional CSS selector fallback." })),
+            ("text", json!({ "type": "string", "description": "Text to type, match for `click`/`wait_for`, or search." })),
+            ("label", json!({ "type": "string", "description": "Accessible label or select option label." })),
+            ("value", json!({ "type": "string", "description": "Option value for `select`." })),
+            ("fields", json!({ "type": "array", "description": "Batch fields for `fill_form`: `[{\"index\"|\"selector\"|\"label\", \"value\"}]`.", "items": { "type": "object" } })),
+            ("clear", json!({ "type": "boolean", "description": "Clear input before typing (default true)." })),
+            ("submit", json!({ "type": "boolean", "description": "Submit form / press Enter after `type` or `fill_form`." })),
+            ("confirm_sensitive", json!({ "type": "boolean", "description": "Set true ONLY after explicit user confirmation for checkout/payment/delete actions." })),
+            ("diff", json!({ "type": "boolean", "description": "Return only added/changed/removed elements in `tree`." })),
+            ("query", json!({ "type": "string", "description": "Prune4Web keyword filter for `tree` or URL substring filter for `network`." })),
+            ("role", json!({ "type": "string", "description": "ARIA/tag role filter for `tree` (e.g. `button`, `link`, `textbox`)." })),
+            ("viewport_only", json!({ "type": "boolean", "description": "Restrict `tree` to elements inside the current viewport." })),
+            ("direction", json!({ "type": "string", "enum": ["down", "up", "top", "bottom"], "description": "Scroll direction." })),
+            ("amount", json!({ "type": "integer", "description": "Scroll distance in pixels." })),
+            ("key", json!({ "type": "string", "description": "Key name for `press_key` (e.g. `Enter`, `Escape`, `Tab`, `ArrowDown`)." })),
+            ("url_contains", json!({ "type": "string", "description": "URL substring condition for `wait_for`." })),
+            ("network_idle", json!({ "type": "boolean", "description": "Wait until inflight fetch/XHR count reaches 0." })),
+            ("gone", json!({ "type": "boolean", "description": "Invert `wait_for` to wait until element/text disappears." })),
+            ("timeout_ms", json!({ "type": "integer", "description": "Timeout in milliseconds for `wait_for` (500..30000)." })),
+            ("annotated", json!({ "type": "boolean", "description": "Overlay numbered `[0],[1]` Set-of-Mark badges on `screenshot`." })),
+            ("full_page", json!({ "type": "boolean", "description": "Capture beyond viewport in `screenshot`." })),
+            ("level", json!({ "type": "string", "enum": ["error", "warn", "log"], "description": "Console level filter." })),
+            ("limit", json!({ "type": "integer", "description": "Max ring-buffer entries for `network`/`console`." })),
+            ("expression", json!({ "type": "string", "description": "JavaScript expression for `eval_js`." })),
+            ("format", json!({ "type": "string", "enum": ZCRAWL_EXTRACT_FORMATS, "description": "Extraction mode for `extract`: `markdown` (default), `structured` (live JSON-LD, OpenGraph, feeds, HTML tables), or `both`." })),
+            ("max_chars", json!({ "type": "integer", "description": "Output char budget (800..24000, default 9000)." })),
+            ("viewport_width", json!({ "type": "integer", "description": "Optional viewport width for `open`." })),
+            ("viewport_height", json!({ "type": "integer", "description": "Optional viewport height for `open`." })),
+        ] {
+            props.insert(k.into(), v);
+        }
         ToolSpec {
             name: TOOL_ZBROWSER.into(),
-            description: "Unified native Rust agent browser (`headless`, `gui`, or `attach`; engines: `auto`, `cdp` Chromium, or `webkit` ultra-light native Linux WebKit2GTK sidecar; lazy-started & auto-hibernates to 0 MB when idle). Supports compact `[0],[1]` semantic DOM trees (`tree` with `diff`/`query`/`role`), live Markdown extraction (`extract`), framework-safe `click`/`type`/`fill_form`/`select`/`scroll`/`press_key` returning inline `ui_diff`, deterministic `wait_for`, multi-tab management, `network`/`console` ring buffers, Set-of-Mark `screenshot`, and live Headless<->GUI switching (`show`/`hide`) for human login/CAPTCHA handoff.".into(),
+            description: "Unified native Rust agent browser (`headless`, `gui`, or `attach`; engines: `auto`, `cdp` Chromium, or `webkit` ultra-light native Linux WebKit2GTK sidecar; lazy-started & auto-hibernates to 0 MB when idle). Supports compact `[0],[1]` semantic DOM trees (`tree` with `diff`/`query`/`role`), live Markdown & structured JSON-LD/OpenGraph/table extraction (`extract`), framework-safe `click`/`type`/`fill_form`/`select`/`scroll`/`press_key` returning inline `ui_diff`, deterministic `wait_for`, multi-tab management, `network`/`console` ring buffers, Set-of-Mark `screenshot`, and live Headless<->GUI switching (`show`/`hide`) for human login/CAPTCHA handoff.".into(),
             parameters: json!({
                 "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ZBROWSER_ALL_ACTIONS,
-                        "description": "Browser operation to execute."
-                    },
-                    "url": { "type": "string", "description": "HTTP/HTTPS URL for `open` or `navigate`." },
-                    "mode": { "type": "string", "enum": ZBROWSER_DISPLAY_MODES, "description": "Display mode for `open` (`headless`, `gui`, `attach`)." },
-                    "backend": { "type": "string", "enum": ZBROWSER_BACKENDS, "description": "Rendering engine override for `open` (`auto`, `cdp` Chromium, or `webkit` ultra-light Linux WebKit2GTK sidecar)." },
-                    "profile": { "type": "string", "description": "Optional persistent profile slug (default `default`)." },
-                    "cdp_url": { "type": "string", "description": "Optional CDP HTTP endpoint for `attach` mode (e.g. `http://127.0.0.1:9222`)." },
-                    "new_tab": { "type": "boolean", "description": "Open URL in a new tab during `navigate`." },
-                    "tab": { "type": "string", "description": "Tab index or targetId for `switch_tab` / `close_tab`." },
-                    "index": { "type": "integer", "description": "Element index `[N]` from `tree` for `click`/`type`/`select`/`scroll`." },
-                    "selector": { "type": "string", "description": "Optional CSS selector fallback." },
-                    "text": { "type": "string", "description": "Text to type, match for `click`/`wait_for`, or search." },
-                    "label": { "type": "string", "description": "Accessible label or select option label." },
-                    "value": { "type": "string", "description": "Option value for `select`." },
-                    "fields": {
-                        "type": "array",
-                        "description": "Batch fields for `fill_form`: `[{\"index\"|\"selector\"|\"label\", \"value\"}]`.",
-                        "items": { "type": "object" }
-                    },
-                    "clear": { "type": "boolean", "description": "Clear input before typing (default true)." },
-                    "submit": { "type": "boolean", "description": "Submit form / press Enter after `type` or `fill_form`." },
-                    "confirm_sensitive": { "type": "boolean", "description": "Set true ONLY after explicit user confirmation for checkout/payment/delete actions." },
-                    "diff": { "type": "boolean", "description": "Return only added/changed/removed elements in `tree`." },
-                    "query": { "type": "string", "description": "Prune4Web keyword filter for `tree` or URL substring filter for `network`." },
-                    "role": { "type": "string", "description": "ARIA/tag role filter for `tree` (e.g. `button`, `link`, `textbox`)." },
-                    "viewport_only": { "type": "boolean", "description": "Restrict `tree` to elements inside the current viewport." },
-                    "direction": { "type": "string", "enum": ["down", "up", "top", "bottom"], "description": "Scroll direction." },
-                    "amount": { "type": "integer", "description": "Scroll distance in pixels." },
-                    "key": { "type": "string", "description": "Key name for `press_key` (e.g. `Enter`, `Escape`, `Tab`, `ArrowDown`)." },
-                    "url_contains": { "type": "string", "description": "URL substring condition for `wait_for`." },
-                    "network_idle": { "type": "boolean", "description": "Wait until inflight fetch/XHR count reaches 0." },
-                    "gone": { "type": "boolean", "description": "Invert `wait_for` to wait until element/text disappears." },
-                    "timeout_ms": { "type": "integer", "description": "Timeout in milliseconds for `wait_for` (500..30000)." },
-                    "annotated": { "type": "boolean", "description": "Overlay numbered `[0],[1]` Set-of-Mark badges on `screenshot`." },
-                    "full_page": { "type": "boolean", "description": "Capture beyond viewport in `screenshot`." },
-                    "level": { "type": "string", "enum": ["error", "warn", "log"], "description": "Console level filter." },
-                    "limit": { "type": "integer", "description": "Max ring-buffer entries for `network`/`console`." },
-                    "expression": { "type": "string", "description": "JavaScript expression for `eval_js`." },
-                    "max_chars": { "type": "integer", "description": "Output char budget (800..24000, default 9000)." },
-                    "viewport_width": { "type": "integer", "description": "Optional viewport width for `open`." },
-                    "viewport_height": { "type": "integer", "description": "Optional viewport height for `open`." }
-                },
+                "properties": Value::Object(props),
                 "required": ["action"]
             }),
             risk: RiskLevel::Moderate,
@@ -332,6 +329,35 @@ impl ZBrowserTool {
                 Ok(out)
             }
             BrowserAction::Extract => {
+                let fmt = args
+                    .get("format")
+                    .and_then(Value::as_str)
+                    .and_then(WebExtractFormat::parse)
+                    .unwrap_or_default();
+                let mut structured_val = Value::Null;
+                let mut structured_text = String::new();
+                if matches!(fmt, WebExtractFormat::Structured | WebExtractFormat::Both) {
+                    structured_val = self
+                        .manager
+                        .call_bridge_method(
+                            "extractStructured",
+                            json!({}),
+                            ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                        )
+                        .await?;
+                    structured_text = serde_json::to_string_pretty(&structured_val)
+                        .unwrap_or_else(|_| "{}".into());
+                }
+                if fmt == WebExtractFormat::Structured {
+                    if structured_text.len() > max_chars {
+                        let cut = structured_text.floor_char_boundary(max_chars.saturating_sub(24));
+                        structured_text.truncate(cut);
+                        structured_text.push_str("\n…[truncated at max_chars]");
+                    }
+                    let mut out = ToolOutput::ok(structured_text);
+                    out.metadata = Some(structured_val);
+                    return Ok(out);
+                }
                 let payload = json!({
                     "selector": args.get("selector").and_then(Value::as_str),
                     "maxChars": max_chars,
@@ -343,8 +369,22 @@ impl ZBrowserTool {
                 let url = val.get("url").and_then(Value::as_str).unwrap_or("");
                 let title = val.get("title").and_then(Value::as_str).unwrap_or("");
                 let md = val.get("markdown").and_then(Value::as_str).unwrap_or("");
-                let mut out = ToolOutput::ok(format!("# {title}\nURL: {url}\n\n{md}"));
-                out.metadata = Some(val);
+                let mut combined = match fmt {
+                    WebExtractFormat::Both => format!(
+                        "# {title}\nURL: {url}\n\n## Structured Data\n```json\n{structured_text}\n```\n\n## Page Content\n{md}"
+                    ),
+                    _ => format!("# {title}\nURL: {url}\n\n{md}"),
+                };
+                if combined.len() > max_chars {
+                    let cut = combined.floor_char_boundary(max_chars.saturating_sub(24));
+                    combined.truncate(cut);
+                    combined.push_str("\n…[truncated at max_chars]");
+                }
+                let mut out = ToolOutput::ok(combined);
+                out.metadata = Some(match fmt {
+                    WebExtractFormat::Both => json!({"extract": val, "structured": structured_val}),
+                    _ => val,
+                });
                 Ok(out)
             }
             BrowserAction::Click => {

@@ -1,7 +1,9 @@
 use super::*;
 use zenko_core::{
-    WebResearchCacheStats, WebResearchChunkInput, WebResearchHit, ZSEARCH_MAX_CACHED_PAGES,
-    ZSEARCH_MAX_CACHED_QUERIES, ZSEARCH_RECALL_DEFAULT_LIMIT, ZSEARCH_RECALL_MAX_LIMIT,
+    DomainRenderHint, WebDomainProfile, WebResearchCacheStats, WebResearchChunkInput,
+    WebResearchHit, ZCRAWL_DOMAIN_PROFILE_TTL_SECS, ZCRAWL_ROBOTS_TTL_SECS,
+    ZSEARCH_MAX_CACHED_PAGES, ZSEARCH_MAX_CACHED_QUERIES, ZSEARCH_RECALL_DEFAULT_LIMIT,
+    ZSEARCH_RECALL_MAX_LIMIT,
 };
 
 impl SqliteStore {
@@ -398,7 +400,117 @@ impl SqliteStore {
             conn.execute("DELETE FROM web_research_fts", [])?;
             conn.execute("DELETE FROM web_research_chunks", [])?;
             let pages = conn.execute("DELETE FROM web_research_pages", [])? as u64;
+            let _ = conn.execute("DELETE FROM web_domain_profiles", []);
+            let _ = conn.execute("DELETE FROM web_robots_cache", []);
             Ok((queries, pages))
+        })
+    }
+
+    // ─── Crawlee-Inspired Learned Per-Domain Render Profile & Robots Cache ───
+
+    pub fn get_web_domain_profile(&self, domain: &str) -> Result<Option<WebDomainProfile>> {
+        let key = domain.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return Ok(None);
+        }
+        let now_str = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT domain, render_hint, static_ok_count, js_needed_count, rate_limit_count
+                 FROM web_domain_profiles
+                 WHERE domain = ?1 AND expires_at > ?2",
+                params![key, now_str],
+                |r| {
+                    let hint_str: String = r.get(1)?;
+                    Ok(WebDomainProfile {
+                        domain: r.get(0)?,
+                        render_hint: DomainRenderHint::parse(&hint_str),
+                        static_ok_count: r.get::<_, i64>(2)?.max(0) as u64,
+                        js_needed_count: r.get::<_, i64>(3)?.max(0) as u64,
+                        rate_limit_count: r.get::<_, i64>(4)?.max(0) as u64,
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    pub fn record_web_domain_outcome(
+        &self,
+        domain: &str,
+        needed_browser: bool,
+        rate_limited: bool,
+    ) -> Result<WebDomainProfile> {
+        let key = domain.trim().to_ascii_lowercase();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let exp_str = (now + Duration::seconds(ZCRAWL_DOMAIN_PROFILE_TTL_SECS as i64)).to_rfc3339();
+
+        self.with_conn(|conn| {
+            let existing: Option<(i64, i64, i64)> = conn
+                .query_row(
+                    "SELECT static_ok_count, js_needed_count, rate_limit_count
+                     FROM web_domain_profiles WHERE domain = ?1",
+                    params![key],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let (mut s_ok, mut js_cnt, mut rl_cnt) = existing.unwrap_or((0, 0, 0));
+            if rate_limited {
+                rl_cnt += 1;
+            } else if needed_browser {
+                js_cnt += 1;
+            } else {
+                s_ok += 1;
+            }
+            // Adaptive hysteresis: classify as RequiresBrowser if JS escalations >= 1 and outnumber static hits.
+            let hint = match (js_cnt, s_ok) {
+                (j, s) if j > 0 && j >= s => DomainRenderHint::RequiresBrowser,
+                (_, s) if s >= 2 => DomainRenderHint::StaticHttp,
+                _ => DomainRenderHint::Unknown,
+            };
+            conn.execute(
+                "INSERT OR REPLACE INTO web_domain_profiles
+                 (domain, render_hint, static_ok_count, js_needed_count, rate_limit_count, updated_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![key, hint.as_str(), s_ok, js_cnt, rl_cnt, now_str, exp_str],
+            )?;
+            Ok(WebDomainProfile {
+                domain: key,
+                render_hint: hint,
+                static_ok_count: s_ok.max(0) as u64,
+                js_needed_count: js_cnt.max(0) as u64,
+                rate_limit_count: rl_cnt.max(0) as u64,
+            })
+        })
+    }
+
+    pub fn get_cached_robots_txt(&self, origin: &str) -> Result<Option<String>> {
+        let key = origin.trim().to_ascii_lowercase();
+        let now_str = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT robots_txt FROM web_robots_cache
+                 WHERE origin = ?1 AND expires_at > ?2",
+                params![key, now_str],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+        })
+    }
+
+    pub fn put_cached_robots_txt(&self, origin: &str, robots_txt: &str) -> Result<()> {
+        let key = origin.trim().to_ascii_lowercase();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let exp_str = (now + Duration::seconds(ZCRAWL_ROBOTS_TTL_SECS as i64)).to_rfc3339();
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO web_robots_cache (origin, robots_txt, fetched_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![key, robots_txt, now_str, exp_str],
+            )?;
+            Ok(())
         })
     }
 

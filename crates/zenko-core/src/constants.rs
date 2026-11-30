@@ -349,6 +349,7 @@ pub const TOOL_GIT: &str = "git_tool";
 pub const TOOL_WEB_SEARCH: &str = "web_search";
 pub const TOOL_ZSEARCH: &str = "zsearch";
 pub const TOOL_ZSEARCH_RECALL: &str = "zsearch_recall";
+pub const TOOL_ZCRAWL: &str = "zcrawl";
 pub const TOOL_ZBROWSER: &str = "zbrowser";
 pub const TOOL_LSP: &str = "lsp_tool";
 pub const TOOL_MCP_RESOURCE: &str = "mcp_resource";
@@ -533,7 +534,35 @@ pub const ZSEARCH_DOCS_DOMAINS: &[&str] = &[
 pub const ZSEARCH_LINK_DENSITY_MAX_RATIO: f32 = 0.65;
 pub const ZSEARCH_LINK_DENSITY_MIN_CHARS: usize = 40;
 /// Declarative Tier-1 web research directive (zero hardcoding in prompt builders; KV-cache frozen).
-pub const ZSEARCH_ENVIRONMENT_POLICY: &str = "web_research_policy: For live facts, market/stock quotes, news, library/API docs, GitHub repos, crates/packages, scientific papers, or external verification, proactively call `zsearch(query=..., category=auto|general|it|science|news|finance|videos, read_top=0..5)` — Zenko's native parallel metasearch engine with Reciprocal Rank Fusion and Readability extraction. Pass `read_top=2` or `3` when you need verified figures or details directly from top sources in one turn, check `zsearch_recall` before re-crawling already-fetched URLs/topics, and cite the exact URLs returned by tools.";
+pub const ZSEARCH_ENVIRONMENT_POLICY: &str = "web_research_policy: For live facts, market/stock quotes, news, library/API docs, GitHub repos, crates/packages, scientific papers, or external verification, proactively call `zsearch(query=..., category=auto|general|it|science|news|finance|videos, read_top=0..5)` — Zenko's native parallel metasearch engine with Reciprocal Rank Fusion and Readability extraction. When you need to deeply crawl & index a multi-page documentation site, changelog tree, or extract structured JSON-LD/OpenGraph/HTML tables across linked pages in one turn, proactively call `zcrawl(url=..., max_pages=..., max_depth=..., include_glob=..., query=...)` (auto-indexes all pages into `zsearch_recall` for 0ms offline FTS5 follow-up queries). Pass `read_top=2..3` in `zsearch` for verified figures from top sources, check `zsearch_recall` before re-crawling already-fetched topics, and cite exact tool URLs.";
+
+// Phase 4 / ZCrawl: Crawlee-Inspired Adaptive Crawler, AutoscaledPool, SessionPool & Structured Extraction
+pub const ZCRAWL_DEFAULT_MAX_PAGES: usize = 10;
+pub const ZCRAWL_HARD_MAX_PAGES: usize = 40;
+pub const ZCRAWL_DEFAULT_MAX_DEPTH: usize = 2;
+pub const ZCRAWL_HARD_MAX_DEPTH: usize = 4;
+pub const ZCRAWL_DEFAULT_CONCURRENCY: usize = 4;
+pub const ZCRAWL_MIN_CONCURRENCY: usize = 1;
+pub const ZCRAWL_MAX_CONCURRENCY: usize = 8;
+pub const ZCRAWL_DEFAULT_MAX_CHARS: usize = 14_000;
+pub const ZCRAWL_HARD_MAX_CHARS: usize = 32_000;
+pub const ZCRAWL_DOMAIN_PROFILE_TTL_SECS: u64 = 7 * 86_400;
+pub const ZCRAWL_ROBOTS_TTL_SECS: u64 = 6 * 3_600;
+pub const ZCRAWL_MIN_FREE_RAM_MB: u64 = 384;
+pub const ZCRAWL_HIGH_LOAD_RATIO: f64 = 0.85;
+pub const ZCRAWL_MAX_LINKS_PER_PAGE: usize = 80;
+pub const ZCRAWL_MAX_STRUCTURED_ITEMS: usize = 12;
+pub const ZCRAWL_MAX_TABLES: usize = 6;
+pub const ZCRAWL_MAX_TABLE_ROWS: usize = 24;
+pub const ZCRAWL_MAX_ROBOTS_BYTES: usize = 64 * 1024;
+pub const ZCRAWL_RENDER_MODES: &[&str] = &["adaptive", "http", "browser"];
+pub const ZCRAWL_EXTRACT_FORMATS: &[&str] = &["markdown", "structured", "both"];
+pub const ZCRAWL_SKIP_EXTENSIONS: &[&str] = &[
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp", ".avif", ".pdf", ".zip",
+    ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".mp4", ".mp3", ".wav", ".ogg", ".webm",
+    ".mov", ".avi", ".woff", ".woff2", ".ttf", ".eot", ".otf", ".css", ".js", ".mjs", ".map",
+    ".wasm", ".dmg", ".exe", ".msi", ".deb", ".rpm", ".apk",
+];
 
 // Phase 10 / ZBrowser: Dual-Mode (Headless + GUI) Native Pure-Rust CDP Agent Browser
 pub const ZBROWSER_DEFAULT_MODE: &str = "headless";
@@ -1543,6 +1572,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     TOOL_WEB_SEARCH,
     TOOL_ZSEARCH,
     TOOL_ZSEARCH_RECALL,
+    TOOL_ZCRAWL,
     TOOL_MCP_RESOURCE,
     TOOL_JOB_LIST,
     TOOL_JOB_READ,
@@ -1604,6 +1634,7 @@ pub const MICROCOMPACTABLE_TOOLS: &[&str] = &[
     TOOL_WEB_SEARCH,
     TOOL_ZSEARCH,
     TOOL_ZSEARCH_RECALL,
+    TOOL_ZCRAWL,
     TOOL_ZBROWSER,
     TOOL_MCP_RESOURCE,
     TOOL_JOB_READ,

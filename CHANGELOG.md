@@ -4,6 +4,26 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.66] - 2026-11-30
+
+Introduced **Phase 4 (`zcrawl` + Crawlee Adaptive Resilience + Lightpanda-Style Structured Extraction)** — a native 100%-Rust, zero-regex multi-page site crawler with `/proc` CPU/RAM autoscaling, learned per-domain Static-HTTP vs. JS-Browser routing, per-domain session/backoff pooling, cached RFC 9309 `robots.txt` compliance, zero-regex JSON-LD/OpenGraph/HTML table extraction, and automatic SQLite FTS5 indexing into `zsearch_recall`.
+
+### Added
+- **New `crates/zenko-tools/src/zcrawl/` Subsystem (`mod.rs`, `structured.rs`, `robots.rs`, `resilience.rs`):**
+  - Registered eager **`zcrawl`** (`ToolSet::Web`, `RiskLevel::Safe`, read-only Plan Mode & `Read-Less` preserved, allowlisted on `explorer`/`architect`/`researcher` subagents, wired into WebUI search cards and Tier-1 `ZSEARCH_ENVIRONMENT_POLICY`).
+  - Built bounded BFS frontier crawling (`max_pages`, `max_depth`, `same_domain`, zero-regex `CompiledGlob` `include_glob`/`exclude_glob`, canonical deduplication, and BM25 multi-page excerpt packing when `query` is provided), automatically indexing all crawled pages into SQLite FTS5 (`zsearch_recall`).
+  - Built Crawlee-inspired resilience (`resilience.rs`): `/proc/meminfo` & `/proc/loadavg` `AutoscaledPool` dynamic concurrency governor and per-domain `DomainSessionPool` (cookie jar + `429`/`503` `Retry-After` jitter backoff).
+  - Built zero-regex RFC 9309 `robots.txt` parser & SQLite cache (`robots.rs`, `web_robots_cache`) honoring `Allow`/`Disallow` longest-match rules, wildcards, and `Crawl-delay`.
+  - Built zero-regex structured data extractor (`structured.rs`) harvesting Schema.org `application/ld+json` (`@graph` aware), OpenGraph, Twitter Cards, canonical/RSS/Atom feeds, HTML `<table>` grids, and outbound links.
+- **Learned Per-Domain Render Profiles & Live DOM Structured Extraction (`crates/zenko-memory/src/sqlite/web_research.rs`, `crates/zenko-tools/src/zsearch/extract.rs`, `crates/zenko-tools/src/browser_tool.rs`, `crates/zenko-browser/src/bridge.js`):**
+  - Added idempotent SQLite `web_domain_profiles` table learning whether each host succeeds via static HTTP or requires JS rendering so `zsearch` and `zcrawl` skip wasted static round-trips on known SPAs automatically.
+  - Extended `zbrowser(action="extract")` with `format="markdown" | "structured" | "both"` backed by `window.__zbrowser.extractStructured()` for live JS-rendered JSON-LD, OpenGraph, feeds, and HTML tables.
+
+### Fixed
+- **Multi-`<article>` Readability Preservation & RFC 3986 Dot-Segment Normalization (`crates/zenko-tools/src/html_md.rs`, `crates/zenko-browser/src/bridge.js`):**
+  - Fixed `extract_primary_content_region` (and `bridge.js` `extractMarkdown`) to prefer `<main>` over `<article>` and only isolate a single `<article>` when it accounts for ≥70% of all article markup on the page — preventing catalog/feed pages with multiple sibling `<article>` cards from dropping all cards after the first.
+  - Added stack-based RFC 3986 dot-segment collapsing (`./`, `../`) to `html_md::resolve_href` so relative links resolve cleanly for both Markdown extraction and `zcrawl` URL deduplication.
+
 ## [0.0.65] - 2026-11-30
 
 Introduced **Phase 3 of ZBrowser (`zenko-webkit`)** — an ultra-light native Linux WebKit2GTK-4.1 sidecar binary behind `BrowserBackend` with dynamic `dlopen` bindings (zero new external crate dependencies, zero compile-time GTK/WebKit headers required), framed NDJSON stdio RPC, private `Xvfb -displayfd 1` headless framebuffer isolation, persistent SQLite cookies, and seamless live `cdp` ↔ `webkit` switching.

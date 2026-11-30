@@ -3,6 +3,7 @@
 
 use crate::html_md::{html_to_readable_markdown, should_parse_as_html};
 use crate::web::{parse_http_url, verify_url_safe};
+use crate::zcrawl::structured::{extract_structured_data, format_structured_markdown};
 use crate::zsearch::fusion::{canonicalize_search_url, url_host_matches_domain};
 use crate::zsearch::xml_fsm::parse_timedtext_captions;
 use reqwest::Client;
@@ -14,13 +15,14 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use zenko_browser::BrowserManager;
 use zenko_core::{
-    DEFAULT_WEB_FETCH_MAX_REDIRECTS, DEFAULT_WEB_FETCH_USER_AGENT, Result, WebResearchChunkInput,
-    ZBROWSER_SPA_MAX_TEXT_CHARS, ZBROWSER_SPA_MIN_HTML_BYTES, ZBROWSER_SPA_SHELL_MARKERS,
-    ZSEARCH_API_USER_AGENT, ZSEARCH_BM25_B, ZSEARCH_BM25_K1, ZSEARCH_CHUNK_MAX_CHARS,
-    ZSEARCH_CHUNK_MIN_CHARS, ZSEARCH_CRATES_IO_URL, ZSEARCH_DOCS_CACHE_TTL_SECS,
-    ZSEARCH_DOCS_DOMAINS, ZSEARCH_GITHUB_RAW_BASE, ZSEARCH_MAX_CHUNKS_PER_PAGE,
-    ZSEARCH_MAX_CONCURRENT_READS, ZSEARCH_MAX_PAGE_BYTES, ZSEARCH_PAGE_CACHE_TTL_SECS,
-    ZSEARCH_PAGE_TIMEOUT_SECS, ZenkoError, sanitize_untrusted_markup, scrub_secrets,
+    DEFAULT_WEB_FETCH_MAX_REDIRECTS, DEFAULT_WEB_FETCH_USER_AGENT, DomainRenderHint, Result,
+    WebResearchChunkInput, ZBROWSER_SPA_MAX_TEXT_CHARS, ZBROWSER_SPA_MIN_HTML_BYTES,
+    ZBROWSER_SPA_SHELL_MARKERS, ZSEARCH_API_USER_AGENT, ZSEARCH_BM25_B, ZSEARCH_BM25_K1,
+    ZSEARCH_CHUNK_MAX_CHARS, ZSEARCH_CHUNK_MIN_CHARS, ZSEARCH_CRATES_IO_URL,
+    ZSEARCH_DOCS_CACHE_TTL_SECS, ZSEARCH_DOCS_DOMAINS, ZSEARCH_GITHUB_RAW_BASE,
+    ZSEARCH_MAX_CHUNKS_PER_PAGE, ZSEARCH_MAX_CONCURRENT_READS, ZSEARCH_MAX_PAGE_BYTES,
+    ZSEARCH_PAGE_CACHE_TTL_SECS, ZSEARCH_PAGE_TIMEOUT_SECS, ZenkoError, sanitize_untrusted_markup,
+    scrub_secrets,
 };
 use zenko_memory::SqliteStore;
 use zenko_memory::algorithms::tokenize_terms;
@@ -181,9 +183,36 @@ async fn extract_single_page(
         });
     }
 
-    // 4. General SSRF-hardened bounded fetch + Readability Markdown extraction
+    // 4. Crawlee-style learned per-domain shortcut: if this host is already profiled as
+    // `RequiresBrowser`, skip the wasted static HTTP fetch and render directly via `zbrowser`.
+    let initial_host = parse_http_url(url).ok().map(|p| p.host);
+    if let (Some(db), Some(host), Some(br)) = (store, initial_host.as_deref(), browser)
+        && let Ok(Some(profile)) = db.get_web_domain_profile(host)
+        && profile.render_hint == DomainRenderHint::RequiresBrowser
+        && let Ok((spa_title, spa_md)) = br.render_spa_markdown(url, 16_000).await
+        && !spa_md.trim().is_empty()
+    {
+        let raw_title = spa_title
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| fallback_title.trim().to_string());
+        let safe_title = scrub_secrets(&sanitize_untrusted_markup(&raw_title), secrets);
+        let safe_md = scrub_secrets(&sanitize_untrusted_markup(&spa_md), secrets);
+        let chunks = chunk_markdown_by_headers(&safe_title, &safe_md, ZSEARCH_CHUNK_MAX_CHARS);
+        persist_page_chunks(store, url, &canonical, &safe_title, category, &chunks);
+        let _ = db.record_web_domain_outcome(host, true, false);
+        return Ok(ExtractedPage {
+            url: url.to_string(),
+            canonical_url: canonical,
+            title: safe_title,
+            chunks,
+            from_cache: false,
+        });
+    }
+
+    // 5. General SSRF-hardened bounded fetch + Readability Markdown + structured data extraction
     let (final_url, content_type, body) = fetch_ssrf_safe_body(client, url, cancel).await?;
     let parsed_final = parse_http_url(&final_url).ok();
+    let final_host = parsed_final.as_ref().map(|p| p.host.as_str());
     let origin = parsed_final.as_ref().map(|p| p.origin.as_str());
     let base_dir = parsed_final.as_ref().map(|p| p.base_dir.as_str());
 
@@ -193,8 +222,26 @@ async fn extract_single_page(
         false => (None, body.clone()),
     };
 
+    // Enrich thin static HTML pages with structured JSON-LD / OpenGraph / tables when available.
+    if is_html && extracted.trim().len() < 420 {
+        let structured = extract_structured_data(&body, origin, base_dir);
+        if title_opt.is_none() {
+            title_opt = structured.title.clone();
+        }
+        let struct_md = format_structured_markdown(&structured);
+        if !struct_md.is_empty() {
+            if extracted.trim().is_empty() {
+                extracted = struct_md;
+            } else {
+                extracted.push_str("\n\n");
+                extracted.push_str(&struct_md);
+            }
+        }
+    }
+
     // Stage 4: Automatic zero-regex SPA shell escalation via `zbrowser` (only when static
     // HTML returned a JS-required empty shell; normal pages never touch the browser).
+    let mut escalated_to_browser = false;
     if is_html
         && looks_like_empty_spa_shell(&body, &extracted)
         && let Some(br) = browser
@@ -205,6 +252,11 @@ async fn extract_single_page(
             title_opt = spa_title;
         }
         extracted = spa_md;
+        escalated_to_browser = true;
+    }
+
+    if let (Some(db), Some(host)) = (store, final_host) {
+        let _ = db.record_web_domain_outcome(host, escalated_to_browser, false);
     }
 
     let raw_title = title_opt
@@ -242,7 +294,7 @@ pub fn looks_like_empty_spa_shell(raw_html: &str, extracted_md: &str) -> bool {
         .any(|marker| lower.contains(marker))
 }
 
-fn persist_page_chunks(
+pub(crate) fn persist_page_chunks(
     store: Option<&SqliteStore>,
     url: &str,
     canonical: &str,

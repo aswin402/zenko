@@ -631,6 +631,23 @@ impl SqliteStore {
                     content,
                     tokenize='porter unicode61'
                 );
+
+                CREATE TABLE IF NOT EXISTS web_domain_profiles (
+                    domain TEXT PRIMARY KEY,
+                    render_hint TEXT NOT NULL DEFAULT 'unknown',
+                    static_ok_count INTEGER NOT NULL DEFAULT 0,
+                    js_needed_count INTEGER NOT NULL DEFAULT 0,
+                    rate_limit_count INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS web_robots_cache (
+                    origin TEXT PRIMARY KEY,
+                    robots_txt TEXT NOT NULL,
+                    fetched_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL
+                );
                 "#,
             )?;
 

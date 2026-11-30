@@ -32,6 +32,7 @@ pub mod struct_code;
 pub mod trigram;
 pub mod web;
 pub mod web_search;
+pub mod zcrawl;
 pub mod zpowers_tool;
 pub mod zsearch;
 
@@ -143,8 +144,14 @@ impl ToolRegistry {
         );
         self.register(Arc::new(zsearch::ZSearchTool::new(zsearch_engine.clone())));
         self.register(Arc::new(zsearch::ZSearchRecallTool::new(
-            store,
+            store.clone(),
             web_search_cfg.clone(),
+        )));
+        self.register(Arc::new(zcrawl::ZCrawlTool::new(
+            http.clone(),
+            store,
+            browser.clone(),
+            vault.clone(),
         )));
         self.register(Arc::new(browser_tool::ZBrowserTool::new(browser)));
         self.register(Arc::new(web_search::WebSearchTool::new_with_engine(

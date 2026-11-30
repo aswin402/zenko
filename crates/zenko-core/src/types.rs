@@ -1,6 +1,7 @@
 use crate::config::PermissionMode;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use ulid::Ulid;
 
 pub fn new_id() -> String {
@@ -3754,6 +3755,135 @@ pub struct WebResearchCacheStats {
     pub cached_chunks: u64,
     pub expired_queries: u64,
     pub expired_pages: u64,
+}
+
+/// Crawlee-inspired adaptive crawl execution strategy (`adaptive`, `http`, or `browser`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CrawlRenderMode {
+    #[default]
+    Adaptive,
+    Http,
+    Browser,
+}
+
+impl CrawlRenderMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Adaptive => "adaptive",
+            Self::Http => "http",
+            Self::Browser => "browser",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "adaptive" | "auto" => Some(Self::Adaptive),
+            "http" | "static" | "fast" => Some(Self::Http),
+            "browser" | "js" | "render" => Some(Self::Browser),
+            _ => None,
+        }
+    }
+}
+
+/// Output format for web extraction & `zcrawl` (`markdown`, `structured`, or `both`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WebExtractFormat {
+    #[default]
+    Markdown,
+    Structured,
+    Both,
+}
+
+impl WebExtractFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Markdown => "markdown",
+            Self::Structured => "structured",
+            Self::Both => "both",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "markdown" | "md" | "text" => Some(Self::Markdown),
+            "structured" | "json" | "schema" => Some(Self::Structured),
+            "both" | "all" => Some(Self::Both),
+            _ => None,
+        }
+    }
+}
+
+/// Learned per-domain rendering profile cached in SQLite (`AdaptivePlaywrightCrawler` pattern).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DomainRenderHint {
+    #[default]
+    Unknown,
+    StaticHttp,
+    RequiresBrowser,
+}
+
+impl DomainRenderHint {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::StaticHttp => "static_http",
+            Self::RequiresBrowser => "requires_browser",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "static_http" | "static" | "http" => Self::StaticHttp,
+            "requires_browser" | "browser" | "js" => Self::RequiresBrowser,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebDomainProfile {
+    pub domain: String,
+    pub render_hint: DomainRenderHint,
+    pub static_ok_count: u64,
+    pub js_needed_count: u64,
+    pub rate_limit_count: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExtractedHtmlTable {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    #[serde(default)]
+    pub headers: Vec<String>,
+    #[serde(default)]
+    pub rows: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StructuredPageData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub open_graph: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub twitter_card: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub json_ld: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<ExtractedHtmlTable>,
 }
 
 /// Dual-mode `zbrowser` execution mode (Headless, visible GUI window, or Attach to external CDP).

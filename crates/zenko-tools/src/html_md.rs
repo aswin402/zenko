@@ -235,7 +235,7 @@ fn extract_attr(attrs: &str, target: &str) -> Option<String> {
     None
 }
 
-fn resolve_href(base_origin: Option<&str>, base_dir: Option<&str>, href: &str) -> Option<String> {
+pub(crate) fn resolve_href(base_origin: Option<&str>, base_dir: Option<&str>, href: &str) -> Option<String> {
     let trimmed = href.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
@@ -254,12 +254,39 @@ fn resolve_href(base_origin: Option<&str>, base_dir: Option<&str>, href: &str) -
             let scheme = origin.split("://").next().unwrap_or("https");
             Some(format!("{scheme}:{trimmed}"))
         }
-        (false, true) => Some(format!("{origin}{trimmed}")),
+        (false, true) => Some(format!("{origin}{}", normalize_dot_segments(trimmed))),
         (false, false) => {
             let dir = base_dir.unwrap_or("/");
-            Some(format!("{origin}{dir}{trimmed}"))
+            let joined = format!("{dir}{trimmed}");
+            Some(format!("{origin}{}", normalize_dot_segments(&joined)))
         }
     }
+}
+
+/// RFC 3986 stack-based dot-segment collapse (`.`, `..`) preserving query/fragment suffix.
+fn normalize_dot_segments(path_and_suffix: &str) -> String {
+    let split_idx = path_and_suffix
+        .find(['?', '#'])
+        .unwrap_or(path_and_suffix.len());
+    let (raw_path, suffix) = path_and_suffix.split_at(split_idx);
+    let trailing_slash = raw_path.ends_with('/') || raw_path.ends_with("/.") || raw_path.ends_with("/..");
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in raw_path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            other => stack.push(other),
+        }
+    }
+    let mut out = String::from("/");
+    out.push_str(&stack.join("/"));
+    if trailing_slash && !out.ends_with('/') {
+        out.push('/');
+    }
+    out.push_str(suffix);
+    out
 }
 
 fn ensure_newlines(out: &mut String, count: usize) {
@@ -615,21 +642,36 @@ pub fn html_to_readable_markdown(
 }
 
 fn extract_primary_content_region(html: &str) -> Option<&str> {
-    for tag in ["article", "main"] {
-        if let Some(region) = find_largest_tag_region(html, tag)
-            && region.len() >= 240
-        {
-            return Some(region);
-        }
+    if let Some(main_region) = find_largest_tag_region(html, "main")
+        && main_region.len() >= 240
+    {
+        return Some(main_region);
+    }
+    let articles = find_all_tag_regions(html, "article");
+    if articles.is_empty() {
+        return None;
+    }
+    let total_len: usize = articles.iter().map(|s| s.len()).sum();
+    let largest = articles.into_iter().max_by_key(|s| s.len())?;
+    // Only isolate a single `<article>` when it is genuinely the sole/dominant article on the page
+    // (>= 70% of all article markup); never drop sibling cards on catalogs, feeds, or search grids.
+    if largest.len() >= 240 && largest.len().saturating_mul(10) >= total_len.saturating_mul(7) {
+        return Some(largest);
     }
     None
 }
 
 fn find_largest_tag_region<'a>(html: &'a str, tag: &str) -> Option<&'a str> {
+    find_all_tag_regions(html, tag)
+        .into_iter()
+        .max_by_key(|s| s.len())
+}
+
+fn find_all_tag_regions<'a>(html: &'a str, tag: &str) -> Vec<&'a str> {
     let lower = html.to_ascii_lowercase();
     let open_pat = format!("<{tag}");
     let close_pat = format!("</{tag}>");
-    let mut best: Option<&'a str> = None;
+    let mut regions: Vec<&'a str> = Vec::new();
     let mut cursor = 0usize;
 
     while let Some(rel) = lower[cursor..].find(&open_pat) {
@@ -677,16 +719,13 @@ fn find_largest_tag_region<'a>(html: &'a str, tag: &str) -> Option<&'a str> {
         }
 
         if let Some(end) = found_end {
-            let slice = &html[body_start..end];
-            if best.is_none_or(|b| slice.len() > b.len()) {
-                best = Some(slice);
-            }
+            regions.push(&html[body_start..end]);
             cursor = end + close_pat.len();
         } else {
             cursor = body_start;
         }
     }
-    best
+    regions
 }
 
 fn strip_boilerplate_subtrees(html: &str) -> String {
@@ -942,6 +981,31 @@ mod tests {
         assert_eq!(
             decode_html_entities("A &amp; B &#39;ok&#x21; &lt;tag&gt;"),
             "A & B 'ok! <tag>"
+        );
+    }
+
+    #[test]
+    fn readable_markdown_preserves_multi_article_catalogs_and_collapses_dot_segments() {
+        let html = r#"
+        <html><head><title>Science Catalog</title></head><body>
+          <section>
+            <article class="product_pod"><h3><a href="../../../book-a/index.html">Book Alpha</a></h3><p>£42.96</p><p>In stock</p><p>Detailed description padding to exceed two hundred and forty bytes so naive single-article isolation would have dropped siblings.</p></article>
+            <article class="product_pod"><h3><a href="../../../book-b/index.html">Book Beta</a></h3><p>£57.36</p><p>In stock</p><p>Second catalog card description padding to exceed two hundred and forty bytes cleanly.</p></article>
+            <article class="product_pod"><h3><a href="../../../book-c/index.html">Book Gamma</a></h3><p>£19.99</p><p>In stock</p><p>Third catalog card description padding to exceed two hundred and forty bytes cleanly.</p></article>
+          </section>
+        </body></html>"#;
+        let (title, md) = html_to_readable_markdown(
+            html,
+            Some("https://books.toscrape.com"),
+            Some("/catalogue/category/books/science_22/"),
+        );
+        assert_eq!(title.as_deref(), Some("Science Catalog"));
+        assert!(md.contains("Book Alpha") && md.contains("£42.96"), "md={md}");
+        assert!(md.contains("Book Beta") && md.contains("£57.36"), "md={md}");
+        assert!(md.contains("Book Gamma") && md.contains("£19.99"), "md={md}");
+        assert!(
+            md.contains("https://books.toscrape.com/catalogue/book-a/index.html"),
+            "dot segments must collapse cleanly: {md}"
         );
     }
 }

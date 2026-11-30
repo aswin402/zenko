@@ -292,7 +292,7 @@ fn has_explicit_scheme(loc: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
 }
 
-fn resolve_redirect_url(base: &ParsedHttpUrl, location: &str) -> String {
+pub(crate) fn resolve_redirect_url(base: &ParsedHttpUrl, location: &str) -> String {
     let loc = location.trim();
     match (
         has_explicit_scheme(loc),

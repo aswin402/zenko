@@ -722,9 +722,13 @@
 
   function extractMarkdown(opts = {}) {
     const maxChars = Math.max(800, Math.min(24000, opts.maxChars || 9000));
+    const singleArticle = (() => {
+      const arts = document.querySelectorAll('article');
+      return arts.length === 1 ? arts[0] : null;
+    })();
     const root = (opts.selector ? document.querySelector(opts.selector) : null)
-      || document.querySelector('article')
       || document.querySelector('main')
+      || singleArticle
       || document.body
       || document.documentElement;
     if (!root) return { url: location.href, title: document.title || '', markdown: '' };
@@ -875,10 +879,92 @@
     return { total: consoleRing.length, entries: out };
   }
 
+  function extractStructured() {
+    const og = {};
+    const twitter = {};
+    let description = '';
+    let author = '';
+    let publishedAt = '';
+    for (const m of document.querySelectorAll('meta')) {
+      const content = cleanText(m.getAttribute('content') || '', 260);
+      if (!content) continue;
+      const prop = (m.getAttribute('property') || '').trim().toLowerCase();
+      const name = (m.getAttribute('name') || '').trim().toLowerCase();
+      if (prop.startsWith('og:')) og[prop.slice(3)] = content;
+      if (prop === 'article:published_time' && !publishedAt) publishedAt = content;
+      if (prop === 'article:author' && !author) author = content;
+      if (name.startsWith('twitter:')) twitter[name.slice(8)] = content;
+      if (name === 'description' && !description) description = content;
+      if (name === 'author' && !author) author = content;
+    }
+    const canonicalEl = document.querySelector('link[rel="canonical"]');
+    const canonical = canonicalEl ? (canonicalEl.href || canonicalEl.getAttribute('href') || '') : '';
+    const feeds = [];
+    for (const l of document.querySelectorAll('link[rel="alternate"]')) {
+      const ty = (l.getAttribute('type') || '').toLowerCase();
+      if ((ty.includes('rss') || ty.includes('atom') || ty.includes('feed')) && l.href && feeds.length < 8) {
+        feeds.push(l.href);
+      }
+    }
+    const jsonLd = [];
+    for (const s of document.querySelectorAll('script[type*="ld+json"]')) {
+      if (jsonLd.length >= 12) break;
+      try {
+        const parsed = JSON.parse(s.textContent || '');
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (jsonLd.length < 12) jsonLd.push(item);
+          }
+        } else if (parsed && Array.isArray(parsed['@graph'])) {
+          for (const item of parsed['@graph']) {
+            if (jsonLd.length < 12) jsonLd.push(item);
+          }
+        } else if (parsed && typeof parsed === 'object') {
+          jsonLd.push(parsed);
+        }
+      } catch (_) {}
+    }
+    const tables = [];
+    for (const tbl of document.querySelectorAll('table')) {
+      if (tables.length >= 6) break;
+      const capEl = tbl.querySelector('caption');
+      const caption = capEl ? cleanText(capEl.innerText || '', 120) : '';
+      const headers = [];
+      const rows = [];
+      for (const tr of tbl.querySelectorAll('tr')) {
+        if (rows.length >= 24) break;
+        const ths = Array.from(tr.querySelectorAll('th')).map((c) => cleanText(c.innerText || '', 100));
+        const tds = Array.from(tr.querySelectorAll('td')).map((c) => cleanText(c.innerText || '', 100));
+        if (ths.length > 0 && tds.length === 0 && headers.length === 0) {
+          headers.push(...ths);
+        } else if (tds.length > 0 || ths.length > 0) {
+          rows.push(tds.length > 0 ? tds : ths);
+        }
+      }
+      if (headers.length > 0 || rows.length > 0) {
+        tables.push({ caption, headers, rows });
+      }
+    }
+    return {
+      url: location.href,
+      title: document.title || '',
+      description,
+      canonical,
+      author,
+      published_at: publishedAt,
+      open_graph: og,
+      twitter_card: twitter,
+      feeds,
+      json_ld: jsonLd,
+      tables,
+    };
+  }
+
   window.__zbrowser = {
     __v: 1,
     tree: snapshotTree,
     extract: extractMarkdown,
+    extractStructured,
     click: clickAction,
     type: typeAction,
     fillForm: fillFormAction,
