@@ -896,6 +896,13 @@ fn evaluate_plan_mode_policy(spec: &ToolSpec, args: &Value) -> PolicyVerdict {
                     .into(),
             ),
         },
+        zenko_core::TOOL_ZBROWSER => match zenko_core::is_zbrowser_args_mutating(args) {
+            false => PolicyVerdict::Allow,
+            true => PolicyVerdict::Deny(
+                "Read-only Plan Mode only permits read-only `zbrowser` actions (`status`, `open`, `show`, `hide`, `navigate`, `tabs`, `tree`, `extract`, `scroll`, `wait_for`, `network`, `console`, `screenshot`, `close`). Approve the plan before clicking, typing, submitting forms, or running `eval_js`."
+                    .into(),
+            ),
+        },
         TOOL_SKILL_MANAGE => match is_skill_manage_args_mutating(args) {
             false => PolicyVerdict::Allow,
             true => PolicyVerdict::Deny(

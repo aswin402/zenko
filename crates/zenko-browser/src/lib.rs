@@ -1,0 +1,716 @@
+//! `zenko-browser` — Native Rust dual-mode (Headless + GUI + Attach) agentic browser manager.
+//! Features lazy on-demand launch, event-driven idle auto-hibernation to 0 MB RAM,
+//! Headless <-> GUI switching with persistent profile/tab handoff, SSRF validation,
+//! Vault secret scrubbing, and SPA rendering support for `zsearch`.
+
+pub mod backend;
+pub mod cdp;
+pub mod discovery;
+pub mod ssrf;
+
+use crate::backend::{BrowserBackend, LaunchSpec};
+use crate::cdp::CdpBackend;
+use crate::discovery::discover_chromium_binary;
+use crate::ssrf::validate_browser_url;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+use tokio::sync::{Mutex, Notify};
+use zenko_core::{
+    BrowserConfig, BrowserDisplayMode, BrowserRuntimeStatus, BrowserTabInfo, Result, SecretVault,
+    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DEFAULT_MAX_CHARS,
+    ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PROFILE, ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS,
+    ZBROWSER_HARD_MAX_CHARS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT,
+    ZBROWSER_PROFILES_DIR_NAME, ZBROWSER_SENSITIVE_ACTION_KEYWORDS, ZenkoError,
+    sanitize_untrusted_markup, scrub_secrets,
+};
+
+struct ActiveSession {
+    backend: Box<dyn BrowserBackend>,
+    profile: String,
+    last_used: Instant,
+}
+
+/// Thread-safe, `0 MB` idle browser controller shared across `zbrowser`, `zsearch`, and WebUI.
+pub struct BrowserManager {
+    data_dir: PathBuf,
+    config: Arc<RwLock<BrowserConfig>>,
+    vault: Arc<SecretVault>,
+    session: Arc<Mutex<Option<ActiveSession>>>,
+    activity_wake: Arc<Notify>,
+}
+
+impl BrowserManager {
+    pub fn new(
+        data_dir: PathBuf,
+        config: Arc<RwLock<BrowserConfig>>,
+        vault: Arc<SecretVault>,
+    ) -> Arc<Self> {
+        let mgr = Arc::new(Self {
+            data_dir,
+            config,
+            vault,
+            session: Arc::new(Mutex::new(None)),
+            activity_wake: Arc::new(Notify::new()),
+        });
+        Self::spawn_idle_reaper(mgr.clone());
+        mgr
+    }
+
+    pub fn current_config(&self) -> BrowserConfig {
+        self.config
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// Event-driven idle reaper: sleeps strictly until `idle_timeout_secs` after last activity,
+    /// hibernating the browser back to 0 MB RAM with zero busy-polling.
+    fn spawn_idle_reaper(mgr: Arc<Self>) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        tokio::spawn(async move {
+            loop {
+                mgr.activity_wake.notified().await;
+                loop {
+                    let timeout_secs = mgr.current_config().idle_timeout_secs;
+                    if timeout_secs == 0 {
+                        break;
+                    }
+                    let wait_dur = {
+                        let guard = mgr.session.lock().await;
+                        let Some(active) = guard.as_ref() else {
+                            break;
+                        };
+                        let elapsed = active.last_used.elapsed();
+                        let limit = Duration::from_secs(timeout_secs.max(30));
+                        match elapsed >= limit {
+                            true => Duration::ZERO,
+                            false => limit - elapsed,
+                        }
+                    };
+                    if wait_dur.is_zero() {
+                        let _ = mgr.close().await;
+                        break;
+                    }
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait_dur) => {
+                            let should_close = {
+                                let guard = mgr.session.lock().await;
+                                guard.as_ref().is_some_and(|a| {
+                                    a.last_used.elapsed() >= Duration::from_secs(timeout_secs.max(30))
+                                })
+                            };
+                            if should_close {
+                                let _ = mgr.close().await;
+                                break;
+                            }
+                        }
+                        _ = mgr.activity_wake.notified() => {}
+                    }
+                }
+            }
+        });
+    }
+
+    fn sanitize_profile_name(raw: Option<&str>, fallback: &str) -> String {
+        let src = raw.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(fallback);
+        let clean: String = src
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .take(40)
+            .collect();
+        match clean.is_empty() {
+            true => ZBROWSER_DEFAULT_PROFILE.to_string(),
+            false => clean,
+        }
+    }
+
+    fn profile_dir_for(&self, profile: &str) -> PathBuf {
+        self.data_dir
+            .join(ZBROWSER_PROFILES_DIR_NAME)
+            .join(profile)
+    }
+
+    fn scrub_output(&self, raw: &str) -> String {
+        let secrets = self.vault.all_values();
+        scrub_secrets(&sanitize_untrusted_markup(raw), &secrets)
+    }
+
+    fn touch_activity(&self) {
+        self.activity_wake.notify_one();
+    }
+
+    pub async fn status(&self) -> BrowserRuntimeStatus {
+        let cfg = self.current_config();
+        let default_mode = BrowserDisplayMode::parse(&cfg.default_mode).unwrap_or_default();
+        let mut guard = self.session.lock().await;
+        if let Some(active) = guard.as_mut() {
+            if !active.backend.is_alive() {
+                *guard = None;
+            } else {
+                let tabs = active.backend.list_tabs().await.unwrap_or_default();
+                let active_tab = tabs.iter().find(|t| t.active).or_else(|| tabs.first());
+                return BrowserRuntimeStatus {
+                    enabled: cfg.enabled,
+                    running: true,
+                    backend: active.backend.backend_name().to_string(),
+                    mode: active.backend.mode(),
+                    profile: active.profile.clone(),
+                    binary_path: active.backend.binary_path().map(String::from),
+                    cdp_endpoint: active.backend.cdp_endpoint().map(String::from),
+                    tab_count: tabs.len(),
+                    active_url: active_tab.map(|t| t.url.clone()),
+                    active_title: active_tab.map(|t| t.title.clone()),
+                    tabs,
+                    idle_secs: active.last_used.elapsed().as_secs(),
+                    idle_timeout_secs: cfg.idle_timeout_secs,
+                };
+            }
+        }
+        let discovered = discover_chromium_binary(&cfg.binary_path, default_mode);
+        BrowserRuntimeStatus {
+            enabled: cfg.enabled,
+            running: false,
+            backend: "cdp_chromium".to_string(),
+            mode: default_mode,
+            profile: cfg.default_profile.clone(),
+            binary_path: discovered.map(|d| d.path.to_string_lossy().into_owned()),
+            cdp_endpoint: match cfg.cdp_url.trim().is_empty() {
+                true => None,
+                false => Some(cfg.cdp_url.clone()),
+            },
+            tab_count: 0,
+            tabs: Vec::new(),
+            idle_secs: 0,
+            idle_timeout_secs: cfg.idle_timeout_secs,
+            active_url: None,
+            active_title: None,
+        }
+    }
+
+    pub async fn open(
+        &self,
+        mode_override: Option<BrowserDisplayMode>,
+        profile_override: Option<&str>,
+        cdp_url_override: Option<&str>,
+        viewport: Option<(u32, u32)>,
+        initial_url: Option<&str>,
+    ) -> Result<BrowserRuntimeStatus> {
+        let cfg = self.current_config();
+        if !cfg.enabled {
+            return Err(ZenkoError::Tool(
+                "`zbrowser` is disabled in `zenko.toml` (`[browser].enabled = false`).".into(),
+            ));
+        }
+        if let Some(u) = initial_url.map(str::trim).filter(|s| !s.is_empty()) {
+            validate_browser_url(u, &cfg).await?;
+        }
+        let mode = mode_override
+            .or_else(|| BrowserDisplayMode::parse(&cfg.default_mode))
+            .unwrap_or_default();
+        let profile = Self::sanitize_profile_name(profile_override, &cfg.default_profile);
+        let (vw, vh) = viewport.unwrap_or((cfg.viewport_width, cfg.viewport_height));
+        let vw = vw.clamp(ZBROWSER_MIN_VIEWPORT, ZBROWSER_MAX_VIEWPORT);
+        let vh = vh.clamp(ZBROWSER_MIN_VIEWPORT, ZBROWSER_MAX_VIEWPORT);
+
+        {
+            let mut guard = self.session.lock().await;
+            let needs_relaunch = match guard.as_mut() {
+                Some(active) => {
+                    !active.backend.is_alive()
+                        || active.backend.mode() != mode
+                        || active.profile != profile
+                }
+                None => true,
+            };
+
+            if needs_relaunch {
+                // Preserve open HTTP(S) tab URLs across Headless <-> GUI handoffs!
+                let mut carry_urls: Vec<String> = Vec::new();
+                if let Some(mut prev) = guard.take() {
+                    if let Ok(tabs) = prev.backend.list_tabs().await {
+                        for t in tabs {
+                            if t.url.starts_with("http://") || t.url.starts_with("https://") {
+                                carry_urls.push(t.url);
+                            }
+                        }
+                    }
+                    let _ = prev.backend.shutdown().await;
+                }
+
+                let cdp_url = cdp_url_override
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .or_else(|| {
+                        let u = cfg.cdp_url.trim();
+                        match u.is_empty() {
+                            true => None,
+                            false => Some(u.to_string()),
+                        }
+                    });
+                let binary_path = match cfg.binary_path.trim().is_empty() {
+                    true => None,
+                    false => Some(PathBuf::from(cfg.binary_path.trim())),
+                };
+
+                let mut backend = CdpBackend::launch(LaunchSpec {
+                    mode,
+                    binary_path,
+                    cdp_url,
+                    profile_dir: self.profile_dir_for(&profile),
+                    viewport_width: vw,
+                    viewport_height: vh,
+                    block_images: cfg.block_images_in_headless && mode == BrowserDisplayMode::Headless,
+                })
+                .await?;
+
+                if let Some(u) = initial_url.map(str::trim).filter(|s| !s.is_empty()) {
+                    let _ = backend.navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS).await;
+                } else if let Some(first) = carry_urls.first() {
+                    let _ = backend
+                        .navigate(first, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
+                        .await;
+                    for extra in carry_urls.iter().skip(1) {
+                        let _ = backend.open_tab(extra).await;
+                    }
+                }
+                if mode == BrowserDisplayMode::Gui {
+                    let _ = backend
+                        .eval_bridge("window.__zbrowser && window.__zbrowser.showBanner(true, 'Live')", 4)
+                        .await;
+                }
+
+                *guard = Some(ActiveSession {
+                    backend: Box::new(backend),
+                    profile,
+                    last_used: Instant::now(),
+                });
+            } else if let Some(active) = guard.as_mut() {
+                active.last_used = Instant::now();
+                if let Some(u) = initial_url.map(str::trim).filter(|s| !s.is_empty()) {
+                    let _ = active
+                        .backend
+                        .navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
+                        .await?;
+                }
+            }
+        }
+
+        self.touch_activity();
+        Ok(self.status().await)
+    }
+
+    pub async fn set_mode(&self, mode: BrowserDisplayMode) -> Result<BrowserRuntimeStatus> {
+        let profile = {
+            let guard = self.session.lock().await;
+            guard.as_ref().map(|a| a.profile.clone())
+        };
+        self.open(Some(mode), profile.as_deref(), None, None, None).await
+    }
+
+    pub async fn close(&self) -> Result<bool> {
+        let mut guard = self.session.lock().await;
+        if let Some(mut active) = guard.take() {
+            active.backend.shutdown().await?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn ensure_running(&self) -> Result<()> {
+        let running = {
+            let mut guard = self.session.lock().await;
+            guard.as_mut().is_some_and(|a| a.backend.is_alive())
+        };
+        if !running {
+            self.open(None, None, None, None, None).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn navigate(&self, url: &str, new_tab: bool) -> Result<(String, String, BrowserTabInfo)> {
+        let cfg = self.current_config();
+        let validated = validate_browser_url(url, &cfg).await?;
+        self.ensure_running().await?;
+
+        let mut guard = self.session.lock().await;
+        let active = guard
+            .as_mut()
+            .ok_or_else(|| ZenkoError::Tool("browser session unavailable".into()))?;
+        active.last_used = Instant::now();
+        let res = match new_tab {
+            true => {
+                let tab = active.backend.open_tab(&validated.normalized).await?;
+                (tab.url.clone(), tab.title.clone(), tab)
+            }
+            false => {
+                let (u, t) = active
+                    .backend
+                    .navigate(&validated.normalized, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
+                    .await?;
+                let tabs = active.backend.list_tabs().await.unwrap_or_default();
+                let cur = tabs
+                    .into_iter()
+                    .find(|x| x.active)
+                    .unwrap_or(BrowserTabInfo {
+                        id: "active".into(),
+                        index: 0,
+                        title: t.clone(),
+                        url: u.clone(),
+                        active: true,
+                    });
+                (u, t, cur)
+            }
+        };
+        drop(guard);
+        self.touch_activity();
+        Ok(res)
+    }
+
+    pub async fn back(&self) -> Result<(String, String)> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        active.last_used = Instant::now();
+        let res = active.backend.history_delta(-1).await?;
+        drop(guard);
+        self.touch_activity();
+        Ok(res)
+    }
+
+    pub async fn forward(&self) -> Result<(String, String)> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        active.last_used = Instant::now();
+        let res = active.backend.history_delta(1).await?;
+        drop(guard);
+        self.touch_activity();
+        Ok(res)
+    }
+
+    pub async fn reload(&self) -> Result<(String, String)> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        active.last_used = Instant::now();
+        let res = active.backend.reload().await?;
+        drop(guard);
+        self.touch_activity();
+        Ok(res)
+    }
+
+    pub async fn list_tabs(&self) -> Result<Vec<BrowserTabInfo>> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        active.last_used = Instant::now();
+        let tabs = active.backend.list_tabs().await?;
+        drop(guard);
+        self.touch_activity();
+        Ok(tabs)
+    }
+
+    pub async fn switch_tab(&self, tab_ref: &str) -> Result<BrowserTabInfo> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        active.last_used = Instant::now();
+        let tab = active.backend.switch_tab(tab_ref).await?;
+        drop(guard);
+        self.touch_activity();
+        Ok(tab)
+    }
+
+    pub async fn close_tab(&self, tab_ref: Option<&str>) -> Result<Vec<BrowserTabInfo>> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        active.last_used = Instant::now();
+        let tabs = active.backend.close_tab(tab_ref).await?;
+        drop(guard);
+        self.touch_activity();
+        Ok(tabs)
+    }
+
+    pub async fn call_bridge_method(
+        &self,
+        method: &str,
+        mut payload: Value,
+        timeout_secs: u64,
+    ) -> Result<Value> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        active.last_used = Instant::now();
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "gui".into(),
+                json!(active.backend.mode() == BrowserDisplayMode::Gui),
+            );
+        }
+        let arg_json = serde_json::to_string(&payload)?;
+        let expr = format!("window.__zbrowser.{method}({arg_json})");
+        let eval_res = active
+            .backend
+            .eval_bridge(&expr, timeout_secs.max(ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS))
+            .await;
+        let val = match eval_res {
+            Ok(v) => v,
+            Err(err)
+                if matches!(method, "click" | "type" | "fillForm" | "select" | "waitFor")
+                    && is_navigation_context_error(&err) =>
+            {
+                let (url, title) = active
+                    .backend
+                    .wait_settle_and_url(ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
+                    .await?;
+                let tree = active
+                    .backend
+                    .eval_bridge("window.__zbrowser.tree({diff:false,maxChars:3800})", 8)
+                    .await
+                    .unwrap_or(Value::Null);
+                json!({
+                    "ok": true,
+                    "navigated": true,
+                    "url_changed": true,
+                    "url": url,
+                    "title": title,
+                    "ui_diff": tree.get("text").and_then(Value::as_str).unwrap_or(""),
+                })
+            }
+            Err(err) => return Err(err),
+        };
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(val))
+    }
+
+    pub async fn eval_js(&self, expression: &str) -> Result<Value> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        active.last_used = Instant::now();
+        let val = active
+            .backend
+            .eval_bridge(expression, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS)
+            .await?;
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(val))
+    }
+
+    pub async fn press_key(&self, key: &str, modifiers: u8) -> Result<Value> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        active.last_used = Instant::now();
+        active.backend.dispatch_key(key, modifiers).await?;
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        let diff = match active
+            .backend
+            .eval_bridge("window.__zbrowser.tree({diff:true,maxChars:3000})", 8)
+            .await
+        {
+            Ok(v) => v,
+            Err(err) if is_navigation_context_error(&err) => {
+                let _ = active
+                    .backend
+                    .wait_settle_and_url(ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
+                    .await;
+                active
+                    .backend
+                    .eval_bridge("window.__zbrowser.tree({diff:false,maxChars:3400})", 8)
+                    .await
+                    .unwrap_or(Value::Null)
+            }
+            Err(_) => Value::Null,
+        };
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(diff))
+    }
+
+    pub async fn screenshot(&self, annotated: bool, full_page: bool) -> Result<(Vec<u8>, String, String)> {
+        self.ensure_running().await?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        active.last_used = Instant::now();
+
+        if annotated {
+            let mark_expr = format!(
+                "window.__zbrowser.mark(true, {{\"fullPage\":{}}})",
+                full_page
+            );
+            let _ = active.backend.eval_bridge(&mark_expr, 6).await;
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        let png_res = active.backend.capture_png(full_page).await;
+        if annotated {
+            let _ = active
+                .backend
+                .eval_bridge("window.__zbrowser.mark(false)", 6)
+                .await;
+        }
+        let png = png_res?;
+        let info = active
+            .backend
+            .eval_bridge("window.__zbrowser.info()", 5)
+            .await
+            .unwrap_or(Value::Null);
+        let url = info.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+        let title = info.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+        drop(guard);
+        self.touch_activity();
+        Ok((png, url, self.scrub_output(&title)))
+    }
+
+    /// Automatic JS-SPA escalation hook used by `zsearch(read_top=...)`:
+    /// opens an ephemeral headless render when static HTTP receives an empty JS shell,
+    /// extracts clean rendered Markdown, and returns `(title, markdown)`.
+    pub async fn render_spa_markdown(
+        &self,
+        url: &str,
+        max_chars: usize,
+    ) -> Result<(Option<String>, String)> {
+        let cfg = self.current_config();
+        if !cfg.enabled || !cfg.auto_escalate_spa {
+            return Err(ZenkoError::Tool("SPA browser escalation disabled".into()));
+        }
+        validate_browser_url(url, &cfg).await?;
+        self.ensure_running().await?;
+
+        let cap = max_chars.clamp(ZBROWSER_MIN_MAX_CHARS, ZBROWSER_HARD_MAX_CHARS);
+        let (_, _, tab) = self.navigate(url, true).await?;
+        let _ = self
+            .call_bridge_method(
+                "waitFor",
+                json!({"networkIdle": true, "timeoutMs": 5000}),
+                8,
+            )
+            .await;
+        let extracted = self
+            .call_bridge_method("extract", json!({"maxChars": cap}), 10)
+            .await;
+        let _ = self.close_tab(Some(&tab.id)).await;
+
+        let val = extracted?;
+        let title = val
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let md = val
+            .get("markdown")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        Ok((title, md))
+    }
+
+    /// Checks whether a click/submit target looks like an irreversible financial or destructive action.
+    pub fn looks_sensitive_action(label: &str) -> bool {
+        let lower = label.to_ascii_lowercase();
+        ZBROWSER_SENSITIVE_ACTION_KEYWORDS
+            .iter()
+            .any(|kw| lower.contains(kw))
+    }
+
+    fn scrub_json_value(&self, val: Value) -> Value {
+        let secrets = self.vault.all_values();
+        scrub_value_recursive(val, &secrets)
+    }
+}
+
+fn scrub_value_recursive(val: Value, secrets: &[String]) -> Value {
+    match val {
+        Value::String(s) => Value::String(scrub_secrets(&sanitize_untrusted_markup(&s), secrets)),
+        Value::Array(arr) => Value::Array(
+            arr.into_iter()
+                .map(|v| scrub_value_recursive(v, secrets))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (k, scrub_value_recursive(v, secrets)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+pub fn clamp_browser_chars(raw: Option<u64>) -> usize {
+    raw.map(|n| n as usize)
+        .unwrap_or(ZBROWSER_DEFAULT_MAX_CHARS)
+        .clamp(ZBROWSER_MIN_MAX_CHARS, ZBROWSER_HARD_MAX_CHARS)
+}
+
+fn is_navigation_context_error(err: &ZenkoError) -> bool {
+    let lower = err.to_string().to_ascii_lowercase();
+    [
+        "navigated or closed",
+        "execution context was destroyed",
+        "cannot find context with specified id",
+        "context with specified id",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssrf::parse_nav_url;
+
+    #[test]
+    fn navigation_context_error_classifier_matches_cdp_navigation_races() {
+        assert!(is_navigation_context_error(&ZenkoError::Tool(
+            "CDP error: Inspected target navigated or closed".into()
+        )));
+        assert!(is_navigation_context_error(&ZenkoError::Tool(
+            "Execution context was destroyed.".into()
+        )));
+        assert!(!is_navigation_context_error(&ZenkoError::Tool(
+            "Element not found for click target".into()
+        )));
+    }
+
+    #[test]
+    fn browser_ssrf_blocks_schemes_and_metadata_while_allowing_localhost_when_configured() {
+        assert!(parse_nav_url("file:///etc/passwd").is_err());
+        assert!(parse_nav_url("chrome://settings").is_err());
+        assert!(parse_nav_url("javascript:alert(1)").is_err());
+        assert!(parse_nav_url("https://example.com/app").is_ok());
+
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        let cfg_default = BrowserConfig::default();
+        assert!(rt.block_on(validate_browser_url("http://169.254.169.254/latest/meta-data", &cfg_default)).is_err());
+        assert!(rt.block_on(validate_browser_url("http://metadata.google.internal/", &cfg_default)).is_err());
+        assert!(rt.block_on(validate_browser_url("http://10.0.0.5/admin", &cfg_default)).is_err());
+        assert!(rt.block_on(validate_browser_url("http://127.0.0.1:7878/", &cfg_default)).is_ok());
+
+        let mut cfg_strict = BrowserConfig::default();
+        cfg_strict.allow_localhost = false;
+        assert!(rt.block_on(validate_browser_url("http://127.0.0.1:7878/", &cfg_strict)).is_err());
+    }
+
+    #[test]
+    fn sensitive_action_detector_and_profile_sanitizer_work_deterministically() {
+        assert!(BrowserManager::looks_sensitive_action("Complete Purchase ($99)"));
+        assert!(BrowserManager::looks_sensitive_action("Permanently Delete Account"));
+        assert!(!BrowserManager::looks_sensitive_action("Search Quotes"));
+        assert_eq!(
+            BrowserManager::sanitize_profile_name(Some("../evil/../../work_1"), "default"),
+            "evilwork_1"
+        );
+        assert_eq!(
+            BrowserManager::sanitize_profile_name(Some("   "), "default"),
+            "default"
+        );
+    }
+}

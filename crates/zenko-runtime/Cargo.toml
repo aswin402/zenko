@@ -21,6 +21,7 @@ tokio-util.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+zenko-browser.workspace = true
 zenko-core.workspace = true
 zenko-memory.workspace = true
 zenko-providers.workspace = true

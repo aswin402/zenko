@@ -12,8 +12,10 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+use zenko_browser::BrowserManager;
 use zenko_core::{
     DEFAULT_WEB_FETCH_MAX_REDIRECTS, DEFAULT_WEB_FETCH_USER_AGENT, Result, WebResearchChunkInput,
+    ZBROWSER_SPA_MAX_TEXT_CHARS, ZBROWSER_SPA_MIN_HTML_BYTES, ZBROWSER_SPA_SHELL_MARKERS,
     ZSEARCH_API_USER_AGENT, ZSEARCH_BM25_B, ZSEARCH_BM25_K1, ZSEARCH_CHUNK_MAX_CHARS,
     ZSEARCH_CHUNK_MIN_CHARS, ZSEARCH_CRATES_IO_URL, ZSEARCH_DOCS_CACHE_TTL_SECS,
     ZSEARCH_DOCS_DOMAINS, ZSEARCH_GITHUB_RAW_BASE, ZSEARCH_MAX_CHUNKS_PER_PAGE,
@@ -39,6 +41,7 @@ pub struct ExtractedPage {
 pub async fn read_and_pack_top_pages(
     client: &Client,
     store: Option<&SqliteStore>,
+    browser: Option<Arc<BrowserManager>>,
     targets: Vec<(String, String)>,
     category: &str,
     query: &str,
@@ -57,6 +60,7 @@ pub async fn read_and_pack_top_pages(
     for (url, fallback_title) in targets.into_iter().take(max_pages) {
         let client_cl = client.clone();
         let store_cl = store.cloned();
+        let browser_cl = browser.clone();
         let cat_cl = category.to_string();
         let secrets_cl = secrets.to_vec();
         let cancel_cl = cancel.clone();
@@ -72,6 +76,7 @@ pub async fn read_and_pack_top_pages(
             extract_single_page(
                 &client_cl,
                 store_cl.as_ref(),
+                browser_cl.as_deref(),
                 &url,
                 &fallback_title,
                 &cat_cl,
@@ -95,9 +100,11 @@ pub async fn read_and_pack_top_pages(
     pack_excerpts_by_bm25(query, &pages, budget_chars)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn extract_single_page(
     client: &Client,
     store: Option<&SqliteStore>,
+    browser: Option<&BrowserManager>,
     url: &str,
     fallback_title: &str,
     category: &str,
@@ -180,10 +187,26 @@ async fn extract_single_page(
     let origin = parsed_final.as_ref().map(|p| p.origin.as_str());
     let base_dir = parsed_final.as_ref().map(|p| p.base_dir.as_str());
 
-    let (title_opt, extracted) = match should_parse_as_html(content_type.as_deref(), &body) {
+    let is_html = should_parse_as_html(content_type.as_deref(), &body);
+    let (mut title_opt, mut extracted) = match is_html {
         true => html_to_readable_markdown(&body, origin, base_dir),
-        false => (None, body),
+        false => (None, body.clone()),
     };
+
+    // Stage 4: Automatic zero-regex SPA shell escalation via `zbrowser` (only when static
+    // HTML returned a JS-required empty shell; normal pages never touch the browser).
+    if is_html
+        && looks_like_empty_spa_shell(&body, &extracted)
+        && let Some(br) = browser
+        && let Ok((spa_title, spa_md)) = br.render_spa_markdown(&final_url, 16_000).await
+        && spa_md.trim().len() > extracted.trim().len()
+    {
+        if spa_title.is_some() {
+            title_opt = spa_title;
+        }
+        extracted = spa_md;
+    }
+
     let raw_title = title_opt
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| fallback_title.trim().to_string());
@@ -200,6 +223,23 @@ async fn extract_single_page(
         chunks,
         from_cache: false,
     })
+}
+
+/// Deterministic zero-regex detector for client-rendered JS SPA shells that contain
+/// substantial HTML scaffolding but almost zero readable body text without JS execution.
+pub fn looks_like_empty_spa_shell(raw_html: &str, extracted_md: &str) -> bool {
+    let text_len = extracted_md.trim().len();
+    if text_len >= ZBROWSER_SPA_MAX_TEXT_CHARS {
+        return false;
+    }
+    if raw_html.len() >= ZBROWSER_SPA_MIN_HTML_BYTES {
+        return true;
+    }
+    let sample_end = raw_html.floor_char_boundary(raw_html.len().min(8_192));
+    let lower = raw_html[..sample_end].to_ascii_lowercase();
+    ZBROWSER_SPA_SHELL_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
 }
 
 fn persist_page_chunks(

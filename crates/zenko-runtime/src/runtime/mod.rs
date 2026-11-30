@@ -428,9 +428,11 @@ pub struct AgentRuntime {
     pub checkpoints: Arc<CheckpointManager>,
     pub clarifications: SharedClarificationHub,
     web_search_cfg: Arc<RwLock<WebSearchConfig>>,
+    browser_cfg: Arc<RwLock<zenko_core::BrowserConfig>>,
     lsp_cfg: Arc<RwLock<LspConfig>>,
     mcp_servers_cfg: Arc<RwLock<Vec<McpServerConfig>>>,
     skills_cfg: Arc<RwLock<SkillsConfig>>,
+    pub browser: Arc<zenko_browser::BrowserManager>,
     pub lsp: Arc<LspPoolManager>,
     pub mcp_clients: Arc<McpClientManager>,
     pub file_state: Arc<SessionFileTracker>,
@@ -563,9 +565,15 @@ impl AgentRuntime {
         let economy_bridge = Arc::new(RuntimeEconomyBridge::new());
         let zpowers_bridge = Arc::new(RuntimeZPowersBridge::new());
         let web_search_cfg = Arc::new(RwLock::new(config.web_search.clone()));
+        let browser_cfg = Arc::new(RwLock::new(config.browser.clone()));
         let lsp_cfg = Arc::new(RwLock::new(config.lsp.clone()));
         let mcp_servers_cfg = Arc::new(RwLock::new(config.mcp_servers.clone()));
         let skills_cfg = Arc::new(RwLock::new(config.skills.clone()));
+        let browser = zenko_browser::BrowserManager::new(
+            data_dir.clone(),
+            browser_cfg.clone(),
+            vault.clone(),
+        );
         let lsp = LspPoolManager::new(lsp_cfg.clone());
         let mcp_clients = McpClientManager::new(
             mcp_servers_cfg.clone(),
@@ -586,6 +594,7 @@ impl AgentRuntime {
             http.clone(),
             store.clone(),
             web_search_cfg.clone(),
+            browser.clone(),
             vault.clone(),
             lsp.clone(),
             mcp_clients.clone(),
@@ -638,9 +647,11 @@ impl AgentRuntime {
             checkpoints,
             clarifications,
             web_search_cfg,
+            browser_cfg,
             lsp_cfg,
             mcp_servers_cfg,
             skills_cfg,
+            browser,
             lsp,
             mcp_clients,
             file_state: Arc::new(SessionFileTracker::new()),
@@ -756,6 +767,9 @@ impl AgentRuntime {
         }
         if let Ok(mut w) = self.web_search_cfg.write() {
             *w = updated.web_search.clone();
+        }
+        if let Ok(mut b) = self.browser_cfg.write() {
+            *b = updated.browser.clone();
         }
         if let Ok(mut l) = self.lsp_cfg.write() {
             *l = updated.lsp.clone();
@@ -3444,6 +3458,7 @@ impl AgentRuntime {
                 zpowers_enabled: self.config().orchestrator.zpowers.mode
                     != zenko_core::ZPowersMode::Off,
                 web_search_enabled: self.config().web_search.enabled,
+                browser_enabled: self.config().browser.enabled,
                 is_subagent: role_id.is_some(),
                 read_only: permission == PermissionMode::Plan || role_ro,
             },

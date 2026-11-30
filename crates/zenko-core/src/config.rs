@@ -889,6 +889,71 @@ fn default_zsearch_default_category() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// `headless` | `gui` | `attach`
+    #[serde(default = "default_browser_mode")]
+    pub default_mode: String,
+    #[serde(default)]
+    pub binary_path: String,
+    #[serde(default)]
+    pub cdp_url: String,
+    #[serde(default = "default_browser_profile")]
+    pub default_profile: String,
+    /// Allow browsing local dev servers (`localhost` / `127.0.0.1`) while still blocking cloud metadata & LAN IPs.
+    #[serde(default = "default_true")]
+    pub allow_localhost: bool,
+    #[serde(default)]
+    pub allow_private_lan: bool,
+    #[serde(default)]
+    pub block_images_in_headless: bool,
+    #[serde(default = "default_true")]
+    pub auto_escalate_spa: bool,
+    #[serde(default = "default_browser_idle_timeout")]
+    pub idle_timeout_secs: u64,
+    #[serde(default = "default_browser_viewport_width")]
+    pub viewport_width: u32,
+    #[serde(default = "default_browser_viewport_height")]
+    pub viewport_height: u32,
+}
+
+impl Default for BrowserConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            default_mode: default_browser_mode(),
+            binary_path: String::new(),
+            cdp_url: String::new(),
+            default_profile: default_browser_profile(),
+            allow_localhost: true,
+            allow_private_lan: false,
+            block_images_in_headless: false,
+            auto_escalate_spa: true,
+            idle_timeout_secs: default_browser_idle_timeout(),
+            viewport_width: default_browser_viewport_width(),
+            viewport_height: default_browser_viewport_height(),
+        }
+    }
+}
+
+fn default_browser_mode() -> String {
+    ZBROWSER_DEFAULT_MODE.to_string()
+}
+fn default_browser_profile() -> String {
+    ZBROWSER_DEFAULT_PROFILE.to_string()
+}
+fn default_browser_idle_timeout() -> u64 {
+    ZBROWSER_DEFAULT_IDLE_TIMEOUT_SECS
+}
+fn default_browser_viewport_width() -> u32 {
+    ZBROWSER_DEFAULT_VIEWPORT_WIDTH
+}
+fn default_browser_viewport_height() -> u32 {
+    ZBROWSER_DEFAULT_VIEWPORT_HEIGHT
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LspServerOverrideConfig {
     pub id: String,
     pub command: String,
@@ -1197,6 +1262,8 @@ pub struct ZenkoConfig {
     pub checkpoints: CheckpointsConfig,
     #[serde(default)]
     pub web_search: WebSearchConfig,
+    #[serde(default)]
+    pub browser: BrowserConfig,
     #[serde(default)]
     pub lsp: LspConfig,
     #[serde(default)]

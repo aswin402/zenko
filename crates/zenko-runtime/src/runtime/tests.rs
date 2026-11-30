@@ -467,6 +467,7 @@
                 has_skills: false,
                 zpowers_enabled: false,
                 web_search_enabled: true,
+                browser_enabled: true,
                 is_subagent: true,
                 read_only: true,
             },
@@ -553,6 +554,7 @@
                 has_skills: false,
                 zpowers_enabled: false,
                 web_search_enabled: true,
+                browser_enabled: true,
                 is_subagent: false,
                 read_only: true,
             },
@@ -831,6 +833,7 @@
                 has_skills: false,
                 zpowers_enabled: false,
                 web_search_enabled: true,
+                browser_enabled: true,
                 is_subagent: false,
                 read_only: false,
             },
@@ -844,20 +847,22 @@
         let eager_names: Vec<&str> = frozen_before.iter().map(|s| s.name.as_str()).collect();
         assert!(eager_names.contains(&TOOL_INVOKE_TOOL));
         assert!(eager_names.contains(&zenko_core::TOOL_ZSEARCH));
+        assert!(eager_names.contains(&zenko_core::TOOL_ZBROWSER));
         assert!(!eager_names.contains(&"skill_view"));
         assert!(!eager_names.contains(&zenko_core::TOOL_ZPOWERS));
         assert!(!eager_names.contains(&"list_dir"));
         assert!(!eager_names.contains(&TOOL_RECORD_BRAINSTORM));
         assert!(!eager_names.contains(&TOOL_PLAN_UPDATE));
         assert!(
-            eager_names.len() <= 14,
-            "expected trimmed <=14 eager tools (including `zsearch`), got {}: {eager_names:?}",
+            eager_names.len() <= 15,
+            "expected trimmed <=15 eager tools (including `zsearch` & `zbrowser`), got {}: {eager_names:?}",
             eager_names.len()
         );
 
-        // When `[web_search].enabled = false`, `zsearch` hides itself cleanly (0 wasted schema tokens).
+        // When `[web_search].enabled = false` or `[browser].enabled = false`, they hide cleanly (0 wasted tokens).
         let mut root_scope_no_web = root_scope_no_skills.clone();
         root_scope_no_web.availability.web_search_enabled = false;
+        root_scope_no_web.availability.browser_enabled = false;
         let eager_no_web: Vec<String> = rt
             .tools
             .specs_for_session_filtered(
@@ -872,6 +877,10 @@
         assert!(
             !eager_no_web.iter().any(|n| n == zenko_core::TOOL_ZSEARCH),
             "`zsearch` must be hidden when web_search_enabled=false: {eager_no_web:?}"
+        );
+        assert!(
+            !eager_no_web.iter().any(|n| n == zenko_core::TOOL_ZBROWSER),
+            "`zbrowser` must be hidden when browser_enabled=false: {eager_no_web:?}"
         );
 
         // When ZPowers is enabled on a root session, `zpowers` is exposed eagerly (zero invoke_tool friction).

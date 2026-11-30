@@ -19,6 +19,7 @@ sha2.workspace = true
 similar.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+zenko-browser.workspace = true
 zenko-core.workspace = true
 zenko-memory.workspace = true
 

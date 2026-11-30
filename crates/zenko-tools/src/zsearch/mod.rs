@@ -66,6 +66,7 @@ pub struct ZSearchEngine {
     config: Arc<RwLock<WebSearchConfig>>,
     vault: Arc<SecretVault>,
     store: Option<SqliteStore>,
+    browser: Option<Arc<zenko_browser::BrowserManager>>,
     circuit: Arc<CircuitBreakerTable>,
 }
 
@@ -89,8 +90,14 @@ impl ZSearchEngine {
             config,
             vault,
             store,
+            browser: None,
             circuit: Arc::new(CircuitBreakerTable::default()),
         }
+    }
+
+    pub fn with_browser(mut self, browser: Arc<zenko_browser::BrowserManager>) -> Self {
+        self.browser = Some(browser);
+        self
     }
 
     pub fn current_config(&self) -> WebSearchConfig {
@@ -337,6 +344,7 @@ impl ZSearchEngine {
             let excerpts = read_and_pack_top_pages(
                 &self.fetch_client,
                 self.store.as_ref(),
+                self.browser.clone(),
                 targets,
                 resolved_cat.as_str(),
                 &req.query,

@@ -2,6 +2,7 @@ pub mod agents;
 pub mod batch;
 pub mod blocks;
 pub mod brain_tool;
+pub mod browser_tool;
 pub mod code_stats;
 pub mod codex_patch;
 pub mod coerce;
@@ -118,28 +119,34 @@ impl ToolRegistry {
         reg
     }
 
-    /// Registers Phase 7/9 runtime-backed engineering, ZSearch metasearch (`zsearch`,
-    /// `zsearch_recall`, `web_search`), LSP, and MCP resource tools.
+    /// Registers Phase 7/9/10 runtime-backed engineering, ZSearch metasearch (`zsearch`,
+    /// `zsearch_recall`, `web_search`), ZBrowser (`zbrowser`), LSP, and MCP resource tools.
+    #[allow(clippy::too_many_arguments)]
     pub fn register_phase7_tools(
         &self,
         http: Client,
         store: SqliteStore,
         web_search_cfg: Arc<RwLock<WebSearchConfig>>,
+        browser: Arc<zenko_browser::BrowserManager>,
         vault: Arc<SecretVault>,
         lsp_pool: Arc<lsp::LspPoolManager>,
         mcp_clients: Arc<mcp_client::McpClientManager>,
     ) {
-        let zsearch_engine = Arc::new(zsearch::ZSearchEngine::new(
-            http.clone(),
-            web_search_cfg.clone(),
-            vault.clone(),
-            Some(store.clone()),
-        ));
+        let zsearch_engine = Arc::new(
+            zsearch::ZSearchEngine::new(
+                http.clone(),
+                web_search_cfg.clone(),
+                vault.clone(),
+                Some(store.clone()),
+            )
+            .with_browser(browser.clone()),
+        );
         self.register(Arc::new(zsearch::ZSearchTool::new(zsearch_engine.clone())));
         self.register(Arc::new(zsearch::ZSearchRecallTool::new(
             store,
             web_search_cfg.clone(),
         )));
+        self.register(Arc::new(browser_tool::ZBrowserTool::new(browser)));
         self.register(Arc::new(web_search::WebSearchTool::new_with_engine(
             http,
             web_search_cfg,
@@ -347,6 +354,7 @@ impl ToolRegistry {
                 has_skills: true,
                 zpowers_enabled: true,
                 web_search_enabled: true,
+                browser_enabled: true,
                 is_subagent: false,
                 read_only: false,
             },
@@ -400,6 +408,7 @@ impl ToolRegistry {
                 has_skills: true,
                 zpowers_enabled: true,
                 web_search_enabled: true,
+                browser_enabled: true,
                 is_subagent: false,
                 read_only: false,
             },
@@ -564,6 +573,7 @@ impl ToolRegistry {
                 has_skills: true,
                 zpowers_enabled: true,
                 web_search_enabled: true,
+                browser_enabled: true,
                 is_subagent: false,
                 read_only: false,
             },
@@ -891,6 +901,7 @@ mod tests {
             has_skills: false,
             zpowers_enabled: false,
             web_search_enabled: true,
+            browser_enabled: true,
             is_subagent: true,
             read_only: true,
         };

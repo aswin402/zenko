@@ -297,3 +297,133 @@ pub async fn api_clear_web_search_cache(State(state): State<WebState>) -> Respon
             .into_response(),
     }
 }
+
+pub async fn api_browser_status(State(state): State<WebState>) -> Response {
+    let status = state.runtime.browser.status().await;
+    let config = state.runtime.config().browser;
+    Json(json!({
+        "status": status,
+        "config": config,
+        "modes": zenko_core::ZBROWSER_DISPLAY_MODES,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct UpdateBrowserConfigReq {
+    pub enabled: Option<bool>,
+    pub default_mode: Option<String>,
+    pub binary_path: Option<String>,
+    pub cdp_url: Option<String>,
+    pub allow_localhost: Option<bool>,
+    pub allow_private_lan: Option<bool>,
+    pub block_images_in_headless: Option<bool>,
+    pub auto_escalate_spa: Option<bool>,
+    pub idle_timeout_secs: Option<u64>,
+}
+
+pub async fn api_update_browser_config(
+    State(state): State<WebState>,
+    Json(req): Json<UpdateBrowserConfigReq>,
+) -> Response {
+    if let Some(ref m) = req.default_mode
+        && zenko_core::BrowserDisplayMode::parse(m).is_none()
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": format!("Invalid browser mode `{m}` (expected headless, gui, or attach)")})),
+        )
+            .into_response();
+    }
+    match state.runtime.update_config(|cfg| {
+        if let Some(v) = req.enabled {
+            cfg.browser.enabled = v;
+        }
+        if let Some(m) = req
+            .default_mode
+            .as_deref()
+            .and_then(zenko_core::BrowserDisplayMode::parse)
+        {
+            cfg.browser.default_mode = m.as_str().to_string();
+        }
+        if let Some(ref p) = req.binary_path {
+            cfg.browser.binary_path = p.trim().to_string();
+        }
+        if let Some(ref u) = req.cdp_url {
+            cfg.browser.cdp_url = u.trim().to_string();
+        }
+        if let Some(v) = req.allow_localhost {
+            cfg.browser.allow_localhost = v;
+        }
+        if let Some(v) = req.allow_private_lan {
+            cfg.browser.allow_private_lan = v;
+        }
+        if let Some(v) = req.block_images_in_headless {
+            cfg.browser.block_images_in_headless = v;
+        }
+        if let Some(v) = req.auto_escalate_spa {
+            cfg.browser.auto_escalate_spa = v;
+        }
+        if let Some(s) = req.idle_timeout_secs {
+            cfg.browser.idle_timeout_secs = s.clamp(30, 3600);
+        }
+    }) {
+        Ok(updated) => {
+            let status = state.runtime.browser.status().await;
+            Json(json!({
+                "ok": true,
+                "browser": updated.browser,
+                "status": status,
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct BrowserControlReq {
+    pub action: String,
+}
+
+pub async fn api_browser_control(
+    State(state): State<WebState>,
+    Json(req): Json<BrowserControlReq>,
+) -> Response {
+    let res = match req.action.trim().to_ascii_lowercase().as_str() {
+        "show" | "gui" => state
+            .runtime
+            .browser
+            .set_mode(zenko_core::BrowserDisplayMode::Gui)
+            .await
+            .map(|st| json!({"ok": true, "status": st})),
+        "hide" | "headless" => state
+            .runtime
+            .browser
+            .set_mode(zenko_core::BrowserDisplayMode::Headless)
+            .await
+            .map(|st| json!({"ok": true, "status": st})),
+        "close" | "stop" => state.runtime.browser.close().await.map(|closed| {
+            json!({"ok": true, "closed": closed})
+        }),
+        other => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": format!("Unsupported browser control action `{other}` (expected show, hide, or close)")})),
+            )
+                .into_response();
+        }
+    };
+    match res {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}

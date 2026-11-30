@@ -41,7 +41,7 @@ use zenko_core::{
     READ_LESS_PASS_PREFIXES, READ_LESS_SCRUB_MIN_BYTES, READ_LESS_SCRUB_MIN_SAVED_BYTES,
     READ_LESS_SUMMARY_PREFIXES, READ_LESS_TAIL_ROWS, READ_LESS_TEST_MAX_KEPT_OTHER_LINES,
     READ_LESS_TEST_MIN_PASS_WITHOUT_SUMMARY, READ_LESS_TEST_MIN_PASS_WITH_SUMMARY, TOOL_GLOB_FIND,
-    TOOL_WEB_FETCH, TOOL_WEB_SEARCH, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL, ZMode,
+    TOOL_WEB_FETCH, TOOL_WEB_SEARCH, TOOL_ZBROWSER, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL, ZMode,
 };
 use zenko_memory::SqliteStore;
 use zenko_tools::pty::strip_ansi_escapes;
@@ -447,7 +447,9 @@ fn compress_by_detected_shape(
         .or_else(|| match tool_name {
             // Never crush Markdown web research/articles with the build-log head/tail dropper
             // (web tools enforce their own Readability + BM25 + `max_chars` budgets).
-            TOOL_WEB_FETCH | TOOL_WEB_SEARCH | TOOL_ZSEARCH | TOOL_ZSEARCH_RECALL => None,
+            TOOL_WEB_FETCH | TOOL_WEB_SEARCH | TOOL_ZSEARCH | TOOL_ZSEARCH_RECALL | TOOL_ZBROWSER => {
+                None
+            }
             _ => try_compress_build_or_log(text).map(|s| (ReadLessShape::BuildOrLog, s)),
         })
 }

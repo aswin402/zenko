@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.64] - 2026-11-30
+
+Introduced **ZBrowser (`zbrowser`)** — Zenko's native 100%-Rust, dual-mode (Headless + GUI + Attach) autonomous agent browser powered by a pure-Rust Chrome DevTools Protocol (CDP) client, an embedded zero-regex semantic DOM bridge (`bridge.js`), event-driven idle auto-hibernation to `0 MB RAM`, automatic JS-SPA escalation from `zsearch`, and live WebUI controls.
+
+### Added
+- **New `crates/zenko-browser/` Crate (`backend.rs`, `cdp.rs`, `bridge.js`, `discovery.rs`, `ssrf.rs`, `lib.rs`):**
+  - Defined a clean `BrowserBackend` trait (`backend.rs`) so Phase 3 native WebKit2GTK sidecars plug in without changing tool or runtime wiring.
+  - Built a pure-Rust multiplexed CDP WebSocket backend (`cdp.rs`) using `tokio-tungstenite` (zero Node.js, zero Playwright runtime, zero OpenSSL) with automatic Chromium / `chrome-headless-shell` binary discovery (`discovery.rs`), low-RAM launch flags, persistent isolated profiles, multi-tab management, and `kill_on_drop` + `Browser.close` cleanup.
+  - Embedded a zero-regex `window.__zbrowser` DOM bridge (`bridge.js`) providing Dehydrated Semantic Trees (`[0],[1]` interactive/heading indices piercing open Shadow DOM and same-origin iframes), differential `tree(diff=true)` and inline `ui_diff` action receipts, Prune4Web `query`/`role`/`viewport_only` filters, clean Markdown `extract`, framework-safe native value setters for React/Vue/Angular/Svelte, batch `fill_form` (including smart radio/checkbox value matching), MutationObserver `wait_for`, 60-entry `fetch`/`XHR` & `console` ring buffers, password/card `[MASKED]` redaction, full-page & viewport Set-of-Mark `#ea5829` screenshot badges, and subtle GUI live banner/pulse highlights.
+  - Added `BrowserManager` (`lib.rs`) with lazy on-demand startup, event-driven idle auto-hibernation (`0 MB RAM` when idle), live Headless ↔ GUI switching (`show`/`hide`) preserving open tabs and profile cookies, seamless navigation-on-click CDP context-reset recovery, zero-regex SSRF URL validation (`ssrf.rs`, blocking `file://`/`chrome://`/`javascript:` and cloud metadata endpoints), and Vault secret scrubbing across all bridge responses.
+- **Unified `zbrowser` Tool, SPA Escalation & Orchestrator Wiring (`crates/zenko-core/`, `crates/zenko-tools/`, `crates/zenko-runtime/`, `crates/zenko-memory/`, `crates/zenko-cli/`):**
+  - Centralized all `zbrowser` constants, actions, display modes, SPA shell markers, sensitive-action keywords, low-RAM flags, `BrowserConfig`, `ResourceLockKey::Browser`, and Tier-1 `ZBROWSER_ENVIRONMENT_POLICY` in `zenko-core` & `zenko-memory` (zero hardcoding, zero `/commands`).
+  - Registered eager `zbrowser` (`crates/zenko-tools/src/browser_tool.rs`) with Plan Mode action-level read-only vs. mutating enforcement (`is_zbrowser_args_mutating`), sensitive-click confirmation gate (`confirm_sensitive`), `Read-Less` preservation for semantic trees & `ui_diff`, and subagent allowlisting (`explorer`, `architect`, `researcher`).
+  - Wired automatic JS-SPA escalation in `zsearch(read_top=...)` (`crates/zenko-tools/src/zsearch/{extract,mod}.rs`): when static HTTP returns an empty JS shell (`#root`/`#app`/`__NEXT_DATA__`), `zsearch` seamlessly renders it via headless `zbrowser` and closes the ephemeral tab.
+- **WebUI Browser API & Settings Control Card (`crates/zenko-webui/src/api/mcp_lsp.rs`, `crates/zenko-webui/src/lib.rs`, `webui/src/components/views/SetupView.tsx`):**
+  - Added `GET /api/browser/status`, `PUT /api/browser/config`, and `POST /api/browser/action` (`show`/`hide`/`close`/`status`).
+  - Added a live **ZBrowser** control card in Settings (`SetupView.tsx`) displaying runtime status (`Hibernated · 0 MB RAM` / `Running`), one-click `GUI` / `Headless` / `Close` controls, default mode selector, custom binary/CDP endpoint inputs, and `auto_escalate_spa` / `allow_localhost` toggles strictly following 60/30/10 theme tokens.
+
 ## [0.0.63] - 2026-11-30
 
 Introduced **ZSearch (`zsearch` & `zsearch_recall`)** — Zenko's native 100%-Rust, zero-regex, zero-hardcoding parallel metasearch engine with category-routed structured APIs, Weighted Reciprocal Rank Fusion, per-engine circuit breakers, Readability Markdown extraction, BM25 token-budget excerpt packing, and zero-RAM SQLite FTS5 local research caching.

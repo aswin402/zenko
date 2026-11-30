@@ -349,6 +349,7 @@ pub const TOOL_GIT: &str = "git_tool";
 pub const TOOL_WEB_SEARCH: &str = "web_search";
 pub const TOOL_ZSEARCH: &str = "zsearch";
 pub const TOOL_ZSEARCH_RECALL: &str = "zsearch_recall";
+pub const TOOL_ZBROWSER: &str = "zbrowser";
 pub const TOOL_LSP: &str = "lsp_tool";
 pub const TOOL_MCP_RESOURCE: &str = "mcp_resource";
 pub const MCP_TOOL_PREFIX: &str = "mcp__";
@@ -533,6 +534,145 @@ pub const ZSEARCH_LINK_DENSITY_MAX_RATIO: f32 = 0.65;
 pub const ZSEARCH_LINK_DENSITY_MIN_CHARS: usize = 40;
 /// Declarative Tier-1 web research directive (zero hardcoding in prompt builders; KV-cache frozen).
 pub const ZSEARCH_ENVIRONMENT_POLICY: &str = "web_research_policy: For live facts, market/stock quotes, news, library/API docs, GitHub repos, crates/packages, scientific papers, or external verification, proactively call `zsearch(query=..., category=auto|general|it|science|news|finance|videos, read_top=0..5)` — Zenko's native parallel metasearch engine with Reciprocal Rank Fusion and Readability extraction. Pass `read_top=2` or `3` when you need verified figures or details directly from top sources in one turn, check `zsearch_recall` before re-crawling already-fetched URLs/topics, and cite the exact URLs returned by tools.";
+
+// Phase 10 / ZBrowser: Dual-Mode (Headless + GUI) Native Pure-Rust CDP Agent Browser
+pub const ZBROWSER_DEFAULT_MODE: &str = "headless";
+pub const ZBROWSER_DEFAULT_PROFILE: &str = "default";
+pub const ZBROWSER_PROFILES_DIR_NAME: &str = "browser_profiles";
+pub const ZBROWSER_DEFAULT_VIEWPORT_WIDTH: u32 = 1280;
+pub const ZBROWSER_DEFAULT_VIEWPORT_HEIGHT: u32 = 840;
+pub const ZBROWSER_MIN_VIEWPORT: u32 = 320;
+pub const ZBROWSER_MAX_VIEWPORT: u32 = 3840;
+pub const ZBROWSER_DEFAULT_IDLE_TIMEOUT_SECS: u64 = 300;
+pub const ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS: u64 = 25;
+pub const ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS: u64 = 30;
+pub const ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS: u64 = 12;
+pub const ZBROWSER_DEFAULT_MAX_CHARS: usize = 9_000;
+pub const ZBROWSER_MIN_MAX_CHARS: usize = 800;
+pub const ZBROWSER_HARD_MAX_CHARS: usize = 24_000;
+pub const ZBROWSER_MAX_TABS: usize = 12;
+pub const ZBROWSER_MAX_NETWORK_RING: usize = 60;
+pub const ZBROWSER_MAX_CONSOLE_RING: usize = 60;
+pub const ZBROWSER_CDP_STARTUP_TIMEOUT_MS: u64 = 12_000;
+pub const ZBROWSER_CDP_POLL_INTERVAL_MS: u64 = 75;
+pub const ZBROWSER_SPA_MIN_HTML_BYTES: usize = 6_000;
+pub const ZBROWSER_SPA_MAX_TEXT_CHARS: usize = 240;
+pub const ZBROWSER_PLAYWRIGHT_CACHE_REL: &str = ".cache/ms-playwright";
+pub const ZBROWSER_DISPLAY_MODES: &[&str] = &["headless", "gui", "attach"];
+pub const ZBROWSER_ALL_ACTIONS: &[&str] = &[
+    "status",
+    "open",
+    "show",
+    "hide",
+    "navigate",
+    "back",
+    "forward",
+    "reload",
+    "tabs",
+    "switch_tab",
+    "close_tab",
+    "tree",
+    "extract",
+    "click",
+    "type",
+    "fill_form",
+    "select",
+    "scroll",
+    "press_key",
+    "wait_for",
+    "network",
+    "console",
+    "screenshot",
+    "eval_js",
+    "close",
+];
+pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
+    "status",
+    "open",
+    "show",
+    "hide",
+    "navigate",
+    "back",
+    "forward",
+    "reload",
+    "tabs",
+    "switch_tab",
+    "close_tab",
+    "tree",
+    "extract",
+    "scroll",
+    "wait_for",
+    "network",
+    "console",
+    "screenshot",
+    "close",
+];
+pub const ZBROWSER_SPA_SHELL_MARKERS: &[&str] = &[
+    "id=\"root\"",
+    "id=\"app\"",
+    "id=\"__next\"",
+    "id=\"__nuxt\"",
+    "you need to enable javascript",
+    "please enable javascript",
+    "javascript is required",
+    "requires javascript",
+];
+pub const ZBROWSER_SENSITIVE_ACTION_KEYWORDS: &[&str] = &[
+    "pay now",
+    "place order",
+    "complete purchase",
+    "confirm payment",
+    "wire transfer",
+    "delete account",
+    "permanently delete",
+];
+pub const ZBROWSER_CHROMIUM_BINARIES: &[&str] = &[
+    "chromium",
+    "chromium-browser",
+    "google-chrome",
+    "google-chrome-stable",
+    "brave-browser",
+    "brave",
+    "microsoft-edge",
+    "microsoft-edge-stable",
+    "vivaldi",
+];
+pub const ZBROWSER_CHROMIUM_MACOS_PATHS: &[&str] = &[
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+];
+pub const ZBROWSER_LOW_RAM_FLAGS: &[&str] = &[
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-extensions",
+    "--disable-sync",
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-default-apps",
+    "--disable-domain-reliability",
+    "--disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication",
+    "--metrics-recording-only",
+    "--mute-audio",
+    "--renderer-process-limit=2",
+    "--js-flags=--max-old-space-size=192",
+    "--password-store=basic",
+    "--use-mock-keychain",
+];
+/// Declarative Tier-1 browser directive (zero hardcoding in prompt builders; KV-cache frozen).
+pub const ZBROWSER_ENVIRONMENT_POLICY: &str = "browser_policy: Prefer `zsearch` / `web_fetch` for static pages. When a site requires JavaScript rendering, live interactive UI control, form filling, multi-tab workflows, DOM/console/network inspection, or visual screenshots, use `zbrowser` (starts lazily in headless mode and auto-hibernates to 0 MB when idle). Use `tree(diff=true, query=...)` to inspect compact `[0],[1]` interactive elements and batch forms with `fill_form`. Never attempt to bypass CAPTCHAs or anti-bot walls — switch to visible GUI (`action=\"show\"`) and call `ask_user` so the human can sign in or complete verification.";
+
+/// Returns `true` when `zbrowser` args invoke a page-mutating / interactive action
+/// (blocks unintended remote mutations in Read-Only Plan Mode while permitting inspection).
+pub fn is_zbrowser_args_mutating(args: &serde_json::Value) -> bool {
+    let action = args
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    !ZBROWSER_READ_ONLY_ACTIONS.contains(&action.as_str())
+}
 
 pub const LSP_REQUEST_TIMEOUT_SECS: u64 = 15;
 pub const LSP_STARTUP_TIMEOUT_SECS: u64 = 20;
@@ -1422,6 +1562,7 @@ pub const PLAN_MODE_SCOPED_TOOLS: &[&str] = &[
     TOOL_SCRIPT_BLOCK,
     TOOL_TOKEN_ECONOMY,
     TOOL_ZPOWERS,
+    TOOL_ZBROWSER,
 ];
 pub const MUTATING_FILE_TOOLS: &[&str] = &[TOOL_WRITE_FILE, TOOL_HASH_EDIT, TOOL_APPLY_PATCH];
 pub const VERIFICATION_SHELL_TOOLS: &[&str] = &[TOOL_SHELL_EXEC, TOOL_JOB_WAIT];
@@ -1439,6 +1580,7 @@ pub const MICROCOMPACTABLE_TOOLS: &[&str] = &[
     TOOL_WEB_SEARCH,
     TOOL_ZSEARCH,
     TOOL_ZSEARCH_RECALL,
+    TOOL_ZBROWSER,
     TOOL_MCP_RESOURCE,
     TOOL_JOB_READ,
     TOOL_SCRIPT_BLOCK,

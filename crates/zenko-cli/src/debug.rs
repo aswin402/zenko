@@ -301,6 +301,12 @@ pub async fn run_debug_tool(
     let clarifications = ClarificationHub::new(store.clone(), ev_tx);
     let vault = Arc::new(zenko_core::SecretVault::open(cfg.vault_path(), cfg.vault_key_path()));
     let web_search_cfg = Arc::new(std::sync::RwLock::new(cfg.web_search.clone()));
+    let browser_cfg = Arc::new(std::sync::RwLock::new(cfg.browser.clone()));
+    let browser = zenko_browser::BrowserManager::new(
+        data_dir.clone(),
+        browser_cfg,
+        vault.clone(),
+    );
     let lsp_cfg = Arc::new(std::sync::RwLock::new(cfg.lsp.clone()));
     let mcp_cfg = Arc::new(std::sync::RwLock::new(cfg.mcp_servers.clone()));
     let lsp_pool = zenko_tools::lsp::LspPoolManager::new(lsp_cfg);
@@ -318,7 +324,7 @@ pub async fn run_debug_tool(
         Some(jobs as Arc<dyn JobSupervisor>),
         Some(clarifications as Arc<dyn zenko_core::OrchestratorBridge>),
     );
-    registry.register_phase7_tools(http, store, web_search_cfg, vault, lsp_pool, mcp_clients);
+    registry.register_phase7_tools(http, store, web_search_cfg, browser, vault, lsp_pool, mcp_clients);
 
     if tool_name == "list" {
         let specs = registry.specs();

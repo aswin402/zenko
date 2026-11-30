@@ -172,6 +172,36 @@ export function SetupView({
   const [tavilyKey, setTavilyKey] = useState('')
   const [savingSearch, setSavingSearch] = useState(false)
 
+  // Phase 10: ZBrowser Native Dual-Mode Agent Browser
+  const [browserEnabled, setBrowserEnabled] = useState(config?.browser?.enabled ?? true)
+  const [browserMode, setBrowserMode] = useState(config?.browser?.default_mode || 'headless')
+  const [browserBinary, setBrowserBinary] = useState(config?.browser?.binary_path || '')
+  const [browserCdpUrl, setBrowserCdpUrl] = useState(config?.browser?.cdp_url || '')
+  const [browserAllowLocalhost, setBrowserAllowLocalhost] = useState(
+    config?.browser?.allow_localhost ?? true,
+  )
+  const [browserAutoSpa, setBrowserAutoSpa] = useState(
+    config?.browser?.auto_escalate_spa ?? true,
+  )
+  const [browserStatus, setBrowserStatus] = useState<{
+    running: boolean
+    mode: string
+    tab_count: number
+    binary_path?: string
+    active_url?: string
+  } | null>(null)
+  const [savingBrowser, setSavingBrowser] = useState(false)
+  const [browserActionBusy, setBrowserActionBusy] = useState<string | null>(null)
+
+  const refreshBrowserStatus = async () => {
+    try {
+      const res = await api<{ status: any; config?: any }>('/api/browser/status')
+      if (res?.status) setBrowserStatus(res.status)
+    } catch {
+      /* ignore when offline */
+    }
+  }
+
   const [mcpAddOpen, setMcpAddOpen] = useState(false)
   const [mcpName, setMcpName] = useState('')
   const [mcpTransport, setMcpTransport] = useState<'stdio' | 'http'>('stdio')
@@ -192,6 +222,18 @@ export function SetupView({
     setSearxngUrl(config.web_search.searxng_url || '')
     setAllowPrivateSearxng(Boolean(config.web_search.allow_private_searxng))
   }, [config?.web_search])
+
+  useEffect(() => {
+    if (config?.browser) {
+      setBrowserEnabled(config.browser.enabled ?? true)
+      setBrowserMode(config.browser.default_mode || 'headless')
+      setBrowserBinary(config.browser.binary_path || '')
+      setBrowserCdpUrl(config.browser.cdp_url || '')
+      setBrowserAllowLocalhost(config.browser.allow_localhost ?? true)
+      setBrowserAutoSpa(config.browser.auto_escalate_spa ?? true)
+    }
+    void refreshBrowserStatus()
+  }, [config?.browser])
 
   const hasSelectedKey = Boolean(configuredProviders[providerKind])
   const needsKey = activeDesc ? activeDesc.requires_api_key : true
@@ -900,6 +942,137 @@ export function SetupView({
               className="z-btn z-btn-secondary z-btn-sm mt-auto w-full"
             >
               <Check size={13} /> {savingSearch ? 'Saving...' : 'Save Web Search'}
+            </button>
+          </div>
+
+          <div className="z-surface-card flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <strong className="text-[14px]">ZBrowser Agent Browser (zbrowser)</strong>
+              <label className="flex cursor-pointer items-center gap-1.5 font-mono text-[11px] text-[var(--muted)]">
+                <input
+                  type="checkbox"
+                  checked={browserEnabled}
+                  onChange={(e) => setBrowserEnabled(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>{browserEnabled ? 'Enabled' : 'Disabled'}</span>
+              </label>
+            </div>
+            <p className="text-[11.5px] leading-relaxed text-[var(--muted)]">
+              Native pure-Rust CDP browser (Headless, GUI, or Attach). Starts lazily on demand and auto-hibernates to 0 MB when idle.
+            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-[11px]">
+              <span className="text-[var(--text)]">
+                {browserStatus?.running
+                  ? `Running (${browserStatus.mode} · ${browserStatus.tab_count} tab${browserStatus.tab_count === 1 ? '' : 's'})`
+                  : 'Hibernated · 0 MB RAM'}
+              </span>
+              <div className="flex items-center gap-1.5">
+                {(['show', 'hide', 'close'] as const).map((act) => (
+                  <button
+                    key={act}
+                    type="button"
+                    disabled={browserActionBusy !== null}
+                    onClick={async () => {
+                      setBrowserActionBusy(act)
+                      try {
+                        await api('/api/browser/action', {
+                          method: 'POST',
+                          body: JSON.stringify({ action: act }),
+                        })
+                        await refreshBrowserStatus()
+                        toast(`Browser ${act} succeeded`, 'success')
+                      } catch (e: any) {
+                        toast(e.message, 'error')
+                      } finally {
+                        setBrowserActionBusy(null)
+                      }
+                    }}
+                    className="z-btn z-btn-secondary z-btn-sm"
+                  >
+                    {browserActionBusy === act ? '...' : act === 'show' ? 'GUI' : act === 'hide' ? 'Headless' : 'Close'}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
+              <span>Default Launch Mode</span>
+              <ZenkoSelect
+                ariaLabel="Browser Default Mode"
+                value={browserMode}
+                onChange={setBrowserMode}
+                options={[
+                  { value: 'headless', label: 'Headless (Silent Low-RAM)' },
+                  { value: 'gui', label: 'GUI (Visible Desktop Window)' },
+                  { value: 'attach', label: 'Attach (Existing CDP Endpoint)' },
+                ]}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <InputField
+                label="Chromium Binary (optional)"
+                value={browserBinary}
+                onChange={setBrowserBinary}
+                placeholder={browserStatus?.binary_path || 'Auto-discovered'}
+                mono
+              />
+              <InputField
+                label="Attach CDP URL (optional)"
+                value={browserCdpUrl}
+                onChange={setBrowserCdpUrl}
+                placeholder="http://127.0.0.1:9222"
+                mono
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-[12px] text-[var(--muted)]">
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={browserAutoSpa}
+                  onChange={(e) => setBrowserAutoSpa(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>Auto-escalate JS SPAs in zsearch</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={browserAllowLocalhost}
+                  onChange={(e) => setBrowserAllowLocalhost(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>Allow localhost dev servers</span>
+              </label>
+            </div>
+            <button
+              type="button"
+              disabled={savingBrowser}
+              onClick={async () => {
+                setSavingBrowser(true)
+                try {
+                  await api('/api/browser/config', {
+                    method: 'PUT',
+                    body: JSON.stringify({
+                      enabled: browserEnabled,
+                      default_mode: browserMode,
+                      binary_path: browserBinary,
+                      cdp_url: browserCdpUrl,
+                      allow_localhost: browserAllowLocalhost,
+                      auto_escalate_spa: browserAutoSpa,
+                    }),
+                  })
+                  await refreshBrowserStatus()
+                  toast('Saved browser settings', 'success')
+                  onRefreshBootstrap?.()
+                } catch (e: any) {
+                  toast(e.message, 'error')
+                } finally {
+                  setSavingBrowser(false)
+                }
+              }}
+              className="z-btn z-btn-secondary z-btn-sm mt-auto w-full"
+            >
+              <Check size={13} /> {savingBrowser ? 'Saving...' : 'Save Browser Settings'}
             </button>
           </div>
 

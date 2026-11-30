@@ -286,6 +286,7 @@ pub struct ToolAvailabilityContext {
     pub has_skills: bool,
     pub zpowers_enabled: bool,
     pub web_search_enabled: bool,
+    pub browser_enabled: bool,
     pub is_subagent: bool,
     pub read_only: bool,
 }
@@ -297,6 +298,7 @@ impl Default for ToolAvailabilityContext {
             has_skills: false,
             zpowers_enabled: false,
             web_search_enabled: true,
+            browser_enabled: true,
             is_subagent: false,
             read_only: false,
         }
@@ -1513,6 +1515,7 @@ pub enum ResourceLockKey {
     Mcp(String),
     Skill(String),
     Goal(String),
+    Browser,
 }
 
 /// Three-state declarative resource-lock concurrency algebra:
@@ -3751,6 +3754,160 @@ pub struct WebResearchCacheStats {
     pub cached_chunks: u64,
     pub expired_queries: u64,
     pub expired_pages: u64,
+}
+
+/// Dual-mode `zbrowser` execution mode (Headless, visible GUI window, or Attach to external CDP).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserDisplayMode {
+    #[default]
+    Headless,
+    Gui,
+    Attach,
+}
+
+impl BrowserDisplayMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Headless => "headless",
+            Self::Gui => "gui",
+            Self::Attach => "attach",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "headless" | "hidden" | "background" => Some(Self::Headless),
+            "gui" | "headed" | "visible" | "window" => Some(Self::Gui),
+            "attach" | "cdp" | "connect" => Some(Self::Attach),
+            _ => None,
+        }
+    }
+}
+
+/// Declarative action enum for the unified `zbrowser` tool (pure `match` dispatch, zero `if/else`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserAction {
+    Status,
+    Open,
+    Show,
+    Hide,
+    Navigate,
+    Back,
+    Forward,
+    Reload,
+    Tabs,
+    SwitchTab,
+    CloseTab,
+    Tree,
+    Extract,
+    Click,
+    Type,
+    FillForm,
+    Select,
+    Scroll,
+    PressKey,
+    WaitFor,
+    Network,
+    Console,
+    Screenshot,
+    EvalJs,
+    Close,
+}
+
+impl BrowserAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Open => "open",
+            Self::Show => "show",
+            Self::Hide => "hide",
+            Self::Navigate => "navigate",
+            Self::Back => "back",
+            Self::Forward => "forward",
+            Self::Reload => "reload",
+            Self::Tabs => "tabs",
+            Self::SwitchTab => "switch_tab",
+            Self::CloseTab => "close_tab",
+            Self::Tree => "tree",
+            Self::Extract => "extract",
+            Self::Click => "click",
+            Self::Type => "type",
+            Self::FillForm => "fill_form",
+            Self::Select => "select",
+            Self::Scroll => "scroll",
+            Self::PressKey => "press_key",
+            Self::WaitFor => "wait_for",
+            Self::Network => "network",
+            Self::Console => "console",
+            Self::Screenshot => "screenshot",
+            Self::EvalJs => "eval_js",
+            Self::Close => "close",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "status" => Some(Self::Status),
+            "open" | "launch" | "start" => Some(Self::Open),
+            "show" | "gui" => Some(Self::Show),
+            "hide" | "headless" => Some(Self::Hide),
+            "navigate" | "goto" | "visit" => Some(Self::Navigate),
+            "back" => Some(Self::Back),
+            "forward" => Some(Self::Forward),
+            "reload" | "refresh" => Some(Self::Reload),
+            "tabs" | "list_tabs" => Some(Self::Tabs),
+            "switch_tab" | "focus_tab" => Some(Self::SwitchTab),
+            "close_tab" => Some(Self::CloseTab),
+            "tree" | "snapshot" | "dom" => Some(Self::Tree),
+            "extract" | "read" | "markdown" => Some(Self::Extract),
+            "click" => Some(Self::Click),
+            "type" | "input" => Some(Self::Type),
+            "fill_form" | "fill" => Some(Self::FillForm),
+            "select" => Some(Self::Select),
+            "scroll" => Some(Self::Scroll),
+            "press_key" | "key" => Some(Self::PressKey),
+            "wait_for" | "wait" => Some(Self::WaitFor),
+            "network" | "requests" => Some(Self::Network),
+            "console" | "logs" => Some(Self::Console),
+            "screenshot" | "capture" => Some(Self::Screenshot),
+            "eval_js" | "eval" | "js" => Some(Self::EvalJs),
+            "close" | "stop" | "shutdown" => Some(Self::Close),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserTabInfo {
+    pub id: String,
+    pub index: usize,
+    pub title: String,
+    pub url: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BrowserRuntimeStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub backend: String,
+    pub mode: BrowserDisplayMode,
+    pub profile: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cdp_endpoint: Option<String>,
+    pub tab_count: usize,
+    #[serde(default)]
+    pub tabs: Vec<BrowserTabInfo>,
+    pub idle_secs: u64,
+    pub idle_timeout_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_title: Option<String>,
 }
 
 /// MCP ToolAnnotations parsed from `tools/list` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).

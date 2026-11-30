@@ -4,6 +4,7 @@ members = [
     "crates/zenko-core",
     "crates/zenko-memory",
     "crates/zenko-providers",
+    "crates/zenko-browser",
     "crates/zenko-tools",
     "crates/zenko-runtime",
     "crates/zenko-gateways",
@@ -13,7 +14,7 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.0.63"
+version = "0.0.64"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
@@ -25,6 +26,7 @@ rust-version = "1.88"
 zenko-core = { path = "crates/zenko-core" }
 zenko-memory = { path = "crates/zenko-memory" }
 zenko-providers = { path = "crates/zenko-providers" }
+zenko-browser = { path = "crates/zenko-browser" }
 zenko-tools = { path = "crates/zenko-tools" }
 zenko-runtime = { path = "crates/zenko-runtime" }
 zenko-gateways = { path = "crates/zenko-gateways" }
@@ -43,6 +45,7 @@ axum = { version = "0.8", features = ["ws", "macros"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["compression-gzip", "limit", "trace"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
 rust-embed = "8.7"
 mime_guess = "2.0"
 
