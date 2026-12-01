@@ -22,7 +22,7 @@ use zenko_core::{
     OkfFreshnessState, OkfTrustTier, RankedContextItem, SKILL_MATCH_IGNORED_TERMS,
     SKILL_MATCH_MIN_SCORE, SKILL_MATCH_WEIGHT_DESCRIPTION, SKILL_MATCH_WEIGHT_EXACT_TRIGGER,
     SKILL_MATCH_WEIGHT_SLUG_NAME, SKILL_MATCH_WEIGHT_TRIGGER_TERM, SkillStatus,
-    TOOL_KNOWLEDGE_CATALOG, TOOL_MEMORY, TOOL_PROJECT_BRAIN, TOOL_SKILL_VIEW,
+    TOOL_KNOWLEDGE_CATALOG, TOOL_MEMORY, TOOL_PROJECT_BRAIN, TOOL_RESEARCH_VAULT, TOOL_SKILL_VIEW,
     ZPOWERS_META_SKILL_SLUG, compact_preview,
 };
 use zenko_memory::algorithms::tokenize_terms;
@@ -357,6 +357,53 @@ pub fn retrieve_ranked_context(
             confidence: conf,
             tags: vec![h.summary.doc_type],
         });
+    }
+
+    // 3b. Internal Research Vault (Hybrid SQLite FTS5 + TurboQuant RRF over curated web dossiers & URLs)
+    if let Ok(rv_hits) = store.recall_research_vault(trimmed, None, per_source_cap) {
+        let max_rv = rv_hits.first().map(|h| h.score).unwrap_or(1.0).max(0.001);
+        for h in rv_hits {
+            let doc_text = format!("{} {} {}", h.title, h.summary, h.matched_excerpt);
+            let rel = blended_relevance(h.score / max_rv, &q_terms, &doc_text);
+            let scope_match = 0.88;
+            let auth = h.value_score.clamp(0.45, 1.0);
+            let fresh = h.freshness_score.clamp(0.20, 1.0);
+            let conf = match h.claims_count > 0 {
+                true => 0.92,
+                false => 0.74,
+            };
+            let score = compute_context_score(rel, scope_match, auth, fresh, conf);
+            let hint = match h.topic_id.is_empty() {
+                false => format!(
+                    "{TOOL_RESEARCH_VAULT}(action=\"get\", slug=\"{}\")",
+                    h.slug
+                ),
+                true => format!(
+                    "{TOOL_RESEARCH_VAULT}(action=\"recall\", query=\"{}\")",
+                    compact_preview(&h.title, 48).replace('"', "'")
+                ),
+            };
+            items.push(RankedContextItem {
+                source: ContextSourceKind::ResearchVault,
+                precedence: ContextSourceKind::ResearchVault.precedence(),
+                id: h.slug.clone(),
+                title: h.title,
+                summary: format!(
+                    "[{} · {} url(s)] {}",
+                    h.freshness_state.as_str(),
+                    h.sources_count,
+                    compact_preview(&h.matched_excerpt, 120)
+                ),
+                load_hint: hint,
+                score,
+                relevance: rel,
+                scope_match,
+                authority: auth,
+                freshness: fresh,
+                confidence: conf,
+                tags: vec![h.category, h.freshness_state.as_str().to_string()],
+            });
+        }
     }
 
     // 4. Scoped & Global SQLite Memories

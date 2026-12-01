@@ -315,6 +315,22 @@ pub fn looks_like_empty_spa_shell(raw_html: &str, extracted_md: &str) -> bool {
         .any(|marker| lower.contains(marker))
 }
 
+static RESEARCH_STAGE_CFG: std::sync::OnceLock<std::sync::RwLock<(bool, f64)>> =
+    std::sync::OnceLock::new();
+
+fn research_stage_cfg_lock() -> &'static std::sync::RwLock<(bool, f64)> {
+    RESEARCH_STAGE_CFG.get_or_init(|| {
+        std::sync::RwLock::new((true, zenko_core::RESEARCH_VAULT_DEFAULT_AUTO_STAGE_MIN_SCORE))
+    })
+}
+
+/// Synchronizes live `[research_vault]` passive staging toggles from config startup & hot-reload.
+pub fn set_research_vault_stage_config(cfg: &zenko_core::ResearchVaultConfig) {
+    if let Ok(mut guard) = research_stage_cfg_lock().write() {
+        *guard = (cfg.enabled && cfg.auto_stage_sources, cfg.auto_stage_min_score.clamp(0.0, 1.0));
+    }
+}
+
 pub(crate) fn persist_page_chunks(
     store: Option<&SqliteStore>,
     url: &str,
@@ -337,6 +353,60 @@ pub(crate) fn persist_page_chunks(
         false => ZSEARCH_PAGE_CACHE_TTL_SECS,
     };
     let _ = db.upsert_web_research_page(url, canonical, title, category, chunks, ttl);
+
+    // Passive high-value source staging into the permanent Research Vault (hybrid FTS5 + TurboQuant).
+    let (stage_enabled, min_score) = research_stage_cfg_lock()
+        .read()
+        .map(|g| *g)
+        .unwrap_or((true, zenko_core::RESEARCH_VAULT_DEFAULT_AUTO_STAGE_MIN_SCORE));
+    if !stage_enabled {
+        return;
+    }
+    let (_, domain, path) = zenko_memory::research_dossier::canonicalize_research_url(url);
+    if !domain.is_empty() {
+        let tier = zenko_core::classify_research_source_tier(&domain, &path);
+        let total_chars: usize = chunks.iter().map(|c| c.content.len()).sum();
+        let text_density = ((total_chars as f64) / 3_500.0).clamp(0.20, 1.0);
+        let value_score = zenko_core::compute_research_source_value(
+            tier,
+            1,
+            text_density,
+            0,
+            0,
+            1,
+            false,
+        );
+        if value_score >= min_score {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            for ch in chunks {
+                hasher.update(ch.content.as_bytes());
+                hasher.update(b"\n");
+            }
+            let sha_hex: String = hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let _ = db.upsert_research_source(
+                &zenko_core::ResearchSourceInput {
+                    url: url.to_string(),
+                    title: Some(title.to_string()),
+                    source_tier: Some(tier),
+                    role: zenko_core::ResearchSourceRole::Primary,
+                    pinned: false,
+                    etag: None,
+                    last_modified: None,
+                    content_sha256: Some(sha_hex),
+                    http_status: Some(200),
+                    engine_consensus: Some(1),
+                    text_density: Some(text_density),
+                    chunks: chunks.to_vec(),
+                },
+                &[],
+            );
+        }
+    }
 }
 
 async fn fetch_ssrf_safe_bytes(

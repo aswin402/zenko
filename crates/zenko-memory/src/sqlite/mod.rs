@@ -648,6 +648,110 @@ impl SqliteStore {
                     fetched_at TEXT NOT NULL,
                     expires_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS research_topics (
+                    id TEXT PRIMARY KEY,
+                    slug TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'general',
+                    volatility TEXT NOT NULL DEFAULT 'fast_moving',
+                    summary TEXT NOT NULL,
+                    claims_json TEXT NOT NULL DEFAULT '[]',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    value_score REAL NOT NULL DEFAULT 0.65,
+                    access_count INTEGER NOT NULL DEFAULT 0,
+                    revision_count INTEGER NOT NULL DEFAULT 1,
+                    last_verified_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    archived INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_research_topics_active
+                    ON research_topics(archived, pinned DESC, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS research_sources (
+                    canonical_url TEXT PRIMARY KEY,
+                    raw_url TEXT NOT NULL,
+                    domain TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    source_tier TEXT NOT NULL DEFAULT 'general',
+                    value_score REAL NOT NULL DEFAULT 0.55,
+                    etag TEXT,
+                    last_modified TEXT,
+                    content_sha256 TEXT,
+                    http_status INTEGER,
+                    fetch_count INTEGER NOT NULL DEFAULT 1,
+                    fail_count INTEGER NOT NULL DEFAULT 0,
+                    citation_count INTEGER NOT NULL DEFAULT 0,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    last_verified_at TEXT NOT NULL,
+                    first_seen_at TEXT NOT NULL,
+                    last_changed_at TEXT,
+                    archived INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_research_sources_domain
+                    ON research_sources(domain, value_score DESC);
+                CREATE INDEX IF NOT EXISTS idx_research_sources_active
+                    ON research_sources(archived, pinned DESC, value_score DESC);
+
+                CREATE TABLE IF NOT EXISTS research_topic_sources (
+                    topic_id TEXT NOT NULL REFERENCES research_topics(id) ON DELETE CASCADE,
+                    canonical_url TEXT NOT NULL REFERENCES research_sources(canonical_url) ON DELETE CASCADE,
+                    role TEXT NOT NULL DEFAULT 'primary',
+                    linked_at TEXT NOT NULL,
+                    PRIMARY KEY (topic_id, canonical_url)
+                );
+                CREATE INDEX IF NOT EXISTS idx_research_ts_url
+                    ON research_topic_sources(canonical_url);
+
+                CREATE TABLE IF NOT EXISTS research_chunks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    canonical_url TEXT NOT NULL REFERENCES research_sources(canonical_url) ON DELETE CASCADE,
+                    heading_path TEXT NOT NULL DEFAULT '',
+                    chunk_index INTEGER NOT NULL,
+                    content TEXT NOT NULL,
+                    content_simhash INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_research_chunks_url
+                    ON research_chunks(canonical_url, chunk_index ASC);
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS research_fts USING fts5(
+                    doc_key UNINDEXED,
+                    topic_id UNINDEXED,
+                    source_url UNINDEXED,
+                    title,
+                    heading_path,
+                    content,
+                    tokenize='porter unicode61'
+                );
+
+                CREATE TABLE IF NOT EXISTS research_vectors (
+                    doc_key TEXT PRIMARY KEY,
+                    topic_id TEXT,
+                    source_url TEXT,
+                    dim INTEGER NOT NULL,
+                    bits INTEGER NOT NULL,
+                    vec_blob BLOB NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_research_vectors_source
+                    ON research_vectors(source_url);
+
+                CREATE TABLE IF NOT EXISTS research_revisions (
+                    id TEXT PRIMARY KEY,
+                    topic_id TEXT NOT NULL REFERENCES research_topics(id) ON DELETE CASCADE,
+                    revision_num INTEGER NOT NULL,
+                    trigger TEXT NOT NULL DEFAULT 'update',
+                    delta_summary TEXT NOT NULL,
+                    added_urls_json TEXT NOT NULL DEFAULT '[]',
+                    changed_urls_json TEXT NOT NULL DEFAULT '[]',
+                    superseded_claims_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_research_revisions_topic
+                    ON research_revisions(topic_id, revision_num DESC);
                 "#,
             )?;
 
@@ -1085,6 +1189,7 @@ mod cron_ui_logs;
 mod economy;
 mod jobs_agents;
 mod memories;
+mod research_vault;
 mod sessions;
 mod tasks_checkpoints_goals;
 mod web_research;

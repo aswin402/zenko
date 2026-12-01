@@ -892,6 +892,56 @@ fn default_zsearch_default_category() -> String {
     ZSEARCH_DEFAULT_CATEGORY.to_string()
 }
 
+/// Persistent internal Research Vault configuration (hybrid SQLite FTS5 + TurboQuant RAG +
+/// `hub:research/` Markdown dossiers + autonomous staging & Dream self-improvement).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchVaultConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Passively stage high-value URLs & chunks from `zsearch(read_top>0)`, `zcrawl`, and `zbrowser`.
+    #[serde(default = "default_true")]
+    pub auto_stage_sources: bool,
+    /// Minimum declarative value score `[0.0..=1.0]` required to passively stage an extracted URL.
+    #[serde(default = "default_research_auto_stage_min_score")]
+    pub auto_stage_min_score: f64,
+    /// Allow idle Dream cycles to consolidate uncaptured research sessions and prune dead unpinned URLs.
+    #[serde(default = "default_true")]
+    pub dream_consolidation: bool,
+    /// Allow idle Dream cycles to conditionally refresh aging/stale pinned topics within daily budget.
+    #[serde(default = "default_true")]
+    pub dream_refresh_pinned: bool,
+    /// Maximum curated research topics retained before unpinned stale archival kicks in.
+    #[serde(default = "default_research_max_topics")]
+    pub max_topics: usize,
+    /// Maximum canonical URLs retained in the permanent Research Vault registry.
+    #[serde(default = "default_research_max_sources")]
+    pub max_sources: usize,
+}
+
+impl Default for ResearchVaultConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_stage_sources: true,
+            auto_stage_min_score: default_research_auto_stage_min_score(),
+            dream_consolidation: true,
+            dream_refresh_pinned: true,
+            max_topics: default_research_max_topics(),
+            max_sources: default_research_max_sources(),
+        }
+    }
+}
+
+fn default_research_auto_stage_min_score() -> f64 {
+    RESEARCH_VAULT_DEFAULT_AUTO_STAGE_MIN_SCORE
+}
+fn default_research_max_topics() -> usize {
+    RESEARCH_VAULT_DEFAULT_MAX_TOPICS
+}
+fn default_research_max_sources() -> usize {
+    RESEARCH_VAULT_DEFAULT_MAX_SOURCES
+}
+
 /// In-viewport agent overlay & native chrome customization (Top Bar, Border Beam/Aura, Bibata Cursor, Floating Menu, Page-Agent HUD).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserOverlayConfig {
@@ -1395,6 +1445,8 @@ pub struct ZenkoConfig {
     pub checkpoints: CheckpointsConfig,
     #[serde(default)]
     pub web_search: WebSearchConfig,
+    #[serde(default)]
+    pub research_vault: ResearchVaultConfig,
     #[serde(default)]
     pub browser: BrowserConfig,
     #[serde(default)]

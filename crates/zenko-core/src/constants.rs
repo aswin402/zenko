@@ -19,6 +19,7 @@ pub const HUB_SUBDIR_ARTIFACTS_STATES: &str = "artifacts/browser_states";
 pub const HUB_SUBDIR_ARTIFACTS_SCRAPES: &str = "artifacts/scrapes";
 pub const HUB_SUBDIR_ARTIFACTS_RESEARCH: &str = "artifacts/research";
 pub const HUB_SUBDIR_ARTIFACTS_TRACES: &str = "artifacts/traces";
+pub const HUB_SUBDIR_RESEARCH: &str = "research";
 pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_PROJECTS,
     HUB_SUBDIR_SCRIPTS,
@@ -31,6 +32,7 @@ pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_ARTIFACTS_SCRAPES,
     HUB_SUBDIR_ARTIFACTS_RESEARCH,
     HUB_SUBDIR_ARTIFACTS_TRACES,
+    HUB_SUBDIR_RESEARCH,
 ];
 pub const DEFAULT_LOG_LEVEL: &str = "info";
 pub const DEFAULT_MAX_TOOL_ITERATIONS: usize = 24;
@@ -359,6 +361,7 @@ pub const TOOL_GIT: &str = "git_tool";
 pub const TOOL_WEB_SEARCH: &str = "web_search";
 pub const TOOL_ZSEARCH: &str = "zsearch";
 pub const TOOL_ZSEARCH_RECALL: &str = "zsearch_recall";
+pub const TOOL_RESEARCH_VAULT: &str = "research_vault";
 pub const TOOL_ZCRAWL: &str = "zcrawl";
 pub const TOOL_ZBROWSER: &str = "zbrowser";
 pub const TOOL_LSP: &str = "lsp_tool";
@@ -571,7 +574,7 @@ pub const ZSEARCH_DOCS_DOMAINS: &[&str] = &[
 pub const ZSEARCH_LINK_DENSITY_MAX_RATIO: f32 = 0.65;
 pub const ZSEARCH_LINK_DENSITY_MIN_CHARS: usize = 40;
 /// Declarative Tier-1 web research directive (zero hardcoding in prompt builders; KV-cache frozen).
-pub const ZSEARCH_ENVIRONMENT_POLICY: &str = "web_research_policy: For live facts, market/stock quotes, news, library/API docs, GitHub repos, crates/packages, scientific papers, or external verification, proactively call `zsearch(query=..., category=auto|general|it|science|news|finance|videos, read_top=0..5)` — Zenko's native parallel metasearch engine with Reciprocal Rank Fusion and Readability extraction. When you need to deeply crawl & index a multi-page documentation site, changelog tree, or extract structured records/JSON-LD/OpenGraph/HTML tables across linked pages in one turn, proactively call `zcrawl(url=..., strategy=best_first|bfs|dfs, max_pages=..., max_depth=..., include_glob=..., query=..., fit_markdown=true, citations=true, extract_schema=..., selector=..., adaptive=true, checkpoint_id=..., export_name=...)` (auto-indexes all pages into `zsearch_recall` for 0ms offline FTS5 follow-up queries). Pass `read_top=2..3` in `zsearch` for verified figures from top sources, check `zsearch_recall` before re-crawling already-fetched topics, and cite exact tool URLs.";
+pub const ZSEARCH_ENVIRONMENT_POLICY: &str = "web_research_policy: Follow a recall-first, delta-verified research loop: (1) Check `research_vault(action=\"recall\", query=...)` (and `<research_vault_index>`) FIRST before re-researching a topic. If a matching dossier is `fresh` and answers the query, synthesize directly with its verified URLs and verification date. If it is `aging` or `stale`, call `research_vault(action=\"refresh\", slug=...)` to conditionally re-verify stored canonical URLs (`ETag`/`SHA-256` diff) AND run a targeted `zsearch(recency=...)` delta search for newly published updates, then update the dossier via `research_vault(action=\"update\"|\"upsert\")` so stored knowledge continuously self-improves. (2) On a vault miss or live/real-time question (news, releases, prices, repos, libraries, APIs, agents, papers, benchmarks), proactively call `zsearch(query=..., category=auto|general|it|science|news|finance|videos, read_top=2..3)` — or `zcrawl(...)` for multi-page doc trees & structured extraction. (3) Whenever live research produces durable high-value findings or authoritative URLs, save/merge them into `research_vault(action=\"upsert\", ...)` with an appropriate `volatility` (`realtime`|`fast_moving`|`evolving`|`evergreen`) and cite exact tool URLs.";
 
 // Phase 4 / ZCrawl: Crawlee + Crawl4AI + Scrapling + rust-webscraper Adaptive Crawler & Structured Extraction
 pub const ZCRAWL_DEFAULT_MAX_PAGES: usize = 10;
@@ -2024,6 +2027,7 @@ pub const PLAN_MODE_SCOPED_TOOLS: &[&str] = &[
     TOOL_MEMORY,
     TOOL_PROJECT_BRAIN,
     TOOL_KNOWLEDGE_CATALOG,
+    TOOL_RESEARCH_VAULT,
     TOOL_SPAWN_AGENT,
     TOOL_AGENT_WORKTREE,
     TOOL_GIT,
@@ -2072,6 +2076,7 @@ pub const COMPACTION_PROTECTED_TOOLS: &[&str] = &[
     TOOL_ZPOWERS,
     TOOL_MEMORY,
     TOOL_PROJECT_BRAIN,
+    TOOL_RESEARCH_VAULT,
     TOOL_SKILL_VIEW,
     TOOL_SKILL_MANAGE,
     TOOL_GOAL_LOOP,
@@ -3153,7 +3158,68 @@ pub const CONTEXT_SCORE_WEIGHT_SCOPE: f64 = 0.20;
 pub const CONTEXT_SCORE_WEIGHT_AUTHORITY: f64 = 0.20;
 pub const CONTEXT_SCORE_WEIGHT_FRESHNESS: f64 = 0.15;
 pub const CONTEXT_SCORE_WEIGHT_CONFIDENCE: f64 = 0.10;
-pub const INSTRUCTION_PRECEDENCE_POLICY: &str = "instruction_precedence: Resolve conflicting rules strictly in order: (1) Platform/Safety/ExecPolicy/Plan Mode > (2) Active Task & User Request > (3) Repo/Scoped DOX Rules > (4) Compiled Truth (Project Brain, Verified OKF, Hub Wiki) > (5) Scoped Memory > (6) Runtime Signals > (7) Global User Defaults & Persona. Precedence decides what wins; Relevance decides what to load on demand via `invoke_tool(tool=\"context_inspect\", args={\"query\":\"...\"})` and file durable learnings into `project_brain` (`scope=\"workspace\"` for repo truth, `scope=\"hub\"` for personal wiki with immutable `raw/`, `index.md`, `log.md`, and `lint`).";
+pub const INSTRUCTION_PRECEDENCE_POLICY: &str = "instruction_precedence: Resolve conflicting rules strictly in order: (1) Platform/Safety/ExecPolicy/Plan Mode > (2) Active Task & User Request > (3) Repo/Scoped DOX Rules > (4) Compiled Truth (Project Brain, Verified OKF, Hub Wiki, Research Vault) > (5) Scoped Memory > (6) Runtime Signals > (7) Global User Defaults & Persona. Precedence decides what wins; Relevance decides what to load on demand via `invoke_tool(tool=\"context_inspect\", args={\"query\":\"...\"})` and file durable learnings into `project_brain` (`scope=\"workspace\"` for repo truth, `scope=\"hub\"` for personal wiki) or `research_vault` (durable external web knowledge & verified canonical URLs).";
+
+// ── Sovereign Epistemic Grounding & Research Vault Constants ─────────────────
+pub const EPISTEMIC_GROUNDING_POLICY: &str = "epistemic_grounding_policy: NEVER treat internal LLM pretraining weights as authoritative ground truth for external, mutable, real-time, versioned, or unfamiliar facts (software versions, AI agents, APIs, prices, current events, benchmarks, repositories, or niche libraries). Treat unverified parametric recall strictly as a hypothesis to verify. Decide automatically via this 4-step loop: (1) LOCAL FIRST -- inspect workspace files, memory, `project_brain`, and `research_vault(action=\"recall\")` before searching externally or bothering the user. (2) LIVE VERIFY & DELTA-UPDATE -- when local/vault data is missing, aging, stale, or the user asks for real-time/current external facts, use `research_vault(action=\"refresh\")` + `zsearch`/`zcrawl`/`zbrowser` to verify live sources, persist durable findings & URLs into `research_vault`, and cite only URLs/dates actually observed in tool output. (3) ASK ON USER-OWNED UNCERTAINTY -- whenever doubt cannot be resolved from disk or the internet (user preferences, private requirements, target stack/environment, credentials, budget, scope, or conflicting goals), NEVER guess or assume; immediately invoke `ask_user` to clarify. (4) HONESTY INVARIANT -- never fabricate URLs, statistics, version numbers, or claim verification you did not perform.";
+
+pub const RESEARCH_VAULT_DOSSIER_FILENAME: &str = "DOSSIER.md";
+pub const RESEARCH_VAULT_INDEX_FILENAME: &str = "index.md";
+pub const RESEARCH_VAULT_HISTORY_DIR: &str = ".history";
+pub const RESEARCH_VAULT_MAX_HISTORY_SNAPSHOTS: usize = 16;
+pub const RESEARCH_VAULT_DEFAULT_MAX_TOPICS: usize = 2_000;
+pub const RESEARCH_VAULT_DEFAULT_MAX_SOURCES: usize = 10_000;
+pub const RESEARCH_VAULT_DEFAULT_AUTO_STAGE_MIN_SCORE: f64 = 0.52;
+pub const RESEARCH_VAULT_RECALL_DEFAULT_LIMIT: usize = 8;
+pub const RESEARCH_VAULT_RECALL_MAX_LIMIT: usize = 25;
+pub const RESEARCH_VAULT_LIST_DEFAULT_LIMIT: usize = 30;
+pub const RESEARCH_VAULT_LIST_MAX_LIMIT: usize = 200;
+pub const RESEARCH_VAULT_MAX_INDEX_TOPICS: usize = 32;
+pub const RESEARCH_VAULT_MAX_CLAIMS_PER_TOPIC: usize = 64;
+pub const RESEARCH_VAULT_MAX_SOURCES_PER_TOPIC: usize = 48;
+pub const RESEARCH_VAULT_MAX_CHUNKS_PER_SOURCE: usize = 24;
+pub const RESEARCH_VAULT_MAX_REFRESH_CONCURRENCY: usize = 4;
+pub const RESEARCH_VAULT_MAX_REFRESH_SOURCES: usize = 12;
+pub const RESEARCH_VAULT_MAX_SLUG_CHARS: usize = 64;
+pub const RESEARCH_VAULT_MAX_TITLE_CHARS: usize = 180;
+pub const RESEARCH_VAULT_MAX_SUMMARY_CHARS: usize = 6_000;
+pub const RESEARCH_VAULT_DEAD_FAIL_THRESHOLD: i64 = 3;
+pub const RESEARCH_VAULT_FRESH_MIN_SCORE: f64 = 0.70;
+pub const RESEARCH_VAULT_AGING_MIN_SCORE: f64 = 0.35;
+pub const RESEARCH_VAULT_HALF_LIFE_REALTIME_HOURS: f64 = 1.0;
+pub const RESEARCH_VAULT_HALF_LIFE_FAST_MOVING_HOURS: f64 = 72.0;
+pub const RESEARCH_VAULT_HALF_LIFE_EVOLVING_HOURS: f64 = 336.0;
+pub const RESEARCH_VAULT_HALF_LIFE_EVERGREEN_HOURS: f64 = 2_160.0;
+pub const RESEARCH_VAULT_RRF_K: f64 = 60.0;
+pub const RESEARCH_VAULT_RRF_WEIGHT_FTS: f64 = 0.58;
+pub const RESEARCH_VAULT_RRF_WEIGHT_VEC: f64 = 0.42;
+pub const RESEARCH_VAULT_SCORE_WEIGHT_RRF: f64 = 0.52;
+pub const RESEARCH_VAULT_SCORE_WEIGHT_VALUE: f64 = 0.24;
+pub const RESEARCH_VAULT_SCORE_WEIGHT_FRESHNESS: f64 = 0.24;
+pub const RESEARCH_VAULT_VALUE_WEIGHT_TIER: f64 = 0.42;
+pub const RESEARCH_VAULT_VALUE_WEIGHT_CONSENSUS: f64 = 0.18;
+pub const RESEARCH_VAULT_VALUE_WEIGHT_DENSITY: f64 = 0.20;
+pub const RESEARCH_VAULT_VALUE_WEIGHT_CITATIONS: f64 = 0.20;
+pub const RESEARCH_VAULT_VALUE_PENALTY_FAIL: f64 = 0.35;
+pub const RESEARCH_VAULT_PIN_FLOOR_BONUS: f64 = 0.18;
+pub const RESEARCH_VAULT_CHUNK_SIMHASH_MAX_HAMMING: u32 = 8;
+pub const RESEARCH_VAULT_CHUNK_JACCARD_SAME_THRESHOLD: f64 = 0.85;
+pub const RESEARCH_VAULT_DREAM_MAX_TOPICS_PER_RUN: usize = 6;
+pub const RESEARCH_VAULT_DREAM_MAX_PINNED_REFRESH: usize = 3;
+pub const RESEARCH_VAULT_TURBOQUANT_SCAN_LIMIT: usize = 512;
+
+/// Returns `true` when `research_vault` tool arguments mutate stored research topics or URLs.
+pub fn is_research_vault_args_mutating(args: &serde_json::Value) -> bool {
+    match args
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("recall" | "get" | "list" | "stats" | "export") | None => false,
+        Some(_) => true,
+    }
+}
 
 // ── Sovereign Epistemic `ask_user` Interactive Protocol (rpiv + micode + octto + assistant-ui) ──
 pub const ASK_USER_KINDS: &[&str] = &[

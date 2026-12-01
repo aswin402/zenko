@@ -831,6 +831,13 @@ fn evaluate_plan_mode_policy(spec: &ToolSpec, args: &Value) -> PolicyVerdict {
                     .into(),
             ),
         },
+        zenko_core::TOOL_RESEARCH_VAULT => match zenko_core::is_research_vault_args_mutating(args) {
+            false => PolicyVerdict::Allow,
+            true => PolicyVerdict::Deny(
+                "Read-only Plan Mode only permits read-only `research_vault` actions (`recall`, `get`, `list`, `stats`, `export`). Approve the plan before mutating Research Vault dossiers."
+                    .into(),
+            ),
+        },
         TOOL_ZPOWERS => match is_zpowers_args_mutating(args) {
             false => PolicyVerdict::Allow,
             true => PolicyVerdict::Deny(

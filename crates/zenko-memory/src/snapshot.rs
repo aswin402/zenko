@@ -65,6 +65,8 @@ pub struct WorkspaceSnapshot {
     pub hub_wiki_pages_count: usize,
     #[serde(default)]
     pub okf_concepts_count: usize,
+    #[serde(default)]
+    pub research_vault_topics_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_prose_style_source: Option<String>,
     #[serde(default)]
@@ -1163,6 +1165,8 @@ impl SnapshotManager {
             crate::brain::build_hub_wiki_index(&self.hub_dir());
         let (okf_concepts_count, okf_index_lines) =
             crate::okf::build_okf_catalog_index(&self.workspace_dir());
+        let (research_vault_topics_count, research_vault_index_lines) =
+            crate::research_dossier::build_research_vault_index_from_hub(&self.hub_dir());
         let custom_prose_style_source = zenko_core::detect_custom_prose_style(&[
             (zenko_core::MEM_DOC_USER, &user_md),
             (zenko_core::MEM_DOC_SOUL, &soul_md),
@@ -1191,6 +1195,8 @@ impl SnapshotManager {
         tier1.push_str(zenko_core::ZPOWERS_ENVIRONMENT_POLICY);
         tier1.push('\n');
         tier1.push_str(zenko_core::ASK_USER_ENVIRONMENT_POLICY);
+        tier1.push('\n');
+        tier1.push_str(zenko_core::EPISTEMIC_GROUNDING_POLICY);
         tier1.push('\n');
         tier1.push_str(zenko_core::ZSEARCH_ENVIRONMENT_POLICY);
         tier1.push('\n');
@@ -1271,6 +1277,18 @@ impl SnapshotManager {
             }
             tier2.push_str("</knowledge_catalog_index>");
         }
+        if !research_vault_index_lines.is_empty() {
+            tier2.push_str("\n\n<research_vault_index>\n");
+            tier2.push_str(&format!(
+                "Persistent Research Vault active (`hub:research/`) — recall FIRST via `{}`(`action=\"recall\"|\"get\"|\"refresh\"|\"upsert\"`) before re-searching already-researched topics:\n",
+                zenko_core::TOOL_RESEARCH_VAULT
+            ));
+            for line in &research_vault_index_lines {
+                tier2.push_str(line);
+                tier2.push('\n');
+            }
+            tier2.push_str("</research_vault_index>");
+        }
 
         let active_skills: Vec<&SkillDoc> = skills
             .iter()
@@ -1315,6 +1333,7 @@ impl SnapshotManager {
             project_brain_pages_count,
             hub_wiki_pages_count,
             okf_concepts_count,
+            research_vault_topics_count,
             custom_prose_style_source,
             cache_stability_warnings,
             tier1_prompt: tier1,

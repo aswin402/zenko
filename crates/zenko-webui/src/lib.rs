@@ -394,6 +394,37 @@ pub fn build_router(state: WebState) -> Router {
             "/api/web-search/cache",
             delete(api::api_clear_web_search_cache),
         )
+        // Internal Research Vault (Hybrid FTS5 + TurboQuant CRUD & Conditional Delta Refresh)
+        .route("/api/research-vault", get(api::api_research_vault_overview))
+        .route("/api/research-vault/recall", get(api::api_research_vault_recall))
+        .route(
+            "/api/research-vault/topics",
+            post(api::api_research_vault_upsert_topic),
+        )
+        .route(
+            "/api/research-vault/topics/{slug}",
+            get(api::api_research_vault_get_topic)
+                .patch(api::api_research_vault_patch_topic)
+                .delete(api::api_research_vault_delete_topic),
+        )
+        .route(
+            "/api/research-vault/topics/{slug}/refresh",
+            post(api::api_research_vault_refresh_topic),
+        )
+        .route(
+            "/api/research-vault/sources",
+            post(api::api_research_vault_add_source)
+                .delete(api::api_research_vault_delete_source),
+        )
+        .route(
+            "/api/research-vault/sources/pin",
+            patch(api::api_research_vault_pin_source),
+        )
+        .route("/api/research-vault/prune", post(api::api_research_vault_prune))
+        .route(
+            "/api/research-vault/config",
+            put(api::api_research_vault_update_config),
+        )
         .route("/api/browser/status", get(api::api_browser_status))
         .route("/api/browser/config", put(api::api_update_browser_config))
         .route("/api/browser/action", post(api::api_browser_control))

@@ -27,7 +27,10 @@ use zenko_core::{
     DREAM_MIN_SESSION_EVENTS, DreamRunRecord, DreamStatus, EventKind, EventRole, ExecutionTier,
     LlmDelta, LlmProvider, LogChannel, LogDirection, LogStatusTone, MEMORY_SCOPE_GLOBAL,
     MemoryKind, NOTE_KIND_BRAINSTORM_SPEC, NOTE_KIND_CLARIFICATION_DECISION,
-    NOTE_KIND_EXECUTION_PLAN, ORCH_STAGE_DREAM, PROJECT_MEMORY_DOC_NAME, Result, Session,
+    NOTE_KIND_EXECUTION_PLAN, ORCH_STAGE_DREAM, PROJECT_MEMORY_DOC_NAME,
+    RESEARCH_VAULT_DREAM_MAX_PINNED_REFRESH, RESEARCH_VAULT_DREAM_MAX_TOPICS_PER_RUN,
+    RESEARCH_VAULT_LIST_MAX_LIMIT, ResearchClaim, ResearchClaimStatus, ResearchSourceInput,
+    ResearchSourceRole, ResearchTopicUpsertInput, ResearchVolatility, Result, Session,
     SessionEvent, SessionRolloutSummary, SkillAuthor, SkillStatus, UsageStats, compact_preview,
     format_hono_entry, new_id, scrub_secrets,
 };
@@ -45,6 +48,30 @@ struct DreamExtractionPayload {
     doc_patches: Vec<ExtractedDocPatch>,
     #[serde(default)]
     proposed_skills: Vec<ProposedSkill>,
+    #[serde(default)]
+    research_topics: Vec<ExtractedResearchTopic>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExtractedResearchTopic {
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    volatility: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    claims: Vec<String>,
+    #[serde(default)]
+    urls: Vec<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    delta_summary: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -366,16 +393,62 @@ async fn execute_dream_stages(
     };
     let wiki_lint_issues = ws_wiki_issues + hub_wiki_issues;
 
+    // Stage-0 Research Vault hygiene: prune dead unpinned sources + conditionally refresh aging pinned topics.
+    let mut rv_pruned_sources = 0u64;
+    let mut rv_refreshed_pinned = 0usize;
+    if cfg.research_vault.enabled && cfg.research_vault.dream_consolidation {
+        if let Ok((pruned, _)) = runtime.store.prune_stale_research(None) {
+            rv_pruned_sources = pruned;
+        }
+        if cfg.research_vault.dream_refresh_pinned && !cancel.is_cancelled() {
+            let pinned_aging = runtime
+                .store
+                .list_pinned_aging_research_topics(RESEARCH_VAULT_DREAM_MAX_PINNED_REFRESH)
+                .unwrap_or_default();
+            let secrets_snap = runtime.vault.all_values();
+            for detail in pinned_aging {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                if zenko_tools::research_vault_tool::refresh_research_topic_sources(
+                    &runtime.http,
+                    &runtime.store,
+                    &hub,
+                    &detail.topic.slug,
+                    "dream_refresh",
+                    &secrets_snap,
+                    cancel.clone(),
+                )
+                .await
+                .is_ok()
+                {
+                    rv_refreshed_pinned += 1;
+                }
+            }
+        }
+        if let Ok(all_rv) = runtime.store.list_research_topics(
+            false,
+            false,
+            None,
+            None,
+            RESEARCH_VAULT_LIST_MAX_LIMIT,
+        ) {
+            let _ = zenko_memory::research_dossier::rebuild_research_index(&hub, &all_rv);
+        }
+    }
+
     if sessions.is_empty() {
         rec.status = "hygiene_only".into();
         rec.detail = Some(format!(
-            "Stage-0 hygiene complete (dedup={}, archived={}, stale_paths={}, docs_compressed={}, bytes_saved={}, wiki_lint_issues={})",
+            "Stage-0 hygiene complete (dedup={}, archived={}, stale_paths={}, docs_compressed={}, bytes_saved={}, wiki_lint_issues={}, research_pruned={}, research_refreshed={})",
             hygiene.duplicates_merged,
             hygiene.entries_archived,
             hygiene.stale_flagged,
             stage0_compressed,
             stage0_bytes_saved,
             wiki_lint_issues,
+            rv_pruned_sources,
+            rv_refreshed_pinned,
         ));
         return Ok(None);
     }
@@ -486,10 +559,12 @@ async fn execute_dream_stages(
         .iter()
         .map(|s| format!("`{}` ({})", s.slug, s.name))
         .collect();
+    let (_, existing_research_lines) =
+        zenko_memory::research_dossier::build_research_vault_index_lines(&runtime.store);
     let today_iso = Utc::now().format("%Y-%m-%d").to_string();
     let sys_prompt = format!(
-        "You are Zenko's autonomous memory consolidation engine (today={today_iso}).\n\
-         Orient against `<existing_memories>`, `<existing_skills>`, `<current_user_md>`, `<current_memory_md>`, and `<current_project_memory_md>`, then analyze `<recent_sessions>`.\n\
+        "You are Zenko's autonomous memory & research consolidation engine (today={today_iso}).\n\
+         Orient against `<existing_memories>`, `<existing_skills>`, `<existing_research_topics>`, `<current_user_md>`, `<current_memory_md>`, and `<current_project_memory_md>`, then analyze `<recent_sessions>`.\n\
          Extract ONLY durable, non-obvious, high-signal facts worth remembering across future sessions:\n\
          - `user`: stable developer habits, communication style, toolchain preferences (scope=`global`).\n\
          - `feedback`: explicit user corrections, banned patterns, testing standards (scope=`global` or `project`).\n\
@@ -501,13 +576,15 @@ async fn execute_dream_stages(
          3. For contradicted or dead `[stale-path]` entries visible in `<existing_memories>`, list their exact IDs in `archive_ids` (and/or populate `supersedes_query`).\n\
          4. Only propose `doc_patches` for high-value curated updates: global habits -> `USER.md`, cross-repo notes -> `MEMORY.md`, repo-specific architecture -> `PROJECT_MEMORY.md`.\n\
          5. Only populate `proposed_skills` (max {DREAM_MAX_PROPOSED_SKILLS}) when a session resolved a genuinely reusable multi-step debugging/engineering workflow not already in `<existing_skills>` (saved safely as `draft` for human review).\n\
+         6. Populate `research_topics` (max {RESEARCH_VAULT_DREAM_MAX_TOPICS_PER_RUN}) ONLY when recent sessions researched external topics/tools/repos/papers via web tools and gathered verified URLs & high-value findings that should be created or updated in the persistent Research Vault (ONLY cite URLs literally observed in `<recent_sessions>`).\n\
          Return STRICT JSON ONLY (no prose outside JSON):\n\
-         {{\"memories\":[{{\"kind\":\"project\",\"scope\":\"project\",\"title\":\"...\",\"content\":\"...\",\"salience\":1.2,\"supersedes_query\":null,\"source_session_id\":\"...\"}}],\"archive_ids\":[],\"doc_patches\":[{{\"doc\":\"PROJECT_MEMORY.md\",\"action\":\"append\",\"old_text\":null,\"new_text\":\"...\"}}],\"proposed_skills\":[{{\"slug\":\"my-workflow\",\"name\":\"My Workflow\",\"description\":\"When to use this recipe\",\"content\":\"1. Step one...\",\"triggers\":[\"keyword\"],\"allowed_tools\":[\"read_file\"]}}]}}"
+         {{\"memories\":[{{\"kind\":\"project\",\"scope\":\"project\",\"title\":\"...\",\"content\":\"...\",\"salience\":1.2,\"supersedes_query\":null,\"source_session_id\":\"...\"}}],\"archive_ids\":[],\"doc_patches\":[{{\"doc\":\"PROJECT_MEMORY.md\",\"action\":\"append\",\"old_text\":null,\"new_text\":\"...\"}}],\"proposed_skills\":[{{\"slug\":\"my-workflow\",\"name\":\"My Workflow\",\"description\":\"When to use this recipe\",\"content\":\"1. Step one...\",\"triggers\":[\"keyword\"],\"allowed_tools\":[\"read_file\"]}}],\"research_topics\":[{{\"slug\":\"hermes-agent\",\"title\":\"Hermes Agent\",\"category\":\"ai\",\"volatility\":\"fast_moving\",\"summary\":\"...\",\"claims\":[\"...\"],\"urls\":[\"https://...\"],\"tags\":[\"agents\"],\"delta_summary\":\"...\"}}]}}"
     );
 
     let user_prompt = format!(
         "<existing_memories>\n{}\n</existing_memories>\n\n\
          <existing_skills>\n{}\n</existing_skills>\n\n\
+         <existing_research_topics>\n{}\n</existing_research_topics>\n\n\
          <current_user_md>\n{}\n</current_user_md>\n\n\
          <current_memory_md>\n{}\n</current_memory_md>\n\n\
          <current_project_memory_md>\n{}\n</current_project_memory_md>\n\n\
@@ -519,6 +596,10 @@ async fn execute_dream_stages(
         match existing_skill_slugs.is_empty() {
             true => "(none)".to_string(),
             false => existing_skill_slugs.join(", "),
+        },
+        match existing_research_lines.is_empty() {
+            true => "(none)".to_string(),
+            false => existing_research_lines.join("\n"),
         },
         compact_preview(&snapshot.user_md, 1_500),
         compact_preview(&snapshot.memory_md, 2_000),
@@ -771,14 +852,100 @@ async fn execute_dream_stages(
         }
     }
 
+    let mut research_consolidated = 0usize;
+    if cfg.research_vault.enabled && cfg.research_vault.dream_consolidation {
+        for rt_item in parsed
+            .research_topics
+            .into_iter()
+            .take(RESEARCH_VAULT_DREAM_MAX_TOPICS_PER_RUN)
+        {
+            if rt_item.title.trim().is_empty() || rt_item.summary.trim().is_empty() {
+                continue;
+            }
+            let sources: Vec<ResearchSourceInput> = rt_item
+                .urls
+                .into_iter()
+                .filter(|u| {
+                    let t = u.trim();
+                    t.starts_with("http://") || t.starts_with("https://")
+                })
+                .map(|u| ResearchSourceInput {
+                    url: u,
+                    title: None,
+                    source_tier: None,
+                    role: ResearchSourceRole::Primary,
+                    pinned: false,
+                    etag: None,
+                    last_modified: None,
+                    content_sha256: None,
+                    http_status: None,
+                    engine_consensus: None,
+                    text_density: None,
+                    chunks: Vec::new(),
+                })
+                .collect();
+            let claims: Vec<ResearchClaim> = rt_item
+                .claims
+                .into_iter()
+                .filter(|c| !c.trim().is_empty())
+                .map(|stmt| ResearchClaim {
+                    id: String::new(),
+                    statement: stmt,
+                    source_urls: sources.iter().take(2).map(|s| s.url.clone()).collect(),
+                    confidence: 0.82,
+                    verified_at: Utc::now(),
+                    status: ResearchClaimStatus::Active,
+                    superseded_by: None,
+                })
+                .collect();
+            if let Ok(detail) = runtime.store.upsert_research_topic(
+                &ResearchTopicUpsertInput {
+                    slug: (!rt_item.slug.trim().is_empty()).then_some(rt_item.slug),
+                    title: rt_item.title,
+                    category: (!rt_item.category.trim().is_empty()).then_some(rt_item.category),
+                    volatility: ResearchVolatility::parse(&rt_item.volatility),
+                    summary: rt_item.summary,
+                    claims,
+                    tags: rt_item.tags,
+                    sources,
+                    pinned: None,
+                    trigger: Some("dream".into()),
+                    delta_summary: rt_item.delta_summary,
+                    supersede_claim_ids: Vec::new(),
+                },
+                &known_secrets,
+            ) {
+                let _ = zenko_memory::research_dossier::sync_topic_dossier(
+                    &hub,
+                    &detail,
+                    &known_secrets,
+                );
+                research_consolidated += 1;
+            }
+        }
+        if research_consolidated > 0
+            && let Ok(all_rv) = runtime.store.list_research_topics(
+                false,
+                false,
+                None,
+                None,
+                RESEARCH_VAULT_LIST_MAX_LIMIT,
+            )
+        {
+            let _ = zenko_memory::research_dossier::rebuild_research_index(&hub, &all_rv);
+        }
+    }
+
     rec.detail = Some(format!(
-        "Consolidated {} session(s): +{} added, {} merged, {} archived, {} doc patch(es), {} skill draft(s)",
+        "Consolidated {} session(s): +{} added, {} merged, {} archived, {} doc patch(es), {} skill draft(s), {} research dossier(s), {} pinned refreshed",
         rec.sessions_scanned,
         rec.memories_added,
         rec.memories_merged,
         rec.memories_archived,
         rec.docs_patched,
-        rec.skills_proposed
+        rec.skills_proposed,
+        research_consolidated,
+        rv_refreshed_pinned
     ));
     Ok(processed_latest_ts.map(|dt| dt.to_rfc3339()))
 }

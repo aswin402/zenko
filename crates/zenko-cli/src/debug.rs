@@ -325,7 +325,8 @@ pub async fn run_debug_tool(
         Some(jobs as Arc<dyn JobSupervisor>),
         Some(clarifications as Arc<dyn zenko_core::OrchestratorBridge>),
     );
-    registry.register_phase7_tools(http, store, web_search_cfg, browser, vault, lsp_pool, mcp_clients);
+    let research_vault_cfg = Arc::new(std::sync::RwLock::new(cfg.research_vault.clone()));
+    registry.register_phase7_tools(http, store, web_search_cfg, research_vault_cfg, browser, vault, lsp_pool, mcp_clients);
 
     if tool_name == "list" {
         let specs = registry.specs();

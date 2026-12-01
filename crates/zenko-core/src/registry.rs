@@ -16,11 +16,11 @@ use crate::{
     TOOL_INVOKE_TOOL, TOOL_KNOWLEDGE_CATALOG, TOOL_LIST_DIR, TOOL_LSP, TOOL_MEMORY,
     TOOL_ORCHESTRATE_CONTROL,
     TOOL_PLAN_UPDATE, TOOL_PROJECT_BRAIN, TOOL_READ_FILE, TOOL_RECORD_BRAINSTORM,
-    TOOL_SCRIPT_BLOCK,
+    TOOL_RESEARCH_VAULT, TOOL_SCRIPT_BLOCK,
     TOOL_SESSION_SEARCH, TOOL_SESSION_TASK, TOOL_SHELL_EXEC, TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW,
     TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_TOOL_SEARCH, TOOL_WEB_FETCH, TOOL_WEB_SEARCH,
     TOOL_WRITE_FILE, TOOL_ZBROWSER, TOOL_ZCRAWL, TOOL_ZPOWERS, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL,
-    ToolSet,
+    ResearchSourceTier, ResearchVolatility, ToolSet,
     VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_CUSTOM_PROVIDER,
     VAULT_KEY_DEEPSEEK, VAULT_KEY_GEMINI, VAULT_KEY_MINIMAX, VAULT_KEY_OLLAMA, VAULT_KEY_OPENAI,
     VAULT_KEY_OPENROUTER, VAULT_KEY_TAVILY_SEARCH, VAULT_KEY_TELEGRAM, VAULT_KEY_WEBHOOK_SECRET,
@@ -209,8 +209,8 @@ pub const TOOLSET_REGISTRY: &[ToolSetDescriptor] = &[
     ToolSetDescriptor {
         id: ToolSet::Web,
         slug: "web",
-        label: "ZSearch, ZCrawl & ZBrowser Web Research",
-        description: "Native parallel metasearch (zsearch), resilient adaptive multi-page site crawler & structured extractor (zcrawl), SQLite FTS5 research recall (zsearch_recall), dual-engine headless/GUI agent browser (zbrowser), web_search compatibility, and SSRF-hardened web_fetch",
+        label: "ZSearch, ZCrawl, Research Vault & ZBrowser Web Research",
+        description: "Native parallel metasearch (zsearch), persistent hybrid Research Vault with CRUD & conditional delta refresh (research_vault), resilient adaptive multi-page site crawler (zcrawl), SQLite FTS5 research recall (zsearch_recall), dual-engine headless/GUI agent browser (zbrowser), web_search compatibility, and SSRF-hardened web_fetch",
     },
     ToolSetDescriptor {
         id: ToolSet::Memory,
@@ -314,6 +314,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_MEMORY,
             TOOL_PROJECT_BRAIN,
             TOOL_KNOWLEDGE_CATALOG,
+            TOOL_RESEARCH_VAULT,
             TOOL_SESSION_SEARCH,
             TOOL_SKILL_VIEW,
             TOOL_TOOL_SEARCH,
@@ -366,6 +367,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_MEMORY,
             TOOL_PROJECT_BRAIN,
             TOOL_KNOWLEDGE_CATALOG,
+            TOOL_RESEARCH_VAULT,
             TOOL_SESSION_SEARCH,
             TOOL_SKILL_VIEW,
             TOOL_TOOL_SEARCH,
@@ -455,6 +457,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_WEB_SEARCH,
             TOOL_ZSEARCH,
             TOOL_ZSEARCH_RECALL,
+            TOOL_RESEARCH_VAULT,
             TOOL_ZCRAWL,
             TOOL_ZBROWSER,
         ],
@@ -509,6 +512,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_MEMORY,
             TOOL_PROJECT_BRAIN,
             TOOL_KNOWLEDGE_CATALOG,
+            TOOL_RESEARCH_VAULT,
             TOOL_SESSION_SEARCH,
             TOOL_SKILL_VIEW,
             TOOL_TOOL_SEARCH,
@@ -555,6 +559,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_MEMORY,
             TOOL_PROJECT_BRAIN,
             TOOL_KNOWLEDGE_CATALOG,
+            TOOL_RESEARCH_VAULT,
             TOOL_SESSION_SEARCH,
             TOOL_SKILL_VIEW,
             TOOL_READ_FILE,
@@ -583,7 +588,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_AGENT_KILL,
             TOOL_AGENT_WORKTREE,
         ],
-        system_addendum: "You are a Zenko Researcher subagent in strict read-only mode. Use `zsearch(query=..., category=..., read_top=2..3)` for parallel metasearch and Readability extraction, check `zsearch_recall` before re-crawling cached sources, and gather authoritative documentation, live facts, prior session context, and repository facts rapidly while citing exact URLs or file paths.",
+        system_addendum: "You are a Zenko Researcher subagent. Never rely on unverified LLM memory for external or mutable facts. Follow the recall-first loop: (1) check `research_vault(action=\"recall\", query=...)` first to reuse stored dossiers and canonical URLs; (2) on aging/stale hits call `research_vault(action=\"refresh\", slug=...)` plus targeted `zsearch(recency=...)` delta queries; (3) on vault misses run `zsearch(query=..., read_top=2..3)` or `zcrawl` and persist durable high-value findings & canonical URLs into `research_vault(action=\"upsert\")`; cite exact verified URLs and timestamps.",
     },
     SubagentRoleDescriptor {
         id: SUBAGENT_ROLE_CUSTOM,
@@ -2619,6 +2624,138 @@ fn hex_pair(hi: u8, lo: u8) -> Option<u8> {
     Some((hex_nibble(hi)? << 4) | hex_nibble(lo)?)
 }
 
+// ── Research Vault Declarative Registries (Zero Hardcoding, Zero Regex) ──────
+
+/// Declarative volatility class metadata shared across Core, Tools, Runtime & WebUI.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ResearchVolatilityDescriptor {
+    pub id: &'static str,
+    pub volatility: ResearchVolatility,
+    pub label: &'static str,
+    pub half_life_hours: f64,
+    pub description: &'static str,
+}
+
+pub const RESEARCH_VOLATILITY_REGISTRY: &[ResearchVolatilityDescriptor] = &[
+    ResearchVolatilityDescriptor {
+        id: "realtime",
+        volatility: ResearchVolatility::Realtime,
+        label: "Real-Time",
+        half_life_hours: crate::RESEARCH_VAULT_HALF_LIFE_REALTIME_HOURS,
+        description: "Prices, breaking news, live events, and rapid hourly changes (1h half-life)",
+    },
+    ResearchVolatilityDescriptor {
+        id: "fast_moving",
+        volatility: ResearchVolatility::FastMoving,
+        label: "Fast-Moving",
+        half_life_hours: crate::RESEARCH_VAULT_HALF_LIFE_FAST_MOVING_HOURS,
+        description: "AI agents, active repositories, releases, and emerging tools (3d half-life)",
+    },
+    ResearchVolatilityDescriptor {
+        id: "evolving",
+        volatility: ResearchVolatility::Evolving,
+        label: "Evolving",
+        half_life_hours: crate::RESEARCH_VAULT_HALF_LIFE_EVOLVING_HOURS,
+        description: "Frameworks, cloud APIs, libraries, and product ecosystems (14d half-life)",
+    },
+    ResearchVolatilityDescriptor {
+        id: "evergreen",
+        volatility: ResearchVolatility::Evergreen,
+        label: "Evergreen",
+        half_life_hours: crate::RESEARCH_VAULT_HALF_LIFE_EVERGREEN_HOURS,
+        description: "Standards, RFCs, scientific papers, and foundational algorithms (90d half-life)",
+    },
+];
+
+/// Declarative domain-suffix to `ResearchSourceTier` mapping table.
+pub const RESEARCH_SOURCE_DOMAIN_TIERS: &[(&str, ResearchSourceTier)] = &[
+    ("docs.rs", ResearchSourceTier::OfficialDocs),
+    ("doc.rust-lang.org", ResearchSourceTier::OfficialDocs),
+    ("developer.mozilla.org", ResearchSourceTier::OfficialDocs),
+    ("docs.python.org", ResearchSourceTier::OfficialDocs),
+    ("react.dev", ResearchSourceTier::OfficialDocs),
+    ("nodejs.org", ResearchSourceTier::OfficialDocs),
+    ("pkg.go.dev", ResearchSourceTier::OfficialDocs),
+    ("kubernetes.io", ResearchSourceTier::OfficialDocs),
+    ("sqlite.org", ResearchSourceTier::OfficialDocs),
+    ("docs.anthropic.com", ResearchSourceTier::OfficialDocs),
+    ("platform.openai.com", ResearchSourceTier::OfficialDocs),
+    ("ai.google.dev", ResearchSourceTier::OfficialDocs),
+    ("github.com", ResearchSourceTier::SourceRepo),
+    ("gitlab.com", ResearchSourceTier::SourceRepo),
+    ("codeberg.org", ResearchSourceTier::SourceRepo),
+    ("crates.io", ResearchSourceTier::SourceRepo),
+    ("pypi.org", ResearchSourceTier::SourceRepo),
+    ("npmjs.com", ResearchSourceTier::SourceRepo),
+    ("huggingface.co", ResearchSourceTier::SourceRepo),
+    ("arxiv.org", ResearchSourceTier::PaperSpec),
+    ("semanticscholar.org", ResearchSourceTier::PaperSpec),
+    ("openreview.net", ResearchSourceTier::PaperSpec),
+    ("aclanthology.org", ResearchSourceTier::PaperSpec),
+    ("pubmed.ncbi.nlm.nih.gov", ResearchSourceTier::PaperSpec),
+    ("datatracker.ietf.org", ResearchSourceTier::PaperSpec),
+    ("w3.org", ResearchSourceTier::PaperSpec),
+    ("en.wikipedia.org", ResearchSourceTier::PaperSpec),
+    ("reuters.com", ResearchSourceTier::News),
+    ("apnews.com", ResearchSourceTier::News),
+    ("techcrunch.com", ResearchSourceTier::News),
+    ("theverge.com", ResearchSourceTier::News),
+    ("arstechnica.com", ResearchSourceTier::News),
+    ("news.ycombinator.com", ResearchSourceTier::Community),
+    ("stackoverflow.com", ResearchSourceTier::Community),
+    ("reddit.com", ResearchSourceTier::Community),
+    ("lobste.rs", ResearchSourceTier::Community),
+];
+
+/// Declarative URL path-token hints for source tier classification.
+pub const RESEARCH_PATH_TIER_HINTS: &[(&str, ResearchSourceTier)] = &[
+    ("/releases", ResearchSourceTier::ReleaseNotes),
+    ("/changelog", ResearchSourceTier::ReleaseNotes),
+    ("/whats-new", ResearchSourceTier::ReleaseNotes),
+    ("/docs/", ResearchSourceTier::OfficialDocs),
+    ("/documentation/", ResearchSourceTier::OfficialDocs),
+    ("/reference/", ResearchSourceTier::OfficialDocs),
+    ("/api/", ResearchSourceTier::OfficialDocs),
+    ("/spec", ResearchSourceTier::PaperSpec),
+    ("/rfc", ResearchSourceTier::PaperSpec),
+    ("/blog/", ResearchSourceTier::TechBlog),
+    ("/engineering/", ResearchSourceTier::TechBlog),
+    ("/news/", ResearchSourceTier::News),
+];
+
+/// Classifies a canonical domain + path into a `ResearchSourceTier` via declarative tables
+/// (zero regex, zero hardcoded `if/else` chains).
+pub fn classify_research_source_tier(domain: &str, path: &str) -> ResearchSourceTier {
+    let dom = domain.trim().to_ascii_lowercase();
+    let p = path.trim().to_ascii_lowercase();
+
+    if let Some((_, tier)) = RESEARCH_PATH_TIER_HINTS
+        .iter()
+        .find(|(needle, _)| p.contains(needle))
+        && matches!(tier, ResearchSourceTier::ReleaseNotes)
+    {
+        return *tier;
+    }
+
+    if let Some((_, tier)) = RESEARCH_SOURCE_DOMAIN_TIERS.iter().find(|(suffix, _)| {
+        dom == *suffix
+            || (dom.len() > suffix.len()
+                && dom.ends_with(suffix)
+                && dom.as_bytes()[dom.len() - suffix.len() - 1] == b'.')
+    }) {
+        return *tier;
+    }
+
+    match dom.starts_with("docs.") || dom.starts_with("developer.") || dom.starts_with("api.") {
+        true => ResearchSourceTier::OfficialDocs,
+        false => RESEARCH_PATH_TIER_HINTS
+            .iter()
+            .find(|(needle, _)| p.contains(needle))
+            .map(|(_, tier)| *tier)
+            .unwrap_or(ResearchSourceTier::General),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2842,5 +2979,79 @@ mod tests {
                 "missing built-in skill `{req_skill}`"
             );
         }
+    }
+
+    #[test]
+    fn research_vault_freshness_tiering_and_value_scoring() {
+        let now = chrono::Utc::now();
+        let (f_now, s_now) =
+            crate::compute_research_freshness(now, now, ResearchVolatility::FastMoving);
+        assert!(f_now > 0.99);
+        assert_eq!(s_now, crate::ResearchFreshnessState::Fresh);
+
+        let (f_aging, s_aging) = crate::compute_research_freshness(
+            now - chrono::Duration::hours(72),
+            now,
+            ResearchVolatility::FastMoving,
+        );
+        assert!((f_aging - 0.5).abs() < 0.02);
+        assert_eq!(s_aging, crate::ResearchFreshnessState::Aging);
+
+        let (f_stale, s_stale) = crate::compute_research_freshness(
+            now - chrono::Duration::days(12),
+            now,
+            ResearchVolatility::FastMoving,
+        );
+        assert!(f_stale < crate::RESEARCH_VAULT_AGING_MIN_SCORE);
+        assert_eq!(s_stale, crate::ResearchFreshnessState::Stale);
+
+        assert_eq!(
+            classify_research_source_tier("github.com", "/NousResearch/hermes-agent"),
+            ResearchSourceTier::SourceRepo
+        );
+        assert_eq!(
+            classify_research_source_tier("github.com", "/NousResearch/hermes-agent/releases"),
+            ResearchSourceTier::ReleaseNotes
+        );
+        assert_eq!(
+            classify_research_source_tier("docs.rs", "/tokio/latest"),
+            ResearchSourceTier::OfficialDocs
+        );
+        assert_eq!(
+            classify_research_source_tier("arxiv.org", "/abs/2501.00001"),
+            ResearchSourceTier::PaperSpec
+        );
+
+        let v_unpinned = crate::compute_research_source_value(
+            ResearchSourceTier::SourceRepo,
+            2,
+            0.8,
+            3,
+            0,
+            2,
+            false,
+        );
+        let v_pinned = crate::compute_research_source_value(
+            ResearchSourceTier::SourceRepo,
+            2,
+            0.8,
+            3,
+            0,
+            2,
+            true,
+        );
+        let v_failing = crate::compute_research_source_value(
+            ResearchSourceTier::SourceRepo,
+            1,
+            0.5,
+            0,
+            4,
+            1,
+            false,
+        );
+        assert!(v_pinned >= v_unpinned);
+        assert!(v_unpinned > v_failing);
+        assert!(!crate::is_research_vault_args_mutating(&serde_json::json!({ "action": "recall" })));
+        assert!(crate::is_research_vault_args_mutating(&serde_json::json!({ "action": "upsert" })));
     }
 }

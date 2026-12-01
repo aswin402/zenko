@@ -24,6 +24,7 @@ pub mod orchestrator_tools;
 pub mod outline;
 pub mod pty;
 pub mod refactor_tool;
+pub mod research_vault_tool;
 pub mod sandbox;
 pub mod search;
 pub mod service_brief;
@@ -45,7 +46,7 @@ use zenko_core::{
     SkillsConfig, SubagentBridge, TOOL_BM25_B, TOOL_BM25_EXACT_NAME_BOOST, TOOL_BM25_K1,
     TOOL_BM25_PREFIX_TF_WEIGHT, TOOL_BM25_SUBSTR_NAME_BOOST, TOOL_INVOKE_TOOL, TOOL_TOOL_SEARCH,
     Tool, ToolAvailabilityContext, ToolBatchBridge, ToolExposure, ToolSet, ToolSetSummary, ToolSpec,
-    WebSearchConfig, ZPowersBridge, find_toolset_descriptor,
+    ResearchVaultConfig, WebSearchConfig, ZPowersBridge, find_toolset_descriptor,
 };
 use zenko_memory::{SnapshotManager, SqliteStore};
 
@@ -128,6 +129,7 @@ impl ToolRegistry {
         http: Client,
         store: SqliteStore,
         web_search_cfg: Arc<RwLock<WebSearchConfig>>,
+        research_vault_cfg: Arc<RwLock<ResearchVaultConfig>>,
         browser: Arc<zenko_browser::BrowserManager>,
         vault: Arc<SecretVault>,
         lsp_pool: Arc<lsp::LspPoolManager>,
@@ -146,6 +148,15 @@ impl ToolRegistry {
         self.register(Arc::new(zsearch::ZSearchRecallTool::new(
             store.clone(),
             web_search_cfg.clone(),
+            vault.clone(),
+        )));
+        if let Ok(rv) = research_vault_cfg.read() {
+            zsearch::extract::set_research_vault_stage_config(&rv);
+        }
+        self.register(Arc::new(research_vault_tool::ResearchVaultTool::new(
+            http.clone(),
+            store.clone(),
+            research_vault_cfg,
             vault.clone(),
         )));
         self.register(Arc::new(zcrawl::ZCrawlTool::new(

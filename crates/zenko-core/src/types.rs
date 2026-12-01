@@ -5812,6 +5812,7 @@ pub enum ContextSourceKind {
     ProjectBrain,
     HubWiki,
     OkfCatalog,
+    ResearchVault,
     ProjectMemory,
     GlobalMemory,
     Skill,
@@ -5823,6 +5824,7 @@ impl ContextSourceKind {
             Self::ProjectBrain => "project_brain",
             Self::HubWiki => "hub_wiki",
             Self::OkfCatalog => "okf_catalog",
+            Self::ResearchVault => "research_vault",
             Self::ProjectMemory => "project_memory",
             Self::GlobalMemory => "global_memory",
             Self::Skill => "skill",
@@ -5831,7 +5833,7 @@ impl ContextSourceKind {
 
     pub fn precedence(self) -> InstructionPrecedence {
         match self {
-            Self::ProjectBrain | Self::HubWiki | Self::OkfCatalog => {
+            Self::ProjectBrain | Self::HubWiki | Self::OkfCatalog | Self::ResearchVault => {
                 InstructionPrecedence::CompiledTruth
             }
             Self::ProjectMemory | Self::GlobalMemory => InstructionPrecedence::ScopedMemory,
@@ -6785,4 +6787,542 @@ pub struct ZPowersActionRequest {
     pub dest_path: Option<String>,
     #[serde(default)]
     pub include_content: bool,
+}
+
+// ── Internal Research Vault Domain Types & Pure Deterministic Scoring ────────
+
+/// Declarative volatility class controlling continuous exponential freshness decay (`exp(-ln2 * age / H)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchVolatility {
+    Realtime,
+    FastMoving,
+    #[default]
+    Evolving,
+    Evergreen,
+}
+
+impl ResearchVolatility {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Realtime => "realtime",
+            Self::FastMoving => "fast_moving",
+            Self::Evolving => "evolving",
+            Self::Evergreen => "evergreen",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "realtime" | "live" | "breaking" | "minute" | "hourly" => Some(Self::Realtime),
+            "fast_moving" | "fast" | "active" | "weekly" | "release" => Some(Self::FastMoving),
+            "evolving" | "medium" | "standard" | "monthly" => Some(Self::Evolving),
+            "evergreen" | "stable" | "archival" | "spec" | "paper" => Some(Self::Evergreen),
+            _ => None,
+        }
+    }
+
+    pub fn half_life_hours(self) -> f64 {
+        match self {
+            Self::Realtime => crate::RESEARCH_VAULT_HALF_LIFE_REALTIME_HOURS,
+            Self::FastMoving => crate::RESEARCH_VAULT_HALF_LIFE_FAST_MOVING_HOURS,
+            Self::Evolving => crate::RESEARCH_VAULT_HALF_LIFE_EVOLVING_HOURS,
+            Self::Evergreen => crate::RESEARCH_VAULT_HALF_LIFE_EVERGREEN_HOURS,
+        }
+    }
+}
+
+/// Declarative source provenance tier mapped to base authority weights (zero hardcoded `if/else` chains).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchSourceTier {
+    OfficialDocs,
+    SourceRepo,
+    PaperSpec,
+    ReleaseNotes,
+    TechBlog,
+    News,
+    Community,
+    #[default]
+    General,
+}
+
+impl ResearchSourceTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OfficialDocs => "official_docs",
+            Self::SourceRepo => "source_repo",
+            Self::PaperSpec => "paper_spec",
+            Self::ReleaseNotes => "release_notes",
+            Self::TechBlog => "tech_blog",
+            Self::News => "news",
+            Self::Community => "community",
+            Self::General => "general",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "official_docs" | "docs" | "documentation" => Some(Self::OfficialDocs),
+            "source_repo" | "repo" | "repository" | "github" => Some(Self::SourceRepo),
+            "paper_spec" | "paper" | "spec" | "rfc" | "academic" => Some(Self::PaperSpec),
+            "release_notes" | "changelog" | "releases" => Some(Self::ReleaseNotes),
+            "tech_blog" | "blog" | "engineering" => Some(Self::TechBlog),
+            "news" | "press" => Some(Self::News),
+            "community" | "forum" | "discussion" => Some(Self::Community),
+            "general" | "web" => Some(Self::General),
+            _ => None,
+        }
+    }
+
+    pub fn base_authority(self) -> f64 {
+        match self {
+            Self::OfficialDocs => 0.96,
+            Self::SourceRepo => 0.93,
+            Self::PaperSpec => 0.94,
+            Self::ReleaseNotes => 0.90,
+            Self::TechBlog => 0.76,
+            Self::News => 0.70,
+            Self::Community => 0.62,
+            Self::General => 0.50,
+        }
+    }
+
+    pub fn default_volatility(self) -> ResearchVolatility {
+        match self {
+            Self::News => ResearchVolatility::Realtime,
+            Self::SourceRepo | Self::ReleaseNotes => ResearchVolatility::FastMoving,
+            Self::OfficialDocs | Self::TechBlog | Self::Community | Self::General => {
+                ResearchVolatility::Evolving
+            }
+            Self::PaperSpec => ResearchVolatility::Evergreen,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchFreshnessState {
+    #[default]
+    Fresh,
+    Aging,
+    Stale,
+}
+
+impl ResearchFreshnessState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::Aging => "aging",
+            Self::Stale => "stale",
+        }
+    }
+}
+
+/// Pure exponential freshness decay `exp(-ln(2) * age_hours / half_life_hours)` + deterministic tiering.
+pub fn compute_research_freshness(
+    last_verified_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    volatility: ResearchVolatility,
+) -> (f64, ResearchFreshnessState) {
+    let age_secs = (now - last_verified_at).num_seconds().max(0) as f64;
+    let age_hours = age_secs / 3600.0;
+    let half_life = volatility.half_life_hours().max(0.25);
+    let score = (-(std::f64::consts::LN_2) * age_hours / half_life)
+        .exp()
+        .clamp(0.0, 1.0);
+    let state = match (
+        score >= crate::RESEARCH_VAULT_FRESH_MIN_SCORE,
+        score >= crate::RESEARCH_VAULT_AGING_MIN_SCORE,
+    ) {
+        (true, _) => ResearchFreshnessState::Fresh,
+        (false, true) => ResearchFreshnessState::Aging,
+        (false, false) => ResearchFreshnessState::Stale,
+    };
+    (score, state)
+}
+
+/// Pure arithmetic composite source value score in `[0.0, 1.0]` (zero `if/else` ladders).
+pub fn compute_research_source_value(
+    tier: ResearchSourceTier,
+    engine_consensus: usize,
+    text_density: f64,
+    citation_count: i64,
+    fail_count: i64,
+    fetch_count: i64,
+    pinned: bool,
+) -> f64 {
+    let consensus_term = ((engine_consensus.max(1) as f64) / 3.0).clamp(0.0, 1.0);
+    let density_term = text_density.clamp(0.0, 1.0);
+    let cite_term = (((1.0 + citation_count.max(0) as f64).ln()) / 3.0).clamp(0.0, 1.0);
+    let fail_ratio =
+        (fail_count.max(0) as f64) / ((fetch_count.max(0) + fail_count.max(0) + 1) as f64);
+    let raw = (crate::RESEARCH_VAULT_VALUE_WEIGHT_TIER * tier.base_authority())
+        + (crate::RESEARCH_VAULT_VALUE_WEIGHT_CONSENSUS * consensus_term)
+        + (crate::RESEARCH_VAULT_VALUE_WEIGHT_DENSITY * density_term)
+        + (crate::RESEARCH_VAULT_VALUE_WEIGHT_CITATIONS * cite_term)
+        - (crate::RESEARCH_VAULT_VALUE_PENALTY_FAIL * fail_ratio);
+    let pin_bonus = match pinned {
+        true => crate::RESEARCH_VAULT_PIN_FLOOR_BONUS,
+        false => 0.0,
+    };
+    (raw + pin_bonus).clamp(0.0, 1.0)
+}
+
+/// Blends normalized hybrid RRF rank score with declarative value and continuous freshness.
+pub fn compute_research_recall_score(rrf_norm: f64, value_score: f64, freshness: f64) -> f64 {
+    ((crate::RESEARCH_VAULT_SCORE_WEIGHT_RRF * rrf_norm.clamp(0.0, 1.0))
+        + (crate::RESEARCH_VAULT_SCORE_WEIGHT_VALUE * value_score.clamp(0.0, 1.0))
+        + (crate::RESEARCH_VAULT_SCORE_WEIGHT_FRESHNESS * freshness.clamp(0.0, 1.0)))
+    .clamp(0.0, 1.0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchClaimStatus {
+    #[default]
+    Active,
+    Superseded,
+    Disputed,
+}
+
+impl ResearchClaimStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Superseded => "superseded",
+            Self::Disputed => "disputed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "active" | "current" | "verified" => Some(Self::Active),
+            "superseded" | "outdated" | "replaced" => Some(Self::Superseded),
+            "disputed" | "uncertain" | "conflicting" => Some(Self::Disputed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchClaim {
+    #[serde(default)]
+    pub id: String,
+    pub statement: String,
+    #[serde(default)]
+    pub source_urls: Vec<String>,
+    #[serde(default = "default_claim_confidence")]
+    pub confidence: f64,
+    #[serde(default = "Utc::now")]
+    pub verified_at: DateTime<Utc>,
+    #[serde(default)]
+    pub status: ResearchClaimStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+}
+
+fn default_claim_confidence() -> f64 {
+    0.85
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchSourceRole {
+    #[default]
+    Primary,
+    Benchmark,
+    Changelog,
+    Reference,
+}
+
+impl ResearchSourceRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Benchmark => "benchmark",
+            Self::Changelog => "changelog",
+            Self::Reference => "reference",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "primary" | "main" | "official" => Some(Self::Primary),
+            "benchmark" | "eval" | "metrics" => Some(Self::Benchmark),
+            "changelog" | "releases" | "updates" => Some(Self::Changelog),
+            "reference" | "secondary" | "supporting" => Some(Self::Reference),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchSourceInput {
+    pub url: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub source_tier: Option<ResearchSourceTier>,
+    #[serde(default)]
+    pub role: ResearchSourceRole,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub last_modified: Option<String>,
+    #[serde(default)]
+    pub content_sha256: Option<String>,
+    #[serde(default)]
+    pub http_status: Option<u16>,
+    #[serde(default)]
+    pub engine_consensus: Option<usize>,
+    #[serde(default)]
+    pub text_density: Option<f64>,
+    #[serde(default)]
+    pub chunks: Vec<WebResearchChunkInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchSourceRecord {
+    pub canonical_url: String,
+    pub raw_url: String,
+    pub domain: String,
+    pub title: String,
+    pub source_tier: ResearchSourceTier,
+    pub value_score: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    pub fetch_count: i64,
+    pub fail_count: i64,
+    pub citation_count: i64,
+    pub pinned: bool,
+    pub first_seen_at: DateTime<Utc>,
+    pub last_verified_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_changed_at: Option<DateTime<Utc>>,
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<ResearchSourceRole>,
+    pub freshness_score: f64,
+    pub freshness_state: ResearchFreshnessState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchTopicRecord {
+    pub id: String,
+    pub slug: String,
+    pub title: String,
+    pub category: String,
+    pub volatility: ResearchVolatility,
+    pub summary: String,
+    #[serde(default)]
+    pub claims: Vec<ResearchClaim>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub pinned: bool,
+    pub value_score: f64,
+    pub access_count: i64,
+    pub revision_count: i64,
+    pub last_verified_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub archived: bool,
+    pub freshness_score: f64,
+    pub freshness_state: ResearchFreshnessState,
+    pub source_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchRevisionRecord {
+    pub id: String,
+    pub topic_id: String,
+    pub revision_num: i64,
+    pub trigger: String,
+    pub delta_summary: String,
+    #[serde(default)]
+    pub added_urls: Vec<String>,
+    #[serde(default)]
+    pub changed_urls: Vec<String>,
+    #[serde(default)]
+    pub superseded_claims: Vec<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchTopicDetail {
+    pub topic: ResearchTopicRecord,
+    pub sources: Vec<ResearchSourceRecord>,
+    pub revisions: Vec<ResearchRevisionRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dossier_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchTopicUpsertInput {
+    #[serde(default)]
+    pub slug: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub volatility: Option<ResearchVolatility>,
+    pub summary: String,
+    #[serde(default)]
+    pub claims: Vec<ResearchClaim>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub sources: Vec<ResearchSourceInput>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    #[serde(default)]
+    pub trigger: Option<String>,
+    #[serde(default)]
+    pub delta_summary: Option<String>,
+    #[serde(default)]
+    pub supersede_claim_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchVaultHit {
+    pub topic_id: String,
+    pub slug: String,
+    pub title: String,
+    pub category: String,
+    pub volatility: ResearchVolatility,
+    pub freshness_score: f64,
+    pub freshness_state: ResearchFreshnessState,
+    pub last_verified_at: DateTime<Utc>,
+    pub summary: String,
+    pub matched_excerpt: String,
+    #[serde(default)]
+    pub matched_urls: Vec<String>,
+    pub score: f64,
+    pub rrf_score: f64,
+    pub value_score: f64,
+    pub pinned: bool,
+    pub claims_count: usize,
+    pub sources_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResearchVaultStats {
+    pub topics_active: u64,
+    pub topics_archived: u64,
+    pub topics_pinned: u64,
+    pub topics_fresh: u64,
+    pub topics_aging: u64,
+    pub topics_stale: u64,
+    pub sources_active: u64,
+    pub sources_pinned: u64,
+    pub sources_dead: u64,
+    pub chunks_total: u64,
+    pub vectors_total: u64,
+    pub revisions_total: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchRefreshStatus {
+    NotModified,
+    UnchangedHash,
+    Updated,
+    Failed,
+}
+
+impl ResearchRefreshStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotModified => "not_modified",
+            Self::UnchangedHash => "unchanged_hash",
+            Self::Updated => "updated",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchRefreshSourceOutcome {
+    pub canonical_url: String,
+    pub title: String,
+    pub status: ResearchRefreshStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    pub changed_chunks: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_excerpt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchRefreshReport {
+    pub topic_slug: String,
+    pub refreshed_at: DateTime<Utc>,
+    pub checked_sources: usize,
+    pub not_modified: usize,
+    pub unchanged_hash: usize,
+    pub updated_sources: usize,
+    pub failed_sources: usize,
+    pub outcomes: Vec<ResearchRefreshSourceOutcome>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchVaultBundle {
+    pub schema_version: u32,
+    pub exported_at: DateTime<Utc>,
+    pub topics: Vec<ResearchTopicDetail>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchVaultAction {
+    Recall,
+    Get,
+    List,
+    Stats,
+    Upsert,
+    Update,
+    AddSource,
+    Pin,
+    Refresh,
+    Merge,
+    Archive,
+    DeleteTopic,
+    DeleteSource,
+    PruneStale,
+    Export,
+    Import,
+}
+
+impl ResearchVaultAction {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "recall" | "search" | "query" => Some(Self::Recall),
+            "get" | "read" | "inspect" | "show" => Some(Self::Get),
+            "list" | "ls" | "browse" => Some(Self::List),
+            "stats" | "status" => Some(Self::Stats),
+            "upsert" | "save" | "create" => Some(Self::Upsert),
+            "update" | "patch" | "edit" => Some(Self::Update),
+            "add_source" | "save_url" | "stage_url" => Some(Self::AddSource),
+            "pin" | "unpin" => Some(Self::Pin),
+            "refresh" | "verify" | "reverify" => Some(Self::Refresh),
+            "merge" | "dedup" => Some(Self::Merge),
+            "archive" | "unarchive" => Some(Self::Archive),
+            "delete_topic" | "delete" | "remove" => Some(Self::DeleteTopic),
+            "delete_source" | "remove_source" => Some(Self::DeleteSource),
+            "prune_stale" | "prune" | "cleanup" => Some(Self::PruneStale),
+            "export" => Some(Self::Export),
+            "import" => Some(Self::Import),
+            _ => None,
+        }
+    }
 }

@@ -4,6 +4,27 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.79] - 2026-12-01
+
+Introduced Zenko's **Internal Research Vault** (persistent hybrid SQLite FTS5 + TurboQuant vector RAG + `hub:research/` Markdown dossiers), **Recall-First Conditional Delta Refresh**, **Autonomous Self-Improvement via Dream**, and the **Zero-Hallucination LLM-Sovereign Epistemic Grounding Policy**.
+
+### Added
+- **2-Tier Hybrid Research Vault Storage (`crates/zenko-core/src/{constants,config,types,registry}.rs`, `crates/zenko-memory/src/sqlite/research_vault.rs`, `crates/zenko-memory/src/research_dossier.rs`):**
+  - Added permanent SQLite tables (`research_topics`, `research_sources`, `research_topic_sources`, `research_chunks`, `research_fts` FTS5 BM25, `research_vectors` 4-bit TurboQuant quantized embeddings, and `research_revisions` append-only delta audit log) with zero external vector database and `0 MB` extra idle RAM.
+  - Added atomic OKF-compatible Markdown dossier mirroring to `hub:research/<slug>/DOSSIER.md` with `.history/` rollback snapshots, auto-generated `hub:research/index.md`, and compact Level-0 `<research_vault_index>` progressive disclosure in Tier-2 prompt snapshots (`crates/zenko-memory/src/snapshot.rs`).
+  - Added zero-regex, zero-`if/else`-ladder declarative scoring & decay algorithms: continuous exponential freshness decay (`exp(-ln(2) * age_hours / half_life_hours)`) across `Realtime` (1h), `FastMoving` (3d), `Evolving` (14d), and `Evergreen` (90d) volatility classes; declarative `SourceTier` domain/path authority scoring; and Reciprocal Rank Fusion (FTS5 BM25 + TurboQuant cosine) blended with value and freshness scores.
+- **`research_vault` Full CRUD Tool & Conditional Delta Refresh Engine (`crates/zenko-tools/src/research_vault_tool.rs`, `crates/zenko-tools/src/zsearch/extract.rs`):**
+  - Registered eager core tool `research_vault` with exhaustive enum dispatch across 16 CRUD & lifecycle actions: `recall`, `get`, `list`, `stats`, `upsert`, `update`, `add_source`, `pin`, `refresh`, `merge`, `archive`, `delete_topic`, `delete_source`, `prune_stale`, `export`, and `import`.
+  - Implemented parallel SSRF-hardened conditional HTTP refresh (`If-None-Match` ETag / `If-Modified-Since` -> `304 Not Modified` zero-parse verification, `SHA-256` content hashing, and section-level SimHash + Jaccard delta diffing) so revisited topics reuse and update stored canonical URLs cleanly instead of re-researching from scratch.
+  - Wired passive high-value source staging into `zsearch` and `zcrawl` extraction (`[research_vault].auto_stage_sources` / `auto_stage_min_score`) with live config hot-reload.
+- **Zero-Hallucination Epistemic Grounding, Context Engine & Dream Self-Improvement (`crates/zenko-runtime/src/{context_engine,dream,policy,orchestrator/guard,runtime/mod}.rs`):**
+  - Injected `EPISTEMIC_GROUNDING_POLICY` and the recall-first `ZSEARCH_ENVIRONMENT_POLICY` into the frozen Tier-1 KV-cache prefix (and `researcher` subagent profile) so the LLM orchestrator automatically checks local/vault truth first, verifies live external/real-time facts via tools instead of trusting pretraining weights, and invokes `ask_user` whenever user-owned ambiguity remains.
+  - Added `ContextSourceKind::ResearchVault` to `retrieve_ranked_context` and Plan Mode read/write enforcement (`is_research_vault_args_mutating`).
+  - Extended Dream consolidation Stage-0 (dead unpinned URL pruning + conditional refresh of aging pinned topics) and Stage-1/2 (autonomous consolidation of researched web sessions into durable Research Vault dossiers).
+- **WebUI Research Vault Management (`crates/zenko-webui/src/api/research_vault.rs`, `webui/src/components/views/{ResearchVaultPanel,MemoryView}.tsx`):**
+  - Added full REST CRUD + `/recall` + 1-click `/refresh` + `/prune` + `/config` endpoints under `/api/research-vault/*`.
+  - Added the theme-inheriting **Research Vault** view inside the Memory, Research & Skills Vault page with hybrid recall search, freshness & RAG telemetry strip, inline policy toggles, full topic/URL CRUD, claim/revision inspection, and 1-click conditional delta refresh.
+
 ## [0.0.78] - 2026-12-01
 
 Restored the **authentic Libraries.dev `border-beam` organic multi-blob Aura Glow** across both live Zenko Browser viewports and WebUI Theme Studio / Settings previews, and integrated the new **Zenko Fox-Z Browser App Icon** across native GTK3 chrome, Wayland/X11 docks, and WebUI.

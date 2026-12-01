@@ -2,6 +2,7 @@ pub mod algorithms;
 pub mod brain;
 pub mod compress;
 pub mod okf;
+pub mod research_dossier;
 pub mod snapshot;
 pub mod sqlite;
 pub mod turboquant;

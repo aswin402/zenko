@@ -78,6 +78,7 @@ fn is_mutating_scoped_tool_call(tool_name: &str, arguments: &Value) -> bool {
         TOOL_TOKEN_ECONOMY => is_economy_args_mutating(arguments),
         TOOL_PROJECT_BRAIN => is_brain_tool_args_mutating(arguments),
         zenko_core::TOOL_KNOWLEDGE_CATALOG => zenko_core::is_okf_tool_args_mutating(arguments),
+        zenko_core::TOOL_RESEARCH_VAULT => zenko_core::is_research_vault_args_mutating(arguments),
         TOOL_ZPOWERS => is_zpowers_args_mutating(arguments),
         TOOL_CODE_REFACTOR => is_code_refactor_args_mutating(arguments),
         TOOL_MEMORY => {
@@ -226,6 +227,8 @@ pub fn classify_tool_category(tool_name: &str, arguments: &Value) -> ToolCategor
             || (tool_name == TOOL_PROJECT_BRAIN && !is_brain_tool_args_mutating(arguments))
             || (tool_name == zenko_core::TOOL_KNOWLEDGE_CATALOG
                 && !zenko_core::is_okf_tool_args_mutating(arguments))
+            || (tool_name == zenko_core::TOOL_RESEARCH_VAULT
+                && !zenko_core::is_research_vault_args_mutating(arguments))
             || (tool_name == TOOL_CODE_REFACTOR && !is_code_refactor_args_mutating(arguments)),
         VERIFICATION_SHELL_TOOLS.contains(&tool_name),
     ) {

@@ -1892,6 +1892,143 @@ export interface BrowserStatusPayload {
   active_url?: string
 }
 
+export interface ResearchClaim {
+  id: string
+  statement: string
+  source_urls: string[]
+  confidence: number
+  verified_at: string
+  status: 'active' | 'superseded' | 'disputed'
+  superseded_by?: string | null
+}
+
+export interface ResearchSourceRecord {
+  canonical_url: string
+  raw_url: string
+  domain: string
+  title: string
+  source_tier: string
+  value_score: number
+  etag?: string | null
+  last_modified?: string | null
+  content_sha256?: string | null
+  http_status?: number | null
+  fetch_count: number
+  fail_count: number
+  citation_count: number
+  pinned: boolean
+  first_seen_at: string
+  last_verified_at: string
+  last_changed_at?: string | null
+  archived: boolean
+  role?: string | null
+  freshness_score: number
+  freshness_state: 'fresh' | 'aging' | 'stale'
+}
+
+export interface ResearchTopicRecord {
+  id: string
+  slug: string
+  title: string
+  category: string
+  volatility: 'realtime' | 'fast_moving' | 'evolving' | 'evergreen'
+  summary: string
+  claims: ResearchClaim[]
+  tags: string[]
+  pinned: boolean
+  value_score: number
+  access_count: number
+  revision_count: number
+  last_verified_at: string
+  created_at: string
+  updated_at: string
+  archived: boolean
+  freshness_score: number
+  freshness_state: 'fresh' | 'aging' | 'stale'
+  source_count: number
+}
+
+export interface ResearchRevisionRecord {
+  id: string
+  topic_id: string
+  revision_num: number
+  trigger: string
+  delta_summary: string
+  added_urls: string[]
+  changed_urls: string[]
+  superseded_claims: string[]
+  created_at: string
+}
+
+export interface ResearchTopicDetail {
+  topic: ResearchTopicRecord
+  sources: ResearchSourceRecord[]
+  revisions: ResearchRevisionRecord[]
+  dossier_path?: string | null
+}
+
+export interface ResearchVaultHit {
+  topic_id: string
+  slug: string
+  title: string
+  category: string
+  volatility: string
+  freshness_score: number
+  freshness_state: 'fresh' | 'aging' | 'stale'
+  last_verified_at: string
+  summary: string
+  matched_excerpt: string
+  matched_urls: string[]
+  score: number
+  rrf_score: number
+  value_score: number
+  pinned: boolean
+  claims_count: number
+  sources_count: number
+}
+
+export interface ResearchVaultStats {
+  topics_active: number
+  topics_archived: number
+  topics_pinned: number
+  topics_fresh: number
+  topics_aging: number
+  topics_stale: number
+  sources_active: number
+  sources_pinned: number
+  sources_dead: number
+  chunks_total: number
+  vectors_total: number
+  revisions_total: number
+}
+
+export interface ResearchVaultConfig {
+  enabled: boolean
+  auto_stage_sources: boolean
+  auto_stage_min_score: number
+  dream_consolidation: boolean
+  dream_refresh_pinned: boolean
+  max_topics: number
+  max_sources: number
+}
+
+export interface ResearchVolatilityDescriptor {
+  id: 'realtime' | 'fast_moving' | 'evolving' | 'evergreen'
+  label: string
+  half_life_hours: number
+  description: string
+}
+
+export interface ResearchRefreshReport {
+  topic_slug: string
+  refreshed_at: string
+  checked_sources: number
+  not_modified: number
+  unchanged_hash: number
+  updated_sources: number
+  failed_sources: number
+}
+
 export type ActiveView =
   | 'chat'
   | 'telemetry'

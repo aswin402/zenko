@@ -5,12 +5,15 @@ import {
   Check,
   Download,
   FileText,
+  Globe,
   History,
+  Layers,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
@@ -29,6 +32,7 @@ import type {
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs'
 import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
+import { ResearchVaultPanel } from './ResearchVaultPanel'
 import { ScrollPage, type SecondaryTabsVariant } from './shared'
 
 // ─── Memory & Skills View ─────────────────────────────────────────────────────
@@ -113,6 +117,7 @@ export function MemoryView({
   const [sessionWs, setSessionWs] = useState<'current' | 'all'>('current')
   const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([])
   const [sessionSearching, setSessionSearching] = useState(false)
+  const [vaultSection, setVaultSection] = useState<'all' | 'memory' | 'research' | 'skills'>('all')
   const docDirtyRef = useRef<boolean>(false)
   const loadSeqRef = useRef<number>(0)
   const loadAbortRef = useRef<AbortController | null>(null)
@@ -208,10 +213,10 @@ export function MemoryView({
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="text-[22px] font-semibold tracking-[-0.03em]" style={{ fontFamily: 'var(--font-display)' }}>
-              Memory & Prompt Snapshots
+              Memory, Research &amp; Skills Vault
             </h1>
             <p className="mt-1 text-[13px] text-[var(--muted)]">
-              Frozen KV-cache Markdown prefix ({snap?.total_tokens_estimate ?? 0} est. tokens) + scoped RRF episodic index.
+              Frozen KV-cache Markdown prefix ({snap?.total_tokens_estimate ?? 0} est. tokens), Research Vault RAG &amp; procedural skills.
             </p>
           </div>
           {projectScope && (
@@ -221,6 +226,25 @@ export function MemoryView({
           )}
         </div>
 
+        <Tabs
+          variant={tabsVariant}
+          value={vaultSection}
+          onValueChange={(v) => setVaultSection(v as 'all' | 'memory' | 'research' | 'skills')}
+          className="w-fit max-w-full"
+        >
+          <TabsList>
+            <TabsTrigger value="all" icon={<Layers size={12.5} />}>All</TabsTrigger>
+            <TabsTrigger value="research" icon={<Globe size={12.5} />}>Research Vault</TabsTrigger>
+            <TabsTrigger value="memory" icon={<BrainIcon size={12.5} />}>Memory &amp; Docs</TabsTrigger>
+            <TabsTrigger value="skills" icon={<Sparkles size={12.5} />}>Skills ({snap?.skills.length ?? 0})</TabsTrigger>
+          </TabsList>
+        </Tabs>
+
+        {(vaultSection === 'all' || vaultSection === 'research') && (
+          <ResearchVaultPanel toast={toast} />
+        )}
+
+        {(vaultSection === 'all' || vaultSection === 'memory') && (<>
         {/* Autonomous Dream Consolidation Status */}
         <div className="z-surface-card flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
@@ -691,7 +715,9 @@ export function MemoryView({
           )}
         </div>
 
-        {/* Phase 8 Procedural Skills, Draft Approval Gate & .history/ Rollback */}
+        </>)}
+
+        {(vaultSection === 'all' || vaultSection === 'skills') && (
         <div className="z-surface-card flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -888,6 +914,7 @@ export function MemoryView({
             })}
           </div>
         </div>
+        )}
       </div>
     </ScrollPage>
   )

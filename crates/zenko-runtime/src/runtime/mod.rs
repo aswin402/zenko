@@ -428,6 +428,7 @@ pub struct AgentRuntime {
     pub checkpoints: Arc<CheckpointManager>,
     pub clarifications: SharedClarificationHub,
     web_search_cfg: Arc<RwLock<WebSearchConfig>>,
+    research_vault_cfg: Arc<RwLock<zenko_core::ResearchVaultConfig>>,
     browser_cfg: Arc<RwLock<zenko_core::BrowserConfig>>,
     lsp_cfg: Arc<RwLock<LspConfig>>,
     mcp_servers_cfg: Arc<RwLock<Vec<McpServerConfig>>>,
@@ -565,6 +566,7 @@ impl AgentRuntime {
         let economy_bridge = Arc::new(RuntimeEconomyBridge::new());
         let zpowers_bridge = Arc::new(RuntimeZPowersBridge::new());
         let web_search_cfg = Arc::new(RwLock::new(config.web_search.clone()));
+        let research_vault_cfg = Arc::new(RwLock::new(config.research_vault.clone()));
         let browser_cfg = Arc::new(RwLock::new(config.browser.clone()));
         let lsp_cfg = Arc::new(RwLock::new(config.lsp.clone()));
         let mcp_servers_cfg = Arc::new(RwLock::new(config.mcp_servers.clone()));
@@ -598,6 +600,7 @@ impl AgentRuntime {
             http.clone(),
             store.clone(),
             web_search_cfg.clone(),
+            research_vault_cfg.clone(),
             browser.clone(),
             vault.clone(),
             lsp.clone(),
@@ -651,6 +654,7 @@ impl AgentRuntime {
             checkpoints,
             clarifications,
             web_search_cfg,
+            research_vault_cfg,
             browser_cfg,
             lsp_cfg,
             mcp_servers_cfg,
@@ -772,6 +776,10 @@ impl AgentRuntime {
         if let Ok(mut w) = self.web_search_cfg.write() {
             *w = updated.web_search.clone();
         }
+        if let Ok(mut rv) = self.research_vault_cfg.write() {
+            *rv = updated.research_vault.clone();
+        }
+        zenko_tools::zsearch::extract::set_research_vault_stage_config(&updated.research_vault);
         if let Ok(mut b) = self.browser_cfg.write() {
             *b = updated.browser.clone();
         }
@@ -788,6 +796,28 @@ impl AgentRuntime {
         self.goal_notify.notify_one();
         self.watcher_notify.notify_one();
         Ok(updated)
+    }
+
+    /// Runs conditional HTTP `ETag`/`If-Modified-Since` + `SHA-256` delta refresh on all active
+    /// canonical URLs attached to a Research Vault topic and mirrors updated dossiers to `hub:research/`.
+    pub async fn refresh_research_topic(
+        &self,
+        slug: &str,
+        trigger: &str,
+        cancel: CancellationToken,
+    ) -> Result<zenko_core::ResearchRefreshReport> {
+        let secrets = self.vault.all_values();
+        let hub = self.config().resolved_hub_dir();
+        zenko_tools::research_vault_tool::refresh_research_topic_sources(
+            &self.http,
+            &self.store,
+            &hub,
+            slug,
+            trigger,
+            &secrets,
+            cancel,
+        )
+        .await
     }
 
     /// Synchronizes one configured external MCP server (`tools/list`), refreshing SQLite cache,

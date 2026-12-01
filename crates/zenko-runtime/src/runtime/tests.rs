@@ -847,6 +847,7 @@
         let eager_names: Vec<&str> = frozen_before.iter().map(|s| s.name.as_str()).collect();
         assert!(eager_names.contains(&TOOL_INVOKE_TOOL));
         assert!(eager_names.contains(&zenko_core::TOOL_ZSEARCH));
+        assert!(eager_names.contains(&zenko_core::TOOL_RESEARCH_VAULT));
         assert!(eager_names.contains(&zenko_core::TOOL_ZCRAWL));
         assert!(eager_names.contains(&zenko_core::TOOL_ZBROWSER));
         assert!(!eager_names.contains(&"skill_view"));
@@ -855,8 +856,8 @@
         assert!(!eager_names.contains(&TOOL_RECORD_BRAINSTORM));
         assert!(!eager_names.contains(&TOOL_PLAN_UPDATE));
         assert!(
-            eager_names.len() <= 16,
-            "expected trimmed <=16 eager tools (including `zsearch`, `zcrawl` & `zbrowser`), got {}: {eager_names:?}",
+            eager_names.len() <= 17,
+            "expected trimmed <=17 eager tools (including `research_vault`, `zsearch`, `zcrawl` & `zbrowser`), got {}: {eager_names:?}",
             eager_names.len()
         );
 
