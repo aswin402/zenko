@@ -4,9 +4,13 @@
 #[cfg(target_os = "linux")]
 mod chrome;
 #[cfg(target_os = "linux")]
+mod content_filter;
+#[cfg(target_os = "linux")]
 mod engine;
 #[cfg(target_os = "linux")]
 mod ffi;
+#[cfg(target_os = "linux")]
+mod input;
 mod protocol;
 
 use mimalloc::MiMalloc;
@@ -26,6 +30,7 @@ fn main() {
     let mut width = ZBROWSER_DEFAULT_VIEWPORT_WIDTH as i32;
     let mut height = ZBROWSER_DEFAULT_VIEWPORT_HEIGHT as i32;
     let mut block_images = false;
+    let mut block_trackers = false;
     let mut mute_audio = false;
     let mut no_focus_steal = false;
     let mut check_only = false;
@@ -63,6 +68,7 @@ fn main() {
                 }
             }
             "--block-images" => block_images = true,
+            "--block-trackers" => block_trackers = true,
             "--mute-audio" => mute_audio = true,
             "--no-focus-steal" => no_focus_steal = true,
             "--check" => check_only = true,
@@ -145,6 +151,7 @@ fn main() {
             width,
             height,
             block_images,
+            block_trackers,
             mute_audio,
             no_focus_steal,
             theme,
@@ -163,6 +170,7 @@ fn main() {
             width,
             height,
             block_images,
+            block_trackers,
             mute_audio,
             no_focus_steal,
             check_only,

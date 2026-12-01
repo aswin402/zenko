@@ -1,5 +1,148 @@
 (() => {
-  if (window.__zbrowser && window.__zbrowser.__v === 9) return;
+  if (window.__zbrowser && window.__zbrowser.__v === 10) return;
+
+  // ─── Stealth Fingerprint Hygiene (runs at DOCUMENT_START; zero regex) ───
+  (() => {
+    try {
+      const navProto = typeof Navigator !== 'undefined' && Navigator.prototype ? Navigator.prototype : navigator;
+      Object.defineProperty(navProto, 'webdriver', { get: () => false, configurable: true });
+      if (!navigator.languages || navigator.languages.length === 0) {
+        Object.defineProperty(navProto, 'languages', { get: () => ['en-US', 'en'], configurable: true });
+      }
+      if (!navigator.hardwareConcurrency || navigator.hardwareConcurrency <= 1) {
+        Object.defineProperty(navProto, 'hardwareConcurrency', { get: () => 8, configurable: true });
+      }
+      if (!('deviceMemory' in navigator)) {
+        Object.defineProperty(navProto, 'deviceMemory', { get: () => 8, configurable: true });
+      }
+      if (!navigator.plugins || navigator.plugins.length === 0) {
+        const fakePlugins = [
+          { name: 'PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+          { name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+          { name: 'WebKit built-in PDF', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+        ];
+        Object.defineProperty(navProto, 'plugins', { get: () => fakePlugins, configurable: true });
+      }
+      if (typeof window.chrome === 'undefined') {
+        window.chrome = { runtime: {}, app: { isInstalled: false } };
+      }
+      if (window.outerWidth === 0) {
+        Object.defineProperty(window, 'outerWidth', { get: () => window.innerWidth || 1280, configurable: true });
+      }
+      if (window.outerHeight === 0) {
+        Object.defineProperty(window, 'outerHeight', { get: () => (window.innerHeight || 840) + 64, configurable: true });
+      }
+      if (typeof Permissions !== 'undefined' && Permissions.prototype && typeof Permissions.prototype.query === 'function') {
+        const origPermQuery = Permissions.prototype.query;
+        Permissions.prototype.query = function (desc) {
+          if (desc && desc.name === 'notifications') {
+            const st = typeof Notification !== 'undefined' && Notification.permission ? Notification.permission : 'default';
+            return Promise.resolve({ state: st === 'default' ? 'prompt' : st, onchange: null });
+          }
+          return origPermQuery.apply(this, arguments);
+        };
+      }
+      const patchWebGl = (ctor) => {
+        if (!ctor || !ctor.prototype || !ctor.prototype.getParameter) return;
+        const orig = ctor.prototype.getParameter;
+        ctor.prototype.getParameter = function (param) {
+          if (param === 37445) return 'Intel Inc.';
+          if (param === 37446) return 'Intel Iris OpenGL Engine';
+          return orig.apply(this, arguments);
+        };
+      };
+      if (typeof WebGLRenderingContext !== 'undefined') patchWebGl(WebGLRenderingContext);
+      if (typeof WebGL2RenderingContext !== 'undefined') patchWebGl(WebGL2RenderingContext);
+    } catch (_) {}
+  })();
+
+  // ─── Smart Media & Memory Diet (steers players to lightweight H.264 <= 720p30; zero regex) ───
+  const mediaDietState = { enabled: true };
+  function isHeavySoftwareCodecQuery(mimeStr) {
+    if (!mediaDietState.enabled || !mimeStr) return false;
+    const s = String(mimeStr).toLowerCase();
+    const heavyTokens = ['vp09', 'vp9', 'av01', 'av1', 'hev1', 'hvc1', 'smpte2084', 'framerate=60'];
+    for (let i = 0; i < heavyTokens.length; i += 1) {
+      if (s.includes(heavyTokens[i])) return true;
+    }
+    const wIdx = s.indexOf('width=');
+    if (wIdx !== -1) {
+      const wVal = parseInt(s.slice(wIdx + 6), 10);
+      if (!Number.isNaN(wVal) && wVal > 1280) return true;
+    }
+    const hIdx = s.indexOf('height=');
+    if (hIdx !== -1) {
+      const hVal = parseInt(s.slice(hIdx + 7), 10);
+      if (!Number.isNaN(hVal) && hVal > 720) return true;
+    }
+    return false;
+  }
+  (() => {
+    try {
+      if (typeof MediaSource !== 'undefined' && typeof MediaSource.isTypeSupported === 'function') {
+        const origMse = MediaSource.isTypeSupported.bind(MediaSource);
+        MediaSource.isTypeSupported = (type) => (isHeavySoftwareCodecQuery(type) ? false : origMse(type));
+      }
+      if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype && typeof HTMLMediaElement.prototype.canPlayType === 'function') {
+        const origCan = HTMLMediaElement.prototype.canPlayType;
+        HTMLMediaElement.prototype.canPlayType = function (type) {
+          return isHeavySoftwareCodecQuery(type) ? '' : origCan.call(this, type);
+        };
+      }
+    } catch (_) {}
+  })();
+
+  function trimMediaAndCaches() {
+    let suppressed = 0;
+    try {
+      const nodes = document.querySelectorAll('#cinematics canvas, ytd-watch-flexy #cinematics');
+      for (let i = 0; i < nodes.length; i += 1) {
+        if (nodes[i] && nodes[i].style) {
+          nodes[i].style.display = 'none';
+          suppressed += 1;
+        }
+      }
+    } catch (_) {}
+    return { suppressed_ambient_nodes: suppressed };
+  }
+  try {
+    window.addEventListener('DOMContentLoaded', () => { setTimeout(trimMediaAndCaches, 800); }, { once: true });
+  } catch (_) {}
+
+  // ─── Non-Blocking Configurable JS Dialog Traps ───
+  const dialogRing = [];
+  const dialogPolicy = { accept: true, promptText: null };
+  (() => {
+    try {
+      window.alert = (msg) => {
+        const text = String(msg === undefined ? '' : msg);
+        dialogRing.push({ type: 'alert', message: text, handled: true, ts: Date.now() });
+        if (dialogRing.length > 32) dialogRing.shift();
+      };
+      window.confirm = (msg) => {
+        const text = String(msg === undefined ? '' : msg);
+        dialogRing.push({ type: 'confirm', message: text, accepted: Boolean(dialogPolicy.accept), ts: Date.now() });
+        if (dialogRing.length > 32) dialogRing.shift();
+        return Boolean(dialogPolicy.accept);
+      };
+      window.prompt = (msg, defaultVal) => {
+        const text = String(msg === undefined ? '' : msg);
+        const out = dialogPolicy.accept
+          ? (dialogPolicy.promptText !== null ? dialogPolicy.promptText : String(defaultVal || ''))
+          : null;
+        dialogRing.push({ type: 'prompt', message: text, response: out, ts: Date.now() });
+        if (dialogRing.length > 32) dialogRing.shift();
+        return out;
+      };
+      window.print = () => {};
+    } catch (_) {}
+  })();
+
+  function configureDialog(accept, promptText) {
+    dialogPolicy.accept = accept !== false;
+    dialogPolicy.promptText = typeof promptText === 'string' ? promptText : null;
+    return { ok: true, accept: dialogPolicy.accept, dialogs_seen: dialogRing.length };
+  }
 
   const MAX_RING = 60;
   const NOISE_TOKENS = [
@@ -665,6 +808,7 @@
   let overlayHost = null;
   let overlayShadow = null;
   let overlayEls = null;
+  let lastOverlayCssKey = '';
   let bannerTimer = null;
   let cursorBadgeTimer = null;
   let overlayHiddenForCapture = false;
@@ -928,8 +1072,8 @@
     if (style === 'aura' || style === 'pulse-inner' || style === 'pulse-outside') {
       const isOut = style === 'pulse-outside';
       const isAura = style === 'aura';
-      const fadePx = isAura ? 64 : isOut ? 56 : 44;
-      const bloomBlur = isAura ? 22 : isOut ? 26 : 12;
+      const fadePx = isAura ? 60 : isOut ? 52 : 42;
+      const bloomBlur = isAura ? 10 : isOut ? 12 : 8;
       const innerScale = isAura ? 1.25 : isOut ? 1.2 : 1.05;
       const innerOp = (strength * (isAura ? 0.72 : isOut ? 0.62 : 0.56)).toFixed(2);
       const strokeOp = (strength * (isAura ? 0.62 : isOut ? 0.88 : 0.85)).toFixed(2);
@@ -1052,8 +1196,8 @@
       + '@keyframes zb-breathe { 0%,100% { opacity: ' + (strength * 0.5).toFixed(2) + '; } 50% { opacity: ' + strength.toFixed(2) + '; } }\n'
       + '@keyframes zb-ripple { 0% { transform: translate(-50%,-50%) scale(0.25); opacity: 0.92; } 100% { transform: translate(-50%,-50%) scale(2.6); opacity: 0; } }\n'
       + '@keyframes zb-dot { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }\n'
-      + '.zb-root { box-sizing:border-box; position:fixed; inset:0; pointer-events:none; z-index:2147483646; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; }\n'
-      + '.zb-beam { box-sizing:border-box; position:fixed; inset:0; pointer-events:none; opacity:' + (beamActive ? '1' : '0') + '; transition:opacity 280ms ease; }\n'
+      + '.zb-root { box-sizing:border-box; position:fixed; inset:0; pointer-events:none; z-index:2147483646; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; contain:layout style; }\n'
+      + '.zb-beam { box-sizing:border-box; position:fixed; inset:0; pointer-events:none; opacity:' + (beamActive ? '1' : '0') + '; transition:opacity 280ms ease; contain:strict; will-change:opacity; }\n'
       + beamRules
       + '.zb-cursor-wrap { position:fixed; left:-4px; top:-3px; pointer-events:none; will-change:transform; transition:transform 260ms cubic-bezier(0.22,1,0.36,1), opacity 220ms ease; opacity:0; z-index:2147483647; }\n'
       + '.zb-cursor-wrap.visible { opacity:1; }\n'
@@ -1117,7 +1261,10 @@
         return;
       }
       beamRafId = requestAnimationFrame(tick);
-      if (now - beamLastTick < 31) return;
+      if (document.hidden) return;
+      const activeVideo = document.querySelector('video');
+      const minFrameMs = activeVideo && !activeVideo.paused ? 66 : 33;
+      if (now - beamLastTick < minFrameMs) return;
       beamLastTick = now;
       const t = now / 1000;
       const st = String(overlayState.beam_style || 'aura').toLowerCase();
@@ -1269,7 +1416,16 @@
     try {
       const els = ensureOverlay();
       if (!els) return;
-      els.styleEl.textContent = buildOverlayCss();
+      const t = overlayState.theme || {};
+      const cssKey = [
+        overlayState.beam_enabled, overlayState.beam_style, overlayState.beam_color_variant,
+        overlayState.beam_strength, overlayState.floating_menu_position, overlayState.active,
+        overlayState.paused, t.bg, t.surface, t.border, t.text, t.muted, t.accent,
+      ].join('|');
+      if (cssKey !== lastOverlayCssKey) {
+        els.styleEl.textContent = buildOverlayCss();
+        lastOverlayCssKey = cssKey;
+      }
       renderCursorInto(els.cursorSvg, overlayState.cursor_style, overlayState.cursorMode, overlayState.cursor_size_px);
       const showMenu = Boolean(overlayState.floating_menu_enabled && overlayState.active && !overlayState.menuHidden);
       els.menu.className = 'zb-menu' + (showMenu ? '' : ' hidden');
@@ -1608,6 +1764,34 @@
       label: cleanText(elementLabel(el), 80),
       ref: getStableRef(el),
     };
+  }
+
+  function setFileInputFiles(selector, specs) {
+    const doc = currentDoc();
+    let input = selector ? doc.querySelector(selector) : null;
+    if (!input) input = doc.querySelector('[data-zbrowser-upload="1"]') || doc.querySelector('input[type="file"]');
+    if (!input) return { ok: false, error: 'File input element not found' };
+    if (typeof DataTransfer === 'undefined' || typeof File === 'undefined') {
+      return { ok: false, error: 'DataTransfer/File API unavailable in this browser context' };
+    }
+    const items = Array.isArray(specs) ? specs : [];
+    const dt = new DataTransfer();
+    for (let i = 0; i < items.length; i += 1) {
+      const spec = items[i] || {};
+      const bin = atob(String(spec.data_base64 || spec.base64 || ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let j = 0; j < bin.length; j += 1) {
+        bytes[j] = bin.charCodeAt(j);
+      }
+      const file = new File([bytes], String(spec.name || 'upload.bin'), {
+        type: String(spec.mime || 'application/octet-stream'),
+      });
+      dt.items.add(file);
+    }
+    input.files = dt.files;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return { ok: true, count: dt.files.length };
   }
 
   async function typeAction(opts = {}) {
@@ -2784,7 +2968,7 @@
   }
 
   window.__zbrowser = {
-    __v: 9,
+    __v: 10,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,
@@ -2797,6 +2981,10 @@
     moveCursor: moveCursorAction,
     focusElement: focusElementAction,
     tagUploadTarget,
+    setFileInputFiles,
+    configureDialog,
+    dialogLog: () => dialogRing.slice(),
+    trimMediaAndCaches,
     type: typeAction,
     fillForm: fillFormAction,
     select: selectAction,

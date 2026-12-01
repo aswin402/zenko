@@ -37,8 +37,9 @@ use zenko_core::{
     BrowserBackendKind, BrowserConfig, BrowserDisplayMode, BrowserDownloadInfo, BrowserEmulateSpec,
     BrowserRouteRule, BrowserRuntimeStatus, BrowserTabInfo, BrowserThemeColors,
     HUB_SUBDIR_ARTIFACTS_DOWNLOADS, HUB_SUBDIR_ARTIFACTS_STATES, Result, SecretVault,
-    ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_FIREFOX, ZBROWSER_BACKEND_ID_LIGHTPANDA,
-    ZBROWSER_BACKEND_ID_MOLI, ZBROWSER_BACKEND_ID_OBSCURA, ZBROWSER_BACKEND_ID_WEBKIT,
+    ZBROWSER_BACKEND_FAILURE_COOLDOWN_SECS, ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_FIREFOX,
+    ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI, ZBROWSER_BACKEND_ID_OBSCURA,
+    ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_DEAD_CHANNEL_MARKERS,
     ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DEFAULT_MAX_CHARS,
     ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PRIORITY_ORDER, ZBROWSER_DEFAULT_PROFILE,
     ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS, ZBROWSER_EVAL_JS_STMT_PREFIXES, ZBROWSER_HARD_MAX_CHARS,
@@ -73,6 +74,7 @@ struct ActiveSession {
     workspace_active_tab: HashMap<String, String>,
     ax_backend_nodes: HashMap<String, i64>,
     last_known_urls: Vec<String>,
+    last_overlay_payload: Option<String>,
 }
 
 /// Thread-safe, `0 MB` idle browser controller shared across `zbrowser`, `zsearch`, and WebUI.
@@ -84,6 +86,7 @@ pub struct BrowserManager {
     theme: Arc<RwLock<BrowserThemeColors>>,
     vault: Arc<SecretVault>,
     session: Arc<Mutex<Option<ActiveSession>>>,
+    backend_failures: Arc<Mutex<HashMap<(BrowserBackendKind, BrowserDisplayMode), Instant>>>,
     baselines: Arc<Mutex<HashMap<String, String>>>,
     visual_baselines: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     activity_wake: Arc<Notify>,
@@ -126,6 +129,7 @@ impl BrowserManager {
             theme: Arc::new(RwLock::new(BrowserThemeColors::default())),
             vault,
             session: Arc::new(Mutex::new(None)),
+            backend_failures: Arc::new(Mutex::new(HashMap::new())),
             baselines: Arc::new(Mutex::new(HashMap::new())),
             visual_baselines: Arc::new(Mutex::new(HashMap::new())),
             activity_wake: Arc::new(Notify::new()),
@@ -165,6 +169,7 @@ impl BrowserManager {
         if let Some(active) = guard.as_mut()
             && active.backend.is_alive()
         {
+            active.last_overlay_payload = None;
             let _ = active.backend.update_theme(&theme).await;
             Self::sync_overlay_locked(active, &cfg, &theme).await;
         }
@@ -178,6 +183,7 @@ impl BrowserManager {
         if let Some(active) = guard.as_mut()
             && active.backend.is_alive()
         {
+            active.last_overlay_payload = None;
             Self::sync_overlay_locked(active, &cfg, &theme).await;
         }
     }
@@ -204,13 +210,20 @@ impl BrowserManager {
         cfg: &BrowserConfig,
         theme: &BrowserThemeColors,
     ) {
-        let is_gui = active.backend.mode() == BrowserDisplayMode::Gui;
-        if !is_gui {
+        if active.backend.mode() != BrowserDisplayMode::Gui {
             return;
         }
         let payload = Self::overlay_payload(cfg, theme, true);
+        let Ok(arg_json) = serde_json::to_string(&payload) else {
+            return;
+        };
+        if active.last_overlay_payload.as_deref() == Some(arg_json.as_str()) {
+            return;
+        }
         let _ = active.backend.set_overlay(&payload).await;
-        if let Ok(arg_json) = serde_json::to_string(&payload) {
+        // `webkit2gtk` already injects `configureOverlay` in its native `set_overlay` RPC
+        // (and replays it automatically on `load-changed`); avoid a redundant second IPC eval.
+        if active.backend.backend_name() != ZBROWSER_BACKEND_ID_WEBKIT {
             let _ = active
                 .backend
                 .eval_bridge(
@@ -219,6 +232,7 @@ impl BrowserManager {
                 )
                 .await;
         }
+        active.last_overlay_payload = Some(arg_json);
     }
 
     /// Event-driven idle reaper: sleeps strictly until `idle_timeout_secs` after last activity,
@@ -633,21 +647,15 @@ impl BrowserManager {
         let requested_backend = backend_override
             .or_else(|| BrowserBackendKind::parse(&cfg.backend))
             .unwrap_or_default();
-        let effective_backend = resolve_effective_backend(requested_backend, mode, &cfg);
-        let desired_backend_id = match effective_backend {
-            BrowserBackendKind::Moli => ZBROWSER_BACKEND_ID_MOLI,
-            BrowserBackendKind::Obscura => ZBROWSER_BACKEND_ID_OBSCURA,
-            BrowserBackendKind::Lightpanda => ZBROWSER_BACKEND_ID_LIGHTPANDA,
-            BrowserBackendKind::Webkit => ZBROWSER_BACKEND_ID_WEBKIT,
-            BrowserBackendKind::Firefox => ZBROWSER_BACKEND_ID_FIREFOX,
-            BrowserBackendKind::Helium
-            | BrowserBackendKind::Safari
-            | BrowserBackendKind::Brave
-            | BrowserBackendKind::Vivaldi
-            | BrowserBackendKind::Edge
-            | BrowserBackendKind::Cdp
-            | BrowserBackendKind::Auto => ZBROWSER_BACKEND_ID_CDP,
+        let candidates = {
+            let failures = self.backend_failures.lock().await;
+            resolve_candidate_backends(requested_backend, mode, &cfg, &failures, Instant::now())
         };
+        let preferred_backend = candidates
+            .first()
+            .copied()
+            .unwrap_or_else(|| resolve_effective_backend(requested_backend, mode, &cfg));
+        let desired_backend_id = backend_id_for(preferred_backend);
         let profile = Self::sanitize_profile_name(profile_override, &cfg.default_profile);
         let (vw, vh) = viewport.unwrap_or((cfg.viewport_width, cfg.viewport_height));
         let vw = vw.clamp(ZBROWSER_MIN_VIEWPORT, ZBROWSER_MAX_VIEWPORT);
@@ -655,6 +663,36 @@ impl BrowserManager {
 
         {
             let mut guard = self.session.lock().await;
+
+            // Zero-state-loss in-place Headless <-> GUI reparenting when supported (e.g.
+            // `zenko-webkit` moving the live `GtkNotebook` between `GtkOffscreenWindow` and
+            // the visible desktop `GtkWindow` without restarting or losing DOM/video/auth state).
+            let can_reparent_in_place = guard.as_mut().is_some_and(|active| {
+                active.backend.is_alive()
+                    && active.backend.backend_name() == desired_backend_id
+                    && active.profile == profile
+                    && active.backend.mode() != mode
+            });
+            if can_reparent_in_place
+                && let Some(active) = guard.as_mut()
+            {
+                let mute_audio =
+                    mode == BrowserDisplayMode::Headless || cfg.mute_audio_in_gui;
+                if active
+                    .backend
+                    .set_window_mode(mode, mute_audio)
+                    .await
+                    .unwrap_or(false)
+                {
+                    active.last_used = Instant::now();
+                    active.last_overlay_payload = None;
+                    active.last_action = Some(format!(
+                        "switched mode ({desired_backend_id}/{})",
+                        mode.as_str()
+                    ));
+                }
+            }
+
             let needs_relaunch = match guard.as_mut() {
                 Some(active) => {
                     !active.backend.is_alive()
@@ -707,67 +745,80 @@ impl BrowserManager {
                         false => Some(p.to_string()),
                     }
                 };
-                let binary_path = match effective_backend {
-                    BrowserBackendKind::Helium
-                    | BrowserBackendKind::Brave
-                    | BrowserBackendKind::Vivaldi
-                    | BrowserBackendKind::Edge => {
-                        discover_named_chromium_binary(effective_backend, &cfg.binary_path, mode)
-                            .map(|d| d.path)
-                    }
-                    _ => match cfg.binary_path.trim().is_empty() {
-                        true => None,
-                        false => Some(PathBuf::from(cfg.binary_path.trim())),
-                    },
-                };
-
-                let flavor = match effective_backend {
-                    BrowserBackendKind::Moli => CdpEngineFlavor::Moli,
-                    BrowserBackendKind::Obscura => CdpEngineFlavor::Obscura,
-                    BrowserBackendKind::Lightpanda => CdpEngineFlavor::Lightpanda,
-                    _ => CdpEngineFlavor::Chromium,
-                };
                 let theme = self.current_theme();
-                let spec = LaunchSpec {
-                    mode,
-                    binary_path,
-                    cdp_url,
-                    proxy_url,
-                    profile_dir: self.profile_dir_for(&profile),
-                    downloads_dir: self.downloads_dir.clone(),
-                    viewport_width: vw,
-                    viewport_height: vh,
-                    block_images: cfg.block_images_in_headless
-                        && mode == BrowserDisplayMode::Headless,
-                    block_trackers: cfg.block_trackers && mode == BrowserDisplayMode::Headless,
-                    mute_audio: mode == BrowserDisplayMode::Headless || cfg.mute_audio_in_gui,
-                    no_focus_steal: cfg.no_focus_steal,
-                    flavor,
-                    theme: theme.clone(),
-                };
-                let mut backend: Box<dyn BrowserBackend> = match effective_backend {
-                    BrowserBackendKind::Webkit => Box::new(WebKitBackend::launch(spec).await?),
-                    BrowserBackendKind::Firefox => Box::new(BidiBackend::launch(spec).await?),
-                    BrowserBackendKind::Safari => {
-                        return Err(ZenkoError::Config(
-                            "Safari WebDriver automation is only available on macOS; pick Zenko Browser (`webkit`), Firefox, Helium, or Chrome in Settings."
-                                .into(),
-                        ));
-                    }
-                    BrowserBackendKind::Moli
-                    | BrowserBackendKind::Obscura
-                    | BrowserBackendKind::Lightpanda
-                    | BrowserBackendKind::Helium
-                    | BrowserBackendKind::Brave
-                    | BrowserBackendKind::Vivaldi
-                    | BrowserBackendKind::Edge
-                    | BrowserBackendKind::Cdp
-                    | BrowserBackendKind::Auto => Box::new(CdpBackend::launch(spec).await?),
-                };
+                let mut launch_errors: Vec<String> = Vec::new();
+                let mut launched: Option<(BrowserBackendKind, Box<dyn BrowserBackend>)> = None;
 
+                for &cand in &candidates {
+                    let binary_path = match cand {
+                        BrowserBackendKind::Helium
+                        | BrowserBackendKind::Brave
+                        | BrowserBackendKind::Vivaldi
+                        | BrowserBackendKind::Edge => {
+                            discover_named_chromium_binary(cand, &cfg.binary_path, mode)
+                                .map(|d| d.path)
+                        }
+                        _ => match cfg.binary_path.trim().is_empty() {
+                            true => None,
+                            false => Some(PathBuf::from(cfg.binary_path.trim())),
+                        },
+                    };
+                    let flavor = match cand {
+                        BrowserBackendKind::Moli => CdpEngineFlavor::Moli,
+                        BrowserBackendKind::Obscura => CdpEngineFlavor::Obscura,
+                        BrowserBackendKind::Lightpanda => CdpEngineFlavor::Lightpanda,
+                        _ => CdpEngineFlavor::Chromium,
+                    };
+                    let spec = LaunchSpec {
+                        mode,
+                        binary_path,
+                        cdp_url: cdp_url.clone(),
+                        proxy_url: proxy_url.clone(),
+                        profile_dir: self.profile_dir_for(&profile),
+                        downloads_dir: self.downloads_dir.clone(),
+                        viewport_width: vw,
+                        viewport_height: vh,
+                        block_images: cfg.block_images_in_headless
+                            && mode == BrowserDisplayMode::Headless,
+                        block_trackers: cfg.block_trackers,
+                        mute_audio: mode == BrowserDisplayMode::Headless || cfg.mute_audio_in_gui,
+                        no_focus_steal: cfg.no_focus_steal,
+                        flavor,
+                        theme: theme.clone(),
+                    };
+                    match launch_candidate_backend(cand, spec).await {
+                        Ok(be) => {
+                            self.backend_failures.lock().await.remove(&(cand, mode));
+                            launched = Some((cand, be));
+                            break;
+                        }
+                        Err(err) => {
+                            self.backend_failures
+                                .lock()
+                                .await
+                                .insert((cand, mode), Instant::now());
+                            launch_errors.push(format!("{}: {err}", cand.as_str()));
+                        }
+                    }
+                }
+
+                let (launched_kind, mut backend) = match launched {
+                    Some(pair) => pair,
+                    None => {
+                        return Err(ZenkoError::Tool(format!(
+                            "failed to launch any browser backend ({}): {}",
+                            mode.as_str(),
+                            launch_errors.join(" | ")
+                        )));
+                    }
+                };
+                let launched_backend_id = backend_id_for(launched_kind);
+
+                let mut initial_overlay_payload: Option<String> = None;
                 if mode == BrowserDisplayMode::Gui {
                     let overlay_val = Self::overlay_payload(&cfg, &theme, true);
                     let _ = backend.set_overlay(&overlay_val).await;
+                    initial_overlay_payload = serde_json::to_string(&overlay_val).ok();
                 }
 
                 let mut initial_known_urls: Vec<String> = Vec::new();
@@ -790,11 +841,10 @@ impl BrowserManager {
                     }
                 }
                 if mode == BrowserDisplayMode::Gui {
-                    let overlay_val = Self::overlay_payload(&cfg, &theme, true);
-                    let _ = backend.set_overlay(&overlay_val).await;
-                    let overlay_json =
-                        serde_json::to_string(&overlay_val).unwrap_or_else(|_| "{}".into());
-                    // Must be a single JS expression (IIFE) because `zenko-webkit` wraps in `return await (<expr>);`.
+                    let overlay_json = initial_overlay_payload
+                        .clone()
+                        .unwrap_or_else(|| "{}".into());
+                    // Single IIFE expression (`zenko-webkit` wraps in `return await (<expr>);`).
                     let _ = backend
                         .eval_bridge(
                             &format!(
@@ -809,11 +859,12 @@ impl BrowserManager {
                     backend,
                     profile,
                     last_used: Instant::now(),
-                    last_action: Some(format!("opened ({desired_backend_id}/{})", mode.as_str())),
+                    last_action: Some(format!("opened ({launched_backend_id}/{})", mode.as_str())),
                     tab_meta: HashMap::new(),
                     workspace_active_tab: HashMap::new(),
                     ax_backend_nodes: HashMap::new(),
                     last_known_urls: initial_known_urls,
+                    last_overlay_payload: initial_overlay_payload,
                 });
             } else if let Some(active) = guard.as_mut() {
                 active.last_used = Instant::now();
@@ -936,8 +987,34 @@ impl BrowserManager {
     ) -> Result<(String, String, BrowserTabInfo)> {
         let cfg = self.current_config();
         let validated = validate_browser_url(url, &cfg).await?;
-        self.ensure_running().await?;
 
+        for attempt in 0..2 {
+            self.ensure_running().await?;
+            match self
+                .navigate_once(&cfg, &validated.normalized, new_tab, workspace, isolated)
+                .await
+            {
+                Ok(res) => return Ok(res),
+                Err(err) if attempt == 0 && is_dead_channel_error(&err) => {
+                    let mut guard = self.session.lock().await;
+                    if let Some(mut dead) = guard.take() {
+                        let _ = dead.backend.shutdown().await;
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(ZenkoError::Tool("browser navigation failed after recovery retry".into()))
+    }
+
+    async fn navigate_once(
+        &self,
+        cfg: &BrowserConfig,
+        normalized_url: &str,
+        new_tab: bool,
+        workspace: Option<&str>,
+        isolated: bool,
+    ) -> Result<(String, String, BrowserTabInfo)> {
         let mut guard = self.session.lock().await;
         let active = guard
             .as_mut()
@@ -988,10 +1065,10 @@ impl BrowserManager {
                     true => {
                         active
                             .backend
-                            .open_isolated_tab(&validated.normalized, space_name)
+                            .open_isolated_tab(normalized_url, space_name)
                             .await?
                     }
-                    false => active.backend.open_tab(&validated.normalized).await?,
+                    false => active.backend.open_tab(normalized_url).await?,
                 };
                 Self::record_tab_activity(
                     active,
@@ -1003,7 +1080,7 @@ impl BrowserManager {
                             true => "open_space_tab",
                             false => "open_tab",
                         },
-                        validated.normalized
+                        normalized_url
                     ),
                 );
                 if isolated && let Some(meta) = active.tab_meta.get_mut(&tab.id) {
@@ -1019,7 +1096,7 @@ impl BrowserManager {
             false => {
                 let (u, t) = active
                     .backend
-                    .navigate(&validated.normalized, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
+                    .navigate(normalized_url, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
                     .await?;
                 let tabs = active.backend.list_tabs().await.unwrap_or_default();
                 let mut cur = tabs
@@ -1037,7 +1114,7 @@ impl BrowserManager {
                     active,
                     &cur.id,
                     ws_clean.as_deref(),
-                    &format!("navigate {}", validated.normalized),
+                    &format!("navigate {normalized_url}"),
                 );
                 cur.workspace = active
                     .tab_meta
@@ -1051,7 +1128,7 @@ impl BrowserManager {
         active.ax_backend_nodes.clear();
         Self::record_known_url(active, &res.0);
         let theme = self.current_theme();
-        Self::sync_overlay_locked(active, &cfg, &theme).await;
+        Self::sync_overlay_locked(active, cfg, &theme).await;
         drop(guard);
         self.touch_activity();
         Ok(res)
@@ -1255,7 +1332,12 @@ impl BrowserManager {
                     "ui_diff": tree.get("text").and_then(Value::as_str).unwrap_or(""),
                 })
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                if is_dead_channel_error(&err) || !active.backend.is_alive() {
+                    *guard = None;
+                }
+                return Err(err);
+            }
         };
         if let Some(id) = tid {
             Self::record_tab_activity(active, &id, workspace, method);
@@ -2259,13 +2341,30 @@ impl BrowserManager {
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
-                let restored_cookies = active.backend.set_cookies(&cookies).await.unwrap_or(0);
-                if let Some(u) = saved_url {
-                    let _ = active
-                        .backend
-                        .navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
-                        .await?;
-                }
+                let is_cdp_backend = active.backend.backend_name() == ZBROWSER_BACKEND_ID_CDP;
+                let restored_cookies = match is_cdp_backend {
+                    true => {
+                        let count = active.backend.set_cookies(&cookies).await.unwrap_or(0);
+                        if let Some(u) = saved_url {
+                            let _ = active
+                                .backend
+                                .navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
+                                .await?;
+                        }
+                        count
+                    }
+                    false => {
+                        // WebKit / BiDi restore cookies via `document.cookie`, which requires
+                        // navigating to the target origin BEFORE setting cookies.
+                        if let Some(u) = saved_url {
+                            let _ = active
+                                .backend
+                                .navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
+                                .await?;
+                        }
+                        active.backend.set_cookies(&cookies).await.unwrap_or(0)
+                    }
+                };
                 let ls_val = parsed
                     .get("local_storage")
                     .cloned()
@@ -2289,6 +2388,9 @@ impl BrowserManager {
                     .eval_bridge(&restore_js, 8)
                     .await
                     .unwrap_or_else(|_| json!({}));
+                if !is_cdp_backend && saved_url.is_some() && restored_cookies > 0 {
+                    let _ = active.backend.reload().await;
+                }
                 if let Some(id) = tid {
                     Self::record_tab_activity(active, &id, workspace, &format!("state:load {slug}"));
                 }
@@ -2838,6 +2940,99 @@ fn select_first_available(
         .unwrap_or(BrowserBackendKind::Cdp)
 }
 
+fn backend_id_for(kind: BrowserBackendKind) -> &'static str {
+    match kind {
+        BrowserBackendKind::Moli => ZBROWSER_BACKEND_ID_MOLI,
+        BrowserBackendKind::Obscura => ZBROWSER_BACKEND_ID_OBSCURA,
+        BrowserBackendKind::Lightpanda => ZBROWSER_BACKEND_ID_LIGHTPANDA,
+        BrowserBackendKind::Webkit => ZBROWSER_BACKEND_ID_WEBKIT,
+        BrowserBackendKind::Firefox => ZBROWSER_BACKEND_ID_FIREFOX,
+        BrowserBackendKind::Helium
+        | BrowserBackendKind::Safari
+        | BrowserBackendKind::Brave
+        | BrowserBackendKind::Vivaldi
+        | BrowserBackendKind::Edge
+        | BrowserBackendKind::Cdp
+        | BrowserBackendKind::Auto => ZBROWSER_BACKEND_ID_CDP,
+    }
+}
+
+async fn launch_candidate_backend(
+    kind: BrowserBackendKind,
+    spec: LaunchSpec,
+) -> Result<Box<dyn BrowserBackend>> {
+    match kind {
+        BrowserBackendKind::Webkit => Ok(Box::new(WebKitBackend::launch(spec).await?)),
+        BrowserBackendKind::Firefox => Ok(Box::new(BidiBackend::launch(spec).await?)),
+        BrowserBackendKind::Safari => Err(ZenkoError::Config(
+            "Safari WebDriver automation is only available on macOS; pick Zenko Browser (`webkit`), Firefox, Helium, or Chrome in Settings."
+                .into(),
+        )),
+        BrowserBackendKind::Moli
+        | BrowserBackendKind::Obscura
+        | BrowserBackendKind::Lightpanda
+        | BrowserBackendKind::Helium
+        | BrowserBackendKind::Brave
+        | BrowserBackendKind::Vivaldi
+        | BrowserBackendKind::Edge
+        | BrowserBackendKind::Cdp
+        | BrowserBackendKind::Auto => Ok(Box::new(CdpBackend::launch(spec).await?)),
+    }
+}
+
+/// Resolves an ordered multi-engine candidate pool for launch fallback.
+/// In `Auto` mode (or zero-paint engines escalated to GUI), returns every available engine
+/// in `priority_order`, moving recently failed engines within `ZBROWSER_BACKEND_FAILURE_COOLDOWN_SECS`
+/// to the end so fallback happens automatically without permanently bricking any backend.
+fn resolve_candidate_backends(
+    requested: BrowserBackendKind,
+    mode: BrowserDisplayMode,
+    cfg: &BrowserConfig,
+    failures: &HashMap<(BrowserBackendKind, BrowserDisplayMode), Instant>,
+    now: Instant,
+) -> Vec<BrowserBackendKind> {
+    if mode == BrowserDisplayMode::Attach || !cfg.cdp_url.trim().is_empty() {
+        return vec![BrowserBackendKind::Cdp];
+    }
+    let use_priority_pool = matches!(
+        (requested, mode),
+        (BrowserBackendKind::Auto, _)
+            | (
+                BrowserBackendKind::Moli
+                    | BrowserBackendKind::Obscura
+                    | BrowserBackendKind::Lightpanda,
+                BrowserDisplayMode::Gui | BrowserDisplayMode::Attach
+            )
+    );
+    if !use_priority_pool {
+        return vec![requested];
+    }
+    let cooldown = Duration::from_secs(ZBROWSER_BACKEND_FAILURE_COOLDOWN_SECS);
+    let priority = resolve_priority_order(cfg);
+    let mut healthy: Vec<BrowserBackendKind> = Vec::new();
+    let mut cooled: Vec<BrowserBackendKind> = Vec::new();
+    for kind in priority {
+        if healthy.contains(&kind) || cooled.contains(&kind) {
+            continue;
+        }
+        if !is_backend_available(kind, mode, cfg) {
+            continue;
+        }
+        let in_cooldown = failures
+            .get(&(kind, mode))
+            .is_some_and(|failed_at| now.saturating_duration_since(*failed_at) < cooldown);
+        match in_cooldown {
+            true => cooled.push(kind),
+            false => healthy.push(kind),
+        }
+    }
+    healthy.extend(cooled);
+    if healthy.is_empty() {
+        healthy.push(BrowserBackendKind::Cdp);
+    }
+    healthy
+}
+
 fn resolve_effective_backend(
     requested: BrowserBackendKind,
     mode: BrowserDisplayMode,
@@ -2864,6 +3059,13 @@ fn resolve_effective_backend(
 fn is_navigation_context_error(err: &ZenkoError) -> bool {
     let lower = err.to_string().to_ascii_lowercase();
     zenko_core::ZBROWSER_NAV_CONTEXT_ERROR_MARKERS
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+fn is_dead_channel_error(err: &ZenkoError) -> bool {
+    let lower = err.to_string().to_ascii_lowercase();
+    ZBROWSER_DEAD_CHANNEL_MARKERS
         .iter()
         .any(|needle| lower.contains(needle))
 }
@@ -3754,7 +3956,7 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
         //    mounted cleanly under TrustedHTML CSP AND applied customized `aura` + `bibata_modern_ice` immediately on `open()`!
         let overlay_check = mgr
             .eval_js(
-                "(() => { const h = document.getElementById('__zbrowser_overlay_host'); const sr = h && h.shadowRoot; const css = sr && sr.querySelector('style') ? sr.querySelector('style').textContent : ''; const ov = window.__zbrowser && window.__zbrowser.configureOverlay ? window.__zbrowser.configureOverlay({}).overlay : {}; return { svg: Boolean(sr && sr.querySelector('.zb-cursor-svg svg')), hasBloom: Boolean(sr && sr.querySelector('.zb-beam-bloom')), hasBoxSizing: css.includes('box-sizing:border-box'), hasAura: css.includes('radial-gradient(ellipse calc(') && css.includes('blur(22px)'), beamStyle: ov.beam_style, cursorStyle: ov.cursor_style }; })()",
+                "(() => { const h = document.getElementById('__zbrowser_overlay_host'); const sr = h && h.shadowRoot; const css = sr && sr.querySelector('style') ? sr.querySelector('style').textContent : ''; const ov = window.__zbrowser && window.__zbrowser.configureOverlay ? window.__zbrowser.configureOverlay({}).overlay : {}; return { svg: Boolean(sr && sr.querySelector('.zb-cursor-svg svg')), hasBloom: Boolean(sr && sr.querySelector('.zb-beam-bloom')), hasBoxSizing: css.includes('box-sizing:border-box'), hasAura: css.includes('radial-gradient(ellipse calc(') && css.includes('blur(10px)'), beamStyle: ov.beam_style, cursorStyle: ov.cursor_style }; })()",
                 None,
             )
             .await
@@ -3899,5 +4101,74 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
         assert!(wrapped.starts_with("(async () => {"));
         assert!(wrapped.ends_with("})()"));
         assert_eq!(normalize_eval_js_expression("   "), "null");
+    }
+
+    #[test]
+    fn candidate_pool_demotes_backends_within_failure_cooldown_and_restores_after_expiry() {
+        let cfg = BrowserConfig::default();
+        let now = Instant::now();
+        let mut failures = HashMap::new();
+        let baseline = resolve_candidate_backends(
+            BrowserBackendKind::Auto,
+            BrowserDisplayMode::Headless,
+            &cfg,
+            &failures,
+            now,
+        );
+        assert!(!baseline.is_empty());
+        if baseline.len() >= 2 {
+            let first = baseline[0];
+            failures.insert((first, BrowserDisplayMode::Headless), now);
+            let demoted = resolve_candidate_backends(
+                BrowserBackendKind::Auto,
+                BrowserDisplayMode::Headless,
+                &cfg,
+                &failures,
+                now + Duration::from_secs(5),
+            );
+            assert_eq!(demoted.last().copied(), Some(first));
+            assert_ne!(demoted[0], first);
+
+            let recovered = resolve_candidate_backends(
+                BrowserBackendKind::Auto,
+                BrowserDisplayMode::Headless,
+                &cfg,
+                &failures,
+                now + Duration::from_secs(ZBROWSER_BACKEND_FAILURE_COOLDOWN_SECS + 1),
+            );
+            assert_eq!(recovered[0], first);
+        }
+    }
+
+    #[test]
+    fn upload_mime_lookup_and_declarative_tables_are_sorted_and_accurate() {
+        use std::path::Path;
+        use zenko_core::{ZBROWSER_TRACKER_DOMAINS, ZBROWSER_UPLOAD_MIME_TYPES};
+
+        assert!(
+            ZBROWSER_UPLOAD_MIME_TYPES
+                .windows(2)
+                .all(|w| w[0].0 < w[1].0),
+            "ZBROWSER_UPLOAD_MIME_TYPES must remain strictly sorted for binary_search"
+        );
+        assert!(
+            ZBROWSER_TRACKER_DOMAINS
+                .windows(2)
+                .all(|w| w[0] < w[1]),
+            "ZBROWSER_TRACKER_DOMAINS must remain strictly sorted"
+        );
+        assert_eq!(crate::webkit::infer_upload_mime(Path::new("report.pdf")), "application/pdf");
+        assert_eq!(crate::webkit::infer_upload_mime(Path::new("photo.PNG")), "image/png");
+        assert_eq!(crate::webkit::infer_upload_mime(Path::new("data.json")), "application/json");
+        assert_eq!(
+            crate::webkit::infer_upload_mime(Path::new("archive.unknownext")),
+            "application/octet-stream"
+        );
+        assert!(is_dead_channel_error(&ZenkoError::Tool(
+            "zenko-webkit sidecar disconnected (stderr: broken)".into()
+        )));
+        assert!(!is_dead_channel_error(&ZenkoError::Tool(
+            "Element not found".into()
+        )));
     }
 }

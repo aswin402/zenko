@@ -4,6 +4,31 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.83] - 2026-12-01
+
+Upgraded Zenko's built-in **WebKit2GTK Browser (`zenko-webkit` & `zenko-browser`)** with zero-state-loss in-place `Headless <-> GUI` reparenting (`GtkOffscreenWindow`), real native `GDK_FOCUS_CHANGE` + `GdkEventKey` keyboard synthesis, deterministic 96 DPI lock, native C++ `WebKitUserContentFilterStore` ad/tracker blocking, cross-origin memory recycling, zero-reparse lazy bridge eval, WebKit file uploads & ephemeral isolated tabs, stealth hygiene + smart media codec steering, and multi-engine launch fallback with failure cooldowns.
+
+### Added
+- **Zero-State-Loss `GtkOffscreenWindow` & In-Place `show`/`hide` Reparenting (`crates/zenko-webkit/src/{ffi,engine}.rs`, `crates/zenko-browser/src/{backend,discovery,webkit,lib}.rs`):**
+  - Switched desktop Linux headless launches to native `GtkOffscreenWindow` on X11/XWayland (`GDK_BACKEND=x11`, zero `Xvfb` required; automatic `Xvfb` fallback preserved for displayless servers/CI).
+  - Added `set_window_mode` RPC and `BrowserBackend::set_window_mode` so `show`/`hide` reparents the live `GtkNotebook` and open `WebKitWebView` tabs between `GtkOffscreenWindow` and the themed GUI `GtkWindow` in place with zero process restart and zero DOM/JS/auth state loss.
+- **Native `WebKitUserContentFilterStore` Ad/Tracker Blocker & Cross-Origin Memory Governor (`crates/zenko-webkit/src/content_filter.rs`, `crates/zenko-webkit/src/engine.rs`, `crates/zenko-core/src/constants.rs`):**
+  - Added `--block-trackers` compilation of centralized `ZBROWSER_TRACKER_DOMAINS` into native WebKit bytecode filters (zero regex disjunctions) applied across main and isolated tabs, with stale `/tmp/zenko-webkit-ucf-*` cleanup.
+  - Added `Malloc=1` + single-tier JSC diet (`ZBROWSER_WEBKIT_RAM_DIET_ENV`), `WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER`, headless MSE/WebAudio/autoplay gating, `trim_memory` RPC, and automatic cross-origin renderer recycling when aggregate tree PSS exceeds `ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB` (reclaiming ~547 MB PSS on `YouTube -> GitHub` hops while avoiding WebKit2GTK 2.52+ compositing-disable `SIGSEGV` crashes).
+- **WebKit Feature Parity: `upload_files`, Ephemeral `open_isolated_tab`, Stealth Hygiene & Multi-Engine Fallback (`crates/zenko-browser/src/{bridge.js,webkit.rs,lib.rs}`, `crates/zenko-webkit/src/engine.rs`):**
+  - Implemented `WebKitBackend::upload_files` (`DataTransfer`/`File` injection + sorted O(log K) `ZBROWSER_UPLOAD_MIME_TYPES` lookup) and true `open_isolated_tab` backed by ephemeral `WebKitWebsiteDataManager` + `WebKitWebContext` per isolated Space tab.
+  - Upgraded `bridge.js` to v10 with `DOCUMENT_START` stealth fingerprint hygiene, smart media codec steering (VP9/AV1 -> H.264 `<= 720p30` + `#cinematics` pruning), non-blocking configurable JS dialog traps, and a lighter throttled/memoized GUI overlay compositor.
+  - Added priority-ordered multi-engine fallback in `BrowserManager::open()` with `ZBROWSER_BACKEND_FAILURE_COOLDOWN_SECS` cooldown demotion and automatic 1-shot dead-channel recovery in `navigate()`.
+
+### Fixed
+- **Broken Non-Enter `press_key` & Headless Focus Drop (`crates/zenko-webkit/src/{input,protocol,engine}.rs`, `crates/zenko-core/src/constants.rs`):**
+  - Replaced `gtk_test_widget_send_key` (which returned `true` while dropping printable keys) with `crates/zenko-webkit/src/input.rs` delivering `GDK_FOCUS_CHANGE` + authentic `GdkEventKey` (`hardware_keycode` lookup via declarative `ZBROWSER_KEY_DESCRIPTORS` + sorted ASCII table) via `gtk_widget_event` plus upgraded JS fallback (`setRangeText` + `InputEvent`).
+  - Locked `GDK_SCALE=1`, `GDK_DPI_SCALE=1`, and `gtk-xft-dpi = 96 * 1024` (opt-out via `ZENKO_WEBKIT_RESPECT_HOST_DPI=1`) so host Wayland fractional scaling never shrinks viewports or skews clicks.
+- **Per-RPC 117 KB Bridge Reparse, Overlay Duplication, Tab Close UAF, Reentrant Signal Panic & `state(load)` Cookie Order (`crates/zenko-webkit/src/engine.rs`, `crates/zenko-browser/src/lib.rs`):**
+  - Eliminated prepending `bridge.js` on every `eval_bridge` RPC (dropping avg eval latency to `~0.19 ms` and YouTube PNG capture from `2,276 ms` to `~132 ms`), only re-injecting lazily if `window.__zbrowser.__v` is missing.
+  - Deduplicated `sync_overlay_locked` via `last_overlay_payload` and avoided redundant WebKit bridge evals on every action.
+  - Fixed a `close_tab` double-destroy UAF by holding a strong GObject ref across `gtk_notebook_remove_page`, switched all synchronous GTK/WebKit C signal callbacks to `try_borrow`/`try_borrow_mut`, and fixed `state(load)` on WebKit/BiDi to navigate to the target origin before writing `document.cookie`.
+
 ## [0.0.82] - 2026-12-01
 
 Fixed Zenko's native **WebKit2GTK Browser (`zenko-webkit` & `zenko-browser`)** headless crash, `about:blank` amnesia after sidecar restarts, redirect settle races, video rendering, daemon GUI display discovery, multi-statement `eval_js`, and Snap Firefox BiDi confinement.

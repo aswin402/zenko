@@ -466,29 +466,207 @@ pub const ZSEARCH_PDF_MAX_CHARS: usize = 24_000;
 pub const ZCRAWL_MAX_SITEMAP_BYTES: usize = 512 * 1024;
 pub const ZCRAWL_MAX_SITEMAP_URLS: usize = 200;
 pub const ZCRAWL_MAX_SITEMAP_CHILDREN: usize = 4;
-pub const ZBROWSER_WEBKIT_RAM_LIMIT_MB: u32 = 384;
-pub const ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB: u32 = 640;
+pub const ZBROWSER_WEBKIT_RAM_LIMIT_MB: u32 = 256;
+pub const ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB: u32 = 512;
+pub const ZBROWSER_WEBKIT_RAM_CONSERVATIVE_HEADLESS: f64 = 0.30;
+pub const ZBROWSER_WEBKIT_RAM_STRICT_HEADLESS: f64 = 0.55;
+pub const ZBROWSER_WEBKIT_RAM_CONSERVATIVE_GUI: f64 = 0.40;
+pub const ZBROWSER_WEBKIT_RAM_STRICT_GUI: f64 = 0.70;
+pub const ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB: u64 = 384;
+pub const ZBROWSER_WEBKIT_DPI_PANGO_SCALE: i32 = 1024;
+pub const ZBROWSER_WEBKIT_CONTENT_FILTER_ID: &str = "zenko-tracker-policy";
+pub const ZBROWSER_WEBKIT_CONTENT_FILTER_TMP_PREFIX: &str = "zenko-webkit-ucf-";
+pub const ZBROWSER_WEBKIT_EGL_DISABLE_ENV: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
+pub const ZBROWSER_WEBKIT_EGL_NULL_DEVICE: &str = "/dev/null";
+pub const ZBROWSER_WEBKIT_ENABLE_WEBGL_ENV: &str = "ZENKO_WEBKIT_WEBGL";
+pub const ZBROWSER_WEBKIT_RESPECT_HOST_DPI_ENV: &str = "ZENKO_WEBKIT_RESPECT_HOST_DPI";
+pub const ZBROWSER_BACKEND_FAILURE_COOLDOWN_SECS: u64 = 45;
+pub const ZBROWSER_UPLOAD_MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
 /// GStreamer VA-API decoder rank override bypassing tiled DMABuf sink modifiers that render
 /// black video frames on GTK3 + WebKit2GTK Linux hosts (AMD/Intel).
 pub const ZBROWSER_WEBKIT_GST_VAAPI_RANK: &str =
     "vah264dec:NONE,vavp9dec:NONE,vaav1dec:NONE,vah265dec:NONE,vaapih264dec:NONE,vaapivp9dec:NONE,vaapiav1dec:NONE";
-/// Headless Xvfb environment for `zenko-webkit`: uses Mesa software GL (`LIBGL_ALWAYS_SOFTWARE=1`)
-/// and NEVER sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` or `WEBKIT_DISABLE_COMPOSITING_MODE=1`, both
-/// of which trigger SIGSEGV (-11) in `libwebkit2gtk-4.1.so.0` (WebKit2GTK 2.52+) on composited/video pages.
+/// Zero-LLVM 2D Cairo + JSC allocator/JIT diet for `zenko-webkit` headless mode.
+/// Empirically tuned headless allocator + JSC + Cairo diet for WebKit2GTK 2.52+.
+/// Intentionally omits `WEBKIT_DISABLE_DMABUF_RENDERER`, `WEBKIT_DISABLE_COMPOSITING_MODE`,
+/// and `GDK_GL=disable`, which trigger SIGSEGV (`-11`) in WebKit2GTK 2.52+ on composited sites
+/// (e.g. YouTube). Paired with `Malloc=1`, single-tier JSC diet, 96 DPI lock, and X11/XWayland
+/// `GtkOffscreenWindow` for crash-free headless rendering and instant in-place `show`/`hide`.
 pub const ZBROWSER_WEBKIT_RAM_DIET_ENV: &[(&str, &str)] = &[
     ("MALLOC_ARENA_MAX", "2"),
+    ("MALLOC_TRIM_THRESHOLD_", "65536"),
+    ("G_SLICE", "always-malloc"),
+    ("Malloc", "1"),
     ("NO_AT_BRIDGE", "1"),
-    ("LIBGL_ALWAYS_SOFTWARE", "1"),
+    ("GSETTINGS_BACKEND", "memory"),
+    ("JavaScriptCoreUseBMalloc", "0"),
+    ("JSC_useDFGJIT", "0"),
+    ("JSC_useFTLJIT", "0"),
+    ("JSC_useBBQJIT", "0"),
+    ("JSC_useOMGJIT", "0"),
+    ("JSC_useConcurrentJIT", "0"),
+    ("JSC_useWasmFastMemory", "0"),
+    ("JSC_numberOfDFGCompilerThreads", "1"),
+    ("JSC_numberOfFTLCompilerThreads", "0"),
+    ("JSC_numberOfWasmCompilerThreads", "1"),
+    ("JSC_numberOfGCMarkers", "1"),
+    ("JSC_forceRAMSize", "100663296"),
+    ("GSK_RENDERER", "cairo"),
+    ("GDK_SCALE", "1"),
+    ("GDK_DPI_SCALE", "1"),
+    ("OMP_NUM_THREADS", "2"),
+    ("LP_NUM_THREADS", "1"),
+    ("GALLIUM_THREAD", "0"),
+    ("GST_GL_WINDOW", "dummy"),
     ("WEBKIT_GST_DMABUF_SINK_DISABLED", "1"),
     ("GST_PLUGIN_FEATURE_RANK", ZBROWSER_WEBKIT_GST_VAAPI_RANK),
 ];
-/// Native desktop GUI environment for `zenko-webkit`: keeps hardware Wayland/X11 compositing
-/// enabled while bypassing broken GStreamer VA-API DMABuf video sinks.
+/// Native desktop GUI environment for `zenko-webkit`: uses the same crash-free Cairo + 1.0 DPI
+/// lock + GStreamer software-sink guard as headless so in-place `show`/`hide` reparenting preserves
+/// exact viewport geometry and playback with minimal RAM (opt into WebGL via `ZENKO_WEBKIT_WEBGL=1`).
 pub const ZBROWSER_WEBKIT_GUI_ENV: &[(&str, &str)] = &[
     ("MALLOC_ARENA_MAX", "2"),
+    ("MALLOC_TRIM_THRESHOLD_", "65536"),
+    ("G_SLICE", "always-malloc"),
+    ("Malloc", "1"),
     ("NO_AT_BRIDGE", "1"),
+    ("GSETTINGS_BACKEND", "memory"),
+    ("JavaScriptCoreUseBMalloc", "0"),
+    ("JSC_useOMGJIT", "0"),
+    ("JSC_numberOfDFGCompilerThreads", "1"),
+    ("JSC_numberOfFTLCompilerThreads", "0"),
+    ("JSC_numberOfWasmCompilerThreads", "1"),
+    ("JSC_numberOfGCMarkers", "1"),
+    ("JSC_forceRAMSize", "201326592"),
+    ("GSK_RENDERER", "cairo"),
+    ("GDK_SCALE", "1"),
+    ("GDK_DPI_SCALE", "1"),
+    ("OMP_NUM_THREADS", "2"),
+    ("LP_NUM_THREADS", "2"),
+    ("GALLIUM_THREAD", "0"),
+    ("GST_GL_WINDOW", "dummy"),
     ("WEBKIT_GST_DMABUF_SINK_DISABLED", "1"),
     ("GST_PLUGIN_FEATURE_RANK", ZBROWSER_WEBKIT_GST_VAAPI_RANK),
+];
+/// Declarative W3C -> X11/GDK keyboard descriptor table:
+/// `(alias, key, code, dom_key_code, gdk_keyval, x11_hw_keycode)`.
+pub const ZBROWSER_KEY_DESCRIPTORS: &[(&str, &str, &str, u32, u32, u16)] = &[
+    ("Enter", "Enter", "Enter", 13, 0xff0d, 36),
+    ("enter", "Enter", "Enter", 13, 0xff0d, 36),
+    ("Return", "Enter", "Enter", 13, 0xff0d, 36),
+    ("Escape", "Escape", "Escape", 27, 0xff1b, 9),
+    ("escape", "Escape", "Escape", 27, 0xff1b, 9),
+    ("Esc", "Escape", "Escape", 27, 0xff1b, 9),
+    ("Tab", "Tab", "Tab", 9, 0xff09, 23),
+    ("tab", "Tab", "Tab", 9, 0xff09, 23),
+    ("Backspace", "Backspace", "Backspace", 8, 0xff08, 22),
+    ("backspace", "Backspace", "Backspace", 8, 0xff08, 22),
+    ("Delete", "Delete", "Delete", 46, 0xffff, 119),
+    ("delete", "Delete", "Delete", 46, 0xffff, 119),
+    ("ArrowDown", "ArrowDown", "ArrowDown", 40, 0xff54, 116),
+    ("Down", "ArrowDown", "ArrowDown", 40, 0xff54, 116),
+    ("ArrowUp", "ArrowUp", "ArrowUp", 38, 0xff52, 111),
+    ("Up", "ArrowUp", "ArrowUp", 38, 0xff52, 111),
+    ("ArrowLeft", "ArrowLeft", "ArrowLeft", 37, 0xff51, 113),
+    ("Left", "ArrowLeft", "ArrowLeft", 37, 0xff51, 113),
+    ("ArrowRight", "ArrowRight", "ArrowRight", 39, 0xff53, 114),
+    ("Right", "ArrowRight", "ArrowRight", 39, 0xff53, 114),
+    ("PageDown", "PageDown", "PageDown", 34, 0xff56, 117),
+    ("PageUp", "PageUp", "PageUp", 33, 0xff55, 112),
+    ("Home", "Home", "Home", 36, 0xff50, 110),
+    ("End", "End", "End", 35, 0xff57, 115),
+    ("Space", " ", "Space", 32, 0x0020, 65),
+    ("Spacebar", " ", "Space", 32, 0x0020, 65),
+    (" ", " ", "Space", 32, 0x0020, 65),
+];
+/// Sorted file extension -> MIME type table for WebKit `DataTransfer` file upload injection (binary searched).
+pub const ZBROWSER_UPLOAD_MIME_TYPES: &[(&str, &str)] = &[
+    ("avif", "image/avif"),
+    ("bmp", "image/bmp"),
+    ("css", "text/css"),
+    ("csv", "text/csv"),
+    ("gif", "image/gif"),
+    ("htm", "text/html"),
+    ("html", "text/html"),
+    ("jpeg", "image/jpeg"),
+    ("jpg", "image/jpeg"),
+    ("js", "application/javascript"),
+    ("json", "application/json"),
+    ("md", "text/markdown"),
+    ("mp3", "audio/mpeg"),
+    ("mp4", "video/mp4"),
+    ("pdf", "application/pdf"),
+    ("png", "image/png"),
+    ("svg", "image/svg+xml"),
+    ("tar", "application/x-tar"),
+    ("txt", "text/plain"),
+    ("wav", "audio/wav"),
+    ("webm", "video/webm"),
+    ("webp", "image/webp"),
+    ("xml", "application/xml"),
+    ("yaml", "text/yaml"),
+    ("yml", "text/yaml"),
+    ("zip", "application/zip"),
+];
+/// Sorted ad/tracker domain list compiled into native WebKit `WebKitUserContentFilterStore` rules.
+pub const ZBROWSER_TRACKER_DOMAINS: &[&str] = &[
+    "2mdn.net",
+    "adnxs.com",
+    "ads-twitter.com",
+    "adsafeprotected.com",
+    "adsrvr.org",
+    "amazon-adsystem.com",
+    "amplitude.com",
+    "analytics.tiktok.com",
+    "bat.bing.com",
+    "branch.io",
+    "bugsnag.com",
+    "chartbeat.com",
+    "chartbeat.net",
+    "clarity.ms",
+    "cloudflareinsights.com",
+    "comscore.com",
+    "connect.facebook.net",
+    "criteo.com",
+    "criteo.net",
+    "datadoghq-browser-agent.com",
+    "demdex.net",
+    "doubleclick.net",
+    "facebook.net",
+    "fullstory.com",
+    "google-analytics.com",
+    "googleadservices.com",
+    "googlesyndication.com",
+    "googletagmanager.com",
+    "googletagservices.com",
+    "heapanalytics.com",
+    "hotjar.com",
+    "hotjar.io",
+    "hs-analytics.net",
+    "hs-scripts.com",
+    "intercom.io",
+    "logrocket.com",
+    "logrocket.io",
+    "mixpanel.com",
+    "moatads.com",
+    "newrelic.com",
+    "nr-data.net",
+    "omtrdc.net",
+    "openx.net",
+    "outbrain.com",
+    "pendo.io",
+    "posthog.com",
+    "pubmatic.com",
+    "px.ads.linkedin.com",
+    "quantserve.com",
+    "rubiconproject.com",
+    "scorecardresearch.com",
+    "segment.com",
+    "segment.io",
+    "sentry-cdn.com",
+    "sentry.io",
+    "snap.licdn.com",
+    "taboola.com",
 ];
 /// Clean desktop Safari/WebKit User-Agent so modern SPAs and media sites never downgrade to legacy fallbacks.
 pub const ZBROWSER_WEBKIT_DEFAULT_USER_AGENT: &str =
@@ -784,6 +962,18 @@ pub const ZBROWSER_NAV_CONTEXT_ERROR_MARKERS: &[&str] = &[
     "no longer reachable",
     "cancelled",
 ];
+/// Declarative error markers indicating the underlying browser process/RPC transport died
+/// and the session should be cleanly evicted so the next operation relaunches automatically.
+pub const ZBROWSER_DEAD_CHANNEL_MARKERS: &[&str] = &[
+    "sidecar disconnected",
+    "sidecar closed",
+    "write failed",
+    "broken pipe",
+    "connection closed",
+    "websocket closed",
+    "cdp channel closed",
+    "bidi channel closed",
+];
 pub const ZCRAWL_SKIP_EXTENSIONS: &[&str] = &[
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp", ".avif", ".pdf", ".zip",
     ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".mp4", ".mp3", ".wav", ".ogg", ".webm",
@@ -1045,7 +1235,7 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "devtools",
     "close",
 ];
-pub const ZBROWSER_BRIDGE_VERSION: u32 = 9;
+pub const ZBROWSER_BRIDGE_VERSION: u32 = 10;
 pub const ZBROWSER_DEFAULT_CHROME_STYLE: &str = "minimal";
 pub const ZBROWSER_DEFAULT_WINDOW_CONTROLS: &str = "minimal_glyphs";
 pub const ZBROWSER_DEFAULT_BEAM_STYLE: &str = "md";

@@ -1,7 +1,15 @@
 //! Event-driven GTK3 + WebKit2GTK-4.1 browser engine running on the GTK main thread.
 //! Communicates with the parent `zenko-browser` via 1-line NDJSON over stdin/stdout.
-//! Supports minimal theme-matched GTK3 chrome, native GDK pointer/key synthesis, WebKit DevTools,
-//! JS script-dialog interception, jailed download tracking, and in-memory Cairo PDF export.
+//!
+//! Architecture highlights:
+//! - Offscreen-first headless (`GtkOffscreenWindow`) with zero-state-loss in-place
+//!   `set_window_mode` reparenting into a themed GTK3 GUI window (no process restart).
+//! - Deterministic zero-LLVM 2D Cairo pipeline + scoped EGL bypass + exact 96 DPI lock.
+//! - Native C++ `WebKitUserContentFilterStore` ad/tracker blocking (`--block-trackers`).
+//! - Ephemeral `WebKitWebsiteDataManager` + `WebKitWebContext` per `isolated` Space tab.
+//! - Authentic `GDK_FOCUS_CHANGE` + `GdkEventKey` / `GdkEventButton` input synthesis.
+//! - Zero-reparse lazy bridge eval (trusts `DOCUMENT_START` `WebKitUserScript` instead of
+//!   re-sending 120 KB on every RPC) + cross-origin memory recycling.
 
 #![cfg(target_os = "linux")]
 
@@ -9,35 +17,40 @@ use crate::chrome::{
     ChromeHandles, apply_theme_css, attach_minimal_chrome, make_clean_tab_title, set_widget_name,
     update_header_title,
 };
+use crate::content_filter::{compile_tracker_filter_async, create_filter_store};
 use crate::ffi::{
-    CAIRO_FORMAT_ARGB32, CAIRO_STATUS_SUCCESS, G_SOURCE_REMOVE, GBoolean, GDK_2BUTTON_PRESS,
-    GDK_BUTTON_PRESS, GDK_BUTTON_RELEASE, GDK_BUTTON1_MASK, GDK_BUTTON2_MASK, GDK_BUTTON3_MASK,
-    GDK_KEY_PRESS, GDK_KEY_RELEASE, GDK_MOTION_NOTIFY, GError, GTK_WINDOW_TOPLEVEL, GdkEventButton,
-    GdkEventMotion, GdkRGBA, GtkAllocation, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
-    WEBKIT_CACHE_MODEL_WEB_BROWSER, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_LOAD_FINISHED,
+    CAIRO_FORMAT_ARGB32, CAIRO_STATUS_SUCCESS, G_SOURCE_REMOVE, GBoolean, GError,
+    GTK_WINDOW_TOPLEVEL, GdkRGBA, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
+    WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER,
+    WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND, WEBKIT_LOAD_FINISHED,
     WEBKIT_SCRIPT_DIALOG_ALERT, WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM,
     WEBKIT_SCRIPT_DIALOG_CONFIRM, WEBKIT_SCRIPT_DIALOG_PROMPT, WEBKIT_SNAPSHOT_OPTIONS_NONE,
     WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT, WEBKIT_SNAPSHOT_REGION_VISIBLE,
     WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, WebKitApi,
 };
-use crate::protocol::{
-    RpcRequest, RpcResponse, SidecarTab, build_key_dispatch_js, map_key_descriptor,
+use crate::input::{
+    apply_webkit_focus_state, synthesize_gdk_click, synthesize_gdk_drag, synthesize_gdk_key,
+    synthesize_gdk_motion,
 };
+use crate::protocol::{RpcRequest, RpcResponse, SidecarTab, build_key_dispatch_js};
 use base64::Engine;
-use libc::{c_char, c_int, c_uint, c_ulong, c_void};
+use libc::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::ptr;
 use std::rc::Rc;
-use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::sync::Mutex;
 use zenko_core::{
-    BrowserThemeColors, ZBROWSER_BRIDGE_VERSION, ZBROWSER_WEBKIT_DEFAULT_DPI,
-    ZBROWSER_WEBKIT_DEFAULT_USER_AGENT, ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB,
-    ZBROWSER_WEBKIT_MAX_AUTO_RELOAD_ON_CRASH, ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES,
-    ZBROWSER_WEBKIT_NAV_SETTLE_MS, ZBROWSER_WEBKIT_RAM_LIMIT_MB, parse_hex_rgb,
+    BrowserThemeColors, ZBROWSER_BRIDGE_VERSION, ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB,
+    ZBROWSER_WEBKIT_DEFAULT_DPI, ZBROWSER_WEBKIT_DEFAULT_USER_AGENT,
+    ZBROWSER_WEBKIT_DPI_PANGO_SCALE, ZBROWSER_WEBKIT_ENABLE_WEBGL_ENV,
+    ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB, ZBROWSER_WEBKIT_MAX_AUTO_RELOAD_ON_CRASH,
+    ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES, ZBROWSER_WEBKIT_NAV_SETTLE_MS,
+    ZBROWSER_WEBKIT_RAM_CONSERVATIVE_GUI, ZBROWSER_WEBKIT_RAM_CONSERVATIVE_HEADLESS,
+    ZBROWSER_WEBKIT_RAM_LIMIT_MB, ZBROWSER_WEBKIT_RAM_STRICT_GUI,
+    ZBROWSER_WEBKIT_RAM_STRICT_HEADLESS, ZBROWSER_WEBKIT_RESPECT_HOST_DPI_ENV, parse_hex_rgb,
 };
 
 const ZBROWSER_BRIDGE_JS: &str = include_str!("../../zenko-browser/src/bridge.js");
@@ -49,6 +62,7 @@ pub struct SidecarLaunchConfig {
     pub width: i32,
     pub height: i32,
     pub block_images: bool,
+    pub block_trackers: bool,
     pub mute_audio: bool,
     pub no_focus_steal: bool,
     pub theme: BrowserThemeColors,
@@ -57,6 +71,10 @@ pub struct SidecarLaunchConfig {
 struct TabEntry {
     id: String,
     view: *mut c_void,
+    isolated: bool,
+    ephemeral_context: *mut c_void,
+    ephemeral_ucm: *mut c_void,
+    last_origin: String,
 }
 
 struct PendingScriptDialog {
@@ -79,16 +97,24 @@ struct TrackedDownload {
 struct EngineState {
     api: WebKitApi,
     gui: bool,
+    webgl: bool,
+    block_images: bool,
+    block_trackers: bool,
     mute_audio: bool,
+    no_focus_steal: bool,
     viewport_width: i32,
     viewport_height: i32,
     web_process_crash_count: u8,
     downloads_dir: PathBuf,
     window: *mut c_void,
+    window_destroy_hid: c_ulong,
     notebook: *mut c_void,
     web_context: *mut c_void,
     user_content: *mut c_void,
     settings: *mut c_void,
+    filter_store: *mut c_void,
+    filter_store_dir: Option<PathBuf>,
+    compiled_filter: *mut c_void,
     chrome: ChromeHandles,
     theme: BrowserThemeColors,
     overlay_config_json: Option<String>,
@@ -126,9 +152,89 @@ thread_local! {
     static ENGINE: RefCell<Option<EngineState>> = const { RefCell::new(None) };
 }
 
+fn env_flag_enabled(name: &str) -> bool {
+    std::env::var(name)
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+/// Returns `true` when GTK is initialized against an X11 / XWayland display where
+/// `GtkOffscreenWindow` supports WebKit2GTK 2.52+ compositing without GL context aborts.
+fn is_x11_gdk_backend() -> bool {
+    std::env::var("GDK_BACKEND")
+        .map(|v| v.trim().eq_ignore_ascii_case("x11"))
+        .unwrap_or_else(|_| {
+            std::env::var_os("WAYLAND_DISPLAY").is_none()
+                && std::env::var_os("DISPLAY").is_some()
+        })
+}
+
+/// Extracts `scheme://authority` origin from an HTTP(S) URL without regex.
+fn extract_http_origin(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https://", r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http://", r)
+    } else {
+        return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    (!authority.is_empty()).then(|| format!("{scheme}{}", authority.to_ascii_lowercase()))
+}
+
+/// Measures aggregate PSS (MiB) across `zenko-webkit` and its direct WebKit child processes.
+fn measure_self_tree_pss_mb() -> u64 {
+    let root_pid = std::process::id();
+    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return 0;
+    };
+    for ent in entries.flatten() {
+        let Ok(pid) = ent.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let Some(after) = stat.rsplit_once(')').map(|(_, r)| r) else {
+            continue;
+        };
+        if let Some(ppid) = after.split_whitespace().nth(1).and_then(|s| s.parse::<u32>().ok()) {
+            children.entry(ppid).or_default().push(pid);
+        }
+    }
+    let mut queue = std::collections::VecDeque::from([root_pid]);
+    let mut visited = std::collections::HashSet::new();
+    let mut total_kb: u64 = 0;
+    while let Some(pid) = queue.pop_front() {
+        if !visited.insert(pid) {
+            continue;
+        }
+        if let Ok(rollup) = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")) {
+            for line in rollup.lines() {
+                if let Some(rest) = line.strip_prefix("Pss:") {
+                    if let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+                        total_kb = total_kb.saturating_add(kb);
+                    }
+                    break;
+                }
+            }
+        }
+        if let Some(kids) = children.get(&pid) {
+            for &kid in kids {
+                queue.push_back(kid);
+            }
+        }
+    }
+    total_kb / 1024
+}
+
 fn on_chrome_nav_action(action: &'static str) {
     ENGINE.with(|cell| {
-        let mut borrow = cell.borrow_mut();
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return;
+        };
         let Some(state) = borrow.as_mut() else {
             return;
         };
@@ -159,7 +265,9 @@ fn on_chrome_nav_action(action: &'static str) {
 
 extern "C" fn on_view_title_changed(view: *mut c_void, _pspec: *mut c_void, _user: *mut c_void) {
     ENGINE.with(|cell| {
-        let borrow = cell.borrow();
+        let Ok(borrow) = cell.try_borrow() else {
+            return;
+        };
         let Some(state) = borrow.as_ref() else {
             return;
         };
@@ -193,9 +301,11 @@ extern "C" fn on_overlay_reinject_done(
     }
 }
 
+/// Lightweight fire-and-forget bridge call: trusts the `DOCUMENT_START` `WebKitUserScript`
+/// instead of re-embedding 120 KB of `bridge.js` on every overlay sync.
 fn fire_and_forget_js(api: WebKitApi, view: *mut c_void, expr: &str) {
     let wrapped = format!(
-        "if (!window.__zbrowser || window.__zbrowser.__v !== {ZBROWSER_BRIDGE_VERSION}) {{\n{ZBROWSER_BRIDGE_JS}\n}}\nreturn await (\n{expr}\n);"
+        "if (window.__zbrowser && window.__zbrowser.__v === {ZBROWSER_BRIDGE_VERSION}) {{ return await (\n{expr}\n); }} return null;"
     );
     let c_body = WebKitApi::cstring(&wrapped);
     let ctx = Box::new(api);
@@ -215,8 +325,7 @@ fn fire_and_forget_js(api: WebKitApi, view: *mut c_void, expr: &str) {
 }
 
 /// Emits a structured NDJSON event when a WebKit renderer subprocess crashes or OOMs,
-/// and triggers a bounded automatic reload when an HTTP(S) tab was active so the view
-/// recovers instead of remaining dead on a blank backing store.
+/// and triggers a bounded automatic reload when an HTTP(S) tab was active.
 extern "C" fn on_web_process_terminated(
     view: *mut c_void,
     reason: c_int,
@@ -230,22 +339,27 @@ extern "C" fn on_web_process_terminated(
     };
     let mut reloaded = false;
     let mut url = String::new();
-    ENGINE.with(|cell| {
-        let mut borrow = cell.borrow_mut();
-        let Some(state) = borrow.as_mut() else {
-            return;
-        };
-        url = unsafe { WebKitApi::cstr_to_string((state.api.webkit_web_view_get_uri)(view)) };
-        let recoverable_url = url.starts_with("http://") || url.starts_with("https://");
-        if reason != 2
-            && recoverable_url
-            && state.web_process_crash_count < ZBROWSER_WEBKIT_MAX_AUTO_RELOAD_ON_CRASH
-        {
-            state.web_process_crash_count = state.web_process_crash_count.saturating_add(1);
-            unsafe { (state.api.webkit_web_view_reload)(view) };
-            reloaded = true;
-        }
-    });
+    // `reason == 2` (`terminated_by_api`) fires synchronously inside `webkit_web_view_terminate_web_process`
+    // while `handle_rpc` already holds a mutable borrow on `ENGINE`; use `try_borrow_mut` cleanly.
+    if reason != 2 {
+        ENGINE.with(|cell| {
+            let Ok(mut borrow) = cell.try_borrow_mut() else {
+                return;
+            };
+            let Some(state) = borrow.as_mut() else {
+                return;
+            };
+            url = unsafe { WebKitApi::cstr_to_string((state.api.webkit_web_view_get_uri)(view)) };
+            let recoverable_url = url.starts_with("http://") || url.starts_with("https://");
+            if recoverable_url
+                && state.web_process_crash_count < ZBROWSER_WEBKIT_MAX_AUTO_RELOAD_ON_CRASH
+            {
+                state.web_process_crash_count = state.web_process_crash_count.saturating_add(1);
+                unsafe { (state.api.webkit_web_view_reload)(view) };
+                reloaded = true;
+            }
+        });
+    }
     send_json_line(&json!({
         "event": "web_process_terminated",
         "reason": reason_str,
@@ -255,9 +369,8 @@ extern "C" fn on_web_process_terminated(
     }));
 }
 
-/// Automatically re-applies the active Border Beam / Aura + Bibata Cursor + Floating Menu
-/// whenever any document finishes loading in GUI mode so overlays never vanish on navigation,
-/// and resets the WebProcess crash recovery counter on clean page load completion.
+/// Automatically re-applies the active overlay whenever any document finishes loading in GUI mode,
+/// resets crash-recovery counters, and trims glibc heap arenas.
 extern "C" fn on_view_load_overlay_sync(
     view: *mut c_void,
     load_event: c_int,
@@ -267,11 +380,18 @@ extern "C" fn on_view_load_overlay_sync(
         return;
     }
     ENGINE.with(|cell| {
-        let mut borrow = cell.borrow_mut();
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return;
+        };
         let Some(state) = borrow.as_mut() else {
             return;
         };
         state.web_process_crash_count = 0;
+        if let Some(trim_fn) = state.api.malloc_trim {
+            unsafe {
+                let _ = trim_fn(0);
+            }
+        }
         if !state.gui {
             return;
         }
@@ -280,6 +400,49 @@ extern "C" fn on_view_load_overlay_sync(
                 "window.__zbrowser && window.__zbrowser.configureOverlay && window.__zbrowser.configureOverlay({cfg_json})"
             );
             fire_and_forget_js(state.api, view, &expr);
+        }
+    });
+}
+
+extern "C" fn on_tracker_filter_compiled(
+    source_obj: *mut c_void,
+    res: *mut c_void,
+    _user_data: *mut c_void,
+) {
+    ENGINE.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(state) = borrow.as_mut() else {
+            return;
+        };
+        let Some(save_finish) = state.api.webkit_user_content_filter_store_save_finish else {
+            return;
+        };
+        let mut err: *mut GError = ptr::null_mut();
+        let filter = unsafe { save_finish(source_obj, res, &mut err) };
+        if !err.is_null() {
+            let _ = unsafe { state.api.take_gerror(err) };
+            return;
+        }
+        if filter.is_null() {
+            return;
+        }
+        if !state.compiled_filter.is_null()
+            && let Some(unref_f) = state.api.webkit_user_content_filter_unref
+        {
+            unsafe { unref_f(state.compiled_filter) };
+        }
+        state.compiled_filter = filter;
+        if let Some(add_filter) = state.api.webkit_user_content_manager_add_filter {
+            unsafe {
+                add_filter(state.user_content, filter);
+                for tab in &state.tabs {
+                    if !tab.ephemeral_ucm.is_null() {
+                        add_filter(tab.ephemeral_ucm, filter);
+                    }
+                }
+            }
         }
     });
 }
@@ -298,6 +461,63 @@ fn apply_webview_background(api: &WebKitApi, view: *mut c_void, theme: &BrowserT
     unsafe { set_bg(view, &rgba) };
 }
 
+fn apply_webkit_settings(
+    api: &WebKitApi,
+    settings: *mut c_void,
+    gui: bool,
+    webgl: bool,
+    block_images: bool,
+) {
+    unsafe {
+        if let Some(set_pc) = api.webkit_settings_set_enable_page_cache {
+            set_pc(settings, 0);
+        }
+        if let Some(set_hw) = api.webkit_settings_set_hardware_acceleration_policy {
+            let policy = match webgl {
+                true => WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND,
+                false => WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER,
+            };
+            set_hw(settings, policy);
+        }
+        (api.webkit_settings_set_auto_load_images)(settings, i32::from(!(block_images && !gui)));
+        if let Some(set_gl) = api.webkit_settings_set_enable_webgl {
+            set_gl(settings, i32::from(webgl));
+        }
+        let enable_gui_media = i32::from(gui);
+        if let Some(set_media) = api.webkit_settings_set_enable_media {
+            set_media(settings, 1);
+        }
+        if let Some(set_ms) = api.webkit_settings_set_enable_mediasource {
+            set_ms(settings, enable_gui_media);
+        }
+        if let Some(set_stream) = api.webkit_settings_set_enable_media_stream {
+            set_stream(settings, 0);
+        }
+        if let Some(set_inline) = api.webkit_settings_set_media_playback_allows_inline {
+            set_inline(settings, 1);
+        }
+        if let Some(set_gesture) = api.webkit_settings_set_media_playback_requires_user_gesture {
+            set_gesture(settings, i32::from(!gui));
+        }
+        if let Some(set_wa) = api.webkit_settings_set_enable_webaudio {
+            set_wa(settings, enable_gui_media);
+        }
+        if let Some(set_em) = api.webkit_settings_set_enable_encrypted_media {
+            set_em(settings, enable_gui_media);
+        }
+        if let Some(set_smooth) = api.webkit_settings_set_enable_smooth_scrolling {
+            set_smooth(settings, i32::from(gui));
+        }
+        if let Some(set_dev) = api.webkit_settings_set_enable_developer_extras {
+            set_dev(settings, i32::from(gui));
+        }
+        if let Some(set_ua) = api.webkit_settings_set_user_agent {
+            let ua_c = WebKitApi::cstring(ZBROWSER_WEBKIT_DEFAULT_USER_AGENT);
+            set_ua(settings, ua_c.as_ptr());
+        }
+    }
+}
+
 extern "C" fn on_script_dialog(
     view: *mut c_void,
     dialog: *mut c_void,
@@ -307,7 +527,9 @@ extern "C" fn on_script_dialog(
         return 0;
     }
     ENGINE.with(|cell| {
-        let mut borrow = cell.borrow_mut();
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return 0;
+        };
         let Some(state) = borrow.as_mut() else {
             return 0;
         };
@@ -319,7 +541,6 @@ extern "C" fn on_script_dialog(
             return 0;
         };
         unsafe {
-            // Release any previously held dialog cleanly before replacing
             if let Some(prev) = state.pending_dialog.take() {
                 if let Some(close_fn) = state.api.webkit_script_dialog_close {
                     close_fn(prev.ptr);
@@ -340,12 +561,25 @@ extern "C" fn on_script_dialog(
             .to_string();
             let message = WebKitApi::cstr_to_string(msg_fn(held));
             let (url, _) = state.tab_url_and_title(view);
-            state.pending_dialog = Some(PendingScriptDialog {
-                ptr: held,
-                dialog_type: dtype.clone(),
-                message: message.clone(),
-                url: url.clone(),
-            });
+            // Auto-accept `beforeunload` immediately so navigation never stalls; hold others for explicit API.
+            if raw_ty == WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM {
+                if let Some(f) = state.api.webkit_script_dialog_confirm_set_confirmed {
+                    f(held, 1);
+                }
+                if let Some(close_fn) = state.api.webkit_script_dialog_close {
+                    close_fn(held);
+                }
+                if let Some(unref_fn) = state.api.webkit_script_dialog_unref {
+                    unref_fn(held);
+                }
+            } else {
+                state.pending_dialog = Some(PendingScriptDialog {
+                    ptr: held,
+                    dialog_type: dtype.clone(),
+                    message: message.clone(),
+                    url: url.clone(),
+                });
+            }
             send_json_line(&json!({
                 "event": "script_dialog",
                 "dialog_type": dtype,
@@ -353,7 +587,6 @@ extern "C" fn on_script_dialog(
                 "url": url,
             }));
         }
-        // Return TRUE to handle asynchronously without popping a blocking modal GTK dialog.
         1
     })
 }
@@ -372,7 +605,9 @@ extern "C" fn on_download_received_data(
     }
     let ctx = unsafe { &*(user_data as *const DownloadSignalCtx) };
     ENGINE.with(|cell| {
-        let mut borrow = cell.borrow_mut();
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return;
+        };
         let Some(state) = borrow.as_mut() else {
             return;
         };
@@ -393,7 +628,9 @@ extern "C" fn on_download_finished(download: *mut c_void, user_data: *mut c_void
     }
     let ctx = unsafe { &*(user_data as *const DownloadSignalCtx) };
     ENGINE.with(|cell| {
-        let mut borrow = cell.borrow_mut();
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return;
+        };
         let Some(state) = borrow.as_mut() else {
             return;
         };
@@ -419,7 +656,9 @@ extern "C" fn on_download_failed(
     }
     let ctx = unsafe { &*(user_data as *const DownloadSignalCtx) };
     ENGINE.with(|cell| {
-        let mut borrow = cell.borrow_mut();
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return;
+        };
         let Some(state) = borrow.as_mut() else {
             return;
         };
@@ -460,7 +699,9 @@ extern "C" fn on_download_started(_ctx: *mut c_void, download: *mut c_void, _use
         return;
     }
     ENGINE.with(|cell| {
-        let mut borrow = cell.borrow_mut();
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return;
+        };
         let Some(state) = borrow.as_mut() else {
             return;
         };
@@ -536,6 +777,74 @@ extern "C" fn on_download_started(_ctx: *mut c_void, download: *mut c_void, _use
     });
 }
 
+unsafe fn create_bridge_ucm(api: &WebKitApi, compiled_filter: *mut c_void) -> *mut c_void {
+    let ucm = unsafe { (api.webkit_user_content_manager_new)() };
+    let bridge_c = WebKitApi::cstring(ZBROWSER_BRIDGE_JS);
+    let script = unsafe {
+        (api.webkit_user_script_new)(
+            bridge_c.as_ptr(),
+            WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+            ptr::null(),
+            ptr::null(),
+        )
+    };
+    unsafe {
+        (api.webkit_user_content_manager_add_script)(ucm, script);
+        (api.webkit_user_script_unref)(script);
+        if !compiled_filter.is_null()
+            && let Some(add_filter) = api.webkit_user_content_manager_add_filter
+        {
+            add_filter(ucm, compiled_filter);
+        }
+    }
+    ucm
+}
+
+fn create_container_window(
+    api: &WebKitApi,
+    gui: bool,
+    width: i32,
+    height: i32,
+    no_focus_steal: bool,
+    steal_focus: bool,
+    theme: &BrowserThemeColors,
+) -> (*mut c_void, ChromeHandles, c_ulong) {
+    if gui {
+        crate::chrome::install_xdg_app_icon_and_desktop();
+    }
+    unsafe {
+        let window = match (gui, api.gtk_offscreen_window_new) {
+            (false, Some(offscreen_new)) => offscreen_new(),
+            _ => (api.gtk_window_new)(GTK_WINDOW_TOPLEVEL),
+        };
+        let title_c = WebKitApi::cstring("Zenko Browser");
+        (api.gtk_window_set_title)(window, title_c.as_ptr());
+        (api.gtk_window_set_default_size)(window, width.max(320), height.max(320));
+        (api.gtk_window_resize)(window, width.max(320), height.max(320));
+
+        let chrome = if gui {
+            if no_focus_steal && !steal_focus {
+                (api.gtk_window_set_focus_on_map)(window, 0);
+            }
+            attach_minimal_chrome(api, window, theme, send_json_event, on_chrome_nav_action)
+        } else {
+            ChromeHandles::default()
+        };
+
+        let sig_destroy = WebKitApi::cstring("destroy");
+        let destroy_hid = (api.g_signal_connect_data)(
+            window,
+            sig_destroy.as_ptr(),
+            on_window_destroy as *const c_void,
+            api.gtk_main_quit as *mut c_void,
+            ptr::null(),
+            0,
+        );
+        (window, chrome, destroy_hid)
+    }
+}
+
 impl EngineState {
     fn sync_tab_bar_visibility(&self) {
         let show = self.gui && self.tabs.len() > 1;
@@ -548,6 +857,24 @@ impl EngineState {
         if let Some(view) = self.active_view() {
             let (url, title) = self.tab_url_and_title(view);
             update_header_title(&self.api, &self.chrome, &title, &url);
+        }
+    }
+
+    fn clear_web_caches(&self) {
+        unsafe {
+            if let Some(clear_fn) = self.api.webkit_web_context_clear_cache {
+                if !self.web_context.is_null() {
+                    clear_fn(self.web_context);
+                }
+                for tab in &self.tabs {
+                    if !tab.ephemeral_context.is_null() {
+                        clear_fn(tab.ephemeral_context);
+                    }
+                }
+            }
+            if let Some(trim_fn) = self.api.malloc_trim {
+                let _ = trim_fn(0);
+            }
         }
     }
 
@@ -576,20 +903,213 @@ impl EngineState {
         self.devtools_open
     }
 
-    fn create_tab(&mut self, initial_url: Option<&str>) -> usize {
+    /// Reparents the live `GtkNotebook` (and every open `WebKitWebView`) in-place between
+    /// `GtkOffscreenWindow` (headless) and a themed visible `GtkWindow` (GUI) with zero reload.
+    fn reparent_window_mode(
+        &mut self,
+        target_gui: bool,
+        steal_focus: bool,
+        mute_audio: Option<bool>,
+    ) -> bool {
+        if let Some(mute) = mute_audio {
+            self.mute_audio = mute;
+        } else {
+            self.mute_audio = !target_gui;
+        }
+
+        if target_gui == self.gui {
+            unsafe {
+                if target_gui
+                    && steal_focus
+                    && let Some(present) = self.api.gtk_window_present
+                {
+                    present(self.window);
+                }
+                if let Some(set_muted) = self.api.webkit_web_view_set_is_muted {
+                    for tab in &self.tabs {
+                        set_muted(tab.view, i32::from(self.mute_audio));
+                    }
+                }
+            }
+            return false;
+        }
+
+        // On pure Wayland (without XWayland / `GDK_BACKEND=x11`), `GdkOffscreenWindow` cannot
+        // create an EGL context for WebKit2GTK 2.52+, so decline in-place offscreen reparenting
+        // and let `BrowserManager` hand off cleanly to an Xvfb headless instance.
+        if !target_gui && !is_x11_gdk_backend() {
+            return false;
+        }
+
+        let (Some(g_ref), Some(container_remove)) =
+            (self.api.g_object_ref, self.api.gtk_container_remove)
+        else {
+            return false;
+        };
+
+        unsafe {
+            let old_window = self.window;
+            let old_destroy_hid = self.window_destroy_hid;
+            if old_destroy_hid != 0 && !old_window.is_null() {
+                (self.api.g_signal_handler_disconnect)(old_window, old_destroy_hid);
+                self.window_destroy_hid = 0;
+            }
+
+            // Hold a strong ref on the live notebook while moving it to the new window container.
+            let _ = g_ref(self.notebook);
+            container_remove(old_window, self.notebook);
+
+            let (new_window, new_chrome, new_destroy_hid) = create_container_window(
+                &self.api,
+                target_gui,
+                self.viewport_width,
+                self.viewport_height,
+                self.no_focus_steal,
+                steal_focus,
+                &self.theme,
+            );
+
+            if let Some(set_req) = self.api.gtk_widget_set_size_request {
+                set_req(self.notebook, self.viewport_width, self.viewport_height);
+            }
+            (self.api.gtk_container_add)(new_window, self.notebook);
+            (self.api.g_object_unref)(self.notebook);
+
+            if !self.chrome.css_provider.is_null() {
+                (self.api.g_object_unref)(self.chrome.css_provider);
+            }
+            if !old_window.is_null() {
+                (self.api.gtk_widget_destroy)(old_window);
+            }
+
+            self.window = new_window;
+            self.window_destroy_hid = new_destroy_hid;
+            self.chrome = new_chrome;
+            self.gui = target_gui;
+
+            apply_webkit_settings(
+                &self.api,
+                self.settings,
+                self.gui,
+                self.webgl,
+                self.block_images,
+            );
+            for tab in &self.tabs {
+                if let Some(set_muted) = self.api.webkit_web_view_set_is_muted {
+                    set_muted(tab.view, i32::from(self.mute_audio));
+                }
+                if !self.gui
+                    && let Some(set_zoom) = self.api.webkit_web_view_set_zoom_level
+                {
+                    set_zoom(tab.view, 1.0);
+                }
+            }
+            self.sync_tab_bar_visibility();
+            self.sync_active_header();
+            (self.api.gtk_widget_show_all)(self.window);
+            if target_gui
+                && steal_focus
+                && let Some(present) = self.api.gtk_window_present
+            {
+                present(self.window);
+            }
+            if let Some(iter_do) = self.api.gtk_main_iteration_do {
+                for _ in 0..6 {
+                    if iter_do(0) == 0 {
+                        break;
+                    }
+                }
+            }
+            if let Some(view) = self.active_view() {
+                apply_webkit_focus_state(&self.api, self.window, view, true);
+                if target_gui
+                    && let Some(ref cfg_json) = self.overlay_config_json
+                {
+                    let expr = format!(
+                        "window.__zbrowser && window.__zbrowser.configureOverlay && window.__zbrowser.configureOverlay({cfg_json})"
+                    );
+                    fire_and_forget_js(self.api, view, &expr);
+                } else if !target_gui {
+                    fire_and_forget_js(
+                        self.api,
+                        view,
+                        "window.__zbrowser && window.__zbrowser.hideBanner && window.__zbrowser.hideBanner()",
+                    );
+                }
+            }
+        }
+        true
+    }
+
+    fn create_tab(&mut self, initial_url: Option<&str>, isolated: bool) -> usize {
         self.next_tab_seq += 1;
         let id = format!("wk-tab-{}", self.next_tab_seq);
         let p_ctx = WebKitApi::cstring("web-context");
         let p_ucm = WebKitApi::cstring("user-content-manager");
         let p_set = WebKitApi::cstring("settings");
+
+        let (ctx_for_view, ucm_for_view, ephemeral_context, ephemeral_ucm, is_isolated) =
+            if isolated
+                && let Some(new_ephem_dm) = self.api.webkit_website_data_manager_new_ephemeral
+            {
+                unsafe {
+                    let dm = new_ephem_dm();
+                    if !dm.is_null() {
+                        let ectx = (self.api.webkit_web_context_new_with_website_data_manager)(dm);
+                        (self.api.g_object_unref)(dm);
+                        if !ectx.is_null() {
+                            (self.api.webkit_web_context_set_cache_model)(
+                                ectx,
+                                WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
+                            );
+                            let sig_dl = WebKitApi::cstring("download-started");
+                            (self.api.g_signal_connect_data)(
+                                ectx,
+                                sig_dl.as_ptr(),
+                                on_download_started as *const c_void,
+                                ptr::null_mut(),
+                                ptr::null(),
+                                0,
+                            );
+                            let eucm = create_bridge_ucm(&self.api, self.compiled_filter);
+                            (ectx, eucm, ectx, eucm, true)
+                        } else {
+                            (
+                                self.web_context,
+                                self.user_content,
+                                ptr::null_mut(),
+                                ptr::null_mut(),
+                                false,
+                            )
+                        }
+                    } else {
+                        (
+                            self.web_context,
+                            self.user_content,
+                            ptr::null_mut(),
+                            ptr::null_mut(),
+                            false,
+                        )
+                    }
+                }
+            } else {
+                (
+                    self.web_context,
+                    self.user_content,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    false,
+                )
+            };
+
         let view = unsafe {
             let vtype = (self.api.webkit_web_view_get_type)();
             (self.api.g_object_new_3props)(
                 vtype,
                 p_ctx.as_ptr(),
-                self.web_context,
+                ctx_for_view,
                 p_ucm.as_ptr(),
-                self.user_content,
+                ucm_for_view,
                 p_set.as_ptr(),
                 self.settings,
                 ptr::null(),
@@ -598,6 +1118,9 @@ impl EngineState {
         let lbl_c = WebKitApi::cstring("New Tab");
         let label = unsafe { (self.api.gtk_label_new)(lbl_c.as_ptr()) };
         let page_idx = unsafe {
+            if let Some(set_req) = self.api.gtk_widget_set_size_request {
+                set_req(view, self.viewport_width, self.viewport_height);
+            }
             let idx = (self.api.gtk_notebook_append_page)(self.notebook, view, label);
             (self.api.gtk_widget_show)(view);
             (self.api.gtk_notebook_set_current_page)(self.notebook, idx);
@@ -606,6 +1129,11 @@ impl EngineState {
         apply_webview_background(&self.api, view, &self.theme);
         if let Some(set_muted) = self.api.webkit_web_view_set_is_muted {
             unsafe { set_muted(view, i32::from(self.mute_audio)) };
+        }
+        if !self.gui
+            && let Some(set_zoom) = self.api.webkit_web_view_set_zoom_level
+        {
+            unsafe { set_zoom(view, 1.0) };
         }
         let sig_title = WebKitApi::cstring("notify::title");
         let sig_dialog = WebKitApi::cstring("script-dialog");
@@ -645,14 +1173,25 @@ impl EngineState {
                 0,
             );
         }
+        let initial_origin = initial_url
+            .and_then(extract_http_origin)
+            .unwrap_or_default();
         if let Some(url) = initial_url {
             let c_url = WebKitApi::cstring(url);
             unsafe { (self.api.webkit_web_view_load_uri)(view, c_url.as_ptr()) };
         }
-        self.tabs.push(TabEntry { id, view });
+        self.tabs.push(TabEntry {
+            id,
+            view,
+            isolated: is_isolated,
+            ephemeral_context,
+            ephemeral_ucm,
+            last_origin: initial_origin,
+        });
         self.active_idx = page_idx.min(self.tabs.len().saturating_sub(1));
         self.sync_tab_bar_visibility();
         self.sync_active_header();
+        apply_webkit_focus_state(&self.api, self.window, view, true);
         self.active_idx
     }
 
@@ -688,331 +1227,10 @@ impl EngineState {
                     title,
                     url,
                     active: idx == self.active_idx,
+                    isolated: tab.isolated,
                 }
             })
             .collect()
-    }
-}
-
-/// Resolves the default GDK pointer device for native event synthesis.
-fn default_pointer_device(api: &WebKitApi) -> *mut c_void {
-    let (Some(disp_fn), Some(seat_fn), Some(ptr_fn)) = (
-        api.gdk_display_get_default,
-        api.gdk_display_get_default_seat,
-        api.gdk_seat_get_pointer,
-    ) else {
-        return ptr::null_mut();
-    };
-    unsafe {
-        let disp = disp_fn();
-        if disp.is_null() {
-            return ptr::null_mut();
-        }
-        let seat = seat_fn(disp);
-        if seat.is_null() {
-            return ptr::null_mut();
-        }
-        ptr_fn(seat)
-    }
-}
-
-fn gdk_event_timestamp_ms() -> u32 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    let origin = START.get_or_init(Instant::now);
-    1000u32.wrapping_add(origin.elapsed().as_millis() as u32)
-}
-
-/// Translates WebKit viewport CSS `(x, y)` coordinates into exact `GdkWindow`-local
-/// and root coordinates, properly accounting for GTK3 CSD shadows, HeaderBar height,
-/// and notebook tab bar offsets when `WebKitWebView` shares its toplevel `GdkWindow`
-/// (critical on Wayland and GTK3 CSD windows!).
-fn widget_to_gdk_window_coords(
-    api: &WebKitApi,
-    view: *mut c_void,
-    x: f64,
-    y: f64,
-) -> Option<(*mut c_void, f64, f64, f64, f64)> {
-    let get_win = api.gtk_widget_get_window?;
-    unsafe {
-        let gdk_win = get_win(view);
-        if gdk_win.is_null() {
-            return None;
-        }
-        let has_window = api
-            .gtk_widget_get_has_window
-            .map(|f| f(view) != 0)
-            .unwrap_or(false);
-        let toplevel = api
-            .gtk_widget_get_toplevel
-            .map(|f| f(view))
-            .unwrap_or(ptr::null_mut());
-        let top_win = match toplevel.is_null() {
-            true => ptr::null_mut(),
-            false => get_win(toplevel),
-        };
-        let (dx, dy) = if !has_window || (!top_win.is_null() && gdk_win == top_win) {
-            let mut tx: c_int = 0;
-            let mut ty: c_int = 0;
-            let translated = if !toplevel.is_null()
-                && let Some(tr_fn) = api.gtk_widget_translate_coordinates
-            {
-                tr_fn(view, toplevel, 0, 0, &mut tx, &mut ty) != 0
-            } else {
-                false
-            };
-            if translated {
-                (f64::from(tx), f64::from(ty))
-            } else if let Some(alloc_fn) = api.gtk_widget_get_allocation {
-                let mut alloc = GtkAllocation {
-                    x: 0,
-                    y: 0,
-                    width: 0,
-                    height: 0,
-                };
-                alloc_fn(view, &mut alloc);
-                (f64::from(alloc.x), f64::from(alloc.y))
-            } else {
-                (0.0, 0.0)
-            }
-        } else {
-            (0.0, 0.0)
-        };
-        let win_x = x + dx;
-        let win_y = y + dy;
-        let (ox, oy) = match api.gdk_window_get_origin {
-            Some(orig_fn) => {
-                let mut rx: c_int = 0;
-                let mut ry: c_int = 0;
-                let _ = orig_fn(gdk_win, &mut rx, &mut ry);
-                (f64::from(rx), f64::from(ry))
-            }
-            None => (0.0, 0.0),
-        };
-        Some((gdk_win, win_x, win_y, ox + win_x, oy + win_y))
-    }
-}
-
-/// Dispatches a genuine OS-level GDK3 `GDK_MOTION_NOTIFY` event to `WebKitWebView`.
-fn synthesize_gdk_motion(api: &WebKitApi, view: *mut c_void, x: f64, y: f64, state: u32) -> bool {
-    let (Some(ev_new), Some(ev_free), Some(do_ev)) = (
-        api.gdk_event_new,
-        api.gdk_event_free,
-        api.gtk_main_do_event,
-    ) else {
-        return false;
-    };
-    let Some((gdk_win, win_x, win_y, root_x, root_y)) =
-        widget_to_gdk_window_coords(api, view, x, y)
-    else {
-        return false;
-    };
-    unsafe {
-        let ev = ev_new(GDK_MOTION_NOTIFY);
-        if ev.is_null() {
-            return false;
-        }
-        if let Some(ref_fn) = api.g_object_ref {
-            let _ = ref_fn(gdk_win);
-        }
-        let dev = default_pointer_device(api);
-        if !dev.is_null()
-            && let Some(set_dev) = api.gdk_event_set_device
-        {
-            set_dev(ev, dev);
-        }
-        let m = &mut *(ev as *mut GdkEventMotion);
-        m.window = gdk_win;
-        m.send_event = 1;
-        m.time = gdk_event_timestamp_ms();
-        m.x = win_x;
-        m.y = win_y;
-        m.state = state;
-        m.is_hint = 0;
-        m.x_root = root_x;
-        m.y_root = root_y;
-        do_ev(ev);
-        ev_free(ev);
-        true
-    }
-}
-
-/// Dispatches a genuine OS-level GDK3 mouse press/release sequence (`isTrusted === true`).
-fn synthesize_gdk_click(
-    api: &WebKitApi,
-    view: *mut c_void,
-    x: f64,
-    y: f64,
-    button: &str,
-    click_count: u8,
-) -> bool {
-    let (Some(ev_new), Some(ev_free), Some(do_ev)) = (
-        api.gdk_event_new,
-        api.gdk_event_free,
-        api.gtk_main_do_event,
-    ) else {
-        return false;
-    };
-    let (gdk_btn, btn_mask) = match button.trim().to_ascii_lowercase().as_str() {
-        "middle" => (2u32, GDK_BUTTON2_MASK),
-        "right" => (3u32, GDK_BUTTON3_MASK),
-        _ => (1u32, GDK_BUTTON1_MASK),
-    };
-    let Some((gdk_win, win_x, win_y, root_x, root_y)) =
-        widget_to_gdk_window_coords(api, view, x, y)
-    else {
-        return false;
-    };
-    unsafe {
-        if let Some(grab) = api.gtk_widget_grab_focus {
-            grab(view);
-        }
-        let _ = synthesize_gdk_motion(api, view, x, y, 0);
-        let dev = default_pointer_device(api);
-        let count = click_count.clamp(1, 2);
-
-        let emit_btn = |ev_type: c_int, state: u32| {
-            let ev = ev_new(ev_type);
-            if ev.is_null() {
-                return;
-            }
-            if let Some(ref_fn) = api.g_object_ref {
-                let _ = ref_fn(gdk_win);
-            }
-            if !dev.is_null()
-                && let Some(set_dev) = api.gdk_event_set_device
-            {
-                set_dev(ev, dev);
-            }
-            let b = &mut *(ev as *mut GdkEventButton);
-            b.window = gdk_win;
-            b.send_event = 1;
-            b.time = gdk_event_timestamp_ms();
-            b.x = win_x;
-            b.y = win_y;
-            b.state = state;
-            b.button = gdk_btn;
-            b.x_root = root_x;
-            b.y_root = root_y;
-            do_ev(ev);
-            ev_free(ev);
-        };
-
-        emit_btn(GDK_BUTTON_PRESS, 0);
-        emit_btn(GDK_BUTTON_RELEASE, btn_mask);
-        if count >= 2 {
-            emit_btn(GDK_BUTTON_PRESS, 0);
-            emit_btn(GDK_2BUTTON_PRESS, 0);
-            emit_btn(GDK_BUTTON_RELEASE, btn_mask);
-        }
-        true
-    }
-}
-
-/// Dispatches an interpolated native GDK3 drag-and-drop pointer sequence.
-fn synthesize_gdk_drag(
-    api: &WebKitApi,
-    view: *mut c_void,
-    x1: f64,
-    y1: f64,
-    x2: f64,
-    y2: f64,
-    steps: u8,
-) -> bool {
-    let (Some(ev_new), Some(ev_free), Some(do_ev)) = (
-        api.gdk_event_new,
-        api.gdk_event_free,
-        api.gtk_main_do_event,
-    ) else {
-        return false;
-    };
-    let Some((gdk_win, win_x1, win_y1, root_x1, root_y1)) =
-        widget_to_gdk_window_coords(api, view, x1, y1)
-    else {
-        return false;
-    };
-    let Some((_, win_x2, win_y2, root_x2, root_y2)) =
-        widget_to_gdk_window_coords(api, view, x2, y2)
-    else {
-        return false;
-    };
-    unsafe {
-        let dev = default_pointer_device(api);
-        let emit_btn = |ev_type: c_int, wx: f64, wy: f64, rx: f64, ry: f64, state: u32| {
-            let ev = ev_new(ev_type);
-            if ev.is_null() {
-                return;
-            }
-            if let Some(ref_fn) = api.g_object_ref {
-                let _ = ref_fn(gdk_win);
-            }
-            if !dev.is_null()
-                && let Some(set_dev) = api.gdk_event_set_device
-            {
-                set_dev(ev, dev);
-            }
-            let b = &mut *(ev as *mut GdkEventButton);
-            b.window = gdk_win;
-            b.send_event = 1;
-            b.time = gdk_event_timestamp_ms();
-            b.x = wx;
-            b.y = wy;
-            b.state = state;
-            b.button = 1;
-            b.x_root = rx;
-            b.y_root = ry;
-            do_ev(ev);
-            ev_free(ev);
-        };
-        let _ = synthesize_gdk_motion(api, view, x1, y1, 0);
-        emit_btn(GDK_BUTTON_PRESS, win_x1, win_y1, root_x1, root_y1, 0);
-        let n = steps.clamp(2, 24);
-        for i in 1..=n {
-            let t = f64::from(i) / f64::from(n);
-            let xi = x1 + (x2 - x1) * t;
-            let yi = y1 + (y2 - y1) * t;
-            let _ = synthesize_gdk_motion(api, view, xi, yi, GDK_BUTTON1_MASK);
-        }
-        emit_btn(
-            GDK_BUTTON_RELEASE,
-            win_x2,
-            win_y2,
-            root_x2,
-            root_y2,
-            GDK_BUTTON1_MASK,
-        );
-        true
-    }
-}
-
-/// Dispatches native GTK key press + release into the WebView via `gtk_test_widget_send_key`.
-fn synthesize_gtk_key(api: &WebKitApi, view: *mut c_void, key: &str, modifiers: u8) -> bool {
-    let Some(send_key) = api.gtk_test_widget_send_key else {
-        return false;
-    };
-    let (_, _, _, keyval) = map_key_descriptor(key);
-    if keyval == 0 {
-        return false;
-    }
-    let mut gdk_mods: c_uint = 0;
-    if (modifiers & 8) != 0 {
-        gdk_mods |= 1; // GDK_SHIFT_MASK
-    }
-    if (modifiers & 2) != 0 {
-        gdk_mods |= 1 << 2; // GDK_CONTROL_MASK
-    }
-    if (modifiers & 1) != 0 {
-        gdk_mods |= 1 << 3; // GDK_MOD1_MASK (Alt)
-    }
-    if (modifiers & 4) != 0 {
-        gdk_mods |= 1 << 26; // GDK_SUPER_MASK
-    }
-    unsafe {
-        if let Some(grab) = api.gtk_widget_grab_focus {
-            grab(view);
-        }
-        let pressed = send_key(view, keyval, gdk_mods, GDK_KEY_PRESS) != 0;
-        let _ = send_key(view, keyval, gdk_mods, GDK_KEY_RELEASE);
-        pressed
     }
 }
 
@@ -1022,6 +1240,7 @@ struct NavWaiter {
     view: *mut c_void,
     tab_id: Option<String>,
     tab_index: Option<usize>,
+    isolated: bool,
     timeout_secs: u64,
     redirect_retries: u8,
     require_started: bool,
@@ -1086,7 +1305,7 @@ impl NavWaiter {
 
 extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
     let waiter_rc = unsafe { *Box::from_raw(user_data as *mut Rc<RefCell<NavWaiter>>) };
-    let (api, req_id, view, tab_id, tab_index, timeout_secs, redirect_retries) = {
+    let (api, req_id, view, tab_id, tab_index, isolated, timeout_secs, redirect_retries) = {
         let w = waiter_rc.borrow();
         (
             w.api,
@@ -1094,12 +1313,11 @@ extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
             w.view,
             w.tab_id.clone(),
             w.tab_index,
+            w.isolated,
             w.timeout_secs,
             w.redirect_retries,
         )
     };
-    // Client-side or HTTP redirect started during settle window (e.g. YouTube `&themeRefresh=1`):
-    // wait for the redirected document to finish loading before returning refs/URL.
     let still_loading = unsafe { (api.webkit_web_view_is_loading)(view) != 0 };
     if still_loading && redirect_retries < ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES {
         attach_load_waiter_inner(
@@ -1109,6 +1327,7 @@ extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
             timeout_secs.clamp(4, 12),
             tab_id,
             tab_index,
+            isolated,
             false,
             redirect_retries.saturating_add(1),
         );
@@ -1117,7 +1336,9 @@ extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
     let url = unsafe { WebKitApi::cstr_to_string((api.webkit_web_view_get_uri)(view)) };
     let title = unsafe { WebKitApi::cstr_to_string((api.webkit_web_view_get_title)(view)) };
     ENGINE.with(|cell| {
-        if let Some(st) = cell.borrow().as_ref() {
+        if let Ok(borrow) = cell.try_borrow()
+            && let Some(st) = borrow.as_ref()
+        {
             let lbl = make_clean_tab_title(&title, &url);
             if let Some(set_tab) = st.api.gtk_notebook_set_tab_label_text {
                 let c = WebKitApi::cstring(&lbl);
@@ -1125,6 +1346,7 @@ extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
             }
             if st.active_view() == Some(view) {
                 update_header_title(&st.api, &st.chrome, &title, &url);
+                apply_webkit_focus_state(&st.api, st.window, view, true);
             }
         }
     });
@@ -1138,6 +1360,7 @@ extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
         obj.insert("id".into(), json!(id));
         obj.insert("index".into(), json!(index));
         obj.insert("active".into(), json!(true));
+        obj.insert("isolated".into(), json!(isolated));
     }
     send_response(RpcResponse::ok(req_id, payload));
     G_SOURCE_REMOVE
@@ -1193,6 +1416,7 @@ extern "C" fn on_nav_timeout(user_data: *mut c_void) -> GBoolean {
     G_SOURCE_REMOVE
 }
 
+#[allow(clippy::too_many_arguments)]
 fn attach_load_waiter(
     api: WebKitApi,
     req_id: u64,
@@ -1200,6 +1424,7 @@ fn attach_load_waiter(
     timeout_secs: u64,
     tab_id: Option<String>,
     tab_index: Option<usize>,
+    isolated: bool,
     require_started: bool,
 ) {
     attach_load_waiter_inner(
@@ -1209,6 +1434,7 @@ fn attach_load_waiter(
         timeout_secs,
         tab_id,
         tab_index,
+        isolated,
         require_started,
         0,
     );
@@ -1222,6 +1448,7 @@ fn attach_load_waiter_inner(
     timeout_secs: u64,
     tab_id: Option<String>,
     tab_index: Option<usize>,
+    isolated: bool,
     require_started: bool,
     redirect_retries: u8,
 ) {
@@ -1231,6 +1458,7 @@ fn attach_load_waiter_inner(
         view,
         tab_id,
         tab_index,
+        isolated,
         timeout_secs,
         redirect_retries,
         require_started,
@@ -1282,6 +1510,8 @@ extern "C" fn drop_waiter_rc(data: *mut c_void, _closure: *mut c_void) {
 struct EvalContext {
     api: WebKitApi,
     req_id: u64,
+    expr: String,
+    injected_bridge: bool,
 }
 
 extern "C" fn on_eval_finished(
@@ -1326,15 +1556,47 @@ extern "C" fn on_eval_finished(
         }
     };
     unsafe { (ctx.api.g_object_unref)(jsc_val) };
+
+    // Lazy bridge injection fallback: only ships the full `bridge.js` when a page missed `DOCUMENT_START`.
+    if !ctx.injected_bridge
+        && out_val
+            .get("__zb_need_bridge")
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        eval_async_js_inner(ctx.api, ctx.req_id, source_obj, &ctx.expr, true);
+        return;
+    }
+
     send_response(RpcResponse::ok(ctx.req_id, out_val));
 }
 
 fn eval_async_js(api: WebKitApi, req_id: u64, view: *mut c_void, expr: &str) {
-    let wrapped = format!(
-        "if (!window.__zbrowser || window.__zbrowser.__v !== {ZBROWSER_BRIDGE_VERSION}) {{\n{ZBROWSER_BRIDGE_JS}\n}}\nreturn await (\n{expr}\n);"
-    );
+    eval_async_js_inner(api, req_id, view, expr, false);
+}
+
+fn eval_async_js_inner(
+    api: WebKitApi,
+    req_id: u64,
+    view: *mut c_void,
+    expr: &str,
+    embed_bridge: bool,
+) {
+    let wrapped = match embed_bridge {
+        false => format!(
+            "if (!window.__zbrowser || window.__zbrowser.__v !== {ZBROWSER_BRIDGE_VERSION}) return {{ __zb_need_bridge: true }};\nreturn await (\n{expr}\n);"
+        ),
+        true => format!(
+            "if (!window.__zbrowser || window.__zbrowser.__v !== {ZBROWSER_BRIDGE_VERSION}) {{\n{ZBROWSER_BRIDGE_JS}\n}}\nreturn await (\n{expr}\n);"
+        ),
+    };
     let c_body = WebKitApi::cstring(&wrapped);
-    let ctx = Box::new(EvalContext { api, req_id });
+    let ctx = Box::new(EvalContext {
+        api,
+        req_id,
+        expr: expr.to_string(),
+        injected_bridge: embed_bridge,
+    });
     unsafe {
         (api.webkit_web_view_call_async_javascript_function)(
             view,
@@ -1534,7 +1796,7 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
             let tabs = state.list_tabs();
             send_response(RpcResponse::ok(id, json!({ "tabs": tabs })));
         }
-        "open_tab" => {
+        "open_tab" | "open_isolated_tab" => {
             let url = params
                 .get("url")
                 .and_then(Value::as_str)
@@ -1543,10 +1805,28 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 .get("timeout_secs")
                 .and_then(Value::as_u64)
                 .unwrap_or(25);
-            let idx = state.create_tab(None);
+            let isolated = req.method == "open_isolated_tab"
+                || params
+                    .get("isolated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            let idx = state.create_tab(None, isolated);
             let tab_id = state.tabs[idx].id.clone();
             let view = state.tabs[idx].view;
-            attach_load_waiter(state.api, id, view, timeout, Some(tab_id), Some(idx), true);
+            let actually_isolated = state.tabs[idx].isolated;
+            if let Some(orig) = extract_http_origin(url) {
+                state.tabs[idx].last_origin = orig;
+            }
+            attach_load_waiter(
+                state.api,
+                id,
+                view,
+                timeout,
+                Some(tab_id),
+                Some(idx),
+                actually_isolated,
+                true,
+            );
             let c_url = WebKitApi::cstring(url);
             unsafe { (state.api.webkit_web_view_load_uri)(view, c_url.as_ptr()) };
         }
@@ -1567,6 +1847,9 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                         (state.api.gtk_notebook_set_current_page)(state.notebook, idx as c_int);
                     }
                     state.sync_active_header();
+                    if let Some(view) = state.active_view() {
+                        apply_webkit_focus_state(&state.api, state.window, view, true);
+                    }
                     let tabs = state.list_tabs();
                     if let Some(tab) = tabs.into_iter().nth(idx) {
                         send_response(RpcResponse::ok(id, json!({ "tab": tab })));
@@ -1599,20 +1882,34 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
             };
             if state.tabs.len() <= 1 {
                 let view = state.tabs[0].view;
+                state.tabs[0].last_origin.clear();
                 let blank = WebKitApi::cstring("about:blank");
                 unsafe { (state.api.webkit_web_view_load_uri)(view, blank.as_ptr()) };
+                state.clear_web_caches();
                 state.sync_active_header();
                 send_response(RpcResponse::ok(id, json!({ "tabs": state.list_tabs() })));
                 return;
             }
             let removed = state.tabs.remove(idx);
             unsafe {
-                (state.api.gtk_notebook_remove_page)(state.notebook, idx as c_int);
-                (state.api.gtk_widget_destroy)(removed.view);
-                if let Some(trim_fn) = state.api.malloc_trim {
-                    let _ = trim_fn(0);
+                // Hold a strong ref across `gtk_notebook_remove_page` so `gtk_widget_destroy`
+                // never touches an already-freed widget (fixes double-destroy UAF).
+                if let Some(g_ref) = state.api.g_object_ref {
+                    let _ = g_ref(removed.view);
+                    (state.api.gtk_notebook_remove_page)(state.notebook, idx as c_int);
+                    (state.api.gtk_widget_destroy)(removed.view);
+                    (state.api.g_object_unref)(removed.view);
+                } else {
+                    (state.api.gtk_notebook_remove_page)(state.notebook, idx as c_int);
+                }
+                if !removed.ephemeral_ucm.is_null() {
+                    (state.api.g_object_unref)(removed.ephemeral_ucm);
+                }
+                if !removed.ephemeral_context.is_null() {
+                    (state.api.g_object_unref)(removed.ephemeral_context);
                 }
             }
+            state.clear_web_caches();
             if state.active_idx >= state.tabs.len() {
                 state.active_idx = state.tabs.len().saturating_sub(1);
             }
@@ -1625,6 +1922,23 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
             state.sync_tab_bar_visibility();
             state.sync_active_header();
             send_response(RpcResponse::ok(id, json!({ "tabs": state.list_tabs() })));
+        }
+        "set_window_mode" => {
+            let target_gui = params.get("gui").and_then(Value::as_bool).unwrap_or(true);
+            let steal_focus = params
+                .get("steal_focus")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mute_audio = params.get("mute_audio").and_then(Value::as_bool);
+            let reparented = state.reparent_window_mode(target_gui, steal_focus, mute_audio);
+            send_response(RpcResponse::ok(
+                id,
+                json!({
+                    "ok": state.gui == target_gui,
+                    "gui": state.gui,
+                    "reparented": reparented,
+                }),
+            ));
         }
         "navigate" => {
             let url = params
@@ -1639,7 +1953,27 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 send_response(RpcResponse::err(id, "no active WebKit view"));
                 return;
             };
-            attach_load_waiter(state.api, id, view, timeout, None, None, true);
+            // Cross-origin memory governor: reclaim WebKit caches and recycle heavy renderers on origin switches.
+            if let Some(next_origin) = extract_http_origin(url) {
+                let prev_origin = state
+                    .tabs
+                    .get(state.active_idx)
+                    .map(|t| t.last_origin.as_str())
+                    .unwrap_or("");
+                if !prev_origin.is_empty() && prev_origin != next_origin {
+                    state.clear_web_caches();
+                    let pss_mb = measure_self_tree_pss_mb();
+                    if pss_mb > ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB
+                        && let Some(term_fn) = state.api.webkit_web_view_terminate_web_process
+                    {
+                        unsafe { term_fn(view) };
+                    }
+                }
+                if let Some(tab) = state.tabs.get_mut(state.active_idx) {
+                    tab.last_origin = next_origin;
+                }
+            }
+            attach_load_waiter(state.api, id, view, timeout, None, None, false, true);
             let c_url = WebKitApi::cstring(url);
             unsafe { (state.api.webkit_web_view_load_uri)(view, c_url.as_ptr()) };
         }
@@ -1655,7 +1989,7 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                     send_response(RpcResponse::err(id, "no previous history entry"));
                     return;
                 }
-                attach_load_waiter(state.api, id, view, 15, None, None, true);
+                attach_load_waiter(state.api, id, view, 15, None, None, false, true);
                 unsafe { (state.api.webkit_web_view_go_back)(view) };
             } else if delta > 0 {
                 let can = unsafe { (state.api.webkit_web_view_can_go_forward)(view) != 0 };
@@ -1663,7 +1997,7 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                     send_response(RpcResponse::err(id, "no forward history entry"));
                     return;
                 }
-                attach_load_waiter(state.api, id, view, 15, None, None, true);
+                attach_load_waiter(state.api, id, view, 15, None, None, false, true);
                 unsafe { (state.api.webkit_web_view_go_forward)(view) };
             } else {
                 let (url, title) = state.tab_url_and_title(view);
@@ -1675,7 +2009,7 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 send_response(RpcResponse::err(id, "no active WebKit view"));
                 return;
             };
-            attach_load_waiter(state.api, id, view, 20, None, None, true);
+            attach_load_waiter(state.api, id, view, 20, None, None, false, true);
             unsafe { (state.api.webkit_web_view_reload)(view) };
         }
         "wait_settle_and_url" => {
@@ -1689,7 +2023,7 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
             };
             let loading = unsafe { (state.api.webkit_web_view_is_loading)(view) != 0 };
             if loading {
-                attach_load_waiter(state.api, id, view, timeout, None, None, false);
+                attach_load_waiter(state.api, id, view, timeout, None, None, false, false);
             } else {
                 let waiter = Rc::new(RefCell::new(NavWaiter {
                     api: state.api,
@@ -1697,6 +2031,7 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                     view,
                     tab_id: None,
                     tab_index: None,
+                    isolated: false,
                     timeout_secs: timeout,
                     redirect_retries: 0,
                     require_started: false,
@@ -1715,6 +2050,12 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
             state.viewport_width = width.max(320);
             state.viewport_height = height.max(320);
             unsafe {
+                if let Some(set_req) = state.api.gtk_widget_set_size_request {
+                    set_req(state.notebook, state.viewport_width, state.viewport_height);
+                    for tab in &state.tabs {
+                        set_req(tab.view, state.viewport_width, state.viewport_height);
+                    }
+                }
                 (state.api.gtk_window_resize)(
                     state.window,
                     state.viewport_width,
@@ -1794,7 +2135,10 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 return;
             };
             let native = synthesize_gdk_motion(&state.api, view, x, y, 0);
-            send_response(RpcResponse::ok(id, json!({ "ok": true, "native": native, "x": x, "y": y })));
+            send_response(RpcResponse::ok(
+                id,
+                json!({ "ok": true, "native": native, "x": x, "y": y }),
+            ));
         }
         "mouse_click" => {
             let x = params.get("x").and_then(Value::as_f64).unwrap_or(0.0);
@@ -1805,7 +2149,8 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 send_response(RpcResponse::err(id, "no active WebKit view"));
                 return;
             };
-            let native = synthesize_gdk_click(&state.api, view, x, y, button, click_count);
+            let native =
+                synthesize_gdk_click(&state.api, state.window, view, x, y, button, click_count);
             send_response(RpcResponse::ok(
                 id,
                 json!({ "ok": true, "native": native, "x": x, "y": y }),
@@ -1821,7 +2166,8 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 send_response(RpcResponse::err(id, "no active WebKit view"));
                 return;
             };
-            let native = synthesize_gdk_drag(&state.api, view, x1, y1, x2, y2, steps);
+            let native =
+                synthesize_gdk_drag(&state.api, state.window, view, x1, y1, x2, y2, steps);
             send_response(RpcResponse::ok(id, json!({ "ok": true, "native": native })));
         }
         "dispatch_key" => {
@@ -1832,10 +2178,8 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 return;
             };
             let prev_url = state.tab_url_and_title(view).0;
-            let native_ok = synthesize_gtk_key(&state.api, view, key, modifiers);
+            let native_ok = synthesize_gdk_key(&state.api, state.window, view, key, modifiers);
             if native_ok {
-                // For Enter, wait briefly (50ms) to check if native GTK Enter already triggered
-                // navigation/loading so we never double-submit forms, falling back to SPA JS submit otherwise.
                 if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") {
                     struct EnterFallbackCtx {
                         api: WebKitApi,
@@ -1901,7 +2245,24 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
             let accept = params.get("accept").and_then(Value::as_bool).unwrap_or(true);
             let prompt_text = params.get("prompt_text").and_then(Value::as_str);
             let Some(dlg) = state.pending_dialog.take() else {
-                send_response(RpcResponse::err(id, "no active JavaScript dialog"));
+                // Also propagate default policy into the non-blocking in-page JS dialog trap.
+                if let Some(view) = state.active_view() {
+                    let pt = match prompt_text {
+                        Some(s) => serde_json::to_string(s).unwrap_or_else(|_| "null".into()),
+                        None => "null".into(),
+                    };
+                    fire_and_forget_js(
+                        state.api,
+                        view,
+                        &format!(
+                            "window.__zbrowser && window.__zbrowser.configureDialog && window.__zbrowser.configureDialog({accept}, {pt})"
+                        ),
+                    );
+                }
+                send_response(RpcResponse::ok(
+                    id,
+                    json!({ "handled": true, "configured_in_page_trap": true }),
+                ));
                 return;
             };
             unsafe {
@@ -2010,18 +2371,26 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
             let suspended = match target_idx {
                 Some(idx) if idx != state.active_idx => {
                     let view = state.tabs[idx].view;
+                    state.tabs[idx].last_origin.clear();
                     let blank = WebKitApi::cstring("about:blank");
                     unsafe {
                         (state.api.webkit_web_view_load_uri)(view, blank.as_ptr());
-                        if let Some(trim_fn) = state.api.malloc_trim {
-                            let _ = trim_fn(0);
-                        }
                     }
+                    state.clear_web_caches();
                     true
                 }
                 _ => false,
             };
             send_response(RpcResponse::ok(id, json!({ "suspended": suspended })));
+        }
+        "trim_memory" => {
+            let before = measure_self_tree_pss_mb();
+            state.clear_web_caches();
+            let after = measure_self_tree_pss_mb();
+            send_response(RpcResponse::ok(
+                id,
+                json!({ "before_pss_mb": before, "after_pss_mb": after }),
+            ));
         }
         "shutdown" => {
             send_response(RpcResponse::ok(id, json!({ "shutdown": true })));
@@ -2051,20 +2420,33 @@ fn apply_webkit_memory_pressure_diet(api: &WebKitApi, gui: bool) {
         unsafe {
             let mps = new_fn();
             if !mps.is_null() {
-                let limit_mb = match gui {
-                    true => ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB,
-                    false => ZBROWSER_WEBKIT_RAM_LIMIT_MB,
+                let (limit_mb, conservative, strict) = match gui {
+                    true => (
+                        ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB,
+                        ZBROWSER_WEBKIT_RAM_CONSERVATIVE_GUI,
+                        ZBROWSER_WEBKIT_RAM_STRICT_GUI,
+                    ),
+                    false => (
+                        ZBROWSER_WEBKIT_RAM_LIMIT_MB,
+                        ZBROWSER_WEBKIT_RAM_CONSERVATIVE_HEADLESS,
+                        ZBROWSER_WEBKIT_RAM_STRICT_HEADLESS,
+                    ),
                 };
                 set_limit(mps, limit_mb);
                 // WebKit asserts `conservative < strict` (default strict is 0.50), so raise strict FIRST!
                 if let Some(set_strict) = api.webkit_memory_pressure_settings_set_strict_threshold {
-                    set_strict(mps, 0.80);
+                    set_strict(mps, strict);
                 }
-                if let Some(set_cons) = api.webkit_memory_pressure_settings_set_conservative_threshold {
-                    set_cons(mps, 0.55);
+                if let Some(set_cons) =
+                    api.webkit_memory_pressure_settings_set_conservative_threshold
+                {
+                    set_cons(mps, conservative);
                 }
                 if let Some(set_kill) = api.webkit_memory_pressure_settings_set_kill_threshold {
                     set_kill(mps, 0.0);
+                }
+                if let Some(set_poll) = api.webkit_memory_pressure_settings_set_poll_interval {
+                    set_poll(mps, 2.0);
                 }
                 set_mgr(mps);
                 free_fn(mps);
@@ -2073,48 +2455,47 @@ fn apply_webkit_memory_pressure_diet(api: &WebKitApi, gui: bool) {
     }
 }
 
-/// Ensures virtual/Xvfb displays report a positive 96 DPI resolution so fonts and CSS
-/// layout metrics render accurately instead of collapsing on `-1.0` unset DPI screens.
-fn ensure_positive_screen_dpi(api: &WebKitApi) {
-    let Some(get_screen) = api.gdk_screen_get_default else {
+/// Locks GTK Xft DPI to exact 96 DPI in both headless and GUI modes so host GNOME/Wayland
+/// fractional text-scaling-factor (e.g. 1.1x) never shrinks CSS viewports (`1280x840 -> 1163x763`)
+/// or offsets CSS-vs-GDK click coordinates. Opt out via `ZENKO_WEBKIT_RESPECT_HOST_DPI=1`.
+fn lock_deterministic_screen_dpi(api: &WebKitApi, gui: bool) {
+    if gui && env_flag_enabled(ZBROWSER_WEBKIT_RESPECT_HOST_DPI_ENV) {
         return;
-    };
+    }
+    let pango_dpi = (ZBROWSER_WEBKIT_DEFAULT_DPI as c_int) * ZBROWSER_WEBKIT_DPI_PANGO_SCALE;
     unsafe {
-        let screen = get_screen();
-        let needs_dpi = match (screen.is_null(), api.gdk_screen_get_resolution) {
-            (false, Some(get_res)) => {
-                let cur = get_res(screen);
-                if cur <= 0.0 {
-                    if let Some(set_res) = api.gdk_screen_set_resolution {
-                        set_res(screen, ZBROWSER_WEBKIT_DEFAULT_DPI);
-                    }
-                    true
-                } else {
-                    false
-                }
+        if let Some(get_screen) = api.gdk_screen_get_default {
+            let screen = get_screen();
+            if !screen.is_null()
+                && let Some(set_res) = api.gdk_screen_set_resolution
+            {
+                set_res(screen, ZBROWSER_WEBKIT_DEFAULT_DPI);
             }
-            _ => true,
-        };
-        if needs_dpi
-            && let (Some(get_settings), Some(set_int)) =
-                (api.gtk_settings_get_default, api.g_object_set_int)
-        {
+        }
+        if let Some(get_settings) = api.gtk_settings_get_default {
             let gtk_settings = get_settings();
             if !gtk_settings.is_null() {
                 let prop = WebKitApi::cstring("gtk-xft-dpi");
-                let pango_dpi = (ZBROWSER_WEBKIT_DEFAULT_DPI as c_int) * 1024;
-                set_int(gtk_settings, prop.as_ptr(), pango_dpi, ptr::null());
+                if let Some(set_long) = api.gtk_settings_set_long_property {
+                    let origin = WebKitApi::cstring(zenko_core::ZBROWSER_APP_ID);
+                    set_long(
+                        gtk_settings,
+                        prop.as_ptr(),
+                        c_long::from(pango_dpi),
+                        origin.as_ptr(),
+                    );
+                } else if let Some(set_int) = api.g_object_set_int {
+                    set_int(gtk_settings, prop.as_ptr(), pango_dpi, ptr::null());
+                }
             }
         }
     }
 }
 
 pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
+    let webgl = env_flag_enabled(ZBROWSER_WEBKIT_ENABLE_WEBGL_ENV);
     let api = WebKitApi::load()?;
 
-    if cfg.gui {
-        crate::chrome::install_xdg_app_icon_and_desktop();
-    }
     if let Some(set_prg) = api.g_set_prgname {
         let c = WebKitApi::cstring(zenko_core::ZBROWSER_APP_ID);
         unsafe { set_prg(c.as_ptr()) };
@@ -2127,10 +2508,10 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
     let ok = unsafe { (api.gtk_init_check)(ptr::null_mut(), ptr::null_mut()) };
     if ok == 0 {
         return Err(
-            "GTK3 display initialization failed (ensure Xvfb is installed for headless mode or DISPLAY/WAYLAND_DISPLAY is active for GUI mode)".into(),
+            "GTK3 display initialization failed (ensure Wayland/X11 display is active or Xvfb is installed for displayless headless mode)".into(),
         );
     }
-    ensure_positive_screen_dpi(&api);
+    lock_deterministic_screen_dpi(&api, cfg.gui);
 
     let data_dir = cfg.profile_dir.join("webkit_data");
     let cache_dir = cfg.profile_dir.join("webkit_cache");
@@ -2145,7 +2526,17 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
     let v_cache = WebKitApi::cstring(&cache_dir.to_string_lossy());
     let v_cookies = WebKitApi::cstring(&cookies_path.to_string_lossy());
 
-    let (window, notebook, web_context, user_content, settings, chrome) = unsafe {
+    let (
+        window,
+        window_destroy_hid,
+        notebook,
+        web_context,
+        user_content,
+        settings,
+        filter_store,
+        filter_store_dir,
+        chrome,
+    ) = unsafe {
         apply_webkit_memory_pressure_diet(&api, cfg.gui);
         let wdm = (api.webkit_website_data_manager_new_2props)(
             k_data.as_ptr(),
@@ -2163,13 +2554,8 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
             );
         }
         let web_context = (api.webkit_web_context_new_with_website_data_manager)(wdm);
-        (api.webkit_web_context_set_cache_model)(
-            web_context,
-            match cfg.gui {
-                true => WEBKIT_CACHE_MODEL_WEB_BROWSER,
-                false => WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
-            },
-        );
+        // Zero BFCache / decoded-page retention across navigations in both modes.
+        (api.webkit_web_context_set_cache_model)(web_context, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER);
         let sig_dl = WebKitApi::cstring("download-started");
         (api.g_signal_connect_data)(
             web_context,
@@ -2181,76 +2567,25 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         );
         (api.g_object_unref)(wdm);
 
-        let user_content = (api.webkit_user_content_manager_new)();
-        let bridge_c = WebKitApi::cstring(ZBROWSER_BRIDGE_JS);
-        let script = (api.webkit_user_script_new)(
-            bridge_c.as_ptr(),
-            WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
-            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
-            ptr::null(),
-            ptr::null(),
-        );
-        (api.webkit_user_content_manager_add_script)(user_content, script);
-        (api.webkit_user_script_unref)(script);
+        let user_content = create_bridge_ucm(&api, ptr::null_mut());
+        let (filter_store, filter_store_dir) = match cfg.block_trackers {
+            true => create_filter_store(&api),
+            false => (ptr::null_mut(), None),
+        };
 
         let settings = (api.webkit_settings_new)();
         (api.g_object_ref_sink)(settings);
-        if cfg.block_images && !cfg.gui {
-            (api.webkit_settings_set_auto_load_images)(settings, 0);
-        }
-        if let Some(set_media) = api.webkit_settings_set_enable_media {
-            set_media(settings, 1);
-        }
-        if let Some(set_ms) = api.webkit_settings_set_enable_mediasource {
-            set_ms(settings, 1);
-        }
-        if let Some(set_inline) = api.webkit_settings_set_media_playback_allows_inline {
-            set_inline(settings, 1);
-        }
-        if let Some(set_gesture) = api.webkit_settings_set_media_playback_requires_user_gesture {
-            set_gesture(settings, 0);
-        }
-        if let Some(set_gl) = api.webkit_settings_set_enable_webgl {
-            set_gl(settings, 1);
-        }
-        if let Some(set_wa) = api.webkit_settings_set_enable_webaudio {
-            set_wa(settings, 1);
-        }
-        if let Some(set_em) = api.webkit_settings_set_enable_encrypted_media {
-            set_em(settings, 1);
-        }
-        if let Some(set_smooth) = api.webkit_settings_set_enable_smooth_scrolling {
-            set_smooth(settings, 1);
-        }
-        if let Some(set_ua) = api.webkit_settings_set_user_agent {
-            let ua_c = WebKitApi::cstring(ZBROWSER_WEBKIT_DEFAULT_USER_AGENT);
-            set_ua(settings, ua_c.as_ptr());
-        }
-        if cfg.gui
-            && let Some(set_dev) = api.webkit_settings_set_enable_developer_extras
-        {
-            set_dev(settings, 1);
-        }
+        apply_webkit_settings(&api, settings, cfg.gui, webgl, cfg.block_images);
 
-        let window = (api.gtk_window_new)(GTK_WINDOW_TOPLEVEL);
-        let title_c = WebKitApi::cstring("Zenko Browser");
-        (api.gtk_window_set_title)(window, title_c.as_ptr());
-        (api.gtk_window_set_default_size)(window, cfg.width.max(320), cfg.height.max(320));
-        (api.gtk_window_resize)(window, cfg.width.max(320), cfg.height.max(320));
-        let chrome = if cfg.gui {
-            if cfg.no_focus_steal {
-                (api.gtk_window_set_focus_on_map)(window, 0);
-            }
-            attach_minimal_chrome(
-                &api,
-                window,
-                &cfg.theme,
-                send_json_event,
-                on_chrome_nav_action,
-            )
-        } else {
-            ChromeHandles::default()
-        };
+        let (window, chrome, window_destroy_hid) = create_container_window(
+            &api,
+            cfg.gui,
+            cfg.width,
+            cfg.height,
+            cfg.no_focus_steal,
+            false,
+            &cfg.theme,
+        );
 
         let notebook = (api.gtk_notebook_new)();
         set_widget_name(&api, notebook, "zenko-notebook");
@@ -2259,34 +2594,45 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         if let Some(scroll_fn) = api.gtk_notebook_set_scrollable {
             scroll_fn(notebook, 1);
         }
+        if let Some(set_req) = api.gtk_widget_set_size_request {
+            set_req(notebook, cfg.width.max(320), cfg.height.max(320));
+        }
         (api.gtk_container_add)(window, notebook);
 
-        let sig_destroy = WebKitApi::cstring("destroy");
-        (api.g_signal_connect_data)(
+        (
             window,
-            sig_destroy.as_ptr(),
-            on_window_destroy as *const c_void,
-            api.gtk_main_quit as *mut c_void,
-            ptr::null(),
-            0,
-        );
-
-        (window, notebook, web_context, user_content, settings, chrome)
+            window_destroy_hid,
+            notebook,
+            web_context,
+            user_content,
+            settings,
+            filter_store,
+            filter_store_dir,
+            chrome,
+        )
     };
 
     let mut state = EngineState {
         api,
         gui: cfg.gui,
+        webgl,
+        block_images: cfg.block_images,
+        block_trackers: cfg.block_trackers,
         mute_audio: cfg.mute_audio,
+        no_focus_steal: cfg.no_focus_steal,
         viewport_width: cfg.width.max(320),
         viewport_height: cfg.height.max(320),
         web_process_crash_count: 0,
         downloads_dir: cfg.downloads_dir,
         window,
+        window_destroy_hid,
         notebook,
         web_context,
         user_content,
         settings,
+        filter_store,
+        filter_store_dir,
+        compiled_filter: ptr::null_mut(),
         chrome,
         theme: cfg.theme,
         overlay_config_json: None,
@@ -2298,12 +2644,27 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         pending_dialog: None,
         downloads: Vec::new(),
     };
-    state.create_tab(None);
+    state.create_tab(None, false);
     unsafe { (api.gtk_widget_show_all)(state.window) };
+    if let Some(view) = state.active_view() {
+        apply_webkit_focus_state(&api, state.window, view, true);
+    }
 
+    let start_filter_store = match state.block_trackers {
+        true => state.filter_store,
+        false => ptr::null_mut(),
+    };
     ENGINE.with(|cell| {
         *cell.borrow_mut() = Some(state);
     });
+    if !start_filter_store.is_null() {
+        compile_tracker_filter_async(
+            &api,
+            start_filter_store,
+            on_tracker_filter_compiled,
+            ptr::null_mut(),
+        );
+    }
 
     let idle_fn = api.g_idle_add;
     std::thread::spawn(move || {
@@ -2334,6 +2695,8 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         "ready": true,
         "backend": zenko_core::ZBROWSER_BACKEND_ID_WEBKIT,
         "gui": cfg.gui,
+        "offscreen": !cfg.gui && api.gtk_offscreen_window_new.is_some(),
+        "block_trackers": cfg.block_trackers,
     }));
 
     unsafe { (api.gtk_main)() };
@@ -2348,6 +2711,25 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
                     if let Some(unref_fn) = st.api.webkit_script_dialog_unref {
                         unref_fn(dlg.ptr);
                     }
+                }
+                for tab in st.tabs.drain(..) {
+                    if !tab.ephemeral_ucm.is_null() {
+                        (st.api.g_object_unref)(tab.ephemeral_ucm);
+                    }
+                    if !tab.ephemeral_context.is_null() {
+                        (st.api.g_object_unref)(tab.ephemeral_context);
+                    }
+                }
+                if !st.compiled_filter.is_null()
+                    && let Some(unref_f) = st.api.webkit_user_content_filter_unref
+                {
+                    unref_f(st.compiled_filter);
+                }
+                if !st.filter_store.is_null() {
+                    (st.api.g_object_unref)(st.filter_store);
+                }
+                if let Some(ref dir) = st.filter_store_dir {
+                    let _ = std::fs::remove_dir_all(dir);
                 }
                 if !st.chrome.css_provider.is_null() {
                     (st.api.g_object_unref)(st.chrome.css_provider);

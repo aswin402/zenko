@@ -127,6 +127,17 @@ pub trait BrowserBackend: Send + Sync {
     async fn set_overlay(&mut self, _overlay: &Value) -> Result<()> {
         Ok(())
     }
+
+    /// Switches between Headless and GUI in-place when supported without restarting the process.
+    /// Returns `Ok(true)` if switched in-place, or `Ok(false)` to trigger a relaunch handoff.
+    async fn set_window_mode(
+        &mut self,
+        _mode: BrowserDisplayMode,
+        _mute_audio: bool,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
     async fn capture_png(&mut self, full_page: bool) -> Result<Vec<u8>>;
 
     async fn print_pdf(&mut self) -> Result<Vec<u8>> {

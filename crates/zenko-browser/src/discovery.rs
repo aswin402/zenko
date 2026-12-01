@@ -15,9 +15,20 @@ use zenko_core::{
     ZBROWSER_FIREFOX_MACOS_PATHS, ZBROWSER_HELIUM_BINARIES, ZBROWSER_HELIUM_MACOS_PATHS,
     ZBROWSER_LIGHTPANDA_BINARIES, ZBROWSER_MOLI_BINARIES, ZBROWSER_OBSCURA_BINARIES,
     ZBROWSER_PLAYWRIGHT_CACHE_REL, ZBROWSER_SAFARI_MACOS_PATHS, ZBROWSER_VIVALDI_BINARIES,
-    ZBROWSER_VIVALDI_MACOS_PATHS, ZBROWSER_WEBKIT_SIDECAR_BINARY, ZBROWSER_WEBKIT_SO_CANDIDATES,
+    ZBROWSER_VIVALDI_MACOS_PATHS, ZBROWSER_WAYLAND_SOCKET_CANDIDATES,
+    ZBROWSER_WEBKIT_SIDECAR_BINARY, ZBROWSER_WEBKIT_SO_CANDIDATES, ZBROWSER_X11_DISPLAY_CANDIDATES,
     ZBROWSER_XVFB_BINARY, expand_tilde,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesktopDisplayTarget {
+    /// Active desktop display is already reachable via inherited `WAYLAND_DISPLAY` or `DISPLAY`.
+    Inherited,
+    /// Reachable Wayland socket discovered on disk when the process lacked display env vars.
+    Wayland(String),
+    /// Reachable X11 display discovered on disk when the process lacked display env vars.
+    X11(String),
+}
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredBrowser {
@@ -283,6 +294,117 @@ pub fn discover_safari_binary() -> Option<PathBuf> {
         .find(|p| is_executable_file(p))
 }
 
+#[cfg(target_os = "linux")]
+fn linux_runtime_dir() -> Option<PathBuf> {
+    if let Ok(v) = std::env::var("XDG_RUNTIME_DIR")
+        && !v.trim().is_empty()
+    {
+        return Some(PathBuf::from(v));
+    }
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let uid = status.lines().find_map(|line| {
+        let rest = line.strip_prefix("Uid:")?;
+        rest.split_whitespace().next()?.parse::<u32>().ok()
+    })?;
+    Some(PathBuf::from(format!("/run/user/{uid}")))
+}
+
+fn wayland_socket_reachable(sock: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let p = Path::new(sock);
+        if p.is_absolute() {
+            return p.exists();
+        }
+        linux_runtime_dir().is_some_and(|dir| dir.join(sock).exists())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        !sock.is_empty()
+    }
+}
+
+fn x11_display_reachable(disp: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        match disp.strip_prefix(':') {
+            Some(rest) => {
+                let num = rest.split('.').next().unwrap_or("");
+                !num.is_empty() && PathBuf::from(format!("/tmp/.X11-unix/X{num}")).exists()
+            }
+            None => !disp.trim().is_empty(),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        !disp.is_empty()
+    }
+}
+
+/// Detects whether a reachable desktop display (Wayland or X11) exists on the host, either
+/// inherited via environment variables or discoverable on Linux runtime socket paths.
+pub fn detect_desktop_display() -> Option<DesktopDisplayTarget> {
+    let has_wayland = std::env::var("WAYLAND_DISPLAY")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty() && wayland_socket_reachable(v.trim()));
+    if has_wayland {
+        return Some(DesktopDisplayTarget::Inherited);
+    }
+    let has_x11 = std::env::var("DISPLAY")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty() && x11_display_reachable(v.trim()));
+    if has_x11 {
+        return Some(DesktopDisplayTarget::Inherited);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(runtime_dir) = linux_runtime_dir() {
+            for sock in ZBROWSER_WAYLAND_SOCKET_CANDIDATES {
+                if runtime_dir.join(sock).exists() {
+                    return Some(DesktopDisplayTarget::Wayland((*sock).to_string()));
+                }
+            }
+        }
+        for num in ZBROWSER_X11_DISPLAY_CANDIDATES {
+            if PathBuf::from(format!("/tmp/.X11-unix/X{num}")).exists() {
+                return Some(DesktopDisplayTarget::X11(format!(":{num}")));
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Detects a reachable X11 or XWayland display (`DISPLAY` env var or `/tmp/.X11-unix/X*`).
+/// On Wayland desktops with XWayland (`:0`), running `zenko-webkit` with `GDK_BACKEND=x11`
+/// enables crash-free `GtkOffscreenWindow` headless rendering (zero `Xvfb`) AND instant
+/// in-place `Headless <-> GUI` reparenting on WebKit2GTK 2.52+.
+pub fn detect_x11_display() -> Option<String> {
+    if let Ok(v) = std::env::var("DISPLAY") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() && x11_display_reachable(trimmed) {
+            return Some(trimmed.to_string());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for num in ZBROWSER_X11_DISPLAY_CANDIDATES {
+            if PathBuf::from(format!("/tmp/.X11-unix/X{num}")).exists() {
+                return Some(format!(":{num}"));
+            }
+        }
+    }
+    None
+}
+
+/// Returns `true` when an active desktop Wayland or X11 display is reachable.
+pub fn has_desktop_display() -> bool {
+    detect_desktop_display().is_some()
+}
+
 /// Returns `true` when Zenko's native `zenko-webkit` browser is ready for the requested display mode.
 pub fn is_webkit_ready(mode: BrowserDisplayMode) -> bool {
     if discover_webkit_sidecar().is_none() || !is_webkit_lib_installed() {
@@ -290,7 +412,9 @@ pub fn is_webkit_ready(mode: BrowserDisplayMode) -> bool {
     }
     match mode {
         BrowserDisplayMode::Gui => true,
-        BrowserDisplayMode::Headless => discover_xvfb_binary().is_some(),
+        BrowserDisplayMode::Headless => {
+            detect_x11_display().is_some() || discover_xvfb_binary().is_some()
+        }
         BrowserDisplayMode::Attach => false,
     }
 }

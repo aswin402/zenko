@@ -6,12 +6,15 @@
 //! and live Zenko theme-matched minimal window chrome.
 
 use crate::backend::{BrowserBackend, LaunchSpec};
-use crate::discovery::{discover_webkit_sidecar, discover_xvfb_binary};
+use crate::discovery::{
+    DesktopDisplayTarget, detect_desktop_display, detect_x11_display, discover_webkit_sidecar,
+    discover_xvfb_binary,
+};
 use async_trait::async_trait;
 use base64::Engine;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,8 +26,9 @@ use zenko_core::{
     BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserEmulateSpec,
     BrowserFrameInfo, BrowserRouteRule, BrowserTabInfo, BrowserThemeColors,
     HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result, ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_MAX_TABS,
-    ZBROWSER_WAYLAND_SOCKET_CANDIDATES, ZBROWSER_WEBKIT_GUI_ENV, ZBROWSER_WEBKIT_RAM_DIET_ENV,
-    ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS, ZBROWSER_X11_DISPLAY_CANDIDATES, ZenkoError,
+    ZBROWSER_UPLOAD_MAX_FILE_BYTES, ZBROWSER_UPLOAD_MIME_TYPES, ZBROWSER_WEBKIT_GUI_ENV,
+    ZBROWSER_WEBKIT_RAM_DIET_ENV, ZBROWSER_WEBKIT_RESPECT_HOST_DPI_ENV,
+    ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS, ZenkoError,
 };
 
 struct SidecarRpc {
@@ -91,6 +95,7 @@ pub struct WebKitBackend {
     rpc: SidecarRpc,
     child: Option<Child>,
     xvfb: Option<Child>,
+    using_xvfb: bool,
     routes: Vec<BrowserRouteRule>,
     human_takeover: Arc<AtomicBool>,
 }
@@ -111,15 +116,26 @@ impl WebKitBackend {
         std::fs::create_dir_all(&spec.profile_dir)?;
         std::fs::create_dir_all(&spec.downloads_dir)?;
 
-        let (xvfb, virtual_display) = match spec.mode {
-            BrowserDisplayMode::Headless => {
+        // Offscreen-first X11/XWayland routing:
+        // - When an X11 or XWayland display is reachable (`:0`, etc.), run BOTH Headless
+        //   (`GtkOffscreenWindow`, zero Xvfb overhead) and GUI (`GtkWindow`) on `GDK_BACKEND=x11`
+        //   so WebKit2GTK 2.52+ never hits Wayland `GdkOffscreenWindow` GL aborts AND supports
+        //   instant zero-state-loss in-place `show`/`hide` reparenting.
+        // - On pure-Wayland (no XWayland) or displayless servers/CI, Headless falls back cleanly
+        //   to private `Xvfb` (`LIBGL_ALWAYS_SOFTWARE=1`), while GUI uses native Wayland.
+        let x11_display = detect_x11_display();
+        let (xvfb, x11_target, wayland_fallback) = match (spec.mode, x11_display) {
+            (BrowserDisplayMode::Headless, Some(disp)) => (None, Some(disp), None),
+            (BrowserDisplayMode::Headless, None) => {
                 let (proc, disp) =
                     spawn_xvfb(spec.viewport_width, spec.viewport_height).await?;
-                (Some(proc), Some(disp))
+                (Some(proc), Some(disp), None)
             }
-            BrowserDisplayMode::Gui => (None, None),
-            BrowserDisplayMode::Attach => unreachable!(),
+            (BrowserDisplayMode::Gui, Some(disp)) => (None, Some(disp), None),
+            (BrowserDisplayMode::Gui, None) => (None, None, detect_desktop_display()),
+            (BrowserDisplayMode::Attach, _) => unreachable!(),
         };
+        let using_xvfb = xvfb.is_some();
 
         let mut cmd = Command::new(&sidecar_path);
         cmd.stdin(Stdio::piped())
@@ -147,16 +163,24 @@ impl WebKitBackend {
         if spec.block_images && spec.mode == BrowserDisplayMode::Headless {
             cmd.arg("--block-images");
         }
+        if spec.block_trackers {
+            cmd.arg("--block-trackers");
+        }
         if spec.mute_audio {
             cmd.arg("--mute-audio");
         }
         if spec.no_focus_steal {
             cmd.arg("--no-focus-steal");
         }
-        // Clear legacy software-compositing overrides that trigger SIGSEGV (-11) on WebKit2GTK 2.52+.
+
+        // Explicitly strip legacy compositing-disable overrides that cause SIGSEGV (-11)
+        // inside WebKit2GTK 2.52+ on composited sites (e.g. YouTube).
         cmd.env_remove("WEBKIT_DISABLE_DMABUF_RENDERER");
         cmd.env_remove("WEBKIT_DISABLE_COMPOSITING_MODE");
         cmd.env_remove("GDK_GL");
+
+        let respect_host_dpi = std::env::var(ZBROWSER_WEBKIT_RESPECT_HOST_DPI_ENV)
+            .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
 
         let env_table = match spec.mode {
             BrowserDisplayMode::Gui => ZBROWSER_WEBKIT_GUI_ENV,
@@ -165,7 +189,11 @@ impl WebKitBackend {
             }
         };
         for &(k, v) in env_table {
-            cmd.env(k, v);
+            let skip_dpi_key =
+                respect_host_dpi && matches!(k, "GDK_SCALE" | "GDK_DPI_SCALE");
+            if !skip_dpi_key {
+                cmd.env(k, v);
+            }
         }
 
         if let Some(proxy) = spec
@@ -179,30 +207,24 @@ impl WebKitBackend {
             cmd.env("all_proxy", proxy);
         }
 
-        match virtual_display {
-            Some(ref disp) => {
-                // Headless Xvfb uses Mesa software GL (`LIBGL_ALWAYS_SOFTWARE=1` from `ZBROWSER_WEBKIT_RAM_DIET_ENV`)
-                // so WebKit2GTK 2.52's compositor runs reliably with full video/PNG/click support.
+        match (x11_target, wayland_fallback) {
+            (Some(disp), _) => {
                 cmd.env("DISPLAY", disp);
                 cmd.env_remove("WAYLAND_DISPLAY");
                 cmd.env("GDK_BACKEND", "x11");
-            }
-            None => {
-                // In GUI mode, auto-discover the active Wayland or X11 socket if the daemon
-                // was started without desktop display variables in its environment.
-                if let Some((kind, target)) = discover_missing_gui_display() {
-                    match kind {
-                        "wayland" => {
-                            cmd.env("WAYLAND_DISPLAY", target);
-                        }
-                        "x11" => {
-                            cmd.env_remove("WAYLAND_DISPLAY");
-                            cmd.env("DISPLAY", target);
-                        }
-                        _ => {}
-                    }
+                if using_xvfb {
+                    cmd.env("LIBGL_ALWAYS_SOFTWARE", "1");
                 }
             }
+            (None, Some(DesktopDisplayTarget::Wayland(sock))) => {
+                cmd.env("WAYLAND_DISPLAY", sock);
+            }
+            (None, Some(DesktopDisplayTarget::X11(disp))) => {
+                cmd.env_remove("WAYLAND_DISPLAY");
+                cmd.env("DISPLAY", disp);
+                cmd.env("GDK_BACKEND", "x11");
+            }
+            (None, Some(DesktopDisplayTarget::Inherited) | None) => {}
         }
 
         let mut child = cmd.spawn().map_err(|e| {
@@ -363,6 +385,7 @@ impl WebKitBackend {
             },
             child: Some(child),
             xvfb,
+            using_xvfb,
             routes: Vec::new(),
             human_takeover,
         })
@@ -386,87 +409,17 @@ impl WebKitBackend {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn linux_runtime_dir() -> Option<PathBuf> {
-    if let Ok(v) = std::env::var("XDG_RUNTIME_DIR")
-        && !v.trim().is_empty()
-    {
-        return Some(PathBuf::from(v));
-    }
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let uid = status.lines().find_map(|line| {
-        let rest = line.strip_prefix("Uid:")?;
-        rest.split_whitespace().next()?.parse::<u32>().ok()
-    })?;
-    Some(PathBuf::from(format!("/run/user/{uid}")))
-}
-
-fn wayland_socket_reachable(sock: &str) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        let p = std::path::Path::new(sock);
-        if p.is_absolute() {
-            return p.exists();
-        }
-        linux_runtime_dir().is_some_and(|dir| dir.join(sock).exists())
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        !sock.is_empty()
-    }
-}
-
-fn x11_display_reachable(disp: &str) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        match disp.strip_prefix(':') {
-            Some(rest) => {
-                let num = rest.split('.').next().unwrap_or("");
-                !num.is_empty() && PathBuf::from(format!("/tmp/.X11-unix/X{num}")).exists()
-            }
-            None => !disp.trim().is_empty(),
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        !disp.is_empty()
-    }
-}
-
-/// Discovers a reachable Linux desktop Wayland or X11 socket when `zenko web` runs
-/// in a daemon environment where `WAYLAND_DISPLAY` / `DISPLAY` were not inherited.
-fn discover_missing_gui_display() -> Option<(&'static str, String)> {
-    let has_wayland = std::env::var("WAYLAND_DISPLAY")
-        .ok()
-        .is_some_and(|v| !v.trim().is_empty() && wayland_socket_reachable(v.trim()));
-    if has_wayland {
-        return None;
-    }
-    let has_x11 = std::env::var("DISPLAY")
-        .ok()
-        .is_some_and(|v| !v.trim().is_empty() && x11_display_reachable(v.trim()));
-    if has_x11 {
-        return None;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(runtime_dir) = linux_runtime_dir() {
-            for sock in ZBROWSER_WAYLAND_SOCKET_CANDIDATES {
-                if runtime_dir.join(sock).exists() {
-                    return Some(("wayland", (*sock).to_string()));
-                }
-            }
-        }
-        for num in ZBROWSER_X11_DISPLAY_CANDIDATES {
-            if PathBuf::from(format!("/tmp/.X11-unix/X{num}")).exists() {
-                return Some(("x11", format!(":{num}")));
-            }
-        }
-        None
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
+/// Resolves an upload file's MIME type via O(log K) binary search over the centralized
+/// sorted `ZBROWSER_UPLOAD_MIME_TYPES` table (zero hardcoding / zero regex).
+pub(crate) fn infer_upload_mime(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ZBROWSER_UPLOAD_MIME_TYPES.binary_search_by_key(&ext.as_str(), |&(k, _)| k) {
+        Ok(idx) => ZBROWSER_UPLOAD_MIME_TYPES[idx].1,
+        Err(_) => "application/octet-stream",
     }
 }
 
@@ -644,6 +597,54 @@ impl BrowserBackend for WebKitBackend {
                 .unwrap_or(url)
                 .to_string(),
             active: true,
+            ..BrowserTabInfo::default()
+        })
+    }
+
+    async fn open_isolated_tab(&mut self, url: &str, space: &str) -> Result<BrowserTabInfo> {
+        let existing = self.list_tabs().await?;
+        if existing.len() >= ZBROWSER_MAX_TABS {
+            return Err(ZenkoError::Tool(format!(
+                "maximum tab limit ({ZBROWSER_MAX_TABS}) reached; close a tab first"
+            )));
+        }
+        let val = self
+            .rpc
+            .call(
+                "open_isolated_tab",
+                json!({"url": url, "space": space, "timeout_secs": 25, "isolated": true}),
+                30,
+            )
+            .await?;
+        if !self.routes.is_empty() {
+            self.sync_routes_to_page().await;
+        }
+        Ok(BrowserTabInfo {
+            id: val
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("wk-iso-tab")
+                .to_string(),
+            index: val
+                .get("index")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(existing.len()),
+            title: val
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            url: val
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or(url)
+                .to_string(),
+            active: true,
+            isolated: val
+                .get("isolated")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
             ..BrowserTabInfo::default()
         })
     }
@@ -864,6 +865,82 @@ impl BrowserBackend for WebKitBackend {
             );
         }
         let _ = self.rpc.call("set_overlay", payload, 5).await;
+        Ok(())
+    }
+
+    async fn set_window_mode(
+        &mut self,
+        mode: BrowserDisplayMode,
+        mute_audio: bool,
+    ) -> Result<bool> {
+        if mode == BrowserDisplayMode::Attach || self.using_xvfb {
+            return Ok(false);
+        }
+        if self.mode == mode {
+            return Ok(true);
+        }
+        let res = self
+            .rpc
+            .call(
+                "set_window_mode",
+                json!({
+                    "gui": mode == BrowserDisplayMode::Gui,
+                    "steal_focus": false,
+                    "mute_audio": mute_audio,
+                }),
+                10,
+            )
+            .await?;
+        let switched = res.get("ok").and_then(Value::as_bool).unwrap_or(true);
+        if switched {
+            self.mode = mode;
+        }
+        Ok(switched)
+    }
+
+    async fn upload_files(&mut self, selector: &str, paths: &[String]) -> Result<()> {
+        let mut specs = Vec::with_capacity(paths.len());
+        for raw_path in paths {
+            let p = Path::new(raw_path);
+            let meta = std::fs::metadata(p).map_err(|e| {
+                ZenkoError::Tool(format!("cannot read upload file `{}`: {e}", p.display()))
+            })?;
+            if meta.len() > ZBROWSER_UPLOAD_MAX_FILE_BYTES as u64 {
+                return Err(ZenkoError::Tool(format!(
+                    "upload file `{}` exceeds {} MB WebKit upload cap",
+                    p.display(),
+                    ZBROWSER_UPLOAD_MAX_FILE_BYTES / (1024 * 1024)
+                )));
+            }
+            let bytes = std::fs::read(p).map_err(|e| {
+                ZenkoError::Tool(format!("failed reading upload file `{}`: {e}", p.display()))
+            })?;
+            let filename = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("upload.bin")
+                .to_string();
+            let mime = infer_upload_mime(p);
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            specs.push(json!({
+                "name": filename,
+                "mime": mime,
+                "data_base64": b64,
+            }));
+        }
+        let expr = format!(
+            "window.__zbrowser.setFileInputFiles({}, {})",
+            serde_json::to_string(selector)?,
+            serde_json::to_string(&specs)?,
+        );
+        let res = self.eval_bridge(&expr, 15).await?;
+        if res.get("ok").and_then(Value::as_bool) != Some(true) {
+            let err = res
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("failed to attach files to `<input type=\"file\">`");
+            return Err(ZenkoError::Tool(err.to_string()));
+        }
         Ok(())
     }
 
