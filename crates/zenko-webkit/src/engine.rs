@@ -10,9 +10,9 @@ use crate::chrome::{
     update_header_title,
 };
 use crate::ffi::{
-    CAIRO_STATUS_SUCCESS, G_SOURCE_REMOVE, GBoolean, GDK_2BUTTON_PRESS, GDK_BUTTON_PRESS,
-    GDK_BUTTON_RELEASE, GDK_BUTTON1_MASK, GDK_BUTTON2_MASK, GDK_BUTTON3_MASK, GDK_KEY_PRESS,
-    GDK_KEY_RELEASE, GDK_MOTION_NOTIFY, GError, GTK_WINDOW_TOPLEVEL, GdkEventButton,
+    CAIRO_FORMAT_ARGB32, CAIRO_STATUS_SUCCESS, G_SOURCE_REMOVE, GBoolean, GDK_2BUTTON_PRESS,
+    GDK_BUTTON_PRESS, GDK_BUTTON_RELEASE, GDK_BUTTON1_MASK, GDK_BUTTON2_MASK, GDK_BUTTON3_MASK,
+    GDK_KEY_PRESS, GDK_KEY_RELEASE, GDK_MOTION_NOTIFY, GError, GTK_WINDOW_TOPLEVEL, GdkEventButton,
     GdkEventMotion, GdkRGBA, GtkAllocation, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
     WEBKIT_CACHE_MODEL_WEB_BROWSER, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_LOAD_FINISHED,
     WEBKIT_SCRIPT_DIALOG_ALERT, WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM,
@@ -34,8 +34,10 @@ use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use zenko_core::{
-    BrowserThemeColors, ZBROWSER_BRIDGE_VERSION, ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB,
-    ZBROWSER_WEBKIT_RAM_LIMIT_MB, parse_hex_rgb,
+    BrowserThemeColors, ZBROWSER_BRIDGE_VERSION, ZBROWSER_WEBKIT_DEFAULT_DPI,
+    ZBROWSER_WEBKIT_DEFAULT_USER_AGENT, ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB,
+    ZBROWSER_WEBKIT_MAX_AUTO_RELOAD_ON_CRASH, ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES,
+    ZBROWSER_WEBKIT_NAV_SETTLE_MS, ZBROWSER_WEBKIT_RAM_LIMIT_MB, parse_hex_rgb,
 };
 
 const ZBROWSER_BRIDGE_JS: &str = include_str!("../../zenko-browser/src/bridge.js");
@@ -47,6 +49,7 @@ pub struct SidecarLaunchConfig {
     pub width: i32,
     pub height: i32,
     pub block_images: bool,
+    pub mute_audio: bool,
     pub no_focus_steal: bool,
     pub theme: BrowserThemeColors,
 }
@@ -76,6 +79,10 @@ struct TrackedDownload {
 struct EngineState {
     api: WebKitApi,
     gui: bool,
+    mute_audio: bool,
+    viewport_width: i32,
+    viewport_height: i32,
+    web_process_crash_count: u8,
     downloads_dir: PathBuf,
     window: *mut c_void,
     notebook: *mut c_void,
@@ -207,9 +214,11 @@ fn fire_and_forget_js(api: WebKitApi, view: *mut c_void, expr: &str) {
     }
 }
 
-/// Emits a structured NDJSON event when a WebKit renderer subprocess crashes or OOMs.
+/// Emits a structured NDJSON event when a WebKit renderer subprocess crashes or OOMs,
+/// and triggers a bounded automatic reload when an HTTP(S) tab was active so the view
+/// recovers instead of remaining dead on a blank backing store.
 extern "C" fn on_web_process_terminated(
-    _view: *mut c_void,
+    view: *mut c_void,
     reason: c_int,
     _user: *mut c_void,
 ) {
@@ -219,15 +228,36 @@ extern "C" fn on_web_process_terminated(
         2 => "terminated_by_api",
         _ => "unknown",
     };
+    let mut reloaded = false;
+    let mut url = String::new();
+    ENGINE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(state) = borrow.as_mut() else {
+            return;
+        };
+        url = unsafe { WebKitApi::cstr_to_string((state.api.webkit_web_view_get_uri)(view)) };
+        let recoverable_url = url.starts_with("http://") || url.starts_with("https://");
+        if reason != 2
+            && recoverable_url
+            && state.web_process_crash_count < ZBROWSER_WEBKIT_MAX_AUTO_RELOAD_ON_CRASH
+        {
+            state.web_process_crash_count = state.web_process_crash_count.saturating_add(1);
+            unsafe { (state.api.webkit_web_view_reload)(view) };
+            reloaded = true;
+        }
+    });
     send_json_line(&json!({
         "event": "web_process_terminated",
         "reason": reason_str,
         "code": reason,
+        "url": url,
+        "auto_reloaded": reloaded,
     }));
 }
 
 /// Automatically re-applies the active Border Beam / Aura + Bibata Cursor + Floating Menu
-/// whenever any document finishes loading in GUI mode so overlays never vanish on navigation.
+/// whenever any document finishes loading in GUI mode so overlays never vanish on navigation,
+/// and resets the WebProcess crash recovery counter on clean page load completion.
 extern "C" fn on_view_load_overlay_sync(
     view: *mut c_void,
     load_event: c_int,
@@ -237,10 +267,11 @@ extern "C" fn on_view_load_overlay_sync(
         return;
     }
     ENGINE.with(|cell| {
-        let borrow = cell.borrow();
-        let Some(state) = borrow.as_ref() else {
+        let mut borrow = cell.borrow_mut();
+        let Some(state) = borrow.as_mut() else {
             return;
         };
+        state.web_process_crash_count = 0;
         if !state.gui {
             return;
         }
@@ -573,6 +604,9 @@ impl EngineState {
             idx.max(0) as usize
         };
         apply_webview_background(&self.api, view, &self.theme);
+        if let Some(set_muted) = self.api.webkit_web_view_set_is_muted {
+            unsafe { set_muted(view, i32::from(self.mute_audio)) };
+        }
         let sig_title = WebKitApi::cstring("notify::title");
         let sig_dialog = WebKitApi::cstring("script-dialog");
         let sig_load = WebKitApi::cstring("load-changed");
@@ -988,6 +1022,8 @@ struct NavWaiter {
     view: *mut c_void,
     tab_id: Option<String>,
     tab_index: Option<usize>,
+    timeout_secs: u64,
+    redirect_retries: u8,
     require_started: bool,
     saw_started: bool,
     changed_hid: c_ulong,
@@ -1026,7 +1062,11 @@ impl NavWaiter {
         let api = waiter_rc.borrow().api;
         let boxed = Box::new(waiter_rc);
         unsafe {
-            (api.g_timeout_add)(200, on_nav_settle_done, Box::into_raw(boxed) as *mut c_void);
+            (api.g_timeout_add)(
+                ZBROWSER_WEBKIT_NAV_SETTLE_MS,
+                on_nav_settle_done,
+                Box::into_raw(boxed) as *mut c_void,
+            );
         }
     }
 
@@ -1046,10 +1086,34 @@ impl NavWaiter {
 
 extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
     let waiter_rc = unsafe { *Box::from_raw(user_data as *mut Rc<RefCell<NavWaiter>>) };
-    let (api, req_id, view, tab_id, tab_index) = {
+    let (api, req_id, view, tab_id, tab_index, timeout_secs, redirect_retries) = {
         let w = waiter_rc.borrow();
-        (w.api, w.req_id, w.view, w.tab_id.clone(), w.tab_index)
+        (
+            w.api,
+            w.req_id,
+            w.view,
+            w.tab_id.clone(),
+            w.tab_index,
+            w.timeout_secs,
+            w.redirect_retries,
+        )
     };
+    // Client-side or HTTP redirect started during settle window (e.g. YouTube `&themeRefresh=1`):
+    // wait for the redirected document to finish loading before returning refs/URL.
+    let still_loading = unsafe { (api.webkit_web_view_is_loading)(view) != 0 };
+    if still_loading && redirect_retries < ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES {
+        attach_load_waiter_inner(
+            api,
+            req_id,
+            view,
+            timeout_secs.clamp(4, 12),
+            tab_id,
+            tab_index,
+            false,
+            redirect_retries.saturating_add(1),
+        );
+        return G_SOURCE_REMOVE;
+    }
     let url = unsafe { WebKitApi::cstr_to_string((api.webkit_web_view_get_uri)(view)) };
     let title = unsafe { WebKitApi::cstr_to_string((api.webkit_web_view_get_title)(view)) };
     ENGINE.with(|cell| {
@@ -1138,12 +1202,37 @@ fn attach_load_waiter(
     tab_index: Option<usize>,
     require_started: bool,
 ) {
+    attach_load_waiter_inner(
+        api,
+        req_id,
+        view,
+        timeout_secs,
+        tab_id,
+        tab_index,
+        require_started,
+        0,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attach_load_waiter_inner(
+    api: WebKitApi,
+    req_id: u64,
+    view: *mut c_void,
+    timeout_secs: u64,
+    tab_id: Option<String>,
+    tab_index: Option<usize>,
+    require_started: bool,
+    redirect_retries: u8,
+) {
     let waiter = Rc::new(RefCell::new(NavWaiter {
         api,
         req_id,
         view,
         tab_id,
         tab_index,
+        timeout_secs,
+        redirect_retries,
         require_started,
         saw_started: false,
         changed_hid: 0,
@@ -1270,6 +1359,34 @@ struct SnapshotContext {
     api: WebKitApi,
     req_id: u64,
     format: SnapshotOutput,
+    width: i32,
+    height: i32,
+}
+
+fn fallback_widget_surface(api: &WebKitApi, view: *mut c_void, width: i32, height: i32) -> *mut c_void {
+    let (Some(create_img), Some(cr_new), Some(draw_fn), Some(cr_destroy)) = (
+        api.cairo_image_surface_create,
+        api.cairo_create,
+        api.gtk_widget_draw,
+        api.cairo_destroy,
+    ) else {
+        return ptr::null_mut();
+    };
+    unsafe {
+        let surf = create_img(CAIRO_FORMAT_ARGB32, width.max(320), height.max(320));
+        if surf.is_null() {
+            return ptr::null_mut();
+        }
+        let cr = cr_new(surf);
+        if !cr.is_null() {
+            draw_fn(view, cr);
+            cr_destroy(cr);
+        }
+        if let Some(flush_fn) = api.cairo_surface_flush {
+            flush_fn(surf);
+        }
+        surf
+    }
 }
 
 extern "C" fn cairo_vec_writer(
@@ -1290,20 +1407,20 @@ extern "C" fn on_snapshot_finished(
 ) {
     let ctx = unsafe { Box::from_raw(user_data as *mut SnapshotContext) };
     let mut err: *mut GError = ptr::null_mut();
-    let surface =
+    let raw_surface =
         unsafe { (ctx.api.webkit_web_view_get_snapshot_finish)(source_obj, res, &mut err) };
-    if !err.is_null() {
-        let msg = unsafe { ctx.api.take_gerror(err) };
-        if !surface.is_null() {
-            unsafe { (ctx.api.cairo_surface_destroy)(surface) };
-        }
-        send_response(RpcResponse::err(ctx.req_id, msg));
-        return;
-    }
+    let err_msg = match err.is_null() {
+        true => None,
+        false => Some(unsafe { ctx.api.take_gerror(err) }),
+    };
+    let surface = match raw_surface.is_null() {
+        false => raw_surface,
+        true => fallback_widget_surface(&ctx.api, source_obj, ctx.width, ctx.height),
+    };
     if surface.is_null() {
         send_response(RpcResponse::err(
             ctx.req_id,
-            "WebKit snapshot returned null Cairo surface",
+            err_msg.unwrap_or_else(|| "WebKit snapshot returned null Cairo surface".into()),
         ));
         return;
     }
@@ -1580,6 +1697,8 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                     view,
                     tab_id: None,
                     tab_index: None,
+                    timeout_secs: timeout,
+                    redirect_retries: 0,
                     require_started: false,
                     saw_started: true,
                     changed_hid: 0,
@@ -1593,20 +1712,26 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
         "set_viewport" => {
             let width = params.get("width").and_then(Value::as_i64).unwrap_or(1280) as c_int;
             let height = params.get("height").and_then(Value::as_i64).unwrap_or(840) as c_int;
+            state.viewport_width = width.max(320);
+            state.viewport_height = height.max(320);
             unsafe {
-                (state.api.gtk_window_resize)(state.window, width.max(320), height.max(320));
+                (state.api.gtk_window_resize)(
+                    state.window,
+                    state.viewport_width,
+                    state.viewport_height,
+                );
             }
             send_response(RpcResponse::ok(id, json!({ "width": width, "height": height })));
         }
         "set_user_agent" => {
             let ua = params.get("user_agent").and_then(Value::as_str).unwrap_or("");
             if let Some(set_ua) = state.api.webkit_settings_set_user_agent {
-                if ua.trim().is_empty() {
-                    unsafe { set_ua(state.settings, ptr::null()) };
-                } else {
-                    let c = WebKitApi::cstring(ua);
-                    unsafe { set_ua(state.settings, c.as_ptr()) };
-                }
+                let effective = match ua.trim().is_empty() {
+                    true => ZBROWSER_WEBKIT_DEFAULT_USER_AGENT,
+                    false => ua.trim(),
+                };
+                let c = WebKitApi::cstring(effective);
+                unsafe { set_ua(state.settings, c.as_ptr()) };
             }
             send_response(RpcResponse::ok(id, json!({ "user_agent": ua })));
         }
@@ -1838,6 +1963,8 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 api: state.api,
                 req_id: id,
                 format: SnapshotOutput::Png,
+                width: state.viewport_width,
+                height: state.viewport_height,
             });
             unsafe {
                 (state.api.webkit_web_view_get_snapshot)(
@@ -1859,6 +1986,8 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 api: state.api,
                 req_id: id,
                 format: SnapshotOutput::Pdf,
+                width: state.viewport_width,
+                height: state.viewport_height,
             });
             unsafe {
                 (state.api.webkit_web_view_get_snapshot)(
@@ -1944,6 +2073,42 @@ fn apply_webkit_memory_pressure_diet(api: &WebKitApi, gui: bool) {
     }
 }
 
+/// Ensures virtual/Xvfb displays report a positive 96 DPI resolution so fonts and CSS
+/// layout metrics render accurately instead of collapsing on `-1.0` unset DPI screens.
+fn ensure_positive_screen_dpi(api: &WebKitApi) {
+    let Some(get_screen) = api.gdk_screen_get_default else {
+        return;
+    };
+    unsafe {
+        let screen = get_screen();
+        let needs_dpi = match (screen.is_null(), api.gdk_screen_get_resolution) {
+            (false, Some(get_res)) => {
+                let cur = get_res(screen);
+                if cur <= 0.0 {
+                    if let Some(set_res) = api.gdk_screen_set_resolution {
+                        set_res(screen, ZBROWSER_WEBKIT_DEFAULT_DPI);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => true,
+        };
+        if needs_dpi
+            && let (Some(get_settings), Some(set_int)) =
+                (api.gtk_settings_get_default, api.g_object_set_int)
+        {
+            let gtk_settings = get_settings();
+            if !gtk_settings.is_null() {
+                let prop = WebKitApi::cstring("gtk-xft-dpi");
+                let pango_dpi = (ZBROWSER_WEBKIT_DEFAULT_DPI as c_int) * 1024;
+                set_int(gtk_settings, prop.as_ptr(), pango_dpi, ptr::null());
+            }
+        }
+    }
+}
+
 pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
     let api = WebKitApi::load()?;
 
@@ -1965,6 +2130,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
             "GTK3 display initialization failed (ensure Xvfb is installed for headless mode or DISPLAY/WAYLAND_DISPLAY is active for GUI mode)".into(),
         );
     }
+    ensure_positive_screen_dpi(&api);
 
     let data_dir = cfg.profile_dir.join("webkit_data");
     let cache_dir = cfg.profile_dir.join("webkit_cache");
@@ -2032,8 +2198,17 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         if cfg.block_images && !cfg.gui {
             (api.webkit_settings_set_auto_load_images)(settings, 0);
         }
+        if let Some(set_media) = api.webkit_settings_set_enable_media {
+            set_media(settings, 1);
+        }
         if let Some(set_ms) = api.webkit_settings_set_enable_mediasource {
             set_ms(settings, 1);
+        }
+        if let Some(set_inline) = api.webkit_settings_set_media_playback_allows_inline {
+            set_inline(settings, 1);
+        }
+        if let Some(set_gesture) = api.webkit_settings_set_media_playback_requires_user_gesture {
+            set_gesture(settings, 0);
         }
         if let Some(set_gl) = api.webkit_settings_set_enable_webgl {
             set_gl(settings, 1);
@@ -2044,17 +2219,17 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         if let Some(set_em) = api.webkit_settings_set_enable_encrypted_media {
             set_em(settings, 1);
         }
-        if cfg.gui {
-            if let Some(set_smooth) = api.webkit_settings_set_enable_smooth_scrolling {
-                set_smooth(settings, 1);
-            }
-            if let Some(set_gesture) = api.webkit_settings_set_media_playback_requires_user_gesture
-            {
-                set_gesture(settings, 0);
-            }
-            if let Some(set_dev) = api.webkit_settings_set_enable_developer_extras {
-                set_dev(settings, 1);
-            }
+        if let Some(set_smooth) = api.webkit_settings_set_enable_smooth_scrolling {
+            set_smooth(settings, 1);
+        }
+        if let Some(set_ua) = api.webkit_settings_set_user_agent {
+            let ua_c = WebKitApi::cstring(ZBROWSER_WEBKIT_DEFAULT_USER_AGENT);
+            set_ua(settings, ua_c.as_ptr());
+        }
+        if cfg.gui
+            && let Some(set_dev) = api.webkit_settings_set_enable_developer_extras
+        {
+            set_dev(settings, 1);
         }
 
         let window = (api.gtk_window_new)(GTK_WINDOW_TOPLEVEL);
@@ -2102,6 +2277,10 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
     let mut state = EngineState {
         api,
         gui: cfg.gui,
+        mute_audio: cfg.mute_audio,
+        viewport_width: cfg.width.max(320),
+        viewport_height: cfg.height.max(320),
+        web_process_crash_count: 0,
         downloads_dir: cfg.downloads_dir,
         window,
         notebook,

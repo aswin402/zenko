@@ -45,6 +45,7 @@ pub const WEBKIT_SCRIPT_DIALOG_ALERT: c_int = 0;
 pub const WEBKIT_SCRIPT_DIALOG_CONFIRM: c_int = 1;
 pub const WEBKIT_SCRIPT_DIALOG_PROMPT: c_int = 2;
 pub const WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM: c_int = 3;
+pub const CAIRO_FORMAT_ARGB32: c_int = 0;
 pub const CAIRO_STATUS_SUCCESS: c_int = 0;
 pub const GDK_INTERP_BILINEAR: c_int = 2;
 
@@ -123,6 +124,7 @@ pub struct WebKitApi {
     pub g_object_ref: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     pub g_object_ref_sink: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     pub g_object_unref: unsafe extern "C" fn(*mut c_void),
+    pub g_object_set_int: Option<unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *const c_char)>,
     pub g_object_new_3props: unsafe extern "C" fn(
         GType,
         *const c_char,
@@ -195,6 +197,8 @@ pub struct WebKitApi {
     >,
     pub gtk_widget_get_toplevel: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     pub gtk_widget_grab_focus: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub gtk_widget_draw: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    pub gtk_settings_get_default: Option<unsafe extern "C" fn() -> *mut c_void>,
     pub gtk_label_set_text: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
     pub gtk_label_set_ellipsize: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
     pub gtk_notebook_set_tab_label_text: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char)>,
@@ -205,8 +209,10 @@ pub struct WebKitApi {
     pub gtk_main_do_event: Option<unsafe extern "C" fn(*mut c_void)>,
     pub gtk_test_widget_send_key: Option<unsafe extern "C" fn(*mut c_void, c_uint, c_uint, c_int) -> GBoolean>,
 
-    // GDK3 (Theme CSS Screen + Native Pointer/Keyboard Synthesis)
+    // GDK3 (Theme CSS Screen + DPI Floor + Native Pointer/Keyboard Synthesis)
     pub gdk_screen_get_default: Option<unsafe extern "C" fn() -> *mut c_void>,
+    pub gdk_screen_get_resolution: Option<unsafe extern "C" fn(*mut c_void) -> f64>,
+    pub gdk_screen_set_resolution: Option<unsafe extern "C" fn(*mut c_void, f64)>,
     pub gdk_display_get_default: Option<unsafe extern "C" fn() -> *mut c_void>,
     pub gdk_display_get_default_seat: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     pub gdk_seat_get_pointer: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
@@ -230,6 +236,9 @@ pub struct WebKitApi {
         unsafe extern "C" fn(*mut c_void, CairoWriteFunc, *mut c_void) -> c_int,
     pub cairo_surface_destroy: unsafe extern "C" fn(*mut c_void),
     pub cairo_surface_finish: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub cairo_surface_flush: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub cairo_image_surface_create:
+        Option<unsafe extern "C" fn(c_int, c_int, c_int) -> *mut c_void>,
     pub cairo_image_surface_get_width: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
     pub cairo_image_surface_get_height: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
     pub cairo_pdf_surface_create_for_stream:
@@ -272,6 +281,9 @@ pub struct WebKitApi {
     pub webkit_user_script_unref: unsafe extern "C" fn(*mut c_void),
     pub webkit_settings_new: unsafe extern "C" fn() -> *mut c_void,
     pub webkit_settings_set_auto_load_images: unsafe extern "C" fn(*mut c_void, GBoolean),
+    pub webkit_settings_set_enable_media: Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_settings_set_media_playback_allows_inline:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_settings_set_media_playback_requires_user_gesture:
         Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_settings_set_enable_developer_extras:
@@ -290,6 +302,7 @@ pub struct WebKitApi {
         Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
     pub webkit_web_view_set_background_color:
         Option<unsafe extern "C" fn(*mut c_void, *const GdkRGBA)>,
+    pub webkit_web_view_set_is_muted: Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_web_view_get_inspector: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     pub webkit_web_inspector_show: Option<unsafe extern "C" fn(*mut c_void)>,
     pub webkit_web_inspector_close: Option<unsafe extern "C" fn(*mut c_void)>,
@@ -415,6 +428,7 @@ impl WebKitApi {
                 g_object_ref: load_opt_sym(gobj, "g_object_ref"),
                 g_object_ref_sink: load_sym(gobj, "g_object_ref_sink")?,
                 g_object_unref: load_sym(gobj, "g_object_unref")?,
+                g_object_set_int: load_opt_sym(gobj, "g_object_set"),
                 g_object_new_3props: load_sym(gobj, "g_object_new")?,
                 g_signal_connect_data: load_sym(gobj, "g_signal_connect_data")?,
                 g_signal_handler_disconnect: load_sym(gobj, "g_signal_handler_disconnect")?,
@@ -479,6 +493,8 @@ impl WebKitApi {
                 ),
                 gtk_widget_get_toplevel: load_opt_sym(gtk, "gtk_widget_get_toplevel"),
                 gtk_widget_grab_focus: load_opt_sym(gtk, "gtk_widget_grab_focus"),
+                gtk_widget_draw: load_opt_sym(gtk, "gtk_widget_draw"),
+                gtk_settings_get_default: load_opt_sym(gtk, "gtk_settings_get_default"),
                 gtk_label_set_text: load_opt_sym(gtk, "gtk_label_set_text"),
                 gtk_label_set_ellipsize: load_opt_sym(gtk, "gtk_label_set_ellipsize"),
                 gtk_notebook_set_tab_label_text: load_opt_sym(
@@ -499,6 +515,8 @@ impl WebKitApi {
                 gtk_test_widget_send_key: load_opt_sym(gtk, "gtk_test_widget_send_key"),
 
                 gdk_screen_get_default: load_opt_sym(gdk, "gdk_screen_get_default"),
+                gdk_screen_get_resolution: load_opt_sym(gdk, "gdk_screen_get_resolution"),
+                gdk_screen_set_resolution: load_opt_sym(gdk, "gdk_screen_set_resolution"),
                 gdk_display_get_default: load_opt_sym(gdk, "gdk_display_get_default"),
                 gdk_display_get_default_seat: load_opt_sym(gdk, "gdk_display_get_default_seat"),
                 gdk_seat_get_pointer: load_opt_sym(gdk, "gdk_seat_get_pointer"),
@@ -521,6 +539,8 @@ impl WebKitApi {
                 )?,
                 cairo_surface_destroy: load_sym(cairo, "cairo_surface_destroy")?,
                 cairo_surface_finish: load_opt_sym(cairo, "cairo_surface_finish"),
+                cairo_surface_flush: load_opt_sym(cairo, "cairo_surface_flush"),
+                cairo_image_surface_create: load_opt_sym(cairo, "cairo_image_surface_create"),
                 cairo_image_surface_get_width: load_opt_sym(cairo, "cairo_image_surface_get_width"),
                 cairo_image_surface_get_height: load_opt_sym(
                     cairo,
@@ -572,6 +592,14 @@ impl WebKitApi {
                     wk,
                     "webkit_settings_set_auto_load_images",
                 )?,
+                webkit_settings_set_enable_media: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_enable_media",
+                ),
+                webkit_settings_set_media_playback_allows_inline: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_media_playback_allows_inline",
+                ),
                 webkit_settings_set_media_playback_requires_user_gesture: load_opt_sym(
                     wk,
                     "webkit_settings_set_media_playback_requires_user_gesture",
@@ -608,6 +636,7 @@ impl WebKitApi {
                     wk,
                     "webkit_web_view_set_background_color",
                 ),
+                webkit_web_view_set_is_muted: load_opt_sym(wk, "webkit_web_view_set_is_muted"),
                 webkit_web_view_get_inspector: load_opt_sym(wk, "webkit_web_view_get_inspector"),
                 webkit_web_inspector_show: load_opt_sym(wk, "webkit_web_inspector_show"),
                 webkit_web_inspector_close: load_opt_sym(wk, "webkit_web_inspector_close"),

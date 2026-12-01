@@ -16,12 +16,14 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use zenko_core::{
     BrowserDisplayMode, BrowserTabInfo, Result, ZBROWSER_BACKEND_ID_FIREFOX,
-    ZBROWSER_CDP_POLL_INTERVAL_MS, ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_MAX_TABS, ZenkoError,
+    ZBROWSER_CDP_POLL_INTERVAL_MS, ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_MAX_TABS,
+    ZBROWSER_SNAP_FIREFOX_PROFILE_REL, ZenkoError,
 };
 
 struct BidiRpc {
@@ -136,14 +138,14 @@ impl BidiBackend {
             )
         })?;
         let port = pick_free_port()?;
-        let profile_dir = spec.profile_dir.join("firefox_bidi");
+        let profile_dir = resolve_firefox_profile_dir(&bin, &spec.profile_dir);
         std::fs::create_dir_all(&profile_dir)?;
         write_firefox_prefs(&profile_dir, spec.mute_audio);
 
         let mut cmd = Command::new(&bin);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         cmd.arg("--remote-debugging-port")
             .arg(port.to_string())
@@ -155,12 +157,24 @@ impl BidiBackend {
         }
         cmd.arg("about:blank");
 
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|e| ZenkoError::Tool(format!("failed to launch `{}`: {e}", bin.display())))?;
+        let stderr = child.stderr.take();
 
         let ws_url = format!("ws://127.0.0.1:{port}/session");
-        let rpc = wait_for_bidi_rpc(&ws_url).await?;
+        let rpc = match wait_for_bidi_rpc(&ws_url, &mut child).await {
+            Ok(rpc) => rpc,
+            Err(e) => {
+                let err_tail = read_bidi_stderr_brief(stderr).await;
+                let _ = child.kill().await;
+                let suffix = match err_tail.is_empty() {
+                    true => String::new(),
+                    false => format!(" (stderr: {err_tail})"),
+                };
+                return Err(ZenkoError::Tool(format!("{e}{suffix}")));
+            }
+        };
         let _ = rpc
             .call(
                 "session.new",
@@ -722,10 +736,59 @@ fn pick_free_port() -> Result<u16> {
     Ok(port)
 }
 
-async fn wait_for_bidi_rpc(ws_url: &str) -> Result<BidiRpc> {
+fn is_snap_firefox_binary(bin: &std::path::Path) -> bool {
+    let raw = bin.to_string_lossy();
+    if raw.contains("/snap/") {
+        return true;
+    }
+    std::fs::canonicalize(bin)
+        .ok()
+        .is_some_and(|resolved| resolved.to_string_lossy().contains("/snap/"))
+}
+
+fn resolve_firefox_profile_dir(bin: &std::path::Path, base_profile_dir: &std::path::Path) -> PathBuf {
+    if is_snap_firefox_binary(bin)
+        && let Some(home) = dirs::home_dir()
+    {
+        let leaf = base_profile_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default");
+        return home.join(ZBROWSER_SNAP_FIREFOX_PROFILE_REL).join(leaf);
+    }
+    base_profile_dir.join("firefox_bidi")
+}
+
+async fn read_bidi_stderr_brief(stderr: Option<tokio::process::ChildStderr>) -> String {
+    let Some(err) = stderr else {
+        return String::new();
+    };
+    let mut rdr = BufReader::new(err);
+    let mut buf = String::new();
+    let _ = tokio::time::timeout(Duration::from_millis(500), async {
+        let mut line = String::new();
+        while buf.len() < 600 {
+            line.clear();
+            match rdr.read_line(&mut line).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => buf.push_str(&line),
+            }
+        }
+    })
+    .await;
+    buf.trim().to_string()
+}
+
+async fn wait_for_bidi_rpc(ws_url: &str, child: &mut Child) -> Result<BidiRpc> {
     let deadline = Instant::now() + Duration::from_millis(ZBROWSER_CDP_STARTUP_TIMEOUT_MS);
     let mut last_err = String::new();
     while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(ZenkoError::Tool(format!(
+                "Firefox exited early ({status}) before WebDriver BiDi `{ws_url}` became ready"
+            )));
+        }
         match BidiRpc::connect(ws_url).await {
             Ok(rpc) => return Ok(rpc),
             Err(e) => {

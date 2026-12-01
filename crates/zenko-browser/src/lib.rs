@@ -41,10 +41,10 @@ use zenko_core::{
     ZBROWSER_BACKEND_ID_MOLI, ZBROWSER_BACKEND_ID_OBSCURA, ZBROWSER_BACKEND_ID_WEBKIT,
     ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DEFAULT_MAX_CHARS,
     ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PRIORITY_ORDER, ZBROWSER_DEFAULT_PROFILE,
-    ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS, ZBROWSER_HARD_MAX_CHARS, ZBROWSER_MAX_VIEWPORT,
-    ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT, ZBROWSER_PROFILES_DIR_NAME,
-    ZBROWSER_SENSITIVE_ACTION_KEYWORDS, ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZenkoError,
-    sanitize_untrusted_markup, scrub_secrets,
+    ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS, ZBROWSER_EVAL_JS_STMT_PREFIXES, ZBROWSER_HARD_MAX_CHARS,
+    ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT,
+    ZBROWSER_PROFILES_DIR_NAME, ZBROWSER_SENSITIVE_ACTION_KEYWORDS,
+    ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZenkoError, sanitize_untrusted_markup, scrub_secrets,
 };
 
 #[derive(Debug, Clone)]
@@ -72,6 +72,7 @@ struct ActiveSession {
     tab_meta: HashMap<String, TabRuntimeMeta>,
     workspace_active_tab: HashMap<String, String>,
     ax_backend_nodes: HashMap<String, i64>,
+    last_known_urls: Vec<String>,
 }
 
 /// Thread-safe, `0 MB` idle browser controller shared across `zbrowser`, `zsearch`, and WebUI.
@@ -311,6 +312,31 @@ impl BrowserManager {
         }
     }
 
+    fn remember_tabs_urls(active: &mut ActiveSession, tabs: &[BrowserTabInfo]) {
+        let urls: Vec<String> = tabs
+            .iter()
+            .filter_map(|t| {
+                let u = t.url.trim();
+                (u.starts_with("http://") || u.starts_with("https://")).then(|| u.to_string())
+            })
+            .collect();
+        if !urls.is_empty() {
+            active.last_known_urls = urls;
+        }
+    }
+
+    fn record_known_url(active: &mut ActiveSession, url: &str) {
+        let u = url.trim();
+        if !(u.starts_with("http://") || u.starts_with("https://")) {
+            return;
+        }
+        if active.last_known_urls.is_empty() {
+            active.last_known_urls.push(u.to_string());
+        } else {
+            active.last_known_urls[0] = u.to_string();
+        }
+    }
+
     fn record_tab_activity(
         active: &mut ActiveSession,
         tab_id: &str,
@@ -482,6 +508,7 @@ impl BrowserManager {
             } else {
                 let raw_tabs = active.backend.list_tabs().await.unwrap_or_default();
                 let (tabs, suspended_tab_count, workspaces) = Self::decorate_tabs(raw_tabs, active);
+                Self::remember_tabs_urls(active, &tabs);
                 let active_tab = tabs.iter().find(|t| t.active).or_else(|| tabs.first());
                 let rss_mb = active.backend.process_id().and_then(measure_process_tree_rss_mb);
                 let pending_dialog = active.backend.pending_dialog().await;
@@ -639,7 +666,8 @@ impl BrowserManager {
             };
 
             if needs_relaunch {
-                // Preserve open (and suspended!) HTTP(S) tab URLs across Headless <-> GUI AND engine handoffs.
+                // Preserve open (and suspended!) HTTP(S) tab URLs across Headless <-> GUI, engine handoffs,
+                // AND unexpected sidecar crashes (falling back to `last_known_urls` when dead).
                 let mut carry_urls: Vec<String> = Vec::new();
                 if let Some(mut prev) = guard.take() {
                     if let Ok(tabs) = prev.backend.list_tabs().await {
@@ -654,6 +682,9 @@ impl BrowserManager {
                                 carry_urls.push(url);
                             }
                         }
+                    }
+                    if carry_urls.is_empty() && !prev.last_known_urls.is_empty() {
+                        carry_urls = prev.last_known_urls;
                     }
                     let _ = prev.backend.shutdown().await;
                 }
@@ -739,14 +770,23 @@ impl BrowserManager {
                     let _ = backend.set_overlay(&overlay_val).await;
                 }
 
+                let mut initial_known_urls: Vec<String> = Vec::new();
                 if let Some(u) = initial_url.map(str::trim).filter(|s| !s.is_empty()) {
-                    backend.navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS).await?;
+                    let (final_u, _) = backend.navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS).await?;
+                    let keep = if final_u.starts_with("http://") || final_u.starts_with("https://") {
+                        final_u
+                    } else {
+                        u.to_string()
+                    };
+                    initial_known_urls.push(keep);
                 } else if let Some(first) = carry_urls.first() {
                     let _ = backend
                         .navigate(first, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
                         .await;
+                    initial_known_urls.push(first.clone());
                     for extra in carry_urls.iter().skip(1) {
                         let _ = backend.open_tab(extra).await;
+                        initial_known_urls.push(extra.clone());
                     }
                 }
                 if mode == BrowserDisplayMode::Gui {
@@ -773,14 +813,16 @@ impl BrowserManager {
                     tab_meta: HashMap::new(),
                     workspace_active_tab: HashMap::new(),
                     ax_backend_nodes: HashMap::new(),
+                    last_known_urls: initial_known_urls,
                 });
             } else if let Some(active) = guard.as_mut() {
                 active.last_used = Instant::now();
                 if let Some(u) = initial_url.map(str::trim).filter(|s| !s.is_empty()) {
-                    let _ = active
+                    let (final_u, _) = active
                         .backend
                         .navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
                         .await?;
+                    Self::record_known_url(active, if final_u.starts_with("http") { &final_u } else { u });
                     active.last_action = Some(format!("navigate {u}"));
                 }
                 let theme = self.current_theme();
@@ -1007,6 +1049,7 @@ impl BrowserManager {
             }
         };
         active.ax_backend_nodes.clear();
+        Self::record_known_url(active, &res.0);
         let theme = self.current_theme();
         Self::sync_overlay_locked(active, &cfg, &theme).await;
         drop(guard);
@@ -1066,6 +1109,7 @@ impl BrowserManager {
         active.last_used = Instant::now();
         let raw_tabs = active.backend.list_tabs().await?;
         let (tabs, _, _) = Self::decorate_tabs(raw_tabs, active);
+        Self::remember_tabs_urls(active, &tabs);
         drop(guard);
         self.touch_activity();
         Ok(tabs)
@@ -1226,9 +1270,10 @@ impl BrowserManager {
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        let normalized = normalize_eval_js_expression(expression);
         let val = active
             .backend
-            .eval_bridge(expression, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS)
+            .eval_bridge(&normalized, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS)
             .await?;
         if let Some(id) = tid {
             Self::record_tab_activity(active, &id, workspace, "eval_js");
@@ -2823,6 +2868,25 @@ fn is_navigation_context_error(err: &ZenkoError) -> bool {
         .any(|needle| lower.contains(needle))
 }
 
+/// Normalizes raw `eval_js` code into a single async-awaitable expression so multi-statement
+/// scripts (`const v = ...; return v;`) execute cleanly across WebKit, CDP, and BiDi without
+/// triggering `SyntaxError` inside `return await (<expr>);` wrappers (zero regex).
+fn normalize_eval_js_expression(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "null".to_string();
+    }
+    let starts_with_stmt = ZBROWSER_EVAL_JS_STMT_PREFIXES
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix));
+    let starts_like_expr = matches!(trimmed.as_bytes().first(), Some(b'(' | b'[' | b'{'));
+    let is_stmt_block = starts_with_stmt || (!starts_like_expr && trimmed.contains(';'));
+    match is_stmt_block {
+        true => format!("(async () => {{\n{trimmed}\n}})()"),
+        false => trimmed.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3822,5 +3886,18 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
         assert_eq!(extract_ax_ref(&json!({"ref": "ax14"})).as_deref(), Some("ax14"));
         assert_eq!(extract_ax_ref(&json!({"ref": "@ax7"})).as_deref(), Some("ax7"));
         assert_eq!(extract_ax_ref(&json!({"ref": "@e12"})), None);
+    }
+
+    #[test]
+    fn normalize_eval_js_wraps_statement_blocks_and_preserves_expressions() {
+        assert_eq!(normalize_eval_js_expression("document.title"), "document.title");
+        assert_eq!(
+            normalize_eval_js_expression("(() => { const x = 1; return x; })()"),
+            "(() => { const x = 1; return x; })()"
+        );
+        let wrapped = normalize_eval_js_expression("const v = document.querySelector('video'); return !!v;");
+        assert!(wrapped.starts_with("(async () => {"));
+        assert!(wrapped.ends_with("})()"));
+        assert_eq!(normalize_eval_js_expression("   "), "null");
     }
 }

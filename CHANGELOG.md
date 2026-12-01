@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.82] - 2026-12-01
+
+Fixed Zenko's native **WebKit2GTK Browser (`zenko-webkit` & `zenko-browser`)** headless crash, `about:blank` amnesia after sidecar restarts, redirect settle races, video rendering, daemon GUI display discovery, multi-statement `eval_js`, and Snap Firefox BiDi confinement.
+
+### Fixed
+- **Eliminated Headless WebKit2GTK 2.52+ `SIGSEGV (-11)` Crash (`crates/zenko-core/src/constants.rs`, `crates/zenko-browser/src/webkit.rs`):**
+  - Removed `WEBKIT_DISABLE_DMABUF_RENDERER=1`, `WEBKIT_DISABLE_COMPOSITING_MODE=1`, and `GDK_GL=disable` from headless Xvfb launches (and scrubbed inherited overrides), switching headless Xvfb to Mesa software GL (`LIBGL_ALWAYS_SOFTWARE=1`) with GStreamer VA-API DMABuf bypass (`WEBKIT_GST_DMABUF_SINK_DISABLED=1`, `GST_PLUGIN_FEATURE_RANK`) so composited & video pages (e.g., YouTube) render, play, click, and screenshot cleanly without crashing.
+  - Raised headless WebKit memory budget (`ZBROWSER_WEBKIT_RAM_LIMIT_MB` `192 -> 384` MB) and removed restrictive `JavaScriptCoreUseBMalloc=0` / `JSC_forceRAMSize=128MB` caps while preserving `MALLOC_ARENA_MAX=2`, `NO_AT_BRIDGE=1`, `kill_threshold=0.0`, and `malloc_trim(0)`.
+- **Redirect-Aware Navigation Settle, Media/DPI Parity & Snapshot Fallback (`crates/zenko-webkit/src/{main,ffi,engine}.rs`):**
+  - Updated `on_nav_settle_done` to check `webkit_web_view_is_loading()` after the settle window and wait up to `ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES` when client-side redirects (such as YouTube `&themeRefresh=1`) start mid-settle, preventing stale pre-reload refs.
+  - Added `ensure_positive_screen_dpi` (`96.0` DPI + `gtk-xft-dpi`) for virtual displays, unified media/inline/autoplay settings (`enable_media`, `media_playback_allows_inline`, `media_playback_requires_user_gesture(0)`), wired `--mute-audio` -> `webkit_web_view_set_is_muted`, applied a clean desktop Safari/WebKit default User-Agent, added `gtk_widget_draw` Cairo fallback when WebKit snapshots return null, and added bounded auto-reload recovery on `web-process-terminated`.
+- **Crash-Resilient Tab Restoration, Daemon GUI Display Discovery, `eval_js` & Snap Firefox BiDi (`crates/zenko-browser/src/{lib,webkit,bidi}.rs`):**
+  - Tracked `last_known_urls` on `ActiveSession` so any unexpected sidecar relaunch restores open HTTP(S) tabs instead of silently stranding sessions on `about:blank`, and recorded `web_process_terminated` events in `SidecarRpc` diagnostics.
+  - Added zero-`unsafe` Linux Wayland/X11 socket discovery (`$XDG_RUNTIME_DIR/wayland-{0,1}`, `/tmp/.X11-unix/X{0,1}`) for GUI launches when `zenko web` runs without inherited display env vars.
+  - Added declarative zero-regex `normalize_eval_js_expression` in `BrowserManager::eval_js` so multi-statement scripts (`const ...; return ...;`) execute cleanly across all backends.
+  - Updated `BidiBackend` to place Snap-confined Firefox profiles under `~/snap/firefox/common/zenko-bidi/` (avoiding AppArmor denial on `~/.zenko/`) and surface early-exit stderr diagnostics.
+
 ## [0.0.81] - 2026-12-01
 
 Added **Customizable Compact Token Formatting** (`417k tok · 363k cached`) and **Zenko Internal Skills & Vault Loaded Badges** with full **Theme Studio** style and placement controls strictly inheriting Zenko's 60/30/10 theme palette.

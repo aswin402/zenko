@@ -23,8 +23,8 @@ use zenko_core::{
     BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserEmulateSpec,
     BrowserFrameInfo, BrowserRouteRule, BrowserTabInfo, BrowserThemeColors,
     HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result, ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_MAX_TABS,
-    ZBROWSER_WEBKIT_GUI_ENV, ZBROWSER_WEBKIT_RAM_DIET_ENV, ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS,
-    ZenkoError,
+    ZBROWSER_WAYLAND_SOCKET_CANDIDATES, ZBROWSER_WEBKIT_GUI_ENV, ZBROWSER_WEBKIT_RAM_DIET_ENV,
+    ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS, ZBROWSER_X11_DISPLAY_CANDIDATES, ZenkoError,
 };
 
 struct SidecarRpc {
@@ -147,9 +147,17 @@ impl WebKitBackend {
         if spec.block_images && spec.mode == BrowserDisplayMode::Headless {
             cmd.arg("--block-images");
         }
+        if spec.mute_audio {
+            cmd.arg("--mute-audio");
+        }
         if spec.no_focus_steal {
             cmd.arg("--no-focus-steal");
         }
+        // Clear legacy software-compositing overrides that trigger SIGSEGV (-11) on WebKit2GTK 2.52+.
+        cmd.env_remove("WEBKIT_DISABLE_DMABUF_RENDERER");
+        cmd.env_remove("WEBKIT_DISABLE_COMPOSITING_MODE");
+        cmd.env_remove("GDK_GL");
+
         let env_table = match spec.mode {
             BrowserDisplayMode::Gui => ZBROWSER_WEBKIT_GUI_ENV,
             BrowserDisplayMode::Headless | BrowserDisplayMode::Attach => {
@@ -159,9 +167,6 @@ impl WebKitBackend {
         for &(k, v) in env_table {
             cmd.env(k, v);
         }
-        // Keep WebKit2GTK's native DMABUF + EGL/GL video compositor enabled in GUI mode:
-        // forcing `WEBKIT_DISABLE_DMABUF_RENDERER=1` on WebKit2GTK 2.52+ causes SIGSEGV (-11)
-        // in `libwebkit2gtk-4.1.so.0` when hardware-accelerated `<video>` (e.g. YouTube) starts.
 
         if let Some(proxy) = spec
             .proxy_url
@@ -174,14 +179,30 @@ impl WebKitBackend {
             cmd.env("all_proxy", proxy);
         }
 
-        if let Some(ref disp) = virtual_display {
-            cmd.env("DISPLAY", disp);
-            cmd.env_remove("WAYLAND_DISPLAY");
-            cmd.env("GDK_BACKEND", "x11");
-            cmd.env("GDK_GL", "disable");
-            cmd.env("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
-            cmd.env("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-            cmd.env("MESA_SHADER_CACHE_DISABLE", "true");
+        match virtual_display {
+            Some(ref disp) => {
+                // Headless Xvfb uses Mesa software GL (`LIBGL_ALWAYS_SOFTWARE=1` from `ZBROWSER_WEBKIT_RAM_DIET_ENV`)
+                // so WebKit2GTK 2.52's compositor runs reliably with full video/PNG/click support.
+                cmd.env("DISPLAY", disp);
+                cmd.env_remove("WAYLAND_DISPLAY");
+                cmd.env("GDK_BACKEND", "x11");
+            }
+            None => {
+                // In GUI mode, auto-discover the active Wayland or X11 socket if the daemon
+                // was started without desktop display variables in its environment.
+                if let Some((kind, target)) = discover_missing_gui_display() {
+                    match kind {
+                        "wayland" => {
+                            cmd.env("WAYLAND_DISPLAY", target);
+                        }
+                        "x11" => {
+                            cmd.env_remove("WAYLAND_DISPLAY");
+                            cmd.env("DISPLAY", target);
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
 
         let mut child = cmd.spawn().map_err(|e| {
@@ -267,13 +288,34 @@ impl WebKitBackend {
                 let Ok(val) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
-                if val.get("event").and_then(Value::as_str) == Some("human_takeover_toggled") {
-                    let paused = val
-                        .get("human_control")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    takeover_reader.store(paused, Ordering::Relaxed);
-                    continue;
+                match val.get("event").and_then(Value::as_str) {
+                    Some("human_takeover_toggled") => {
+                        let paused = val
+                            .get("human_control")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        takeover_reader.store(paused, Ordering::Relaxed);
+                        continue;
+                    }
+                    Some("web_process_terminated") => {
+                        let reason = val
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        let reloaded = val
+                            .get("auto_reloaded")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let mut guard = tail_reader.lock().await;
+                        if guard.len() >= 10 {
+                            guard.pop_front();
+                        }
+                        guard.push_back(format!(
+                            "web_process_terminated(reason={reason}, auto_reloaded={reloaded})"
+                        ));
+                        continue;
+                    }
+                    _ => {}
                 }
                 let Some(id) = val.get("id").and_then(Value::as_u64) else {
                     continue;
@@ -341,6 +383,90 @@ impl WebKitBackend {
                 )
                 .await;
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_runtime_dir() -> Option<PathBuf> {
+    if let Ok(v) = std::env::var("XDG_RUNTIME_DIR")
+        && !v.trim().is_empty()
+    {
+        return Some(PathBuf::from(v));
+    }
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let uid = status.lines().find_map(|line| {
+        let rest = line.strip_prefix("Uid:")?;
+        rest.split_whitespace().next()?.parse::<u32>().ok()
+    })?;
+    Some(PathBuf::from(format!("/run/user/{uid}")))
+}
+
+fn wayland_socket_reachable(sock: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let p = std::path::Path::new(sock);
+        if p.is_absolute() {
+            return p.exists();
+        }
+        linux_runtime_dir().is_some_and(|dir| dir.join(sock).exists())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        !sock.is_empty()
+    }
+}
+
+fn x11_display_reachable(disp: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        match disp.strip_prefix(':') {
+            Some(rest) => {
+                let num = rest.split('.').next().unwrap_or("");
+                !num.is_empty() && PathBuf::from(format!("/tmp/.X11-unix/X{num}")).exists()
+            }
+            None => !disp.trim().is_empty(),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        !disp.is_empty()
+    }
+}
+
+/// Discovers a reachable Linux desktop Wayland or X11 socket when `zenko web` runs
+/// in a daemon environment where `WAYLAND_DISPLAY` / `DISPLAY` were not inherited.
+fn discover_missing_gui_display() -> Option<(&'static str, String)> {
+    let has_wayland = std::env::var("WAYLAND_DISPLAY")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty() && wayland_socket_reachable(v.trim()));
+    if has_wayland {
+        return None;
+    }
+    let has_x11 = std::env::var("DISPLAY")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty() && x11_display_reachable(v.trim()));
+    if has_x11 {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(runtime_dir) = linux_runtime_dir() {
+            for sock in ZBROWSER_WAYLAND_SOCKET_CANDIDATES {
+                if runtime_dir.join(sock).exists() {
+                    return Some(("wayland", (*sock).to_string()));
+                }
+            }
+        }
+        for num in ZBROWSER_X11_DISPLAY_CANDIDATES {
+            if PathBuf::from(format!("/tmp/.X11-unix/X{num}")).exists() {
+                return Some(("x11", format!(":{num}")));
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
     }
 }
 

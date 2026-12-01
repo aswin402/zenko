@@ -466,16 +466,62 @@ pub const ZSEARCH_PDF_MAX_CHARS: usize = 24_000;
 pub const ZCRAWL_MAX_SITEMAP_BYTES: usize = 512 * 1024;
 pub const ZCRAWL_MAX_SITEMAP_URLS: usize = 200;
 pub const ZCRAWL_MAX_SITEMAP_CHILDREN: usize = 4;
-pub const ZBROWSER_WEBKIT_RAM_LIMIT_MB: u32 = 192;
+pub const ZBROWSER_WEBKIT_RAM_LIMIT_MB: u32 = 384;
 pub const ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB: u32 = 640;
+/// GStreamer VA-API decoder rank override bypassing tiled DMABuf sink modifiers that render
+/// black video frames on GTK3 + WebKit2GTK Linux hosts (AMD/Intel).
+pub const ZBROWSER_WEBKIT_GST_VAAPI_RANK: &str =
+    "vah264dec:NONE,vavp9dec:NONE,vaav1dec:NONE,vah265dec:NONE,vaapih264dec:NONE,vaapivp9dec:NONE,vaapiav1dec:NONE";
+/// Headless Xvfb environment for `zenko-webkit`: uses Mesa software GL (`LIBGL_ALWAYS_SOFTWARE=1`)
+/// and NEVER sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` or `WEBKIT_DISABLE_COMPOSITING_MODE=1`, both
+/// of which trigger SIGSEGV (-11) in `libwebkit2gtk-4.1.so.0` (WebKit2GTK 2.52+) on composited/video pages.
 pub const ZBROWSER_WEBKIT_RAM_DIET_ENV: &[(&str, &str)] = &[
-    ("JavaScriptCoreUseBMalloc", "0"),
     ("MALLOC_ARENA_MAX", "2"),
-    ("JSC_forceRAMSize", "134217728"),
-    ("G_SLICE", "always-malloc"),
+    ("NO_AT_BRIDGE", "1"),
+    ("LIBGL_ALWAYS_SOFTWARE", "1"),
+    ("WEBKIT_GST_DMABUF_SINK_DISABLED", "1"),
+    ("GST_PLUGIN_FEATURE_RANK", ZBROWSER_WEBKIT_GST_VAAPI_RANK),
 ];
+/// Native desktop GUI environment for `zenko-webkit`: keeps hardware Wayland/X11 compositing
+/// enabled while bypassing broken GStreamer VA-API DMABuf video sinks.
 pub const ZBROWSER_WEBKIT_GUI_ENV: &[(&str, &str)] = &[
     ("MALLOC_ARENA_MAX", "2"),
+    ("NO_AT_BRIDGE", "1"),
+    ("WEBKIT_GST_DMABUF_SINK_DISABLED", "1"),
+    ("GST_PLUGIN_FEATURE_RANK", ZBROWSER_WEBKIT_GST_VAAPI_RANK),
+];
+/// Clean desktop Safari/WebKit User-Agent so modern SPAs and media sites never downgrade to legacy fallbacks.
+pub const ZBROWSER_WEBKIT_DEFAULT_USER_AGENT: &str =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
+pub const ZBROWSER_WEBKIT_DEFAULT_DPI: f64 = 96.0;
+pub const ZBROWSER_WEBKIT_NAV_SETTLE_MS: u32 = 220;
+pub const ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES: u8 = 4;
+pub const ZBROWSER_WEBKIT_MAX_AUTO_RELOAD_ON_CRASH: u8 = 2;
+pub const ZBROWSER_WAYLAND_SOCKET_CANDIDATES: &[&str] = &["wayland-0", "wayland-1"];
+pub const ZBROWSER_X11_DISPLAY_CANDIDATES: &[u8] = &[0, 1];
+/// Snap-confined Firefox cannot access hidden `~/.zenko/` dot-directories under AppArmor;
+/// store its isolated BiDi profile inside `~/snap/firefox/common/zenko-bidi` when Snap Firefox is used.
+pub const ZBROWSER_SNAP_FIREFOX_PROFILE_REL: &str = "snap/firefox/common/zenko-bidi";
+/// Declarative JS statement-block prefixes for automatic async IIFE wrapping in `eval_js` (zero regex).
+pub const ZBROWSER_EVAL_JS_STMT_PREFIXES: &[&str] = &[
+    "const ",
+    "let ",
+    "var ",
+    "return ",
+    "if ",
+    "if(",
+    "for ",
+    "for(",
+    "while ",
+    "while(",
+    "try ",
+    "try{",
+    "switch ",
+    "switch(",
+    "throw ",
+    "class ",
+    "function ",
+    "async function ",
 ];
 pub const ZSEARCH_DDG_LITE_URL: &str = "https://lite.duckduckgo.com/lite/";
 pub const ZSEARCH_GITHUB_RAW_BASE: &str = "https://raw.githubusercontent.com";

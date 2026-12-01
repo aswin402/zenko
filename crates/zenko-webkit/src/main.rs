@@ -26,6 +26,7 @@ fn main() {
     let mut width = ZBROWSER_DEFAULT_VIEWPORT_WIDTH as i32;
     let mut height = ZBROWSER_DEFAULT_VIEWPORT_HEIGHT as i32;
     let mut block_images = false;
+    let mut mute_audio = false;
     let mut no_focus_steal = false;
     let mut check_only = false;
     let mut theme = BrowserThemeColors::default();
@@ -62,6 +63,7 @@ fn main() {
                 }
             }
             "--block-images" => block_images = true,
+            "--mute-audio" => mute_audio = true,
             "--no-focus-steal" => no_focus_steal = true,
             "--check" => check_only = true,
             "--theme-bg" => {
@@ -143,6 +145,7 @@ fn main() {
             width,
             height,
             block_images,
+            mute_audio,
             no_focus_steal,
             theme,
         }) {
@@ -160,6 +163,7 @@ fn main() {
             width,
             height,
             block_images,
+            mute_audio,
             no_focus_steal,
             check_only,
             theme,
