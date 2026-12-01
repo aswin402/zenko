@@ -916,6 +916,9 @@ pub struct ResearchVaultConfig {
     /// Maximum canonical URLs retained in the permanent Research Vault registry.
     #[serde(default = "default_research_max_sources")]
     pub max_sources: usize,
+    /// Optional user-configured domain suffix -> `ResearchSourceTier` overrides (zero hardcoded sites in Rust).
+    #[serde(default)]
+    pub domain_tier_overrides: std::collections::BTreeMap<String, crate::ResearchSourceTier>,
 }
 
 impl Default for ResearchVaultConfig {
@@ -928,6 +931,7 @@ impl Default for ResearchVaultConfig {
             dream_refresh_pinned: true,
             max_topics: default_research_max_topics(),
             max_sources: default_research_max_sources(),
+            domain_tier_overrides: std::collections::BTreeMap::new(),
         }
     }
 }

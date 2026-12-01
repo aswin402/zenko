@@ -2,10 +2,11 @@
 
 use super::*;
 use zenko_core::{
-    RESEARCH_VAULT_LIST_MAX_LIMIT, RESEARCH_VAULT_RECALL_DEFAULT_LIMIT,
-    RESEARCH_VAULT_RECALL_MAX_LIMIT, RESEARCH_VOLATILITY_REGISTRY, ResearchClaim,
-    ResearchFreshnessState, ResearchSourceInput, ResearchSourceRole, ResearchSourceTier,
-    ResearchTopicUpsertInput, ResearchVolatility,
+    RESEARCH_VAULT_CONFIG_MIN_SCORE_HIGH, RESEARCH_VAULT_CONFIG_MIN_SCORE_LOW,
+    RESEARCH_VAULT_DEFAULT_OVERVIEW_LIMIT, RESEARCH_VAULT_LIST_MAX_LIMIT,
+    RESEARCH_VAULT_RECALL_DEFAULT_LIMIT, RESEARCH_VAULT_RECALL_MAX_LIMIT,
+    RESEARCH_VOLATILITY_REGISTRY, ResearchClaim, ResearchFreshnessState, ResearchSourceInput,
+    ResearchSourceRole, ResearchSourceTier, ResearchTopicUpsertInput, ResearchVolatility,
 };
 use zenko_memory::research_dossier::{
     delete_topic_dossier, rebuild_research_index, sync_topic_dossier,
@@ -32,7 +33,7 @@ pub async fn api_research_vault_overview(
     let limit = q
         .limit
         .map(|n| n.clamp(1, RESEARCH_VAULT_LIST_MAX_LIMIT))
-        .unwrap_or(60);
+        .unwrap_or(RESEARCH_VAULT_DEFAULT_OVERVIEW_LIMIT);
     let freshness = q.freshness.as_deref().and_then(|raw| match raw.trim().to_ascii_lowercase().as_str() {
         "fresh" => Some(ResearchFreshnessState::Fresh),
         "aging" => Some(ResearchFreshnessState::Aging),
@@ -536,7 +537,10 @@ pub async fn api_research_vault_update_config(
             cfg.research_vault.auto_stage_sources = v;
         }
         if let Some(v) = req.auto_stage_min_score {
-            cfg.research_vault.auto_stage_min_score = v.clamp(0.1, 0.95);
+            cfg.research_vault.auto_stage_min_score = v.clamp(
+                RESEARCH_VAULT_CONFIG_MIN_SCORE_LOW,
+                RESEARCH_VAULT_CONFIG_MIN_SCORE_HIGH,
+            );
         }
         if let Some(v) = req.dream_consolidation {
             cfg.research_vault.dream_consolidation = v;

@@ -892,7 +892,7 @@ async fn execute_dream_stages(
                     id: String::new(),
                     statement: stmt,
                     source_urls: sources.iter().take(2).map(|s| s.url.clone()).collect(),
-                    confidence: 0.82,
+                    confidence: zenko_core::RESEARCH_VAULT_DREAM_CLAIM_CONFIDENCE,
                     verified_at: Utc::now(),
                     status: ResearchClaimStatus::Active,
                     superseded_by: None,

@@ -28,13 +28,6 @@ import type {
 import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
 
-const FALLBACK_VOLATILITIES: ResearchVolatilityDescriptor[] = [
-  { id: 'realtime', label: 'Real-Time (1h)', half_life_hours: 1, description: 'Live prices & breaking news' },
-  { id: 'fast_moving', label: 'Fast-Moving (3d)', half_life_hours: 72, description: 'AI agents, active repos & releases' },
-  { id: 'evolving', label: 'Evolving (14d)', half_life_hours: 336, description: 'Frameworks, APIs & tooling' },
-  { id: 'evergreen', label: 'Evergreen (90d)', half_life_hours: 2160, description: 'Papers, RFCs & specs' },
-]
-
 function formatAge(iso: string): string {
   const ms = Date.now() - new Date(iso).getTime()
   if (!Number.isFinite(ms) || ms < 0) return 'now'
@@ -54,7 +47,7 @@ export function ResearchVaultPanel({
   const [sources, setSources] = useState<ResearchSourceRecord[]>([])
   const [stats, setStats] = useState<ResearchVaultStats | null>(null)
   const [cfg, setCfg] = useState<ResearchVaultConfig | null>(null)
-  const [volatilities, setVolatilities] = useState<ResearchVolatilityDescriptor[]>(FALLBACK_VOLATILITIES)
+  const [volatilities, setVolatilities] = useState<ResearchVolatilityDescriptor[]>([])
   const [showSettings, setShowSettings] = useState(false)
   const [loading, setLoading] = useState(false)
 
@@ -67,7 +60,7 @@ export function ResearchVaultPanel({
   const [showNewForm, setShowNewForm] = useState(false)
   const [newTitle, setNewTitle] = useState('')
   const [newSlug, setNewSlug] = useState('')
-  const [newCategory, setNewCategory] = useState('ai')
+  const [newCategory, setNewCategory] = useState('')
   const [newVolatility, setNewVolatility] = useState<string>('fast_moving')
   const [newSummary, setNewSummary] = useState('')
   const [newUrls, setNewUrls] = useState('')
@@ -379,7 +372,8 @@ export function ResearchVaultPanel({
                   }
                   try {
                     const urls = newUrls
-                      .split(/[,\n]/)
+                      .split('\n')
+                      .flatMap((line) => line.split(','))
                       .map((s) => s.trim())
                       .filter(Boolean)
                     const tags = newTags

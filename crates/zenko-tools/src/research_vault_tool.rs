@@ -11,7 +11,7 @@
 
 use crate::html_md::{html_to_readable_markdown, should_parse_as_html};
 use crate::web::{build_ssrf_safe_http_client, parse_http_url, verify_url_safe};
-use crate::zsearch::extract::{chunk_markdown_by_headers, read_capped_bytes};
+use crate::zsearch::extract::{chunk_markdown_by_headers, read_capped_bytes, resolve_redirect_url};
 use crate::zsearch::pdf::{extract_pdf_text, is_pdf_payload};
 use async_trait::async_trait;
 use chrono::Utc;
@@ -26,10 +26,13 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
     DEFAULT_WEB_FETCH_MAX_REDIRECTS, DEFAULT_WEB_FETCH_USER_AGENT, HUB_SUBDIR_ARTIFACTS_RESEARCH,
-    RESEARCH_VAULT_CHUNK_JACCARD_SAME_THRESHOLD, RESEARCH_VAULT_CHUNK_SIMHASH_MAX_HAMMING,
-    RESEARCH_VAULT_LIST_DEFAULT_LIMIT, RESEARCH_VAULT_LIST_MAX_LIMIT,
-    RESEARCH_VAULT_MAX_REFRESH_CONCURRENCY, RESEARCH_VAULT_MAX_REFRESH_SOURCES,
-    RESEARCH_VAULT_RECALL_DEFAULT_LIMIT, RESEARCH_VAULT_RECALL_MAX_LIMIT, ResearchClaim,
+    RESEARCH_VAULT_ACCEPT_HEADER, RESEARCH_VAULT_CHUNK_JACCARD_SAME_THRESHOLD,
+    RESEARCH_VAULT_CHUNK_SIMHASH_MAX_HAMMING, RESEARCH_VAULT_DEFAULT_CLAIM_CONFIDENCE,
+    RESEARCH_VAULT_DELTA_CHUNK_PREVIEW_CHARS, RESEARCH_VAULT_DELTA_MAX_CHUNKS_PREVIEW,
+    RESEARCH_VAULT_DELTA_PREVIEW_CHARS, RESEARCH_VAULT_LIST_DEFAULT_LIMIT,
+    RESEARCH_VAULT_LIST_MAX_LIMIT, RESEARCH_VAULT_MAX_REFRESH_CONCURRENCY,
+    RESEARCH_VAULT_MAX_REFRESH_SOURCES, RESEARCH_VAULT_RECALL_DEFAULT_LIMIT,
+    RESEARCH_VAULT_RECALL_EXCERPT_CHARS, RESEARCH_VAULT_RECALL_MAX_LIMIT, ResearchClaim,
     ResearchClaimStatus, ResearchFreshnessState, ResearchRefreshReport,
     ResearchRefreshSourceOutcome, ResearchRefreshStatus, ResearchSourceInput, ResearchSourceRecord,
     ResearchSourceRole, ResearchSourceTier, ResearchTopicUpsertInput, ResearchVaultAction,
@@ -259,7 +262,7 @@ impl Tool for ResearchVaultTool {
                         h.claims_count,
                         h.sources_count,
                         refresh_hint,
-                        compact_preview(&h.matched_excerpt, 360),
+                        compact_preview(&h.matched_excerpt, RESEARCH_VAULT_RECALL_EXCERPT_CHARS),
                         urls_line,
                     ));
                 }
@@ -480,7 +483,7 @@ impl Tool for ResearchVaultTool {
                     summary,
                     claims: parse_claims_arg(args.get("claims")),
                     tags: parse_tags_arg(args.get("tags")),
-                    sources: parse_sources_arg(args.get("sources")),
+                    sources: parse_sources_arg(args.get("sources"), &cfg.domain_tier_overrides),
                     pinned: args.get("pinned").and_then(Value::as_bool),
                     trigger: Some(match action {
                         ResearchVaultAction::Update => "agent_update".into(),
@@ -517,13 +520,20 @@ impl Tool for ResearchVaultTool {
                 if url.is_empty() {
                     return Err(ZenkoError::Tool("`add_source` requires `url`".into()));
                 }
+                let (_, src_domain, _) = zenko_memory::research_dossier::canonicalize_research_url(url);
                 let src_in = ResearchSourceInput {
                     url: url.to_string(),
                     title: args.get("title").and_then(Value::as_str).map(str::to_string),
                     source_tier: args
                         .get("source_tier")
                         .and_then(Value::as_str)
-                        .and_then(ResearchSourceTier::parse),
+                        .and_then(ResearchSourceTier::parse)
+                        .or_else(|| {
+                            zenko_core::resolve_domain_tier_override(
+                                &src_domain,
+                                &cfg.domain_tier_overrides,
+                            )
+                        }),
                     role: args
                         .get("role")
                         .and_then(Value::as_str)
@@ -1021,12 +1031,18 @@ async fn refresh_single_source(
             let new_chunks = chunk_markdown_by_headers(&safe_title, &safe_md, ZSEARCH_CHUNK_MAX_CHARS);
             let delta_chunks = compute_chunk_delta(&old_chunks, &new_chunks);
             let delta_preview = match delta_chunks.is_empty() {
-                true => Some(compact_preview(&safe_md, 600)),
+                true => Some(compact_preview(&safe_md, RESEARCH_VAULT_DELTA_PREVIEW_CHARS)),
                 false => {
                     let joined = delta_chunks
                         .iter()
-                        .take(3)
-                        .map(|c| format!("[{}] {}", c.heading_path, compact_preview(&c.content, 280)))
+                        .take(RESEARCH_VAULT_DELTA_MAX_CHUNKS_PREVIEW)
+                        .map(|c| {
+                            format!(
+                                "[{}] {}",
+                                c.heading_path,
+                                compact_preview(&c.content, RESEARCH_VAULT_DELTA_CHUNK_PREVIEW_CHARS)
+                            )
+                        })
                         .collect::<Vec<_>>()
                         .join("\n");
                     Some(joined)
@@ -1118,7 +1134,7 @@ async fn fetch_conditional_ssrf_safe(
         let mut req = client
             .get(&current)
             .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
-            .header("Accept", "text/html,application/xhtml+xml,text/markdown,application/pdf;q=0.9,*/*;q=0.5");
+            .header("Accept", RESEARCH_VAULT_ACCEPT_HEADER);
         if let Some(et) = etag.filter(|s| !s.trim().is_empty()) {
             req = req.header("If-None-Match", et);
         }
@@ -1147,68 +1163,54 @@ async fn fetch_conditional_ssrf_safe(
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
 
-        if status == reqwest::StatusCode::NOT_MODIFIED {
-            return Ok(ConditionalFetch::NotModified {
-                etag: resp_etag,
-                last_modified: resp_lm,
-            });
+        match status {
+            reqwest::StatusCode::NOT_MODIFIED => {
+                return Ok(ConditionalFetch::NotModified {
+                    etag: resp_etag,
+                    last_modified: resp_lm,
+                });
+            }
+            s if s.is_redirection() => {
+                let Some(loc) = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                else {
+                    return Err((Some(s.as_u16()), "redirect missing Location".into()));
+                };
+                current = resolve_redirect_url(&current, loc)
+                    .map_err(|e| (Some(s.as_u16()), e.to_string()))?;
+                continue;
+            }
+            s if s.is_success() => {
+                let ct = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let is_pdf = ct
+                    .as_deref()
+                    .is_some_and(|c| c.to_ascii_lowercase().contains("application/pdf"));
+                let cap = match is_pdf {
+                    true => ZSEARCH_PDF_MAX_BYTES,
+                    false => ZSEARCH_MAX_PAGE_BYTES,
+                };
+                let bytes = read_capped_bytes(resp, cap)
+                    .await
+                    .map_err(|e| (Some(s.as_u16()), e.to_string()))?;
+                return Ok(ConditionalFetch::Body {
+                    final_url: current,
+                    http_status: s.as_u16(),
+                    content_type: ct,
+                    etag: resp_etag,
+                    last_modified: resp_lm,
+                    bytes,
+                });
+            }
+            other => return Err((Some(other.as_u16()), format!("HTTP {other}"))),
         }
-        if status.is_redirection() {
-            let Some(loc) = resp
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-            else {
-                return Err((Some(status.as_u16()), "redirect missing Location".into()));
-            };
-            current = resolve_refresh_redirect(&current, loc)
-                .map_err(|e| (Some(status.as_u16()), e.to_string()))?;
-            continue;
-        }
-        if !status.is_success() {
-            return Err((Some(status.as_u16()), format!("HTTP {}", status)));
-        }
-
-        let ct = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let is_pdf = ct
-            .as_deref()
-            .is_some_and(|c| c.to_ascii_lowercase().contains("application/pdf"));
-        let cap = match is_pdf {
-            true => ZSEARCH_PDF_MAX_BYTES,
-            false => ZSEARCH_MAX_PAGE_BYTES,
-        };
-        let bytes = read_capped_bytes(resp, cap)
-            .await
-            .map_err(|e| (Some(status.as_u16()), e.to_string()))?;
-        return Ok(ConditionalFetch::Body {
-            final_url: current,
-            http_status: status.as_u16(),
-            content_type: ct,
-            etag: resp_etag,
-            last_modified: resp_lm,
-            bytes,
-        });
     }
     Err((None, "too many redirects".into()))
-}
-
-fn resolve_refresh_redirect(base: &str, location: &str) -> Result<String> {
-    let loc = location.trim();
-    if loc.starts_with("http://") || loc.starts_with("https://") {
-        return Ok(loc.to_string());
-    }
-    let parsed = parse_http_url(base)?;
-    if loc.starts_with("//") {
-        return Ok(format!("{}:{loc}", parsed.scheme));
-    }
-    if loc.starts_with('/') {
-        return Ok(format!("{}{loc}", parsed.origin));
-    }
-    Ok(format!("{}{loc}", parsed.base_dir))
 }
 
 fn sha256_hex_str(s: &str) -> String {
@@ -1251,7 +1253,7 @@ fn parse_claims_arg(val: Option<&Value>) -> Vec<ResearchClaim> {
                 confidence: item
                     .get("confidence")
                     .and_then(Value::as_f64)
-                    .unwrap_or(0.85)
+                    .unwrap_or(RESEARCH_VAULT_DEFAULT_CLAIM_CONFIDENCE)
                     .clamp(0.1, 1.0),
                 verified_at: Utc::now(),
                 status: item
@@ -1268,7 +1270,10 @@ fn parse_claims_arg(val: Option<&Value>) -> Vec<ResearchClaim> {
         .collect()
 }
 
-fn parse_sources_arg(val: Option<&Value>) -> Vec<ResearchSourceInput> {
+fn parse_sources_arg(
+    val: Option<&Value>,
+    overrides: &std::collections::BTreeMap<String, ResearchSourceTier>,
+) -> Vec<ResearchSourceInput> {
     let Some(arr) = val.and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -1276,10 +1281,11 @@ fn parse_sources_arg(val: Option<&Value>) -> Vec<ResearchSourceInput> {
         .filter_map(|item| {
             if let Some(raw_url) = item.as_str() {
                 let u = raw_url.trim();
+                let (_, dom, _) = zenko_memory::research_dossier::canonicalize_research_url(u);
                 return (!u.is_empty()).then(|| ResearchSourceInput {
                     url: u.to_string(),
                     title: None,
-                    source_tier: None,
+                    source_tier: zenko_core::resolve_domain_tier_override(&dom, overrides),
                     role: ResearchSourceRole::Primary,
                     pinned: false,
                     etag: None,
@@ -1295,13 +1301,15 @@ fn parse_sources_arg(val: Option<&Value>) -> Vec<ResearchSourceInput> {
             if u.is_empty() {
                 return None;
             }
+            let (_, dom, _) = zenko_memory::research_dossier::canonicalize_research_url(u);
             Some(ResearchSourceInput {
                 url: u.to_string(),
                 title: item.get("title").and_then(Value::as_str).map(str::to_string),
                 source_tier: item
                     .get("source_tier")
                     .and_then(Value::as_str)
-                    .and_then(ResearchSourceTier::parse),
+                    .and_then(ResearchSourceTier::parse)
+                    .or_else(|| zenko_core::resolve_domain_tier_override(&dom, overrides)),
                 role: item
                     .get("role")
                     .and_then(Value::as_str)

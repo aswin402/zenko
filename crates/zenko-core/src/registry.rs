@@ -20,7 +20,7 @@ use crate::{
     TOOL_SESSION_SEARCH, TOOL_SESSION_TASK, TOOL_SHELL_EXEC, TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW,
     TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_TOOL_SEARCH, TOOL_WEB_FETCH, TOOL_WEB_SEARCH,
     TOOL_WRITE_FILE, TOOL_ZBROWSER, TOOL_ZCRAWL, TOOL_ZPOWERS, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL,
-    ResearchSourceTier, ResearchVolatility, ToolSet,
+    ResearchVolatility, ToolSet,
     VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_CUSTOM_PROVIDER,
     VAULT_KEY_DEEPSEEK, VAULT_KEY_GEMINI, VAULT_KEY_MINIMAX, VAULT_KEY_OLLAMA, VAULT_KEY_OPENAI,
     VAULT_KEY_OPENROUTER, VAULT_KEY_TAVILY_SEARCH, VAULT_KEY_TELEGRAM, VAULT_KEY_WEBHOOK_SECRET,
@@ -2667,95 +2667,6 @@ pub const RESEARCH_VOLATILITY_REGISTRY: &[ResearchVolatilityDescriptor] = &[
     },
 ];
 
-/// Declarative domain-suffix to `ResearchSourceTier` mapping table.
-pub const RESEARCH_SOURCE_DOMAIN_TIERS: &[(&str, ResearchSourceTier)] = &[
-    ("docs.rs", ResearchSourceTier::OfficialDocs),
-    ("doc.rust-lang.org", ResearchSourceTier::OfficialDocs),
-    ("developer.mozilla.org", ResearchSourceTier::OfficialDocs),
-    ("docs.python.org", ResearchSourceTier::OfficialDocs),
-    ("react.dev", ResearchSourceTier::OfficialDocs),
-    ("nodejs.org", ResearchSourceTier::OfficialDocs),
-    ("pkg.go.dev", ResearchSourceTier::OfficialDocs),
-    ("kubernetes.io", ResearchSourceTier::OfficialDocs),
-    ("sqlite.org", ResearchSourceTier::OfficialDocs),
-    ("docs.anthropic.com", ResearchSourceTier::OfficialDocs),
-    ("platform.openai.com", ResearchSourceTier::OfficialDocs),
-    ("ai.google.dev", ResearchSourceTier::OfficialDocs),
-    ("github.com", ResearchSourceTier::SourceRepo),
-    ("gitlab.com", ResearchSourceTier::SourceRepo),
-    ("codeberg.org", ResearchSourceTier::SourceRepo),
-    ("crates.io", ResearchSourceTier::SourceRepo),
-    ("pypi.org", ResearchSourceTier::SourceRepo),
-    ("npmjs.com", ResearchSourceTier::SourceRepo),
-    ("huggingface.co", ResearchSourceTier::SourceRepo),
-    ("arxiv.org", ResearchSourceTier::PaperSpec),
-    ("semanticscholar.org", ResearchSourceTier::PaperSpec),
-    ("openreview.net", ResearchSourceTier::PaperSpec),
-    ("aclanthology.org", ResearchSourceTier::PaperSpec),
-    ("pubmed.ncbi.nlm.nih.gov", ResearchSourceTier::PaperSpec),
-    ("datatracker.ietf.org", ResearchSourceTier::PaperSpec),
-    ("w3.org", ResearchSourceTier::PaperSpec),
-    ("en.wikipedia.org", ResearchSourceTier::PaperSpec),
-    ("reuters.com", ResearchSourceTier::News),
-    ("apnews.com", ResearchSourceTier::News),
-    ("techcrunch.com", ResearchSourceTier::News),
-    ("theverge.com", ResearchSourceTier::News),
-    ("arstechnica.com", ResearchSourceTier::News),
-    ("news.ycombinator.com", ResearchSourceTier::Community),
-    ("stackoverflow.com", ResearchSourceTier::Community),
-    ("reddit.com", ResearchSourceTier::Community),
-    ("lobste.rs", ResearchSourceTier::Community),
-];
-
-/// Declarative URL path-token hints for source tier classification.
-pub const RESEARCH_PATH_TIER_HINTS: &[(&str, ResearchSourceTier)] = &[
-    ("/releases", ResearchSourceTier::ReleaseNotes),
-    ("/changelog", ResearchSourceTier::ReleaseNotes),
-    ("/whats-new", ResearchSourceTier::ReleaseNotes),
-    ("/docs/", ResearchSourceTier::OfficialDocs),
-    ("/documentation/", ResearchSourceTier::OfficialDocs),
-    ("/reference/", ResearchSourceTier::OfficialDocs),
-    ("/api/", ResearchSourceTier::OfficialDocs),
-    ("/spec", ResearchSourceTier::PaperSpec),
-    ("/rfc", ResearchSourceTier::PaperSpec),
-    ("/blog/", ResearchSourceTier::TechBlog),
-    ("/engineering/", ResearchSourceTier::TechBlog),
-    ("/news/", ResearchSourceTier::News),
-];
-
-/// Classifies a canonical domain + path into a `ResearchSourceTier` via declarative tables
-/// (zero regex, zero hardcoded `if/else` chains).
-pub fn classify_research_source_tier(domain: &str, path: &str) -> ResearchSourceTier {
-    let dom = domain.trim().to_ascii_lowercase();
-    let p = path.trim().to_ascii_lowercase();
-
-    if let Some((_, tier)) = RESEARCH_PATH_TIER_HINTS
-        .iter()
-        .find(|(needle, _)| p.contains(needle))
-        && matches!(tier, ResearchSourceTier::ReleaseNotes)
-    {
-        return *tier;
-    }
-
-    if let Some((_, tier)) = RESEARCH_SOURCE_DOMAIN_TIERS.iter().find(|(suffix, _)| {
-        dom == *suffix
-            || (dom.len() > suffix.len()
-                && dom.ends_with(suffix)
-                && dom.as_bytes()[dom.len() - suffix.len() - 1] == b'.')
-    }) {
-        return *tier;
-    }
-
-    match dom.starts_with("docs.") || dom.starts_with("developer.") || dom.starts_with("api.") {
-        true => ResearchSourceTier::OfficialDocs,
-        false => RESEARCH_PATH_TIER_HINTS
-            .iter()
-            .find(|(needle, _)| p.contains(needle))
-            .map(|(_, tier)| *tier)
-            .unwrap_or(ResearchSourceTier::General),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2982,7 +2893,7 @@ mod tests {
     }
 
     #[test]
-    fn research_vault_freshness_tiering_and_value_scoring() {
+    fn research_vault_freshness_bayesian_reputation_and_structural_scoring() {
         let now = chrono::Utc::now();
         let (f_now, s_now) =
             crate::compute_research_freshness(now, now, ResearchVolatility::FastMoving);
@@ -3005,45 +2916,80 @@ mod tests {
         assert!(f_stale < crate::RESEARCH_VAULT_AGING_MIN_SCORE);
         assert_eq!(s_stale, crate::ResearchFreshnessState::Stale);
 
-        assert_eq!(
-            classify_research_source_tier("github.com", "/NousResearch/hermes-agent"),
-            ResearchSourceTier::SourceRepo
+        // Bayesian learned domain reputation starts neutral, rises on citations/pins, drops on failures.
+        let rep_prior = crate::compute_bayesian_domain_reputation(0, 0, 0, 0);
+        let rep_good = crate::compute_bayesian_domain_reputation(12, 3, 0, 2);
+        let rep_bad = crate::compute_bayesian_domain_reputation(0, 2, 5, 0);
+        assert!(rep_good > rep_prior);
+        assert!(rep_prior > rep_bad);
+
+        // Structural content density scores structured docs higher than thin snippets without domain hardcoding.
+        let rich_chunks = vec![
+            crate::WebResearchChunkInput {
+                heading_path: "Architecture".into(),
+                chunk_index: 0,
+                content: "## Architecture\n- Modular hybrid memory\n- Deterministic tool routing\n```rust\nfn run() {}\n```\n".repeat(18),
+            },
+            crate::WebResearchChunkInput {
+                heading_path: "Benchmarks".into(),
+                chunk_index: 1,
+                content: "| Model | Score | Latency |\n|---|---:|---:|\n| Hermes | 92.4 | 140ms |\n".repeat(16),
+            },
+            crate::WebResearchChunkInput {
+                heading_path: "API Reference".into(),
+                chunk_index: 2,
+                content: "1. Call recall first\n2. Refresh stale canonical URLs\n3. Persist curated deltas\n".repeat(14),
+            },
+        ];
+        let thin_chunks = vec![crate::WebResearchChunkInput {
+            heading_path: String::new(),
+            chunk_index: 0,
+            content: "short blurb".into(),
+        }];
+        let d_rich = crate::compute_structural_content_density(&rich_chunks);
+        let d_thin = crate::compute_structural_content_density(&thin_chunks);
+        assert!(d_rich > d_thin + 0.45, "d_rich={d_rich}, d_thin={d_thin}");
+
+        // User-defined domain tier overrides work cleanly via suffix matching.
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert(
+            "internal.company.dev".to_string(),
+            crate::ResearchSourceTier::OfficialDocs,
         );
         assert_eq!(
-            classify_research_source_tier("github.com", "/NousResearch/hermes-agent/releases"),
-            ResearchSourceTier::ReleaseNotes
+            crate::resolve_domain_tier_override("api.internal.company.dev", &overrides),
+            Some(crate::ResearchSourceTier::OfficialDocs)
         );
         assert_eq!(
-            classify_research_source_tier("docs.rs", "/tokio/latest"),
-            ResearchSourceTier::OfficialDocs
-        );
-        assert_eq!(
-            classify_research_source_tier("arxiv.org", "/abs/2501.00001"),
-            ResearchSourceTier::PaperSpec
+            crate::resolve_domain_tier_override("other.org", &overrides),
+            None
         );
 
         let v_unpinned = crate::compute_research_source_value(
-            ResearchSourceTier::SourceRepo,
+            crate::ResearchSourceTier::General,
+            rep_good,
             2,
-            0.8,
+            d_rich,
             3,
             0,
             2,
             false,
         );
         let v_pinned = crate::compute_research_source_value(
-            ResearchSourceTier::SourceRepo,
+            crate::ResearchSourceTier::General,
+            rep_good,
             2,
-            0.8,
+            d_rich,
             3,
             0,
             2,
             true,
         );
         let v_failing = crate::compute_research_source_value(
-            ResearchSourceTier::SourceRepo,
+            crate::ResearchSourceTier::General,
+            rep_bad,
             1,
-            0.5,
+            d_thin,
             0,
             4,
             1,

@@ -14,30 +14,11 @@ use chrono::Utc;
 use std::path::{Path, PathBuf};
 use zenko_core::{
     HUB_SUBDIR_RESEARCH, RESEARCH_VAULT_DOSSIER_FILENAME, RESEARCH_VAULT_HISTORY_DIR,
-    RESEARCH_VAULT_INDEX_FILENAME, RESEARCH_VAULT_MAX_HISTORY_SNAPSHOTS,
-    RESEARCH_VAULT_MAX_INDEX_TOPICS, RESEARCH_VAULT_MAX_SLUG_CHARS, ResearchClaimStatus,
+    RESEARCH_VAULT_INDEX_FILENAME, RESEARCH_VAULT_INDEX_SUMMARY_CHARS,
+    RESEARCH_VAULT_MAX_HISTORY_SNAPSHOTS, RESEARCH_VAULT_MAX_INDEX_TOPICS,
+    RESEARCH_VAULT_MAX_SLUG_CHARS, RESEARCH_VAULT_TRACKING_QUERY_KEYS, ResearchClaimStatus,
     ResearchTopicDetail, ResearchTopicRecord, Result, ZenkoError, compact_preview, new_id,
 };
-
-const RESEARCH_TRACKING_QUERY_KEYS: &[&str] = &[
-    "utm_source",
-    "utm_medium",
-    "utm_campaign",
-    "utm_term",
-    "utm_content",
-    "utm_id",
-    "fbclid",
-    "gclid",
-    "dclid",
-    "msclkid",
-    "mc_cid",
-    "mc_eid",
-    "igshid",
-    "si",
-    "ref",
-    "ref_src",
-    "spm",
-];
 
 /// Resolves the canonical Research Vault dossier directory (`<hub_dir>/research`).
 pub fn resolve_research_vault_root(hub_dir: &Path) -> PathBuf {
@@ -135,7 +116,7 @@ pub fn canonicalize_research_url(raw: &str) -> (String, String, String) {
                         .to_ascii_lowercase();
                     !key.is_empty()
                         && !key.starts_with("utm_")
-                        && !RESEARCH_TRACKING_QUERY_KEYS.contains(&key.as_str())
+                        && !RESEARCH_VAULT_TRACKING_QUERY_KEYS.contains(&key.as_str())
                 })
                 .map(str::to_string)
                 .collect()
@@ -370,29 +351,30 @@ pub fn rebuild_research_index(hub_dir: &Path, topics: &[ResearchTopicRecord]) ->
         Utc::now().format("%Y-%m-%d %H:%M UTC"),
         topics.len()
     ));
-    if topics.is_empty() {
-        out.push_str("_No research dossiers stored yet._\n");
-    } else {
-        out.push_str("| Slug | Title | Volatility | Freshness | Sources | Verified |\n");
-        out.push_str("|---|---|---|---|---:|---|\n");
-        for t in topics {
-            let pin = match t.pinned {
-                true => " [pinned]",
-                false => "",
-            };
-            out.push_str(&format!(
-                "| [{}]({}/{}) | {}{} | {} | {} ({:.0}%) | {} | {} |\n",
-                t.slug,
-                t.slug,
-                RESEARCH_VAULT_DOSSIER_FILENAME,
-                escape_md_cell(&t.title),
-                pin,
-                t.volatility.as_str(),
-                t.freshness_state.as_str(),
-                t.freshness_score * 100.0,
-                t.source_count,
-                t.last_verified_at.format("%Y-%m-%d"),
-            ));
+    match topics.is_empty() {
+        true => out.push_str("_No research dossiers stored yet._\n"),
+        false => {
+            out.push_str("| Slug | Title | Volatility | Freshness | Sources | Verified |\n");
+            out.push_str("|---|---|---|---|---:|---|\n");
+            for t in topics {
+                let pin = match t.pinned {
+                    true => " [pinned]",
+                    false => "",
+                };
+                out.push_str(&format!(
+                    "| [{}]({}/{}) | {}{} | {} | {} ({:.0}%) | {} | {} |\n",
+                    t.slug,
+                    t.slug,
+                    RESEARCH_VAULT_DOSSIER_FILENAME,
+                    escape_md_cell(&t.title),
+                    pin,
+                    t.volatility.as_str(),
+                    t.freshness_state.as_str(),
+                    t.freshness_score * 100.0,
+                    t.source_count,
+                    t.last_verified_at.format("%Y-%m-%d"),
+                ));
+            }
         }
     }
     atomic_write_text(&index_path, &out)
@@ -427,7 +409,7 @@ pub fn build_research_vault_index_lines(store: &SqliteStore) -> (usize, Vec<Stri
                 age_label,
                 pin,
                 t.source_count,
-                compact_preview(&t.summary, 110)
+                compact_preview(&t.summary, RESEARCH_VAULT_INDEX_SUMMARY_CHARS)
             )
         })
         .collect();

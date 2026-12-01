@@ -315,19 +315,33 @@ pub fn looks_like_empty_spa_shell(raw_html: &str, extracted_md: &str) -> bool {
         .any(|marker| lower.contains(marker))
 }
 
-static RESEARCH_STAGE_CFG: std::sync::OnceLock<std::sync::RwLock<(bool, f64)>> =
+type ResearchStageState = (
+    bool,
+    f64,
+    std::collections::BTreeMap<String, zenko_core::ResearchSourceTier>,
+);
+
+static RESEARCH_STAGE_CFG: std::sync::OnceLock<std::sync::RwLock<ResearchStageState>> =
     std::sync::OnceLock::new();
 
-fn research_stage_cfg_lock() -> &'static std::sync::RwLock<(bool, f64)> {
+fn research_stage_cfg_lock() -> &'static std::sync::RwLock<ResearchStageState> {
     RESEARCH_STAGE_CFG.get_or_init(|| {
-        std::sync::RwLock::new((true, zenko_core::RESEARCH_VAULT_DEFAULT_AUTO_STAGE_MIN_SCORE))
+        std::sync::RwLock::new((
+            true,
+            zenko_core::RESEARCH_VAULT_DEFAULT_AUTO_STAGE_MIN_SCORE,
+            std::collections::BTreeMap::new(),
+        ))
     })
 }
 
-/// Synchronizes live `[research_vault]` passive staging toggles from config startup & hot-reload.
+/// Synchronizes live `[research_vault]` passive staging toggles & domain overrides from config startup/hot-reload.
 pub fn set_research_vault_stage_config(cfg: &zenko_core::ResearchVaultConfig) {
     if let Ok(mut guard) = research_stage_cfg_lock().write() {
-        *guard = (cfg.enabled && cfg.auto_stage_sources, cfg.auto_stage_min_score.clamp(0.0, 1.0));
+        *guard = (
+            cfg.enabled && cfg.auto_stage_sources,
+            cfg.auto_stage_min_score.clamp(0.0, 1.0),
+            cfg.domain_tier_overrides.clone(),
+        );
     }
 }
 
@@ -355,20 +369,27 @@ pub(crate) fn persist_page_chunks(
     let _ = db.upsert_web_research_page(url, canonical, title, category, chunks, ttl);
 
     // Passive high-value source staging into the permanent Research Vault (hybrid FTS5 + TurboQuant).
-    let (stage_enabled, min_score) = research_stage_cfg_lock()
+    let (stage_enabled, min_score, overrides) = research_stage_cfg_lock()
         .read()
-        .map(|g| *g)
-        .unwrap_or((true, zenko_core::RESEARCH_VAULT_DEFAULT_AUTO_STAGE_MIN_SCORE));
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| {
+            (
+                true,
+                zenko_core::RESEARCH_VAULT_DEFAULT_AUTO_STAGE_MIN_SCORE,
+                std::collections::BTreeMap::new(),
+            )
+        });
     if !stage_enabled {
         return;
     }
-    let (_, domain, path) = zenko_memory::research_dossier::canonicalize_research_url(url);
+    let (_, domain, _path) = zenko_memory::research_dossier::canonicalize_research_url(url);
     if !domain.is_empty() {
-        let tier = zenko_core::classify_research_source_tier(&domain, &path);
-        let total_chars: usize = chunks.iter().map(|c| c.content.len()).sum();
-        let text_density = ((total_chars as f64) / 3_500.0).clamp(0.20, 1.0);
+        let tier = zenko_core::resolve_domain_tier_override(&domain, &overrides).unwrap_or_default();
+        let text_density = zenko_core::compute_structural_content_density(chunks);
+        let prior_rep = zenko_core::compute_bayesian_domain_reputation(0, 0, 0, 0);
         let value_score = zenko_core::compute_research_source_value(
             tier,
+            prior_rep,
             1,
             text_density,
             0,
@@ -478,7 +499,7 @@ async fn fetch_ssrf_safe_body(
     Ok((final_url, ct, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-fn resolve_redirect_url(current: &str, location: &str) -> Result<String> {
+pub(crate) fn resolve_redirect_url(current: &str, location: &str) -> Result<String> {
     let loc = location.trim();
     if loc.starts_with("http://") || loc.starts_with("https://") {
         return Ok(loc.to_string());

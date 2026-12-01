@@ -6942,9 +6942,97 @@ pub fn compute_research_freshness(
     (score, state)
 }
 
-/// Pure arithmetic composite source value score in `[0.0, 1.0]` (zero `if/else` ladders).
+/// Pure zero-regex structural content density algorithm in `[RESEARCH_VAULT_DENSITY_MIN, 1.0]`.
+/// Measures observed information richness directly from extracted chunks (character volume,
+/// heading diversity, and structured technical/data lines such as code fences, tables, and bullets)
+/// with zero hardcoded domain lists.
+pub fn compute_structural_content_density(chunks: &[WebResearchChunkInput]) -> f64 {
+    if chunks.is_empty() {
+        return crate::RESEARCH_VAULT_DEFAULT_TEXT_DENSITY;
+    }
+    let mut total_chars = 0usize;
+    let mut headings = std::collections::BTreeSet::<&str>::new();
+    let mut signal_lines = 0usize;
+
+    for ch in chunks {
+        total_chars = total_chars.saturating_add(ch.content.len());
+        let h = ch.heading_path.trim();
+        if !h.is_empty() {
+            headings.insert(h);
+        }
+        for line in ch.content.lines() {
+            let t = line.trim();
+            let is_structured = t.starts_with("```")
+                || t.starts_with("| ")
+                || t.starts_with("- ")
+                || t.starts_with("* ")
+                || t.starts_with("# ")
+                || t.starts_with("## ")
+                || (t.len() > 2
+                    && t.as_bytes()[0].is_ascii_digit()
+                    && matches!(t.as_bytes().get(1), Some(b'.' | b')')));
+            if is_structured {
+                signal_lines = signal_lines.saturating_add(1);
+            }
+        }
+    }
+
+    let char_score = ((total_chars as f64) / crate::RESEARCH_VAULT_DENSITY_CHAR_NORM).clamp(0.0, 1.0);
+    let heading_score = ((headings.len() as f64) / crate::RESEARCH_VAULT_DENSITY_HEADING_NORM).clamp(0.0, 1.0);
+    let signal_score = ((signal_lines as f64) / crate::RESEARCH_VAULT_DENSITY_SIGNAL_NORM).clamp(0.0, 1.0);
+
+    ((crate::RESEARCH_VAULT_DENSITY_WEIGHT_CHARS * char_score)
+        + (crate::RESEARCH_VAULT_DENSITY_WEIGHT_HEADINGS * heading_score)
+        + (crate::RESEARCH_VAULT_DENSITY_WEIGHT_SIGNALS * signal_score))
+        .clamp(crate::RESEARCH_VAULT_DENSITY_MIN, 1.0)
+}
+
+/// Pure Laplace/Beta-Binomial posterior domain reputation learned dynamically from SQLite
+/// historical telemetry (citations, pinned URLs, fetches, and failures) — zero hardcoded site lists.
+pub fn compute_bayesian_domain_reputation(
+    citations: i64,
+    fetches: i64,
+    fails: i64,
+    pinned_count: i64,
+) -> f64 {
+    let pos = crate::RESEARCH_VAULT_BAYES_PRIOR_ALPHA
+        + (citations.max(0) as f64)
+        + (crate::RESEARCH_VAULT_BAYES_PIN_WEIGHT * pinned_count.max(0) as f64);
+    let neg = crate::RESEARCH_VAULT_BAYES_PRIOR_BETA
+        + (fetches.max(0) as f64)
+        + (crate::RESEARCH_VAULT_BAYES_FAIL_WEIGHT * fails.max(0) as f64);
+    (pos / (pos + neg).max(0.001)).clamp(0.0, 1.0)
+}
+
+/// Resolves an optional user-configured domain suffix override from `zenko.toml` (zero hardcoded domains).
+pub fn resolve_domain_tier_override(
+    domain: &str,
+    overrides: &std::collections::BTreeMap<String, ResearchSourceTier>,
+) -> Option<ResearchSourceTier> {
+    let dom = domain.trim().to_ascii_lowercase();
+    if dom.is_empty() || overrides.is_empty() {
+        return None;
+    }
+    overrides
+        .iter()
+        .find(|(suffix, _)| {
+            let s = suffix.trim().to_ascii_lowercase();
+            !s.is_empty()
+                && (dom == s
+                    || (dom.len() > s.len()
+                        && dom.ends_with(&s)
+                        && dom.as_bytes()[dom.len() - s.len() - 1] == b'.'))
+        })
+        .map(|(_, &tier)| tier)
+}
+
+/// Pure arithmetic composite source value score in `[0.0, 1.0]` combining learned Bayesian
+/// domain reputation, explicit/user-override tier authority, multi-engine consensus,
+/// structural content density, citation lift, and failure decay.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_research_source_value(
     tier: ResearchSourceTier,
+    domain_reputation: f64,
     engine_consensus: usize,
     text_density: f64,
     citation_count: i64,
@@ -6952,12 +7040,14 @@ pub fn compute_research_source_value(
     fetch_count: i64,
     pinned: bool,
 ) -> f64 {
+    let rep_term = domain_reputation.clamp(0.0, 1.0);
     let consensus_term = ((engine_consensus.max(1) as f64) / 3.0).clamp(0.0, 1.0);
     let density_term = text_density.clamp(0.0, 1.0);
     let cite_term = (((1.0 + citation_count.max(0) as f64).ln()) / 3.0).clamp(0.0, 1.0);
     let fail_ratio =
         (fail_count.max(0) as f64) / ((fetch_count.max(0) + fail_count.max(0) + 1) as f64);
-    let raw = (crate::RESEARCH_VAULT_VALUE_WEIGHT_TIER * tier.base_authority())
+    let raw = (crate::RESEARCH_VAULT_VALUE_WEIGHT_REPUTATION * rep_term)
+        + (crate::RESEARCH_VAULT_VALUE_WEIGHT_TIER * tier.base_authority())
         + (crate::RESEARCH_VAULT_VALUE_WEIGHT_CONSENSUS * consensus_term)
         + (crate::RESEARCH_VAULT_VALUE_WEIGHT_DENSITY * density_term)
         + (crate::RESEARCH_VAULT_VALUE_WEIGHT_CITATIONS * cite_term)
@@ -7023,7 +7113,7 @@ pub struct ResearchClaim {
 }
 
 fn default_claim_confidence() -> f64 {
-    0.85
+    crate::RESEARCH_VAULT_DEFAULT_CLAIM_CONFIDENCE
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]

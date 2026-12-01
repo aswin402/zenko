@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.80] - 2026-12-01
+
+Refactored the **Internal Research Vault** to eliminate all remaining hardcoded domain lists, scattered numeric literals, duplicated helpers, frontend regexes, and nested `if/else` branches in favor of pure algorithmic scoring and centralized declarative constants.
+
+### Changed
+- **Algorithmic Bayesian Domain Reputation + Structural Content Density (`crates/zenko-core/src/{constants,config,types,registry}.rs`, `crates/zenko-memory/src/sqlite/research_vault.rs`, `crates/zenko-tools/src/zsearch/extract.rs`):**
+  - Removed the hardcoded 35-domain `RESEARCH_SOURCE_DOMAIN_TIERS` and `RESEARCH_PATH_TIER_HINTS` tables from `zenko-core`.
+  - Replaced static site classification with **Laplace/Beta-Binomial Bayesian learned domain reputation** (`compute_bayesian_domain_reputation`) computed dynamically from SQLite historical `citation_count`, `fetch_count`, `fail_count`, and `pinned` signals, combined with a unified zero-regex **structural content density** scorer (`compute_structural_content_density`: readable volume, heading diversity, and structured code/table/list lines).
+  - Added optional user-configurable `[research_vault].domain_tier_overrides` in `zenko.toml` (`resolve_domain_tier_override`) so custom domain tiers live in configuration rather than Rust source.
+- **Zero-Hardcoding Constant Centralization & Flat `match` Dispatch (`crates/zenko-core/src/constants.rs`, `crates/zenko-memory/src/{research_dossier,sqlite/research_vault}.rs`, `crates/zenko-tools/src/{research_vault_tool,zsearch/extract}.rs`, `crates/zenko-runtime/src/{context_engine,dream}.rs`, `crates/zenko-webui/src/api/research_vault.rs`):**
+  - Centralized `RESEARCH_VAULT_TRACKING_QUERY_KEYS`, claim dedup thresholds, density/Bayesian priors, topic/recall weighting constants, preview caps, and HTTP `Accept` headers in `zenko-core/src/constants.rs`.
+  - Converted nested `if/else if` blocks in hybrid RRF aggregation and conditional HTTP status dispatch into flat exhaustive `match` expressions, and reused `zsearch::extract::resolve_redirect_url` directly instead of duplicating redirect resolution.
+- **Zero-Regex Frontend Cleanup (`webui/src/components/views/ResearchVaultPanel.tsx`):**
+  - Replaced the `split(/[,\n]/)` regex literal with deterministic `replaceAll('\n', ',').split(',')`, removed duplicated `FALLBACK_VOLATILITIES`, and removed hardcoded `'ai'` default category.
+
 ## [0.0.79] - 2026-12-01
 
 Introduced Zenko's **Internal Research Vault** (persistent hybrid SQLite FTS5 + TurboQuant vector RAG + `hub:research/` Markdown dossiers), **Recall-First Conditional Delta Refresh**, **Autonomous Self-Improvement via Dream**, and the **Zero-Hallucination LLM-Sovereign Epistemic Grounding Policy**.

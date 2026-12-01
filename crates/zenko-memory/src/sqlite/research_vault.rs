@@ -7,19 +7,66 @@ use super::*;
 use crate::research_dossier::{canonicalize_research_url, sanitize_research_slug};
 use std::collections::BTreeSet;
 use zenko_core::{
-    RESEARCH_VAULT_DEAD_FAIL_THRESHOLD, RESEARCH_VAULT_LIST_DEFAULT_LIMIT,
-    RESEARCH_VAULT_LIST_MAX_LIMIT, RESEARCH_VAULT_MAX_CHUNKS_PER_SOURCE,
-    RESEARCH_VAULT_MAX_CLAIMS_PER_TOPIC, RESEARCH_VAULT_MAX_SOURCES_PER_TOPIC,
-    RESEARCH_VAULT_MAX_SUMMARY_CHARS, RESEARCH_VAULT_MAX_TITLE_CHARS,
+    RESEARCH_VAULT_CLAIM_DEDUP_MAX_HAMMING, RESEARCH_VAULT_CLAIM_DEDUP_MIN_JACCARD,
+    RESEARCH_VAULT_DEAD_FAIL_THRESHOLD, RESEARCH_VAULT_DEFAULT_CATEGORY,
+    RESEARCH_VAULT_DEFAULT_TEXT_DENSITY, RESEARCH_VAULT_EXCERPT_PREVIEW_CHARS,
+    RESEARCH_VAULT_LIST_DEFAULT_LIMIT, RESEARCH_VAULT_LIST_MAX_LIMIT,
+    RESEARCH_VAULT_MAX_CHUNKS_PER_SOURCE, RESEARCH_VAULT_MAX_CLAIMS_PER_TOPIC,
+    RESEARCH_VAULT_MAX_MATCHED_URLS, RESEARCH_VAULT_MAX_REVISIONS_RETURNED,
+    RESEARCH_VAULT_MAX_SOURCES_PER_TOPIC, RESEARCH_VAULT_MAX_SUMMARY_CHARS,
+    RESEARCH_VAULT_MAX_TAGS_PER_TOPIC, RESEARCH_VAULT_MAX_TITLE_CHARS,
     RESEARCH_VAULT_RECALL_DEFAULT_LIMIT, RESEARCH_VAULT_RECALL_MAX_LIMIT, RESEARCH_VAULT_RRF_K,
     RESEARCH_VAULT_RRF_WEIGHT_FTS, RESEARCH_VAULT_RRF_WEIGHT_VEC,
-    RESEARCH_VAULT_TURBOQUANT_SCAN_LIMIT, ResearchClaim, ResearchClaimStatus,
-    ResearchFreshnessState, ResearchRevisionRecord, ResearchSourceInput, ResearchSourceRecord,
-    ResearchSourceRole, ResearchSourceTier, ResearchTopicDetail, ResearchTopicRecord,
-    ResearchTopicUpsertInput, ResearchVaultBundle, ResearchVaultHit, ResearchVaultStats,
-    ResearchVolatility, WebResearchChunkInput, classify_research_source_tier,
-    compute_research_freshness, compute_research_recall_score, compute_research_source_value,
+    RESEARCH_VAULT_STANDALONE_SOURCE_FACTOR, RESEARCH_VAULT_TOPIC_BASE_VALUE,
+    RESEARCH_VAULT_TOPIC_CLAIM_CAP, RESEARCH_VAULT_TOPIC_CLAIM_STEP,
+    RESEARCH_VAULT_TOPIC_PIN_BONUS, RESEARCH_VAULT_TURBOQUANT_SCAN_LIMIT, ResearchClaim,
+    ResearchClaimStatus, ResearchFreshnessState, ResearchRevisionRecord, ResearchSourceInput,
+    ResearchSourceRecord, ResearchSourceRole, ResearchSourceTier, ResearchTopicDetail,
+    ResearchTopicRecord, ResearchTopicUpsertInput, ResearchVaultBundle, ResearchVaultHit,
+    ResearchVaultStats, ResearchVolatility, WebResearchChunkInput,
+    compute_bayesian_domain_reputation, compute_research_freshness, compute_research_recall_score,
+    compute_research_source_value, compute_structural_content_density,
 };
+
+fn domain_bayesian_reputation_tx(conn: &Connection, domain: &str) -> f64 {
+    let stats = conn
+        .query_row(
+            "SELECT COALESCE(SUM(citation_count), 0), COALESCE(SUM(fetch_count), 0),
+                    COALESCE(SUM(fail_count), 0), COALESCE(SUM(pinned), 0)
+             FROM research_sources
+             WHERE domain = ?1 AND archived = 0",
+            params![domain],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .unwrap_or((0, 0, 0, 0));
+    compute_bayesian_domain_reputation(stats.0, stats.1, stats.2, stats.3)
+}
+
+fn accumulate_topic_rrf(
+    topic_rrf: &mut HashMap<String, (f64, String, BTreeSet<String>)>,
+    topic_id: String,
+    rrf: f64,
+    excerpt: &str,
+    url: Option<String>,
+) {
+    let entry = topic_rrf
+        .entry(topic_id)
+        .or_insert((0.0, String::new(), BTreeSet::new()));
+    entry.0 += rrf;
+    if entry.1.is_empty() && !excerpt.is_empty() {
+        entry.1 = compact_preview(excerpt, RESEARCH_VAULT_EXCERPT_PREVIEW_CHARS);
+    }
+    if let Some(u) = url {
+        entry.2.insert(u);
+    }
+}
 
 fn trim_chars(raw: &str, max_chars: usize) -> String {
     let t = raw.trim();
@@ -161,14 +208,13 @@ impl SqliteStore {
         input: &ResearchSourceInput,
         secrets: &[String],
     ) -> Result<ResearchSourceRecord> {
-        let (canonical, domain, path) = canonicalize_research_url(&input.url);
+        let (canonical, domain, _path) = canonicalize_research_url(&input.url);
         if canonical.is_empty() || domain.is_empty() {
             return Err(ZenkoError::Storage("research source URL is empty or invalid".into()));
         }
         let now = Utc::now();
         let now_str = now.to_rfc3339();
-        let auto_tier = classify_research_source_tier(&domain, &path);
-        let tier = input.source_tier.unwrap_or(auto_tier);
+        let tier = input.source_tier.unwrap_or_default();
         let clean_title = sanitize_memory_text_with_secrets(
             input
                 .title
@@ -180,38 +226,38 @@ impl SqliteStore {
         );
         let title_capped = trim_chars(&clean_title, RESEARCH_VAULT_MAX_TITLE_CHARS);
         let engine_consensus = input.engine_consensus.unwrap_or(1);
-        let text_density = input.text_density.unwrap_or_else(|| {
-            match input.chunks.is_empty() {
-                true => 0.55,
-                false => {
-                    let chars: usize = input.chunks.iter().map(|c| c.content.len()).sum();
-                    ((chars as f64) / 4_000.0).clamp(0.35, 1.0)
-                }
-            }
-        });
+        let text_density = input
+            .text_density
+            .unwrap_or_else(|| compute_structural_content_density(&input.chunks));
 
         self.with_conn(|conn| {
-            let existing: Option<(i64, i64, i64, i64, Option<String>, Option<String>, Option<String>, Option<String>)> = conn
+            let domain_rep = domain_bayesian_reputation_tx(conn, &domain);
+            let existing: Option<(i64, i64, i64, i64, Option<String>, Option<String>, Option<String>, Option<String>, String)> = conn
                 .query_row(
-                    "SELECT fetch_count, fail_count, citation_count, pinned, etag, last_modified, content_sha256, last_changed_at
+                    "SELECT fetch_count, fail_count, citation_count, pinned, etag, last_modified, content_sha256, last_changed_at, source_tier
                      FROM research_sources WHERE canonical_url = ?1",
                     params![canonical],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
                 )
                 .optional()?;
 
-            let (fetch_count, fail_count, citation_count, pinned, etag, last_modified, prev_sha, prev_changed) =
+            let (fetch_count, fail_count, citation_count, pinned, etag, last_modified, prev_sha, prev_changed, resolved_tier) =
                 match existing {
-                    Some((fc, fail, cite, pin, e, lm, sha, chg)) => (
-                        fc.saturating_add(1),
-                        fail,
-                        cite,
-                        pin != 0 || input.pinned,
-                        input.etag.clone().or(e),
-                        input.last_modified.clone().or(lm),
-                        sha,
-                        chg,
-                    ),
+                    Some((fc, fail, cite, pin, e, lm, sha, chg, prev_tier_str)) => {
+                        let prev_tier = ResearchSourceTier::parse(&prev_tier_str).unwrap_or_default();
+                        let next_tier = input.source_tier.unwrap_or(prev_tier);
+                        (
+                            fc.saturating_add(1),
+                            fail,
+                            cite,
+                            pin != 0 || input.pinned,
+                            input.etag.clone().or(e),
+                            input.last_modified.clone().or(lm),
+                            sha,
+                            chg,
+                            next_tier,
+                        )
+                    }
                     None => (
                         1,
                         0,
@@ -221,6 +267,7 @@ impl SqliteStore {
                         input.last_modified.clone(),
                         None,
                         Some(now_str.clone()),
+                        tier,
                     ),
                 };
 
@@ -231,7 +278,8 @@ impl SqliteStore {
                 _ => prev_changed,
             };
             let value_score = compute_research_source_value(
-                tier,
+                resolved_tier,
+                domain_rep,
                 engine_consensus,
                 text_density,
                 citation_count,
@@ -266,7 +314,7 @@ impl SqliteStore {
                     input.url.trim(),
                     domain,
                     title_capped,
-                    tier.as_str(),
+                    resolved_tier.as_str(),
                     value_score,
                     etag,
                     last_modified,
@@ -388,7 +436,7 @@ impl SqliteStore {
                             .as_deref()
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
-                            .unwrap_or("general")
+                            .unwrap_or(RESEARCH_VAULT_DEFAULT_CATEGORY)
                             .to_string();
                         let vol = input.volatility.unwrap_or(ResearchVolatility::FastMoving);
                         let pin = input.pinned.unwrap_or(false);
@@ -421,33 +469,38 @@ impl SqliteStore {
                     .filter(|u| !u.is_empty())
                     .collect();
 
-                if let Some(prev) = claims.iter_mut().find(|existing_c| {
+                match claims.iter_mut().find(|existing_c| {
                     existing_c.status == ResearchClaimStatus::Active
-                        && (hamming_distance(incoming_hash, compute_simhash64(&existing_c.statement)) <= 6
-                            && shingle_jaccard(&clean_stmt, &existing_c.statement) >= 0.72)
+                        && hamming_distance(incoming_hash, compute_simhash64(&existing_c.statement))
+                            <= RESEARCH_VAULT_CLAIM_DEDUP_MAX_HAMMING
+                        && shingle_jaccard(&clean_stmt, &existing_c.statement)
+                            >= RESEARCH_VAULT_CLAIM_DEDUP_MIN_JACCARD
                 }) {
-                    prev.statement = clean_stmt;
-                    prev.confidence = prev.confidence.max(raw_c.confidence).clamp(0.1, 1.0);
-                    prev.verified_at = now;
-                    for u in canon_urls {
-                        if !prev.source_urls.contains(&u) {
-                            prev.source_urls.push(u);
+                    Some(prev) => {
+                        prev.statement = clean_stmt;
+                        prev.confidence = prev.confidence.max(raw_c.confidence).clamp(0.1, 1.0);
+                        prev.verified_at = now;
+                        for u in canon_urls {
+                            if !prev.source_urls.contains(&u) {
+                                prev.source_urls.push(u);
+                            }
                         }
                     }
-                } else {
-                    let cid = match raw_c.id.trim().is_empty() {
-                        true => format!("clm_{}", &new_id()[..8]),
-                        false => raw_c.id.trim().to_string(),
-                    };
-                    claims.push(ResearchClaim {
-                        id: cid,
-                        statement: clean_stmt,
-                        source_urls: canon_urls,
-                        confidence: raw_c.confidence.clamp(0.1, 1.0),
-                        verified_at: now,
-                        status: raw_c.status,
-                        superseded_by: raw_c.superseded_by.clone(),
-                    });
+                    None => {
+                        let cid = match raw_c.id.trim().is_empty() {
+                            true => format!("clm_{}", &new_id()[..8]),
+                            false => raw_c.id.trim().to_string(),
+                        };
+                        claims.push(ResearchClaim {
+                            id: cid,
+                            statement: clean_stmt,
+                            source_urls: canon_urls,
+                            confidence: raw_c.confidence.clamp(0.1, 1.0),
+                            verified_at: now,
+                            status: raw_c.status,
+                            superseded_by: raw_c.superseded_by.clone(),
+                        });
+                    }
                 }
             }
             if claims.len() > RESEARCH_VAULT_MAX_CLAIMS_PER_TOPIC {
@@ -463,7 +516,10 @@ impl SqliteStore {
                     tag_set.insert(norm);
                 }
             }
-            let merged_tags: Vec<String> = tag_set.into_iter().take(24).collect();
+            let merged_tags: Vec<String> = tag_set
+                .into_iter()
+                .take(RESEARCH_VAULT_MAX_TAGS_PER_TOPIC)
+                .collect();
 
             let claims_json = serde_json::to_string(&claims).unwrap_or_else(|_| "[]".into());
             let tags_json = serde_json::to_string(&merged_tags).unwrap_or_else(|_| "[]".into());
@@ -516,17 +572,18 @@ impl SqliteStore {
             // Compute aggregate topic value score from linked sources + claims + pin status.
             let avg_src_val: f64 = conn
                 .query_row(
-                    "SELECT COALESCE(AVG(s.value_score), 0.65)
+                    "SELECT COALESCE(AVG(s.value_score), ?2)
                      FROM research_topic_sources ts
                      JOIN research_sources s ON s.canonical_url = ts.canonical_url
                      WHERE ts.topic_id = ?1 AND s.archived = 0",
-                    params![id],
+                    params![id, RESEARCH_VAULT_TOPIC_BASE_VALUE],
                     |r| r.get(0),
                 )
-                .unwrap_or(0.65);
-            let claim_boost = ((claims.len() as f64) * 0.025).min(0.15);
+                .unwrap_or(RESEARCH_VAULT_TOPIC_BASE_VALUE);
+            let claim_boost =
+                ((claims.len() as f64) * RESEARCH_VAULT_TOPIC_CLAIM_STEP).min(RESEARCH_VAULT_TOPIC_CLAIM_CAP);
             let pin_boost = match pinned {
-                true => 0.12,
+                true => RESEARCH_VAULT_TOPIC_PIN_BONUS,
                 false => 0.0,
             };
             let topic_value = (avg_src_val + claim_boost + pin_boost).clamp(0.0, 1.0);
@@ -678,10 +735,10 @@ impl SqliteStore {
                  FROM research_revisions
                  WHERE topic_id = ?1
                  ORDER BY revision_num DESC
-                 LIMIT 32",
+                 LIMIT ?2",
             )?;
             let revisions = rev_stmt
-                .query_map(params![topic.id], row_to_revision)?
+                .query_map(params![topic.id, RESEARCH_VAULT_MAX_REVISIONS_RETURNED as i64], row_to_revision)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
 
             Ok(Some(ResearchTopicDetail {
@@ -817,19 +874,20 @@ impl SqliteStore {
         let now_str = Utc::now().to_rfc3339();
 
         self.with_conn(|conn| {
-            let Some((tier_str, fetch_c, fail_c, cite_c, pinned_i, cur_title)) = conn
+            let Some((domain, tier_str, fetch_c, fail_c, cite_c, pinned_i, cur_title)) = conn
                 .query_row(
-                    "SELECT source_tier, fetch_count, fail_count, citation_count, pinned, title
+                    "SELECT domain, source_tier, fetch_count, fail_count, citation_count, pinned, title
                      FROM research_sources WHERE canonical_url = ?1",
                     params![canon],
                     |r| {
                         Ok((
                             r.get::<_, String>(0)?,
-                            r.get::<_, i64>(1)?,
+                            r.get::<_, String>(1)?,
                             r.get::<_, i64>(2)?,
                             r.get::<_, i64>(3)?,
                             r.get::<_, i64>(4)?,
-                            r.get::<_, String>(5)?,
+                            r.get::<_, i64>(5)?,
+                            r.get::<_, String>(6)?,
                         ))
                     },
                 )
@@ -839,6 +897,7 @@ impl SqliteStore {
             };
 
             let tier = ResearchSourceTier::parse(&tier_str).unwrap_or_default();
+            let domain_rep = domain_bayesian_reputation_tx(conn, &domain);
             let (next_fetch, next_fail) = match failed {
                 true => (fetch_c, fail_c.saturating_add(1)),
                 false => (fetch_c.saturating_add(1), 0),
@@ -849,13 +908,11 @@ impl SqliteStore {
                 .map(|s| trim_chars(&sanitize_memory_text_with_secrets(s, secrets), RESEARCH_VAULT_MAX_TITLE_CHARS))
                 .unwrap_or(cur_title);
             let next_density = new_chunks
-                .map(|ch| {
-                    let chars: usize = ch.iter().map(|c| c.content.len()).sum();
-                    ((chars as f64) / 4_000.0).clamp(0.35, 1.0)
-                })
-                .unwrap_or(0.65);
+                .map(compute_structural_content_density)
+                .unwrap_or(RESEARCH_VAULT_DEFAULT_TEXT_DENSITY);
             let next_value = compute_research_source_value(
                 tier,
+                domain_rep,
                 1,
                 next_density,
                 cite_c,
@@ -1082,44 +1139,43 @@ impl SqliteStore {
                     .cloned()
                     .unwrap_or((None, None, String::new()));
 
-                if let Some(tid) = tid_opt {
-                    let entry = topic_rrf.entry(tid).or_insert((0.0, String::new(), BTreeSet::new()));
-                    entry.0 += rrf;
-                    if entry.1.is_empty() && !excerpt.is_empty() {
-                        entry.1 = compact_preview(&excerpt, 420);
+                match (tid_opt, surl_opt) {
+                    (Some(tid), url_opt) => {
+                        accumulate_topic_rrf(&mut topic_rrf, tid, rrf, &excerpt, url_opt);
                     }
-                    if let Some(u) = surl_opt {
-                        entry.2.insert(u);
-                    }
-                } else if let Some(url) = surl_opt {
-                    // Map staged source chunks to any parent topics linked in `research_topic_sources`.
-                    let mut p_stmt = conn.prepare(
-                        "SELECT topic_id FROM research_topic_sources WHERE canonical_url = ?1",
-                    )?;
-                    let parent_topics: Vec<String> = p_stmt
-                        .query_map(params![url], |r| r.get(0))?
-                        .flatten()
-                        .collect();
-                    if parent_topics.is_empty() {
-                        let se = standalone_sources
-                            .entry(url)
-                            .or_insert((0.0, String::new()));
-                        se.0 += rrf;
-                        if se.1.is_empty() && !excerpt.is_empty() {
-                            se.1 = compact_preview(&excerpt, 420);
-                        }
-                    } else {
-                        for pid in parent_topics {
-                            let entry = topic_rrf
-                                .entry(pid)
-                                .or_insert((0.0, String::new(), BTreeSet::new()));
-                            entry.0 += rrf;
-                            if entry.1.is_empty() && !excerpt.is_empty() {
-                                entry.1 = compact_preview(&excerpt, 420);
+                    (None, Some(url)) => {
+                        // Map staged source chunks to any parent topics linked in `research_topic_sources`.
+                        let mut p_stmt = conn.prepare(
+                            "SELECT topic_id FROM research_topic_sources WHERE canonical_url = ?1",
+                        )?;
+                        let parent_topics: Vec<String> = p_stmt
+                            .query_map(params![url], |r| r.get(0))?
+                            .flatten()
+                            .collect();
+                        match parent_topics.is_empty() {
+                            true => {
+                                let se = standalone_sources
+                                    .entry(url)
+                                    .or_insert((0.0, String::new()));
+                                se.0 += rrf;
+                                if se.1.is_empty() && !excerpt.is_empty() {
+                                    se.1 = compact_preview(&excerpt, RESEARCH_VAULT_EXCERPT_PREVIEW_CHARS);
+                                }
                             }
-                            entry.2.insert(url.clone());
+                            false => {
+                                for pid in parent_topics {
+                                    accumulate_topic_rrf(
+                                        &mut topic_rrf,
+                                        pid,
+                                        rrf,
+                                        &excerpt,
+                                        Some(url.clone()),
+                                    );
+                                }
+                            }
                         }
                     }
+                    (None, None) => {}
                 }
             }
             Ok(())
@@ -1162,9 +1218,14 @@ impl SqliteStore {
                     "SELECT s.canonical_url FROM research_topic_sources ts
                      JOIN research_sources s ON s.canonical_url = ts.canonical_url
                      WHERE ts.topic_id = ?1 AND s.archived = 0
-                     ORDER BY s.pinned DESC, s.value_score DESC LIMIT 6",
+                     ORDER BY s.pinned DESC, s.value_score DESC LIMIT ?2",
                 )?;
-                for u in ustmt.query_map(params![topic.id], |r| r.get::<_, String>(0))?.flatten() {
+                for u in ustmt
+                    .query_map(params![topic.id, RESEARCH_VAULT_MAX_MATCHED_URLS as i64], |r| {
+                        r.get::<_, String>(0)
+                    })?
+                    .flatten()
+                {
                     matched_urls.insert(u);
                 }
 
@@ -1175,7 +1236,7 @@ impl SqliteStore {
                     topic.freshness_score,
                 );
                 let final_excerpt = match excerpt.is_empty() {
-                    true => compact_preview(&topic.summary, 420),
+                    true => compact_preview(&topic.summary, RESEARCH_VAULT_EXCERPT_PREVIEW_CHARS),
                     false => excerpt,
                 };
                 hits.push(ResearchVaultHit {
@@ -1225,7 +1286,7 @@ impl SqliteStore {
                     rrf_norm,
                     src.value_score,
                     src.freshness_score,
-                ) * 0.88;
+                ) * RESEARCH_VAULT_STANDALONE_SOURCE_FACTOR;
                 let preview = match excerpt.is_empty() {
                     true => format!("Staged {} source from {}", src.source_tier.as_str(), src.domain),
                     false => excerpt,
@@ -1714,7 +1775,7 @@ mod tests {
             created.sources[0].canonical_url,
             "https://github.com/NousResearch/hermes-agent"
         );
-        assert_eq!(created.sources[0].source_tier, ResearchSourceTier::SourceRepo);
+        assert_eq!(created.sources[0].source_tier, ResearchSourceTier::General);
 
         // Mirror dossier + Tier-2 index scan
         let path = sync_topic_dossier(&hub, &created, &[]).expect("sync dossier");

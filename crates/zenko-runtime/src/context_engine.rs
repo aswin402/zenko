@@ -365,12 +365,16 @@ pub fn retrieve_ranked_context(
         for h in rv_hits {
             let doc_text = format!("{} {} {}", h.title, h.summary, h.matched_excerpt);
             let rel = blended_relevance(h.score / max_rv, &q_terms, &doc_text);
-            let scope_match = 0.88;
-            let auth = h.value_score.clamp(0.45, 1.0);
-            let fresh = h.freshness_score.clamp(0.20, 1.0);
+            let scope_match = zenko_core::RESEARCH_VAULT_CONTEXT_SCOPE_MATCH;
+            let auth = h
+                .value_score
+                .clamp(zenko_core::RESEARCH_VAULT_CONTEXT_AUTH_MIN, 1.0);
+            let fresh = h
+                .freshness_score
+                .clamp(zenko_core::RESEARCH_VAULT_CONTEXT_FRESH_MIN, 1.0);
             let conf = match h.claims_count > 0 {
-                true => 0.92,
-                false => 0.74,
+                true => zenko_core::RESEARCH_VAULT_CONTEXT_CONF_WITH_CLAIMS,
+                false => zenko_core::RESEARCH_VAULT_CONTEXT_CONF_NO_CLAIMS,
             };
             let score = compute_context_score(rel, scope_match, auth, fresh, conf);
             let hint = match h.topic_id.is_empty() {
