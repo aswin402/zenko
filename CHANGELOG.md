@@ -4,6 +4,31 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.84] - 2026-12-01
+
+Upgraded Zenko's **Zero-Key Search Engine (`zsearch`)**, **Unified Local-First Research Recall (`zsearch` <-> `research_vault`)**, **SPA-Resilient `web_fetch`**, **Lean Eager Tool Schemas**, **Native WebKit `HttpOnly` Cookie Manager + `zbrowser -> zcrawl` Cookie Bridge**, and **Self-Healing `@eN` Browser Refs**.
+
+### Added
+- **Four Empirically Verified Zero-Key Search Connectors (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-tools/src/zsearch/{connectors,mod}.rs`):**
+  - Added `bing_web` (Bing Web RSS 2.0 with pagination & recency filters parsed via `xml_fsm::parse_rss_items`) so general web discovery never depends on DuckDuckGo as a single point of failure.
+  - Added `mdn` (MDN Web Docs JSON API) for `it`, `huggingface_papers` (HuggingFace Daily Papers JSON API) for `science`, and `wikidata` (Wikidata `wbsearchentities` JSON API) for `general`.
+- **Unified Local-First Recall & `web_fetch` SPA Auto-Escalation (`crates/zenko-tools/src/{zsearch/mod.rs,research_vault_tool.rs,web.rs,lib.rs}`):**
+  - `zsearch` automatically surfaces matching permanent `research_vault` dossiers inline above live web results (unless `fresh=true`).
+  - `research_vault(action="recall")` automatically surfaces non-duplicate ephemeral `zsearch_recall` SQLite FTS5 web-cache hits when permanent vault matches are below `limit`, preventing previously crawled pages from appearing as misses.
+  - Wired optional `BrowserManager` SPA fallback (`looks_like_empty_spa_shell` + `render_spa_markdown`) into `WebFetchTool` so JS-only SPA shells auto-render cleanly without forcing a manual tool switch.
+- **Native `WebKitCookieManager` (`HttpOnly` Cookies) & `zbrowser -> zcrawl` Cookie Bridge (`crates/zenko-webkit/src/{ffi,cookies,engine,main}.rs`, `crates/zenko-browser/src/{backend,webkit,lib}.rs`, `crates/zenko-tools/src/zcrawl/{resilience,mod}.rs`):**
+  - Added `crates/zenko-webkit/src/cookies.rs` calling `webkit_cookie_manager_{get_cookies,get_all_cookies,add_cookie,delete_cookie}` and `soup_cookie_*` directly on both persistent and per-tab ephemeral `WebKitCookieManager` instances (`list_cookies`, `set_cookies`, `clear_cookies` RPCs).
+  - Updated `WebKitBackend` and `BrowserManager::state(load)` to read/inject/clear native `HttpOnly` cookies pre-navigation on WebKit with full Chromium CDP parity.
+  - Added non-spawning `BrowserManager::cookies_header_for_url()` (0 MB RAM when hibernated; RFC-style domain/path/`Secure` matching) bridged into `zcrawl`'s `DomainSessionPool` so authenticated `zbrowser` sessions flow seamlessly into static HTTP crawls.
+- **Stale `@eN` Ref Self-Healing (`crates/zenko-browser/src/bridge.js`, `crates/zenko-core/src/constants.rs`):**
+  - Upgraded `bridge.js` to v11 (`ZBROWSER_BRIDGE_VERSION = 11`) with deterministic zero-regex `refSignatureMap` snapshots (`id`, `data-testid`, `tag`, `role`, `label`, `name`, `href`, `placeholder`, `type`) and `healStaleRef()` token-Jaccard scoring inside `resolveElement()`, reporting `healed_ref: true` when detached/re-rendered SPA nodes are automatically rebound.
+
+### Changed
+- **Weighted Auto-Category Routing (`crates/zenko-core/src/constants.rs`, `crates/zenko-tools/src/zsearch/mod.rs`):**
+  - Weighted generic temporal terms (`ZSEARCH_GENERIC_TEMPORAL_TERMS`, weight `1`) below domain-specific terms (`ZSEARCH_SPECIFIC_SIGNAL_WEIGHT = 2`) so queries like `"rust 2026 roadmap"` and `"llm agent paper 2026"` route accurately to `it` and `science` instead of `news`.
+- **Lean Eager Tool Schemas (`crates/zenko-tools/src/{zcrawl/mod.rs,browser_tool.rs}`, `crates/zenko-runtime/src/runtime/tests.rs`):**
+  - Moved `zcrawl` from `ToolExposure::Eager` to `ToolExposure::Deferred` and compacted self-explanatory property boilerplate in `ZBrowserTool::spec()` while preserving 100% of parameters and actions — saving ~1,900 prompt schema tokens on every chat turn.
+
 ## [0.0.83] - 2026-12-01
 
 Upgraded Zenko's built-in **WebKit2GTK Browser (`zenko-webkit` & `zenko-browser`)** with zero-state-loss in-place `Headless <-> GUI` reparenting (`GtkOffscreenWindow`), real native `GDK_FOCUS_CHANGE` + `GdkEventKey` keyboard synthesis, deterministic 96 DPI lock, native C++ `WebKitUserContentFilterStore` ad/tracker blocking, cross-origin memory recycling, zero-reparse lazy bridge eval, WebKit file uploads & ephemeral isolated tabs, stealth hygiene + smart media codec steering, and multi-engine launch fallback with failure cooldowns.

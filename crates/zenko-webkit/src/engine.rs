@@ -74,6 +74,7 @@ struct TabEntry {
     isolated: bool,
     ephemeral_context: *mut c_void,
     ephemeral_ucm: *mut c_void,
+    ephemeral_cookie_manager: *mut c_void,
     last_origin: String,
 }
 
@@ -110,6 +111,7 @@ struct EngineState {
     window_destroy_hid: c_ulong,
     notebook: *mut c_void,
     web_context: *mut c_void,
+    cookie_manager: *mut c_void,
     user_content: *mut c_void,
     settings: *mut c_void,
     filter_store: *mut c_void,
@@ -1048,59 +1050,77 @@ impl EngineState {
         let p_ucm = WebKitApi::cstring("user-content-manager");
         let p_set = WebKitApi::cstring("settings");
 
-        let (ctx_for_view, ucm_for_view, ephemeral_context, ephemeral_ucm, is_isolated) =
-            if isolated
-                && let Some(new_ephem_dm) = self.api.webkit_website_data_manager_new_ephemeral
-            {
-                unsafe {
-                    let dm = new_ephem_dm();
-                    if !dm.is_null() {
-                        let ectx = (self.api.webkit_web_context_new_with_website_data_manager)(dm);
-                        (self.api.g_object_unref)(dm);
-                        if !ectx.is_null() {
-                            (self.api.webkit_web_context_set_cache_model)(
-                                ectx,
-                                WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
-                            );
-                            let sig_dl = WebKitApi::cstring("download-started");
-                            (self.api.g_signal_connect_data)(
-                                ectx,
-                                sig_dl.as_ptr(),
-                                on_download_started as *const c_void,
-                                ptr::null_mut(),
-                                ptr::null(),
-                                0,
-                            );
-                            let eucm = create_bridge_ucm(&self.api, self.compiled_filter);
-                            (ectx, eucm, ectx, eucm, true)
-                        } else {
-                            (
-                                self.web_context,
-                                self.user_content,
-                                ptr::null_mut(),
-                                ptr::null_mut(),
-                                false,
-                            )
-                        }
+        let (
+            ctx_for_view,
+            ucm_for_view,
+            ephemeral_context,
+            ephemeral_ucm,
+            ephemeral_cookie_manager,
+            is_isolated,
+        ) = if isolated
+            && let Some(new_ephem_dm) = self.api.webkit_website_data_manager_new_ephemeral
+        {
+            unsafe {
+                let dm = new_ephem_dm();
+                if !dm.is_null() {
+                    let ecm = (self.api.webkit_website_data_manager_get_cookie_manager)(dm);
+                    if !ecm.is_null()
+                        && let Some(g_ref) = self.api.g_object_ref
+                    {
+                        let _ = g_ref(ecm);
+                    }
+                    let ectx = (self.api.webkit_web_context_new_with_website_data_manager)(dm);
+                    (self.api.g_object_unref)(dm);
+                    if !ectx.is_null() {
+                        (self.api.webkit_web_context_set_cache_model)(
+                            ectx,
+                            WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
+                        );
+                        let sig_dl = WebKitApi::cstring("download-started");
+                        (self.api.g_signal_connect_data)(
+                            ectx,
+                            sig_dl.as_ptr(),
+                            on_download_started as *const c_void,
+                            ptr::null_mut(),
+                            ptr::null(),
+                            0,
+                        );
+                        let eucm = create_bridge_ucm(&self.api, self.compiled_filter);
+                        (ectx, eucm, ectx, eucm, ecm, true)
                     } else {
+                        if !ecm.is_null() {
+                            (self.api.g_object_unref)(ecm);
+                        }
                         (
                             self.web_context,
                             self.user_content,
                             ptr::null_mut(),
                             ptr::null_mut(),
+                            ptr::null_mut(),
                             false,
                         )
                     }
+                } else {
+                    (
+                        self.web_context,
+                        self.user_content,
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        false,
+                    )
                 }
-            } else {
-                (
-                    self.web_context,
-                    self.user_content,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    false,
-                )
-            };
+            }
+        } else {
+            (
+                self.web_context,
+                self.user_content,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                false,
+            )
+        };
 
         let view = unsafe {
             let vtype = (self.api.webkit_web_view_get_type)();
@@ -1186,6 +1206,7 @@ impl EngineState {
             isolated: is_isolated,
             ephemeral_context,
             ephemeral_ucm,
+            ephemeral_cookie_manager,
             last_origin: initial_origin,
         });
         self.active_idx = page_idx.min(self.tabs.len().saturating_sub(1));
@@ -1200,6 +1221,21 @@ impl EngineState {
             .get(self.active_idx)
             .or_else(|| self.tabs.first())
             .map(|t| t.view)
+    }
+
+    fn active_cookie_manager(&self) -> *mut c_void {
+        if let Some(tab) = self.tabs.get(self.active_idx).or_else(|| self.tabs.first())
+            && !tab.ephemeral_cookie_manager.is_null()
+        {
+            return tab.ephemeral_cookie_manager;
+        }
+        self.cookie_manager
+    }
+
+    fn active_http_url(&self) -> Option<String> {
+        let view = self.active_view()?;
+        let (url, _) = self.tab_url_and_title(view);
+        (url.starts_with("http://") || url.starts_with("https://")).then_some(url)
     }
 
     fn tab_url_and_title(&self, view: *mut c_void) -> (String, String) {
@@ -1905,6 +1941,9 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 if !removed.ephemeral_ucm.is_null() {
                     (state.api.g_object_unref)(removed.ephemeral_ucm);
                 }
+                if !removed.ephemeral_cookie_manager.is_null() {
+                    (state.api.g_object_unref)(removed.ephemeral_cookie_manager);
+                }
                 if !removed.ephemeral_context.is_null() {
                     (state.api.g_object_unref)(removed.ephemeral_context);
                 }
@@ -2289,6 +2328,66 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
             }
             send_response(RpcResponse::ok(id, json!({ "handled": true })));
         }
+        "list_cookies" => {
+            let cm = state.active_cookie_manager();
+            let target_url = params
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or_else(|| state.active_http_url());
+            crate::cookies::list_cookies_async(
+                state.api,
+                cm,
+                id,
+                target_url.as_deref(),
+                send_response,
+            );
+        }
+        "set_cookies" => {
+            let cm = state.active_cookie_manager();
+            let raw_cookies = params
+                .get("cookies")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let default_host = params
+                .get("url")
+                .and_then(Value::as_str)
+                .and_then(crate::cookies::extract_http_host)
+                .or_else(|| {
+                    state
+                        .active_http_url()
+                        .as_deref()
+                        .and_then(crate::cookies::extract_http_host)
+                });
+            crate::cookies::set_cookies_async(
+                state.api,
+                cm,
+                id,
+                raw_cookies,
+                default_host,
+                send_response,
+            );
+        }
+        "clear_cookies" => {
+            let cm = state.active_cookie_manager();
+            let target_url = params
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or_else(|| state.active_http_url());
+            crate::cookies::clear_cookies_async(
+                state.api,
+                cm,
+                id,
+                target_url.as_deref(),
+                send_response,
+            );
+        }
         "list_downloads" => {
             let items: Vec<Value> = state
                 .downloads
@@ -2531,6 +2630,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         window_destroy_hid,
         notebook,
         web_context,
+        cookie_manager,
         user_content,
         settings,
         filter_store,
@@ -2552,6 +2652,9 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
                 v_cookies.as_ptr(),
                 WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE,
             );
+            if let Some(g_ref) = api.g_object_ref {
+                let _ = g_ref(cm);
+            }
         }
         let web_context = (api.webkit_web_context_new_with_website_data_manager)(wdm);
         // Zero BFCache / decoded-page retention across navigations in both modes.
@@ -2604,6 +2707,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
             window_destroy_hid,
             notebook,
             web_context,
+            cm,
             user_content,
             settings,
             filter_store,
@@ -2628,6 +2732,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         window_destroy_hid,
         notebook,
         web_context,
+        cookie_manager,
         user_content,
         settings,
         filter_store,
@@ -2716,6 +2821,9 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
                     if !tab.ephemeral_ucm.is_null() {
                         (st.api.g_object_unref)(tab.ephemeral_ucm);
                     }
+                    if !tab.ephemeral_cookie_manager.is_null() {
+                        (st.api.g_object_unref)(tab.ephemeral_cookie_manager);
+                    }
                     if !tab.ephemeral_context.is_null() {
                         (st.api.g_object_unref)(tab.ephemeral_context);
                     }
@@ -2736,6 +2844,9 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
                 }
                 (st.api.g_object_unref)(st.settings);
                 (st.api.g_object_unref)(st.user_content);
+                if !st.cookie_manager.is_null() {
+                    (st.api.g_object_unref)(st.cookie_manager);
+                }
                 (st.api.g_object_unref)(st.web_context);
             }
         }

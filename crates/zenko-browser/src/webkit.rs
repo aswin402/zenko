@@ -391,6 +391,33 @@ impl WebKitBackend {
         })
     }
 
+    async fn list_cookies_inner(&mut self, url: Option<&str>) -> Result<Vec<Value>> {
+        let params = match url {
+            Some(u) if !u.trim().is_empty() => json!({ "url": u.trim() }),
+            _ => json!({}),
+        };
+        let val = self.rpc.call("list_cookies", params, 10).await?;
+        if val.get("supported").and_then(Value::as_bool) == Some(true) {
+            return Ok(val
+                .get("cookies")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default());
+        }
+        let js = r#"(() => {
+            const raw = document.cookie || '';
+            if (!raw.trim()) return [];
+            return raw.split(';').map((pair) => {
+                const idx = pair.indexOf('=');
+                const name = (idx >= 0 ? pair.slice(0, idx) : pair).trim();
+                const value = idx >= 0 ? pair.slice(idx + 1).trim() : '';
+                return { name, value, domain: location.hostname, path: '/', httpOnly: false, secure: location.protocol === 'https:' };
+            }).filter((c) => c.name.length > 0);
+        })()"#;
+        let fallback = self.eval_bridge(js, 8).await?;
+        Ok(fallback.as_array().cloned().unwrap_or_default())
+    }
+
     async fn sync_routes_to_page(&mut self) {
         if self.routes.is_empty() {
             let _ = self
@@ -896,6 +923,68 @@ impl BrowserBackend for WebKitBackend {
             self.mode = mode;
         }
         Ok(switched)
+    }
+
+    async fn list_cookies(&mut self) -> Result<Vec<Value>> {
+        self.list_cookies_inner(None).await
+    }
+
+    async fn list_cookies_for_url(&mut self, url: &str) -> Result<Vec<Value>> {
+        self.list_cookies_inner(Some(url)).await
+    }
+
+    async fn set_cookies(&mut self, cookies: &[Value]) -> Result<usize> {
+        if cookies.is_empty() {
+            return Ok(0);
+        }
+        let val = self
+            .rpc
+            .call("set_cookies", json!({ "cookies": cookies }), 12)
+            .await?;
+        if val.get("supported").and_then(Value::as_bool) == Some(true) {
+            return Ok(val.get("applied").and_then(Value::as_u64).unwrap_or(0) as usize);
+        }
+        let mut applied = 0usize;
+        for c in cookies {
+            let Some(name) = c
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let value = c.get("value").and_then(Value::as_str).unwrap_or("");
+            let path = c.get("path").and_then(Value::as_str).unwrap_or("/");
+            let js = format!(
+                "document.cookie = {} + '=' + {} + '; path=' + {}; true",
+                serde_json::to_string(name)?,
+                serde_json::to_string(value)?,
+                serde_json::to_string(path)?
+            );
+            if self.eval_bridge(&js, 5).await.is_ok() {
+                applied += 1;
+            }
+        }
+        Ok(applied)
+    }
+
+    async fn clear_cookies(&mut self) -> Result<()> {
+        let val = self.rpc.call("clear_cookies", json!({}), 12).await?;
+        if val.get("supported").and_then(Value::as_bool) == Some(true) {
+            return Ok(());
+        }
+        let js = r#"(() => {
+            for (const part of (document.cookie || '').split(';')) {
+                const eq = part.indexOf('=');
+                const name = (eq >= 0 ? part.slice(0, eq) : part).trim();
+                if (name) {
+                    document.cookie = name + '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';
+                }
+            }
+            return true;
+        })()"#;
+        let _ = self.eval_bridge(js, 8).await?;
+        Ok(())
     }
 
     async fn upload_files(&mut self, selector: &str, paths: &[String]) -> Result<()> {

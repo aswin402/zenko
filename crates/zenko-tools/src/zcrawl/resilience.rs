@@ -95,6 +95,22 @@ impl DomainSessionPool {
         Some(pairs.join("; "))
     }
 
+    pub fn seed_cookie_header(&mut self, host: &str, cookie_header: &str) {
+        let sess = self.domains.entry(host.to_ascii_lowercase()).or_default();
+        for pair in cookie_header.split(';') {
+            if sess.cookies.len() >= 24 {
+                break;
+            }
+            if let Some((name, val)) = pair.trim().split_once('=') {
+                let k = name.trim();
+                let v = val.trim();
+                if !k.is_empty() && k.len() <= 64 && v.len() <= 512 {
+                    sess.cookies.insert(k.to_string(), v.to_string());
+                }
+            }
+        }
+    }
+
     pub fn absorb_set_cookie_headers<'a>(&mut self, host: &str, headers: impl Iterator<Item = &'a str>) {
         let sess = self.domains.entry(host.to_ascii_lowercase()).or_default();
         for raw in headers {

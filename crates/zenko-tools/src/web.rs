@@ -10,7 +10,7 @@ use reqwest::Client;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
@@ -84,6 +84,7 @@ struct CachedFetchEntry {
 
 pub struct WebFetchTool {
     client: Option<Client>,
+    browser: Option<Arc<zenko_browser::BrowserManager>>,
     cache: Mutex<VecDeque<CachedFetchEntry>>,
 }
 
@@ -91,8 +92,14 @@ impl WebFetchTool {
     pub fn new(_fallback_client: Client) -> Self {
         Self {
             client: build_ssrf_safe_http_client().ok(),
+            browser: None,
             cache: Mutex::new(VecDeque::with_capacity(WEB_FETCH_CACHE_MAX_ENTRIES)),
         }
+    }
+
+    pub fn with_browser(mut self, browser: Arc<zenko_browser::BrowserManager>) -> Self {
+        self.browser = Some(browser);
+        self
     }
 
     fn cache_get(&self, request_url: &str) -> Option<CachedFetchEntry> {
@@ -433,7 +440,7 @@ impl Tool for WebFetchTool {
             }
         };
 
-        let formatted = format_fetched_body(
+        let mut formatted = format_fetched_body(
             &entry.final_url,
             entry.content_type.as_deref(),
             &entry.body,
@@ -441,6 +448,31 @@ impl Tool for WebFetchTool {
             fit_markdown,
             citations,
         );
+        let mut spa_rendered = false;
+        if format != WebFetchFormat::Raw
+            && should_parse_as_html(entry.content_type.as_deref(), &entry.body)
+            && crate::zsearch::extract::looks_like_empty_spa_shell(&entry.body, &formatted)
+            && let Some(ref br) = self.browser
+            && let Ok((spa_title, mut spa_md)) =
+                br.render_spa_markdown(&entry.final_url, max_chars.max(16_000)).await
+            && spa_md.trim().len() > formatted.trim().len().saturating_add(120)
+        {
+            if let Some(title) = spa_title.filter(|t| !t.trim().is_empty())
+                && !spa_md.starts_with("# ")
+            {
+                spa_md = format!("# {title}\n\n{spa_md}");
+            }
+            if format == WebFetchFormat::Markdown {
+                if fit_markdown {
+                    spa_md = prune_to_fit_markdown(&spa_md, ZCRAWL_DEFAULT_FIT_THRESHOLD);
+                }
+                if citations {
+                    spa_md = markdown_with_citations(&spa_md);
+                }
+            }
+            formatted = spa_md;
+            spa_rendered = true;
+        }
         let cleaned = sanitize_untrusted_markup(&formatted);
         let final_text = match cleaned.len() > max_chars {
             true => {
@@ -457,9 +489,13 @@ impl Tool for WebFetchTool {
             true => " [cached]",
             false => "",
         };
+        let spa_note = match spa_rendered {
+            true => " [zbrowser SPA fallback]",
+            false => "",
+        };
 
         Ok(ToolOutput::ok(format!(
-            "HTTP {} — {} ({}){cache_note}{cap_note}\n\n{final_text}",
+            "HTTP {} — {} ({}){cache_note}{cap_note}{spa_note}\n\n{final_text}",
             entry.status_code,
             entry.final_url,
             format.as_str()

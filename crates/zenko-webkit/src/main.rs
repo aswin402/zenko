@@ -6,6 +6,8 @@ mod chrome;
 #[cfg(target_os = "linux")]
 mod content_filter;
 #[cfg(target_os = "linux")]
+mod cookies;
+#[cfg(target_os = "linux")]
 mod engine;
 #[cfg(target_os = "linux")]
 mod ffi;

@@ -166,6 +166,9 @@ impl ToolRegistry {
             vault.clone(),
             web_search_cfg.clone(),
         )));
+        self.register(Arc::new(
+            web::WebFetchTool::new(http.clone()).with_browser(browser.clone()),
+        ));
         self.register(Arc::new(browser_tool::ZBrowserTool::new(browser)));
         self.register(Arc::new(web_search::WebSearchTool::new_with_engine(
             http,

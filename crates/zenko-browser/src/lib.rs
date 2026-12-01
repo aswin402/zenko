@@ -1518,6 +1518,22 @@ impl BrowserManager {
         Ok((pdf, url, self.scrub_output(&title)))
     }
 
+    /// Builds an HTTP `Cookie:` header string for `target_url` from the live browser session's
+    /// cookie jar (including `HttpOnly` cookies on CDP & WebKit).
+    ///
+    /// Strictly non-spawning: returns `None` immediately when the browser is hibernated (0 MB RAM)
+    /// so `zcrawl` never wakes a headless browser merely to check cookies.
+    pub async fn cookies_header_for_url(&self, target_url: &str) -> Option<String> {
+        let (target_host, target_path, is_https) = parse_cookie_match_url(target_url)?;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut()?;
+        if !active.backend.is_alive() {
+            return None;
+        }
+        let raw = active.backend.list_cookies_for_url(target_url).await.ok()?;
+        format_cookie_header_for_target(&raw, &target_host, &target_path, is_https)
+    }
+
     pub async fn cookies(
         &self,
         op: &str,
@@ -2341,8 +2357,11 @@ impl BrowserManager {
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
-                let is_cdp_backend = active.backend.backend_name() == ZBROWSER_BACKEND_ID_CDP;
-                let restored_cookies = match is_cdp_backend {
+                let supports_native_pre_nav_cookies = matches!(
+                    active.backend.backend_name(),
+                    ZBROWSER_BACKEND_ID_CDP | ZBROWSER_BACKEND_ID_WEBKIT
+                );
+                let restored_cookies = match supports_native_pre_nav_cookies {
                     true => {
                         let count = active.backend.set_cookies(&cookies).await.unwrap_or(0);
                         if let Some(u) = saved_url {
@@ -2354,8 +2373,8 @@ impl BrowserManager {
                         count
                     }
                     false => {
-                        // WebKit / BiDi restore cookies via `document.cookie`, which requires
-                        // navigating to the target origin BEFORE setting cookies.
+                        // BiDi / non-native backends restore cookies via `document.cookie`, which
+                        // requires navigating to the target origin BEFORE setting cookies.
                         if let Some(u) = saved_url {
                             let _ = active
                                 .backend
@@ -2388,7 +2407,7 @@ impl BrowserManager {
                     .eval_bridge(&restore_js, 8)
                     .await
                     .unwrap_or_else(|_| json!({}));
-                if !is_cdp_backend && saved_url.is_some() && restored_cookies > 0 {
+                if !supports_native_pre_nav_cookies && saved_url.is_some() && restored_cookies > 0 {
                     let _ = active.backend.reload().await;
                 }
                 if let Some(id) = tid {
@@ -2781,6 +2800,110 @@ pub fn clamp_browser_chars(raw: Option<u64>) -> usize {
     raw.map(|n| n as usize)
         .unwrap_or(ZBROWSER_DEFAULT_MAX_CHARS)
         .clamp(ZBROWSER_MIN_MAX_CHARS, ZBROWSER_HARD_MAX_CHARS)
+}
+
+fn parse_cookie_match_url(raw: &str) -> Option<(String, String, bool)> {
+    let trimmed = raw.trim();
+    let (is_https, rest) = match trimmed.split_once("://") {
+        Some((s, r)) if s.eq_ignore_ascii_case("https") => (true, r),
+        Some((s, r)) if s.eq_ignore_ascii_case("http") => (false, r),
+        _ => return None,
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+    let host = match host_port.starts_with('[') {
+        true => host_port.find(']').map(|e| &host_port[1..e]).unwrap_or(""),
+        false => host_port
+            .rsplit_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(host_port),
+    }
+    .trim()
+    .to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let tail = &rest[authority_end..];
+    let raw_path = tail.split(['?', '#']).next().unwrap_or("/");
+    let path = match raw_path.starts_with('/') {
+        true => raw_path.to_string(),
+        false => "/".to_string(),
+    };
+    Some((host, path, is_https))
+}
+
+fn cookie_domain_matches(cookie_domain: &str, target_host: &str) -> bool {
+    let dom = cookie_domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    if dom.is_empty() {
+        return true;
+    }
+    if target_host == dom {
+        return true;
+    }
+    target_host
+        .strip_suffix(&dom)
+        .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+fn cookie_path_matches(cookie_path: &str, target_path: &str) -> bool {
+    let cp = match cookie_path.trim() {
+        "" => "/",
+        p => p,
+    };
+    if target_path == cp || cp == "/" {
+        return true;
+    }
+    match target_path.strip_prefix(cp) {
+        Some(rest) => cp.ends_with('/') || rest.is_empty() || rest.starts_with('/'),
+        None => false,
+    }
+}
+
+fn format_cookie_header_for_target(
+    cookies: &[Value],
+    target_host: &str,
+    target_path: &str,
+    is_https: bool,
+) -> Option<String> {
+    let mut pairs: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for c in cookies {
+        if pairs.len() >= 24 {
+            break;
+        }
+        let Some(name) = c
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+        else {
+            continue;
+        };
+        let value = c.get("value").and_then(Value::as_str).unwrap_or("");
+        if value.len() > 512 {
+            continue;
+        }
+        let secure = c.get("secure").and_then(Value::as_bool).unwrap_or(false);
+        if secure && !is_https {
+            continue;
+        }
+        let domain = c.get("domain").and_then(Value::as_str).unwrap_or("");
+        if !cookie_domain_matches(domain, target_host) {
+            continue;
+        }
+        let path = c.get("path").and_then(Value::as_str).unwrap_or("/");
+        if !cookie_path_matches(path, target_path) {
+            continue;
+        }
+        if seen.insert(name.to_string()) {
+            pairs.push(format!("{name}={value}"));
+        }
+    }
+    (!pairs.is_empty()).then(|| pairs.join("; "))
 }
 
 fn redact_cookies(cookies: Vec<Value>, reveal: bool) -> Vec<Value> {
@@ -4170,5 +4293,27 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
         assert!(!is_dead_channel_error(&ZenkoError::Tool(
             "Element not found".into()
         )));
+    }
+
+    #[test]
+    fn cookie_header_bridge_matches_domain_path_secure_and_preserves_httponly() {
+        let (host, path, is_https) =
+            parse_cookie_match_url("https://docs.example.com:8443/app/v2?tab=1").expect("url");
+        assert_eq!(host, "docs.example.com");
+        assert_eq!(path, "/app/v2");
+        assert!(is_https);
+
+        let cookies = vec![
+            json!({"name": "sid", "value": "secret123", "domain": ".example.com", "path": "/app", "secure": true, "httpOnly": true}),
+            json!({"name": "other", "value": "nope", "domain": "evil.com", "path": "/", "secure": false}),
+            json!({"name": "wrongpath", "value": "nope", "domain": "docs.example.com", "path": "/admin", "secure": false}),
+            json!({"name": "pref", "value": "dark", "domain": "docs.example.com", "path": "/", "secure": false}),
+        ];
+        let hdr = format_cookie_header_for_target(&cookies, &host, &path, is_https).expect("hdr");
+        assert_eq!(hdr, "sid=secret123; pref=dark");
+
+        // On plain HTTP, Secure cookies must be withheld!
+        let http_hdr = format_cookie_header_for_target(&cookies, &host, &path, false).expect("http");
+        assert_eq!(http_hdr, "pref=dark");
     }
 }

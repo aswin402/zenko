@@ -222,15 +222,34 @@ impl Tool for ResearchVaultTool {
                     .unwrap_or(RESEARCH_VAULT_RECALL_DEFAULT_LIMIT);
 
                 let hits = self.store.recall_research_vault(query, category, limit)?;
-                if hits.is_empty() {
+                let mut seen_urls: std::collections::HashSet<String> = hits
+                    .iter()
+                    .flat_map(|h| h.matched_urls.iter().map(|u| u.to_ascii_lowercase()))
+                    .collect();
+                let remaining = limit.saturating_sub(hits.len());
+                let ephemeral_hits: Vec<_> = match remaining {
+                    0 => Vec::new(),
+                    rem => self
+                        .store
+                        .recall_web_research(query, None, category, rem.min(4))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|e| seen_urls.insert(e.url.to_ascii_lowercase()))
+                        .collect(),
+                };
+                if hits.is_empty() && ephemeral_hits.is_empty() {
                     return Ok(ToolOutput::ok(format!(
                         "Research Vault miss for `{query}`. Run `zsearch(query=..., read_top=2..3)` (or `zcrawl`/`zbrowser`) to gather live evidence, then store durable findings and canonical URLs via `research_vault(action=\"upsert\", ...)`."
                     )));
                 }
                 let now = Utc::now();
                 let mut text = format!(
-                    "Research Vault Recall (`{query}` — {} hit(s)):\n",
-                    hits.len()
+                    "Research Vault Recall (`{query}` — {} vault hit(s){}):\n",
+                    hits.len(),
+                    match ephemeral_hits.is_empty() {
+                        true => String::new(),
+                        false => format!(", {} ephemeral web-cache hit(s)", ephemeral_hits.len()),
+                    }
                 );
                 for (idx, h) in hits.iter().enumerate() {
                     let age_h = (now - h.last_verified_at).num_hours().max(0);
@@ -266,8 +285,29 @@ impl Tool for ResearchVaultTool {
                         urls_line,
                     ));
                 }
+                if !ephemeral_hits.is_empty() {
+                    text.push_str("\n### Ephemeral Web Cache Hits (from prior `zsearch`/`zcrawl`; promote durable findings with `research_vault(action=\"upsert\")`):\n");
+                    for (idx, eh) in ephemeral_hits.iter().enumerate() {
+                        text.push_str(&format!(
+                            "\nE{}. [{}]({}) [{} · score={:.2}]\n   Section: {}\n   {}\n",
+                            idx + 1,
+                            eh.title,
+                            eh.url,
+                            eh.category,
+                            eh.score,
+                            eh.heading_path,
+                            compact_preview(&eh.content, RESEARCH_VAULT_RECALL_EXCERPT_CHARS),
+                        ));
+                    }
+                }
                 let mut out = ToolOutput::ok(text);
-                out.metadata = serde_json::to_value(&hits).ok();
+                out.metadata = match ephemeral_hits.is_empty() {
+                    true => serde_json::to_value(&hits).ok(),
+                    false => Some(json!({
+                        "vault_hits": hits,
+                        "ephemeral_hits": ephemeral_hits,
+                    })),
+                };
                 Ok(out)
             }
 

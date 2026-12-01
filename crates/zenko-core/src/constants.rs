@@ -702,6 +702,22 @@ pub const ZBROWSER_EVAL_JS_STMT_PREFIXES: &[&str] = &[
     "async function ",
 ];
 pub const ZSEARCH_DDG_LITE_URL: &str = "https://lite.duckduckgo.com/lite/";
+pub const ZSEARCH_BING_WEB_RSS_URL: &str = "https://www.bing.com/search";
+pub const ZSEARCH_MDN_SEARCH_URL: &str = "https://developer.mozilla.org/api/v1/search";
+pub const ZSEARCH_MDN_PAGE_BASE: &str = "https://developer.mozilla.org";
+pub const ZSEARCH_HF_PAPERS_URL: &str = "https://huggingface.co/api/papers/search";
+pub const ZSEARCH_HF_PAPER_BASE: &str = "https://huggingface.co/papers/";
+pub const ZSEARCH_WIKIDATA_API_URL: &str = "https://www.wikidata.org/w/api.php";
+pub const ZSEARCH_WIKIDATA_ENTITY_BASE: &str = "https://www.wikidata.org/wiki/";
+pub const ZSEARCH_VAULT_INLINE_MAX_HITS: usize = 3;
+/// Generic temporal / release terms weighted lower than domain-specific terms during auto
+/// category routing so e.g. `"rust 2026 roadmap"` routes to `it` instead of `news`.
+pub const ZSEARCH_GENERIC_TEMPORAL_TERMS: &[&str] = &[
+    "2025", "2026", "2027", "latest", "today", "update", "updates", "released", "launch",
+    "launched", "week", "yesterday",
+];
+pub const ZSEARCH_SPECIFIC_SIGNAL_WEIGHT: usize = 2;
+pub const ZSEARCH_GENERIC_SIGNAL_WEIGHT: usize = 1;
 pub const ZSEARCH_GITHUB_RAW_BASE: &str = "https://raw.githubusercontent.com";
 pub const ZSEARCH_CATEGORIES: &[&str] = &[
     "auto", "general", "it", "science", "news", "finance", "videos",
@@ -1235,7 +1251,7 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "devtools",
     "close",
 ];
-pub const ZBROWSER_BRIDGE_VERSION: u32 = 10;
+pub const ZBROWSER_BRIDGE_VERSION: u32 = 11;
 pub const ZBROWSER_DEFAULT_CHROME_STYLE: &str = "minimal";
 pub const ZBROWSER_DEFAULT_WINDOW_CONTROLS: &str = "minimal_glyphs";
 pub const ZBROWSER_DEFAULT_BEAM_STYLE: &str = "md";

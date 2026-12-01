@@ -140,6 +140,13 @@ pub struct GError {
     pub message: *mut c_char,
 }
 
+#[repr(C)]
+pub struct GList {
+    pub data: *mut c_void,
+    pub next: *mut GList,
+    pub prev: *mut GList,
+}
+
 #[derive(Clone, Copy)]
 pub struct WebKitApi {
     // GLib
@@ -152,6 +159,8 @@ pub struct WebKitApi {
     pub g_set_application_name: Option<unsafe extern "C" fn(*const c_char)>,
     pub g_bytes_new: Option<unsafe extern "C" fn(*const c_void, usize) -> *mut c_void>,
     pub g_bytes_unref: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub g_list_free: Option<unsafe extern "C" fn(*mut GList)>,
+    pub g_list_free_full: Option<unsafe extern "C" fn(*mut GList, *const c_void)>,
 
     // GObject
     pub g_object_ref: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
@@ -307,6 +316,62 @@ pub struct WebKitApi {
         unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     pub webkit_cookie_manager_set_persistent_storage:
         unsafe extern "C" fn(*mut c_void, *const c_char, c_int),
+    pub webkit_cookie_manager_get_cookies: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *const c_char,
+            *mut c_void,
+            GAsyncReadyCallback,
+            *mut c_void,
+        ),
+    >,
+    pub webkit_cookie_manager_get_cookies_finish:
+        Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut *mut GError) -> *mut GList>,
+    pub webkit_cookie_manager_get_all_cookies: Option<
+        unsafe extern "C" fn(*mut c_void, *mut c_void, GAsyncReadyCallback, *mut c_void),
+    >,
+    pub webkit_cookie_manager_get_all_cookies_finish:
+        Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut *mut GError) -> *mut GList>,
+    pub webkit_cookie_manager_add_cookie: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+            GAsyncReadyCallback,
+            *mut c_void,
+        ),
+    >,
+    pub webkit_cookie_manager_add_cookie_finish:
+        Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut *mut GError) -> GBoolean>,
+    pub webkit_cookie_manager_delete_cookie: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+            GAsyncReadyCallback,
+            *mut c_void,
+        ),
+    >,
+    pub webkit_cookie_manager_delete_cookie_finish:
+        Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut *mut GError) -> GBoolean>,
+    pub soup_cookie_new: Option<
+        unsafe extern "C" fn(
+            *const c_char,
+            *const c_char,
+            *const c_char,
+            *const c_char,
+            c_int,
+        ) -> *mut c_void,
+    >,
+    pub soup_cookie_free: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub soup_cookie_get_name: Option<unsafe extern "C" fn(*mut c_void) -> *const c_char>,
+    pub soup_cookie_get_value: Option<unsafe extern "C" fn(*mut c_void) -> *const c_char>,
+    pub soup_cookie_get_domain: Option<unsafe extern "C" fn(*mut c_void) -> *const c_char>,
+    pub soup_cookie_get_path: Option<unsafe extern "C" fn(*mut c_void) -> *const c_char>,
+    pub soup_cookie_get_secure: Option<unsafe extern "C" fn(*mut c_void) -> GBoolean>,
+    pub soup_cookie_get_http_only: Option<unsafe extern "C" fn(*mut c_void) -> GBoolean>,
+    pub soup_cookie_set_secure: Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub soup_cookie_set_http_only: Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_web_context_new_with_website_data_manager:
         unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     pub webkit_web_context_set_cache_model: unsafe extern "C" fn(*mut c_void, c_int),
@@ -493,6 +558,8 @@ impl WebKitApi {
                 g_set_application_name: load_opt_sym(glib, "g_set_application_name"),
                 g_bytes_new: load_opt_sym(glib, "g_bytes_new"),
                 g_bytes_unref: load_opt_sym(glib, "g_bytes_unref"),
+                g_list_free: load_opt_sym(glib, "g_list_free"),
+                g_list_free_full: load_opt_sym(glib, "g_list_free_full"),
 
                 g_object_ref: load_opt_sym(gobj, "g_object_ref"),
                 g_object_ref_sink: load_sym(gobj, "g_object_ref_sink")?,
@@ -651,6 +718,48 @@ impl WebKitApi {
                     wk,
                     "webkit_cookie_manager_set_persistent_storage",
                 )?,
+                webkit_cookie_manager_get_cookies: load_opt_sym(
+                    wk,
+                    "webkit_cookie_manager_get_cookies",
+                ),
+                webkit_cookie_manager_get_cookies_finish: load_opt_sym(
+                    wk,
+                    "webkit_cookie_manager_get_cookies_finish",
+                ),
+                webkit_cookie_manager_get_all_cookies: load_opt_sym(
+                    wk,
+                    "webkit_cookie_manager_get_all_cookies",
+                ),
+                webkit_cookie_manager_get_all_cookies_finish: load_opt_sym(
+                    wk,
+                    "webkit_cookie_manager_get_all_cookies_finish",
+                ),
+                webkit_cookie_manager_add_cookie: load_opt_sym(
+                    wk,
+                    "webkit_cookie_manager_add_cookie",
+                ),
+                webkit_cookie_manager_add_cookie_finish: load_opt_sym(
+                    wk,
+                    "webkit_cookie_manager_add_cookie_finish",
+                ),
+                webkit_cookie_manager_delete_cookie: load_opt_sym(
+                    wk,
+                    "webkit_cookie_manager_delete_cookie",
+                ),
+                webkit_cookie_manager_delete_cookie_finish: load_opt_sym(
+                    wk,
+                    "webkit_cookie_manager_delete_cookie_finish",
+                ),
+                soup_cookie_new: load_opt_sym(wk, "soup_cookie_new"),
+                soup_cookie_free: load_opt_sym(wk, "soup_cookie_free"),
+                soup_cookie_get_name: load_opt_sym(wk, "soup_cookie_get_name"),
+                soup_cookie_get_value: load_opt_sym(wk, "soup_cookie_get_value"),
+                soup_cookie_get_domain: load_opt_sym(wk, "soup_cookie_get_domain"),
+                soup_cookie_get_path: load_opt_sym(wk, "soup_cookie_get_path"),
+                soup_cookie_get_secure: load_opt_sym(wk, "soup_cookie_get_secure"),
+                soup_cookie_get_http_only: load_opt_sym(wk, "soup_cookie_get_http_only"),
+                soup_cookie_set_secure: load_opt_sym(wk, "soup_cookie_set_secure"),
+                soup_cookie_set_http_only: load_opt_sym(wk, "soup_cookie_set_http_only"),
                 webkit_web_context_new_with_website_data_manager: load_sym(
                     wk,
                     "webkit_web_context_new_with_website_data_manager",

@@ -1,5 +1,5 @@
 (() => {
-  if (window.__zbrowser && window.__zbrowser.__v === 10) return;
+  if (window.__zbrowser && window.__zbrowser.__v === 11) return;
 
   // ─── Stealth Fingerprint Hygiene (runs at DOCUMENT_START; zero regex) ───
   (() => {
@@ -166,7 +166,9 @@
   const consoleRing = [];
   const nodeToRef = new WeakMap();
   const refToNode = new Map();
+  const refSignatureMap = new Map();
   const axIdToNode = new Map();
+  let lastResolveHealed = false;
   let nextRefSeq = 1;
   let nextAxSeq = 1;
   let inflight = 0;
@@ -241,23 +243,156 @@
     return null;
   }
 
+  function tokenizeSimple(str) {
+    const out = new Set();
+    const s = String(str || '').toLowerCase();
+    let cur = '';
+    for (let i = 0; i < s.length; i += 1) {
+      const code = s.charCodeAt(i);
+      const isAlphaNum =
+        (code >= 48 && code <= 57) ||
+        (code >= 97 && code <= 122) ||
+        code === 95;
+      if (isAlphaNum) {
+        cur += s[i];
+      } else if (cur.length > 0) {
+        out.add(cur);
+        cur = '';
+      }
+    }
+    if (cur.length > 0) out.add(cur);
+    return out;
+  }
+
+  function tokenJaccard(a, b) {
+    const ta = tokenizeSimple(a);
+    const tb = tokenizeSimple(b);
+    if (ta.size === 0 || tb.size === 0) return 0;
+    let inter = 0;
+    for (const tok of ta) {
+      if (tb.has(tok)) inter += 1;
+    }
+    const union = ta.size + tb.size - inter;
+    return union > 0 ? inter / union : 0;
+  }
+
+  function captureRefSignature(el) {
+    if (!el || el.nodeType !== 1) return null;
+    return {
+      tag: (el.tagName || '').toUpperCase(),
+      id: (el.id || '').trim(),
+      role: elementRole(el),
+      label: elementLabel(el).toLowerCase(),
+      nameAttr: (el.getAttribute('name') || '').trim().toLowerCase(),
+      href: (el.getAttribute('href') || '').trim(),
+      placeholder: (el.getAttribute('placeholder') || '').trim().toLowerCase(),
+      inputType: (el.getAttribute('type') || '').trim().toLowerCase(),
+      testId: (el.getAttribute('data-testid') || el.getAttribute('data-test-id') || '').trim(),
+    };
+  }
+
   function getStableRef(el) {
     if (!el) return '';
     const existing = nodeToRef.get(el);
     if (existing) {
       refToNode.set(existing, el);
+      const sig = captureRefSignature(el);
+      if (sig) refSignatureMap.set(existing, sig);
       return existing;
     }
     const id = 'e' + String(nextRefSeq++);
     nodeToRef.set(el, id);
     refToNode.set(id, el);
+    const sig = captureRefSignature(el);
+    if (sig) refSignatureMap.set(id, sig);
     if (refToNode.size > 1200) {
       for (const [k, node] of refToNode.entries()) {
         if (!node || !node.isConnected) refToNode.delete(k);
         if (refToNode.size <= 800) break;
       }
     }
+    if (refSignatureMap.size > 1400) {
+      for (const k of refSignatureMap.keys()) {
+        if (!refToNode.has(k)) refSignatureMap.delete(k);
+        if (refSignatureMap.size <= 900) break;
+      }
+    }
     return id;
+  }
+
+  function healStaleRef(key) {
+    const sig = refSignatureMap.get(key);
+    if (!sig) return null;
+    const doc = currentDoc();
+
+    if (sig.id) {
+      const byId = doc.getElementById ? doc.getElementById(sig.id) : null;
+      if (byId && byId.isConnected && isVisible(byId, false) && (byId.tagName || '').toUpperCase() === sig.tag) {
+        refToNode.set(key, byId);
+        nodeToRef.set(byId, key);
+        const freshSig = captureRefSignature(byId);
+        if (freshSig) refSignatureMap.set(key, freshSig);
+        lastResolveHealed = true;
+        return byId;
+      }
+    }
+
+    const candidates = [];
+    walkDom(doc.body || doc.documentElement, candidates, false, 320);
+    let bestEl = null;
+    let bestScore = 0;
+    let secondScore = 0;
+
+    for (let i = 0; i < candidates.length; i += 1) {
+      const cand = candidates[i];
+      const el = cand.el;
+      if (!el || !el.isConnected) continue;
+      let score = 0;
+      const tag = (el.tagName || '').toUpperCase();
+      const id = (el.id || '').trim();
+      const testId = (el.getAttribute('data-testid') || el.getAttribute('data-test-id') || '').trim();
+      const label = (cand.label || '').toLowerCase();
+      const nameAttr = (el.getAttribute('name') || '').trim().toLowerCase();
+      const href = (el.getAttribute('href') || '').trim();
+      const placeholder = (el.getAttribute('placeholder') || '').trim().toLowerCase();
+      const inputType = (el.getAttribute('type') || '').trim().toLowerCase();
+
+      if (sig.testId && testId === sig.testId) score += 110;
+      if (sig.id && id === sig.id) score += 100;
+      if (tag === sig.tag) score += 20;
+      if (cand.role === sig.role) score += 25;
+      if (sig.label) {
+        if (label === sig.label) {
+          score += 55;
+        } else {
+          const jac = tokenJaccard(sig.label, label);
+          if (jac >= 0.6) score += 35;
+          else if (sig.label.length >= 4 && (label.includes(sig.label) || sig.label.includes(label))) score += 20;
+        }
+      }
+      if (sig.nameAttr && nameAttr === sig.nameAttr) score += 35;
+      if (sig.href && href === sig.href) score += 35;
+      if (sig.placeholder && placeholder === sig.placeholder) score += 30;
+      if (sig.inputType && inputType === sig.inputType) score += 10;
+
+      if (score > bestScore) {
+        secondScore = bestScore;
+        bestScore = score;
+        bestEl = el;
+      } else if (score > secondScore) {
+        secondScore = score;
+      }
+    }
+
+    if (bestEl && bestScore >= 65 && (bestScore >= 100 || bestScore - secondScore >= 10)) {
+      refToNode.set(key, bestEl);
+      nodeToRef.set(bestEl, key);
+      const freshSig = captureRefSignature(bestEl);
+      if (freshSig) refSignatureMap.set(key, freshSig);
+      lastResolveHealed = true;
+      return bestEl;
+    }
+    return null;
   }
 
   function pushRing(ring, item) {
@@ -714,12 +849,15 @@
   }
 
   function resolveElement(target) {
+    lastResolveHealed = false;
     if (!target) return null;
     if (target.ref) {
       let key = String(target.ref).trim();
       while (key.startsWith('@')) key = key.slice(1);
       const byRef = refToNode.get(key);
       if (byRef && byRef.isConnected) return byRef;
+      const healed = healStaleRef(key);
+      if (healed) return healed;
     }
     if (typeof target.index === 'number' && target.index >= 0 && target.index < lastNodes.length) {
       const el = lastNodes[target.index];
@@ -1599,6 +1737,7 @@
 
   async function clickAction(opts = {}) {
     const el = resolveElement(opts);
+    const healedRef = lastResolveHealed;
     if (!el) return { ok: false, error: 'Element not found for click target' };
     const beforeUrl = location.href;
     const label = elementLabel(el);
@@ -1618,7 +1757,7 @@
     el.click();
     await settle(320);
     const diff = snapshotTree({ diff: true, maxChars: 3200 });
-    return {
+    const result = {
       ok: true,
       clicked: cleanText(label, 90),
       url_changed: location.href !== beforeUrl,
@@ -1626,6 +1765,8 @@
       title: document.title || '',
       ui_diff: diff.text,
     };
+    if (healedRef) result.healed_ref = true;
+    return result;
   }
 
   async function hoverAction(opts = {}) {
@@ -1721,17 +1862,20 @@
 
   function focusElementAction(opts = {}) {
     const el = resolveElement(opts);
+    const healedRef = lastResolveHealed;
     if (!el) return { ok: false, error: 'Element not found for focus target' };
     ensureInViewport(el);
     try { el.focus({ preventScroll: true }); } catch (_) {}
     const r = el.getBoundingClientRect();
-    return {
+    const out = {
       ok: true,
       ref: getStableRef(el),
       label: cleanText(elementLabel(el), 80),
       x: Math.round(r.left + r.width / 2),
       y: Math.round(r.top + r.height / 2),
     };
+    if (healedRef) out.healed_ref = true;
+    return out;
   }
 
   function tagUploadTarget(opts = {}) {
@@ -1796,6 +1940,7 @@
 
   async function typeAction(opts = {}) {
     const el = resolveElement(opts);
+    const healedRef = lastResolveHealed;
     if (!el) return { ok: false, error: 'Element not found for type target' };
     const beforeUrl = location.href;
     ensureInViewport(el);
@@ -1827,7 +1972,7 @@
     }
     await settle(opts.submit ? 380 : 180);
     const diff = snapshotTree({ diff: true, maxChars: 3000 });
-    return {
+    const out = {
       ok: true,
       target: cleanText(label, 80),
       masked: isSensitiveInput(el),
@@ -1835,6 +1980,8 @@
       url: location.href,
       ui_diff: diff.text,
     };
+    if (healedRef) out.healed_ref = true;
+    return out;
   }
 
   async function fillFormAction(opts = {}) {
@@ -2968,7 +3115,7 @@
   }
 
   window.__zbrowser = {
-    __v: 10,
+    __v: 11,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,

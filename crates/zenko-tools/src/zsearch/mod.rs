@@ -31,17 +31,18 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    HUB_SUBDIR_ARTIFACTS_RESEARCH, Result, RiskLevel, SecretVault, TOOL_ZSEARCH,
+    HUB_SUBDIR_ARTIFACTS_RESEARCH, ResearchVaultHit, Result, RiskLevel, SecretVault, TOOL_ZSEARCH,
     TOOL_ZSEARCH_RECALL, Tool, ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure,
     ToolOutput, ToolSet, ToolSpec, VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_TAVILY_SEARCH,
     WEB_SEARCH_MAX_LIMIT, WebResearchBundlePage, WebSearchConfig, WebSearchResponse,
     ZSEARCH_CATEGORIES, ZSEARCH_CATEGORY_REGISTRY, ZSEARCH_DEFAULT_LIMIT,
     ZSEARCH_DEFAULT_MAX_CHARS, ZSEARCH_DOCS_CACHE_TTL_SECS, ZSEARCH_ENGINE_TIMEOUT_SECS,
-    ZSEARCH_HARD_MAX_CHARS, ZSEARCH_MAX_CONCURRENT_ENGINES, ZSEARCH_MAX_LIMIT,
-    ZSEARCH_MAX_PAGE_NUM, ZSEARCH_MAX_READ_TOP, ZSEARCH_MIN_MAX_CHARS, ZSEARCH_QUERY_CACHE_TTL_SECS,
-    ZSEARCH_RECALL_DEFAULT_LIMIT, ZSEARCH_RECALL_MAX_LIMIT, ZSEARCH_SEARXNG_SAFESEARCH_LEVELS,
-    ZSearchCategory, ZenkoError, find_zsearch_category, find_zsearch_engine,
-    sanitize_untrusted_markup, scrub_secrets,
+    ZSEARCH_GENERIC_SIGNAL_WEIGHT, ZSEARCH_GENERIC_TEMPORAL_TERMS, ZSEARCH_HARD_MAX_CHARS,
+    ZSEARCH_MAX_CONCURRENT_ENGINES, ZSEARCH_MAX_LIMIT, ZSEARCH_MAX_PAGE_NUM, ZSEARCH_MAX_READ_TOP,
+    ZSEARCH_MIN_MAX_CHARS, ZSEARCH_QUERY_CACHE_TTL_SECS, ZSEARCH_RECALL_DEFAULT_LIMIT,
+    ZSEARCH_RECALL_MAX_LIMIT, ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, ZSEARCH_SPECIFIC_SIGNAL_WEIGHT,
+    ZSEARCH_VAULT_INLINE_MAX_HITS, ZSearchCategory, ZenkoError, compact_preview,
+    find_zsearch_category, find_zsearch_engine, sanitize_untrusted_markup, scrub_secrets,
 };
 use zenko_memory::SqliteStore;
 use zenko_memory::algorithms::tokenize_terms;
@@ -110,6 +111,18 @@ impl ZSearchEngine {
         self.config
             .read()
             .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// Queries Zenko's permanent Research Vault (FTS5 + vector hybrid) so `zsearch` automatically
+    /// surfaces verified local dossiers alongside live web results (local-first recall).
+    pub fn recall_vault_inline(&self, query: &str) -> Vec<ResearchVaultHit> {
+        self.store
+            .as_ref()
+            .and_then(|db| {
+                db.recall_research_vault(query, None, ZSEARCH_VAULT_INLINE_MAX_HITS)
+                    .ok()
+            })
             .unwrap_or_default()
     }
 
@@ -414,8 +427,10 @@ impl ZSearchEngine {
 }
 
 /// Pure statistical category scorer over `ZSEARCH_CATEGORY_REGISTRY` (zero hardcoded switches,
-/// zero regex). Evaluates exact token overlap against declarative `signal_terms`; defaults
-/// to `ZSearchCategory::General` whenever no specialized domain clearly dominates.
+/// zero regex). Evaluates weighted token overlap against declarative `signal_terms` where generic
+/// temporal terms (`2026`, `latest`, `today`, ...) carry `ZSEARCH_GENERIC_SIGNAL_WEIGHT` (1) while
+/// domain-specific terms carry `ZSEARCH_SPECIFIC_SIGNAL_WEIGHT` (2), so e.g. `"rust 2026 roadmap"`
+/// routes to `it` instead of `news`.
 pub fn infer_category_from_query(query: &str) -> ZSearchCategory {
     let tokens: Vec<String> = tokenize_terms(query);
     if tokens.is_empty() {
@@ -428,13 +443,17 @@ pub fn infer_category_from_query(query: &str) -> ZSearchCategory {
         if desc.signal_terms.is_empty() {
             continue;
         }
-        let hits = desc
+        let score: usize = desc
             .signal_terms
             .iter()
             .filter(|term| token_set.contains(**term))
-            .count();
-        if hits > best.0 {
-            best = (hits, desc.id);
+            .map(|term| match ZSEARCH_GENERIC_TEMPORAL_TERMS.contains(term) {
+                true => ZSEARCH_GENERIC_SIGNAL_WEIGHT,
+                false => ZSEARCH_SPECIFIC_SIGNAL_WEIGHT,
+            })
+            .sum();
+        if score > best.0 {
+            best = (score, desc.id);
         }
     }
     best.1
@@ -585,7 +604,7 @@ impl Tool for ZSearchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_ZSEARCH.into(),
-            description: "Native parallel metasearch + Readability & PDF reader with Weighted Reciprocal Rank Fusion and SQLite FTS5 caching. Automatically fans out across zero-key structured APIs (Wikipedia, GitHub, crates.io, PyPI, npm, StackOverflow, arXiv, Semantic Scholar, CrossRef, PubMed, HN, Google/Bing News RSS, Yahoo Finance live quotes) plus DuckDuckGo/Brave/Tavily/SearXNG (full `categories`, `pageno`, `language`, `safesearch`, `answers`/`infoboxes`/`suggestions` parity). Set `read_top=2..3` to concurrently read HTML/PDFs and pack BM25-ranked excerpts in a single call.".into(),
+            description: "Native parallel metasearch + Readability & PDF reader with Weighted RRF, automatic local Research Vault recall, and SQLite FTS5 caching. Zero-key fan-out across Bing Web RSS, DuckDuckGo, Wikipedia, Wikidata, GitHub, MDN, crates.io, PyPI, npm, StackOverflow, arXiv, HuggingFace Papers, Semantic Scholar, CrossRef, PubMed, HN, Google/Bing News RSS, and Yahoo Finance (plus optional SearXNG/Brave/Tavily). Set `read_top=2..3` to concurrently read HTML/PDFs and pack BM25-ranked excerpts in one call.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -696,10 +715,28 @@ impl Tool for ZSearchTool {
             fresh,
         };
 
+        let vault_hits = match fresh {
+            true => Vec::new(),
+            false => self.engine.recall_vault_inline(query),
+        };
         let resp = self.engine.execute_search(req, cancel).await?;
-        let rendered = format_zsearch_output(&resp, max_chars);
+        let vault_prefix = format_vault_inline_section(&vault_hits, max_chars / 3);
+        let web_budget = max_chars
+            .saturating_sub(vault_prefix.len())
+            .max(ZSEARCH_MIN_MAX_CHARS / 2);
+        let rendered = match vault_prefix.is_empty() {
+            true => format_zsearch_output(&resp, max_chars),
+            false => format!("{vault_prefix}\n{}", format_zsearch_output(&resp, web_budget)),
+        };
         let mut out = ToolOutput::ok(rendered);
-        out.metadata = serde_json::to_value(&resp).ok();
+        let mut meta = serde_json::to_value(&resp).ok();
+        if !vault_hits.is_empty()
+            && let Some(Value::Object(ref mut obj)) = meta
+            && let Ok(v) = serde_json::to_value(&vault_hits)
+        {
+            obj.insert("research_vault_hits".into(), v);
+        }
+        out.metadata = meta;
         Ok(out)
     }
 }
@@ -934,6 +971,39 @@ impl Tool for ZSearchRecallTool {
             }
         }
     }
+}
+
+pub fn format_vault_inline_section(hits: &[ResearchVaultHit], budget_chars: usize) -> String {
+    if hits.is_empty() || budget_chars < 120 {
+        return String::new();
+    }
+    let mut out = format!(
+        "Local Research Vault Matches ({} stored dossier(s) — use `research_vault(action=\"get\", slug=...)` for full claims/sources):\n",
+        hits.len()
+    );
+    for (i, h) in hits.iter().enumerate() {
+        let top_url = h
+            .matched_urls
+            .first()
+            .map(|u| format!(" · {u}"))
+            .unwrap_or_default();
+        let line = format!(
+            "{}. `{}` — {} [{} ({:.0}%) · {} claims]{}\n   {}\n",
+            i + 1,
+            h.slug,
+            h.title,
+            h.freshness_state.as_str(),
+            h.freshness_score * 100.0,
+            h.claims_count,
+            top_url,
+            compact_preview(&h.matched_excerpt, 200),
+        );
+        if out.len() + line.len() > budget_chars {
+            break;
+        }
+        out.push_str(&line);
+    }
+    out
 }
 
 pub fn format_zsearch_output(resp: &WebSearchResponse, max_chars: usize) -> String {
@@ -1276,7 +1346,19 @@ mod tests {
             ZSearchCategory::It
         );
         assert_eq!(
+            infer_category_from_query("rust 2026 roadmap"),
+            ZSearchCategory::It
+        );
+        assert_eq!(
+            infer_category_from_query("css grid mdn fetch api"),
+            ZSearchCategory::It
+        );
+        assert_eq!(
             infer_category_from_query("arxiv transformer quantization paper benchmark"),
+            ZSearchCategory::Science
+        );
+        assert_eq!(
+            infer_category_from_query("llm agent paper 2026"),
             ZSearchCategory::Science
         );
         assert_eq!(
@@ -1287,6 +1369,47 @@ mod tests {
             infer_category_from_query("history of tea"),
             ZSearchCategory::General
         );
+    }
+
+    #[test]
+    fn zero_key_v084_parsers_extract_bing_web_mdn_hf_papers_and_wikidata() {
+        let bing_xml = r#"<rss version="2.0"><channel>
+            <item>
+                <title>Hermes Agent Official</title>
+                <link>https://hermes-agent.nousresearch.com/</link>
+                <description>Autonomous research agent by Nous Research.</description>
+                <pubDate>Mon, 01 Dec 2026 00:00:00 GMT</pubDate>
+            </item>
+        </channel></rss>"#;
+        let bw = crate::zsearch::connectors::parse_bing_web_rss(bing_xml, 5);
+        assert_eq!(bw.len(), 1);
+        assert_eq!(bw[0].url, "https://hermes-agent.nousresearch.com/");
+        assert_eq!(bw[0].source.as_deref(), Some("bing_web"));
+
+        let mdn_val = json!({"documents": [
+            {"title": "Fetch API", "mdn_url": "/en-US/docs/Web/API/Fetch_API", "summary": "Provides an interface for fetching resources."}
+        ]});
+        let mdn = crate::zsearch::connectors::parse_mdn_json(&mdn_val, 5);
+        assert_eq!(mdn.len(), 1);
+        assert_eq!(mdn[0].url, "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API");
+        assert!(mdn[0].snippet.contains("fetching resources"));
+
+        let hf_val = json!([
+            {"paper": {"id": "2601.00042", "title": "Sparse MoE Agents", "summary": "Efficient routing for agentic models.", "publishedAt": "2026-01-10T12:00:00Z", "upvotes": 148, "authors": [{"name": "Alice Chen"}]}}
+        ]);
+        let hf = crate::zsearch::connectors::parse_huggingface_papers_json(&hf_val, 5);
+        assert_eq!(hf.len(), 1);
+        assert_eq!(hf[0].url, "https://huggingface.co/papers/2601.00042");
+        assert!(hf[0].snippet.contains("▲148"));
+        assert_eq!(hf[0].published.as_deref(), Some("2026-01-10"));
+
+        let wd_val = json!({"search": [
+            {"id": "Q13406268", "label": "Rust", "description": "multi-paradigm systems programming language"}
+        ]});
+        let wd = crate::zsearch::connectors::parse_wikidata_json(&wd_val, 5);
+        assert_eq!(wd.len(), 1);
+        assert_eq!(wd[0].title, "Rust (Q13406268)");
+        assert_eq!(wd[0].url, "https://www.wikidata.org/wiki/Q13406268");
     }
 
     #[test]

@@ -116,7 +116,7 @@ impl Tool for ZCrawlTool {
     }
 
     fn exposure(&self) -> ToolExposure {
-        ToolExposure::Eager
+        ToolExposure::Deferred
     }
 
     fn is_available(&self, ctx: &ToolAvailabilityContext) -> bool {
@@ -752,6 +752,18 @@ async fn run_adaptive_crawl(
     }
 
     let sessions = Arc::new(Mutex::new(DomainSessionPool::default()));
+    // Bridge live authenticated cookies (including HttpOnly on CDP/WebKit) from an already-running
+    // `zbrowser` session into `zcrawl`'s static HTTP pool without spawning an idle browser.
+    for seed in &params.seeds {
+        if let Ok(parsed) = parse_http_url(seed)
+            && let Some(cookie_hdr) = browser.cookies_header_for_url(seed).await
+        {
+            sessions
+                .lock()
+                .await
+                .seed_cookie_header(&parsed.host, &cookie_hdr);
+        }
+    }
     let mut robots_cache: HashMap<String, RobotsRules> = HashMap::new();
     if params.use_sitemap {
         for origin in &seed_origins {

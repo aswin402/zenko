@@ -224,6 +224,10 @@ pub trait BrowserBackend: Send + Sync {
         Ok(val.as_array().cloned().unwrap_or_default())
     }
 
+    async fn list_cookies_for_url(&mut self, _url: &str) -> Result<Vec<Value>> {
+        self.list_cookies().await
+    }
+
     async fn clear_cookies(&mut self) -> Result<()> {
         let js = r#"(() => {
             for (const part of (document.cookie || '').split(';')) {

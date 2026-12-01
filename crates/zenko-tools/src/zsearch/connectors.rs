@@ -15,12 +15,14 @@ use zenko_core::{
     DEFAULT_WEB_FETCH_USER_AGENT, Result, WEB_SEARCH_BRAVE_URL, WEB_SEARCH_DDG_URL,
     WEB_SEARCH_MAX_BYTES, WEB_SEARCH_TAVILY_URL, WebSearchConfig, WebSearchResultItem,
     ZSEARCH_API_USER_AGENT, ZSEARCH_ARXIV_API_URL, ZSEARCH_BING_NEWS_RSS_URL,
-    ZSEARCH_CODE_API_STOPWORDS, ZSEARCH_CRATES_IO_URL, ZSEARCH_CRATES_PAGE_BASE,
-    ZSEARCH_CROSSREF_URL, ZSEARCH_DDG_LITE_URL, ZSEARCH_FINANCE_API_STOPWORDS,
-    ZSEARCH_GITHUB_REPOS_URL, ZSEARCH_GOOGLE_NEWS_RSS_URL, ZSEARCH_HN_ALGOLIA_URL,
-    ZSEARCH_HN_ITEM_BASE, ZSEARCH_NPM_SEARCH_URL, ZSEARCH_PUBMED_ARTICLE_BASE,
-    ZSEARCH_PUBMED_ESEARCH_URL, ZSEARCH_PUBMED_ESUMMARY_URL, ZSEARCH_PYPI_JSON_BASE,
-    ZSEARCH_SCIENCE_API_STOPWORDS, ZSEARCH_SEMANTIC_SCHOLAR_URL, ZSEARCH_STACKEXCHANGE_URL,
+    ZSEARCH_BING_WEB_RSS_URL, ZSEARCH_CODE_API_STOPWORDS, ZSEARCH_CRATES_IO_URL,
+    ZSEARCH_CRATES_PAGE_BASE, ZSEARCH_CROSSREF_URL, ZSEARCH_DDG_LITE_URL,
+    ZSEARCH_FINANCE_API_STOPWORDS, ZSEARCH_GITHUB_REPOS_URL, ZSEARCH_GOOGLE_NEWS_RSS_URL,
+    ZSEARCH_HF_PAPER_BASE, ZSEARCH_HF_PAPERS_URL, ZSEARCH_HN_ALGOLIA_URL, ZSEARCH_HN_ITEM_BASE,
+    ZSEARCH_MDN_PAGE_BASE, ZSEARCH_MDN_SEARCH_URL, ZSEARCH_NPM_SEARCH_URL,
+    ZSEARCH_PUBMED_ARTICLE_BASE, ZSEARCH_PUBMED_ESEARCH_URL, ZSEARCH_PUBMED_ESUMMARY_URL,
+    ZSEARCH_PYPI_JSON_BASE, ZSEARCH_SCIENCE_API_STOPWORDS, ZSEARCH_SEMANTIC_SCHOLAR_URL,
+    ZSEARCH_STACKEXCHANGE_URL, ZSEARCH_WIKIDATA_API_URL, ZSEARCH_WIKIDATA_ENTITY_BASE,
     ZSEARCH_WIKIPEDIA_API_URL, ZSEARCH_WIKIPEDIA_PAGE_BASE, ZSEARCH_YAHOO_FINANCE_CHART_URL,
     ZSEARCH_YAHOO_FINANCE_QUOTE_BASE, ZSEARCH_YAHOO_FINANCE_SEARCH_URL, ZSearchCategory,
     ZenkoError,
@@ -68,6 +70,10 @@ pub trait SearchConnector: Send + Sync {
 pub fn resolve_connector(engine_id: &str) -> Option<Box<dyn SearchConnector>> {
     match engine_id {
         "duckduckgo" => Some(Box::new(DuckDuckGoConnector)),
+        "bing_web" => Some(Box::new(BingWebRssConnector)),
+        "mdn" => Some(Box::new(MdnConnector)),
+        "huggingface_papers" => Some(Box::new(HuggingFacePapersConnector)),
+        "wikidata" => Some(Box::new(WikidataConnector)),
         "wikipedia" => Some(Box::new(WikipediaConnector)),
         "github" => Some(Box::new(GitHubConnector)),
         "crates_io" => Some(Box::new(CratesIoConnector)),
@@ -198,6 +204,300 @@ pub fn parse_ddg_lite_html(html: &str, limit: usize) -> Vec<WebSearchResultItem>
         }
     }
     results
+}
+
+// ─── 1b. Bing Web RSS (XML FSM, zero-key general web discovery) ────────────
+
+struct BingWebRssConnector;
+
+#[async_trait]
+impl SearchConnector for BingWebRssConnector {
+    fn id(&self) -> &'static str {
+        "bing_web"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let first_offset = (ctx.pageno.saturating_sub(1) * 10 + 1).to_string();
+        let mut params: Vec<(&str, &str)> = vec![
+            ("q", ctx.domain_scoped_query.as_str()),
+            ("format", "rss"),
+        ];
+        if ctx.pageno > 1 {
+            params.push(("first", first_offset.as_str()));
+        }
+        if let Some(filter) = match ctx.recency {
+            Some("day") => Some("ex1:\"ez1\""),
+            Some("week") => Some("ex1:\"ez2\""),
+            Some("month") => Some("ex1:\"ez3\""),
+            _ => None,
+        } {
+            params.push(("filters", filter));
+        }
+        let resp = client
+            .get(ZSEARCH_BING_WEB_RSS_URL)
+            .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
+            .query(&params)
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("bing_web failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!("bing_web HTTP {}", resp.status())));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let xml = String::from_utf8_lossy(&bytes);
+        Ok(parse_bing_web_rss(&xml, ctx.limit))
+    }
+}
+
+pub fn parse_bing_web_rss(xml: &str, limit: usize) -> Vec<WebSearchResultItem> {
+    parse_rss_items(xml, limit)
+        .into_iter()
+        .map(|e| {
+            let mut item =
+                WebSearchResultItem::basic(e.title, e.link, e.summary, Some("bing_web".into()));
+            item.published = e.published;
+            item
+        })
+        .collect()
+}
+
+// ─── 1c. MDN Web Docs Search API (JSON, zero-key) ───────────────────────────
+
+struct MdnConnector;
+
+#[async_trait]
+impl SearchConnector for MdnConnector {
+    fn id(&self) -> &'static str {
+        "mdn"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let size = ctx.limit.min(10).to_string();
+        let resp = client
+            .get(ZSEARCH_MDN_SEARCH_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .header("Accept", "application/json")
+            .query(&[("q", ctx.query.as_str()), ("size", size.as_str())])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("mdn failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!("mdn HTTP {}", resp.status())));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_mdn_json(&payload, ctx.limit))
+    }
+}
+
+pub fn parse_mdn_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    payload
+        .get("documents")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|doc| {
+                    let title = doc.get("title").and_then(Value::as_str)?.trim();
+                    let rel_url = doc.get("mdn_url").and_then(Value::as_str)?.trim();
+                    if title.is_empty() || rel_url.is_empty() {
+                        return None;
+                    }
+                    let url = match rel_url.starts_with("http://") || rel_url.starts_with("https://")
+                    {
+                        true => rel_url.to_string(),
+                        false => format!(
+                            "{ZSEARCH_MDN_PAGE_BASE}/{}",
+                            rel_url.trim_start_matches('/')
+                        ),
+                    };
+                    let summary = doc
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(collapse_ws)
+                        .unwrap_or_default();
+                    Some(WebSearchResultItem::basic(
+                        title,
+                        url,
+                        summary,
+                        Some("mdn".into()),
+                    ))
+                })
+                .take(limit)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ─── 1d. HuggingFace Daily Papers Search API (JSON, zero-key) ───────────────
+
+struct HuggingFacePapersConnector;
+
+#[async_trait]
+impl SearchConnector for HuggingFacePapersConnector {
+    fn id(&self) -> &'static str {
+        "huggingface_papers"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let clean_q = strip_api_stopwords(&ctx.query, ZSEARCH_SCIENCE_API_STOPWORDS, 6);
+        let resp = client
+            .get(ZSEARCH_HF_PAPERS_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .header("Accept", "application/json")
+            .query(&[("q", clean_q.as_str())])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("huggingface_papers failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!(
+                "huggingface_papers HTTP {}",
+                resp.status()
+            )));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_huggingface_papers_json(&payload, ctx.limit))
+    }
+}
+
+pub fn parse_huggingface_papers_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    payload
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|entry| {
+                    let paper = entry.get("paper").unwrap_or(entry);
+                    let id = paper.get("id").and_then(Value::as_str)?.trim();
+                    let title = paper.get("title").and_then(Value::as_str)?.trim();
+                    if id.is_empty() || title.is_empty() {
+                        return None;
+                    }
+                    let url = format!("{ZSEARCH_HF_PAPER_BASE}{id}");
+                    let upvotes = paper.get("upvotes").and_then(Value::as_u64).unwrap_or(0);
+                    let authors: Vec<&str> = paper
+                        .get("authors")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|au| au.get("name").and_then(Value::as_str))
+                                .take(3)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let raw_sum = paper
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(collapse_ws)
+                        .unwrap_or_default();
+                    let clipped = match raw_sum.len() > 240 {
+                        true => format!("{}…", &raw_sum[..raw_sum.floor_char_boundary(239)]),
+                        false => raw_sum,
+                    };
+                    let mut meta = vec![format!("▲{upvotes}")];
+                    if !authors.is_empty() {
+                        meta.push(authors.join(", "));
+                    }
+                    let snippet = match clipped.is_empty() {
+                        true => meta.join(" · "),
+                        false => format!("{} — {clipped}", meta.join(" · ")),
+                    };
+                    let mut item = WebSearchResultItem::basic(
+                        title,
+                        url,
+                        snippet,
+                        Some("huggingface_papers".into()),
+                    );
+                    item.published = paper
+                        .get("publishedAt")
+                        .and_then(Value::as_str)
+                        .map(|s| s.chars().take(10).collect());
+                    Some(item)
+                })
+                .take(limit)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ─── 1e. Wikidata Entity Search API (JSON, zero-key) ────────────────────────
+
+struct WikidataConnector;
+
+#[async_trait]
+impl SearchConnector for WikidataConnector {
+    fn id(&self) -> &'static str {
+        "wikidata"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let lim_str = ctx.limit.min(8).to_string();
+        let lang = ctx
+            .language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+            .unwrap_or("en");
+        let resp = client
+            .get(ZSEARCH_WIKIDATA_API_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .header("Accept", "application/json")
+            .query(&[
+                ("action", "wbsearchentities"),
+                ("search", ctx.query.as_str()),
+                ("language", lang),
+                ("format", "json"),
+                ("limit", lim_str.as_str()),
+            ])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("wikidata failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(ZenkoError::Tool(format!("wikidata HTTP {}", resp.status())));
+        }
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_wikidata_json(&payload, ctx.limit))
+    }
+}
+
+pub fn parse_wikidata_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    payload
+        .get("search")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|ent| {
+                    let id = ent.get("id").and_then(Value::as_str)?.trim();
+                    let label = ent
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(id);
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let url = format!("{ZSEARCH_WIKIDATA_ENTITY_BASE}{id}");
+                    let desc = ent
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(collapse_ws)
+                        .unwrap_or_default();
+                    let title = match label == id {
+                        true => id.to_string(),
+                        false => format!("{label} ({id})"),
+                    };
+                    Some(WebSearchResultItem::basic(
+                        title,
+                        url,
+                        desc,
+                        Some("wikidata".into()),
+                    ))
+                })
+                .take(limit)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 // ─── 2. Wikipedia MediaWiki Search API (JSON, zero-key) ─────────────────────
