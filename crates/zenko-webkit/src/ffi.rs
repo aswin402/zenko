@@ -47,6 +47,7 @@ pub const WEBKIT_LOAD_FINISHED: c_int = 3;
 pub const WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES: c_int = 0;
 pub const WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START: c_int = 0;
 pub const WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE: c_int = 1;
+pub const WEBKIT_WEBSITE_DATA_MEMORY_CACHE: c_uint = 1;
 pub const WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER: c_int = 0;
 pub const WEBKIT_SNAPSHOT_REGION_VISIBLE: c_int = 0;
 pub const WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT: c_int = 1;
@@ -317,6 +318,16 @@ pub struct WebKitApi {
         *const c_void,
     ) -> *mut c_void,
     pub webkit_website_data_manager_new_ephemeral: Option<unsafe extern "C" fn() -> *mut c_void>,
+    pub webkit_website_data_manager_clear: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            c_uint,
+            i64,
+            *mut c_void,
+            *const c_void,
+            *mut c_void,
+        ),
+    >,
     pub webkit_website_data_manager_get_cookie_manager:
         unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     pub webkit_cookie_manager_set_persistent_storage:
@@ -717,6 +728,10 @@ impl WebKitApi {
                 webkit_website_data_manager_new_ephemeral: load_opt_sym(
                     wk,
                     "webkit_website_data_manager_new_ephemeral",
+                ),
+                webkit_website_data_manager_clear: load_opt_sym(
+                    wk,
+                    "webkit_website_data_manager_clear",
                 ),
                 webkit_website_data_manager_get_cookie_manager: load_sym(
                     wk,

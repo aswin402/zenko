@@ -1,5 +1,5 @@
 (() => {
-  if (window.__zbrowser && window.__zbrowser.__v === 12) return;
+  if (window.__zbrowser && window.__zbrowser.__v === 13) return;
 
   // ─── Stealth Fingerprint Hygiene (runs at DOCUMENT_START; zero regex) ───
   (() => {
@@ -938,6 +938,9 @@
   let cursorBadgeTimer = null;
   let overlayHiddenForCapture = false;
   let beamRafId = null;
+  const BEAM_IDLE_MS = 4500;
+  let beamIdleTimer = null;
+  let beamMotionIdle = false;
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -1223,6 +1226,8 @@
       + '.zb-root { box-sizing:border-box; position:fixed; inset:0; pointer-events:none; z-index:2147483646; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; contain:layout style; }\n'
       + '.zb-beam { box-sizing:border-box; position:fixed; inset:0; pointer-events:none; opacity:' + (beamActive ? '1' : '0') + '; transition:opacity 240ms ease; contain:strict; will-change:opacity; }\n'
       + beamRules
+      + '.zb-beam.zb-idle .zb-beam-inner, .zb-beam.zb-idle .zb-beam-stroke, .zb-beam.zb-idle .zb-beam-bloom { animation:none !important; will-change:auto !important; }\n'
+      + '.zb-beam.zb-idle .zb-beam-stroke, .zb-beam.zb-idle .zb-beam-bloom { opacity:0 !important; }\n'
       + '.zb-cursor-wrap { position:fixed; left:-4px; top:-3px; pointer-events:none; will-change:transform; transition:transform 220ms cubic-bezier(0.22,1,0.36,1), opacity 200ms ease; opacity:0; z-index:2147483647; }\n'
       + '.zb-cursor-wrap.visible { opacity:1; }\n'
       + '.zb-cursor-svg { transition:transform 110ms ease; transform-origin:4px 4px; }\n'
@@ -1239,6 +1244,7 @@
       + ' transition:opacity 200ms ease, transform 200ms ease; }\n'
       + '.zb-menu.hidden { opacity:0; pointer-events:none; transform:translateY(8px); }\n'
       + '.zb-dot { width:7px; height:7px; border-radius:999px; background:' + accent + '; animation:zb-dot 1.4s ease-in-out infinite; flex-shrink:0; }\n'
+      + '.zb-dot.zb-idle { animation:none; opacity:0.78; }\n'
       + '.zb-dot.paused { background:' + muted + '; animation:none; }\n'
       + '.zb-status { max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:500 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; color:' + text + '; }\n'
       + '.zb-sep { width:1px; height:13px; background:' + border + '; }\n'
@@ -1250,17 +1256,57 @@
       + '.zb-btn-x:hover { color:' + text + '; }\n';
   }
 
+  function setBeamIdle(isIdle) {
+    beamMotionIdle = Boolean(isIdle);
+    if (!overlayEls) return;
+    if (overlayEls.beam) overlayEls.beam.classList.toggle('zb-idle', beamMotionIdle);
+    if (overlayEls.dot) overlayEls.dot.classList.toggle('zb-idle', beamMotionIdle);
+  }
+
+  function wakeBeamMotion() {
+    if (beamIdleTimer) {
+      clearTimeout(beamIdleTimer);
+      beamIdleTimer = null;
+    }
+    const style = String(overlayState.beam_style || 'md').toLowerCase();
+    const beamActive = Boolean(overlayState.beam_enabled && overlayState.active && !overlayState.paused && style !== 'none' && !overlayHiddenForCapture);
+    if (!beamActive) {
+      setBeamIdle(true);
+      return;
+    }
+    setBeamIdle(false);
+    beamIdleTimer = setTimeout(() => {
+      beamIdleTimer = null;
+      setBeamIdle(true);
+    }, BEAM_IDLE_MS);
+  }
+
   function stopBeamAnimator() {
     if (beamRafId !== null) {
       cancelAnimationFrame(beamRafId);
       beamRafId = null;
     }
+    if (beamIdleTimer) {
+      clearTimeout(beamIdleTimer);
+      beamIdleTimer = null;
+    }
   }
 
   // All border beam styles are driven purely by GPU-composited CSS `@keyframes` (`transform`/`opacity`),
-  // so no main-thread `requestAnimationFrame` loop is needed (keeps 60fps & prevents repaint stalls).
+  // so no main-thread `requestAnimationFrame` loop is needed, and animations pause cleanly while idle.
   function syncBeamAnimator() {
-    stopBeamAnimator();
+    if (beamRafId !== null) {
+      cancelAnimationFrame(beamRafId);
+      beamRafId = null;
+    }
+    const style = String(overlayState.beam_style || 'md').toLowerCase();
+    const beamActive = Boolean(overlayState.beam_enabled && overlayState.active && !overlayState.paused && style !== 'none' && !overlayHiddenForCapture);
+    if (!beamActive) {
+      setBeamIdle(true);
+    } else if (overlayEls) {
+      if (overlayEls.beam) overlayEls.beam.classList.toggle('zb-idle', beamMotionIdle);
+      if (overlayEls.dot) overlayEls.dot.classList.toggle('zb-idle', beamMotionIdle);
+    }
   }
 
   function ensureOverlay() {
@@ -1380,7 +1426,7 @@
       renderCursorInto(els.cursorSvg, overlayState.cursor_style, overlayState.cursorMode, overlayState.cursor_size_px);
       const showMenu = Boolean(overlayState.floating_menu_enabled && overlayState.active && !overlayState.menuHidden);
       els.menu.className = 'zb-menu' + (showMenu ? '' : ' hidden');
-      els.dot.className = 'zb-dot' + (overlayState.paused ? ' paused' : '');
+      els.dot.className = 'zb-dot' + (overlayState.paused ? ' paused' : (beamMotionIdle ? ' zb-idle' : ''));
       els.status.textContent = overlayState.paused ? 'Human Control' : (overlayState.lastStatus || 'Zenko Active');
       els.pauseBtn.className = 'zb-btn' + (overlayState.paused ? ' active' : '');
       els.pauseBtn.textContent = overlayState.paused ? 'Resume' : 'Pause';
@@ -1417,7 +1463,12 @@
         }
         if (typeof cfg.active === 'boolean') overlayState.active = cfg.active;
       }
-      if (overlayState.active) syncOverlayVisuals();
+      if (overlayState.active) {
+        syncOverlayVisuals();
+        wakeBeamMotion();
+      } else {
+        setBeamIdle(true);
+      }
     } catch (_) {}
     return { ok: true, overlay: overlayState };
   }
@@ -1428,6 +1479,7 @@
       if (!gui || !overlayState.cursor_enabled || overlayState.paused) return;
       const els = ensureOverlay();
       if (!els) return;
+      wakeBeamMotion();
       const nx = Math.max(2, Math.min((window.innerWidth || 1280) - 4, Math.round(x)));
       const ny = Math.max(2, Math.min((window.innerHeight || 840) - 4, Math.round(y)));
       const mode = opts.mode || 'default';
@@ -1493,6 +1545,7 @@
   function hideOverlayForCapture() {
     overlayHiddenForCapture = true;
     stopBeamAnimator();
+    setBeamIdle(true);
     if (overlayHost) overlayHost.style.display = 'none';
     const oldBanner = document.getElementById('__zbrowser_banner');
     if (oldBanner) oldBanner.remove();
@@ -1502,7 +1555,7 @@
   function restoreOverlayAfterCapture() {
     overlayHiddenForCapture = false;
     if (overlayHost && overlayState.active) overlayHost.style.display = '';
-    syncBeamAnimator();
+    wakeBeamMotion();
     return { ok: true };
   }
 
@@ -1517,6 +1570,7 @@
   function showBanner(gui, statusText) {
     if (!gui) {
       overlayState.active = false;
+      setBeamIdle(true);
       if (overlayHost) overlayHost.style.display = 'none';
       return { ok: true };
     }
@@ -1524,6 +1578,7 @@
     overlayHiddenForCapture = false;
     overlayState.lastStatus = statusText ? ('Zenko · ' + cleanText(statusText, 30)) : 'Zenko Active';
     syncOverlayVisuals();
+    wakeBeamMotion();
     return { ok: true };
   }
 
@@ -2928,7 +2983,7 @@
   }
 
   window.__zbrowser = {
-    __v: 12,
+    __v: 13,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,

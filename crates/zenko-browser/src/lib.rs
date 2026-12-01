@@ -235,8 +235,9 @@ impl BrowserManager {
         active.last_overlay_payload = Some(arg_json);
     }
 
-    /// Event-driven idle reaper: sleeps strictly until `idle_timeout_secs` after last activity,
-    /// hibernating the browser back to 0 MB RAM with zero busy-polling.
+    /// Event-driven two-stage idle reaper: auto-suspends inactive background tabs after
+    /// `tab_suspend_secs` (reclaiming their renderer processes) and hibernates the whole
+    /// browser back to 0 MB RAM after `idle_timeout_secs` — zero busy-polling.
     fn spawn_idle_reaper(mgr: Arc<Self>) {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
@@ -244,41 +245,114 @@ impl BrowserManager {
         tokio::spawn(async move {
             loop {
                 mgr.activity_wake.notified().await;
+                let mut suspend_checked = false;
                 loop {
-                    let timeout_secs = mgr.current_config().idle_timeout_secs;
-                    if timeout_secs == 0 {
+                    let cfg = mgr.current_config();
+                    let timeout_secs = cfg.idle_timeout_secs;
+                    let suspend_secs = cfg.tab_suspend_secs;
+                    if timeout_secs == 0 && (suspend_secs == 0 || suspend_checked) {
                         break;
                     }
-                    let wait_dur = {
+                    let (next_wait, do_hibernate, do_suspend) = {
                         let guard = mgr.session.lock().await;
                         let Some(active) = guard.as_ref() else {
                             break;
                         };
-                        let elapsed = active.last_used.elapsed();
-                        let limit = Duration::from_secs(timeout_secs.max(30));
-                        match elapsed >= limit {
-                            true => Duration::ZERO,
-                            false => limit - elapsed,
+                        let hibernate_wait = (timeout_secs > 0).then(|| {
+                            let limit = Duration::from_secs(timeout_secs.max(30));
+                            limit.saturating_sub(active.last_used.elapsed())
+                        });
+                        let suspend_wait = (suspend_secs > 0 && !suspend_checked)
+                            .then(|| {
+                                let unsuspended: Vec<Instant> = active
+                                    .tab_meta
+                                    .values()
+                                    .filter(|m| m.suspended_url.is_none())
+                                    .map(|m| m.last_used)
+                                    .collect();
+                                if unsuspended.len() < 2 {
+                                    return None;
+                                }
+                                let newest = unsuspended.iter().copied().max();
+                                let oldest_bg = unsuspended
+                                    .into_iter()
+                                    .filter(|t| Some(*t) != newest)
+                                    .min()?;
+                                let limit = Duration::from_secs(suspend_secs.max(15));
+                                Some(limit.saturating_sub(oldest_bg.elapsed()))
+                            })
+                            .flatten();
+
+                        match (hibernate_wait, suspend_wait) {
+                            (Some(hw), Some(sw)) if hw <= sw => (hw, hw.is_zero(), false),
+                            (Some(_), Some(sw)) => (sw, false, sw.is_zero()),
+                            (Some(hw), None) => (hw, hw.is_zero(), false),
+                            (None, Some(sw)) => (sw, false, sw.is_zero()),
+                            (None, None) => break,
                         }
                     };
-                    if wait_dur.is_zero() {
+                    if do_hibernate {
                         let _ = mgr.close().await;
                         break;
                     }
+                    if do_suspend {
+                        let mut guard = mgr.session.lock().await;
+                        let count = match guard.as_mut() {
+                            Some(active) => {
+                                Self::suspend_stale_tabs_locked(active, suspend_secs.max(15)).await
+                            }
+                            None => break,
+                        };
+                        if count == 0 {
+                            suspend_checked = true;
+                        }
+                        continue;
+                    }
                     tokio::select! {
-                        _ = tokio::time::sleep(wait_dur) => {
-                            let should_close = {
+                        _ = tokio::time::sleep(next_wait) => {
+                            let (should_close, should_suspend) = {
                                 let guard = mgr.session.lock().await;
-                                guard.as_ref().is_some_and(|a| {
-                                    a.last_used.elapsed() >= Duration::from_secs(timeout_secs.max(30))
-                                })
+                                let Some(active) = guard.as_ref() else {
+                                    break;
+                                };
+                                let close = timeout_secs > 0
+                                    && active.last_used.elapsed()
+                                        >= Duration::from_secs(timeout_secs.max(30));
+                                let suspend = !close
+                                    && suspend_secs > 0
+                                    && !suspend_checked
+                                    && active
+                                        .tab_meta
+                                        .values()
+                                        .filter(|m| m.suspended_url.is_none())
+                                        .count()
+                                        >= 2;
+                                (close, suspend)
                             };
                             if should_close {
                                 let _ = mgr.close().await;
                                 break;
                             }
+                            if should_suspend {
+                                let mut guard = mgr.session.lock().await;
+                                let count = match guard.as_mut() {
+                                    Some(active) => {
+                                        Self::suspend_stale_tabs_locked(
+                                            active,
+                                            suspend_secs.max(15),
+                                        )
+                                        .await
+                                    }
+                                    None => break,
+                                };
+                                if count == 0 {
+                                    suspend_checked = true;
+                                }
+                            }
                         }
-                        _ = mgr.activity_wake.notified() => {}
+                        _ = mgr.activity_wake.notified() => {
+                            suspend_checked = false;
+                        }
                     }
                 }
             }

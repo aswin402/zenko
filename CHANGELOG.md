@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.86] - 2026-12-02
+
+Slashed **Zenko Browser (`zenko-webkit` & `zenko-browser`)** renderer RAM consumption (`-155` to `-200 MB` PSS on heavy SPAs, `-204 MB` PSS / `-515 MB` RSS on suspended multi-tab sessions) and dropped idle GUI CPU to **`0.3%`** while keeping smooth **`~59 FPS`** scrolling and full WebKit Gigacage security.
+
+### Improved
+- **Bounded JSC JIT Pool & Compiler/GC Thread Diet (`crates/zenko-core/src/constants.rs`):**
+  - Added `JSC_jitMemoryReservationSize=33554432` (32 MiB cap), `JSC_forceRAMSize=268435456`, `JSC_freeRetiredWasmCode=1`, `JSC_maxNumWasmFastMemories=0`, and single-threaded DFG/FTL/Wasm/GC workers to `ZBROWSER_WEBKIT_GUI_ENV` and `ZBROWSER_WEBKIT_RAM_DIET_ENV` — cutting `WebKitWebProcess` on YouTube Search from `769–816 MB` → `615.5 MB` PSS at `59.4 FPS` idle / `58.6 FPS` scroll (`0` jank).
+  - Lowered `ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB` from `512` → `384 MiB` so leaving a heavy SPA for another origin reclaims renderer memory immediately.
+- **Process-Terminating Background Tab Suspension & Stronger `trim_memory` (`crates/zenko-webkit/src/{ffi,engine}.rs`, `crates/zenko-browser/src/lib.rs`, `webui/src/components/views/SetupView.tsx`):**
+  - Upgraded `suspend_tab` in `zenko-webkit` to call `webkit_web_view_terminate_web_process` after unloading to `about:blank`, reclaiming 100% of suspended background tabs' `WebKitWebProcess` RAM immediately (`3` tabs `507 MB` PSS / `1,127 MB` RSS → `1` tab `303 MB` PSS / `612 MB` RSS).
+  - Upgraded `BrowserManager::spawn_idle_reaper` to an event-driven two-stage reaper that automatically suspends inactive background tabs after `tab_suspend_secs` (default tightened `120s` → `60s`) and hibernates the browser to `0 MB` after `idle_timeout_secs` (default tightened `300s` → `180s`), with matching defaults in `SetupView.tsx`.
+  - Retained `WebKitWebsiteDataManager` on `EngineState` and wired `webkit_website_data_manager_clear(WEBKIT_WEBSITE_DATA_MEMORY_CACHE)` + in-page `trimMediaAndCaches()` into `clear_web_caches` / `trim_memory`.
+- **Zero-Tick Idle BorderBeam (`crates/zenko-browser/src/bridge.js`, `crates/zenko-core/src/constants.rs`):**
+  - Upgraded `bridge.js` to v13 (`ZBROWSER_BRIDGE_VERSION = 13`): automatically detaches BorderBeam & HUD dot CSS animations (`animation: none; will-change: auto` via `.zb-idle`) 4.5s after the last agent action while keeping the themed hairline frame visible, waking smoothly on the next action and dropping static-page idle CPU to **`0.3%`**.
+
 ## [0.0.85] - 2026-12-01
 
 Fixed unthemed browser-native hover tooltips on Zenko chat provenance & token badges, and eliminated black screens, severe GUI lag, and defunct sidecar processes in **Zenko Browser (`zenko-webkit` & `zenko-browser`)** across both Headless and GUI modes (including in-place `Headless <-> GUI` reparenting).

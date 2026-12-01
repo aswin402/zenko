@@ -27,7 +27,8 @@ use crate::ffi::{
     WEBKIT_SCRIPT_DIALOG_ALERT, WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM,
     WEBKIT_SCRIPT_DIALOG_CONFIRM, WEBKIT_SCRIPT_DIALOG_PROMPT, WEBKIT_SNAPSHOT_OPTIONS_NONE,
     WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT, WEBKIT_SNAPSHOT_REGION_VISIBLE,
-    WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, WebKitApi,
+    WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+    WEBKIT_WEBSITE_DATA_MEMORY_CACHE, WebKitApi,
 };
 use crate::input::{
     apply_webkit_focus_state, synthesize_gdk_click, synthesize_gdk_drag, synthesize_gdk_key,
@@ -114,6 +115,7 @@ struct EngineState {
     window: *mut c_void,
     window_destroy_hid: c_ulong,
     notebook: *mut c_void,
+    website_data_manager: *mut c_void,
     web_context: *mut c_void,
     cookie_manager: *mut c_void,
     user_content: *mut c_void,
@@ -880,6 +882,18 @@ impl EngineState {
                         clear_fn(tab.ephemeral_context);
                     }
                 }
+            }
+            if let Some(clear_wdm) = self.api.webkit_website_data_manager_clear
+                && !self.website_data_manager.is_null()
+            {
+                clear_wdm(
+                    self.website_data_manager,
+                    WEBKIT_WEBSITE_DATA_MEMORY_CACHE,
+                    0,
+                    ptr::null_mut(),
+                    ptr::null(),
+                    ptr::null_mut(),
+                );
             }
             if let Some(trim_fn) = self.api.malloc_trim {
                 let _ = trim_fn(0);
@@ -2490,6 +2504,11 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                     let blank = WebKitApi::cstring("about:blank");
                     unsafe {
                         (state.api.webkit_web_view_load_uri)(view, blank.as_ptr());
+                        // Terminate the suspended background tab's `WebKitWebProcess` immediately so
+                        // 100% of its JS/DOM/image RAM returns to the OS (`reason == 2` skips auto-reload).
+                        if let Some(term_fn) = state.api.webkit_web_view_terminate_web_process {
+                            term_fn(view);
+                        }
                     }
                     state.clear_web_caches();
                     true
@@ -2500,6 +2519,13 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
         }
         "trim_memory" => {
             let before = measure_self_tree_pss_mb();
+            for tab in &state.tabs {
+                fire_and_forget_js(
+                    state.api,
+                    tab.view,
+                    "window.__zbrowser && window.__zbrowser.trimMediaAndCaches && window.__zbrowser.trimMediaAndCaches()",
+                );
+            }
             state.clear_web_caches();
             let after = measure_self_tree_pss_mb();
             send_response(RpcResponse::ok(
@@ -2648,6 +2674,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         window,
         window_destroy_hid,
         notebook,
+        website_data_manager,
         web_context,
         cookie_manager,
         user_content,
@@ -2687,7 +2714,6 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
             ptr::null(),
             0,
         );
-        (api.g_object_unref)(wdm);
 
         let user_content = create_bridge_ucm(&api, ptr::null_mut());
         let (filter_store, filter_store_dir) = match cfg.block_trackers {
@@ -2725,6 +2751,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
             window,
             window_destroy_hid,
             notebook,
+            wdm,
             web_context,
             cm,
             user_content,
@@ -2751,6 +2778,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         window,
         window_destroy_hid,
         notebook,
+        website_data_manager,
         web_context,
         cookie_manager,
         user_content,
@@ -2866,6 +2894,9 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
                 (st.api.g_object_unref)(st.user_content);
                 if !st.cookie_manager.is_null() {
                     (st.api.g_object_unref)(st.cookie_manager);
+                }
+                if !st.website_data_manager.is_null() {
+                    (st.api.g_object_unref)(st.website_data_manager);
                 }
                 (st.api.g_object_unref)(st.web_context);
             }

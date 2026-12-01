@@ -221,10 +221,10 @@ export function SetupView({
     config?.browser?.no_focus_steal ?? true,
   )
   const [browserIdleTimeoutSecs, setBrowserIdleTimeoutSecs] = useState(
-    String(config?.browser?.idle_timeout_secs ?? 300),
+    String(config?.browser?.idle_timeout_secs ?? 180),
   )
   const [browserTabSuspendSecs, setBrowserTabSuspendSecs] = useState(
-    String(config?.browser?.tab_suspend_secs ?? 120),
+    String(config?.browser?.tab_suspend_secs ?? 60),
   )
   const [browserViewportWidth, setBrowserViewportWidth] = useState(
     String(config?.browser?.viewport_width ?? 1280),
@@ -362,8 +362,8 @@ export function SetupView({
       setBrowserAllowPrivateLan(config.browser.allow_private_lan ?? false)
       setBrowserAutoSpa(config.browser.auto_escalate_spa ?? true)
       setBrowserNoFocusSteal(config.browser.no_focus_steal ?? true)
-      setBrowserIdleTimeoutSecs(String(config.browser.idle_timeout_secs ?? 300))
-      setBrowserTabSuspendSecs(String(config.browser.tab_suspend_secs ?? 120))
+      setBrowserIdleTimeoutSecs(String(config.browser.idle_timeout_secs ?? 180))
+      setBrowserTabSuspendSecs(String(config.browser.tab_suspend_secs ?? 60))
       setBrowserViewportWidth(String(config.browser.viewport_width ?? 1280))
       setBrowserViewportHeight(String(config.browser.viewport_height ?? 800))
       if (config.browser.overlay) {
@@ -1538,8 +1538,8 @@ export function SetupView({
                       mute_audio_in_gui: browserMuteAudioInGui,
                       auto_escalate_spa: browserAutoSpa,
                       no_focus_steal: browserNoFocusSteal,
-                      idle_timeout_secs: Number.isFinite(parsedIdle) && parsedIdle >= 30 ? parsedIdle : 300,
-                      tab_suspend_secs: Number.isFinite(parsedSuspend) && parsedSuspend >= 0 ? parsedSuspend : 120,
+                      idle_timeout_secs: Number.isFinite(parsedIdle) && parsedIdle >= 30 ? parsedIdle : 180,
+                      tab_suspend_secs: Number.isFinite(parsedSuspend) && parsedSuspend >= 0 ? parsedSuspend : 60,
                       viewport_width: Number.isFinite(parsedW) && parsedW >= 320 ? parsedW : 1280,
                       viewport_height: Number.isFinite(parsedH) && parsedH >= 320 ? parsedH : 800,
                       overlay: browserOverlay,

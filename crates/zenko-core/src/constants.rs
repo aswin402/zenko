@@ -474,7 +474,7 @@ pub const ZBROWSER_WEBKIT_RAM_CONSERVATIVE_GUI: f64 = 0.75;
 pub const ZBROWSER_WEBKIT_RAM_STRICT_GUI: f64 = 0.90;
 pub const ZBROWSER_WEBKIT_RAM_POLL_SECS_HEADLESS: f64 = 4.0;
 pub const ZBROWSER_WEBKIT_RAM_POLL_SECS_GUI: f64 = 5.0;
-pub const ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB: u64 = 512;
+pub const ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB: u64 = 384;
 pub const ZBROWSER_WEBKIT_DPI_PANGO_SCALE: i32 = 1024;
 pub const ZBROWSER_WEBKIT_CONTENT_FILTER_ID: &str = "zenko-tracker-policy";
 pub const ZBROWSER_WEBKIT_CONTENT_FILTER_TMP_PREFIX: &str = "zenko-webkit-ucf-";
@@ -489,17 +489,21 @@ pub const ZBROWSER_UPLOAD_MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
 /// black video frames on GTK3 + WebKit2GTK Linux hosts (AMD/Intel).
 pub const ZBROWSER_WEBKIT_GST_VAAPI_RANK: &str =
     "vah264dec:NONE,vavp9dec:NONE,vaav1dec:NONE,vah265dec:NONE,vaapih264dec:NONE,vaapivp9dec:NONE,vaapiav1dec:NONE";
-/// Lean headless allocator + thread-bounded JSC + 96 DPI + GStreamer VA-API guard for `zenko-webkit`.
+/// Lean headless allocator + bounded JSC JIT/GC diet + 96 DPI + GStreamer VA-API guard for `zenko-webkit`.
 /// Intentionally omits `WEBKIT_DISABLE_DMABUF_RENDERER`, `WEBKIT_DISABLE_COMPOSITING_MODE`,
 /// and `GDK_GL=disable` (which SIGSEGV `-11` in WebKit2GTK 2.52+ on composited sites like YouTube)
-/// and keeps JIT tiers enabled so in-place `headless -> gui` reparenting stays 60fps smooth while
-/// `MemoryPressureSettings` enforces the mode-appropriate RAM ceiling.
+/// and keeps JIT tiers + Gigacage enabled so in-place `headless -> gui` reparenting stays 60fps
+/// smooth and secure while capping JIT reservation pools (`32 MiB`) and compiler/GC worker threads.
 pub const ZBROWSER_WEBKIT_RAM_DIET_ENV: &[(&str, &str)] = &[
     ("MALLOC_ARENA_MAX", "2"),
     ("MALLOC_TRIM_THRESHOLD_", "65536"),
     ("G_SLICE", "always-malloc"),
     ("NO_AT_BRIDGE", "1"),
     ("GSETTINGS_BACKEND", "memory"),
+    ("JSC_jitMemoryReservationSize", "33554432"),
+    ("JSC_forceRAMSize", "268435456"),
+    ("JSC_freeRetiredWasmCode", "1"),
+    ("JSC_maxNumWasmFastMemories", "0"),
     ("JSC_numberOfDFGCompilerThreads", "1"),
     ("JSC_numberOfFTLCompilerThreads", "1"),
     ("JSC_numberOfWasmCompilerThreads", "1"),
@@ -510,13 +514,21 @@ pub const ZBROWSER_WEBKIT_RAM_DIET_ENV: &[(&str, &str)] = &[
     ("WEBKIT_GST_DMABUF_SINK_DISABLED", "1"),
     ("GST_PLUGIN_FEATURE_RANK", ZBROWSER_WEBKIT_GST_VAAPI_RANK),
 ];
-/// Native desktop GUI environment for `zenko-webkit`: keeps GPU compositing + full JSC JIT enabled
-/// for smooth 60fps interaction and media playback, paired with bounded glibc arenas, exact 96 DPI
-/// lock, and the AMD/Intel GStreamer VA-API software-sink guard (opt out of GPU compositing via
-/// `ZENKO_WEBKIT_DISABLE_GPU=1`).
+/// Native desktop GUI environment for `zenko-webkit`: keeps GPU compositing, Gigacage, and full
+/// JSC JIT enabled for smooth 60fps interaction while capping the JSC executable JIT pool (`32 MiB`),
+/// bounding compiler/GC worker threads, and freeing retired Wasm code (cuts ~155-200 MB PSS on heavy
+/// SPAs like YouTube with zero FPS loss; opt out of GPU compositing via `ZENKO_WEBKIT_DISABLE_GPU=1`).
 pub const ZBROWSER_WEBKIT_GUI_ENV: &[(&str, &str)] = &[
     ("MALLOC_ARENA_MAX", "2"),
     ("NO_AT_BRIDGE", "1"),
+    ("JSC_jitMemoryReservationSize", "33554432"),
+    ("JSC_forceRAMSize", "268435456"),
+    ("JSC_freeRetiredWasmCode", "1"),
+    ("JSC_maxNumWasmFastMemories", "0"),
+    ("JSC_numberOfDFGCompilerThreads", "1"),
+    ("JSC_numberOfFTLCompilerThreads", "1"),
+    ("JSC_numberOfWasmCompilerThreads", "1"),
+    ("JSC_numberOfGCMarkers", "1"),
     ("GDK_SCALE", "1"),
     ("GDK_DPI_SCALE", "1"),
     ("GST_GL_WINDOW", "dummy"),
@@ -1049,8 +1061,8 @@ pub const ZBROWSER_DEFAULT_VIEWPORT_WIDTH: u32 = 1280;
 pub const ZBROWSER_DEFAULT_VIEWPORT_HEIGHT: u32 = 840;
 pub const ZBROWSER_MIN_VIEWPORT: u32 = 320;
 pub const ZBROWSER_MAX_VIEWPORT: u32 = 3840;
-pub const ZBROWSER_DEFAULT_IDLE_TIMEOUT_SECS: u64 = 300;
-pub const ZBROWSER_DEFAULT_TAB_SUSPEND_SECS: u64 = 120;
+pub const ZBROWSER_DEFAULT_IDLE_TIMEOUT_SECS: u64 = 180;
+pub const ZBROWSER_DEFAULT_TAB_SUSPEND_SECS: u64 = 60;
 pub const ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS: u64 = 25;
 pub const ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS: u64 = 30;
 pub const ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS: u64 = 12;
@@ -1226,7 +1238,7 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "devtools",
     "close",
 ];
-pub const ZBROWSER_BRIDGE_VERSION: u32 = 12;
+pub const ZBROWSER_BRIDGE_VERSION: u32 = 13;
 pub const ZBROWSER_DEFAULT_CHROME_STYLE: &str = "minimal";
 pub const ZBROWSER_DEFAULT_WINDOW_CONTROLS: &str = "minimal_glyphs";
 pub const ZBROWSER_DEFAULT_BEAM_STYLE: &str = "md";
