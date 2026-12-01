@@ -93,11 +93,27 @@ pub struct WebKitBackend {
     mode: BrowserDisplayMode,
     sidecar_path: PathBuf,
     rpc: SidecarRpc,
-    child: Option<Child>,
+    child: Arc<std::sync::Mutex<Option<Child>>>,
     xvfb: Option<Child>,
     using_xvfb: bool,
     routes: Vec<BrowserRouteRule>,
     human_takeover: Arc<AtomicBool>,
+}
+
+impl Drop for WebKitBackend {
+    fn drop(&mut self) {
+        self.rpc._reader_task.abort();
+        if let Ok(mut guard) = self.child.lock()
+            && let Some(mut c) = guard.take()
+        {
+            let _ = c.start_kill();
+            let _ = c.try_wait();
+        }
+        if let Some(mut x) = self.xvfb.take() {
+            let _ = x.start_kill();
+            let _ = x.try_wait();
+        }
+    }
 }
 
 impl WebKitBackend {
@@ -302,9 +318,12 @@ impl WebKitBackend {
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let human_takeover = Arc::new(AtomicBool::new(false));
+        let child_slot: Arc<std::sync::Mutex<Option<Child>>> =
+            Arc::new(std::sync::Mutex::new(Some(child)));
         let pending_reader = pending.clone();
         let takeover_reader = human_takeover.clone();
         let tail_reader = stderr_tail.clone();
+        let child_reaper = child_slot.clone();
         let reader_task = tokio::spawn(async move {
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(val) = serde_json::from_str::<Value>(&line) else {
@@ -371,6 +390,20 @@ impl WebKitBackend {
                     "zenko-webkit sidecar disconnected{tail}"
                 ))));
             }
+            drop(map);
+            // Reap the exited sidecar promptly on stdout EOF (e.g. user closed GUI window)
+            // so no `[zenko-webkit] <defunct>` zombie lingers while the host stays idle.
+            let maybe_child = child_reaper.lock().ok().and_then(|mut g| g.take());
+            if let Some(mut c) = maybe_child {
+                let reaped =
+                    tokio::time::timeout(Duration::from_millis(800), c.wait()).await.is_ok();
+                if !reaped
+                    && let Ok(mut g) = child_reaper.lock()
+                    && g.is_none()
+                {
+                    *g = Some(c);
+                }
+            }
         });
 
         Ok(Self {
@@ -383,7 +416,7 @@ impl WebKitBackend {
                 stderr_tail,
                 _reader_task: reader_task,
             },
-            child: Some(child),
+            child: child_slot,
             xvfb,
             using_xvfb,
             routes: Vec::new(),
@@ -538,14 +571,33 @@ impl BrowserBackend for WebKitBackend {
     }
 
     fn is_alive(&mut self) -> bool {
-        match self.child.as_mut() {
-            Some(c) => matches!(c.try_wait(), Ok(None)),
-            None => false,
+        let alive = match self.child.lock() {
+            Ok(mut guard) => match guard.as_mut() {
+                Some(c) => match c.try_wait() {
+                    Ok(None) => true,
+                    Ok(Some(_)) | Err(_) => {
+                        *guard = None;
+                        false
+                    }
+                },
+                None => false,
+            },
+            Err(_) => false,
+        };
+        if !alive
+            && let Some(mut x) = self.xvfb.take()
+        {
+            let _ = x.start_kill();
+            let _ = x.try_wait();
         }
+        alive
     }
 
     fn process_id(&self) -> Option<u32> {
-        self.child.as_ref().and_then(Child::id)
+        self.child
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(Child::id))
     }
 
     fn prefers_compositor_click(&self) -> bool {
@@ -1255,7 +1307,8 @@ impl BrowserBackend for WebKitBackend {
 
     async fn shutdown(&mut self) -> Result<()> {
         let _ = self.rpc.call("shutdown", json!({}), 3).await;
-        if let Some(mut child) = self.child.take() {
+        let maybe_child = self.child.lock().ok().and_then(|mut g| g.take());
+        if let Some(mut child) = maybe_child {
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
             let _ = child.kill().await;
             let _ = child.wait().await;

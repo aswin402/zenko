@@ -39,7 +39,9 @@ pub const GDK_BUTTON1_MASK: c_uint = 1 << 8;
 pub const GDK_BUTTON2_MASK: c_uint = 1 << 9;
 pub const GDK_BUTTON3_MASK: c_uint = 1 << 10;
 pub const GDK_SUPER_MASK: c_uint = 1 << 26;
+pub const GDK_WINDOW_OFFSCREEN: c_int = 5;
 pub const WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND: c_int = 0;
+pub const WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS: c_int = 1;
 pub const WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER: c_int = 2;
 pub const WEBKIT_LOAD_FINISHED: c_int = 3;
 pub const WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES: c_int = 0;
@@ -247,6 +249,7 @@ pub struct WebKitApi {
     pub gtk_widget_get_toplevel: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     pub gtk_widget_grab_focus: Option<unsafe extern "C" fn(*mut c_void)>,
     pub gtk_widget_draw: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    pub gtk_widget_queue_draw: Option<unsafe extern "C" fn(*mut c_void)>,
     pub gtk_settings_get_default: Option<unsafe extern "C" fn() -> *mut c_void>,
     pub gtk_settings_set_long_property:
         Option<unsafe extern "C" fn(*mut c_void, *const c_char, c_long, *const c_char)>,
@@ -269,6 +272,8 @@ pub struct WebKitApi {
     pub gdk_event_free: Option<unsafe extern "C" fn(*mut c_void)>,
     pub gdk_event_set_device: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     pub gdk_window_get_origin: Option<unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int) -> c_int>,
+    pub gdk_window_get_window_type: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    pub gdk_window_get_toplevel: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
 
     // Optional GdkPixbuf (embedded Zenko Browser PNG app & topbar icon)
     pub gdk_pixbuf_loader_new: Option<unsafe extern "C" fn() -> *mut c_void>,
@@ -637,6 +642,7 @@ impl WebKitApi {
                 gtk_widget_get_toplevel: load_opt_sym(gtk, "gtk_widget_get_toplevel"),
                 gtk_widget_grab_focus: load_opt_sym(gtk, "gtk_widget_grab_focus"),
                 gtk_widget_draw: load_opt_sym(gtk, "gtk_widget_draw"),
+                gtk_widget_queue_draw: load_opt_sym(gtk, "gtk_widget_queue_draw"),
                 gtk_settings_get_default: load_opt_sym(gtk, "gtk_settings_get_default"),
                 gtk_settings_set_long_property: load_opt_sym(gtk, "gtk_settings_set_long_property"),
                 gtk_label_set_text: load_opt_sym(gtk, "gtk_label_set_text"),
@@ -666,6 +672,8 @@ impl WebKitApi {
                 gdk_event_free: load_opt_sym(gdk, "gdk_event_free"),
                 gdk_event_set_device: load_opt_sym(gdk, "gdk_event_set_device"),
                 gdk_window_get_origin: load_opt_sym(gdk, "gdk_window_get_origin"),
+                gdk_window_get_window_type: load_opt_sym(gdk, "gdk_window_get_window_type"),
+                gdk_window_get_toplevel: load_opt_sym(gdk, "gdk_window_get_toplevel"),
 
                 gdk_pixbuf_loader_new: pixbuf.and_then(|h| load_opt_sym(h, "gdk_pixbuf_loader_new")),
                 gdk_pixbuf_loader_write: pixbuf.and_then(|h| load_opt_sym(h, "gdk_pixbuf_loader_write")),

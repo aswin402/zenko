@@ -29,6 +29,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import {
   classifySmartTool,
   extractJsonField,
@@ -1114,8 +1115,19 @@ export function SkillAndMemoryBadges({
   if (style === 'aui_memory_chips') {
     const visibleChips: MemoryChip[] =
       chips.length > 0
-        ? chips.slice(0, MAX_VISIBLE_VAULT_BADGES)
-        : visible.map((b) => ({ id: b.id, text: `${b.prefix}: ${b.label}`, change: b.change }))
+        ? chips.slice(0, MAX_VISIBLE_VAULT_BADGES).map((c, idx) => {
+            const matched = visible[idx]
+            const hint = matched
+              ? `Loaded from Zenko ${matched.prefix}: ${matched.label}`
+              : `Loaded from Zenko: ${c.text}`
+            return { ...c, tooltip: c.tooltip ?? hint }
+          })
+        : visible.map((b) => ({
+            id: b.id,
+            text: `${b.prefix}: ${b.label}`,
+            change: b.change,
+            tooltip: `Loaded from Zenko ${b.prefix}: ${b.label}`,
+          }))
     return (
       <div
         className={cn(inline ? 'inline-flex flex-wrap items-center gap-1.5' : 'mb-2')}
@@ -1128,9 +1140,11 @@ export function SkillAndMemoryBadges({
           className={cn(onToggleSteps && 'cursor-pointer')}
         />
         {overflowCount > 0 && (
-          <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[10px] text-[var(--muted)]">
-            +{overflowCount}
-          </span>
+          <ZenkoTooltip label={`${overflowCount} more Zenko sources loaded`} side="top">
+            <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[10px] text-[var(--muted)]">
+              +{overflowCount}
+            </span>
+          </ZenkoTooltip>
         )}
       </div>
     )
@@ -1145,32 +1159,37 @@ export function SkillAndMemoryBadges({
       <div className={containerClass}>
         {visible.map((badge) => {
           const Icon = badge.prefix === 'wiki' ? BookOpen : VAULT_BADGE_ICONS[badge.kind]
+          const hint = `Loaded from Zenko ${badge.prefix}: ${badge.label}`
           return (
-            <button
-              key={badge.id}
-              type="button"
-              onClick={onToggleSteps}
-              title={`Loaded from Zenko ${badge.prefix}: ${badge.label}`}
-              className="inline-flex w-fit cursor-pointer items-center overflow-hidden rounded-md border border-[var(--border)] bg-[var(--surface)]/80 font-mono text-[10.5px] transition-colors hover:border-[var(--accent)]/55"
-            >
-              <span className="inline-flex items-center gap-1 border-r border-[var(--border)] bg-[color-mix(in_srgb,var(--accent)_11%,var(--surface))] px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wider uppercase text-[var(--accent)]">
-                <Icon size={10.5} />
-                <span>{badge.prefix}</span>
-              </span>
-              <span className="max-w-[160px] truncate px-2 py-0.5 text-[var(--fg)]/90">
-                {badge.label}
-              </span>
-            </button>
+            <ZenkoTooltip key={badge.id} label={hint} side="top">
+              <button
+                type="button"
+                onClick={onToggleSteps}
+                aria-label={hint}
+                className="inline-flex w-fit cursor-pointer items-center overflow-hidden rounded-md border border-[var(--border)] bg-[var(--surface)]/80 font-mono text-[10.5px] transition-colors hover:border-[var(--accent)]/55"
+              >
+                <span className="inline-flex items-center gap-1 border-r border-[var(--border)] bg-[color-mix(in_srgb,var(--accent)_11%,var(--surface))] px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wider uppercase text-[var(--accent)]">
+                  <Icon size={10.5} />
+                  <span>{badge.prefix}</span>
+                </span>
+                <span className="max-w-[160px] truncate px-2 py-0.5 text-[var(--fg)]/90">
+                  {badge.label}
+                </span>
+              </button>
+            </ZenkoTooltip>
           )
         })}
         {overflowCount > 0 && (
-          <button
-            type="button"
-            onClick={onToggleSteps}
-            className="inline-flex cursor-pointer items-center rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)] hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
-          >
-            +{overflowCount}
-          </button>
+          <ZenkoTooltip label={`Show ${overflowCount} more Zenko sources`} side="top">
+            <button
+              type="button"
+              onClick={onToggleSteps}
+              aria-label={`Show ${overflowCount} more Zenko sources`}
+              className="inline-flex cursor-pointer items-center rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)] hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
+            >
+              +{overflowCount}
+            </button>
+          </ZenkoTooltip>
         )}
       </div>
     )
@@ -1183,30 +1202,35 @@ export function SkillAndMemoryBadges({
     <div className={containerClass}>
       {visible.map((badge) => {
         const Icon = badge.prefix === 'wiki' ? BookOpen : VAULT_BADGE_ICONS[badge.kind]
+        const hint = `Loaded from Zenko ${badge.prefix}: ${badge.label}`
         return (
-          <button
-            key={badge.id}
-            type="button"
-            onClick={onToggleSteps}
-            title={`Loaded from Zenko ${badge.prefix}: ${badge.label}`}
-            className={pillClass}
-          >
-            <Icon size={11.5} style={{ color: iconColor }} />
-            <span className="font-medium opacity-80">{badge.prefix}</span>
-            <span className="opacity-50">·</span>
-            <span className="max-w-[160px] truncate font-mono text-[10.5px]">{badge.label}</span>
-            {style !== 'compact_chip' && <ArrowUpRight size={11} className="opacity-60" />}
-          </button>
+          <ZenkoTooltip key={badge.id} label={hint} side="top">
+            <button
+              type="button"
+              onClick={onToggleSteps}
+              aria-label={hint}
+              className={pillClass}
+            >
+              <Icon size={11.5} style={{ color: iconColor }} />
+              <span className="font-medium opacity-80">{badge.prefix}</span>
+              <span className="opacity-50">·</span>
+              <span className="max-w-[160px] truncate font-mono text-[10.5px]">{badge.label}</span>
+              {style !== 'compact_chip' && <ArrowUpRight size={11} className="opacity-60" />}
+            </button>
+          </ZenkoTooltip>
         )
       })}
       {overflowCount > 0 && (
-        <button
-          type="button"
-          onClick={onToggleSteps}
-          className={pillClass}
-        >
-          <span className="font-mono text-[10.5px]">+{overflowCount}</span>
-        </button>
+        <ZenkoTooltip label={`Show ${overflowCount} more Zenko sources`} side="top">
+          <button
+            type="button"
+            onClick={onToggleSteps}
+            aria-label={`Show ${overflowCount} more Zenko sources`}
+            className={pillClass}
+          >
+            <span className="font-mono text-[10.5px]">+{overflowCount}</span>
+          </button>
+        </ZenkoTooltip>
       )}
     </div>
   )

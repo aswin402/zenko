@@ -7,8 +7,8 @@
 use crate::ffi::{
     GDK_2BUTTON_PRESS, GDK_BUTTON_PRESS, GDK_BUTTON_RELEASE, GDK_BUTTON1_MASK, GDK_BUTTON2_MASK,
     GDK_BUTTON3_MASK, GDK_CONTROL_MASK, GDK_FOCUS_CHANGE, GDK_KEY_PRESS, GDK_KEY_RELEASE,
-    GDK_MOD1_MASK, GDK_MOTION_NOTIFY, GDK_SHIFT_MASK, GDK_SUPER_MASK, GdkEventButton,
-    GdkEventFocus, GdkEventKey, GdkEventMotion, GtkAllocation, WebKitApi,
+    GDK_MOD1_MASK, GDK_MOTION_NOTIFY, GDK_SHIFT_MASK, GDK_SUPER_MASK, GDK_WINDOW_OFFSCREEN,
+    GdkEventButton, GdkEventFocus, GdkEventKey, GdkEventMotion, GtkAllocation, WebKitApi,
 };
 use crate::protocol::map_key_descriptor;
 use libc::{c_char, c_int, c_void};
@@ -44,12 +44,33 @@ fn default_pointer_device(api: &WebKitApi) -> *mut c_void {
     }
 }
 
+/// Returns `true` when `gdk_win` (or its GDK toplevel) is an offscreen `GdkWindow`.
+/// Avoids calling X11-only origin queries on offscreen drawables, preventing GDK stderr warnings.
+unsafe fn is_offscreen_gdk_window(api: &WebKitApi, gdk_win: *mut c_void) -> bool {
+    if gdk_win.is_null() {
+        return false;
+    }
+    let Some(get_type) = api.gdk_window_get_window_type else {
+        return false;
+    };
+    if unsafe { get_type(gdk_win) } == GDK_WINDOW_OFFSCREEN {
+        return true;
+    }
+    if let Some(get_top) = api.gdk_window_get_toplevel {
+        let top = unsafe { get_top(gdk_win) };
+        if !top.is_null() && unsafe { get_type(top) } == GDK_WINDOW_OFFSCREEN {
+            return true;
+        }
+    }
+    false
+}
+
 /// Activates or clears GTK/GDK window focus on a `WebKitWebView`.
 /// Essential in `GtkOffscreenWindow` / Xvfb headless modes where no window manager sends
 /// `GDK_FOCUS_CHANGE`, otherwise `document.hasFocus()` stays `false` and keyboard input drops.
 pub fn apply_webkit_focus_state(
     api: &WebKitApi,
-    window: *mut c_void,
+    _window: *mut c_void,
     view: *mut c_void,
     focused: bool,
 ) {
@@ -65,16 +86,11 @@ pub fn apply_webkit_focus_state(
         {
             grab(view);
         }
+        // Only emit synthetic `GDK_FOCUS_CHANGE` once `view` itself is realized with its own
+        // `GdkWindow`; sending focus to an unrealized view triggers `gdk_window_get_origin` criticals.
         let gdk_win = api
             .gtk_widget_get_window
-            .map(|get_win| {
-                let w = get_win(view);
-                match (w.is_null(), window.is_null()) {
-                    (false, _) => w,
-                    (true, false) => get_win(window),
-                    (true, true) => ptr::null_mut(),
-                }
-            })
+            .map(|get_win| get_win(view))
             .unwrap_or(ptr::null_mut());
         if gdk_win.is_null() {
             return;
@@ -155,14 +171,14 @@ fn widget_to_gdk_window_coords(
         };
         let win_x = x + dx;
         let win_y = y + dy;
-        let (ox, oy) = match api.gdk_window_get_origin {
-            Some(orig_fn) => {
+        let (ox, oy) = match (is_offscreen_gdk_window(api, gdk_win), api.gdk_window_get_origin) {
+            (false, Some(orig_fn)) => {
                 let mut rx: c_int = 0;
                 let mut ry: c_int = 0;
                 let _ = orig_fn(gdk_win, &mut rx, &mut ry);
                 (f64::from(rx), f64::from(ry))
             }
-            None => (0.0, 0.0),
+            _ => (0.0, 0.0),
         };
         Some((gdk_win, win_x, win_y, ox + win_x, oy + win_y))
     }
@@ -406,12 +422,7 @@ pub fn synthesize_gdk_key(
     };
 
     unsafe {
-        let view_win = get_win(view);
-        let gdk_win = match (view_win.is_null(), window.is_null()) {
-            (false, _) => view_win,
-            (true, false) => get_win(window),
-            (true, true) => ptr::null_mut(),
-        };
+        let gdk_win = get_win(view);
         if gdk_win.is_null() {
             return false;
         }

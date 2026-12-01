@@ -466,19 +466,22 @@ pub const ZSEARCH_PDF_MAX_CHARS: usize = 24_000;
 pub const ZCRAWL_MAX_SITEMAP_BYTES: usize = 512 * 1024;
 pub const ZCRAWL_MAX_SITEMAP_URLS: usize = 200;
 pub const ZCRAWL_MAX_SITEMAP_CHILDREN: usize = 4;
-pub const ZBROWSER_WEBKIT_RAM_LIMIT_MB: u32 = 256;
-pub const ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB: u32 = 512;
-pub const ZBROWSER_WEBKIT_RAM_CONSERVATIVE_HEADLESS: f64 = 0.30;
-pub const ZBROWSER_WEBKIT_RAM_STRICT_HEADLESS: f64 = 0.55;
-pub const ZBROWSER_WEBKIT_RAM_CONSERVATIVE_GUI: f64 = 0.40;
-pub const ZBROWSER_WEBKIT_RAM_STRICT_GUI: f64 = 0.70;
-pub const ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB: u64 = 384;
+pub const ZBROWSER_WEBKIT_RAM_LIMIT_MB: u32 = 384;
+pub const ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB: u32 = 1536;
+pub const ZBROWSER_WEBKIT_RAM_CONSERVATIVE_HEADLESS: f64 = 0.60;
+pub const ZBROWSER_WEBKIT_RAM_STRICT_HEADLESS: f64 = 0.85;
+pub const ZBROWSER_WEBKIT_RAM_CONSERVATIVE_GUI: f64 = 0.75;
+pub const ZBROWSER_WEBKIT_RAM_STRICT_GUI: f64 = 0.90;
+pub const ZBROWSER_WEBKIT_RAM_POLL_SECS_HEADLESS: f64 = 4.0;
+pub const ZBROWSER_WEBKIT_RAM_POLL_SECS_GUI: f64 = 5.0;
+pub const ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB: u64 = 512;
 pub const ZBROWSER_WEBKIT_DPI_PANGO_SCALE: i32 = 1024;
 pub const ZBROWSER_WEBKIT_CONTENT_FILTER_ID: &str = "zenko-tracker-policy";
 pub const ZBROWSER_WEBKIT_CONTENT_FILTER_TMP_PREFIX: &str = "zenko-webkit-ucf-";
 pub const ZBROWSER_WEBKIT_EGL_DISABLE_ENV: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
 pub const ZBROWSER_WEBKIT_EGL_NULL_DEVICE: &str = "/dev/null";
 pub const ZBROWSER_WEBKIT_ENABLE_WEBGL_ENV: &str = "ZENKO_WEBKIT_WEBGL";
+pub const ZBROWSER_WEBKIT_DISABLE_GPU_ENV: &str = "ZENKO_WEBKIT_DISABLE_GPU";
 pub const ZBROWSER_WEBKIT_RESPECT_HOST_DPI_ENV: &str = "ZENKO_WEBKIT_RESPECT_HOST_DPI";
 pub const ZBROWSER_BACKEND_FAILURE_COOLDOWN_SECS: u64 = 45;
 pub const ZBROWSER_UPLOAD_MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
@@ -486,64 +489,36 @@ pub const ZBROWSER_UPLOAD_MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
 /// black video frames on GTK3 + WebKit2GTK Linux hosts (AMD/Intel).
 pub const ZBROWSER_WEBKIT_GST_VAAPI_RANK: &str =
     "vah264dec:NONE,vavp9dec:NONE,vaav1dec:NONE,vah265dec:NONE,vaapih264dec:NONE,vaapivp9dec:NONE,vaapiav1dec:NONE";
-/// Zero-LLVM 2D Cairo + JSC allocator/JIT diet for `zenko-webkit` headless mode.
-/// Empirically tuned headless allocator + JSC + Cairo diet for WebKit2GTK 2.52+.
+/// Lean headless allocator + thread-bounded JSC + 96 DPI + GStreamer VA-API guard for `zenko-webkit`.
 /// Intentionally omits `WEBKIT_DISABLE_DMABUF_RENDERER`, `WEBKIT_DISABLE_COMPOSITING_MODE`,
-/// and `GDK_GL=disable`, which trigger SIGSEGV (`-11`) in WebKit2GTK 2.52+ on composited sites
-/// (e.g. YouTube). Paired with `Malloc=1`, single-tier JSC diet, 96 DPI lock, and X11/XWayland
-/// `GtkOffscreenWindow` for crash-free headless rendering and instant in-place `show`/`hide`.
+/// and `GDK_GL=disable` (which SIGSEGV `-11` in WebKit2GTK 2.52+ on composited sites like YouTube)
+/// and keeps JIT tiers enabled so in-place `headless -> gui` reparenting stays 60fps smooth while
+/// `MemoryPressureSettings` enforces the mode-appropriate RAM ceiling.
 pub const ZBROWSER_WEBKIT_RAM_DIET_ENV: &[(&str, &str)] = &[
     ("MALLOC_ARENA_MAX", "2"),
     ("MALLOC_TRIM_THRESHOLD_", "65536"),
     ("G_SLICE", "always-malloc"),
-    ("Malloc", "1"),
     ("NO_AT_BRIDGE", "1"),
     ("GSETTINGS_BACKEND", "memory"),
-    ("JavaScriptCoreUseBMalloc", "0"),
-    ("JSC_useDFGJIT", "0"),
-    ("JSC_useFTLJIT", "0"),
-    ("JSC_useBBQJIT", "0"),
-    ("JSC_useOMGJIT", "0"),
-    ("JSC_useConcurrentJIT", "0"),
-    ("JSC_useWasmFastMemory", "0"),
     ("JSC_numberOfDFGCompilerThreads", "1"),
-    ("JSC_numberOfFTLCompilerThreads", "0"),
+    ("JSC_numberOfFTLCompilerThreads", "1"),
     ("JSC_numberOfWasmCompilerThreads", "1"),
     ("JSC_numberOfGCMarkers", "1"),
-    ("JSC_forceRAMSize", "100663296"),
-    ("GSK_RENDERER", "cairo"),
     ("GDK_SCALE", "1"),
     ("GDK_DPI_SCALE", "1"),
-    ("OMP_NUM_THREADS", "2"),
-    ("LP_NUM_THREADS", "1"),
-    ("GALLIUM_THREAD", "0"),
     ("GST_GL_WINDOW", "dummy"),
     ("WEBKIT_GST_DMABUF_SINK_DISABLED", "1"),
     ("GST_PLUGIN_FEATURE_RANK", ZBROWSER_WEBKIT_GST_VAAPI_RANK),
 ];
-/// Native desktop GUI environment for `zenko-webkit`: uses the same crash-free Cairo + 1.0 DPI
-/// lock + GStreamer software-sink guard as headless so in-place `show`/`hide` reparenting preserves
-/// exact viewport geometry and playback with minimal RAM (opt into WebGL via `ZENKO_WEBKIT_WEBGL=1`).
+/// Native desktop GUI environment for `zenko-webkit`: keeps GPU compositing + full JSC JIT enabled
+/// for smooth 60fps interaction and media playback, paired with bounded glibc arenas, exact 96 DPI
+/// lock, and the AMD/Intel GStreamer VA-API software-sink guard (opt out of GPU compositing via
+/// `ZENKO_WEBKIT_DISABLE_GPU=1`).
 pub const ZBROWSER_WEBKIT_GUI_ENV: &[(&str, &str)] = &[
     ("MALLOC_ARENA_MAX", "2"),
-    ("MALLOC_TRIM_THRESHOLD_", "65536"),
-    ("G_SLICE", "always-malloc"),
-    ("Malloc", "1"),
     ("NO_AT_BRIDGE", "1"),
-    ("GSETTINGS_BACKEND", "memory"),
-    ("JavaScriptCoreUseBMalloc", "0"),
-    ("JSC_useOMGJIT", "0"),
-    ("JSC_numberOfDFGCompilerThreads", "1"),
-    ("JSC_numberOfFTLCompilerThreads", "0"),
-    ("JSC_numberOfWasmCompilerThreads", "1"),
-    ("JSC_numberOfGCMarkers", "1"),
-    ("JSC_forceRAMSize", "201326592"),
-    ("GSK_RENDERER", "cairo"),
     ("GDK_SCALE", "1"),
     ("GDK_DPI_SCALE", "1"),
-    ("OMP_NUM_THREADS", "2"),
-    ("LP_NUM_THREADS", "2"),
-    ("GALLIUM_THREAD", "0"),
     ("GST_GL_WINDOW", "dummy"),
     ("WEBKIT_GST_DMABUF_SINK_DISABLED", "1"),
     ("GST_PLUGIN_FEATURE_RANK", ZBROWSER_WEBKIT_GST_VAAPI_RANK),
@@ -1251,7 +1226,7 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "devtools",
     "close",
 ];
-pub const ZBROWSER_BRIDGE_VERSION: u32 = 11;
+pub const ZBROWSER_BRIDGE_VERSION: u32 = 12;
 pub const ZBROWSER_DEFAULT_CHROME_STYLE: &str = "minimal";
 pub const ZBROWSER_DEFAULT_WINDOW_CONTROLS: &str = "minimal_glyphs";
 pub const ZBROWSER_DEFAULT_BEAM_STYLE: &str = "md";

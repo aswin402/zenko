@@ -43,6 +43,7 @@ import type {
   WorkspaceCheckpoint,
 } from '@/lib/types'
 import { safeHref } from '@/components/assistant-ui/utils/href'
+import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { cn } from '@/lib/utils'
 import type { AgentActivityItem } from '@/components/agents/agent-activity'
 import { MessageScroller } from '@/components/agents/message-scroller'
@@ -756,14 +757,13 @@ const AssistantTurnView = memo(function AssistantTurnView({
 
   const tokenMetaNode =
     ui.widgets.show_cost_badges && group.tokens > 0 ? (
-      <span
-        title={exactTokenTitle}
-        className="font-mono text-[11px] tabular-nums text-[var(--muted)]/75"
-      >
-        {formatTokenCount(group.tokens, tokenFormat)} tok
-        {group.cache_read > 0 ? ` · ${formatTokenCount(group.cache_read, tokenFormat)} cached` : ''}
-        {group.cost_usd > 0 ? ` · $${group.cost_usd.toFixed(4)}` : ''}
-      </span>
+      <ZenkoTooltip label={exactTokenTitle || ''} side="top">
+        <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+          {formatTokenCount(group.tokens, tokenFormat)} tok
+          {group.cache_read > 0 ? ` · ${formatTokenCount(group.cache_read, tokenFormat)} cached` : ''}
+          {group.cost_usd > 0 ? ` · $${group.cost_usd.toFixed(4)}` : ''}
+        </span>
+      </ZenkoTooltip>
     ) : undefined
 
   const isSingleThinkingOnlyView =

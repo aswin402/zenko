@@ -21,8 +21,9 @@ use crate::content_filter::{compile_tracker_filter_async, create_filter_store};
 use crate::ffi::{
     CAIRO_FORMAT_ARGB32, CAIRO_STATUS_SUCCESS, G_SOURCE_REMOVE, GBoolean, GError,
     GTK_WINDOW_TOPLEVEL, GdkRGBA, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
-    WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER,
-    WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND, WEBKIT_LOAD_FINISHED,
+    WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,
+    WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER, WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND,
+    WEBKIT_LOAD_FINISHED,
     WEBKIT_SCRIPT_DIALOG_ALERT, WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM,
     WEBKIT_SCRIPT_DIALOG_CONFIRM, WEBKIT_SCRIPT_DIALOG_PROMPT, WEBKIT_SNAPSHOT_OPTIONS_NONE,
     WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT, WEBKIT_SNAPSHOT_REGION_VISIBLE,
@@ -45,12 +46,14 @@ use std::sync::Mutex;
 use zenko_core::{
     BrowserThemeColors, ZBROWSER_BRIDGE_VERSION, ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB,
     ZBROWSER_WEBKIT_DEFAULT_DPI, ZBROWSER_WEBKIT_DEFAULT_USER_AGENT,
-    ZBROWSER_WEBKIT_DPI_PANGO_SCALE, ZBROWSER_WEBKIT_ENABLE_WEBGL_ENV,
-    ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB, ZBROWSER_WEBKIT_MAX_AUTO_RELOAD_ON_CRASH,
-    ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES, ZBROWSER_WEBKIT_NAV_SETTLE_MS,
-    ZBROWSER_WEBKIT_RAM_CONSERVATIVE_GUI, ZBROWSER_WEBKIT_RAM_CONSERVATIVE_HEADLESS,
-    ZBROWSER_WEBKIT_RAM_LIMIT_MB, ZBROWSER_WEBKIT_RAM_STRICT_GUI,
-    ZBROWSER_WEBKIT_RAM_STRICT_HEADLESS, ZBROWSER_WEBKIT_RESPECT_HOST_DPI_ENV, parse_hex_rgb,
+    ZBROWSER_WEBKIT_DISABLE_GPU_ENV, ZBROWSER_WEBKIT_DPI_PANGO_SCALE,
+    ZBROWSER_WEBKIT_ENABLE_WEBGL_ENV, ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB,
+    ZBROWSER_WEBKIT_MAX_AUTO_RELOAD_ON_CRASH, ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES,
+    ZBROWSER_WEBKIT_NAV_SETTLE_MS, ZBROWSER_WEBKIT_RAM_CONSERVATIVE_GUI,
+    ZBROWSER_WEBKIT_RAM_CONSERVATIVE_HEADLESS, ZBROWSER_WEBKIT_RAM_LIMIT_MB,
+    ZBROWSER_WEBKIT_RAM_POLL_SECS_GUI, ZBROWSER_WEBKIT_RAM_POLL_SECS_HEADLESS,
+    ZBROWSER_WEBKIT_RAM_STRICT_GUI, ZBROWSER_WEBKIT_RAM_STRICT_HEADLESS,
+    ZBROWSER_WEBKIT_RESPECT_HOST_DPI_ENV, parse_hex_rgb,
 };
 
 const ZBROWSER_BRIDGE_JS: &str = include_str!("../../zenko-browser/src/bridge.js");
@@ -99,6 +102,7 @@ struct EngineState {
     api: WebKitApi,
     gui: bool,
     webgl: bool,
+    disable_gpu: bool,
     block_images: bool,
     block_trackers: bool,
     mute_audio: bool,
@@ -468,22 +472,25 @@ fn apply_webkit_settings(
     settings: *mut c_void,
     gui: bool,
     webgl: bool,
+    disable_gpu: bool,
     block_images: bool,
 ) {
+    let gpu_accel = (gui && !disable_gpu) || webgl;
     unsafe {
         if let Some(set_pc) = api.webkit_settings_set_enable_page_cache {
             set_pc(settings, 0);
         }
         if let Some(set_hw) = api.webkit_settings_set_hardware_acceleration_policy {
-            let policy = match webgl {
-                true => WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND,
-                false => WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER,
+            let policy = match (gui && !disable_gpu, webgl) {
+                (true, _) => WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,
+                (false, true) => WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND,
+                (false, false) => WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER,
             };
             set_hw(settings, policy);
         }
         (api.webkit_settings_set_auto_load_images)(settings, i32::from(!(block_images && !gui)));
         if let Some(set_gl) = api.webkit_settings_set_enable_webgl {
-            set_gl(settings, i32::from(webgl));
+            set_gl(settings, i32::from(gpu_accel));
         }
         let enable_gui_media = i32::from(gui);
         if let Some(set_media) = api.webkit_settings_set_enable_media {
@@ -994,8 +1001,10 @@ impl EngineState {
                 self.settings,
                 self.gui,
                 self.webgl,
+                self.disable_gpu,
                 self.block_images,
             );
+            apply_webkit_memory_pressure_diet(&self.api, self.gui);
             for tab in &self.tabs {
                 if let Some(set_muted) = self.api.webkit_web_view_set_is_muted {
                     set_muted(tab.view, i32::from(self.mute_audio));
@@ -1009,6 +1018,13 @@ impl EngineState {
             self.sync_tab_bar_visibility();
             self.sync_active_header();
             (self.api.gtk_widget_show_all)(self.window);
+            if let Some(queue_draw) = self.api.gtk_widget_queue_draw {
+                queue_draw(self.window);
+                queue_draw(self.notebook);
+                for tab in &self.tabs {
+                    queue_draw(tab.view);
+                }
+            }
             if target_gui
                 && steal_focus
                 && let Some(present) = self.api.gtk_window_present
@@ -2519,16 +2535,18 @@ fn apply_webkit_memory_pressure_diet(api: &WebKitApi, gui: bool) {
         unsafe {
             let mps = new_fn();
             if !mps.is_null() {
-                let (limit_mb, conservative, strict) = match gui {
+                let (limit_mb, conservative, strict, poll_secs) = match gui {
                     true => (
                         ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB,
                         ZBROWSER_WEBKIT_RAM_CONSERVATIVE_GUI,
                         ZBROWSER_WEBKIT_RAM_STRICT_GUI,
+                        ZBROWSER_WEBKIT_RAM_POLL_SECS_GUI,
                     ),
                     false => (
                         ZBROWSER_WEBKIT_RAM_LIMIT_MB,
                         ZBROWSER_WEBKIT_RAM_CONSERVATIVE_HEADLESS,
                         ZBROWSER_WEBKIT_RAM_STRICT_HEADLESS,
+                        ZBROWSER_WEBKIT_RAM_POLL_SECS_HEADLESS,
                     ),
                 };
                 set_limit(mps, limit_mb);
@@ -2545,7 +2563,7 @@ fn apply_webkit_memory_pressure_diet(api: &WebKitApi, gui: bool) {
                     set_kill(mps, 0.0);
                 }
                 if let Some(set_poll) = api.webkit_memory_pressure_settings_set_poll_interval {
-                    set_poll(mps, 2.0);
+                    set_poll(mps, poll_secs);
                 }
                 set_mgr(mps);
                 free_fn(mps);
@@ -2593,6 +2611,7 @@ fn lock_deterministic_screen_dpi(api: &WebKitApi, gui: bool) {
 
 pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
     let webgl = env_flag_enabled(ZBROWSER_WEBKIT_ENABLE_WEBGL_ENV);
+    let disable_gpu = env_flag_enabled(ZBROWSER_WEBKIT_DISABLE_GPU_ENV);
     let api = WebKitApi::load()?;
 
     if let Some(set_prg) = api.g_set_prgname {
@@ -2678,7 +2697,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
 
         let settings = (api.webkit_settings_new)();
         (api.g_object_ref_sink)(settings);
-        apply_webkit_settings(&api, settings, cfg.gui, webgl, cfg.block_images);
+        apply_webkit_settings(&api, settings, cfg.gui, webgl, disable_gpu, cfg.block_images);
 
         let (window, chrome, window_destroy_hid) = create_container_window(
             &api,
@@ -2720,6 +2739,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         api,
         gui: cfg.gui,
         webgl,
+        disable_gpu,
         block_images: cfg.block_images,
         block_trackers: cfg.block_trackers,
         mute_audio: cfg.mute_audio,

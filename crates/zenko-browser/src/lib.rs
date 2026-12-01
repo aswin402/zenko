@@ -4079,7 +4079,7 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
         //    mounted cleanly under TrustedHTML CSP AND applied customized `aura` + `bibata_modern_ice` immediately on `open()`!
         let overlay_check = mgr
             .eval_js(
-                "(() => { const h = document.getElementById('__zbrowser_overlay_host'); const sr = h && h.shadowRoot; const css = sr && sr.querySelector('style') ? sr.querySelector('style').textContent : ''; const ov = window.__zbrowser && window.__zbrowser.configureOverlay ? window.__zbrowser.configureOverlay({}).overlay : {}; return { svg: Boolean(sr && sr.querySelector('.zb-cursor-svg svg')), hasBloom: Boolean(sr && sr.querySelector('.zb-beam-bloom')), hasBoxSizing: css.includes('box-sizing:border-box'), hasAura: css.includes('radial-gradient(ellipse calc(') && css.includes('blur(10px)'), beamStyle: ov.beam_style, cursorStyle: ov.cursor_style }; })()",
+                "(() => { const h = document.getElementById('__zbrowser_overlay_host'); const sr = h && h.shadowRoot; const css = sr && sr.querySelector('style') ? sr.querySelector('style').textContent : ''; const ov = window.__zbrowser && window.__zbrowser.configureOverlay ? window.__zbrowser.configureOverlay({}).overlay : {}; return { svg: Boolean(sr && sr.querySelector('.zb-cursor-svg svg')), hasBloom: Boolean(sr && sr.querySelector('.zb-beam-bloom')), hasBoxSizing: css.includes('box-sizing:border-box'), hasAura: css.includes('box-shadow:inset 0 0') && css.includes('zb-breathe'), beamStyle: ov.beam_style, cursorStyle: ov.cursor_style }; })()",
                 None,
             )
             .await

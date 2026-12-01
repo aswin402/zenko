@@ -1,5 +1,5 @@
 (() => {
-  if (window.__zbrowser && window.__zbrowser.__v === 11) return;
+  if (window.__zbrowser && window.__zbrowser.__v === 12) return;
 
   // ─── Stealth Fingerprint Hygiene (runs at DOCUMENT_START; zero regex) ───
   (() => {
@@ -920,19 +920,6 @@
     ],
   };
 
-  // Authentic Libraries.dev 9 organic perimeter light-blob coordinates + region/quadrant oscillators.
-  const AURA_BLOBS = [
-    { x: '33%', y: '-4%', w: 260, h: 92, region: 1, quad: 'tl' },
-    { x: '12%', y: '-3%', w: 220, h: 82, region: 2, quad: 'tl' },
-    { x: '0%', y: '68%', w: 96, h: 240, region: 3, quad: 'bl' },
-    { x: '0%', y: '30%', w: 78, h: 180, region: 1, quad: 'bl' },
-    { x: '74%', y: '102%', w: 340, h: 94, region: 2, quad: 'br' },
-    { x: '46%', y: '102%', w: 240, h: 78, region: 3, quad: 'br' },
-    { x: '92%', y: '-2%', w: 250, h: 86, region: 1, quad: 'tr' },
-    { x: '100%', y: '27%', w: 92, h: 210, region: 2, quad: 'tr' },
-    { x: '100%', y: '72%', w: 110, h: 230, region: 3, quad: 'tr' },
-  ];
-
   const BIBATA_PRESETS = {
     bibata_modern_classic: { shape: 'modern', body: '#000000', outline: '#ffffff', accent: '#000000' },
     bibata_modern_ice: { shape: 'modern', body: '#ffffff', outline: '#000000', accent: '#ffffff' },
@@ -951,7 +938,6 @@
   let cursorBadgeTimer = null;
   let overlayHiddenForCapture = false;
   let beamRafId = null;
-  let beamLastTick = 0;
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -1138,39 +1124,9 @@
       : ('rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + alpha + ')');
   }
 
-  function buildOrganicBlobsBg(palette, opts = {}) {
-    const animated = Boolean(opts.animated);
-    const scale = opts.scale || 1;
-    const alphaExpr = opts.alphaExpr || null;
-    const alphaNum = opts.alphaNum;
-    return AURA_BLOBS.map((b, idx) => {
-      const rgb = palette[idx % palette.length];
-      const w = Math.round(b.w * scale);
-      const h = Math.round(b.h * scale);
-      const col = alphaExpr
-        ? ('rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ', calc(' + alphaExpr + ' * var(--zb-bop-' + b.quad + ', 1)))')
-        : (alphaNum !== undefined ? rgbStr(rgb, alphaNum) : rgbStr(rgb));
-      if (animated) {
-        return 'radial-gradient(ellipse calc(' + w + 'px * var(--zb-bw' + b.region + ', 1)) calc(' + h + 'px * var(--zb-bh' + b.region + ', 1)) at calc(' + b.x + ' + var(--zb-bx' + b.region + ', 0px)) calc(' + b.y + ' + var(--zb-by' + b.region + ', 0px)), ' + col + ', transparent 72%)';
-      }
-      return 'radial-gradient(ellipse ' + w + 'px ' + h + 'px at ' + b.x + ' ' + b.y + ', ' + col + ', transparent 72%)';
-    }).join(', ');
-  }
-
-  function buildLineBlobsBg(palette, alpha) {
-    const offsets = [0, 72, -68, -110, 102, 42, -42, 134, -134];
-    const widths = [110, 92, 98, 86, 82, 106, 90, 76, 72];
-    const heights = [62, 54, 48, 58, 52, 44, 40, 48, 52];
-    return offsets.map((ox, idx) => {
-      const rgb = palette[idx % palette.length];
-      const shift = ox === 0 ? '' : (ox > 0 ? (' + ' + ox + 'px') : (' - ' + Math.abs(ox) + 'px'));
-      return 'radial-gradient(ellipse calc(' + widths[idx] + 'px * var(--zb-w, 1)) calc(' + heights[idx] + 'px * var(--zb-h, 1)) at calc(var(--zb-x, 0.5) * 100%' + shift + ') calc(100% + 4px), ' + rgbStr(rgb, alpha) + ', transparent 74%)';
-    }).join(', ');
-  }
-
-  // Authentic Libraries.dev `border-beam` 3-layer organic aura CSS (soft inward-bleeding 9-blob glow
-  // + delicate 1.5px specular hairline + blurred atmospheric bloom). Zero `@property` inside Shadow DOM:
-  // animated cleanly at 30fps via `syncBeamAnimator()` on `els.beam` across WebKit2GTK, Chromium & Firefox!
+  // Compositor-native 60fps BorderBeam CSS: animates strictly GPU-composited `transform` and
+  // `opacity` on lightweight perimeter edges (zero full-viewport `blur()`, zero `-webkit-mask-composite`,
+  // zero 30fps JS CSS-variable mutations, and zero `backdrop-filter` readback over video).
   function buildOverlayCss() {
     const t = overlayState.theme || {};
     const bg = t.bg || '#0a0a0b';
@@ -1184,10 +1140,8 @@
     const c1 = rgbStr(palette[1]);
     const c2 = rgbStr(palette[2]);
     const c3 = rgbStr(palette[4]);
-    const variant = String(overlayState.beam_color_variant || 'theme_accent').toLowerCase();
-    const isMonoOrTheme = variant === 'mono' || variant === 'theme_accent';
     const strength = Math.max(0.1, Math.min(1, Number(overlayState.beam_strength ?? 0.75)));
-    const style = String(overlayState.beam_style || 'aura').toLowerCase();
+    const style = String(overlayState.beam_style || 'md').toLowerCase();
     const beamActive = Boolean(overlayState.beam_enabled && overlayState.active && !overlayState.paused && style !== 'none');
     const pos = String(overlayState.floating_menu_position || 'bottom-center');
     const posCss = pos === 'bottom-right'
@@ -1198,116 +1152,47 @@
           ? 'bottom:14px;left:14px;'
           : 'bottom:14px;left:50%;transform:translateX(-50%);';
 
-    const hueFilter = isMonoOrTheme
-      ? 'brightness(1.22) saturate(1.18)'
-      : 'hue-rotate(var(--zb-hue, 0deg)) brightness(1.28) saturate(1.24)';
-
-    const sweepMask = 'conic-gradient(from var(--zb-angle, 0deg), transparent 0%, transparent 24%, rgba(255,255,255,0.14) 33%, rgba(255,255,255,0.45) 42%, white 52%, white 78%, rgba(255,255,255,0.45) 86%, rgba(255,255,255,0.14) 93%, transparent 98%, transparent 100%)';
-    const whiteCrest = 'conic-gradient(from var(--zb-angle, 0deg), transparent 0%, transparent 56%, rgba(255,255,255,0.06) 61%, rgba(255,255,255,0.28) 66%, rgba(255,255,255,0.82) 70%, rgba(255,255,255,0.28) 74%, rgba(255,255,255,0.06) 79%, transparent 84%)';
-    const edgeFadeMask = (px) => 'linear-gradient(white, transparent ' + px + 'px, transparent calc(100% - ' + px + 'px), white), linear-gradient(to right, white, transparent ' + px + 'px, transparent calc(100% - ' + px + 'px), white)';
-
     let beamRules = '';
     if (style === 'aura' || style === 'pulse-inner' || style === 'pulse-outside') {
       const isOut = style === 'pulse-outside';
       const isAura = style === 'aura';
-      const fadePx = isAura ? 60 : isOut ? 52 : 42;
-      const bloomBlur = isAura ? 10 : isOut ? 12 : 8;
-      const innerScale = isAura ? 1.25 : isOut ? 1.2 : 1.05;
-      const innerOp = (strength * (isAura ? 0.72 : isOut ? 0.62 : 0.56)).toFixed(2);
-      const strokeOp = (strength * (isAura ? 0.62 : isOut ? 0.88 : 0.85)).toFixed(2);
-      const bloomOp = (strength * (isAura ? 0.75 : isOut ? 0.68 : 0.58)).toFixed(2);
-      const innerBg = buildOrganicBlobsBg(palette, { animated: true, scale: innerScale, alphaExpr: '0.68' });
-      const strokeBg = buildOrganicBlobsBg(palette, { animated: true, scale: 1.0, alphaExpr: '0.96' });
-      const bloomBg = buildOrganicBlobsBg(palette, { animated: true, scale: 1.35, alphaExpr: '0.78' });
+      const spreadPx = isAura ? 26 : isOut ? 32 : 20;
+      const strokeW = isAura ? '1.5px' : '2px';
       beamRules = ''
-        + '.zb-beam-inner { box-sizing:border-box; position:fixed; inset:0; background:' + innerBg + ';'
-        + ' -webkit-mask-image:' + edgeFadeMask(fadePx) + '; -webkit-mask-composite:source-over;'
-        + ' mask-image:' + edgeFadeMask(fadePx) + '; mask-composite:add;'
-        + ' filter:' + hueFilter + '; opacity:' + innerOp + '; }\n'
-        + '.zb-beam-stroke { box-sizing:border-box; position:fixed; inset:0; padding:' + (isAura ? '1.5px' : '2px') + ';'
-        + ' background:' + strokeBg + ';'
-        + ' -webkit-mask:linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) border-box;'
-        + ' -webkit-mask-clip:content-box, border-box; -webkit-mask-origin:content-box, border-box;'
-        + ' -webkit-mask-composite:xor;'
-        + ' mask:linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) border-box;'
-        + ' mask-clip:content-box, border-box; mask-origin:content-box, border-box; mask-composite:exclude;'
-        + ' filter:' + hueFilter + '; opacity:' + strokeOp + '; }\n'
-        + '.zb-beam-bloom { box-sizing:border-box; position:fixed; inset:0; padding:4px;'
-        + ' background:' + bloomBg + ';'
-        + ' -webkit-mask-image:' + edgeFadeMask(fadePx + 18) + '; -webkit-mask-composite:source-over;'
-        + ' mask-image:' + edgeFadeMask(fadePx + 18) + '; mask-composite:add;'
-        + ' filter:blur(' + bloomBlur + 'px) ' + hueFilter + '; opacity:' + bloomOp + '; }\n';
-    } else if (style === 'md' || style === 'sm') {
+        + '.zb-beam-inner { box-sizing:border-box; position:fixed; inset:0; pointer-events:none;'
+        + ' box-shadow:inset 0 0 ' + spreadPx + 'px 1px ' + rgbStr(palette[0], +(strength * 0.42).toFixed(2)) + ','
+        + ' inset 0 0 ' + (spreadPx * 2) + 'px 0 ' + rgbStr(palette[1], +(strength * 0.2).toFixed(2)) + ';'
+        + ' animation:zb-breathe 2.8s ease-in-out infinite; will-change:opacity; }\n'
+        + '.zb-beam-stroke { box-sizing:border-box; position:fixed; inset:0; pointer-events:none;'
+        + ' border:' + strokeW + ' solid ' + rgbStr(palette[0], +(strength * 0.78).toFixed(2)) + '; }\n'
+        + '.zb-beam-bloom { box-sizing:border-box; position:fixed; inset:0; pointer-events:none;'
+        + ' box-shadow:inset 0 0 14px 1px ' + rgbStr(palette[2], +(strength * 0.36).toFixed(2)) + ';'
+        + ' animation:zb-breathe-alt 3.4s ease-in-out infinite; will-change:opacity; }\n';
+    } else if (style === 'md' || style === 'sm' || style === 'orbit') {
       const isSm = style === 'sm';
-      const fadePx = isSm ? 26 : 42;
-      const innerBg = buildOrganicBlobsBg(palette, { animated: false, scale: isSm ? 0.85 : 1.05, alphaNum: 0.52 });
-      const strokeBg = whiteCrest + ', ' + buildOrganicBlobsBg(palette, { animated: false, scale: 1.0 });
+      const isOrbit = style === 'orbit';
+      const strokeH = isSm ? '2px' : '2.5px';
+      const runnerW = isOrbit ? '28%' : isSm ? '32%' : '38%';
+      const dur = isOrbit ? '2.1s' : isSm ? '2.0s' : '2.5s';
+      const glowSpread = isSm ? 14 : 22;
       beamRules = ''
-        + '.zb-beam-inner { box-sizing:border-box; position:fixed; inset:0; background:' + innerBg + ';'
-        + ' box-shadow:inset 0 0 12px 1px rgba(255,255,255,0.18);'
-        + ' -webkit-mask-image:' + sweepMask + ', ' + edgeFadeMask(fadePx) + ';'
-        + ' -webkit-mask-composite:source-in, source-over;'
-        + ' mask-image:' + sweepMask + ', ' + edgeFadeMask(fadePx) + ';'
-        + ' mask-composite:intersect, add;'
-        + ' filter:' + hueFilter + '; opacity:' + (strength * (isSm ? 0.45 : 0.62)).toFixed(2) + '; }\n'
-        + '.zb-beam-stroke { box-sizing:border-box; position:fixed; inset:0; padding:' + (isSm ? '1.5px' : '2px') + ';'
-        + ' background:' + strokeBg + ';'
-        + ' -webkit-mask:' + sweepMask + ', linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) border-box;'
-        + ' -webkit-mask-clip:border-box, content-box, border-box; -webkit-mask-origin:border-box, content-box, border-box;'
-        + ' -webkit-mask-composite:source-in, xor;'
-        + ' mask:' + sweepMask + ', linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) border-box;'
-        + ' mask-clip:border-box, content-box, border-box; mask-origin:border-box, content-box, border-box;'
-        + ' mask-composite:intersect, exclude;'
-        + ' filter:' + hueFilter + '; opacity:' + (strength * 0.88).toFixed(2) + '; }\n'
-        + '.zb-beam-bloom { box-sizing:border-box; position:fixed; inset:0; padding:3px;'
-        + ' background:' + whiteCrest + ', ' + buildOrganicBlobsBg(palette, { animated: false, scale: 1.15, alphaNum: 0.72 }) + ';'
-        + ' -webkit-mask:linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) border-box;'
-        + ' -webkit-mask-clip:content-box, border-box; -webkit-mask-origin:content-box, border-box;'
-        + ' -webkit-mask-composite:xor;'
-        + ' mask:linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) border-box;'
-        + ' mask-clip:content-box, border-box; mask-origin:content-box, border-box; mask-composite:exclude;'
-        + ' filter:blur(' + (isSm ? 7 : 10) + 'px) ' + hueFilter + '; opacity:' + (strength * 0.56).toFixed(2) + '; }\n';
+        + '.zb-beam-inner { box-sizing:border-box; position:fixed; inset:0; pointer-events:none;'
+        + ' border:1.5px solid ' + rgbStr(palette[0], +(strength * 0.45).toFixed(2)) + ';'
+        + ' box-shadow:inset 0 0 ' + glowSpread + 'px 0 ' + rgbStr(palette[0], +(strength * 0.24).toFixed(2)) + '; }\n'
+        + '.zb-beam-stroke { box-sizing:border-box; position:fixed; top:0; left:0; width:' + runnerW + '; height:' + strokeH + '; pointer-events:none;'
+        + ' background:linear-gradient(90deg, transparent 0%, ' + c0 + ' 32%, rgba(255,255,255,0.92) 52%, ' + c1 + ' 74%, transparent 100%);'
+        + ' opacity:' + (strength * 0.92).toFixed(2) + '; animation:zb-sweep-x ' + dur + ' linear infinite; will-change:transform; }\n'
+        + '.zb-beam-bloom { box-sizing:border-box; position:fixed; bottom:0; left:0; width:' + runnerW + '; height:' + strokeH + '; pointer-events:none;'
+        + ' background:linear-gradient(90deg, transparent 0%, ' + c2 + ' 28%, rgba(255,255,255,0.88) 50%, ' + c0 + ' 72%, transparent 100%);'
+        + ' opacity:' + (strength * 0.85).toFixed(2) + '; animation:zb-sweep-x-rev ' + dur + ' linear infinite; will-change:transform; }\n';
     } else if (style === 'line') {
-      const lineInnerBg = buildLineBlobsBg(palette, 0.56);
-      const lineStrokeBg = 'radial-gradient(ellipse calc(68px * var(--zb-w, 1)) calc(32px * var(--zb-h, 1)) at calc(var(--zb-x, 0.5) * 100%) calc(100% + 2px), rgba(255,255,255,0.62) 0%, rgba(255,255,255,0.18) 38%, transparent 72%), ' + buildLineBlobsBg(palette, 0.95);
-      const lineMask = 'radial-gradient(ellipse calc(220px * var(--zb-w, 1)) calc(120px * var(--zb-h, 1)) at calc(var(--zb-x, 0.5) * 100%) 100%, white 0%, rgba(255,255,255,0.5) 48%, transparent 100%)';
       beamRules = ''
-        + '.zb-beam-inner { box-sizing:border-box; position:fixed; inset:0; background:' + lineInnerBg + ';'
-        + ' -webkit-mask-image:' + lineMask + '; mask-image:' + lineMask + ';'
-        + ' filter:' + hueFilter + '; opacity:calc(var(--zb-edge, 1) * ' + (strength * 0.78).toFixed(2) + '); }\n'
-        + '.zb-beam-stroke { box-sizing:border-box; position:fixed; left:0; right:0; bottom:0; height:2.5px;'
-        + ' background:' + lineStrokeBg + ';'
-        + ' filter:' + hueFilter + '; opacity:calc(var(--zb-edge, 1) * ' + (strength * 0.95).toFixed(2) + '); }\n'
-        + '.zb-beam-bloom { box-sizing:border-box; position:fixed; left:0; right:0; bottom:0; height:72px;'
-        + ' background:' + lineInnerBg + ';'
-        + ' -webkit-mask-image:' + lineMask + '; mask-image:' + lineMask + ';'
-        + ' filter:blur(14px) ' + hueFilter + '; opacity:calc(var(--zb-edge, 1) * ' + (strength * 0.72).toFixed(2) + '); }\n';
-    } else if (style === 'orbit') {
-      const orbitMask = 'conic-gradient(from var(--zb-angle, 0deg), transparent 0deg, rgba(255,255,255,0.85) 26deg, white 48deg, transparent 86deg, transparent 180deg, rgba(255,255,255,0.85) 206deg, white 228deg, transparent 266deg, transparent 360deg)';
-      const orbitBg = buildOrganicBlobsBg(palette, { animated: false, scale: 1.15 });
-      beamRules = ''
-        + '.zb-beam-inner { box-sizing:border-box; position:fixed; inset:0; background:' + orbitBg + ';'
-        + ' -webkit-mask-image:' + orbitMask + ', ' + edgeFadeMask(40) + ';'
-        + ' -webkit-mask-composite:source-in, source-over;'
-        + ' mask-image:' + orbitMask + ', ' + edgeFadeMask(40) + ';'
-        + ' mask-composite:intersect, add;'
-        + ' filter:' + hueFilter + '; opacity:' + (strength * 0.58).toFixed(2) + '; }\n'
-        + '.zb-beam-stroke { box-sizing:border-box; position:fixed; inset:0; padding:2px; background:' + orbitBg + ';'
-        + ' -webkit-mask:' + orbitMask + ', linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) border-box;'
-        + ' -webkit-mask-clip:border-box, content-box, border-box; -webkit-mask-origin:border-box, content-box, border-box;'
-        + ' -webkit-mask-composite:source-in, xor;'
-        + ' mask:' + orbitMask + ', linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) border-box;'
-        + ' mask-clip:border-box, content-box, border-box; mask-origin:border-box, content-box, border-box;'
-        + ' mask-composite:intersect, exclude;'
-        + ' filter:' + hueFilter + '; opacity:' + (strength * 0.9).toFixed(2) + '; }\n'
-        + '.zb-beam-bloom { box-sizing:border-box; position:fixed; inset:0; padding:4px; background:' + orbitBg + ';'
-        + ' -webkit-mask:' + orbitMask + ', linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) border-box;'
-        + ' -webkit-mask-clip:border-box, content-box, border-box; -webkit-mask-origin:border-box, content-box, border-box;'
-        + ' -webkit-mask-composite:source-in, xor;'
-        + ' mask:' + orbitMask + ', linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) border-box;'
-        + ' mask-clip:border-box, content-box, border-box; mask-origin:border-box, content-box, border-box;'
-        + ' mask-composite:intersect, exclude;'
-        + ' filter:blur(12px) ' + hueFilter + '; opacity:' + (strength * 0.65).toFixed(2) + '; }\n';
+        + '.zb-beam-inner { box-sizing:border-box; position:fixed; left:0; right:0; bottom:0; height:16px; pointer-events:none;'
+        + ' background:linear-gradient(to top, ' + rgbStr(palette[0], +(strength * 0.28).toFixed(2)) + ', transparent); }\n'
+        + '.zb-beam-stroke { box-sizing:border-box; position:fixed; bottom:0; left:0; width:40%; height:2.5px; pointer-events:none;'
+        + ' background:linear-gradient(90deg, transparent 0%, ' + c0 + ' 30%, rgba(255,255,255,0.9) 50%, ' + c1 + ' 72%, transparent 100%);'
+        + ' opacity:' + (strength * 0.95).toFixed(2) + '; animation:zb-line-glide 2.8s ease-in-out infinite; will-change:transform; }\n'
+        + '.zb-beam-bloom { display:none; }\n';
     } else if (style === 'corners') {
       const cornerGrad = ''
         + 'linear-gradient(' + c0 + ',' + c0 + ') left top/42px 3.5px no-repeat,'
@@ -1320,24 +1205,25 @@
         + 'linear-gradient(' + c3 + ',' + c3 + ') right bottom/3.5px 42px no-repeat';
       beamRules = ''
         + '.zb-beam-inner { box-sizing:border-box; position:fixed; inset:0; pointer-events:none;'
-        + ' background:radial-gradient(ellipse 140px 90px at 0% 0%, ' + rgbStr(palette[0], 0.22) + ', transparent 70%),'
-        + ' radial-gradient(ellipse 140px 90px at 100% 0%, ' + rgbStr(palette[1], 0.22) + ', transparent 70%),'
-        + ' radial-gradient(ellipse 140px 90px at 0% 100%, ' + rgbStr(palette[2], 0.22) + ', transparent 70%),'
-        + ' radial-gradient(ellipse 140px 90px at 100% 100%, ' + rgbStr(palette[4], 0.22) + ', transparent 70%);'
-        + ' opacity:' + (strength * 0.72).toFixed(2) + '; animation:zb-breathe 2.2s ease-in-out infinite; }\n'
+        + ' box-shadow:inset 0 0 18px 0 ' + rgbStr(palette[0], +(strength * 0.18).toFixed(2)) + ';'
+        + ' animation:zb-breathe 2.4s ease-in-out infinite; will-change:opacity; }\n'
         + '.zb-beam-stroke { box-sizing:border-box; position:fixed; inset:8px; background:' + cornerGrad + ';'
-        + ' filter:drop-shadow(0 0 10px ' + c0 + '); animation:zb-breathe 2.2s ease-in-out infinite; }\n'
+        + ' animation:zb-breathe 2.4s ease-in-out infinite; will-change:opacity; }\n'
         + '.zb-beam-bloom { display:none; }\n';
     }
 
     return ''
-      + '@keyframes zb-breathe { 0%,100% { opacity: ' + (strength * 0.5).toFixed(2) + '; } 50% { opacity: ' + strength.toFixed(2) + '; } }\n'
+      + '@keyframes zb-breathe { 0%,100% { opacity: ' + (strength * 0.48).toFixed(2) + '; } 50% { opacity: ' + strength.toFixed(2) + '; } }\n'
+      + '@keyframes zb-breathe-alt { 0%,100% { opacity: ' + (strength * 0.85).toFixed(2) + '; } 50% { opacity: ' + (strength * 0.35).toFixed(2) + '; } }\n'
+      + '@keyframes zb-sweep-x { 0% { transform: translate3d(-110%,0,0); } 100% { transform: translate3d(380%,0,0); } }\n'
+      + '@keyframes zb-sweep-x-rev { 0% { transform: translate3d(380%,0,0); } 100% { transform: translate3d(-110%,0,0); } }\n'
+      + '@keyframes zb-line-glide { 0% { transform: translate3d(-20%,0,0); } 50% { transform: translate3d(170%,0,0); } 100% { transform: translate3d(-20%,0,0); } }\n'
       + '@keyframes zb-ripple { 0% { transform: translate(-50%,-50%) scale(0.25); opacity: 0.92; } 100% { transform: translate(-50%,-50%) scale(2.6); opacity: 0; } }\n'
       + '@keyframes zb-dot { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }\n'
       + '.zb-root { box-sizing:border-box; position:fixed; inset:0; pointer-events:none; z-index:2147483646; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; contain:layout style; }\n'
-      + '.zb-beam { box-sizing:border-box; position:fixed; inset:0; pointer-events:none; opacity:' + (beamActive ? '1' : '0') + '; transition:opacity 280ms ease; contain:strict; will-change:opacity; }\n'
+      + '.zb-beam { box-sizing:border-box; position:fixed; inset:0; pointer-events:none; opacity:' + (beamActive ? '1' : '0') + '; transition:opacity 240ms ease; contain:strict; will-change:opacity; }\n'
       + beamRules
-      + '.zb-cursor-wrap { position:fixed; left:-4px; top:-3px; pointer-events:none; will-change:transform; transition:transform 260ms cubic-bezier(0.22,1,0.36,1), opacity 220ms ease; opacity:0; z-index:2147483647; }\n'
+      + '.zb-cursor-wrap { position:fixed; left:-4px; top:-3px; pointer-events:none; will-change:transform; transition:transform 220ms cubic-bezier(0.22,1,0.36,1), opacity 200ms ease; opacity:0; z-index:2147483647; }\n'
       + '.zb-cursor-wrap.visible { opacity:1; }\n'
       + '.zb-cursor-svg { transition:transform 110ms ease; transform-origin:4px 4px; }\n'
       + '.zb-cursor-wrap.clicking .zb-cursor-svg { transform:scale(0.84); }\n'
@@ -1346,10 +1232,10 @@
       + ' box-shadow:0 4px 14px rgba(0,0,0,0.45); opacity:0; transition:opacity 180ms ease; }\n'
       + '.zb-cursor-tag.show { opacity:1; }\n'
       + '.zb-ripple { position:fixed; width:18px; height:18px; border-radius:999px; border:2px solid ' + accent + ';'
-      + ' box-shadow:0 0 14px ' + accent + '; pointer-events:none; animation:zb-ripple 440ms cubic-bezier(0.2,0.8,0.2,1) forwards; }\n'
+      + ' box-shadow:0 0 10px ' + accent + '; pointer-events:none; animation:zb-ripple 440ms cubic-bezier(0.2,0.8,0.2,1) forwards; }\n'
       + '.zb-menu { position:fixed; ' + posCss + ' pointer-events:auto; display:flex; align-items:center; gap:6px;'
       + ' background:' + bg + '; color:' + text + '; border:1px solid ' + border + '; border-radius:999px;'
-      + ' padding:5px 10px; box-shadow:0 10px 30px rgba(0,0,0,0.52); font-size:11.5px; backdrop-filter:blur(10px);'
+      + ' padding:5px 10px; box-shadow:0 8px 24px rgba(0,0,0,0.48); font-size:11.5px;'
       + ' transition:opacity 200ms ease, transform 200ms ease; }\n'
       + '.zb-menu.hidden { opacity:0; pointer-events:none; transform:translateY(8px); }\n'
       + '.zb-dot { width:7px; height:7px; border-radius:999px; background:' + accent + '; animation:zb-dot 1.4s ease-in-out infinite; flex-shrink:0; }\n'
@@ -1371,83 +1257,10 @@
     }
   }
 
-  // Lightweight 30fps Libraries.dev oscillator driver — drives organic breathing, hue cycling,
-  // conic sweep, and line travel directly via CSS custom properties (works inside Shadow DOM on all engines!).
+  // All border beam styles are driven purely by GPU-composited CSS `@keyframes` (`transform`/`opacity`),
+  // so no main-thread `requestAnimationFrame` loop is needed (keeps 60fps & prevents repaint stalls).
   function syncBeamAnimator() {
-    const style = String(overlayState.beam_style || 'aura').toLowerCase();
-    const shouldRun = Boolean(
-      overlayEls
-      && overlayEls.beam
-      && overlayHost
-      && overlayHost.isConnected
-      && !overlayHiddenForCapture
-      && overlayState.beam_enabled
-      && overlayState.active
-      && !overlayState.paused
-      && style !== 'none'
-      && style !== 'corners'
-    );
-    if (!shouldRun) {
-      stopBeamAnimator();
-      return;
-    }
-    if (beamRafId !== null) return;
-    const osc = (phase) => (1 - Math.cos(Math.PI * 2 * phase)) * 0.5;
-    const tick = (now) => {
-      if (!overlayEls || !overlayEls.beam || !overlayHost || !overlayHost.isConnected || overlayHiddenForCapture || !overlayState.beam_enabled || !overlayState.active || overlayState.paused) {
-        beamRafId = null;
-        return;
-      }
-      beamRafId = requestAnimationFrame(tick);
-      if (document.hidden) return;
-      const activeVideo = document.querySelector('video');
-      const minFrameMs = activeVideo && !activeVideo.paused ? 66 : 33;
-      if (now - beamLastTick < minFrameMs) return;
-      beamLastTick = now;
-      const t = now / 1000;
-      const st = String(overlayState.beam_style || 'aura').toLowerCase();
-      const el = overlayEls.beam.style;
-      if (st === 'aura' || st === 'pulse-inner' || st === 'pulse-outside') {
-        const sp = 0.28;
-        const dr = st === 'pulse-outside' ? 20 : 34;
-        const op = 0.46;
-        const bs = st === 'pulse-outside' ? 2.3 : 2.1;
-        const ss = 2.8;
-        el.setProperty('--zb-bw1', (1 - sp + 2.1 * sp * osc(t / (ss * 0.9))).toFixed(3));
-        el.setProperty('--zb-bh1', (1 + 0.9 * sp - 1.75 * sp * osc(t / (ss * 1.26))).toFixed(3));
-        el.setProperty('--zb-bx1', (-dr + 1.9 * dr * osc(t / (bs * 1.6))).toFixed(1) + 'px');
-        el.setProperty('--zb-by1', (0.55 * dr - 1.25 * dr * osc(t / (bs * 1.6))).toFixed(1) + 'px');
-        el.setProperty('--zb-bw2', (1 + sp - 1.85 * sp * osc(t / (ss * 1.1))).toFixed(3));
-        el.setProperty('--zb-bh2', (1 - 0.8 * sp + 1.85 * sp * osc(t / (ss * 0.81))).toFixed(3));
-        el.setProperty('--zb-bx2', (0.8 * dr - 1.7 * dr * osc(t / (bs * 1.88))).toFixed(1) + 'px');
-        el.setProperty('--zb-by2', (-dr + 1.65 * dr * osc(t / (bs * 1.88))).toFixed(1) + 'px');
-        el.setProperty('--zb-bw3', (1 - 0.6 * sp + 1.75 * sp * osc(t / (ss * 0.98))).toFixed(3));
-        el.setProperty('--zb-bh3', (1 + 0.75 * sp - 1.75 * sp * osc(t / (ss * 1.4))).toFixed(3));
-        el.setProperty('--zb-bx3', (-0.6 * dr + 1.6 * dr * osc(t / (bs * 1.45))).toFixed(1) + 'px');
-        el.setProperty('--zb-by3', (-0.85 * dr + 1.3 * dr * osc(t / (bs * 1.45))).toFixed(1) + 'px');
-        el.setProperty('--zb-bop-tl', (1 - op + op * osc(t / bs)).toFixed(3));
-        el.setProperty('--zb-bop-tr', (1 - op + op * osc((t - bs * 0.28) / (bs * 1.32))).toFixed(3));
-        el.setProperty('--zb-bop-bl', (1 - op + op * osc((t - bs * 0.55) / (bs * 0.84))).toFixed(3));
-        el.setProperty('--zb-bop-br', (1 - op + op * osc((t - bs * 0.83) / (bs * 1.58))).toFixed(3));
-        el.setProperty('--zb-hue', (((t / 16) % 1) * 360).toFixed(1) + 'deg');
-      } else if (st === 'line') {
-        const p = (t / 3.1) % 1;
-        const x = 0.06 + 0.88 * p;
-        const edge = p < 0.12 ? 0 : p < 0.3 ? (p - 0.12) / 0.18 : p > 0.88 ? 0 : p > 0.7 ? (0.88 - p) / 0.18 : 1;
-        const w = 0.55 + 0.95 * Math.sin(Math.PI * p);
-        const h = 0.82 + 0.45 * osc(t / 3.9);
-        el.setProperty('--zb-x', x.toFixed(4));
-        el.setProperty('--zb-w', w.toFixed(3));
-        el.setProperty('--zb-h', h.toFixed(3));
-        el.setProperty('--zb-edge', edge.toFixed(3));
-        el.setProperty('--zb-hue', (-14 + 28 * osc(t / 10)).toFixed(1) + 'deg');
-      } else {
-        const dur = st === 'orbit' ? 2.1 : st === 'sm' ? 1.96 : 2.25;
-        el.setProperty('--zb-angle', (((t / dur) % 1) * 360).toFixed(1) + 'deg');
-        el.setProperty('--zb-hue', (-28 + 56 * osc(t / 12)).toFixed(1) + 'deg');
-      }
-    };
-    beamRafId = requestAnimationFrame(tick);
+    stopBeamAnimator();
   }
 
   function ensureOverlay() {
@@ -3115,7 +2928,7 @@
   }
 
   window.__zbrowser = {
-    __v: 11,
+    __v: 12,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,

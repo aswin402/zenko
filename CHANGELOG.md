@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.85] - 2026-12-01
+
+Fixed unthemed browser-native hover tooltips on Zenko chat provenance & token badges, and eliminated black screens, severe GUI lag, and defunct sidecar processes in **Zenko Browser (`zenko-webkit` & `zenko-browser`)** across both Headless and GUI modes (including in-place `Headless <-> GUI` reparenting).
+
+### Fixed
+- **Themed Hover Hints on Provenance Badges & Token Counters (`webui/src/components/chat/{ChatElements,ChatStream}.tsx`, `webui/src/components/assistant-ui/elements/memory-chips.tsx`):**
+  - Replaced raw browser `title="..."` hover tooltips on `SkillAndMemoryBadges` (across all 6 badge styles + `+N` overflow pills), `MemoryChips`, and the compact token/cost counter in `ChatStream` with Zenko's Theme Studio-styled `<ZenkoTooltip>` component so hover hints inherit the active theme cleanly.
+- **60fps Compositor-Only BorderBeam Overlay (`crates/zenko-browser/src/bridge.js`, `crates/zenko-browser/src/lib.rs`, `crates/zenko-core/src/constants.rs`):**
+  - Upgraded `bridge.js` to v12 (`ZBROWSER_BRIDGE_VERSION = 12`): replaced the full-viewport `conic-gradient` + 9-blob `radial-gradient` + `-webkit-mask-composite` + `filter: blur(10px..14px)` + 30fps JS `requestAnimationFrame` CSS-variable loop + `.zb-menu` `backdrop-filter: blur(10px)` with GPU-composited `transform: translate3d(...)` / `opacity` `@keyframes` on lightweight perimeter strips across all 7 Theme Studio beam styles — lifting GUI YouTube frame rate from ~4 FPS (118% CPU, 346ms jank) to ~58–60 FPS (0 jank, ~22–38% CPU).
+- **Zero Black Screens & Smooth Hardware Compositing in GUI + Reparented Modes (`crates/zenko-core/src/constants.rs`, `crates/zenko-webkit/src/{ffi,engine,input}.rs`):**
+  - Enabled `WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS` and WebGL in GUI mode (with `ZENKO_WEBKIT_DISABLE_GPU=1` opt-out; headless stays `NEVER` unless `ZENKO_WEBKIT_WEBGL=1`), removing software-compositor fallback stalls (`12.8 FPS -> 58.4 FPS`) and immediate post-open black frames while preserving the AMD/Intel GStreamer VA-API software-sink video guard.
+  - Raised WebKit memory-pressure ceilings (`1536 MiB` GUI / `384 MiB` headless, `0.75/0.90` GUI & `0.60/0.85` headless thresholds, `5s/4s` poll intervals, `512 MiB` cross-origin recycle trigger) and stripped JIT/allocator throttles (`JSC_useDFGJIT=0`, `JavaScriptCoreUseBMalloc=0`, `GSK_RENDERER=cairo`, `GALLIUM_THREAD=0`) from `ZBROWSER_WEBKIT_GUI_ENV` and `ZBROWSER_WEBKIT_RAM_DIET_ENV` so heavy sites stop triggering 2-second tile/backing-store purges and in-place `Headless -> GUI` reparenting stays ~60 FPS.
+  - Added immediate `gtk_widget_queue_draw` + dynamic `apply_webkit_memory_pressure_diet` sync on `reparent_window_mode`, guarded `apply_webkit_focus_state` / `synthesize_gdk_key` against unrealized views (`get_win(view) == null`), and skipped `gdk_window_get_origin` on `GDK_WINDOW_OFFSCREEN` drawables (`0` GDK criticals in GUI).
+- **Immediate Zombie Reaping for Exited Sidecars (`crates/zenko-browser/src/webkit.rs`):**
+  - Wrapped `WebKitBackend::child` in a shared slot so the stdout EOF reader task reaps exited `zenko-webkit` processes promptly (e.g. after closing the GUI window), `is_alive()` clears dead children & `Xvfb`, and `Drop` kills/reaps both cleanly — preventing lingering `[zenko-webkit] <defunct>` zombies.
+
 ## [0.0.84] - 2026-12-01
 
 Upgraded Zenko's **Zero-Key Search Engine (`zsearch`)**, **Unified Local-First Research Recall (`zsearch` <-> `research_vault`)**, **SPA-Resilient `web_fetch`**, **Lean Eager Tool Schemas**, **Native WebKit `HttpOnly` Cookie Manager + `zbrowser -> zcrawl` Cookie Bridge**, and **Self-Healing `@eN` Browser Refs**.
