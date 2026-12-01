@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import { motion } from 'motion/react'
 import { EASE_OUT } from '@/lib/ease'
-import { formatCompactTokens, formatTimeShort } from '@/lib/api'
+import { formatTimeShort, formatTokenCount, type TokenDisplayFormat } from '@/lib/api'
 import { extractCitationsFromTurn } from '@/lib/citations'
 import {
   extractMemoryAndSkillChips,
@@ -178,6 +178,7 @@ export interface LiveToolItem {
   call_id: string
   tool_name: string
   args_preview: string
+  raw_args?: unknown
   status: 'running' | 'ok' | 'error'
   duration_ms?: number
   diff?: string | null
@@ -197,6 +198,7 @@ interface AssistantGroup {
     call_id?: string
     name: string
     args_preview?: string
+    raw_args?: unknown
     is_error: boolean
     duration_ms: number
     diff?: string | null
@@ -243,7 +245,12 @@ const ARG_PREVIEW_PRIORITY_KEYS = [
   'cmd',
   'action',
   'tool',
+  'slug',
+  'skill',
   'name',
+  'doc_name',
+  'scope',
+  'bundle_name',
   'id',
   'query',
   'pattern',
@@ -364,6 +371,7 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
   const blocks: RenderBlock[] = []
   let current: AssistantGroup | null = null
   const toolArgsById = new Map<string, string>()
+  const toolRawArgsById = new Map<string, unknown>()
 
   const flush = () => {
     if (current) {
@@ -431,6 +439,7 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
       for (const tc of rawCalls) {
         if (tc && typeof tc.id === 'string') {
           toolArgsById.set(tc.id, compactArgsPreview(tc.arguments))
+          toolRawArgsById.set(tc.id, tc.arguments)
         }
       }
       if (!current) {
@@ -469,6 +478,7 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
         call_id: callId,
         name: ev.content_json?.tool_name || 'tool',
         args_preview: callId ? toolArgsById.get(callId) : undefined,
+        raw_args: callId ? toolRawArgsById.get(callId) : undefined,
         is_error: Boolean(ev.content_json?.is_error),
         duration_ms: Number(ev.content_json?.duration_ms || 0),
         diff: ev.content_json?.diff || null,
@@ -580,12 +590,14 @@ const CompactionCheckpointPill = memo(function CompactionCheckpointPill({
   estimated_tokens_after,
   model,
   summary,
+  tokenFormat = 'compact_whole',
 }: {
   compacted_events_count: number
   estimated_tokens_before: number
   estimated_tokens_after: number
   model: string
   summary: string
+  tokenFormat?: TokenDisplayFormat
 }) {
   const [open, setOpen] = useState(false)
   return (
@@ -595,8 +607,8 @@ const CompactionCheckpointPill = memo(function CompactionCheckpointPill({
         label={
           <span>
             Auto-compacted · {compacted_events_count} events ·{' '}
-            {formatCompactTokens(estimated_tokens_before)} →{' '}
-            {formatCompactTokens(estimated_tokens_after)} tok · {model}
+            {formatTokenCount(estimated_tokens_before, tokenFormat)} →{' '}
+            {formatTokenCount(estimated_tokens_after, tokenFormat)} tok · {model}
           </span>
         }
         trailing={
@@ -664,13 +676,15 @@ const AssistantTurnView = memo(function AssistantTurnView({
   const thoughtMs = useMemo(() => computeGroupThoughtMs(group), [group])
   const thoughtSeconds = thoughtMs > 0 ? Math.max(1, Math.round(thoughtMs / 1000)) : 0
   const thoughtLabel = thoughtMs > 0 ? formatDurationSeconds(thoughtMs) : ''
-  const { chips: badgeChips, skills: usedSkills } = useMemo(
+  const { chips: badgeChips, skills: usedSkills, badges: vaultBadges } = useMemo(
     () => extractMemoryAndSkillChips(group.tools),
     [group.tools],
   )
   const shortModel = group.model.includes('/') ? group.model.split('/').pop() : group.model
   const chatSlot = ui.components.chat_page
+  const tokenFormat: TokenDisplayFormat = chatSlot.token_format || 'compact_whole'
   const skillBadgeStyle = chatSlot.skill_badge_style || 'aui_memory_chips'
+  const skillBadgePlacement = chatSlot.skill_badge_placement || 'header_inline'
   const actionsStyle = chatSlot.message_actions_style || 'aui_message_actions'
   const codeBlockStyle = chatSlot.code_block_style || 'aui_code_runner'
 
@@ -733,14 +747,45 @@ const AssistantTurnView = memo(function AssistantTurnView({
       />
     ) : null
 
+  const exactTokenTitle =
+    group.tokens > 0
+      ? `${formatTokenCount(group.tokens, 'grouped')} tokens${
+          group.cache_read > 0 ? ` · ${formatTokenCount(group.cache_read, 'grouped')} cached` : ''
+        }${group.cost_usd > 0 ? ` · $${group.cost_usd.toFixed(4)}` : ''}`
+      : undefined
+
   const tokenMetaNode =
     ui.widgets.show_cost_badges && group.tokens > 0 ? (
-      <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
-        {group.tokens} tok
-        {group.cache_read > 0 ? ` · ${group.cache_read} cached` : ''}
+      <span
+        title={exactTokenTitle}
+        className="font-mono text-[11px] tabular-nums text-[var(--muted)]/75"
+      >
+        {formatTokenCount(group.tokens, tokenFormat)} tok
+        {group.cache_read > 0 ? ` · ${formatTokenCount(group.cache_read, tokenFormat)} cached` : ''}
         {group.cost_usd > 0 ? ` · $${group.cost_usd.toFixed(4)}` : ''}
       </span>
     ) : undefined
+
+  const isSingleThinkingOnlyView =
+    hasThinking &&
+    group.tools.length === 0 &&
+    !hasInlinePlan &&
+    group.brainstorms.length === 0 &&
+    group.decisions.length === 0 &&
+    (chatSlot.thinking_style === 'kobra_reasoning' ||
+      chatSlot.thinking_style === 'transitions_reasoning' ||
+      chatSlot.thinking_style === 'inline_quote')
+
+  const hasStandardStepsTrigger =
+    stepCount > 0 &&
+    chatSlot.thinking_style !== 'hidden' &&
+    chatSlot.thinking_style !== 'aimran_stretchtext' &&
+    !isSingleThinkingOnlyView
+
+  const effectiveBadgePlacement =
+    skillBadgePlacement === 'steps_row' && !hasStandardStepsTrigger
+      ? 'below_header'
+      : skillBadgePlacement
 
   const completedSummaryText = useMemo(() => {
     const stepWord = `${stepCount} ${stepCount === 1 ? 'step' : 'steps'}`
@@ -781,7 +826,7 @@ const AssistantTurnView = memo(function AssistantTurnView({
             'rounded-2xl border border-[var(--border)] bg-[var(--surface)]/80 p-4',
         )}
       >
-        {/* Meta row: Zenko + customizable model badge + quiet time */}
+        {/* Meta row: Zenko + customizable model badge + optional inline skills/vault badges + quiet time */}
         <div className="mb-2 flex flex-wrap items-center gap-2 text-[12.5px]">
           <span className="font-medium text-[var(--fg)]/85">Zenko</span>
           {chatSlot.model_badge_style !== 'hidden' && (
@@ -794,6 +839,16 @@ const AssistantTurnView = memo(function AssistantTurnView({
               {shortModel}
             </span>
           )}
+          {effectiveBadgePlacement === 'header_inline' && (
+            <SkillAndMemoryBadges
+              inline
+              style={skillBadgeStyle}
+              chips={badgeChips}
+              skills={usedSkills}
+              badges={vaultBadges}
+              onToggleSteps={() => setStepsOpen((v) => !v)}
+            />
+          )}
           {ui.widgets.show_timestamps && (
             <span className="text-[11.5px] text-[var(--muted)]/75">
               {formatTimeShort(group.timestamp)}
@@ -801,13 +856,16 @@ const AssistantTurnView = memo(function AssistantTurnView({
           )}
         </div>
 
-        {/* Customizable Skill & Memory Badges (MemoryChips default | themed skill pills) */}
-        <SkillAndMemoryBadges
-          style={skillBadgeStyle}
-          chips={badgeChips}
-          skills={usedSkills}
-          onToggleSteps={() => setStepsOpen((v) => !v)}
-        />
+        {/* Dedicated row placement for Zenko Internal Skills & Vault Badges */}
+        {effectiveBadgePlacement === 'below_header' && (
+          <SkillAndMemoryBadges
+            style={skillBadgeStyle}
+            chips={badgeChips}
+            skills={usedSkills}
+            badges={vaultBadges}
+            onToggleSteps={() => setStepsOpen((v) => !v)}
+          />
+        )}
 
         {/* Auto-Collapsed Completed Steps: Thought for Xs + Agent Activity + Smart Tool Elements */}
         {stepCount > 0 && chatSlot.thinking_style !== 'hidden' && (
@@ -879,27 +937,39 @@ const AssistantTurnView = memo(function AssistantTurnView({
               </div>
             ) : (
               <>
-                <button
-                  type="button"
-                  aria-expanded={stepsOpen}
-                  onClick={() => setStepsOpen((v) => !v)}
-                  className={cn(
-                    'group/steps inline-flex w-fit cursor-pointer items-center gap-2 rounded-lg text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
-                    chatSlot.thinking_style === 'minimal_bar'
-                      ? 'rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 font-mono text-[11px]'
-                      : 'py-0.5',
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    aria-expanded={stepsOpen}
+                    onClick={() => setStepsOpen((v) => !v)}
+                    className={cn(
+                      'group/steps inline-flex w-fit cursor-pointer items-center gap-2 rounded-lg text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+                      chatSlot.thinking_style === 'minimal_bar'
+                        ? 'rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 font-mono text-[11px]'
+                        : 'py-0.5',
+                    )}
+                  >
+                    <Clock size={12.5} className="shrink-0 opacity-75" />
+                    <span className="font-medium tabular-nums">{completedSummaryText}</span>
+                    <span className="font-mono text-[10.5px] text-[var(--muted)]/65 transition-colors group-hover/steps:text-[var(--accent)]">
+                      {stepsOpen ? 'Hide' : 'Show'}
+                    </span>
+                    <ChevronDown
+                      size={13.5}
+                      className={cn('transition-transform duration-200', stepsOpen && 'rotate-180')}
+                    />
+                  </button>
+                  {effectiveBadgePlacement === 'steps_row' && (
+                    <SkillAndMemoryBadges
+                      inline
+                      style={skillBadgeStyle}
+                      chips={badgeChips}
+                      skills={usedSkills}
+                      badges={vaultBadges}
+                      onToggleSteps={() => setStepsOpen((v) => !v)}
+                    />
                   )}
-                >
-                  <Clock size={12.5} className="shrink-0 opacity-75" />
-                  <span className="font-medium tabular-nums">{completedSummaryText}</span>
-                  <span className="font-mono text-[10.5px] text-[var(--muted)]/65 transition-colors group-hover/steps:text-[var(--accent)]">
-                    {stepsOpen ? 'Hide' : 'Show'}
-                  </span>
-                  <ChevronDown
-                    size={13.5}
-                    className={cn('transition-transform duration-200', stepsOpen && 'rotate-180')}
-                  />
-                </button>
+                </div>
 
                 <AgentDisclosure open={stepsOpen}>
                   <div className="mt-1 flex flex-col gap-3 border-l border-[var(--border)] pl-3.5">
@@ -1316,6 +1386,7 @@ function LiveAssistantTurn({
           call_id: id,
           tool_name: t.name,
           args_preview: t.args_preview || '',
+          raw_args: t.raw_args,
           status: t.is_error ? 'error' : 'ok',
           duration_ms: t.duration_ms,
           diff: t.diff,
@@ -1395,6 +1466,25 @@ function LiveAssistantTurn({
   const hasLivePlan = Boolean(persistedGroup?.plan) || sessionTasks.length > 0
   const liveBrainstorms = persistedGroup?.brainstorms || []
   const liveDecisions = persistedGroup?.decisions || []
+  const { chips: liveBadgeChips, skills: liveUsedSkills, badges: liveVaultBadges } = useMemo(
+    () =>
+      extractMemoryAndSkillChips(
+        mergedTools.map((t) => ({
+          name: t.tool_name,
+          args_preview: t.args_preview,
+          raw_args: t.raw_args,
+          content: t.output_preview,
+          is_error: t.status === 'error',
+        })),
+      ),
+    [mergedTools],
+  )
+  const liveSkillBadgeStyle = chatSlot.skill_badge_style || 'aui_memory_chips'
+  const liveSkillBadgePlacement =
+    (chatSlot.skill_badge_placement || 'header_inline') === 'steps_row' &&
+    chatSlot.thinking_style === 'hidden'
+      ? 'below_header'
+      : chatSlot.skill_badge_placement || 'header_inline'
   const hasWorkDetails =
     Boolean(ui.widgets.show_thinking && mergedThinking) ||
     hasLivePlan ||
@@ -1431,6 +1521,16 @@ function LiveAssistantTurn({
               {shortModel}
             </span>
           )}
+          {liveSkillBadgePlacement === 'header_inline' && (
+            <SkillAndMemoryBadges
+              inline
+              style={liveSkillBadgeStyle}
+              chips={liveBadgeChips}
+              skills={liveUsedSkills}
+              badges={liveVaultBadges}
+              onToggleSteps={() => hasWorkDetails && setLiveOpen((v) => !v)}
+            />
+          )}
           {liveOrchestrator && (
             <span className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--muted)]">
               {liveOrchestrator.tier} · {liveOrchestrator.stage}
@@ -1438,10 +1538,20 @@ function LiveAssistantTurn({
           )}
         </div>
 
+        {liveSkillBadgePlacement === 'below_header' && (
+          <SkillAndMemoryBadges
+            style={liveSkillBadgeStyle}
+            chips={liveBadgeChips}
+            skills={liveUsedSkills}
+            badges={liveVaultBadges}
+            onToggleSteps={() => hasWorkDetails && setLiveOpen((v) => !v)}
+          />
+        )}
+
         {/* Live Animated Thinking + Streaming Words + Tool Runs & Agent Activity */}
         {chatSlot.thinking_style !== 'hidden' && (
           <div className="mb-3 flex flex-col gap-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 aria-expanded={liveOpen}
@@ -1468,6 +1578,16 @@ function LiveAssistantTurn({
                   </span>
                 )}
               </button>
+              {liveSkillBadgePlacement === 'steps_row' && (
+                <SkillAndMemoryBadges
+                  inline
+                  style={liveSkillBadgeStyle}
+                  chips={liveBadgeChips}
+                  skills={liveUsedSkills}
+                  badges={liveVaultBadges}
+                  onToggleSteps={() => hasWorkDetails && setLiveOpen((v) => !v)}
+                />
+              )}
             </div>
 
             {hasWorkDetails && (
@@ -1924,6 +2044,7 @@ export function ChatStream({
                 estimated_tokens_after={block.estimated_tokens_after}
                 model={block.model}
                 summary={block.summary}
+                tokenFormat={ui.components.chat_page.token_format || 'compact_whole'}
               />
             )
           }

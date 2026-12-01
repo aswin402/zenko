@@ -57,16 +57,6 @@ const SEARCH_TOOL_SET = new Set(['zsearch', 'zsearch_recall', 'zcrawl', 'web_sea
 
 const FILE_TREE_TOOL_SET = new Set(['list_dir', 'glob_find', 'find_files', 'workspace_tree'])
 
-const MEMORY_TOOL_SET = new Set([
-  'memory_store',
-  'memory_search',
-  'memory_recall',
-  'memory_update',
-  'memory_save',
-])
-
-const SKILL_TOOL_SET = new Set(['skill_view', 'skill_manage'])
-
 export type SmartToolKind = 'error' | 'web_search' | 'file_tree' | 'diff' | 'code_runner' | 'shell' | 'generic'
 
 /** Declarative tool classifier — zero regex, deterministic set lookup. */
@@ -431,47 +421,360 @@ export function parseShellOrCodeTool(
   }
 }
 
-/** Extracts activated skills & memory store/search badges for MemoryChips. */
+export type ZenkoVaultBadgeKind =
+  | 'skill'
+  | 'research_vault'
+  | 'memory'
+  | 'brain'
+  | 'okf'
+  | 'sessions'
+  | 'context'
+
+export interface ZenkoVaultBadge {
+  id: string
+  kind: ZenkoVaultBadgeKind
+  prefix: string
+  label: string
+  change: MemoryChip['change']
+}
+
+interface InternalBadgeDescriptor {
+  kind: ZenkoVaultBadgeKind
+  prefix: string
+  fields: readonly string[]
+  mutatingActions: ReadonlySet<string>
+}
+
+const MUTATING_VAULT_ACTIONS = new Set([
+  'upsert',
+  'save',
+  'create',
+  'update',
+  'patch',
+  'add_source',
+  'pin',
+  'refresh',
+  'merge',
+  'store',
+  'add',
+  'append_doc',
+  'patch_doc',
+  'create_page',
+  'update_truth',
+  'ingest_raw',
+  'import',
+])
+
+/** Declarative table mapping ONLY Zenko's internal skills & knowledge vault tools (zero external web/shell tools). */
+const ZENKO_INTERNAL_TOOL_BADGES: Record<string, InternalBadgeDescriptor> = {
+  skill_view: {
+    kind: 'skill',
+    prefix: 'skill',
+    fields: ['slug', 'name', 'skill'],
+    mutatingActions: new Set(),
+  },
+  skill_manage: {
+    kind: 'skill',
+    prefix: 'skill',
+    fields: ['slug', 'name', 'skill', 'action'],
+    mutatingActions: new Set(['create', 'update', 'approve', 'enable']),
+  },
+  research_vault: {
+    kind: 'research_vault',
+    prefix: 'vault',
+    fields: ['slug', 'title', 'query', 'bundle_name', 'url', 'action'],
+    mutatingActions: MUTATING_VAULT_ACTIONS,
+  },
+  zsearch_recall: {
+    kind: 'research_vault',
+    prefix: 'vault',
+    fields: ['query', 'bundle_name', 'url_prefix'],
+    mutatingActions: new Set(['import_bundle']),
+  },
+  memory_tool: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['doc_name', 'title', 'query', 'key', 'scope', 'action'],
+    mutatingActions: MUTATING_VAULT_ACTIONS,
+  },
+  memory_store: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['title', 'topic', 'key', 'content'],
+    mutatingActions: new Set(['store', 'save', '']),
+  },
+  memory_save: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['title', 'topic', 'key', 'content'],
+    mutatingActions: new Set(['store', 'save', '']),
+  },
+  memory_update: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['title', 'topic', 'key', 'content'],
+    mutatingActions: new Set(['update', '']),
+  },
+  memory_search: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['query', 'title', 'topic'],
+    mutatingActions: new Set(),
+  },
+  memory_recall: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['query', 'title', 'topic'],
+    mutatingActions: new Set(),
+  },
+  project_brain: {
+    kind: 'brain',
+    prefix: 'brain',
+    fields: ['slug', 'title', 'query', 'slot', 'action'],
+    mutatingActions: MUTATING_VAULT_ACTIONS,
+  },
+  knowledge_catalog: {
+    kind: 'okf',
+    prefix: 'okf',
+    fields: ['id', 'title', 'query', 'action'],
+    mutatingActions: MUTATING_VAULT_ACTIONS,
+  },
+  session_search: {
+    kind: 'sessions',
+    prefix: 'sessions',
+    fields: ['query'],
+    mutatingActions: new Set(),
+  },
+  context_inspect: {
+    kind: 'context',
+    prefix: 'context',
+    fields: ['query'],
+    mutatingActions: new Set(),
+  },
+}
+
+const VAULT_MISS_MARKERS = [
+  'research vault miss',
+  'not found.',
+  'no memories found',
+  'no matching memories',
+  'no cached web pages',
+  'no past sessions found',
+  'no brain pages found',
+  'no skills installed',
+  'no matching skills',
+] as const
+
+const READ_LIST_ONLY_ACTIONS = new Set(['list', 'stats', 'index', 'status'])
+
+function isRecordObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val)
+}
+
+function isVaultMissOutput(content?: string): boolean {
+  if (!content) return false
+  const head = content.slice(0, 240).toLowerCase()
+  for (const marker of VAULT_MISS_MARKERS) {
+    if (head.includes(marker)) return true
+  }
+  return false
+}
+
+/** Deterministic zero-regex extractor for `1. \`slug\` — Title` lines in `research_vault(action="recall")` output. */
+function extractRecallHitSlugs(content?: string): string[] {
+  if (!content) return []
+  const slugs: string[] = []
+  const seen = new Set<string>()
+  for (const line of content.split('\n')) {
+    const trimmed = line.trimStart()
+    if (trimmed.length < 5) continue
+    let i = 0
+    while (i < trimmed.length && trimmed[i] >= '0' && trimmed[i] <= '9') i += 1
+    if (i === 0 || trimmed[i] !== '.') continue
+    i += 1
+    while (i < trimmed.length && trimmed[i] === ' ') i += 1
+    if (trimmed[i] !== '`') continue
+    const endTick = trimmed.indexOf('`', i + 1)
+    if (endTick <= i + 1) continue
+    const slug = trimmed.slice(i + 1, endTick).trim()
+    if (slug && !seen.has(slug.toLowerCase())) {
+      seen.add(slug.toLowerCase())
+      slugs.push(slug)
+      if (slugs.length >= 4) break
+    }
+  }
+  return slugs
+}
+
+interface UnwrappedToolCall {
+  name: string
+  argsObj: Record<string, unknown> | null
+  argsRaw?: string
+}
+
+function unwrapInternalCalls(tool: {
+  name: string
+  args_preview?: string
+  raw_args?: unknown
+  is_error?: boolean
+}): UnwrappedToolCall[] {
+  if (tool.is_error) return []
+  const lower = tool.name.toLowerCase()
+  const obj = isRecordObject(tool.raw_args) ? tool.raw_args : parseJsonObjectSafe(tool.args_preview)
+
+  if (lower === 'invoke_tool' && obj) {
+    const innerName = typeof obj.tool === 'string' ? obj.tool.trim().toLowerCase() : ''
+    const innerArgs = isRecordObject(obj.args) ? obj.args : null
+    return innerName ? [{ name: innerName, argsObj: innerArgs, argsRaw: tool.args_preview }] : []
+  }
+
+  if (lower === 'batch_tools' && obj && Array.isArray(obj.calls)) {
+    const out: UnwrappedToolCall[] = []
+    for (const item of obj.calls) {
+      if (!isRecordObject(item)) continue
+      const innerName =
+        typeof item.tool === 'string'
+          ? item.tool.trim().toLowerCase()
+          : typeof item.name === 'string'
+            ? item.name.trim().toLowerCase()
+            : ''
+      if (!innerName) continue
+      const innerArgs = isRecordObject(item.args) ? item.args : null
+      out.push({ name: innerName, argsObj: innerArgs })
+    }
+    return out
+  }
+
+  return [{ name: lower, argsObj: obj, argsRaw: tool.args_preview }]
+}
+
+function pickFieldValue(
+  argsObj: Record<string, unknown> | null,
+  argsRaw: string | undefined,
+  fields: readonly string[],
+): string {
+  if (argsObj) {
+    for (const k of fields) {
+      const v = argsObj[k]
+      if (typeof v === 'string' && v.trim()) return v.trim()
+    }
+  }
+  return extractJsonField(argsRaw, fields) || ''
+}
+
+function compactBadgeLabel(raw: string, fallback: string): string {
+  const clean = raw.trim().split('\n')[0].trim()
+  if (!clean) return fallback
+  return clean.length > 28 ? `${clean.slice(0, 27)}…` : clean
+}
+
+/** Extracts ONLY Zenko-internal skills & knowledge vault badges actually loaded/used in this turn. */
 export function extractMemoryAndSkillChips(
-  tools: readonly { name: string; args_preview?: string; content?: string }[],
-): { chips: MemoryChip[]; skills: string[]; memories: MemoryChip[] } {
+  tools: readonly {
+    name: string
+    args_preview?: string
+    raw_args?: unknown
+    content?: string
+    is_error?: boolean
+  }[],
+): {
+  chips: MemoryChip[]
+  skills: string[]
+  memories: MemoryChip[]
+  badges: ZenkoVaultBadge[]
+} {
   const seenSkills = new Set<string>()
   const skills: string[] = []
   const memories: MemoryChip[] = []
-  const seenMem = new Set<string>()
+  const badges: ZenkoVaultBadge[] = []
+  const seenBadges = new Set<string>()
 
-  for (const t of tools) {
-    const lower = t.name.toLowerCase()
-    if (SKILL_TOOL_SET.has(lower)) {
-      const slug = extractJsonField(t.args_preview, ['name', 'slug', 'skill'])
-      if (slug && !seenSkills.has(slug)) {
-        seenSkills.add(slug)
-        skills.push(slug)
+  const pushBadge = (
+    desc: InternalBadgeDescriptor,
+    prefix: string,
+    rawLabel: string,
+    change: MemoryChip['change'],
+  ) => {
+    const label = compactBadgeLabel(rawLabel, prefix)
+    const dedupeKey = `${prefix}:${label.toLowerCase()}`
+    if (seenBadges.has(dedupeKey)) return
+    seenBadges.add(dedupeKey)
+
+    const badge: ZenkoVaultBadge = {
+      id: `${desc.kind}-${badges.length}`,
+      kind: desc.kind,
+      prefix,
+      label,
+      change,
+    }
+    badges.push(badge)
+
+    if (desc.kind === 'skill') {
+      if (!seenSkills.has(label)) {
+        seenSkills.add(label)
+        skills.push(label)
       }
-    } else if (MEMORY_TOOL_SET.has(lower)) {
-      const title =
-        extractJsonField(t.args_preview, ['title', 'query', 'topic', 'key', 'content']) ||
-        t.name
-      const label = title.length > 42 ? `${title.slice(0, 42)}…` : title
-      const change: MemoryChip['change'] =
-        lower.includes('store') || lower.includes('save')
-          ? 'added'
-          : lower.includes('update')
-            ? 'updated'
-            : 'existing'
-      if (label && !seenMem.has(label)) {
-        seenMem.add(label)
-        memories.push({ id: `mem-${memories.length}`, text: label, change })
-      }
+    } else {
+      memories.push({
+        id: badge.id,
+        text: `${prefix}: ${label}`,
+        change,
+      })
     }
   }
 
-  const chips: MemoryChip[] = [
-    ...skills.map((s) => ({ id: `skill-${s}`, text: `skill: ${s}`, change: 'added' as const })),
-    ...memories,
-  ]
+  for (const rawTool of tools) {
+    for (const call of unwrapInternalCalls(rawTool)) {
+      const desc = ZENKO_INTERNAL_TOOL_BADGES[call.name]
+      if (!desc) continue
 
-  return { chips, skills, memories }
+      const action = pickFieldValue(call.argsObj, call.argsRaw, ['action']).toLowerCase()
+      const isMutating = desc.mutatingActions.has(action)
+
+      // Skip read-only vault misses so badges only represent skills/data actually loaded from Zenko.
+      if (!isMutating && isVaultMissOutput(rawTool.content)) continue
+
+      // Skip pure directory/stats listings when no concrete skill/topic item was targeted.
+      const value = pickFieldValue(call.argsObj, call.argsRaw, desc.fields)
+      if (!isMutating && READ_LIST_ONLY_ACTIONS.has(action) && (!value || value.toLowerCase() === action)) {
+        continue
+      }
+
+      const scope = pickFieldValue(call.argsObj, call.argsRaw, ['scope']).toLowerCase()
+      const prefix =
+        call.name === 'project_brain' && scope === 'hub' ? 'wiki' : desc.prefix
+
+      const change: MemoryChip['change'] =
+        desc.kind === 'skill'
+          ? 'added'
+          : isMutating
+            ? action === 'update' || action === 'patch' || action === 'refresh' || action === 'merge'
+              ? 'updated'
+              : 'added'
+            : 'existing'
+
+      // For `research_vault(action="recall")` hits, surface the actual loaded dossier slugs.
+      if (call.name === 'research_vault' && (!action || action === 'recall')) {
+        const hitSlugs = extractRecallHitSlugs(rawTool.content)
+        if (hitSlugs.length > 0) {
+          for (const slug of hitSlugs) {
+            pushBadge(desc, prefix, slug, change)
+          }
+          continue
+        }
+      }
+
+      pushBadge(desc, prefix, value || action || prefix, change)
+    }
+  }
+
+  const chips: MemoryChip[] = badges.map((b) => ({
+    id: b.id,
+    text: `${b.prefix}: ${b.label}`,
+    change: b.change,
+  }))
+
+  return { chips, skills, memories, badges }
 }
 
 /** Converts an ApprovalRecord into PermissionGrant component props. */

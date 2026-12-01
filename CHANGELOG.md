@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.81] - 2026-12-01
+
+Added **Customizable Compact Token Formatting** (`417k tok · 363k cached`) and **Zenko Internal Skills & Vault Loaded Badges** with full **Theme Studio** style and placement controls strictly inheriting Zenko's 60/30/10 theme palette.
+
+### Added
+- **Customizable Chat Token Format (`crates/zenko-core/src/{ui,studio_schema}.rs`, `webui/src/lib/{types,api}.ts`, `webui/src/components/chat/ChatStream.tsx`, `webui/src/components/views/StudioPreviews.tsx`):**
+  - Added `components.chat_page.token_format` (`compact_whole` default: `417k tok · 363k cached`, `compact_decimal`: `417.3k tok · 363.5k cached`, `grouped`: `417,340 tok · 363,520 cached`, `raw`: `417340 tok · 363520 cached`) via a declarative `TOKEN_FORMATTERS` dispatch table.
+  - Added exact comma-grouped hover tooltips (`417,340 tokens · 363,520 cached · $0.0192`) on chat turn metadata and wired live Theme Studio previews (`chat_layout`, `message_actions`, `chat_metadata`) plus `CompactionCheckpointPill`.
+- **Zenko Internal Skills & Vault Loaded Badges + Theme Studio Customization (`crates/zenko-core/src/{ui,studio_schema}.rs`, `webui/src/lib/elements.ts`, `webui/src/components/chat/{ChatElements,ChatStream}.tsx`, `webui/src/components/views/StudioPreviews.tsx`):**
+  - Upgraded `extractMemoryAndSkillChips` to unwrap `invoke_tool` and `batch_tools` (using untruncated `raw_args` on persisted turns and `args_preview` while streaming live) and strictly surface ONLY Zenko's internal loaded skills and vault sources (`skill_view`/`skill_manage`, `research_vault`/`zsearch_recall`, `memory_tool`, `project_brain`/Hub Wiki, `knowledge_catalog`, `session_search`, `context_inspect`) while skipping failed calls and empty vault misses.
+  - Added deterministic zero-regex recall hit slug extraction so `research_vault(action="recall")` displays the exact loaded dossier slugs.
+  - Upgraded `SkillAndMemoryBadges` to render all internal Zenko badge kinds across all 6 visible Theme Studio styles (`aui_memory_chips`, `pill_glow`, `minimal_outline`, `segmented_tag` split kind tag, `accent_solid`, `compact_chip`) plus `hidden`, with theme-pack-aware icons and click-to-toggle steps.
+  - Added `components.chat_page.skill_badge_placement` (`header_inline` default, `below_header`, `steps_row`) wired to both completed turns, active live streaming turns (`LiveTurnBubble`), and a live Theme Studio preview (`memory_badges`).
+
 ## [0.0.80] - 2026-12-01
 
 Refactored the **Internal Research Vault** to eliminate all remaining hardcoded domain lists, scattered numeric literals, duplicated helpers, frontend regexes, and nested `if/else` branches in favor of pure algorithmic scoring and centralized declarative constants.

@@ -74,7 +74,9 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     loader_variant: 'dot-matrix',
     show_citations: true,
     citations_style: 'beui_citations',
+    token_format: 'compact_whole',
     skill_badge_style: 'aui_memory_chips',
+    skill_badge_placement: 'header_inline',
     task_list_style: 'aui_todo_list',
     question_style: 'aui_question_flow',
   },
@@ -328,10 +330,35 @@ export function formatTimeShort(iso?: string): string {
   }
 }
 
+export type TokenDisplayFormat = 'compact_whole' | 'compact_decimal' | 'grouped' | 'raw'
+
+const TOKEN_FORMATTERS: Record<TokenDisplayFormat, (n: number) => string> = {
+  compact_whole: (n) => {
+    const abs = Math.abs(n)
+    if (abs >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+    if (abs >= 1_000) return `${Math.round(n / 1_000)}k`
+    return String(Math.round(n))
+  },
+  compact_decimal: (n) => {
+    const abs = Math.abs(n)
+    if (abs >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+    if (abs >= 1_000) return `${(n / 1_000).toFixed(1)}k`
+    return String(Math.round(n))
+  },
+  grouped: (n) => Math.round(n).toLocaleString('en-US'),
+  raw: (n) => String(Math.round(n)),
+}
+
+export function formatTokenCount(
+  n: number,
+  format: TokenDisplayFormat = 'compact_whole',
+): string {
+  if (!Number.isFinite(n)) return '0'
+  return (TOKEN_FORMATTERS[format] ?? TOKEN_FORMATTERS.compact_whole)(n)
+}
+
 export function formatCompactTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
-  return String(n)
+  return formatTokenCount(n, 'compact_decimal')
 }
 
 const HTML_ESCAPE_MAP: Record<string, string> = {

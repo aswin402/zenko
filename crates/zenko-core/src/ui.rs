@@ -880,8 +880,12 @@ pub struct ChatPageSlotConfig {
     pub show_citations: bool,
     #[serde(default = "default_citations_style")]
     pub citations_style: String,
+    #[serde(default = "default_token_format")]
+    pub token_format: String,
     #[serde(default = "default_skill_badge_style")]
     pub skill_badge_style: String,
+    #[serde(default = "default_skill_badge_placement")]
+    pub skill_badge_placement: String,
     #[serde(default = "default_task_list_style")]
     pub task_list_style: String,
     #[serde(default = "default_question_style")]
@@ -922,7 +926,9 @@ impl Default for ChatPageSlotConfig {
             show_day_separators: true,
             show_citations: true,
             citations_style: default_citations_style(),
+            token_format: default_token_format(),
             skill_badge_style: default_skill_badge_style(),
+            skill_badge_placement: default_skill_badge_placement(),
             task_list_style: default_task_list_style(),
             question_style: default_question_style(),
         }
@@ -952,7 +958,9 @@ fn default_error_state_style() -> String { "aui_error_card".into() }
 fn default_stopped_run_style() -> String { "aui_stopped_run".into() }
 fn default_file_tree_style() -> String { "aui_file_tree".into() }
 fn default_web_search_style() -> String { "aui_web_search".into() }
+fn default_token_format() -> String { "compact_whole".into() }
 fn default_skill_badge_style() -> String { "aui_memory_chips".into() }
+fn default_skill_badge_placement() -> String { "header_inline".into() }
 fn default_task_list_style() -> String { "aui_todo_list".into() }
 fn default_question_style() -> String { "aui_question_flow".into() }
 fn default_agent_avatar_frame() -> String { "squircle".into() }
@@ -1652,7 +1660,9 @@ mod tests {
         assert_eq!(parsed.components.chat_page.diff_style, "aui_code_diff");
         assert_eq!(parsed.components.chat_page.shell_style, "aui_terminal_block");
         assert_eq!(parsed.components.chat_page.code_block_style, "aui_code_runner");
+        assert_eq!(parsed.components.chat_page.token_format, "compact_whole");
         assert_eq!(parsed.components.chat_page.skill_badge_style, "aui_memory_chips");
+        assert_eq!(parsed.components.chat_page.skill_badge_placement, "header_inline");
         assert_eq!(parsed.components.chat_page.agent_avatar_frame, "squircle");
         assert_eq!(parsed.components.chat_page.agent_avatar_color, "");
         assert_eq!(parsed.components.chat_page.user_avatar, "icon_user");

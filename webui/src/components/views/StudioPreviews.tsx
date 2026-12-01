@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Activity, BrainIcon, ChevronDown, Clock, Layers, RotateCcw, Settings } from 'lucide-react'
-import { splitIntoStreamingSegments } from '@/lib/elements'
+import { formatTokenCount } from '@/lib/api'
+import { splitIntoStreamingSegments, type ZenkoVaultBadge } from '@/lib/elements'
 import { ICON_PACK_META_MAP } from '@/lib/icon-packs'
 import type {
   ActiveView,
@@ -1086,8 +1087,9 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
                 All 101 Rust tests pass at 28.4 MB VmRSS.
               </p>
               {ui.widgets.show_cost_badges && (
-                <div className="mt-1.5 font-mono text-[10.5px] text-[var(--muted)]">
-                  33202 tok · 27264 cached
+                <div className="mt-1.5 font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
+                  {formatTokenCount(417340, chatSlot.token_format || 'compact_whole')} tok ·{' '}
+                  {formatTokenCount(363520, chatSlot.token_format || 'compact_whole')} cached · $0.0192
                 </div>
               )}
             </div>
@@ -1339,7 +1341,8 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
                 announce={false}
                 footerMeta={
                   <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/80">
-                    33202 tok · 27264 cached
+                    {formatTokenCount(417340, chatSlot.token_format || 'compact_whole')} tok ·{' '}
+                    {formatTokenCount(363520, chatSlot.token_format || 'compact_whole')} cached · $0.0192
                   </span>
                 }
               >
@@ -1361,7 +1364,8 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
               onRegenerate={() => {}}
               tokenMeta={
                 <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/80">
-                  33202 tok · 27264 cached
+                  {formatTokenCount(417340, chatSlot.token_format || 'compact_whole')} tok ·{' '}
+                  {formatTokenCount(363520, chatSlot.token_format || 'compact_whole')} cached · $0.0192
                 </span>
               }
             />
@@ -1440,24 +1444,88 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       </div>
     ),
 
-    memory_badges: () => (
-      <div className="flex w-full max-w-[560px] flex-col items-start gap-2 rounded-xl border border-[var(--border)]/70 bg-[var(--surface)]/50 p-4">
-        <span className="font-mono text-[11px] text-[var(--muted)]">Zenko · MiniMax-M3.1-Flash</span>
-        {chatSlot.skill_badge_style === 'hidden' ? (
-          <span className="font-mono text-[11px] text-[var(--muted)]">Skill &amp; memory badges hidden</span>
-        ) : (
-          <SkillAndMemoryBadges
-            style={chatSlot.skill_badge_style}
-            skills={['rust-review', 'tauri-audit']}
-            chips={[
-              { id: 's1', text: 'skill: rust-review', change: 'added' },
-              { id: 'm1', text: 'SQLite WAL tuned', change: 'updated' },
-              { id: 'm2', text: 'Zero-regex policy', change: 'existing' },
-            ]}
-          />
-        )}
-      </div>
-    ),
+    memory_badges: () => {
+      const badgeStyle = chatSlot.skill_badge_style || 'aui_memory_chips'
+      const placement = chatSlot.skill_badge_placement || 'header_inline'
+      const previewBadges: ZenkoVaultBadge[] = [
+        { id: 'p-skill', kind: 'skill', prefix: 'skill', label: 'rust-review', change: 'added' },
+        { id: 'p-vault', kind: 'research_vault', prefix: 'vault', label: 'hermes-agent', change: 'updated' },
+        { id: 'p-mem', kind: 'memory', prefix: 'memory', label: 'MEMORY.md', change: 'existing' },
+      ]
+      const previewChips = previewBadges.map((b) => ({
+        id: b.id,
+        text: `${b.prefix}: ${b.label}`,
+        change: b.change,
+      }))
+      const previewSkills = ['rust-review']
+      const modelBadgeStyle = chatSlot.model_badge_style || 'bordered_chip'
+      const shortModel = activeModel.includes('/')
+        ? activeModel.split('/').pop()
+        : activeModel || 'MiniMax-M3.1-Flash'
+      return (
+        <div className="flex w-full max-w-[600px] items-start gap-3 rounded-xl border border-[var(--border)]/70 bg-[var(--bg)] p-4">
+          <div className="mt-0.5 shrink-0">
+            <AgentAvatar
+              variant={ui.motion.orb_style === 'hidden' ? 'zenko_fox' : ui.motion.orb_style}
+              frame={chatSlot.agent_avatar_frame || 'squircle'}
+              color={chatSlot.agent_avatar_color}
+              icons={ui.icons}
+              size={28}
+            />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-[12.5px]">
+              <span className="font-medium text-[var(--fg)]/85">Zenko</span>
+              {modelBadgeStyle !== 'hidden' && (
+                <span className={MODEL_BADGE_CLASS[modelBadgeStyle] || MODEL_BADGE_CLASS.bordered_chip}>
+                  {shortModel}
+                </span>
+              )}
+              {placement === 'header_inline' && badgeStyle !== 'hidden' && (
+                <SkillAndMemoryBadges
+                  inline
+                  style={badgeStyle}
+                  skills={previewSkills}
+                  chips={previewChips}
+                  badges={previewBadges}
+                />
+              )}
+              <span className="text-[11.5px] text-[var(--muted)]/75">04:39 PM</span>
+            </div>
+            {placement === 'below_header' && badgeStyle !== 'hidden' && (
+              <SkillAndMemoryBadges
+                style={badgeStyle}
+                skills={previewSkills}
+                chips={previewChips}
+                badges={previewBadges}
+              />
+            )}
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--muted)]">
+              <span className="inline-flex items-center gap-1.5">
+                <Clock size={12.5} className="opacity-75" />
+                <span className="font-medium tabular-nums">Completed 19 steps</span>
+                <span className="font-mono text-[10.5px] text-[var(--muted)]/65">Show</span>
+                <ChevronDown size={13} />
+              </span>
+              {placement === 'steps_row' && badgeStyle !== 'hidden' && (
+                <SkillAndMemoryBadges
+                  inline
+                  style={badgeStyle}
+                  skills={previewSkills}
+                  chips={previewChips}
+                  badges={previewBadges}
+                />
+              )}
+            </div>
+            {badgeStyle === 'hidden' && (
+              <span className="mt-2 block font-mono text-[11px] text-[var(--muted)]">
+                Zenko internal skills &amp; vault badges hidden
+              </span>
+            )}
+          </div>
+        </div>
+      )
+    },
 
     data_tables: () => (
       <div className="w-full max-w-[620px]">
@@ -1542,8 +1610,12 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
             All 8 workspace crates compiled cleanly with zero warnings and 257 passing tests.
           </p>
           {ui.widgets.show_cost_badges && (
-            <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]">
-              33,202 tok · 27,264 cached · $0.0042
+            <span
+              title={`${formatTokenCount(417340, 'grouped')} tokens · ${formatTokenCount(363520, 'grouped')} cached · $0.0192`}
+              className="font-mono text-[11px] tabular-nums text-[var(--muted)]"
+            >
+              {formatTokenCount(417340, chatSlot.token_format || 'compact_whole')} tok ·{' '}
+              {formatTokenCount(363520, chatSlot.token_format || 'compact_whole')} cached · $0.0192
             </span>
           )}
         </div>

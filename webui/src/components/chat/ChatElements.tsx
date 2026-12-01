@@ -2,16 +2,21 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowRight,
   ArrowUpRight,
+  BookOpen,
   Braces,
+  BrainIcon,
   Check,
   ChevronDown,
   CircleAlert,
   Copy,
   FileCode2,
   FileIcon,
+  FileText,
   FolderIcon,
   FolderSearch,
   Globe,
+  History,
+  Layers,
   RefreshCw,
   RotateCcw,
   Search,
@@ -33,6 +38,8 @@ import {
   parseShellOrCodeTool,
   parseUnifiedDiff,
   parseWebSearchFromTool,
+  type ZenkoVaultBadge,
+  type ZenkoVaultBadgeKind,
 } from '@/lib/elements'
 import type { ApprovalRecord, ComponentSlots, UiCustomization } from '@/lib/types'
 import { AgentActivity, type AgentActivityItem } from '@/components/agents/agent-activity'
@@ -1009,70 +1016,198 @@ export function SmartToolElement({
   return <>{specialized ?? <CollapsibleAuiToolCall tool={tool} />}</>
 }
 
+const VAULT_BADGE_ICONS: Record<ZenkoVaultBadgeKind, LucideIcon> = {
+  skill: Zap,
+  research_vault: Globe,
+  memory: BrainIcon,
+  brain: Layers,
+  okf: FileText,
+  sessions: History,
+  context: Search,
+}
+
+const MAX_VISIBLE_VAULT_BADGES = 6
+
 const SKILL_PILL_CLASS: Record<
-  Exclude<SkillBadgeStyle, 'hidden' | 'aui_memory_chips'>,
+  Exclude<SkillBadgeStyle, 'hidden' | 'aui_memory_chips' | 'segmented_tag'>,
   string
 > = {
   pill_glow:
-    'inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent)]/35 bg-[color-mix(in_srgb,var(--accent)_10%,var(--card))] px-2.5 py-0.5 text-[11.5px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]/60',
+    'inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent)]/35 bg-[color-mix(in_srgb,var(--accent)_10%,var(--card))] px-2.5 py-0.5 text-[11px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]/60',
   minimal_outline:
-    'inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-transparent px-2.5 py-0.5 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/45 hover:text-[var(--fg)]',
+    'inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-transparent px-2.5 py-0.5 text-[11px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/45 hover:text-[var(--fg)]',
   accent_solid:
-    'inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--primary-fg)] transition-opacity hover:opacity-90',
+    'inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--primary-fg)] transition-opacity hover:opacity-90',
   compact_chip:
     'inline-flex w-fit cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/45 hover:text-[var(--fg)]',
 }
 
-/** 4. Skill & Memory Badges (MemoryChips default | themed skill pills) */
+function resolveBadgesList(
+  badges: readonly ZenkoVaultBadge[] | undefined,
+  skills: readonly string[],
+  chips: readonly MemoryChip[],
+): readonly ZenkoVaultBadge[] {
+  if (badges && badges.length > 0) return badges
+  if (chips.length > 0) {
+    return chips.map((c, idx) => {
+      const colonIdx = c.text.indexOf(':')
+      const rawPrefix = colonIdx > 0 ? c.text.slice(0, colonIdx).trim().toLowerCase() : 'memory'
+      const label = colonIdx > 0 ? c.text.slice(colonIdx + 1).trim() : c.text
+      const kind: ZenkoVaultBadgeKind =
+        rawPrefix === 'skill'
+          ? 'skill'
+          : rawPrefix === 'vault'
+            ? 'research_vault'
+            : rawPrefix === 'brain' || rawPrefix === 'wiki'
+              ? 'brain'
+              : rawPrefix === 'okf'
+                ? 'okf'
+                : rawPrefix === 'sessions'
+                  ? 'sessions'
+                  : rawPrefix === 'context'
+                    ? 'context'
+                    : 'memory'
+      return { id: c.id || `chip-${idx}`, kind, prefix: rawPrefix, label: label || c.text, change: c.change }
+    })
+  }
+  return skills.map((s, idx) => ({
+    id: `skill-${idx}`,
+    kind: 'skill' as const,
+    prefix: 'skill',
+    label: s,
+    change: 'added' as const,
+  }))
+}
+
+function buildVaultChipsHeading(badges: readonly ZenkoVaultBadge[]): string {
+  const hasSkills = badges.some((b) => b.kind === 'skill')
+  const hasVault = badges.some((b) => b.kind !== 'skill')
+  if (hasSkills && hasVault) return 'skills & vault'
+  if (hasSkills) return badges.length === 1 ? 'skill loaded' : `${badges.length} skills`
+  return badges.length === 1 ? 'vault loaded' : `${badges.length} vault`
+}
+
+/** 4. Zenko Internal Skills & Vault Badges (strictly Zenko-internal loaded skills/vault data) */
 export function SkillAndMemoryBadges({
   style = 'aui_memory_chips',
   chips,
   skills,
+  badges,
+  inline = false,
   onToggleSteps,
 }: {
   style?: SkillBadgeStyle
   chips: readonly MemoryChip[]
   skills: readonly string[]
+  badges?: readonly ZenkoVaultBadge[]
+  inline?: boolean
   onToggleSteps?: () => void
 }) {
   if (style === 'hidden') return null
 
+  const resolved = resolveBadgesList(badges, skills, chips)
+  if (resolved.length === 0) return null
+
+  const visible = resolved.slice(0, MAX_VISIBLE_VAULT_BADGES)
+  const overflowCount = Math.max(0, resolved.length - visible.length)
+
   if (style === 'aui_memory_chips') {
-    if (chips.length === 0) return null
-    const label =
-      skills.length > 0 && chips.length === skills.length
-        ? skills.length === 1
-          ? 'skill used'
-          : `${skills.length} skills`
-        : undefined
+    const visibleChips: MemoryChip[] =
+      chips.length > 0
+        ? chips.slice(0, MAX_VISIBLE_VAULT_BADGES)
+        : visible.map((b) => ({ id: b.id, text: `${b.prefix}: ${b.label}`, change: b.change }))
     return (
-      <div className="mb-2">
-        <MemoryChips compact label={label} chips={chips} />
+      <div
+        className={cn(inline ? 'inline-flex flex-wrap items-center gap-1.5' : 'mb-2')}
+        onClick={onToggleSteps}
+      >
+        <MemoryChips
+          compact
+          label={inline ? 'zenko' : buildVaultChipsHeading(resolved)}
+          chips={visibleChips}
+          className={cn(onToggleSteps && 'cursor-pointer')}
+        />
+        {overflowCount > 0 && (
+          <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[10px] text-[var(--muted)]">
+            +{overflowCount}
+          </span>
+        )}
       </div>
     )
   }
 
-  if (skills.length === 0) return null
+  const containerClass = inline
+    ? 'inline-flex flex-wrap items-center gap-1.5'
+    : 'mb-2 flex flex-wrap items-center gap-1.5'
+
+  if (style === 'segmented_tag') {
+    return (
+      <div className={containerClass}>
+        {visible.map((badge) => {
+          const Icon = badge.prefix === 'wiki' ? BookOpen : VAULT_BADGE_ICONS[badge.kind]
+          return (
+            <button
+              key={badge.id}
+              type="button"
+              onClick={onToggleSteps}
+              title={`Loaded from Zenko ${badge.prefix}: ${badge.label}`}
+              className="inline-flex w-fit cursor-pointer items-center overflow-hidden rounded-md border border-[var(--border)] bg-[var(--surface)]/80 font-mono text-[10.5px] transition-colors hover:border-[var(--accent)]/55"
+            >
+              <span className="inline-flex items-center gap-1 border-r border-[var(--border)] bg-[color-mix(in_srgb,var(--accent)_11%,var(--surface))] px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wider uppercase text-[var(--accent)]">
+                <Icon size={10.5} />
+                <span>{badge.prefix}</span>
+              </span>
+              <span className="max-w-[160px] truncate px-2 py-0.5 text-[var(--fg)]/90">
+                {badge.label}
+              </span>
+            </button>
+          )
+        })}
+        {overflowCount > 0 && (
+          <button
+            type="button"
+            onClick={onToggleSteps}
+            className="inline-flex cursor-pointer items-center rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)] hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
+          >
+            +{overflowCount}
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  const pillClass = SKILL_PILL_CLASS[style] || SKILL_PILL_CLASS.pill_glow
+  const iconColor = style === 'accent_solid' ? 'var(--primary-fg)' : 'var(--accent)'
 
   return (
-    <div className="mb-2 flex flex-wrap items-center gap-1.5">
-      {skills.map((skill) => (
+    <div className={containerClass}>
+      {visible.map((badge) => {
+        const Icon = badge.prefix === 'wiki' ? BookOpen : VAULT_BADGE_ICONS[badge.kind]
+        return (
+          <button
+            key={badge.id}
+            type="button"
+            onClick={onToggleSteps}
+            title={`Loaded from Zenko ${badge.prefix}: ${badge.label}`}
+            className={pillClass}
+          >
+            <Icon size={11.5} style={{ color: iconColor }} />
+            <span className="font-medium opacity-80">{badge.prefix}</span>
+            <span className="opacity-50">·</span>
+            <span className="max-w-[160px] truncate font-mono text-[10.5px]">{badge.label}</span>
+            {style !== 'compact_chip' && <ArrowUpRight size={11} className="opacity-60" />}
+          </button>
+        )
+      })}
+      {overflowCount > 0 && (
         <button
-          key={skill}
           type="button"
           onClick={onToggleSteps}
-          className={SKILL_PILL_CLASS[style]}
+          className={pillClass}
         >
-          <Zap
-            size={12}
-            style={{ color: style === 'accent_solid' ? 'var(--primary-fg)' : 'var(--accent)' }}
-          />
-          <span className="font-medium">Skill used</span>
-          <span className="opacity-65">·</span>
-          <span className="font-mono text-[11px]">{skill}</span>
-          <ArrowUpRight size={11.5} className="opacity-65" />
+          <span className="font-mono text-[10.5px]">+{overflowCount}</span>
         </button>
-      ))}
+      )}
     </div>
   )
 }

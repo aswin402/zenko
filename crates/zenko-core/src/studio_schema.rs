@@ -596,13 +596,27 @@ const OPT_POPOVER_STYLE: &[StudioOption] = &[
     StudioOption { value: "crisp", label: "Crisp Card", hint: "Instant clean spring popover" },
 ];
 
+const OPT_TOKEN_FORMAT: &[StudioOption] = &[
+    StudioOption { value: "compact_whole", label: "Compact (417k)", hint: "Clean whole-k / M shorthand with exact hover tooltip (Default)" },
+    StudioOption { value: "compact_decimal", label: "Compact 1dp (417.3k)", hint: "One-decimal k / M shorthand with exact hover tooltip" },
+    StudioOption { value: "grouped", label: "Grouped (417,340)", hint: "Full comma-separated exact token counts" },
+    StudioOption { value: "raw", label: "Raw (417340)", hint: "Unformatted raw integer counts" },
+];
+
 const OPT_SKILL_BADGE_STYLE: &[StudioOption] = &[
-    StudioOption { value: "aui_memory_chips", label: "Memory Chips", hint: "Assistant-UI soft memory & skill badge chips (Default)" },
-    StudioOption { value: "pill_glow", label: "Soft Pill", hint: "Accent-tinted sparkle pill badge" },
-    StudioOption { value: "minimal_outline", label: "Hairline Outline", hint: "Crisp transparent border chip" },
-    StudioOption { value: "accent_solid", label: "Solid Accent", hint: "High-contrast primary badge" },
+    StudioOption { value: "aui_memory_chips", label: "Vault & Skill Chips", hint: "Compact monochrome + accent chips for loaded skills & vaults (Default)" },
+    StudioOption { value: "pill_glow", label: "Soft Pill", hint: "Accent-tinted pill badge with source icon & name" },
+    StudioOption { value: "minimal_outline", label: "Hairline Outline", hint: "Crisp hairline border matching the model badge" },
+    StudioOption { value: "segmented_tag", label: "Split Kind Tag", hint: "Two-part `SKILL | name` & `VAULT | topic` tag badge" },
+    StudioOption { value: "accent_solid", label: "Solid Accent", hint: "High-contrast theme accent badge" },
     StudioOption { value: "compact_chip", label: "Compact Mono", hint: "Quiet small monospace label" },
-    StudioOption { value: "hidden", label: "Hidden", hint: "Do not show skill or memory badges" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Do not show loaded Zenko skill or vault badges" },
+];
+
+const OPT_SKILL_BADGE_PLACEMENT: &[StudioOption] = &[
+    StudioOption { value: "header_inline", label: "Header Inline", hint: "Right beside Zenko + model badge on the header row (Default)" },
+    StudioOption { value: "below_header", label: "Below Header", hint: "Dedicated clean row between header and Completed steps" },
+    StudioOption { value: "steps_row", label: "Next to Steps", hint: "Inline right beside `Completed N steps`" },
 ];
 
 const OPT_BG_PATTERN: &[StudioOption] = &[
@@ -1035,6 +1049,17 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
+                    StudioControl {
+                        path: "components.chat_page.token_format",
+                        label: "Token Count Format",
+                        description: "Choose compact (417k), 1-decimal (417.3k), comma-grouped (417,340), or raw digits.",
+                        kind: ControlKind::Cards,
+                        options: OPT_TOKEN_FORMAT,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
                 ],
             },
             StudioSubComponent {
@@ -1382,20 +1407,33 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "memory_badges",
                 group: "Responses & Elements",
-                label: "Memory & Skill Badges",
-                description: "MemoryChips badges or customizable pill badges shown when skills/memory activate.",
+                label: "Skills & Vault Badges",
+                description: "Badges showing only the Zenko skills, Research Vault, Memory, Brain/Wiki, and OKF data loaded in each chat turn.",
                 preview: "memory_badges",
-                controls: &[StudioControl {
-                    path: "components.chat_page.skill_badge_style",
-                    label: "Memory & Skill Badges",
-                    description: "Customize badges shown under assistant headers.",
-                    kind: ControlKind::Cards,
-                    options: OPT_SKILL_BADGE_STYLE,
-                    min: None,
-                    max: None,
-                    step: None,
-                    unit: "",
-                }],
+                controls: &[
+                    StudioControl {
+                        path: "components.chat_page.skill_badge_style",
+                        label: "Skills & Vault Badge Style",
+                        description: "Customize badges displayed when Zenko loads internal skills or vault knowledge in a turn.",
+                        kind: ControlKind::Cards,
+                        options: OPT_SKILL_BADGE_STYLE,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.chat_page.skill_badge_placement",
+                        label: "Badge Placement",
+                        description: "Place loaded Zenko skill & vault badges inline in the header, below the header, or next to Completed steps.",
+                        kind: ControlKind::Cards,
+                        options: OPT_SKILL_BADGE_PLACEMENT,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                ],
             },
             StudioSubComponent {
                 id: "data_tables",

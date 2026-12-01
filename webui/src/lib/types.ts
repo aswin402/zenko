@@ -779,13 +779,16 @@ export interface ComponentSlots {
       | 'percent'
     show_citations: boolean
     citations_style?: 'beui_citations' | 'kokonut_citations' | 'minimal_pills'
+    token_format?: 'compact_whole' | 'compact_decimal' | 'grouped' | 'raw'
     skill_badge_style?:
       | 'aui_memory_chips'
       | 'pill_glow'
       | 'minimal_outline'
+      | 'segmented_tag'
       | 'accent_solid'
       | 'compact_chip'
       | 'hidden'
+    skill_badge_placement?: 'header_inline' | 'below_header' | 'steps_row'
     task_list_style?:
       | 'aui_todo_list'
       | 'interior_task_steps'
