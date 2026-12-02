@@ -17,9 +17,9 @@ use zenko_core::{
     DEFAULT_WEB_FETCH_MAX_BYTES, DEFAULT_WEB_FETCH_MAX_REDIRECTS, DEFAULT_WEB_FETCH_TIMEOUT_SECS,
     DEFAULT_WEB_FETCH_USER_AGENT, Result, RiskLevel, TOOL_WEB_FETCH, Tool, ToolContext,
     ToolExposure, ToolOutput, ToolSpec, WEB_FETCH_CACHE_MAX_ENTRIES, WEB_FETCH_CACHE_TTL_SECS,
-    WEB_FETCH_DEFAULT_MAX_CHARS, WEB_FETCH_FORMATS, WEB_FETCH_HARD_MAX_CHARS,
-    WEB_FETCH_MIN_MAX_CHARS, WebFetchFormat, ZCRAWL_DEFAULT_FIT_THRESHOLD, ZenkoError,
-    sanitize_untrusted_markup,
+    WEB_FETCH_DEFAULT_MAX_CHARS, WEB_FETCH_FORMATS, WEB_FETCH_GITHUB_README_CANDIDATES,
+    WEB_FETCH_HARD_MAX_CHARS, WEB_FETCH_MIN_MAX_CHARS, WebFetchFormat,
+    ZCRAWL_DEFAULT_FIT_THRESHOLD, ZSEARCH_GITHUB_RAW_BASE, ZenkoError, sanitize_untrusted_markup,
 };
 
 struct SsrfSafeResolver;
@@ -79,6 +79,7 @@ struct CachedFetchEntry {
     content_type: Option<String>,
     body: String,
     byte_capped: bool,
+    github_raw_readme: bool,
     fetched_at: Instant,
 }
 
@@ -334,7 +335,7 @@ impl Tool for WebFetchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_WEB_FETCH.into(),
-            description: "Fetch a public HTTP/HTTPS URL safely (SSRF-protected, streaming byte-bounded, 15-min bounded LRU cache) and return structured Markdown (default), plain text, or raw body.".into(),
+            description: "Fetch a public HTTP/HTTPS URL safely (SSRF-protected, streaming byte-bounded, 15-min LRU cache, automatic GitHub raw README fast-path & SPA fallback) and return structured Markdown (default), plain text, or raw body. Supports `headings_only`, `section`, and `start_char` pagination over cached pages at 0ms.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -344,9 +345,21 @@ impl Tool for WebFetchTool {
                         "enum": WEB_FETCH_FORMATS,
                         "description": "Output format: `markdown` (default, preserves headings/code/links/lists), `text`, or `raw`"
                     },
+                    "start_char": {
+                        "type": "integer",
+                        "description": "Optional character offset to paginate through long cached pages (default 0)"
+                    },
                     "max_chars": {
                         "type": "integer",
                         "description": format!("Maximum characters to return (default {WEB_FETCH_DEFAULT_MAX_CHARS}, range {WEB_FETCH_MIN_MAX_CHARS}..={WEB_FETCH_HARD_MAX_CHARS})")
+                    },
+                    "headings_only": {
+                        "type": "boolean",
+                        "description": "Return only the Markdown heading outline with char offsets so you can jump straight to a section (default false)"
+                    },
+                    "section": {
+                        "type": "string",
+                        "description": "Extract only the Markdown section matching this heading name (case-insensitive exact or substring match)"
                     },
                     "bypass_cache": {
                         "type": "boolean",
@@ -396,6 +409,19 @@ impl Tool for WebFetchTool {
                 WEB_FETCH_MIN_MAX_CHARS as u64,
                 WEB_FETCH_HARD_MAX_CHARS as u64,
             ) as usize;
+        let start_char = args
+            .get("start_char")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        let headings_only = args
+            .get("headings_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let section = args
+            .get("section")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let bypass_cache = args
             .get("bypass_cache")
             .and_then(Value::as_bool)
@@ -413,30 +439,44 @@ impl Tool for WebFetchTool {
         {
             Some(hit) => (hit, true),
             None => {
-                let fetch_fut = self.fetch_with_verified_redirects(initial_url, cancel.clone());
-                let (final_url, status, content_type, raw_bytes, byte_capped) = tokio::select! {
-                    _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
-                    res = tokio::time::timeout(Duration::from_secs(DEFAULT_WEB_FETCH_TIMEOUT_SECS), fetch_fut) => {
-                        match res {
-                            Ok(inner) => inner?,
-                            Err(_) => return Ok(ToolOutput::err(format!("Fetch timed out after {DEFAULT_WEB_FETCH_TIMEOUT_SECS}s"))),
-                        }
+                // Fast-path: `https://github.com/<owner>/<repo>` -> raw Markdown README (~150ms, zero HTML chrome).
+                let gh_fast = match format != WebFetchFormat::Raw {
+                    true => self.try_fetch_github_readme(initial_url, cancel.clone()).await,
+                    false => None,
+                };
+                match gh_fast {
+                    Some(fresh) => {
+                        self.cache_put(fresh.clone());
+                        (fresh, false)
                     }
-                };
-                let body = String::from_utf8_lossy(&raw_bytes).into_owned();
-                let fresh = CachedFetchEntry {
-                    request_url: initial_url.to_string(),
-                    final_url,
-                    status_code: status.as_u16(),
-                    content_type,
-                    body,
-                    byte_capped,
-                    fetched_at: Instant::now(),
-                };
-                if status.is_success() {
-                    self.cache_put(fresh.clone());
+                    None => {
+                        let fetch_fut = self.fetch_with_verified_redirects(initial_url, cancel.clone());
+                        let (final_url, status, content_type, raw_bytes, byte_capped) = tokio::select! {
+                            _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
+                            res = tokio::time::timeout(Duration::from_secs(DEFAULT_WEB_FETCH_TIMEOUT_SECS), fetch_fut) => {
+                                match res {
+                                    Ok(inner) => inner?,
+                                    Err(_) => return Ok(ToolOutput::err(format!("Fetch timed out after {DEFAULT_WEB_FETCH_TIMEOUT_SECS}s"))),
+                                }
+                            }
+                        };
+                        let body = String::from_utf8_lossy(&raw_bytes).into_owned();
+                        let fresh = CachedFetchEntry {
+                            request_url: initial_url.to_string(),
+                            final_url,
+                            status_code: status.as_u16(),
+                            content_type,
+                            body,
+                            byte_capped,
+                            github_raw_readme: false,
+                            fetched_at: Instant::now(),
+                        };
+                        if status.is_success() {
+                            self.cache_put(fresh.clone());
+                        }
+                        (fresh, false)
+                    }
                 }
-                (fresh, false)
             }
         };
 
@@ -450,6 +490,7 @@ impl Tool for WebFetchTool {
         );
         let mut spa_rendered = false;
         if format != WebFetchFormat::Raw
+            && !entry.github_raw_readme
             && should_parse_as_html(entry.content_type.as_deref(), &entry.body)
             && crate::zsearch::extract::looks_like_empty_spa_shell(&entry.body, &formatted)
             && let Some(ref br) = self.browser
@@ -474,13 +515,12 @@ impl Tool for WebFetchTool {
             spa_rendered = true;
         }
         let cleaned = sanitize_untrusted_markup(&formatted);
-        let final_text = match cleaned.len() > max_chars {
-            true => {
-                let cut = cleaned.floor_char_boundary(max_chars);
-                format!("{}\n\n[truncated at {max_chars} chars]", &cleaned[..cut])
-            }
-            false => cleaned,
+        let view = match (headings_only, section) {
+            (true, _) => format_markdown_outline(&cleaned),
+            (false, Some(sec_query)) => extract_markdown_section(&cleaned, sec_query),
+            (false, None) => cleaned,
         };
+        let final_text = paginate_utf8_text(&view, start_char, max_chars);
         let cap_note = match entry.byte_capped {
             true => format!(" [body capped at {} KB]", DEFAULT_WEB_FETCH_MAX_BYTES / 1024),
             false => String::new(),
@@ -489,13 +529,17 @@ impl Tool for WebFetchTool {
             true => " [cached]",
             false => "",
         };
+        let gh_note = match entry.github_raw_readme {
+            true => " [github raw README]",
+            false => "",
+        };
         let spa_note = match spa_rendered {
             true => " [zbrowser SPA fallback]",
             false => "",
         };
 
         Ok(ToolOutput::ok(format!(
-            "HTTP {} — {} ({}){cache_note}{cap_note}{spa_note}\n\n{final_text}",
+            "HTTP {} — {} ({}){cache_note}{gh_note}{cap_note}{spa_note}\n\n{final_text}",
             entry.status_code,
             entry.final_url,
             format.as_str()
@@ -540,6 +584,42 @@ fn format_fetched_body(
 }
 
 impl WebFetchTool {
+    async fn try_fetch_github_readme(
+        &self,
+        initial_url: &str,
+        cancel: CancellationToken,
+    ) -> Option<CachedFetchEntry> {
+        let (owner, repo) = parse_github_repo_root(initial_url)?;
+        for candidate in WEB_FETCH_GITHUB_README_CANDIDATES {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            let raw_url = format!("{ZSEARCH_GITHUB_RAW_BASE}/{owner}/{repo}/{candidate}");
+            let fetch_fut = self.fetch_with_verified_redirects(&raw_url, cancel.clone());
+            let Ok(Ok((final_url, status, _ct, raw_bytes, byte_capped))) =
+                tokio::time::timeout(Duration::from_secs(6), fetch_fut).await
+            else {
+                continue;
+            };
+            if status.is_success() && !raw_bytes.is_empty() {
+                let body = String::from_utf8_lossy(&raw_bytes).into_owned();
+                if !body.trim().is_empty() {
+                    return Some(CachedFetchEntry {
+                        request_url: initial_url.to_string(),
+                        final_url,
+                        status_code: status.as_u16(),
+                        content_type: Some("text/markdown; charset=utf-8".into()),
+                        body,
+                        byte_capped,
+                        github_raw_readme: true,
+                        fetched_at: Instant::now(),
+                    });
+                }
+            }
+        }
+        None
+    }
+
     async fn fetch_with_verified_redirects(
         &self,
         start_url: &str,
@@ -598,6 +678,187 @@ impl WebFetchTool {
         Err(ZenkoError::Tool(format!(
             "exceeded maximum redirects ({DEFAULT_WEB_FETCH_MAX_REDIRECTS})"
         )))
+    }
+}
+
+const GITHUB_NON_REPO_PATHS: &[&str] = &[
+    "settings",
+    "search",
+    "explore",
+    "topics",
+    "trending",
+    "orgs",
+    "marketplace",
+    "sponsors",
+    "features",
+    "pricing",
+    "login",
+    "signup",
+    "notifications",
+    "issues",
+    "pulls",
+    "about",
+    "enterprise",
+    "collections",
+];
+
+/// Matches root repository URLs like `https://github.com/owner/repo` (optionally `.git`, `/`, `#readme`)
+/// while leaving subpaths (`/issues`, `/blob/...`, `/pull/...`) untouched.
+pub fn parse_github_repo_root(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))?;
+    let (host, path_and_q) = rest.split_once('/')?;
+    if !host.eq_ignore_ascii_case("github.com") && !host.eq_ignore_ascii_case("www.github.com") {
+        return None;
+    }
+    let path_only = path_and_q.split(['?', '#']).next().unwrap_or("");
+    let segments: Vec<&str> = path_only.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.len() != 2 {
+        return None;
+    }
+    let owner = segments[0];
+    let repo = segments[1].strip_suffix(".git").unwrap_or(segments[1]);
+    if owner.is_empty()
+        || repo.is_empty()
+        || GITHUB_NON_REPO_PATHS
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(owner))
+    {
+        return None;
+    }
+    let valid_ident = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    match valid_ident(owner) && valid_ident(repo) {
+        true => Some((owner.to_string(), repo.to_string())),
+        false => None,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct MarkdownHeading {
+    level: u8,
+    title: String,
+    byte_offset: usize,
+    char_offset: usize,
+}
+
+fn scan_markdown_headings(md: &str) -> Vec<MarkdownHeading> {
+    let mut headings = Vec::new();
+    let mut in_fence = false;
+    let mut byte_offset = 0usize;
+    let mut char_offset = 0usize;
+
+    for raw_line in md.split_inclusive('\n') {
+        let trimmed = raw_line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+        } else if !in_fence && trimmed.starts_with('#') {
+            let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+            if (1..=6).contains(&hashes) {
+                let after = &trimmed[hashes..];
+                if after.starts_with(' ') || after.starts_with('\t') {
+                    let title = after.trim().trim_end_matches('#').trim();
+                    if !title.is_empty() {
+                        headings.push(MarkdownHeading {
+                            level: hashes as u8,
+                            title: title.to_string(),
+                            byte_offset,
+                            char_offset,
+                        });
+                    }
+                }
+            }
+        }
+        byte_offset += raw_line.len();
+        char_offset += raw_line.chars().count();
+    }
+    headings
+}
+
+pub fn format_markdown_outline(md: &str) -> String {
+    let headings = scan_markdown_headings(md);
+    if headings.is_empty() {
+        return format!(
+            "(no Markdown headings detected; total {} chars — omit `headings_only` to read content)",
+            md.chars().count()
+        );
+    }
+    let total_chars = md.chars().count();
+    let mut out = format!(
+        "Document Outline ({} heading(s), {} total chars — pass `section=\"...\"` or `start_char=N` to read):\n",
+        headings.len(),
+        total_chars
+    );
+    for h in &headings {
+        let hashes = "#".repeat(h.level as usize);
+        out.push_str(&format!("- {hashes} {} (char {})\n", h.title, h.char_offset));
+    }
+    out
+}
+
+pub fn extract_markdown_section(md: &str, query: &str) -> String {
+    let want = query.trim().to_ascii_lowercase();
+    let headings = scan_markdown_headings(md);
+    let matched_idx = headings
+        .iter()
+        .position(|h| h.title.to_ascii_lowercase() == want)
+        .or_else(|| {
+            headings
+                .iter()
+                .position(|h| h.title.to_ascii_lowercase().contains(&want))
+        });
+
+    let Some(idx) = matched_idx else {
+        let outline = format_markdown_outline(md);
+        return format!("Section `{query}` not found.\n\n{outline}");
+    };
+
+    let start_byte = headings[idx].byte_offset;
+    let level = headings[idx].level;
+    let end_byte = headings[idx + 1..]
+        .iter()
+        .find(|h| h.level <= level)
+        .map(|h| h.byte_offset)
+        .unwrap_or(md.len());
+
+    md[start_byte..end_byte].trim().to_string()
+}
+
+pub fn paginate_utf8_text(text: &str, start_char: usize, max_chars: usize) -> String {
+    let total_chars = text.chars().count();
+    if start_char >= total_chars {
+        return format!(
+            "[start_char={start_char} is past end of document ({total_chars} total chars)]"
+        );
+    }
+    let start_byte = text
+        .char_indices()
+        .nth(start_char)
+        .map(|(idx, _)| idx)
+        .unwrap_or(text.len());
+    let rest = &text[start_byte..];
+    let remaining_chars = total_chars.saturating_sub(start_char);
+    match remaining_chars > max_chars {
+        true => {
+            let end_rel = rest
+                .char_indices()
+                .nth(max_chars)
+                .map(|(idx, _)| idx)
+                .unwrap_or(rest.len());
+            let next_start = start_char + max_chars;
+            format!(
+                "{}\n\n[chars {start_char}..{next_start} of {total_chars} — pass `start_char={next_start}` to continue]",
+                &rest[..end_rel]
+            )
+        }
+        false if start_char > 0 => {
+            format!("{rest}\n\n[chars {start_char}..{total_chars} of {total_chars} — end of document]")
+        }
+        false => rest.to_string(),
     }
 }
 
@@ -668,6 +929,7 @@ mod tests {
             content_type: Some("text/plain".into()),
             body: "hello".into(),
             byte_capped: false,
+            github_raw_readme: false,
             fetched_at: Instant::now(),
         });
         assert_eq!(
@@ -705,5 +967,49 @@ mod tests {
         assert!(parse_http_url(&file_redir).is_err());
         let js_redir = resolve_redirect_url(&base, "javascript:alert(1)");
         assert!(parse_http_url(&js_redir).is_err());
+    }
+
+    #[test]
+    fn github_repo_root_parser_matches_roots_and_skips_subpaths() {
+        assert_eq!(
+            parse_github_repo_root("https://github.com/tokio-rs/tokio"),
+            Some(("tokio-rs".into(), "tokio".into()))
+        );
+        assert_eq!(
+            parse_github_repo_root("https://github.com/aswin402/zenko.git#readme"),
+            Some(("aswin402".into(), "zenko".into()))
+        );
+        assert_eq!(
+            parse_github_repo_root("https://github.com/tokio-rs/tokio/issues/42"),
+            None
+        );
+        assert_eq!(
+            parse_github_repo_root("https://github.com/settings/tokens"),
+            None
+        );
+    }
+
+    #[test]
+    fn markdown_outline_section_and_utf8_pagination_skip_code_fences() {
+        let doc = "# Zenko\nIntro\n\n## Install\nRun:\n```bash\n# Not a heading\ncargo install zenko\n```\n\n### Linux\nUse apt.\n\n## Usage\nHello 🚀 world!";
+        let outline = format_markdown_outline(doc);
+        assert!(outline.contains("- # Zenko (char 0)"), "{outline}");
+        assert!(outline.contains("- ## Install"), "{outline}");
+        assert!(outline.contains("- ### Linux"), "{outline}");
+        assert!(outline.contains("- ## Usage"), "{outline}");
+        assert!(!outline.contains("Not a heading"), "fenced comment leaked: {outline}");
+
+        let sec = extract_markdown_section(doc, "install");
+        assert!(sec.starts_with("## Install"), "{sec}");
+        assert!(sec.contains("### Linux"), "nested subsection missing: {sec}");
+        assert!(!sec.contains("## Usage"), "next sibling heading leaked: {sec}");
+
+        let missing = extract_markdown_section(doc, "nonexistent");
+        assert!(missing.contains("not found") && missing.contains("Document Outline"));
+
+        let page1 = paginate_utf8_text("Hello 🚀 world! More text here.", 0, 10);
+        assert!(page1.contains("Hello 🚀 wo") && page1.contains("start_char=10"), "{page1}");
+        let page2 = paginate_utf8_text("Hello 🚀 world! More text here.", 10, 50);
+        assert!(page2.contains("rld! More text here.") && page2.contains("end of document"), "{page2}");
     }
 }

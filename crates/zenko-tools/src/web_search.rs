@@ -172,6 +172,7 @@ impl Tool for WebSearchTool {
                 read_top,
                 max_chars,
                 fresh: false,
+                min_score: None,
             };
             let resp = engine.execute_search(zreq, cancel).await?;
             let rendered = crate::zsearch::format_zsearch_output(&resp, max_chars);

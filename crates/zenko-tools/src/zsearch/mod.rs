@@ -16,7 +16,7 @@ pub mod pdf;
 pub mod xml_fsm;
 
 use crate::web::build_ssrf_safe_http_client;
-use crate::zsearch::circuit::CircuitBreakerTable;
+use crate::zsearch::circuit::{CircuitBreakerTable, EngineHealthSummary};
 use crate::zsearch::connectors::{ConnectorOutput, SearchQueryCtx, resolve_connector};
 use crate::zsearch::extract::read_and_pack_top_pages;
 use crate::zsearch::fusion::{EngineBatch, fuse_ranked_results};
@@ -36,11 +36,12 @@ use zenko_core::{
     ToolOutput, ToolSet, ToolSpec, VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_TAVILY_SEARCH,
     WEB_SEARCH_MAX_LIMIT, WebResearchBundlePage, WebSearchConfig, WebSearchResponse,
     ZSEARCH_CATEGORIES, ZSEARCH_CATEGORY_REGISTRY, ZSEARCH_DEFAULT_LIMIT,
-    ZSEARCH_DEFAULT_MAX_CHARS, ZSEARCH_DOCS_CACHE_TTL_SECS, ZSEARCH_ENGINE_TIMEOUT_SECS,
-    ZSEARCH_GENERIC_SIGNAL_WEIGHT, ZSEARCH_GENERIC_TEMPORAL_TERMS, ZSEARCH_HARD_MAX_CHARS,
-    ZSEARCH_MAX_CONCURRENT_ENGINES, ZSEARCH_MAX_LIMIT, ZSEARCH_MAX_PAGE_NUM, ZSEARCH_MAX_READ_TOP,
-    ZSEARCH_MIN_MAX_CHARS, ZSEARCH_QUERY_CACHE_TTL_SECS, ZSEARCH_RECALL_DEFAULT_LIMIT,
-    ZSEARCH_RECALL_MAX_LIMIT, ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, ZSEARCH_SPECIFIC_SIGNAL_WEIGHT,
+    ZSEARCH_DEFAULT_MAX_CHARS, ZSEARCH_DOCS_CACHE_TTL_SECS, ZSEARCH_ENGINE_REGISTRY,
+    ZSEARCH_ENGINE_TIMEOUT_SECS, ZSEARCH_GENERIC_SIGNAL_WEIGHT, ZSEARCH_GENERIC_TEMPORAL_TERMS,
+    ZSEARCH_HARD_MAX_CHARS, ZSEARCH_MAX_CONCURRENT_ENGINES, ZSEARCH_MAX_LIMIT,
+    ZSEARCH_MAX_PAGE_NUM, ZSEARCH_MAX_READ_TOP, ZSEARCH_MIN_MAX_CHARS,
+    ZSEARCH_QUERY_CACHE_TTL_SECS, ZSEARCH_RECALL_DEFAULT_LIMIT, ZSEARCH_RECALL_MAX_LIMIT,
+    ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, ZSEARCH_SPECIFIC_SIGNAL_WEIGHT,
     ZSEARCH_VAULT_INLINE_MAX_HITS, ZSearchCategory, ZenkoError, compact_preview,
     find_zsearch_category, find_zsearch_engine, sanitize_untrusted_markup, scrub_secrets,
 };
@@ -64,6 +65,7 @@ pub struct ZSearchRequest {
     pub read_top: usize,
     pub max_chars: usize,
     pub fresh: bool,
+    pub min_score: Option<f32>,
 }
 
 /// Shared, low-RAM parallel metasearch engine backing both `zsearch` and legacy `web_search`.
@@ -112,6 +114,10 @@ impl ZSearchEngine {
             .read()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    pub fn engine_health_summary(&self) -> Vec<EngineHealthSummary> {
+        self.circuit.snapshot_summary()
     }
 
     /// Queries Zenko's permanent Research Vault (FTS5 + vector hybrid) so `zsearch` automatically
@@ -175,6 +181,10 @@ impl ZSearchEngine {
         );
 
         let pageno = req.pageno.clamp(1, ZSEARCH_MAX_PAGE_NUM);
+        let min_score = req
+            .min_score
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v.clamp(0.0, 1.0));
         let cache_key = compute_search_cache_key(
             &req.query,
             resolved_cat,
@@ -186,6 +196,7 @@ impl ZSearchEngine {
             &req.blocked_domains,
             &selected_engines,
             limit,
+            min_score,
         );
 
         let mut response: Option<WebSearchResponse> = None;
@@ -241,7 +252,19 @@ impl ZSearchEngine {
             let mut join_set: JoinSet<(&'static str, f32, Result<ConnectorOutput>, u64)> =
                 JoinSet::new();
 
+            let mut paced_engines: Vec<&'static str> = Vec::with_capacity(selected_engines.len());
             for engine_id in &selected_engines {
+                if self.circuit.try_acquire_slot(engine_id) {
+                    paced_engines.push(engine_id);
+                }
+            }
+            if paced_engines.is_empty()
+                && let Some(first) = selected_engines.first()
+            {
+                paced_engines.push(first);
+            }
+
+            for engine_id in &paced_engines {
                 let Some(connector) = resolve_connector(engine_id) else {
                     continue;
                 };
@@ -314,7 +337,11 @@ impl ZSearchEngine {
                         }
                     }
                     Err(e) => {
-                        self.circuit.record_failure(eid, lat_ms);
+                        let msg = e.to_string();
+                        match parse_retry_after_tag(&msg) {
+                            Some(secs) => self.circuit.record_rate_limit(eid, secs),
+                            None => self.circuit.record_failure(eid, lat_ms),
+                        }
                         last_err = Some(e);
                     }
                 }
@@ -327,13 +354,19 @@ impl ZSearchEngine {
             }
 
             let secrets = self.vault.all_values();
-            let fused = fuse_ranked_results(
+            let mut fused = fuse_ranked_results(
                 batches,
                 &req.allowed_domains,
                 &req.blocked_domains,
                 limit,
                 &secrets,
             );
+            if let Some(threshold) = min_score
+                && let Some(top_score) = fused.first().map(|r| r.score).filter(|s| *s > 0.0)
+            {
+                let cutoff = top_score * threshold;
+                fused.retain(|r| r.score >= cutoff);
+            }
             let clean_vec = |items: Vec<String>| -> Vec<String> {
                 items
                     .into_iter()
@@ -547,6 +580,7 @@ fn compute_search_cache_key(
     blocked: &[String],
     engines: &[&str],
     limit: usize,
+    min_score: Option<f32>,
 ) -> String {
     let mut h = Sha256::new();
     h.update(query.trim().to_ascii_lowercase().as_bytes());
@@ -560,6 +594,13 @@ fn compute_search_cache_key(
     h.update(language.unwrap_or("").trim().to_ascii_lowercase().as_bytes());
     h.update(b"|s=");
     h.update(safesearch.map(|v| v.to_string()).unwrap_or_default().as_bytes());
+    h.update(b"|ms=");
+    h.update(
+        min_score
+            .map(|v| format!("{v:.2}"))
+            .unwrap_or_default()
+            .as_bytes(),
+    );
     h.update(b"|");
     h.update(allowed.join(",").as_bytes());
     h.update(b"|");
@@ -569,6 +610,12 @@ fn compute_search_cache_key(
     h.update(b"|");
     h.update(limit.to_string().as_bytes());
     hex::encode(h.finalize())
+}
+
+pub fn parse_retry_after_tag(msg: &str) -> Option<u64> {
+    let (_, tail) = msg.split_once("[retry_after=")?;
+    let (secs_str, _) = tail.split_once("s]")?;
+    secs_str.trim().parse::<u64>().ok()
 }
 
 // ─── Primary Eager Tool: `zsearch` ──────────────────────────────────────────
@@ -604,7 +651,7 @@ impl Tool for ZSearchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_ZSEARCH.into(),
-            description: "Native parallel metasearch + Readability & PDF reader with Weighted RRF, automatic local Research Vault recall, and SQLite FTS5 caching. Zero-key fan-out across Bing Web RSS, DuckDuckGo, Wikipedia, Wikidata, GitHub, MDN, crates.io, PyPI, npm, StackOverflow, arXiv, HuggingFace Papers, Semantic Scholar, CrossRef, PubMed, HN, Google/Bing News RSS, and Yahoo Finance (plus optional SearXNG/Brave/Tavily). Set `read_top=2..3` to concurrently read HTML/PDFs and pack BM25-ranked excerpts in one call.".into(),
+            description: "Native parallel metasearch + Readability & PDF reader with Weighted RRF, token-bucket rate limiting + Retry-After backoff, automatic local Research Vault recall, and SQLite FTS5 caching. Zero-key fan-out across 23 engines (Bing Web RSS, DuckDuckGo + Instant Answers/Infoboxes, Wikipedia, Wikidata, GitHub, GitLab, Docker Hub, MDN, crates.io, PyPI, npm, StackOverflow, arXiv, OpenAlex, HuggingFace Papers, Semantic Scholar, CrossRef, PubMed, HN, Google/Bing News RSS, Yahoo Finance; plus optional multi-replica SearXNG/Brave/Tavily). Set `read_top=2..3` to concurrently read HTML/PDFs and pack BM25 excerpts in one call.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -622,7 +669,8 @@ impl Tool for ZSearchTool {
                     "safesearch": { "type": "integer", "enum": ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, "description": "Optional content filter level for SearXNG (`0`=off, `1`=moderate, `2`=strict)." },
                     "allowed_domains": { "type": "array", "items": { "type": "string" }, "description": "Optional domain allowlist." },
                     "blocked_domains": { "type": "array", "items": { "type": "string" }, "description": "Optional domain denylist." },
-                    "engines": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit engine IDs (e.g. [\"github\", \"crates_io\", \"pypi\", \"semantic_scholar\"])." },
+                    "engines": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit engine IDs (e.g. [\"github\", \"gitlab\", \"dockerhub\", \"openalex\", \"ddg_instant\"])." },
+                    "min_score": { "type": "number", "description": "Optional normalized relevance cutoff 0.0..=1.0 relative to the top fused result (e.g. 0.5 drops weak tail hits)." },
                     "max_chars": { "type": "integer", "description": "Output character budget (800..24000, default 9000)." },
                     "fresh": { "type": "boolean", "description": "Bypass cached query results and fetch live." }
                 },
@@ -697,6 +745,10 @@ impl Tool for ZSearchTool {
         let blocked_domains = parse_string_list(args.get("blocked_domains"));
         let explicit_engines = parse_string_list(args.get("engines"));
         let fresh = args.get("fresh").and_then(Value::as_bool).unwrap_or(false);
+        let min_score = args
+            .get("min_score")
+            .and_then(Value::as_f64)
+            .map(|v| (v as f32).clamp(0.0, 1.0));
 
         let req = ZSearchRequest {
             query: query.to_string(),
@@ -713,6 +765,7 @@ impl Tool for ZSearchTool {
             read_top,
             max_chars,
             fresh,
+            min_score,
         };
 
         let vault_hits = match fresh {
@@ -747,6 +800,7 @@ pub struct ZSearchRecallTool {
     store: SqliteStore,
     config: Arc<RwLock<WebSearchConfig>>,
     vault: Arc<SecretVault>,
+    engine: Option<Arc<ZSearchEngine>>,
 }
 
 impl ZSearchRecallTool {
@@ -759,7 +813,13 @@ impl ZSearchRecallTool {
             store,
             config,
             vault,
+            engine: None,
         }
+    }
+
+    pub fn with_engine(mut self, engine: Arc<ZSearchEngine>) -> Self {
+        self.engine = Some(engine);
+        self
     }
 }
 
@@ -822,15 +882,52 @@ impl Tool for ZSearchRecallTool {
         match action.as_str() {
             "stats" => {
                 let stats = self.store.web_research_cache_stats()?;
-                let mut out = ToolOutput::ok(format!(
-                    "ZSearch Cache: {} cached queries ({} expired), {} cached pages ({} expired), {} FTS5 chunks.",
+                let engine_health = self
+                    .engine
+                    .as_ref()
+                    .map(|e| e.engine_health_summary())
+                    .unwrap_or_default();
+                let zero_key_count = ZSEARCH_ENGINE_REGISTRY
+                    .iter()
+                    .filter(|d| !d.requires_api_key && d.id != "searxng")
+                    .count();
+                let mut text = format!(
+                    "ZSearch Cache: {} cached queries ({} expired), {} cached pages ({} expired), {} FTS5 chunks.\nRegistered Engines: {} total ({} zero-key native + optional SearXNG/Tavily/Brave).",
                     stats.cached_queries,
                     stats.expired_queries,
                     stats.cached_pages,
                     stats.expired_pages,
-                    stats.cached_chunks
-                ));
-                out.metadata = serde_json::to_value(&stats).ok();
+                    stats.cached_chunks,
+                    ZSEARCH_ENGINE_REGISTRY.len(),
+                    zero_key_count
+                );
+                if !engine_health.is_empty() {
+                    text.push_str("\nLive Engine Health:");
+                    for h in &engine_health {
+                        let cd = match h.cooldown_remaining_secs {
+                            0 => String::new(),
+                            s => format!(", cooldown={s}s"),
+                        };
+                        text.push_str(&format!(
+                            "\n- {} [{}]: {} calls, {} fails, {} rate-limits, ema={}ms, cap={}rpm{}",
+                            h.engine,
+                            h.state,
+                            h.total_calls,
+                            h.total_failures,
+                            h.rate_limit_hits,
+                            h.ema_latency_ms,
+                            h.max_rpm,
+                            cd
+                        ));
+                    }
+                }
+                let mut out = ToolOutput::ok(text);
+                out.metadata = Some(json!({
+                    "cache": stats,
+                    "registered_engines": ZSEARCH_ENGINE_REGISTRY.len(),
+                    "zero_key_engines": zero_key_count,
+                    "engine_health": engine_health,
+                }));
                 Ok(out)
             }
             "export_bundle" => {
@@ -1635,5 +1732,204 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert!(hits[0].content.contains("work-stealing"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn token_bucket_and_retry_after_cooldown_enforce_engine_limits() {
+        let cb = CircuitBreakerTable::default();
+        // Burst cap allows initial slots then throttles immediate burst overflow.
+        for _ in 0..zenko_core::ZSEARCH_RATE_LIMIT_BURST_CAP {
+            assert!(cb.try_acquire_slot("duckduckgo"));
+        }
+        assert!(!cb.try_acquire_slot("duckduckgo"));
+
+        cb.record_rate_limit("github", 45);
+        assert!(!cb.allow("github"));
+        let summary = cb.snapshot_summary();
+        let gh = summary
+            .iter()
+            .find(|s| s.engine == "github")
+            .expect("github summary");
+        assert_eq!(gh.state, "rate_limited");
+        assert!(gh.cooldown_remaining_secs >= 40);
+        assert_eq!(
+            parse_retry_after_tag("duckduckgo HTTP 429 [retry_after=90s]"),
+            Some(90)
+        );
+    }
+
+    #[test]
+    fn v089_parsers_extract_ddg_instant_openalex_gitlab_dockerhub_and_searxng_replicas() {
+        let replicas = crate::zsearch::connectors::split_searxng_replicas(
+            "https://s1.example.com/ ; https://s2.example.com, ",
+        );
+        assert_eq!(
+            replicas,
+            vec!["https://s1.example.com", "https://s2.example.com"]
+        );
+
+        let ddg = crate::zsearch::connectors::parse_ddg_instant_json(
+            &json!({
+                "Heading": "Rust",
+                "AbstractText": "Systems programming language.",
+                "AbstractURL": "https://en.wikipedia.org/wiki/Rust",
+                "OfficialWebsite": "https://www.rust-lang.org/",
+                "Infobox": { "content": [{ "label": "Paradigm", "value": "Multi-paradigm" }] },
+                "RelatedTopics": [
+                    { "FirstURL": "https://doc.rust-lang.org/cargo/", "Text": "Cargo - Rust package manager" }
+                ]
+            }),
+            5,
+        );
+        assert_eq!(ddg.answers.len(), 1);
+        assert_eq!(ddg.infoboxes.len(), 1);
+        assert!(ddg.infoboxes[0].contains("Paradigm: Multi-paradigm"));
+        assert_eq!(ddg.items.len(), 3);
+        assert_eq!(ddg.items[0].url, "https://www.rust-lang.org/");
+
+        let oa = crate::zsearch::connectors::parse_openalex_json(
+            &json!({
+                "results": [{
+                    "id": "https://openalex.org/W1",
+                    "title": "Attention Is All You Need",
+                    "publication_year": 2017,
+                    "cited_by_count": 129000,
+                    "primary_location": {
+                        "landing_page_url": "https://proceedings.neurips.cc/paper/1",
+                        "source": { "display_name": "NeurIPS" }
+                    }
+                }]
+            }),
+            5,
+        );
+        assert_eq!(oa.len(), 1);
+        assert!(oa[0].snippet.contains("129000 citations") && oa[0].snippet.contains("NeurIPS"));
+
+        let gl = crate::zsearch::connectors::parse_gitlab_json(
+            &json!([
+                { "name_with_namespace": "spam / deletion_scheduled-1", "web_url": "https://gitlab.com/a/b", "star_count": 999 },
+                { "name_with_namespace": "low / repo", "web_url": "https://gitlab.com/low/repo", "star_count": 2, "description": "Small" },
+                { "name_with_namespace": "veloren / veloren", "web_url": "https://gitlab.com/veloren/veloren", "star_count": 5100, "description": "Voxel RPG" }
+            ]),
+            5,
+        );
+        assert_eq!(gl.len(), 2);
+        assert_eq!(gl[0].title, "veloren / veloren");
+        assert!(gl[0].snippet.contains("5100"));
+
+        let dh = crate::zsearch::connectors::parse_dockerhub_json(
+            &json!({
+                "results": [
+                    { "repo_name": "postgres", "short_description": "Official Postgres", "star_count": 15000, "is_official": true },
+                    { "repo_name": "bitnami/redis", "short_description": "Redis image", "star_count": 800, "is_official": false }
+                ]
+            }),
+            5,
+        );
+        assert_eq!(dh.len(), 2);
+        assert_eq!(dh[0].url, "https://hub.docker.com/_/postgres");
+        assert_eq!(dh[1].url, "https://hub.docker.com/r/bitnami/redis");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live internet access"]
+    async fn live_v089_zsearch_new_engines_and_web_fetch_github_readme() {
+        let base = std::env::temp_dir().join(format!("zenko_v089_live_{}", zenko_core::new_id()));
+        std::fs::create_dir_all(&base).expect("mkdir");
+        let cfg = Arc::new(RwLock::new(WebSearchConfig::default()));
+        let vault = Arc::new(SecretVault::open(
+            base.join("vault.enc"),
+            base.join("vault.key"),
+        ));
+        let engine = Arc::new(ZSearchEngine::new(Client::new(), cfg, vault, None));
+        let cancel = CancellationToken::new();
+
+        for (eid, q) in [
+            ("ddg_instant", "rust programming language"),
+            ("openalex", "attention is all you need"),
+            ("gitlab", "veloren"),
+            ("dockerhub", "postgres"),
+        ] {
+            let resp = engine
+                .execute_search(
+                    ZSearchRequest {
+                        query: q.into(),
+                        category: ZSearchCategory::Auto,
+                        limit: 4,
+                        recency: None,
+                        pageno: 1,
+                        language: None,
+                        safesearch: None,
+                        allowed_domains: Vec::new(),
+                        blocked_domains: Vec::new(),
+                        explicit_engines: vec![eid.into()],
+                        provider_override: None,
+                        read_top: 0,
+                        max_chars: 4000,
+                        fresh: true,
+                        min_score: Some(0.25),
+                    },
+                    cancel.clone(),
+                )
+                .await
+                .expect("live zsearch");
+            assert!(
+                !resp.results.is_empty() || !resp.answers.is_empty(),
+                "engine {eid} returned empty for `{q}`"
+            );
+            println!(
+                "[LIVE {eid}] results={} answers={} infoboxes={} elapsed={}ms top={:?}",
+                resp.results.len(),
+                resp.answers.len(),
+                resp.infoboxes.len(),
+                resp.elapsed_ms,
+                resp.results.first().map(|r| (&r.title, &r.url))
+            );
+        }
+
+        let health = engine.engine_health_summary();
+        assert!(health.len() >= 4, "health={health:?}");
+
+        let fetch_tool = crate::web::WebFetchTool::new(Client::new());
+        let ctx = ToolContext {
+            session_id: "s_v089".into(),
+            workspace_dir: base.join("ws"),
+            data_dir: base.join("data"),
+            hub_dir: base.join("hub"),
+            shell_timeout_secs: 30,
+            auto_background_after_secs: 15,
+            max_output_bytes: 32_768,
+            headless_no_wait: true,
+            demote_bg: Arc::new(tokio::sync::Notify::new()),
+            file_state: None,
+        };
+        let outline = fetch_tool
+            .execute(
+                &ctx,
+                json!({ "url": "https://github.com/tokio-rs/tokio", "headings_only": true }),
+                cancel.clone(),
+            )
+            .await
+            .expect("github readme outline");
+        assert!(
+            outline.content.contains("[github raw README]") && outline.content.contains("Document Outline"),
+            "outline={}",
+            outline.content
+        );
+        let cached_sec = fetch_tool
+            .execute(
+                &ctx,
+                json!({ "url": "https://github.com/tokio-rs/tokio", "section": "Tokio", "max_chars": 900 }),
+                cancel.clone(),
+            )
+            .await
+            .expect("github readme cached section");
+        assert!(
+            cached_sec.content.contains("[cached]") && cached_sec.content.contains("[github raw README]"),
+            "cached_sec={}",
+            cached_sec.content
+        );
+        println!("[LIVE web_fetch GitHub README] outline + 0ms cached section verified!");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

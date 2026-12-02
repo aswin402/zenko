@@ -37,12 +37,14 @@ use crate::{
     ZMODE_ULTRA_COMPACTION_WINDOW_CAP, ZMODE_ULTRA_MICROCOMPACT_RATIO, ZMODE_ULTRA_P90_MULTIPLIER,
     ZMODE_ULTRA_PRUNE_MIN_PROMPTS, ZMODE_ULTRA_PRUNE_MIN_SESSIONS,
     ZMODE_ULTRA_READ_LESS_MIN_BYTES, ZSEARCH_ARXIV_API_URL, ZSEARCH_BING_NEWS_RSS_URL,
-    ZSEARCH_BING_WEB_RSS_URL, ZSEARCH_CRATES_IO_URL, ZSEARCH_CROSSREF_URL,
-    ZSEARCH_GITHUB_REPOS_URL, ZSEARCH_GOOGLE_NEWS_RSS_URL, ZSEARCH_HF_PAPERS_URL,
-    ZSEARCH_HN_ALGOLIA_URL, ZSEARCH_MDN_SEARCH_URL, ZSEARCH_NPM_SEARCH_URL,
-    ZSEARCH_PUBMED_ESEARCH_URL, ZSEARCH_PYPI_JSON_BASE, ZSEARCH_SEMANTIC_SCHOLAR_URL,
-    ZSEARCH_STACKEXCHANGE_URL, ZSEARCH_WIKIDATA_API_URL, ZSEARCH_WIKIPEDIA_API_URL,
-    ZSEARCH_YAHOO_FINANCE_SEARCH_URL, ZSearchCategory,
+    ZSEARCH_BING_WEB_RSS_URL, ZSEARCH_CRATES_IO_URL, ZSEARCH_CROSSREF_URL, ZSEARCH_DDG_INSTANT_URL,
+    ZSEARCH_DOCKERHUB_SEARCH_URL, ZSEARCH_GITHUB_REPOS_URL, ZSEARCH_GITLAB_PROJECTS_URL,
+    ZSEARCH_GOOGLE_NEWS_RSS_URL, ZSEARCH_HF_PAPERS_URL, ZSEARCH_HN_ALGOLIA_URL,
+    ZSEARCH_MDN_SEARCH_URL, ZSEARCH_NPM_SEARCH_URL, ZSEARCH_OPENALEX_URL,
+    ZSEARCH_PUBMED_ESEARCH_URL, ZSEARCH_PYPI_JSON_BASE, ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
+    ZSEARCH_RATE_LIMIT_STRICT_RPM, ZSEARCH_SEMANTIC_SCHOLAR_URL, ZSEARCH_STACKEXCHANGE_URL,
+    ZSEARCH_WIKIDATA_API_URL, ZSEARCH_WIKIPEDIA_API_URL, ZSEARCH_YAHOO_FINANCE_SEARCH_URL,
+    ZSearchCategory,
 };
 use serde::Serialize;
 
@@ -836,6 +838,7 @@ pub struct ZSearchEngineDescriptor {
     pub base_url: &'static str,
     pub requires_api_key: bool,
     pub vault_secret_key: Option<&'static str>,
+    pub max_rpm: u32,
 }
 
 pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
@@ -847,6 +850,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: "",
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "tavily",
@@ -856,6 +860,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: WEB_SEARCH_TAVILY_URL,
         requires_api_key: true,
         vault_secret_key: Some(VAULT_KEY_TAVILY_SEARCH),
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "brave",
@@ -865,6 +870,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: WEB_SEARCH_BRAVE_URL,
         requires_api_key: true,
         vault_secret_key: Some(VAULT_KEY_BRAVE_SEARCH),
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "duckduckgo",
@@ -874,6 +880,17 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: WEB_SEARCH_DDG_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_STRICT_RPM,
+    },
+    ZSearchEngineDescriptor {
+        id: "ddg_instant",
+        label: "DuckDuckGo Instant",
+        tier: ZSearchEngineTier::GeneralWeb,
+        weight: 1.08,
+        base_url: ZSEARCH_DDG_INSTANT_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "bing_web",
@@ -883,6 +900,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_BING_WEB_RSS_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_STRICT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "mdn",
@@ -892,6 +910,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_MDN_SEARCH_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "huggingface_papers",
@@ -901,6 +920,17 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_HF_PAPERS_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
+    },
+    ZSearchEngineDescriptor {
+        id: "openalex",
+        label: "OpenAlex",
+        tier: ZSearchEngineTier::StructuredApi,
+        weight: 1.22,
+        base_url: ZSEARCH_OPENALEX_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "wikidata",
@@ -910,6 +940,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_WIKIDATA_API_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "wikipedia",
@@ -919,6 +950,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_WIKIPEDIA_API_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "github",
@@ -928,6 +960,27 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_GITHUB_REPOS_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_STRICT_RPM,
+    },
+    ZSearchEngineDescriptor {
+        id: "gitlab",
+        label: "GitLab",
+        tier: ZSearchEngineTier::StructuredApi,
+        weight: 1.12,
+        base_url: ZSEARCH_GITLAB_PROJECTS_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
+    },
+    ZSearchEngineDescriptor {
+        id: "dockerhub",
+        label: "Docker Hub",
+        tier: ZSearchEngineTier::StructuredApi,
+        weight: 1.14,
+        base_url: ZSEARCH_DOCKERHUB_SEARCH_URL,
+        requires_api_key: false,
+        vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "crates_io",
@@ -937,6 +990,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_CRATES_IO_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "npm",
@@ -946,6 +1000,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_NPM_SEARCH_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "stackexchange",
@@ -955,6 +1010,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_STACKEXCHANGE_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "arxiv",
@@ -964,6 +1020,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_ARXIV_API_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "crossref",
@@ -973,6 +1030,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_CROSSREF_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "hackernews",
@@ -982,6 +1040,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_HN_ALGOLIA_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "google_news",
@@ -991,6 +1050,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_GOOGLE_NEWS_RSS_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "bing_news",
@@ -1000,6 +1060,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_BING_NEWS_RSS_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "yahoo_finance",
@@ -1009,6 +1070,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_YAHOO_FINANCE_SEARCH_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "pypi",
@@ -1018,6 +1080,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_PYPI_JSON_BASE,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "semantic_scholar",
@@ -1027,6 +1090,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_SEMANTIC_SCHOLAR_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_STRICT_RPM,
     },
     ZSearchEngineDescriptor {
         id: "pubmed",
@@ -1036,6 +1100,7 @@ pub const ZSEARCH_ENGINE_REGISTRY: &[ZSearchEngineDescriptor] = &[
         base_url: ZSEARCH_PUBMED_ESEARCH_URL,
         requires_api_key: false,
         vault_secret_key: None,
+        max_rpm: ZSEARCH_RATE_LIMIT_DEFAULT_RPM,
     },
 ];
 
@@ -1065,30 +1130,30 @@ pub const ZSEARCH_CATEGORY_REGISTRY: &[ZSearchCategoryDescriptor] = &[
         id: ZSearchCategory::General,
         slug: "general",
         label: "General Web",
-        description: "Broad factual, reference, and multi-engine zero-key web coverage",
-        engines: &["bing_web", "duckduckgo", "wikipedia", "wikidata", "hackernews"],
+        description: "Broad factual, reference, instant answers, and multi-engine zero-key web coverage",
+        engines: &["bing_web", "ddg_instant", "duckduckgo", "wikipedia", "wikidata", "hackernews"],
         signal_terms: &[],
     },
     ZSearchCategoryDescriptor {
         id: ZSearchCategory::It,
         slug: "it",
         label: "Engineering & Docs",
-        description: "Codebases, Rust crates, MDN, PyPI/npm packages, StackOverflow, HN & technical web",
-        engines: &["bing_web", "duckduckgo", "github", "mdn", "crates_io", "pypi", "hackernews", "stackexchange", "npm"],
+        description: "Codebases, Rust crates, MDN, Docker Hub, GitLab, PyPI/npm packages, StackOverflow, HN & technical web",
+        engines: &["bing_web", "duckduckgo", "github", "mdn", "crates_io", "pypi", "dockerhub", "gitlab", "hackernews", "stackexchange", "npm"],
         signal_terms: &[
             "rust", "crate", "crates", "cargo", "tokio", "axum", "serde", "npm", "pypi", "pip",
-            "typescript", "javascript", "react", "nextjs", "python", "golang", "github", "repo",
-            "api", "sdk", "cli", "compiler", "error", "stacktrace", "library", "package",
-            "framework", "docker", "kubernetes", "sql", "sqlite", "postgres", "wasm", "linux",
-            "kernel", "git", "css", "html", "dom", "mdn", "fetch", "websocket",
+            "typescript", "javascript", "react", "nextjs", "python", "golang", "github", "gitlab",
+            "repo", "api", "sdk", "cli", "compiler", "error", "stacktrace", "library", "package",
+            "framework", "docker", "container", "kubernetes", "sql", "sqlite", "postgres", "wasm",
+            "linux", "kernel", "git", "css", "html", "dom", "mdn", "fetch", "websocket",
         ],
     },
     ZSearchCategoryDescriptor {
         id: ZSearchCategory::Science,
         slug: "science",
         label: "Science & Papers",
-        description: "arXiv, HuggingFace Papers, Semantic Scholar, PubMed, CrossRef DOIs, Wikipedia & web",
-        engines: &["arxiv", "huggingface_papers", "semantic_scholar", "crossref", "pubmed", "wikipedia", "bing_web", "duckduckgo"],
+        description: "arXiv, OpenAlex, HuggingFace Papers, Semantic Scholar, PubMed, CrossRef DOIs, Wikipedia & web",
+        engines: &["arxiv", "openalex", "huggingface_papers", "semantic_scholar", "crossref", "pubmed", "wikipedia", "bing_web", "duckduckgo"],
         signal_terms: &[
             "arxiv", "paper", "preprint", "doi", "study", "journal", "theorem", "benchmark",
             "transformer", "diffusion", "quantization", "biology", "physics", "chemistry",

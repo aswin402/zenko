@@ -741,6 +741,23 @@ pub const ZSEARCH_HF_PAPERS_URL: &str = "https://huggingface.co/api/papers/searc
 pub const ZSEARCH_HF_PAPER_BASE: &str = "https://huggingface.co/papers/";
 pub const ZSEARCH_WIKIDATA_API_URL: &str = "https://www.wikidata.org/w/api.php";
 pub const ZSEARCH_WIKIDATA_ENTITY_BASE: &str = "https://www.wikidata.org/wiki/";
+pub const ZSEARCH_DDG_INSTANT_URL: &str = "https://api.duckduckgo.com/";
+pub const ZSEARCH_OPENALEX_URL: &str = "https://api.openalex.org/works";
+pub const ZSEARCH_GITLAB_PROJECTS_URL: &str = "https://gitlab.com/api/v4/projects";
+pub const ZSEARCH_DOCKERHUB_SEARCH_URL: &str = "https://hub.docker.com/v2/search/repositories/";
+pub const ZSEARCH_DOCKERHUB_OFFICIAL_BASE: &str = "https://hub.docker.com/_/";
+pub const ZSEARCH_DOCKERHUB_REPO_BASE: &str = "https://hub.docker.com/r/";
+pub const ZSEARCH_RATE_LIMIT_DEFAULT_RPM: u32 = 30;
+pub const ZSEARCH_RATE_LIMIT_STRICT_RPM: u32 = 12;
+pub const ZSEARCH_RATE_LIMIT_BURST_CAP: u32 = 3;
+pub const ZSEARCH_RETRY_AFTER_MIN_SECS: u64 = 5;
+pub const ZSEARCH_RETRY_AFTER_MAX_SECS: u64 = 600;
+pub const WEB_FETCH_GITHUB_README_CANDIDATES: &[&str] = &[
+    "HEAD/README.md",
+    "HEAD/readme.md",
+    "main/README.md",
+    "master/README.md",
+];
 pub const ZSEARCH_VAULT_INLINE_MAX_HITS: usize = 3;
 /// Generic temporal / release terms weighted lower than domain-specific terms during auto
 /// category routing so e.g. `"rust 2026 roadmap"` routes to `it` instead of `news`.

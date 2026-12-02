@@ -145,11 +145,14 @@ impl ToolRegistry {
             .with_browser(browser.clone()),
         );
         self.register(Arc::new(zsearch::ZSearchTool::new(zsearch_engine.clone())));
-        self.register(Arc::new(zsearch::ZSearchRecallTool::new(
-            store.clone(),
-            web_search_cfg.clone(),
-            vault.clone(),
-        )));
+        self.register(Arc::new(
+            zsearch::ZSearchRecallTool::new(
+                store.clone(),
+                web_search_cfg.clone(),
+                vault.clone(),
+            )
+            .with_engine(zsearch_engine.clone()),
+        ));
         if let Ok(rv) = research_vault_cfg.read() {
             zsearch::extract::set_research_vault_stage_config(&rv);
         }

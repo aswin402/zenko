@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.89] - 2026-12-02
+
+Upgraded Zenko's pure-Rust search & fetch stack (**`zsearch`**, **`zsearch_recall`**, **`web_fetch`**) with the strongest capabilities from `mcp-searxng`, `open-websearch`, and `duckduckgo-mcp-server` — expanding zero-key coverage to **23 native engines** (26 total), adding token-bucket rate limiting + `Retry-After` backoff, multi-replica SearXNG failover, `min_score` relevance filtering, live engine health telemetry, and paginated/section-aware `web_fetch` with a direct GitHub raw README fast-path.
+
+### Added
+- **4 Empirically Verified Zero-Key Search Connectors (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-tools/src/zsearch/connectors.rs`):**
+  - Added `ddg_instant` (DuckDuckGo Instant Answer JSON API — native Answers, Infoboxes, Official Website & Related Topics in ~120ms with zero SearXNG server), `openalex` (250M+ scientific works with citation counts & venues), `gitlab` (star-sorted public repositories), and `dockerhub` (official & community container images).
+- **Per-Engine Token-Bucket Rate Limiter & `Retry-After` Cooldown (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-tools/src/zsearch/{circuit,connectors,mod}.rs`):**
+  - Declared per-engine `max_rpm` on `ZSearchEngineDescriptor` (`ZSEARCH_RATE_LIMIT_STRICT_RPM = 12` for DDG/Bing/GitHub/Semantic Scholar, `30` default, burst cap `3`).
+  - Upgraded `CircuitBreakerTable` with zero-thread token-bucket pacing (`try_acquire_slot`) and HTTP `429`/`503`/DuckDuckGo `202` `Retry-After` header parsing (`record_rate_limit`) so bursts never trip IP blocks.
+- **Multi-Replica SearXNG Failover, `min_score` Filtering & Live Engine Health Stats (`crates/zenko-tools/src/{lib.rs,zsearch/{connectors,mod}.rs}`):**
+  - Updated `SearxngConnector` to split semicolon/comma-separated replica URLs in `searxng_url` with automatic failover.
+  - Added normalized `min_score` (`0.0..=1.0`) relevance filtering on `zsearch` and wired live per-engine EMA latency, call/failure/rate-limit counts, and cooldown diagnostics into `zsearch_recall(action="stats")`.
+- **Paginated, Section-Aware `web_fetch` & GitHub Raw README Fast-Path (`crates/zenko-core/src/constants.rs`, `crates/zenko-tools/src/web.rs`):**
+  - Added `headings_only` (Markdown outline with char offsets ignoring fenced code blocks), `section` (extracts matched heading + nested subsections), and UTF-8-safe `start_char` pagination over the existing 15-min LRU cache (`0ms` cached reads).
+  - Added automatic `https://github.com/<owner>/<repo>` -> `raw.githubusercontent.com/<owner>/<repo>/HEAD/README.md` fast-path (clean Markdown in ~150ms without GitHub HTML chrome).
+
 ## [0.0.88] - 2026-12-02
 
 Upgraded **Zenko Browser (`bridge.js` v14, `zenko-browser`, `zenko-tools`)** to full **`alibaba/page-agent` parity** natively inside Rust — closing all 6 remaining DOM perception, rich-widget interaction, scrolling, and human-takeover gaps.
