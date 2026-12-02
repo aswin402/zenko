@@ -1058,6 +1058,45 @@
       const el = currentDoc().querySelector(target.selector) || document.querySelector(target.selector);
       if (el) return el;
     }
+    if (target.role || target.name || target.placeholder) {
+      const wantRole = target.role ? String(target.role).trim().toLowerCase() : '';
+      const wantName = target.name ? String(target.name).trim().toLowerCase() : '';
+      const wantPlaceholder = target.placeholder ? String(target.placeholder).trim().toLowerCase() : '';
+      const exact = Boolean(target.exact);
+      if (!lastNodes.length) snapshotTree({ maxChars: 2400 });
+      const matchText = (hay, needle) => {
+        if (!needle) return true;
+        const h = String(hay || '').trim().toLowerCase();
+        return exact ? h === needle : h.includes(needle);
+      };
+      const candidates = lastNodes.slice();
+      if (wantPlaceholder) {
+        for (const el of currentDoc().querySelectorAll('input[placeholder], textarea[placeholder]')) {
+          if (!candidates.includes(el)) candidates.push(el);
+        }
+      }
+      for (const el of candidates) {
+        if (!el || !el.isConnected) continue;
+        if (wantRole) {
+          const r = String(elementRole(el) || '').toLowerCase();
+          const tag = String(el.tagName || '').toLowerCase();
+          const roleOk = r === wantRole
+            || (wantRole === 'textbox' && (tag === 'input' || tag === 'textarea' || el.isContentEditable))
+            || (wantRole === 'searchbox' && tag === 'input' && (el.type === 'search' || el.type === 'text'))
+            || (wantRole === 'link' && tag === 'a')
+            || (wantRole === 'button' && (tag === 'button' || (tag === 'input' && (el.type === 'submit' || el.type === 'button'))));
+          if (!roleOk) continue;
+        }
+        if (wantPlaceholder) {
+          const ph = el.getAttribute && (el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || '');
+          if (!matchText(ph, wantPlaceholder)) continue;
+        }
+        if (wantName) {
+          if (!matchText(elementLabel(el), wantName)) continue;
+        }
+        return el;
+      }
+    }
     if (target.text) {
       const want = String(target.text).trim().toLowerCase();
       if (!lastNodes.length) snapshotTree({ maxChars: 2000 });
@@ -1899,6 +1938,54 @@
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
+  function checkClickActionability(el, cx, cy) {
+    if (!el || !el.isConnected) {
+      return { ok: false, error: 'Target element is detached from DOM' };
+    }
+    const st = window.getComputedStyle(el);
+    if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) {
+      return {
+        ok: false,
+        hidden: true,
+        error: 'Click refused: target ' + shortSelector(el) + ' is hidden (display/visibility/opacity). Pass force=true to override.',
+      };
+    }
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') {
+      return {
+        ok: false,
+        disabled: true,
+        error: 'Click refused: target ' + shortSelector(el) + ' is disabled. Pass force=true to override.',
+      };
+    }
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) {
+      return {
+        ok: false,
+        hidden: true,
+        error: 'Click refused: target ' + shortSelector(el) + ' has zero layout size.',
+      };
+    }
+    const topEl = deepElementFromPoint(currentDoc(), cx, cy);
+    if (topEl && topEl !== el && !el.contains(topEl) && !topEl.contains(el)) {
+      const isAssociatedLabel = (
+        topEl.tagName === 'LABEL'
+        && ((el.id && topEl.htmlFor === el.id) || topEl.contains(el))
+      );
+      if (!isAssociatedLabel) {
+        const blocker = shortSelector(topEl);
+        const blockerText = cleanText(elementLabel(topEl), 60);
+        return {
+          ok: false,
+          intercepted: true,
+          intercepted_by: blocker,
+          intercepted_text: blockerText,
+          error: 'Click intercepted by ' + blocker + (blockerText ? (' ("' + blockerText + '")') : '') + ' — dismiss covering overlay/banner, refresh tree, or pass force=true.',
+        };
+      }
+    }
+    return { ok: true };
+  }
+
   async function clickAction(opts = {}) {
     const blocked = checkHumanPaused('click');
     if (blocked) return blocked;
@@ -1911,6 +1998,10 @@
     const rect = el.getBoundingClientRect();
     const cx = Math.round(rect.left + rect.width / 2);
     const cy = Math.round(rect.top + rect.height / 2);
+    if (!opts.force) {
+      const guard = checkClickActionability(el, cx, cy);
+      if (!guard.ok) return guard;
+    }
     showBanner(opts.gui, 'Click ' + cleanText(label, 26));
     await glideCursorTo(cx, cy, { gui: opts.gui, mode: 'pointer', label: 'Click ' + cleanText(label, 22), ripple: true });
     pulseHighlight(el, opts.gui);
@@ -3066,6 +3157,128 @@
     };
   }
 
+  /** Real-browser Frontend Taste & Visual Finish Gate (inspired by leonxlnx/taste-skill). */
+  function tasteAuditAction(opts = {}) {
+    const base = auditLayoutAction(opts);
+    const maxFindings = Math.max(8, Math.min(80, Number(opts.maxFindings) || 40));
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 840;
+    const findings = Array.isArray(base.findings) ? base.findings.slice() : [];
+    const counts = Object.assign({}, base.counts || {}, {
+      empty_visual_ground: 0,
+      asymmetric_edges: 0,
+      missing_hero_above_fold: 0,
+      section_peek: 0,
+      small_body_font: 0,
+      dead_link: 0,
+    });
+    const pushTaste = (kind, severity, el, detail) => {
+      counts[kind] = (counts[kind] || 0) + 1;
+      if (findings.length < maxFindings) {
+        findings.push({
+          kind,
+          severity,
+          ref: el ? getStableRef(el) : '',
+          element: el ? shortSelector(el) : 'document',
+          detail,
+        });
+      }
+    };
+
+    // 1. Hero above-the-fold check
+    const headings = Array.from(document.querySelectorAll('h1, [role="heading"][aria-level="1"]'));
+    let heroVisible = false;
+    for (const h of headings) {
+      const r = h.getBoundingClientRect();
+      const st = window.getComputedStyle(h);
+      if (st && st.display !== 'none' && st.visibility !== 'hidden' && r.width > 20 && r.height > 12 && r.top >= -10 && r.top < vh * 0.85) {
+        heroVisible = true;
+        break;
+      }
+    }
+    if (!heroVisible && (document.body && (document.body.innerText || '').trim().length > 80)) {
+      pushTaste('missing_hero_above_fold', 'medium', null, 'no visible H1 hero heading detected within first viewport (' + vw + 'x' + vh + ')');
+    }
+
+    // 2. Second section heading awkwardly peeking into bottom 12% of desktop hero viewport
+    if (vw >= 1024 && vh >= 720) {
+      const sections = Array.from(document.querySelectorAll('section, main > div')).slice(0, 12);
+      for (let i = 1; i < sections.length; i += 1) {
+        const sr = sections[i].getBoundingClientRect();
+        if (sr.top > vh * 0.86 && sr.top < vh - 8 && sr.height > 120) {
+          const secH = sections[i].querySelector('h1, h2, h3');
+          if (secH) {
+            const hr = secH.getBoundingClientRect();
+            if (hr.top < vh - 4 && hr.bottom > vh - 40) {
+              pushTaste('section_peek', 'low', secH, 'second section heading peeks into bottom edge of hero viewport (top=' + Math.round(hr.top) + 'px / vh=' + vh + 'px)');
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Empty visual grounds (unloaded images, empty large canvas/svg)
+    const mediaEls = Array.from(document.querySelectorAll('img, canvas, svg')).slice(0, 200);
+    for (const m of mediaEls) {
+      if (m.id && m.id.startsWith('__zbrowser_')) continue;
+      const r = m.getBoundingClientRect();
+      if (r.width < 48 || r.height < 32) continue;
+      const st = window.getComputedStyle(m);
+      if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+      const tag = (m.tagName || '').toUpperCase();
+      if (tag === 'IMG' && (!m.complete || m.naturalWidth === 0)) {
+        pushTaste('empty_visual_ground', 'high', m, 'unloaded or broken visual ground (' + Math.round(r.width) + 'x' + Math.round(r.height) + 'px)');
+      } else if (tag === 'SVG' && m.children.length === 0) {
+        pushTaste('empty_visual_ground', 'medium', m, 'empty SVG container (' + Math.round(r.width) + 'x' + Math.round(r.height) + 'px)');
+      }
+    }
+
+    // 4. Outer content left/right edge balance on wide viewports
+    if (vw >= 1024) {
+      const blocks = Array.from(document.querySelectorAll('main, header, section')).slice(0, 10);
+      for (const blk of blocks) {
+        const r = blk.getBoundingClientRect();
+        if (r.width >= vw * 0.45 && r.width <= vw * 0.96 && r.left >= 8 && r.right <= vw - 8) {
+          const rightGap = vw - r.right;
+          const delta = Math.abs(r.left - rightGap);
+          if (delta > 32) {
+            pushTaste('asymmetric_edges', 'low', blk, 'unbalanced horizontal margins (left=' + Math.round(r.left) + 'px, right=' + Math.round(rightGap) + 'px)');
+          }
+        }
+      }
+    }
+
+    // 5. Body typography floor + dead `#` placeholder links
+    const bodySt = document.body ? window.getComputedStyle(document.body) : null;
+    const bodyPx = bodySt ? parseFloat(bodySt.fontSize) : 16;
+    if (Number.isFinite(bodyPx) && bodyPx > 0 && bodyPx < 13.5) {
+      pushTaste('small_body_font', 'low', document.body, 'body font-size ' + bodyPx + 'px (< 14px readability floor)');
+    }
+    const anchors = Array.from(document.querySelectorAll('a[href="#"]')).slice(0, 20);
+    for (const a of anchors) {
+      const r = a.getBoundingClientRect();
+      if (r.width > 10 && r.height > 10 && !a.getAttribute('onclick') && !a.getAttribute('role')) {
+        pushTaste('dead_link', 'low', a, 'placeholder href="#" link ("' + cleanText(a.innerText || '', 40) + '")');
+      }
+    }
+
+    const totalIssues = Object.values(counts).reduce((acc, n) => acc + n, 0);
+    const highCount = findings.filter((f) => f.severity === 'high').length;
+    return {
+      ok: true,
+      audit: true,
+      audit_mode: 'taste',
+      passed: highCount === 0 && (counts.horizontal_overflow || 0) === 0 && (counts.broken_image || 0) === 0 && (counts.empty_visual_ground || 0) === 0,
+      url: location.href,
+      viewport: { width: vw, height: vh, document_scroll_width: base.viewport ? base.viewport.document_scroll_width : vw },
+      total_issues: totalIssues,
+      high_issues: highCount,
+      counts,
+      findings,
+    };
+  }
+
   function pageHtmlAction(opts = {}) {
     const maxBytes = Math.max(4096, Math.min(1024 * 1024, Number(opts.maxBytes) || 512 * 1024));
     let html = (document.documentElement && document.documentElement.outerHTML) || '';
@@ -3741,13 +3954,14 @@
   }
 
   window.__zbrowser = {
-    __v: 14,
+    __v: 15,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,
     pageHtml: pageHtmlAction,
     inspect: inspectAction,
     auditLayout: auditLayoutAction,
+    tasteAudit: tasteAuditAction,
     click: clickAction,
     clickAt: clickAtAction,
     hover: hoverAction,

@@ -1,5 +1,6 @@
 pub mod algorithms;
 pub mod brain;
+pub mod builtin_skills;
 pub mod compress;
 pub mod okf;
 pub mod research_dossier;
@@ -15,6 +16,7 @@ pub use algorithms::{
     project_scope_for_workspace, relaxed_term_overlap, resolve_git_root, sanitize_memory_text,
     sanitize_memory_text_with_secrets, shingle_jaccard, tokenize_terms,
 };
+pub use builtin_skills::builtin_skills;
 pub use compress::{MarkdownCompressionOutcome, compress_markdown_doc};
 pub use snapshot::{SkillDoc, SnapshotManager, WorkspaceSnapshot, estimate_tokens};
 pub use sqlite::{SqliteDashboardMetrics, SqliteStore};

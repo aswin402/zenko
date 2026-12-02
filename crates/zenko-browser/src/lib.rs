@@ -8,6 +8,7 @@ pub mod backend;
 pub mod bidi;
 pub mod cdp;
 pub mod discovery;
+pub mod flow;
 pub mod har;
 pub mod png_diff;
 pub mod ssrf;
@@ -44,8 +45,10 @@ use zenko_core::{
     ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PRIORITY_ORDER, ZBROWSER_DEFAULT_PROFILE,
     ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS, ZBROWSER_EVAL_JS_STMT_PREFIXES, ZBROWSER_HARD_MAX_CHARS,
     ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT,
-    ZBROWSER_PROFILES_DIR_NAME, ZBROWSER_SENSITIVE_ACTION_KEYWORDS,
-    ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZenkoError, sanitize_untrusted_markup, scrub_secrets,
+    ZBROWSER_PROFILES_DIR_NAME, ZBROWSER_RESOURCE_POLICY_AGENT_DEFAULT_PATTERNS,
+    ZBROWSER_RESOURCE_POLICY_TEXT_ONLY_PATTERNS, ZBROWSER_SENSITIVE_ACTION_KEYWORDS,
+    ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZBROWSER_TASTE_VIEWPORTS, ZenkoError,
+    sanitize_untrusted_markup, scrub_secrets,
 };
 
 #[derive(Debug, Clone)]
@@ -1923,6 +1926,10 @@ impl BrowserManager {
                     .is_some_and(|a| a.backend.prefers_compositor_click())
             }
         };
+        let force_click = target
+            .get("force")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         if prefers_comp {
             let mut inspect_target = target.clone();
             if let Some(obj) = inspect_target.as_object_mut() {
@@ -1937,20 +1944,42 @@ impl BrowserManager {
                 )
                 .await
                 && inspected.get("ok").and_then(Value::as_bool) == Some(true)
-                && inspected.get("occluded").and_then(Value::as_bool) != Some(true)
-                && let Some(rect) = inspected.get("rect")
-                && rect.get("in_viewport").and_then(Value::as_bool) == Some(true)
-                && rect.get("width").and_then(Value::as_f64).unwrap_or(0.0) >= 2.0
-                && rect.get("height").and_then(Value::as_f64).unwrap_or(0.0) >= 2.0
-                && let (Some(cx), Some(cy)) = (
-                    rect.get("center_x").and_then(Value::as_f64),
-                    rect.get("center_y").and_then(Value::as_f64),
-                )
-                && let Ok(res) = self
-                    .click_compositor(cx, cy, button, click_count, workspace)
-                    .await
             {
-                return Ok(res);
+                if !force_click && inspected.get("disabled").and_then(Value::as_bool) == Some(true)
+                {
+                    return Ok(json!({
+                        "ok": false,
+                        "disabled": true,
+                        "error": "Click refused: target element is disabled. Pass force=true to override.",
+                    }));
+                }
+                if !force_click && inspected.get("occluded").and_then(Value::as_bool) == Some(true)
+                {
+                    let blocker = inspected
+                        .get("occluded_by")
+                        .and_then(Value::as_str)
+                        .unwrap_or("covering element");
+                    return Ok(json!({
+                        "ok": false,
+                        "intercepted": true,
+                        "intercepted_by": blocker,
+                        "error": format!("Click intercepted by {blocker} — dismiss covering overlay/banner, refresh tree, or pass force=true."),
+                    }));
+                }
+                if let Some(rect) = inspected.get("rect")
+                    && rect.get("in_viewport").and_then(Value::as_bool) == Some(true)
+                    && rect.get("width").and_then(Value::as_f64).unwrap_or(0.0) >= 2.0
+                    && rect.get("height").and_then(Value::as_f64).unwrap_or(0.0) >= 2.0
+                    && let (Some(cx), Some(cy)) = (
+                        rect.get("center_x").and_then(Value::as_f64),
+                        rect.get("center_y").and_then(Value::as_f64),
+                    )
+                    && let Ok(res) = self
+                        .click_compositor(cx, cy, button, click_count, workspace)
+                        .await
+                {
+                    return Ok(res);
+                }
             }
         }
         if let Some(obj) = target.as_object_mut() {
@@ -2757,6 +2786,172 @@ impl BrowserManager {
         drop(guard);
         self.touch_activity();
         Ok(self.scrub_json_value(res))
+    }
+
+    /// Applies a live `flashbrowse`-style resource load policy (`agent_default`, `text_only`,
+    /// or `full_render`) by updating active browser route rules cleanly without restarting.
+    pub async fn apply_resource_policy(
+        &self,
+        raw_policy: &str,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        let norm = raw_policy.trim().to_ascii_lowercase().replace('-', "_");
+        let (canonical, patterns): (&str, &[&str]) = match norm.as_str() {
+            "full_render" | "full" => ("full_render", &[]),
+            "text_only" | "text" => ("text_only", ZBROWSER_RESOURCE_POLICY_TEXT_ONLY_PATTERNS),
+            "agent_default" | "default" => {
+                ("agent_default", ZBROWSER_RESOURCE_POLICY_AGENT_DEFAULT_PATTERNS)
+            }
+            other => {
+                return Err(ZenkoError::Tool(format!(
+                    "unknown resource_policy `{other}` (valid: agent_default, text_only, full_render)"
+                )));
+            }
+        };
+        let _ = self.route("clear", None, 200, None, None, workspace).await?;
+        for pat in patterns {
+            let _ = self
+                .route("block", Some(pat), 200, None, None, workspace)
+                .await?;
+        }
+        Ok(json!({
+            "ok": true,
+            "resource_policy": canonical,
+            "blocked_patterns_count": patterns.len(),
+        }))
+    }
+
+    /// Runs the Frontend Taste & Visual Finish Gate across all 4 declarative responsive
+    /// breakpoints (`1440x900`, `1024x768`, `768x1024`, `390x844`) and restores the viewport.
+    pub async fn taste_audit_responsive(
+        &self,
+        max_findings: usize,
+        min_normal: f64,
+        min_large: f64,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        let mut reports: Vec<Value> = Vec::with_capacity(ZBROWSER_TASTE_VIEWPORTS.len());
+        let mut all_passed = true;
+        let mut total_issues = 0u64;
+        let mut total_high = 0u64;
+
+        for &(label, width, height) in ZBROWSER_TASTE_VIEWPORTS {
+            let spec = BrowserEmulateSpec {
+                device: None,
+                viewport_width: Some(width),
+                viewport_height: Some(height),
+                device_scale_factor: Some(match width <= 480 {
+                    true => 2.0,
+                    false => 1.0,
+                }),
+                mobile: Some(width <= 480),
+                timezone: None,
+                locale: None,
+                latitude: None,
+                longitude: None,
+                accuracy: None,
+                color_scheme: None,
+                reduced_motion: None,
+                reset: false,
+            };
+            let _ = self.emulate(&spec, workspace).await?;
+            tokio::time::sleep(Duration::from_millis(180)).await;
+            let audit = self
+                .call_bridge_method(
+                    "tasteAudit",
+                    json!({
+                        "maxFindings": max_findings,
+                        "minContrastNormal": min_normal,
+                        "minContrastLarge": min_large,
+                    }),
+                    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                    workspace,
+                )
+                .await?;
+            let passed = audit.get("passed").and_then(Value::as_bool).unwrap_or(false);
+            let issues = audit.get("total_issues").and_then(Value::as_u64).unwrap_or(0);
+            let high = audit.get("high_issues").and_then(Value::as_u64).unwrap_or(0);
+            if !passed {
+                all_passed = false;
+            }
+            total_issues += issues;
+            total_high += high;
+            reports.push(json!({
+                "breakpoint": label,
+                "width": width,
+                "height": height,
+                "passed": passed,
+                "total_issues": issues,
+                "high_issues": high,
+                "counts": audit.get("counts").cloned().unwrap_or(Value::Null),
+                "findings": audit.get("findings").cloned().unwrap_or_else(|| json!([])),
+            }));
+        }
+
+        let reset_spec = BrowserEmulateSpec {
+            device: None,
+            viewport_width: None,
+            viewport_height: None,
+            device_scale_factor: None,
+            mobile: None,
+            timezone: None,
+            locale: None,
+            latitude: None,
+            longitude: None,
+            accuracy: None,
+            color_scheme: None,
+            reduced_motion: None,
+            reset: true,
+        };
+        let _ = self.emulate(&reset_spec, workspace).await;
+
+        Ok(json!({
+            "ok": true,
+            "audit": true,
+            "audit_mode": "taste_responsive",
+            "passed": all_passed,
+            "total_issues": total_issues,
+            "high_issues": total_high,
+            "viewports": reports,
+        }))
+    }
+
+    /// Discovers candidate first-party API endpoints from the browser's captured network ring.
+    pub async fn discover_flows(
+        &self,
+        filter: &str,
+        limit: u64,
+        workspace: Option<&str>,
+    ) -> Result<(String, Vec<flow::DiscoveredApiEndpoint>)> {
+        let net = self
+            .call_bridge_method(
+                "network",
+                json!({"limit": limit.max(60), "filter": filter, "clear": false}),
+                ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                workspace,
+            )
+            .await?;
+        let info = self
+            .call_bridge_method("info", json!({}), 8, workspace)
+            .await
+            .unwrap_or(Value::Null);
+        let page_url = info
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let entries = net
+            .get("entries")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let discovered = flow::discover_api_flows(&page_url, &entries, filter);
+        Ok((page_url, discovered))
+    }
+
+    /// Scrubs active Vault secrets from external response payloads (e.g. direct-HTTP flow replay).
+    pub fn scrub_text(&self, raw: &str) -> String {
+        self.scrub_output(raw)
     }
 
     pub async fn frames(

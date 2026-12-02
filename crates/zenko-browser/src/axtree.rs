@@ -66,7 +66,17 @@ pub fn compress_ax_tree(
     let mut child_ids: HashSet<&str> = HashSet::new();
     for node in nodes {
         if let Some(id) = node.get("nodeId").and_then(Value::as_str) {
-            by_id.insert(id, node);
+            // Chromium can emit duplicate `nodeId`s for `InlineTextBox` layout noise;
+            // never overwrite an existing semantic node with an ignored/noise duplicate.
+            let role = ax_str(node, "role");
+            let ignored = node
+                .get("ignored")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let is_layout_noise = ignored || ZBROWSER_AXTREE_NOISE_ROLES.contains(&role.as_str());
+            if !by_id.contains_key(id) || !is_layout_noise {
+                by_id.insert(id, node);
+            }
         }
         if let Some(kids) = node.get("childIds").and_then(Value::as_array) {
             for k in kids.iter().filter_map(Value::as_str) {
@@ -110,7 +120,10 @@ pub fn compress_ax_tree(
 
             let is_noise =
                 ignored || role.is_empty() || ZBROWSER_AXTREE_NOISE_ROLES.contains(&role.as_str());
-            let is_dup_text = role == "StaticText" && !name.is_empty() && name == parent_name;
+            // Retain every distinct visible text value at least once; only drop child `StaticText`
+            // when the parent accessible name already carries the exact text.
+            let is_dup_text =
+                role == "StaticText" && !name.is_empty() && parent_name.contains(name.as_str());
             let next_depth = match is_noise {
                 true => depth,
                 false => depth + 1,
@@ -139,6 +152,18 @@ pub fn compress_ax_tree(
                             }
                             "selected" if pval == Some(&Value::Bool(true)) => {
                                 flags.push("(selected)".into());
+                            }
+                            "required" if pval == Some(&Value::Bool(true)) => {
+                                flags.push("(required)".into());
+                            }
+                            "readonly" if pval == Some(&Value::Bool(true)) => {
+                                flags.push("(readonly)".into());
+                            }
+                            "focused" if pval == Some(&Value::Bool(true)) => {
+                                flags.push("(focused)".into());
+                            }
+                            "invalid" if pval == Some(&Value::String("true".into())) || pval == Some(&Value::Bool(true)) => {
+                                flags.push("(invalid)".into());
                             }
                             "level" => {
                                 if let Some(lvl) = pval.and_then(Value::as_u64) {
@@ -323,18 +348,21 @@ mod tests {
     #[test]
     fn compress_ax_tree_prunes_ignored_and_deduplicates_child_static_text() {
         let nodes = vec![
-            json!({"nodeId": "1", "role": {"value": "RootWebArea"}, "name": {"value": "Demo"}, "childIds": ["2", "3", "5"]}),
+            json!({"nodeId": "1", "role": {"value": "RootWebArea"}, "name": {"value": "Demo"}, "childIds": ["2", "3", "5", "6"]}),
             json!({"nodeId": "2", "ignored": true, "role": {"value": "generic"}, "childIds": []}),
             json!({"nodeId": "3", "role": {"value": "button"}, "name": {"value": "Submit Order"}, "childIds": ["4"]}),
+            json!({"nodeId": "3", "ignored": true, "role": {"value": "InlineTextBox"}, "name": {"value": "dup noise"}, "childIds": []}),
             json!({"nodeId": "4", "role": {"value": "StaticText"}, "name": {"value": "Submit Order"}, "childIds": []}),
             json!({"nodeId": "5", "role": {"value": "checkbox"}, "name": {"value": "Accept"}, "properties": [{"name": "checked", "value": {"value": "true"}}], "childIds": []}),
+            json!({"nodeId": "6", "role": {"value": "textbox"}, "name": {"value": "Email"}, "properties": [{"name": "required", "value": {"value": true}}, {"name": "invalid", "value": {"value": "true"}}], "childIds": []}),
         ];
         let res = compress_ax_tree(&nodes, "https://example.com", "Demo", "", "", 4000);
         let text = res["text"].as_str().unwrap_or("");
         assert!(text.contains("button \"Submit Order\""));
         assert!(!text.contains("StaticText \"Submit Order\""));
         assert!(text.contains("checkbox \"Accept\" (checked)"));
-        assert_eq!(res["raw_nodes"], 5);
+        assert!(text.contains("textbox \"Email\" (required) (invalid)"));
+        assert_eq!(res["raw_nodes"], 7);
     }
 
     #[test]

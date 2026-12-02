@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.92] - 2026-12-02
+
+Integrated the highest-value native browser capabilities and compiled-in skills inspired by `vercel-labs/agent-browser`, `nhrbuilds/flashbrowse`, `browser-act/skills`, and `leonxlnx/taste-skill` directly into pure Rust (zero Node.js / zero Python at runtime, zero `.unwrap()` in production paths).
+
+### Added
+- **Native API Flow Discovery & Direct-HTTP Replay (`crates/zenko-browser/src/{flow,lib}.rs`, `crates/zenko-tools/src/browser_tool.rs`, `crates/zenko-core/src/{constants,types}.rs`):**
+  - Added `zbrowser(action="flow", flow_op="discover"|"save"|"list"|"replay")` powered by pure-Rust `zenko-browser::flow`.
+  - Automatically filters telemetry/analytics beacons & static assets, classifies and strips all credential/tracing headers (`Authorization`, `*token*`, `*csrf*`, `Cookie`, `traceparent`, etc. — zero secrets saved to disk), parameterizes query strings into `{{param}}` slots saved under jailed `hub:artifacts/flows/<slug>.json`, and replays saved flows over SSRF-safe `rustls` direct HTTP at `0 MB` browser RAM (with optional in-memory `use_cookies=true` matching-origin cookie forwarding).
+- **Strict Click Actionability & Occlusion Guard + Semantic Locators (`crates/zenko-browser/src/{bridge.js,lib.rs}`, `crates/zenko-tools/src/browser_tool.rs`):**
+  - Upgraded `bridge.js` to v15 (`ZBROWSER_BRIDGE_VERSION = 15`): clicks now verify visibility, enabled state, and Shadow-DOM-piercing `deepElementFromPoint` occlusion before firing — refusing occluded/hidden/disabled clicks with exact blocker diagnostics (`Click intercepted by <selector>`) instead of reporting false success (with explicit `force=true` override).
+  - Added semantic locator targeting (`role`, `name`, `placeholder`, `exact`) across `click`, `hover`, `type`, `select`, and `inspect`.
+- **4-Breakpoint Frontend Taste & Visual Finish Gate (`crates/zenko-browser/src/{bridge.js,lib.rs}`, `crates/zenko-tools/src/browser_tool.rs`):**
+  - Added `zbrowser(action="inspect", audit=true, audit_mode="taste"|"taste_responsive")` checking empty visual grounds (broken `<img>`, empty `<svg>`), left/right content-edge symmetry, hero above-the-fold presence, awkward second-section heading peek, body typography floor, dead `#` links, horizontal overflow, and WCAG 2.1 AA contrast across `1440x900`, `1024x768`, `768x1024`, and `390x844` viewports (auto-restoring the viewport afterwards).
+- **Live `ResourcePolicy` & Enhanced AXTree Compression (`crates/zenko-browser/src/{axtree,lib}.rs`, `crates/zenko-tools/src/browser_tool.rs`):**
+  - Added live `zbrowser(action="emulate", resource_policy="agent_default"|"text_only"|"full_render")` network diets for ultra-low-RAM browsing vs faithful screenshot/visual auditing.
+  - Hardened `compress_ax_tree` against duplicate Chromium `InlineTextBox` nodeIds, preserved distinct visible `StaticText` copy, and added `(required)`, `(readonly)`, `(focused)`, and `(invalid)` AX state badges.
+- **4 Compiled-In Native Zenko Skills (`crates/zenko-memory/src/{builtin_skills,snapshot,lib}.rs`, `crates/zenko-core/src/types.rs`, `webui/src/lib/types.ts`):**
+  - Added `SkillAuthor::Builtin` and embedded `frontend-taste`, `web-skill-forge`, `browser-automation-core`, and `browser-qa-dogfood` directly into Zenko (`0ms` load, auto-surfaced in `<available_skills>`, `skill_view`, CLI, and WebUI; cleanly overridable by local skills in `~/.zenko/skills/` or `.zenko/skills/`).
+
 ## [0.0.91] - 2026-12-02
 
 Fixed the remaining search-routing, research-persistence, batch-error, and event-hygiene bugs caught in live session testing (`01M8V7RRG6QWSW0AP1W2EEMEYV`).

@@ -4178,6 +4178,7 @@ pub enum BrowserAction {
     Cdp,
     PageAgent,
     DevTools,
+    Flow,
     Close,
 }
 
@@ -4226,6 +4227,7 @@ impl BrowserAction {
             Self::Cdp => "cdp",
             Self::PageAgent => "page_agent",
             Self::DevTools => "devtools",
+            Self::Flow => "flow",
             Self::Close => "close",
         }
     }
@@ -4274,6 +4276,7 @@ impl BrowserAction {
             "cdp" | "raw_cdp" => Some(Self::Cdp),
             "page_agent" | "pageagent" | "observe" => Some(Self::PageAgent),
             "devtools" | "inspector" | "debug_tools" => Some(Self::DevTools),
+            "flow" | "api_flow" | "flows" => Some(Self::Flow),
             "close" | "stop" | "shutdown" => Some(Self::Close),
             _ => None,
         }
@@ -4558,6 +4561,7 @@ pub enum SkillAuthor {
     User,
     Agent,
     Dream,
+    Builtin,
 }
 
 impl SkillAuthor {
@@ -4566,6 +4570,7 @@ impl SkillAuthor {
             Self::User => "user",
             Self::Agent => "agent",
             Self::Dream => "dream",
+            Self::Builtin => "builtin",
         }
     }
 
@@ -4573,6 +4578,7 @@ impl SkillAuthor {
         match s.trim().to_ascii_lowercase().as_str() {
             "agent" => Self::Agent,
             "dream" => Self::Dream,
+            "builtin" | "system" => Self::Builtin,
             _ => Self::User,
         }
     }

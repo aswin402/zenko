@@ -489,10 +489,14 @@ impl SnapshotManager {
         }
     }
 
-    /// Discovers flat (`<slug>.md`) and directory-based (`<slug>/SKILL.md` + subfiles) skills
-    /// across `~/.zenko/skills/` and workspace skill folders (workspace overrides global by slug).
+    /// Discovers compiled-in built-in skills plus flat (`<slug>.md`) and directory-based
+    /// (`<slug>/SKILL.md` + subfiles) skills across `~/.zenko/skills/` and workspace skill folders
+    /// (global overrides built-ins, and workspace overrides global by slug).
     pub fn list_skills(&self) -> Result<Vec<SkillDoc>> {
         let mut by_slug: BTreeMap<String, SkillDoc> = BTreeMap::new();
+        for skill in crate::builtin_skills::builtin_skills() {
+            by_slug.insert(skill.slug.to_ascii_lowercase(), skill);
+        }
         let ws = self.workspace_dir();
         let mut dirs: Vec<PathBuf> = vec![self.skills_dir()];
         for rel in WORKSPACE_SKILL_DIRS {

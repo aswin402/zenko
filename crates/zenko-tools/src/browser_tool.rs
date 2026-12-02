@@ -2,25 +2,32 @@
 //! Rust CDP browser controller with Dehydrated Semantic Trees, differential `ui_diff`,
 //! Prune4Web filtering, batch `fill_form`, network/console ring buffers, and Set-of-Mark screenshots.
 
+use crate::web::{build_ssrf_safe_http_client, verify_url_safe};
 use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
+use zenko_browser::flow::{
+    list_saved_flows, load_saved_flow, render_flow_url, save_flow_to_hub,
+};
 use zenko_browser::{BrowserManager, clamp_browser_chars};
 use zenko_core::{
     BrowserAction, BrowserBackendKind, BrowserDisplayMode, BrowserEmulateSpec,
-    HUB_SUBDIR_ARTIFACTS, HUB_SUBDIR_ARTIFACTS_TRACES, HUB_SUBDIR_MEDIA_IMAGES, ResourceLockKey,
-    Result, RiskLevel, TOOL_ZBROWSER, Tool, ToolAvailabilityContext, ToolConcurrency, ToolContext,
-    ToolExposure, ToolOutput, ToolSet, ToolSpec, WebExtractFormat, ZBROWSER_ALL_ACTIONS,
-    ZBROWSER_AUDIT_MAX_FINDINGS, ZBROWSER_BACKENDS, ZBROWSER_COLOR_SCHEMES, ZBROWSER_COOKIE_OPS,
+    DEFAULT_WEB_FETCH_USER_AGENT, HUB_SUBDIR_ARTIFACTS, HUB_SUBDIR_ARTIFACTS_TRACES,
+    HUB_SUBDIR_MEDIA_IMAGES, ResourceLockKey, Result, RiskLevel, TOOL_ZBROWSER, Tool,
+    ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet,
+    ToolSpec, WebExtractFormat, ZBROWSER_ALL_ACTIONS, ZBROWSER_AUDIT_MAX_FINDINGS,
+    ZBROWSER_AUDIT_MODES, ZBROWSER_BACKENDS, ZBROWSER_COLOR_SCHEMES, ZBROWSER_COOKIE_OPS,
     ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DIALOG_OPS, ZBROWSER_DIFF_OPS,
-    ZBROWSER_DISPLAY_MODES, ZBROWSER_EMULATE_DEVICES, ZBROWSER_FRAME_OPS, ZBROWSER_MOUSE_BUTTONS,
-    ZBROWSER_PAGE_AGENT_OPS, ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE, ZBROWSER_ROUTE_OPS,
-    ZBROWSER_SCROLL_DIRECTIONS, ZBROWSER_STATE_OPS,
+    ZBROWSER_DISPLAY_MODES, ZBROWSER_EMULATE_DEVICES, ZBROWSER_FLOW_OPS, ZBROWSER_FRAME_OPS,
+    ZBROWSER_MOUSE_BUTTONS, ZBROWSER_PAGE_AGENT_OPS, ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE,
+    ZBROWSER_RESOURCE_POLICIES, ZBROWSER_ROUTE_OPS, ZBROWSER_SCROLL_DIRECTIONS, ZBROWSER_STATE_OPS,
     ZBROWSER_VISION_MAX_IMAGE_BYTES, ZBROWSER_WAIT_MS_MAX, ZBROWSER_WAIT_MS_MIN,
     ZBROWSER_WCAG_AA_LARGE_RATIO, ZBROWSER_WCAG_AA_NORMAL_RATIO, ZCRAWL_EXTRACT_FORMATS,
     ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS, ZCRAWL_VIRTUAL_SCROLL_MAX_STEPS, ZenkoError,
+    sanitize_untrusted_markup,
 };
 
 pub struct ZBrowserTool {
@@ -86,8 +93,11 @@ impl Tool for ZBrowserTool {
             ("button", json!({ "type": "string", "enum": ZBROWSER_MOUSE_BUTTONS })),
             ("double_click", b.clone()),
             ("compositor", b.clone()),
+            ("force", json!({ "type": "boolean", "description": "Override strict click actionability/occlusion guard." })),
             ("text", s.clone()),
             ("label", s.clone()),
+            ("placeholder", json!({ "type": "string", "description": "Semantic locator: match input placeholder." })),
+            ("exact", json!({ "type": "boolean", "description": "Exact semantic locator text/name match." })),
             ("value", s.clone()),
             ("fields", json!({ "type": "array", "items": { "type": "object" }, "description": "Form fields for fill_form." })),
             ("file_paths", json!({ "type": "array", "items": { "type": "string" }, "description": "Jailed files for upload_file." })),
@@ -111,6 +121,11 @@ impl Tool for ZBrowserTool {
             ("visual", b.clone()),
             ("tolerance", i.clone()),
             ("audit", b.clone()),
+            ("audit_mode", json!({ "type": "string", "enum": ZBROWSER_AUDIT_MODES, "description": "layout | taste | taste_responsive (4-breakpoint visual finish gate)." })),
+            ("resource_policy", json!({ "type": "string", "enum": ZBROWSER_RESOURCE_POLICIES, "description": "Live network diet: agent_default | text_only | full_render." })),
+            ("flow_op", json!({ "type": "string", "enum": ZBROWSER_FLOW_OPS, "description": "API flow op: discover | save | list | replay." })),
+            ("params", json!({ "type": "object", "description": "Query param overrides for `flow(flow_op=\"replay\")`." })),
+            ("use_cookies", json!({ "type": "boolean", "description": "Attach live matching-origin browser cookies in-memory during flow replay." })),
             ("virtual_scroll", b.clone()),
             ("device", json!({ "type": "string", "enum": ZBROWSER_EMULATE_DEVICES })),
             ("device_scale_factor", n.clone()),
@@ -158,7 +173,7 @@ impl Tool for ZBrowserTool {
         }
         ToolSpec {
             name: TOOL_ZBROWSER.into(),
-            description: "Native multi-engine agent browser (`webkit` Zenko Browser -> `firefox` BiDi -> Chromium CDP; `headless`|`gui`|`attach`, auto-hibernates to 0 MB). Supports self-healing `@eN`/`axN` refs, native `HttpOnly` cookies & `state`, compositor click/drag_drop, `wait_for(wait_ms=...)`, `inspect(audit=true)`, `diff(visual=true)`, `emulate`, `frame`, `route`, `dialog`, `downloads`, HAR `network`, `screenshot`, `pdf`, `show`/`hide`.".into(),
+            description: "Native multi-engine agent browser (`webkit` Zenko Browser -> `firefox` BiDi -> Chromium CDP; `headless`|`gui`|`attach`, auto-hibernates to 0 MB). Supports self-healing `@eN`/`axN` refs, semantic locators (`role`/`name`/`placeholder`), strict click occlusion guard (`force` override), native API `flow` discovery & direct-HTTP replay, live `resource_policy` (`text_only`/`agent_default`/`full_render`), `inspect(audit=true, audit_mode=\"taste_responsive\")` 4-breakpoint visual finish gate, native `HttpOnly` cookies & `state`, compositor click/drag_drop, `diff(visual=true)`, `emulate`, `frame`, `route`, `dialog`, `downloads`, HAR `network`, `screenshot`, `pdf`, `show`/`hide`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": Value::Object(props),
@@ -534,21 +549,57 @@ impl ZBrowserTool {
                 Ok(out)
             }
             BrowserAction::Inspect => {
-                if args.get("audit").and_then(Value::as_bool).unwrap_or(false) {
-                    let payload = json!({
-                        "maxFindings": ZBROWSER_AUDIT_MAX_FINDINGS,
-                        "minContrastNormal": ZBROWSER_WCAG_AA_NORMAL_RATIO,
-                        "minContrastLarge": ZBROWSER_WCAG_AA_LARGE_RATIO,
-                    });
-                    let val = self
-                        .manager
-                        .call_bridge_method(
-                            "auditLayout",
-                            payload,
-                            ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
-                            ws,
-                        )
-                        .await?;
+                let audit_mode = args
+                    .get("audit_mode")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty());
+                if args.get("audit").and_then(Value::as_bool).unwrap_or(false)
+                    || audit_mode.is_some()
+                {
+                    let mode = audit_mode.as_deref().unwrap_or("layout");
+                    let val = match mode {
+                        "taste_responsive" | "responsive" => {
+                            self.manager
+                                .taste_audit_responsive(
+                                    ZBROWSER_AUDIT_MAX_FINDINGS,
+                                    ZBROWSER_WCAG_AA_NORMAL_RATIO,
+                                    ZBROWSER_WCAG_AA_LARGE_RATIO,
+                                    ws,
+                                )
+                                .await?
+                        }
+                        "taste" => {
+                            let payload = json!({
+                                "maxFindings": ZBROWSER_AUDIT_MAX_FINDINGS,
+                                "minContrastNormal": ZBROWSER_WCAG_AA_NORMAL_RATIO,
+                                "minContrastLarge": ZBROWSER_WCAG_AA_LARGE_RATIO,
+                            });
+                            self.manager
+                                .call_bridge_method(
+                                    "tasteAudit",
+                                    payload,
+                                    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                                    ws,
+                                )
+                                .await?
+                        }
+                        _ => {
+                            let payload = json!({
+                                "maxFindings": ZBROWSER_AUDIT_MAX_FINDINGS,
+                                "minContrastNormal": ZBROWSER_WCAG_AA_NORMAL_RATIO,
+                                "minContrastLarge": ZBROWSER_WCAG_AA_LARGE_RATIO,
+                            });
+                            self.manager
+                                .call_bridge_method(
+                                    "auditLayout",
+                                    payload,
+                                    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                                    ws,
+                                )
+                                .await?
+                        }
+                    };
                     let mut rendered =
                         serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
                     if rendered.len() > max_chars {
@@ -564,6 +615,10 @@ impl ZBrowserTool {
                     "ref": args.get("ref").and_then(Value::as_str),
                     "index": args.get("index").and_then(Value::as_u64),
                     "selector": args.get("selector").and_then(Value::as_str),
+                    "role": args.get("role").and_then(Value::as_str),
+                    "name": args.get("name").and_then(Value::as_str),
+                    "placeholder": args.get("placeholder").and_then(Value::as_str),
+                    "exact": args.get("exact").and_then(Value::as_bool).unwrap_or(false),
                     "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
                 });
                 let val = self
@@ -714,6 +769,11 @@ impl ZBrowserTool {
                             "ref": args.get("ref").and_then(Value::as_str),
                             "index": args.get("index").and_then(Value::as_u64),
                             "selector": args.get("selector").and_then(Value::as_str),
+                            "role": args.get("role").and_then(Value::as_str),
+                            "name": args.get("name").and_then(Value::as_str),
+                            "placeholder": args.get("placeholder").and_then(Value::as_str),
+                            "exact": args.get("exact").and_then(Value::as_bool).unwrap_or(false),
+                            "force": args.get("force").and_then(Value::as_bool).unwrap_or(false),
                             "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
                         });
                         self.manager
@@ -728,6 +788,10 @@ impl ZBrowserTool {
                     "ref": args.get("ref").and_then(Value::as_str),
                     "index": args.get("index").and_then(Value::as_u64),
                     "selector": args.get("selector").and_then(Value::as_str),
+                    "role": args.get("role").and_then(Value::as_str),
+                    "name": args.get("name").and_then(Value::as_str),
+                    "placeholder": args.get("placeholder").and_then(Value::as_str),
+                    "exact": args.get("exact").and_then(Value::as_bool).unwrap_or(false),
                     "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
                 });
                 let val = self
@@ -798,6 +862,10 @@ impl ZBrowserTool {
                     "ref": args.get("ref").and_then(Value::as_str),
                     "index": args.get("index").and_then(Value::as_u64),
                     "selector": args.get("selector").and_then(Value::as_str),
+                    "role": args.get("role").and_then(Value::as_str),
+                    "name": args.get("name").and_then(Value::as_str),
+                    "placeholder": args.get("placeholder").and_then(Value::as_str),
+                    "exact": args.get("exact").and_then(Value::as_bool).unwrap_or(false),
                     "label": args.get("label").and_then(Value::as_str),
                     "text": text,
                     "clear": args.get("clear").and_then(Value::as_bool).unwrap_or(true),
@@ -834,6 +902,9 @@ impl ZBrowserTool {
                     "ref": args.get("ref").and_then(Value::as_str),
                     "index": args.get("index").and_then(Value::as_u64),
                     "selector": args.get("selector").and_then(Value::as_str),
+                    "role": args.get("role").and_then(Value::as_str),
+                    "name": args.get("name").and_then(Value::as_str),
+                    "exact": args.get("exact").and_then(Value::as_bool).unwrap_or(false),
                     "value": args.get("value").and_then(Value::as_str),
                     "label": args.get("label").and_then(Value::as_str),
                 });
@@ -1098,6 +1169,11 @@ impl ZBrowserTool {
                 Ok(out)
             }
             BrowserAction::Emulate => {
+                let resource_policy = args
+                    .get("resource_policy")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let spec = BrowserEmulateSpec {
                     device: args.get("device").and_then(Value::as_str).map(String::from),
                     viewport_width: args.get("viewport_width").and_then(Value::as_u64).map(|v| v as u32),
@@ -1113,7 +1189,13 @@ impl ZBrowserTool {
                     reduced_motion: args.get("reduced_motion").and_then(Value::as_bool),
                     reset: args.get("reset").and_then(Value::as_bool).unwrap_or(false),
                 };
-                let val = self.manager.emulate(&spec, ws).await?;
+                let mut val = self.manager.emulate(&spec, ws).await?;
+                if let Some(rp) = resource_policy {
+                    let pol_res = self.manager.apply_resource_policy(rp, ws).await?;
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("resource_policy".into(), pol_res);
+                    }
+                }
                 let rendered = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
                 let mut out = ToolOutput::ok(format!("Emulation updated:\n{rendered}"));
                 out.metadata = Some(val);
@@ -1438,6 +1520,222 @@ impl ZBrowserTool {
                 let mut out = ToolOutput::ok(format!("DevTools ({op}):\n{rendered}"));
                 out.metadata = Some(val);
                 Ok(out)
+            }
+            BrowserAction::Flow => {
+                let op = args
+                    .get("flow_op")
+                    .or_else(|| args.get("op"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("discover")
+                    .trim()
+                    .to_ascii_lowercase();
+                match op.as_str() {
+                    "list" => {
+                        let flows = list_saved_flows(&ctx.hub_dir)?;
+                        if flows.is_empty() {
+                            return Ok(ToolOutput::ok(
+                                "Saved API Flows (0): none yet. Browse a page and run `zbrowser(action=\"flow\", flow_op=\"discover\")` then `flow_op=\"save\"`.",
+                            ));
+                        }
+                        let lines: Vec<String> = flows
+                            .iter()
+                            .map(|f| {
+                                let pnames: Vec<&str> =
+                                    f.params.iter().map(|p| p.name.as_str()).collect();
+                                format!(
+                                    "- `{}`: {} {} (params=[{}])",
+                                    f.name,
+                                    f.method,
+                                    f.url_template,
+                                    pnames.join(", ")
+                                )
+                            })
+                            .collect();
+                        let mut out = ToolOutput::ok(format!(
+                            "Saved API Flows ({}):\n{}",
+                            flows.len(),
+                            lines.join("\n")
+                        ));
+                        out.metadata = serde_json::to_value(&flows).ok();
+                        Ok(out)
+                    }
+                    "save" => {
+                        let name = args
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                ZenkoError::Tool("`flow(flow_op=\"save\")` requires `name`".into())
+                            })?;
+                        let filter = args
+                            .get("pattern")
+                            .or_else(|| args.get("url"))
+                            .or_else(|| args.get("query"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let (page_url, candidates) =
+                            self.manager.discover_flows(filter, 80, ws).await?;
+                        let chosen = candidates.first().ok_or_else(|| {
+                            ZenkoError::Tool(format!(
+                                "No captured first-party API endpoints matched `{filter}`. Interact with the page first, then run `flow(flow_op=\"discover\")`."
+                            ))
+                        })?;
+                        let (saved, hub_path) = save_flow_to_hub(
+                            &ctx.hub_dir,
+                            name,
+                            &page_url,
+                            chosen,
+                            &BTreeMap::new(),
+                        )?;
+                        let pnames: Vec<&str> =
+                            saved.params.iter().map(|p| p.name.as_str()).collect();
+                        let mut out = ToolOutput::ok(format!(
+                            "Saved API flow `{}` -> `{hub_path}`\n{} {}\nParams: [{}]\nReplay directly at 0 MB browser RAM via `zbrowser(action=\"flow\", flow_op=\"replay\", name=\"{}\", params={{...}})`.",
+                            saved.name,
+                            saved.method,
+                            saved.url_template,
+                            pnames.join(", "),
+                            saved.name
+                        ));
+                        out.metadata = serde_json::to_value(&saved).ok();
+                        Ok(out)
+                    }
+                    "replay" => {
+                        let name = args
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                ZenkoError::Tool("`flow(flow_op=\"replay\")` requires `name`".into())
+                            })?;
+                        let saved = load_saved_flow(&ctx.hub_dir, name)?;
+                        let mut overrides: BTreeMap<String, String> = BTreeMap::new();
+                        if let Some(obj) = args.get("params").and_then(Value::as_object) {
+                            for (k, v) in obj {
+                                let sval = match v {
+                                    Value::String(s) => s.clone(),
+                                    Value::Number(n) => n.to_string(),
+                                    Value::Bool(b) => b.to_string(),
+                                    other => other.to_string(),
+                                };
+                                overrides.insert(k.clone(), sval);
+                            }
+                        }
+                        let final_url =
+                            render_flow_url(&saved.url_template, &saved.params, &overrides);
+                        verify_url_safe(&final_url).await?;
+                        let client = build_ssrf_safe_http_client()?;
+                        let method = reqwest::Method::from_bytes(saved.method.as_bytes())
+                            .unwrap_or(reqwest::Method::GET);
+                        let mut req = client
+                            .request(method, &final_url)
+                            .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT);
+                        for (hk, hv) in &saved.headers {
+                            req = req.header(hk.as_str(), hv.as_str());
+                        }
+                        if args
+                            .get("use_cookies")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                            && let Some(cookie_hdr) =
+                                self.manager.cookies_header_for_url(&final_url).await
+                        {
+                            req = req.header("Cookie", cookie_hdr);
+                        }
+                        if let Some(body) = args.get("body").and_then(Value::as_str) {
+                            req = req.body(body.to_string());
+                        }
+                        let t0 = std::time::Instant::now();
+                        let resp = req
+                            .send()
+                            .await
+                            .map_err(|e| ZenkoError::Tool(format!("flow replay failed: {e}")))?;
+                        let status = resp.status().as_u16();
+                        let elapsed_ms = t0.elapsed().as_millis() as u64;
+                        let bytes = resp
+                            .bytes()
+                            .await
+                            .map_err(|e| ZenkoError::Tool(format!("flow replay read failed: {e}")))?;
+                        let raw_text = String::from_utf8_lossy(&bytes);
+                        let cleaned =
+                            self.manager.scrub_text(&sanitize_untrusted_markup(&raw_text));
+                        let mut body_out = match serde_json::from_str::<Value>(&cleaned) {
+                            Ok(v) => serde_json::to_string_pretty(&v).unwrap_or(cleaned),
+                            Err(_) => cleaned,
+                        };
+                        if body_out.len() > max_chars {
+                            let cut = body_out.floor_char_boundary(max_chars.saturating_sub(24));
+                            body_out.truncate(cut);
+                            body_out.push_str("\n…[truncated at max_chars]");
+                        }
+                        let msg = format!(
+                            "Flow `{}` replay ({} {} -> HTTP {} in {}ms, direct HTTP):\n\n{body_out}",
+                            saved.name, saved.method, final_url, status, elapsed_ms
+                        );
+                        let mut out = match status >= 400 {
+                            true => ToolOutput::err(msg),
+                            false => ToolOutput::ok(msg),
+                        };
+                        out.metadata = Some(json!({
+                            "flow": saved.name,
+                            "method": saved.method,
+                            "url": final_url,
+                            "status": status,
+                            "elapsed_ms": elapsed_ms,
+                        }));
+                        Ok(out)
+                    }
+                    _ => {
+                        let filter = args
+                            .get("pattern")
+                            .or_else(|| args.get("query"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(60);
+                        let (page_url, candidates) =
+                            self.manager.discover_flows(filter, limit, ws).await?;
+                        if candidates.is_empty() {
+                            return Ok(ToolOutput::ok(format!(
+                                "API Flow Discover (page={page_url}): 0 first-party API endpoints captured yet. Interact with the page (search/paginate/click) so XHR/fetch traffic fires, then re-run `flow(flow_op=\"discover\")`."
+                            )));
+                        }
+                        let lines: Vec<String> = candidates
+                            .iter()
+                            .take(12)
+                            .enumerate()
+                            .map(|(i, ep)| {
+                                let pnames: Vec<&str> =
+                                    ep.params.iter().map(|p| p.name.as_str()).collect();
+                                let party = match ep.first_party {
+                                    true => "1st-party",
+                                    false => "3rd-party",
+                                };
+                                format!(
+                                    "{}. [score={}] {} {} ({}, HTTP {}, {}, {:.0}ms, params=[{}])",
+                                    i + 1,
+                                    ep.score,
+                                    ep.method,
+                                    ep.url_template,
+                                    party,
+                                    ep.status,
+                                    ep.mime,
+                                    ep.ms,
+                                    pnames.join(", ")
+                                )
+                            })
+                            .collect();
+                        let mut out = ToolOutput::ok(format!(
+                            "Discovered {} API flow candidate(s) on {}:\n{}\n\nSave any candidate via `zbrowser(action=\"flow\", flow_op=\"save\", name=\"<slug>\", pattern=\"<substring>\")`.",
+                            candidates.len(),
+                            page_url,
+                            lines.join("\n")
+                        ));
+                        out.metadata = serde_json::to_value(&candidates).ok();
+                        Ok(out)
+                    }
+                }
             }
             BrowserAction::Close => {
                 let closed = self.manager.close().await?;

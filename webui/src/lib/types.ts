@@ -1075,7 +1075,7 @@ export interface SkillDoc {
   content: string
   enabled: boolean
   status?: 'active' | 'draft'
-  author?: 'user' | 'agent' | 'dream'
+  author?: 'user' | 'agent' | 'dream' | 'builtin'
   triggers?: string[]
   allowed_tools?: string[]
   token_estimate: number

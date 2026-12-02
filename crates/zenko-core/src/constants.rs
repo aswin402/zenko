@@ -19,6 +19,7 @@ pub const HUB_SUBDIR_ARTIFACTS_STATES: &str = "artifacts/browser_states";
 pub const HUB_SUBDIR_ARTIFACTS_SCRAPES: &str = "artifacts/scrapes";
 pub const HUB_SUBDIR_ARTIFACTS_RESEARCH: &str = "artifacts/research";
 pub const HUB_SUBDIR_ARTIFACTS_TRACES: &str = "artifacts/traces";
+pub const HUB_SUBDIR_ARTIFACTS_FLOWS: &str = "artifacts/flows";
 pub const HUB_SUBDIR_RESEARCH: &str = "research";
 pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_PROJECTS,
@@ -32,6 +33,7 @@ pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_ARTIFACTS_SCRAPES,
     HUB_SUBDIR_ARTIFACTS_RESEARCH,
     HUB_SUBDIR_ARTIFACTS_TRACES,
+    HUB_SUBDIR_ARTIFACTS_FLOWS,
     HUB_SUBDIR_RESEARCH,
 ];
 pub const DEFAULT_LOG_LEVEL: &str = "info";
@@ -1295,6 +1297,7 @@ pub const ZBROWSER_ALL_ACTIONS: &[&str] = &[
     "cdp",
     "page_agent",
     "devtools",
+    "flow",
     "close",
 ];
 pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
@@ -1327,7 +1330,7 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "devtools",
     "close",
 ];
-pub const ZBROWSER_BRIDGE_VERSION: u32 = 14;
+pub const ZBROWSER_BRIDGE_VERSION: u32 = 15;
 pub const ZBROWSER_SCROLL_DIRECTIONS: &[&str] = &["down", "up", "top", "bottom", "left", "right"];
 pub const ZBROWSER_PAGE_AGENT_OPS: &[&str] = &[
     "observe",
@@ -1336,6 +1339,77 @@ pub const ZBROWSER_PAGE_AGENT_OPS: &[&str] = &[
     "status",
     "pause",
     "resume",
+];
+pub const ZBROWSER_FLOW_OPS: &[&str] = &["discover", "save", "list", "replay"];
+pub const ZBROWSER_RESOURCE_POLICIES: &[&str] = &["agent_default", "text_only", "full_render"];
+pub const ZBROWSER_AUDIT_MODES: &[&str] = &["layout", "taste", "taste_responsive"];
+/// Declarative responsive visual finish-gate viewports (`(label, width, height)`).
+pub const ZBROWSER_TASTE_VIEWPORTS: &[(&str, u32, u32)] = &[
+    ("desktop", 1440, 900),
+    ("laptop", 1024, 768),
+    ("tablet", 768, 1024),
+    ("mobile", 390, 844),
+];
+/// Declarative telemetry/analytics URL path markers dropped by native API Flow discovery.
+pub const ZBROWSER_FLOW_TELEMETRY_MARKERS: &[&str] = &[
+    "/collect",
+    "/track",
+    "/beacon",
+    "/analytics",
+    "/pixel",
+    "/telemetry",
+    "/metrics",
+    "/log",
+    "/rum",
+    "/sentry",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "doubleclick.net",
+    "clarity.ms",
+    "segment.io",
+    "hotjar.com",
+];
+/// Declarative static asset extensions excluded from first-party API Flow discovery.
+pub const ZBROWSER_FLOW_STATIC_EXTENSIONS: &[&str] = &[
+    ".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp",
+    ".avif", ".woff", ".woff2", ".ttf", ".eot", ".otf", ".map", ".mp4", ".webm", ".mp3", ".wav",
+];
+/// Declarative credential header names NEVER persisted to saved API flow files.
+pub const ZBROWSER_FLOW_CREDENTIAL_HEADERS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "api-key",
+];
+/// Declarative per-connection/tracing header names omitted from saved API flow templates.
+pub const ZBROWSER_FLOW_DROPPED_HEADERS: &[&str] = &[
+    "cookie",
+    "host",
+    "content-length",
+    "connection",
+    "accept-encoding",
+    "x-client-ip",
+    "x-forwarded-for",
+    "x-real-ip",
+    "forwarded",
+    "traceparent",
+    "tracestate",
+    "x-request-id",
+    "request-id",
+    "x-amzn-trace-id",
+    "sentry-trace",
+    "baggage",
+    "cf-connecting-ip",
+    "true-client-ip",
+];
+/// Declarative asset URL patterns blocked under `resource_policy="agent_default"`.
+pub const ZBROWSER_RESOURCE_POLICY_AGENT_DEFAULT_PATTERNS: &[&str] = &[
+    "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.avif", "*.woff", "*.woff2", "*.ttf", "*.otf",
+];
+/// Declarative asset URL patterns blocked under `resource_policy="text_only"`.
+pub const ZBROWSER_RESOURCE_POLICY_TEXT_ONLY_PATTERNS: &[&str] = &[
+    "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.avif", "*.svg", "*.woff", "*.woff2",
+    "*.ttf", "*.otf", "*.mp4", "*.webm", "*.mov", "*.mp3", "*.wav", "*.ogg",
 ];
 pub const ZBROWSER_DEFAULT_CHROME_STYLE: &str = "minimal";
 pub const ZBROWSER_DEFAULT_WINDOW_CONTROLS: &str = "minimal_glyphs";
@@ -1513,6 +1587,14 @@ pub fn is_zbrowser_args_mutating(args: &serde_json::Value) -> bool {
                 .map(|s| s.trim().to_ascii_lowercase())
                 .as_deref(),
             Some("act" | "run" | "execute")
+        ),
+        "flow" => matches!(
+            args.get("flow_op")
+                .or_else(|| args.get("op"))
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("save" | "replay")
         ),
         other => !ZBROWSER_READ_ONLY_ACTIONS.contains(&other),
     }
