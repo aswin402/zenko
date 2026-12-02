@@ -68,8 +68,8 @@ use zenko_core::{
     ZCRAWL_DEFAULT_MAX_CHARS, ZCRAWL_DEFAULT_MAX_DEPTH, ZCRAWL_DEFAULT_MAX_PAGES,
     ZCRAWL_EXPORT_FORMATS, ZCRAWL_EXTRACT_FORMATS, ZCRAWL_HARD_MAX_CHARS, ZCRAWL_HARD_MAX_DEPTH,
     ZCRAWL_HARD_MAX_PAGES, ZCRAWL_HIGH_SIGNAL_PATH_TOKENS, ZCRAWL_KV_CHECKPOINT_PREFIX,
-    ZCRAWL_LOW_SIGNAL_PATH_TOKENS, ZCRAWL_MAX_CONCURRENCY, ZCRAWL_MIN_CONCURRENCY,
-    ZCRAWL_RENDER_MODES, ZCRAWL_SCHEMA_MAX_RECORDS, ZCRAWL_SCORE_DEPTH_DECAY,
+    ZCRAWL_LOW_SIGNAL_PATH_TOKENS, ZCRAWL_MAP_DEFAULT_LIMIT, ZCRAWL_MAP_MAX_LIMIT,
+    ZCRAWL_MAX_CONCURRENCY, ZCRAWL_MIN_CONCURRENCY, ZCRAWL_MODES, ZCRAWL_RENDER_MODES, ZCRAWL_SCHEMA_MAX_RECORDS, ZCRAWL_SCORE_DEPTH_DECAY,
     ZCRAWL_SCORE_HIGH_SIGNAL_BONUS, ZCRAWL_SCORE_KEYWORD_BOOST, ZCRAWL_SCORE_LOW_SIGNAL_PENALTY,
     ZCRAWL_STRATEGIES, ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS, ZCRAWL_VIRTUAL_SCROLL_MAX_STEPS,
     ZSEARCH_CHUNK_MAX_CHARS, ZSEARCH_MAX_PAGE_BYTES, ZSEARCH_PAGE_TIMEOUT_SECS,
@@ -126,11 +126,20 @@ impl Tool for ZCrawlTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_ZCRAWL.into(),
-            description: "Native Rust resilient multi-page adaptive crawler & structured extractor (Crawlee + Crawl4AI + Scrapling + rust-webscraper). Supports `best_first` keyword-scored deep crawling (`bfs`/`dfs`/`best_first`), Fit Markdown boilerplate pruning (`fit_markdown`) with numbered citation footnotes (`citations`), zero-LLM declarative CSS schema extraction (`extract_schema`), quick `selector` & `similar_to` peer matching, SQLite adaptive self-healing element relocation (`adaptive`), pause/resume crawl checkpoints (`checkpoint_id`), jailed JSON dataset export (`export_name` -> `hub:artifacts/scrapes/`), `robots.txt` compliance, live CPU/RAM autoscaling, and 0ms offline FTS5 indexing into `zsearch_recall`.".into(),
+            description: "Native Rust resilient multi-page adaptive crawler, fast site topology mapper (`mode=\"map\"`), & structured extractor (Crawlee + Crawl4AI + Scrapling + Firecrawl Map). Use `mode=\"map\"` to discover 100-500 ranked URLs from `robots.txt` + `sitemap.xml` + homepage links in ~1s without downloading every page body; use `mode=\"crawl\"` (default) for `best_first`/`bfs`/`dfs` crawling, Fit Markdown (`fit_markdown`), numbered `citations`, CSS `extract_schema`, `similar_to` peer matching, SQLite adaptive relocation, pause/resume checkpoints, jailed JSON/JSONL/CSV export, and 0ms FTS5 indexing into `zsearch_recall`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "url": { "type": "string", "description": "Primary seed HTTP/HTTPS URL to crawl." },
+                    "mode": {
+                        "type": "string",
+                        "enum": ZCRAWL_MODES,
+                        "description": "Operation mode: `crawl` (default, full extraction) or `map` (Firecrawl-style fast URL discovery from `robots.txt`/`sitemap.xml`/root links ranked by `query`/`keywords`, without downloading every page)."
+                    },
+                    "map_limit": {
+                        "type": "integer",
+                        "description": "Maximum ranked URLs returned when `mode=\"map\"` (default 120, max 500)."
+                    },
+                    "url": { "type": "string", "description": "Primary seed HTTP/HTTPS URL to crawl or map." },
                     "seed_urls": {
                         "type": "array",
                         "items": { "type": "string" },
@@ -385,6 +394,43 @@ impl Tool for ZCrawlTool {
             .filter(|s| !s.is_empty())
             .map(CompiledGlob::compile);
 
+        let mode = args
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_else(|| "crawl".into());
+        if mode == "map" {
+            let map_limit = args
+                .get("map_limit")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(ZCRAWL_MAP_DEFAULT_LIMIT)
+                .clamp(1, ZCRAWL_MAP_MAX_LIMIT);
+            let report = run_site_map(
+                &self.client,
+                &self.store,
+                &seeds,
+                &keywords,
+                &query,
+                same_domain,
+                include_glob.as_ref(),
+                exclude_glob.as_ref(),
+                map_limit,
+                max_chars,
+                &self.vault.all_values(),
+                &cancel,
+            )
+            .await?;
+            let mut out = ToolOutput::ok(report.rendered);
+            out.metadata = Some(report.metadata);
+            return Ok(out);
+        } else if mode != "crawl" {
+            return Err(ZenkoError::Tool(format!(
+                "invalid `mode` `{mode}` (expected: {})",
+                ZCRAWL_MODES.join(", ")
+            )));
+        }
+
         let cfg = CrawlParams {
             seeds,
             strategy,
@@ -441,6 +487,175 @@ impl Tool for ZCrawlTool {
         out.metadata = Some(report.metadata);
         Ok(out)
     }
+}
+
+/// Fast site topology mapper (`zcrawl(mode="map")`): discovers URLs via `robots.txt` Sitemaps +
+/// `/sitemap.xml` (including nested sitemap indexes) + lightweight root HTML link scan, applies
+/// domain/glob filters, ranks by query/keyword relevance, and returns a compact URL inventory
+/// without downloading full page bodies.
+#[allow(clippy::too_many_arguments)]
+async fn run_site_map(
+    client: &Client,
+    store: &SqliteStore,
+    seeds: &[String],
+    keywords: &[String],
+    query: &str,
+    same_domain: bool,
+    include_glob: Option<&CompiledGlob>,
+    exclude_glob: Option<&CompiledGlob>,
+    map_limit: usize,
+    max_chars: usize,
+    secrets: &[String],
+    cancel: &CancellationToken,
+) -> Result<CrawlReport> {
+    let started = Instant::now();
+    if seeds.is_empty() {
+        return Err(ZenkoError::Tool(
+            "`zcrawl(mode=\"map\")` requires `url` or non-empty `seed_urls`".into(),
+        ));
+    }
+
+    let mut allowed_hosts: HashSet<String> = HashSet::new();
+    let mut seed_origins: Vec<String> = Vec::new();
+    let mut seen_origins: HashSet<String> = HashSet::new();
+    for raw in seeds {
+        verify_url_safe(raw).await?;
+        let parsed = parse_http_url(raw)?;
+        allowed_hosts.insert(parsed.host.to_ascii_lowercase());
+        let orig_key = parsed.origin.to_ascii_lowercase();
+        if seen_origins.insert(orig_key) {
+            seed_origins.push(parsed.origin);
+        }
+    }
+
+    let mut discovered: HashMap<String, (String, String, f32, &'static str)> = HashMap::new();
+    let mut insert_candidate = |url: String, anchor: String, source: &'static str, depth: usize| {
+        if !passes_crawl_filters(&url, &allowed_hosts, same_domain, include_glob, exclude_glob) {
+            return;
+        }
+        let canon = canonicalize_search_url(&url);
+        let score = score_crawl_candidate(&url, &anchor, depth, keywords);
+        match discovered.get_mut(&canon) {
+            Some(existing) => {
+                if score > existing.2 {
+                    existing.2 = score;
+                }
+                if existing.1.is_empty() && !anchor.is_empty() {
+                    existing.1 = anchor;
+                }
+            }
+            None => {
+                discovered.insert(canon, (url, anchor, score, source));
+            }
+        }
+    };
+
+    for seed in seeds {
+        insert_candidate(seed.clone(), String::new(), "seed", 0);
+    }
+
+    let mut sitemap_hits = 0usize;
+    for origin in &seed_origins {
+        if cancel.is_cancelled() {
+            return Err(ZenkoError::Cancelled);
+        }
+        let rules = load_robots_rules(client, Some(store), origin, cancel).await;
+        let sm_urls = discover_sitemap_urls(client, origin, &rules.sitemaps, cancel).await;
+        sitemap_hits += sm_urls.len();
+        for u in sm_urls {
+            insert_candidate(u, String::new(), "sitemap", 1);
+        }
+    }
+
+    let mut root_link_hits = 0usize;
+    for seed in seeds.iter().take(3) {
+        if cancel.is_cancelled() {
+            return Err(ZenkoError::Cancelled);
+        }
+        let fut = client
+            .get(seed)
+            .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
+            .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+            .send();
+        let res = tokio::select! {
+            _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
+            r = tokio::time::timeout(Duration::from_secs(ZSEARCH_PAGE_TIMEOUT_SECS), fut) => r,
+        };
+        let Ok(Ok(resp)) = res else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(bytes) = read_capped_bytes(resp, ZSEARCH_MAX_PAGE_BYTES).await else {
+            continue;
+        };
+        let html = String::from_utf8_lossy(&bytes);
+        if let Ok(parsed) = parse_http_url(seed) {
+            let links = extract_html_links_with_anchors(&html, &parsed.origin, &parsed.base_dir);
+            root_link_hits += links.len();
+            for (u, anchor) in links {
+                insert_candidate(u, anchor, "root_html", 1);
+            }
+        }
+    }
+
+    let mut ranked: Vec<(String, String, f32, &'static str)> = discovered.into_values().collect();
+    ranked.sort_by(|a, b| {
+        b.2.partial_cmp(&a.2)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| a.0.len().cmp(&b.0.len()))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let total_found = ranked.len();
+    ranked.truncate(map_limit);
+
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let query_tag = match query.trim().is_empty() {
+        true => String::new(),
+        false => format!(" · ranked for `{}`", query.trim()),
+    };
+    let mut rendered = format!(
+        "ZCrawl Site Map: {} URL(s) shown ({} total discovered in {}ms; sitemap={}, root_links={}){query_tag}\n",
+        ranked.len(),
+        total_found,
+        elapsed_ms,
+        sitemap_hits,
+        root_link_hits
+    );
+    let mut json_urls: Vec<Value> = Vec::with_capacity(ranked.len());
+    for (idx, (url, anchor, score, src)) in ranked.iter().enumerate() {
+        let clean_anchor = scrub_secrets(&sanitize_untrusted_markup(anchor.trim()), secrets);
+        let line = match clean_anchor.is_empty() {
+            true => format!("{}. {} [{}]\n", idx + 1, url, src),
+            false => format!(
+                "{}. {} — {} [{}]\n",
+                idx + 1,
+                url,
+                zenko_core::compact_preview(&clean_anchor, 80),
+                src
+            ),
+        };
+        if rendered.len() + line.len() <= max_chars {
+            rendered.push_str(&line);
+        }
+        json_urls.push(json!({
+            "url": url,
+            "anchor": clean_anchor,
+            "score": score,
+            "source": src,
+        }));
+    }
+    let metadata = json!({
+        "mode": "map",
+        "total_discovered": total_found,
+        "shown": ranked.len(),
+        "sitemap_hits": sitemap_hits,
+        "root_link_hits": root_link_hits,
+        "elapsed_ms": elapsed_ms,
+        "urls": json_urls,
+    });
+    Ok(CrawlReport { rendered, metadata })
 }
 
 struct CrawlParams {

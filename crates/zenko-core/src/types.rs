@@ -3743,6 +3743,12 @@ pub struct WebSearchResponse {
     pub infoboxes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggestions: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub unique_domains: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_engines: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub thin_evidence: bool,
 }
 
 /// Portable cached research page + chunks for `zsearch_recall` bundle export/import (`searchxyz`).
@@ -7403,6 +7409,8 @@ pub enum ResearchVaultAction {
     PruneStale,
     Export,
     Import,
+    Diff,
+    Watch,
 }
 
 impl ResearchVaultAction {
@@ -7424,6 +7432,8 @@ impl ResearchVaultAction {
             "prune_stale" | "prune" | "cleanup" => Some(Self::PruneStale),
             "export" => Some(Self::Export),
             "import" => Some(Self::Import),
+            "diff" | "page_diff" | "changes" => Some(Self::Diff),
+            "watch" | "watches" | "monitor" => Some(Self::Watch),
             _ => None,
         }
     }

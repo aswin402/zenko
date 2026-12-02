@@ -15,11 +15,16 @@ pub mod fusion;
 pub mod pdf;
 pub mod xml_fsm;
 
-use crate::web::build_ssrf_safe_http_client;
+use crate::html_md::html_to_readable_markdown;
+use crate::web::{build_ssrf_safe_http_client, parse_http_url, verify_url_safe};
 use crate::zsearch::circuit::{CircuitBreakerTable, EngineHealthSummary};
 use crate::zsearch::connectors::{ConnectorOutput, SearchQueryCtx, resolve_connector};
-use crate::zsearch::extract::read_and_pack_top_pages;
-use crate::zsearch::fusion::{EngineBatch, fuse_ranked_results};
+use crate::zsearch::extract::{read_and_pack_top_pages, read_capped_bytes};
+use crate::zsearch::fusion::{
+    EngineBatch, count_unique_domains, extract_normalized_host, fuse_ranked_results_with_tier,
+};
+#[cfg(test)]
+use crate::zsearch::fusion::fuse_ranked_results;
 use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -36,16 +41,18 @@ use zenko_core::{
     ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet,
     ToolSpec, VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_GITHUB_TOKEN, VAULT_KEY_TAVILY_SEARCH,
     WEB_SEARCH_MAX_LIMIT, WebResearchBundlePage, WebSearchConfig, WebSearchResponse,
-    ZSEARCH_ACADEMIC_OVERRIDE_TERMS, ZSEARCH_ACADEMIC_SIGNAL_WEIGHT, ZSEARCH_CATEGORIES,
-    ZSEARCH_CATEGORY_REGISTRY, ZSEARCH_DEFAULT_LIMIT, ZSEARCH_DEFAULT_MAX_CHARS,
-    ZSEARCH_DOCS_CACHE_TTL_SECS, ZSEARCH_ENGINE_REGISTRY, ZSEARCH_ENGINE_TIMEOUT_SECS,
-    ZSEARCH_GENERIC_SIGNAL_WEIGHT, ZSEARCH_GENERIC_TEMPORAL_TERMS, ZSEARCH_HARD_MAX_CHARS,
-    ZSEARCH_MAX_CONCURRENT_ENGINES, ZSEARCH_MAX_LIMIT, ZSEARCH_MAX_PAGE_NUM, ZSEARCH_MAX_READ_TOP,
-    ZSEARCH_MIN_MAX_CHARS, ZSEARCH_OPAQUE_REDIRECT_URL_MARKERS, ZSEARCH_QUERY_CACHE_TTL_SECS,
-    ZSEARCH_RECALL_DEFAULT_LIMIT,
-    ZSEARCH_RECALL_MAX_LIMIT, ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, ZSEARCH_SPECIFIC_SIGNAL_WEIGHT,
-    ZSEARCH_VAULT_INLINE_MAX_HITS, ZSearchCategory, ZenkoError, compact_preview,
-    find_zsearch_category, find_zsearch_engine, sanitize_untrusted_markup, scrub_secrets,
+    ZSEARCH_ACADEMIC_ENGINES, ZSEARCH_ACADEMIC_OVERRIDE_TERMS, ZSEARCH_ACADEMIC_SIGNAL_WEIGHT,
+    ZSEARCH_CATEGORIES, ZSEARCH_CATEGORY_REGISTRY, ZSEARCH_COMMUNITY_ENGINES,
+    ZSEARCH_DECOY_GUARD_STOPWORDS, ZSEARCH_DEFAULT_LIMIT, ZSEARCH_DEFAULT_MAX_CHARS,
+    ZSEARCH_DEPTHS, ZSEARCH_DOCS_CACHE_TTL_SECS, ZSEARCH_ENGINE_REGISTRY,
+    ZSEARCH_ENGINE_TIMEOUT_SECS, ZSEARCH_GENERIC_SIGNAL_WEIGHT, ZSEARCH_GENERIC_TEMPORAL_TERMS,
+    ZSEARCH_HARD_MAX_CHARS, ZSEARCH_MAX_CONCURRENT_ENGINES, ZSEARCH_MAX_LIMIT, ZSEARCH_MAX_PAGE_NUM,
+    ZSEARCH_MAX_READ_TOP, ZSEARCH_MIN_MAX_CHARS, ZSEARCH_OPAQUE_REDIRECT_URL_MARKERS,
+    ZSEARCH_QUERY_CACHE_TTL_SECS, ZSEARCH_RECALL_DEFAULT_LIMIT, ZSEARCH_RECALL_MAX_LIMIT,
+    ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, ZSEARCH_SOURCE_TIERS, ZSEARCH_SPECIFIC_SIGNAL_WEIGHT,
+    ZSEARCH_THIN_EVIDENCE_MIN_DOMAINS, ZSEARCH_VAULT_INLINE_MAX_HITS, ZSearchCategory, ZenkoError,
+    compact_preview, find_zsearch_category, find_zsearch_engine, sanitize_untrusted_markup,
+    scrub_secrets,
 };
 use zenko_memory::SqliteStore;
 use zenko_memory::algorithms::tokenize_terms;
@@ -68,6 +75,9 @@ pub struct ZSearchRequest {
     pub max_chars: usize,
     pub fresh: bool,
     pub min_score: Option<f32>,
+    pub source_tier: Option<String>,
+    pub depth: Option<String>,
+    pub similar_to_url: Option<String>,
 }
 
 /// Shared, low-RAM parallel metasearch engine backing both `zsearch` and legacy `web_search`.
@@ -151,12 +161,60 @@ impl ZSearchEngine {
         }
 
         let started = Instant::now();
+        let mut effective_query = req.query.trim().to_string();
+        let mut effective_blocked = req.blocked_domains.clone();
+        if let Some(ref seed_url) = req.similar_to_url
+            && !seed_url.trim().is_empty()
+        {
+            let derived = self
+                .derive_similar_query_from_url(seed_url.trim(), &cancel)
+                .await?;
+            if let Some(seed_host) = extract_normalized_host(seed_url.trim())
+                && !effective_blocked
+                    .iter()
+                    .any(|b| b.eq_ignore_ascii_case(&seed_host))
+            {
+                effective_blocked.push(seed_host);
+            }
+            effective_query = match effective_query.is_empty() {
+                true => derived,
+                false => format!("{effective_query} {derived}"),
+            };
+        }
+        if effective_query.trim().is_empty() {
+            return Err(ZenkoError::Tool(
+                "`zsearch` requires `query` or `similar_to_url`".into(),
+            ));
+        }
+
+        let source_tier = req
+            .source_tier
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| ZSEARCH_SOURCE_TIERS.contains(&s.as_str()))
+            .unwrap_or_else(|| "all".into());
+        let depth = req
+            .depth
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| ZSEARCH_DEPTHS.contains(&s.as_str()))
+            .unwrap_or_else(|| "standard".into());
+        let primary_only = source_tier == "primary";
+
         let resolved_cat = match req.category {
-            ZSearchCategory::Auto => infer_category_from_query(&req.query),
+            ZSearchCategory::Auto => match source_tier.as_str() {
+                "academic" => ZSearchCategory::Science,
+                _ => infer_category_from_query(&effective_query),
+            },
             explicit => explicit,
         };
         let limit = req.limit.clamp(1, ZSEARCH_MAX_LIMIT);
-        let read_top = req.read_top.min(cfg.max_read_pages.min(ZSEARCH_MAX_READ_TOP));
+        let requested_read_top = match (req.read_top, depth.as_str()) {
+            (0, "deep") => 2,
+            (_, "quick") => 0,
+            (n, _) => n,
+        };
+        let read_top = requested_read_top.min(cfg.max_read_pages.min(ZSEARCH_MAX_READ_TOP));
         let max_chars = req
             .max_chars
             .clamp(ZSEARCH_MIN_MAX_CHARS, ZSEARCH_HARD_MAX_CHARS);
@@ -191,11 +249,41 @@ impl ZSearchEngine {
                 })
             });
 
+        let mut tier_engines = req.explicit_engines.clone();
+        if tier_engines.is_empty() {
+            match source_tier.as_str() {
+                "community" => {
+                    tier_engines = ZSEARCH_COMMUNITY_ENGINES
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect();
+                }
+                "academic" => {
+                    tier_engines = ZSEARCH_ACADEMIC_ENGINES
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect();
+                }
+                _ => {}
+            }
+        }
+        let mut effective_cfg = cfg.clone();
+        match depth.as_str() {
+            "quick" => {
+                effective_cfg.max_concurrent_engines =
+                    effective_cfg.max_concurrent_engines.min(3).max(1);
+            }
+            "deep" => {
+                effective_cfg.max_concurrent_engines = ZSEARCH_MAX_CONCURRENT_ENGINES;
+            }
+            _ => {}
+        }
+
         let selected_engines = select_engines_for_request(
-            &cfg,
+            &effective_cfg,
             resolved_cat,
             req.provider_override.as_deref(),
-            &req.explicit_engines,
+            &tier_engines,
             tavily_key.is_some(),
             brave_key.is_some(),
             &self.circuit,
@@ -207,14 +295,14 @@ impl ZSearchEngine {
             .filter(|v| v.is_finite() && *v > 0.0)
             .map(|v| v.clamp(0.0, 1.0));
         let cache_key = compute_search_cache_key(
-            &req.query,
+            &format!("{effective_query}|tier={source_tier}|depth={depth}"),
             resolved_cat,
             req.recency,
             pageno,
             req.language.as_deref(),
             req.safesearch,
             &req.allowed_domains,
-            &req.blocked_domains,
+            &effective_blocked,
             &selected_engines,
             limit,
             min_score,
@@ -235,17 +323,16 @@ impl ZSearchEngine {
 
         // 2. Parallel bounded engine fan-out on cache miss
         if response.is_none() {
-            let fetch_limit = match req.allowed_domains.is_empty() && req.blocked_domains.is_empty()
-            {
+            let fetch_limit = match req.allowed_domains.is_empty() && effective_blocked.is_empty() {
                 true => limit,
                 false => (limit * 2).min(WEB_SEARCH_MAX_LIMIT),
             };
             let domain_scoped_query = match req.allowed_domains.len() {
-                1 => format!("{} site:{}", req.query, req.allowed_domains[0]),
-                _ => req.query.clone(),
+                1 => format!("{effective_query} site:{}", req.allowed_domains[0]),
+                _ => effective_query.clone(),
             };
             let query_ctx = Arc::new(SearchQueryCtx {
-                query: req.query.clone(),
+                query: effective_query.clone(),
                 domain_scoped_query,
                 category: resolved_cat,
                 limit: fetch_limit,
@@ -253,16 +340,16 @@ impl ZSearchEngine {
                 pageno,
                 language: req.language.clone(),
                 safesearch: req.safesearch,
-                explicit_engines: req.explicit_engines.clone(),
+                explicit_engines: tier_engines.clone(),
                 allowed_domains: req.allowed_domains.clone(),
-                blocked_domains: req.blocked_domains.clone(),
-                config: cfg.clone(),
+                blocked_domains: effective_blocked.clone(),
+                config: effective_cfg.clone(),
                 tavily_key,
                 brave_key,
                 github_token,
             });
 
-            let concurrency = cfg
+            let concurrency = effective_cfg
                 .max_concurrent_engines
                 .clamp(1, ZSEARCH_MAX_CONCURRENT_ENGINES);
             let per_engine_timeout = Duration::from_secs(
@@ -318,6 +405,7 @@ impl ZSearchEngine {
             let mut batches: Vec<EngineBatch> = Vec::new();
             let mut fused_engines: Vec<String> = Vec::new();
             let mut attempted: Vec<String> = Vec::new();
+            let mut failed_engines: Vec<String> = Vec::new();
             let mut answers: Vec<String> = Vec::new();
             let mut infoboxes: Vec<String> = Vec::new();
             let mut suggestions: Vec<String> = Vec::new();
@@ -360,6 +448,8 @@ impl ZSearchEngine {
                     }
                     Err(e) => {
                         let msg = e.to_string();
+                        let concise_err = compact_preview(&msg, 48);
+                        failed_engines.push(format!("{eid}: {concise_err}"));
                         match parse_retry_after_tag(&msg) {
                             Some(secs) => self.circuit.record_rate_limit(eid, secs),
                             None => self.circuit.record_failure(eid, lat_ms),
@@ -376,13 +466,14 @@ impl ZSearchEngine {
             }
 
             let secrets = self.vault.all_values();
-            let mut fused = fuse_ranked_results(
-                &req.query,
+            let mut fused = fuse_ranked_results_with_tier(
+                &effective_query,
                 batches,
                 &req.allowed_domains,
-                &req.blocked_domains,
+                &effective_blocked,
                 limit,
                 &secrets,
+                primary_only,
             );
             if let Some(threshold) = min_score
                 && let Some(top_score) = fused.first().map(|r| r.score).filter(|s| *s > 0.0)
@@ -408,16 +499,21 @@ impl ZSearchEngine {
                 fused_engines.dedup();
             }
             attempted.sort();
+            failed_engines.sort();
 
             let provider_label = match fused_engines.len() {
                 0 => "zsearch".to_string(),
                 1 => fused_engines[0].clone(),
                 _ => format!("zsearch({})", fused_engines.join("+")),
             };
+            let clean_answers = clean_vec(answers);
+            let unique_domains = count_unique_domains(&fused);
+            let thin_evidence =
+                unique_domains < ZSEARCH_THIN_EVIDENCE_MIN_DOMAINS && clean_answers.is_empty();
 
             let resp = WebSearchResponse {
                 provider: provider_label,
-                query: req.query.clone(),
+                query: effective_query.clone(),
                 results: fused,
                 attempted_providers: attempted,
                 category: resolved_cat.as_str().to_string(),
@@ -425,9 +521,12 @@ impl ZSearchEngine {
                 cache_hit: false,
                 pages_read: 0,
                 elapsed_ms: started.elapsed().as_millis() as u64,
-                answers: clean_vec(answers),
+                answers: clean_answers,
                 infoboxes: clean_vec(infoboxes),
                 suggestions: clean_vec(suggestions),
+                unique_domains,
+                failed_engines,
+                thin_evidence,
             };
 
             if !resp.results.is_empty()
@@ -440,7 +539,7 @@ impl ZSearchEngine {
                 };
                 let _ = db.put_cached_web_search(
                     &cache_key,
-                    &req.query,
+                    &effective_query,
                     resolved_cat.as_str(),
                     &serialized,
                     ttl,
@@ -476,7 +575,7 @@ impl ZSearchEngine {
                 self.browser.clone(),
                 targets,
                 resolved_cat.as_str(),
-                &req.query,
+                &effective_query,
                 read_top,
                 max_chars.saturating_mul(65) / 100,
                 &secrets,
@@ -496,6 +595,77 @@ impl ZSearchEngine {
         }
 
         Ok(final_resp)
+    }
+
+    /// Wigolo-style `find_similar` seed-URL conceptual query extractor (zero LLM calls):
+    /// reads cached page title/headings or fetches the seed page cleanly via SSRF-safe HTTP
+    /// and distills its top distinctive topic tokens.
+    async fn derive_similar_query_from_url(
+        &self,
+        seed_url: &str,
+        cancel: &CancellationToken,
+    ) -> Result<String> {
+        verify_url_safe(seed_url).await?;
+        let mut raw_text = String::new();
+        if let Some(ref db) = self.store
+            && let Ok(hits) = db.recall_web_research("", Some(seed_url), None, 2)
+            && let Some(first) = hits.first()
+        {
+            raw_text.push_str(&first.title);
+            raw_text.push(' ');
+            raw_text.push_str(&first.heading_path);
+            raw_text.push(' ');
+            raw_text.push_str(compact_preview(&first.content, 240).as_str());
+        }
+        if raw_text.trim().is_empty() {
+            let fut = self
+                .fetch_client
+                .get(seed_url)
+                .header("User-Agent", zenko_core::DEFAULT_WEB_FETCH_USER_AGENT)
+                .send();
+            if let Ok(Ok(resp)) = tokio::select! {
+                _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
+                r = tokio::time::timeout(Duration::from_secs(8), fut) => r,
+            } && resp.status().is_success()
+                && let Ok(bytes) = read_capped_bytes(resp, 256 * 1024).await
+            {
+                let html = String::from_utf8_lossy(&bytes);
+                let parsed = parse_http_url(seed_url).ok();
+                let (title, md) = html_to_readable_markdown(
+                    &html,
+                    parsed.as_ref().map(|p| p.origin.as_str()),
+                    parsed.as_ref().map(|p| p.base_dir.as_str()),
+                );
+                if let Some(t) = title {
+                    raw_text.push_str(&t);
+                    raw_text.push(' ');
+                }
+                raw_text.push_str(&compact_preview(&md, 320));
+            }
+        }
+        if raw_text.trim().is_empty() {
+            raw_text.push_str(seed_url);
+        }
+        let mut terms: Vec<String> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for tok in raw_text.split(|c: char| !c.is_ascii_alphanumeric()) {
+            let lw = tok.to_ascii_lowercase();
+            if lw.len() >= 3
+                && !lw.chars().all(|c| c.is_ascii_digit())
+                && !matches!(lw.as_str(), "http" | "https" | "www" | "com" | "org" | "net" | "html" | "htm")
+                && !ZSEARCH_DECOY_GUARD_STOPWORDS.contains(&lw.as_str())
+                && seen.insert(lw.clone())
+            {
+                terms.push(tok.to_string());
+                if terms.len() >= 7 {
+                    break;
+                }
+            }
+        }
+        match terms.is_empty() {
+            true => Ok(seed_url.to_string()),
+            false => Ok(terms.join(" ")),
+        }
     }
 }
 
@@ -695,30 +865,40 @@ impl Tool for ZSearchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_ZSEARCH.into(),
-            description: "Native parallel metasearch + Readability & PDF reader with Weighted RRF, anti-bot decoy filtering, token-bucket rate limiting + Retry-After backoff, automatic local Research Vault recall, and SQLite FTS5 caching. Zero-key fan-out across 23 engines (Bing Web HTML, DuckDuckGo + Instant Answers/Infoboxes, Wikipedia, Wikidata, GitHub, GitLab, Docker Hub, MDN, crates.io, PyPI, npm, StackOverflow, arXiv, OpenAlex, HuggingFace Papers, Semantic Scholar, CrossRef, PubMed, HN, Google/Bing News RSS, Yahoo Finance; plus optional multi-replica SearXNG/Brave/Tavily). Set `read_top=2..3` to concurrently read HTML/PDFs and pack BM25 excerpts in one call.".into(),
+            description: "Native parallel metasearch + Readability, PDF & YouTube caption reader with Weighted RRF, word-boundary decoy filtering, source-tier authority (`primary`/`community`/`academic`), depth presets (`quick`/`standard`/`deep`), `similar_to_url` peer discovery, honest evidence telemetry (`unique_domains`/`thin_evidence`/`failed_engines`), and SQLite FTS5 caching. Zero-key fan-out across 27 engines (Bing Web, DuckDuckGo + Instant Answers, Reddit, Bluesky, Polymarket, YouTube + captions, Wikipedia, Wikidata, GitHub, GitLab, Docker Hub, MDN, crates.io, PyPI, npm, StackOverflow, arXiv, OpenAlex, HuggingFace Papers, Semantic Scholar, CrossRef, PubMed, HN, Google/Bing News RSS, Yahoo Finance; plus optional SearXNG/Brave/Tavily). Set `read_top=2..3` to concurrently extract top pages/transcripts in one call.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Search query string." },
+                    "query": { "type": "string", "description": "Search query string (optional when `similar_to_url` is set)." },
+                    "similar_to_url": { "type": "string", "description": "Seed HTTP/HTTPS URL for Wigolo-style `find_similar` discovery (derives conceptual query and excludes the seed host)." },
                     "category": {
                         "type": "string",
                         "enum": ZSEARCH_CATEGORIES,
-                        "description": "Category router: `auto` (default), `general`, `it` (code/crates/PyPI/npm/GitHub/SO), `science` (arXiv/Semantic Scholar/PubMed/CrossRef), `news` (live RSS), `finance` (live Yahoo Finance quotes + news), or `videos`."
+                        "description": "Category router: `auto` (default), `general`, `it`, `science`, `news`, `finance`, or `videos` (YouTube + captions)."
+                    },
+                    "source_tier": {
+                        "type": "string",
+                        "enum": ZSEARCH_SOURCE_TIERS,
+                        "description": "Optional source routing/authority mode: `all` (default), `primary` (boosts official docs/specs/repos, demotes blog farms), `community` (Reddit/HN/Bluesky/YouTube/Polymarket pulse), or `academic` (arXiv/OpenAlex/Semantic Scholar/PubMed/CrossRef)."
+                    },
+                    "depth": {
+                        "type": "string",
+                        "enum": ZSEARCH_DEPTHS,
+                        "description": "Search thoroughness preset: `quick` (fast, 3 engines, no read_top), `standard` (default), or `deep` (max parallel engines + automatic `read_top=2`)."
                     },
                     "limit": { "type": "integer", "description": "Max fused results (default 8, cap 20)." },
-                    "read_top": { "type": "integer", "description": "Concurrently fetch (HTML or PDF), Readability-clean, cache in FTS5, and pack BM25 excerpts from top N results (0..5, default 0)." },
+                    "read_top": { "type": "integer", "description": "Concurrently fetch (HTML, PDF, or YouTube captions), Readability-clean, cache in FTS5, and pack BM25 excerpts from top N results (0..5, default 0)." },
                     "recency": { "type": "string", "enum": ["day", "week", "month", "year"], "description": "Optional freshness window." },
-                    "pageno": { "type": "integer", "description": "Optional pagination page number (1..5, default 1; forwarded to SearXNG, Semantic Scholar, PubMed)." },
-                    "language": { "type": "string", "description": "Optional ISO language code (e.g. `en`, `de`, `all`; forwarded to SearXNG)." },
+                    "pageno": { "type": "integer", "description": "Optional pagination page number (1..5, default 1)." },
+                    "language": { "type": "string", "description": "Optional ISO language code (e.g. `en`, `de`, `all`)." },
                     "safesearch": { "type": "integer", "enum": ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, "description": "Optional content filter level for SearXNG (`0`=off, `1`=moderate, `2`=strict)." },
                     "allowed_domains": { "type": "array", "items": { "type": "string" }, "description": "Optional domain allowlist." },
                     "blocked_domains": { "type": "array", "items": { "type": "string" }, "description": "Optional domain denylist." },
-                    "engines": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit engine IDs (e.g. [\"github\", \"gitlab\", \"dockerhub\", \"openalex\", \"ddg_instant\"])." },
-                    "min_score": { "type": "number", "description": "Optional normalized relevance cutoff 0.0..=1.0 relative to the top fused result (e.g. 0.5 drops weak tail hits)." },
+                    "engines": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit engine IDs (e.g. [\"reddit\", \"bluesky\", \"polymarket\", \"youtube\", \"github\", \"openalex\"])." },
+                    "min_score": { "type": "number", "description": "Optional normalized relevance cutoff 0.0..=1.0 relative to the top fused result." },
                     "max_chars": { "type": "integer", "description": "Output character budget (800..24000, default 9000)." },
                     "fresh": { "type": "boolean", "description": "Bypass cached query results and fetch live." }
-                },
-                "required": ["query"]
+                }
             }),
             risk: RiskLevel::Safe,
         }
@@ -730,12 +910,22 @@ impl Tool for ZSearchTool {
         args: Value,
         cancel: CancellationToken,
     ) -> Result<ToolOutput> {
+        let similar_to_url = args
+            .get("similar_to_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
         let query = args
             .get("query")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| ZenkoError::Tool("missing `query`".into()))?;
+            .unwrap_or("");
+        if query.is_empty() && similar_to_url.is_none() {
+            return Err(ZenkoError::Tool(
+                "missing `query` (or `similar_to_url`)".into(),
+            ));
+        }
         let cfg = self.engine.current_config();
         let default_cat = ZSearchCategory::parse(&cfg.default_category).unwrap_or_default();
         let category = args
@@ -793,6 +983,18 @@ impl Tool for ZSearchTool {
             .get("min_score")
             .and_then(Value::as_f64)
             .map(|v| (v as f32).clamp(0.0, 1.0));
+        let source_tier = args
+            .get("source_tier")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let depth = args
+            .get("depth")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
 
         let req = ZSearchRequest {
             query: query.to_string(),
@@ -810,9 +1012,12 @@ impl Tool for ZSearchTool {
             max_chars,
             fresh,
             min_score,
+            source_tier,
+            depth,
+            similar_to_url,
         };
 
-        let vault_hits = match fresh {
+        let vault_hits = match fresh || query.is_empty() {
             true => Vec::new(),
             false => self.engine.recall_vault_inline(query),
         };
@@ -1164,14 +1369,28 @@ pub fn format_zsearch_output(resp: &WebSearchResponse, max_chars: usize) -> Stri
         0 => String::new(),
         n => format!(" · read_top={n}"),
     };
+    let dom_tag = match resp.unique_domains {
+        0 => String::new(),
+        n => format!(" · domains={n}"),
+    };
+    let thin_tag = match resp.thin_evidence {
+        true => " · ⚠ thin_evidence (<2 domains)",
+        false => "",
+    };
     let mut out = format!(
-        "ZSearch (`{}` · category={} · engines=[{}] · {} result(s) · {}ms{cache_tag}{read_tag}):\n",
+        "ZSearch (`{}` · category={} · engines=[{}] · {} result(s){dom_tag} · {}ms{cache_tag}{read_tag}{thin_tag}):\n",
         resp.query,
         resp.category,
         resp.fused_engines.join(", "),
         resp.results.len(),
         resp.elapsed_ms
     );
+    if !resp.failed_engines.is_empty() {
+        out.push_str(&format!(
+            "Engine telemetry (degraded/unavailable): {}\n",
+            resp.failed_engines.join("; ")
+        ));
+    }
 
     if !resp.answers.is_empty() {
         out.push_str("\nInstant Answers:\n");
@@ -2009,6 +2228,9 @@ mod tests {
                         max_chars: 4000,
                         fresh: true,
                         min_score: Some(0.25),
+                        source_tier: None,
+                        depth: None,
+                        similar_to_url: None,
                     },
                     cancel.clone(),
                 )
@@ -2119,6 +2341,9 @@ mod tests {
                         max_chars: 6000,
                         fresh: true,
                         min_score: None,
+                        source_tier: None,
+                        depth: None,
+                        similar_to_url: None,
                     },
                     cancel.clone(),
                 )

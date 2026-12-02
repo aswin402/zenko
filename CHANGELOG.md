@@ -4,6 +4,28 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.94] - 2026-12-02
+
+Upgraded Zenko's native Rust research engine and compiled-in skills with the highest-leverage capabilities synthesized from `KnockOutEZ/wigolo`, `mvanhorn/last30days-skill`, `mattpocock/skills`, `firecrawl/skills`, `firecrawl/firecrawl-workflows`, `tavily-ai/skills`, `lllllllama/rigorpilot-skills`, `warpdotdev/common-skills`, and `affaan-m/ECC` (100% pure Rust + `rustls`, zero Node.js/Python at runtime, zero `.unwrap()` in production paths).
+
+### Added
+- **4 New Zero-Key Community & Media Connectors in `zsearch` (`crates/zenko-tools/src/zsearch/connectors.rs`, `crates/zenko-core/src/{constants,registry}.rs`):**
+  - **`reddit`**: Public Reddit JSON search (`t=day|week|month|year`, returning subreddit + `▲score` + `💬comments` + excerpt).
+  - **`bluesky`**: Public ATProto AppView post search (`public.api.bsky.app`, zero auth, returning `♥likes · ↻reposts · 💬replies`).
+  - **`polymarket`**: Public Gamma search (`gamma-api.polymarket.com`, returning live outcome probabilities & market volume).
+  - **`youtube`**: Zero-regex balanced-brace `ytInitialData` native YouTube search returning `youtube.com/watch?v=...` URLs (which automatically reuse Zenko's native XML caption transcript extractor when `read_top > 0`, making `category="videos"` fully native with zero `yt-dlp`).
+- **Source-Tier Authority, Depth Presets, `similar_to_url` Discovery & Honest Evidence Telemetry (`crates/zenko-tools/src/zsearch/{mod,fusion}.rs`, `crates/zenko-core/src/types.rs`):**
+  - Added `source_tier="all"|"primary"|"community"|"academic"` (`primary` boosts official docs/specs/repos/`.gov`/`.edu` and demotes secondary blog farms; `community` fans out to `reddit`, `hackernews`, `bluesky`, `youtube`, `polymarket`; `academic` routes to `arxiv`, `openalex`, `semantic_scholar`, `huggingface_papers`, `pubmed`, `crossref`).
+  - Added `depth="quick"|"standard"|"deep"` presets (`quick` = 3 engines / no read_top; `deep` = max engines + automatic `read_top=2`).
+  - Added Wigolo-style `similar_to_url` peer discovery (extracts conceptual tokens from a seed URL or local FTS5 cache and searches external peers excluding the seed host).
+  - Added transparent evidence telemetry to every `zsearch` response (`unique_domains`, honest `failed_engines` degradation list, and `thin_evidence` warning when `< 2` independent domains corroborate results).
+- **Fast Site Topology Mapper (`zcrawl(mode="map")`) (`crates/zenko-tools/src/zcrawl/mod.rs`):**
+  - Added Firecrawl-style `mode="map"` (`map_limit` up to 500) discovering and ranking site URLs from `robots.txt` Sitemaps + `/sitemap.xml` (including nested indexes) + root HTML links in ~1s without downloading full page bodies.
+- **Standalone Page Change Diff & Persistent URL Watch (`research_vault(action="diff"|"watch")`) (`crates/zenko-tools/src/research_vault_tool.rs`, `crates/zenko-core/src/types.rs`):**
+  - Added one-call `action="diff"` and `action="watch"` (`watch_op="add"|"check"|"list"|"remove"`) with optional CSS `selector` scoping via `zcrawl::dom`, backed by SQLite `kv_state` SHA-256 + `compute_chunk_delta` snapshots (zero new DB migrations, zero extra idle RAM).
+- **6 New Compiled-In Native Research & Engineering `.md` Skills (`crates/zenko-memory/src/builtin_skills.rs`):**
+  - Added `primary-source-research`, `last30days-pulse`, `deep-research-dossier`, `research-repro-rigor`, `site-design-extract`, and `skill-doctor` (10 total compiled-in skills, 0ms load, cleanly overridable in `~/.zenko/skills/` or `.zenko/skills/`).
+
 ## [0.0.93] - 2026-12-02
 
 Fixed the WebKit YouTube mid-stream `"Something went wrong"` playback failure, idle GUI window hibernation, `zsearch`/`web_fetch`/vault-recall noise, `memory_tool`/`tool_search` ergonomics, and `zbrowser` timeout/limit/locator bugs uncovered in live test sessions (`01M8VGJ9KXC72RD61A5KPDAF1K`, `01M8VGRZ2E3WTXVMK22R3DDFCN`).

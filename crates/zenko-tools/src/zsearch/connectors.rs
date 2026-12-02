@@ -15,21 +15,23 @@ use zenko_core::{
     DEFAULT_WEB_FETCH_USER_AGENT, Result, WEB_SEARCH_BRAVE_URL, WEB_SEARCH_DDG_URL,
     WEB_SEARCH_MAX_BYTES, WEB_SEARCH_TAVILY_URL, WebSearchConfig, WebSearchResultItem,
     ZSEARCH_API_USER_AGENT, ZSEARCH_ARXIV_API_URL, ZSEARCH_BING_NEWS_RSS_URL,
-    ZSEARCH_BING_WEB_URL, ZSEARCH_CODE_API_STOPWORDS, ZSEARCH_COMPARISON_CUES,
-    ZSEARCH_CRATES_IO_URL, ZSEARCH_CRATES_PAGE_BASE, ZSEARCH_CROSSREF_URL,
-    ZSEARCH_DDG_INSTANT_URL, ZSEARCH_DDG_LITE_URL, ZSEARCH_DOCKERHUB_OFFICIAL_BASE,
-    ZSEARCH_DOCKERHUB_REPO_BASE, ZSEARCH_DOCKERHUB_SEARCH_URL, ZSEARCH_ENCYCLOPEDIA_STOPWORDS,
-    ZSEARCH_FINANCE_API_STOPWORDS,
-    ZSEARCH_GITHUB_REPOS_URL, ZSEARCH_GITLAB_PROJECTS_URL, ZSEARCH_GOOGLE_NEWS_RSS_URL,
-    ZSEARCH_HF_PAPER_BASE, ZSEARCH_HF_PAPERS_URL, ZSEARCH_HN_ALGOLIA_URL, ZSEARCH_HN_ITEM_BASE,
-    ZSEARCH_MDN_PAGE_BASE, ZSEARCH_MDN_SEARCH_URL, ZSEARCH_NPM_SEARCH_URL, ZSEARCH_OPENALEX_URL,
-    ZSEARCH_PUBMED_ARTICLE_BASE, ZSEARCH_PUBMED_ESEARCH_URL, ZSEARCH_PUBMED_ESUMMARY_URL,
-    ZSEARCH_PYPI_JSON_BASE, ZSEARCH_RETRY_AFTER_MAX_SECS, ZSEARCH_RETRY_AFTER_MIN_SECS,
-    ZSEARCH_SCIENCE_API_STOPWORDS, ZSEARCH_SEMANTIC_SCHOLAR_URL, ZSEARCH_STACKEXCHANGE_URL,
-    ZSEARCH_WEB_HTML_USER_AGENT, ZSEARCH_WIKIDATA_API_URL, ZSEARCH_WIKIDATA_ENTITY_BASE,
-    ZSEARCH_WIKIPEDIA_API_URL, ZSEARCH_WIKIPEDIA_PAGE_BASE, ZSEARCH_YAHOO_FINANCE_CHART_URL,
-    ZSEARCH_YAHOO_FINANCE_QUOTE_BASE, ZSEARCH_YAHOO_FINANCE_SEARCH_URL, ZSearchCategory,
-    ZenkoError,
+    ZSEARCH_BING_WEB_URL, ZSEARCH_BLUESKY_POST_BASE, ZSEARCH_BLUESKY_SEARCH_URL,
+    ZSEARCH_CODE_API_STOPWORDS, ZSEARCH_COMPARISON_CUES, ZSEARCH_CRATES_IO_URL,
+    ZSEARCH_CRATES_PAGE_BASE, ZSEARCH_CROSSREF_URL, ZSEARCH_DDG_INSTANT_URL, ZSEARCH_DDG_LITE_URL,
+    ZSEARCH_DOCKERHUB_OFFICIAL_BASE, ZSEARCH_DOCKERHUB_REPO_BASE, ZSEARCH_DOCKERHUB_SEARCH_URL,
+    ZSEARCH_ENCYCLOPEDIA_STOPWORDS, ZSEARCH_FINANCE_API_STOPWORDS, ZSEARCH_GITHUB_REPOS_URL,
+    ZSEARCH_GITLAB_PROJECTS_URL, ZSEARCH_GOOGLE_NEWS_RSS_URL, ZSEARCH_HF_PAPER_BASE,
+    ZSEARCH_HF_PAPERS_URL, ZSEARCH_HN_ALGOLIA_URL, ZSEARCH_HN_ITEM_BASE, ZSEARCH_MDN_PAGE_BASE,
+    ZSEARCH_MDN_SEARCH_URL, ZSEARCH_NPM_SEARCH_URL, ZSEARCH_OPENALEX_URL,
+    ZSEARCH_POLYMARKET_EVENT_BASE, ZSEARCH_POLYMARKET_SEARCH_URL, ZSEARCH_PUBMED_ARTICLE_BASE,
+    ZSEARCH_PUBMED_ESEARCH_URL, ZSEARCH_PUBMED_ESUMMARY_URL, ZSEARCH_PYPI_JSON_BASE,
+    ZSEARCH_REDDIT_BASE, ZSEARCH_REDDIT_SEARCH_URL, ZSEARCH_RETRY_AFTER_MAX_SECS,
+    ZSEARCH_RETRY_AFTER_MIN_SECS, ZSEARCH_SCIENCE_API_STOPWORDS, ZSEARCH_SEMANTIC_SCHOLAR_URL,
+    ZSEARCH_STACKEXCHANGE_URL, ZSEARCH_WEB_HTML_USER_AGENT, ZSEARCH_WIKIDATA_API_URL,
+    ZSEARCH_WIKIDATA_ENTITY_BASE, ZSEARCH_WIKIPEDIA_API_URL, ZSEARCH_WIKIPEDIA_PAGE_BASE,
+    ZSEARCH_YAHOO_FINANCE_CHART_URL, ZSEARCH_YAHOO_FINANCE_QUOTE_BASE,
+    ZSEARCH_YAHOO_FINANCE_SEARCH_URL, ZSEARCH_YOUTUBE_SEARCH_URL, ZSEARCH_YOUTUBE_WATCH_BASE,
+    ZSearchCategory, ZenkoError,
 };
 
 #[derive(Debug, Clone)]
@@ -93,6 +95,10 @@ pub fn resolve_connector(engine_id: &str) -> Option<Box<dyn SearchConnector>> {
         "semantic_scholar" => Some(Box::new(SemanticScholarConnector)),
         "crossref" => Some(Box::new(CrossRefConnector)),
         "pubmed" => Some(Box::new(PubMedConnector)),
+        "reddit" => Some(Box::new(RedditConnector)),
+        "bluesky" => Some(Box::new(BlueskyConnector)),
+        "polymarket" => Some(Box::new(PolymarketConnector)),
+        "youtube" => Some(Box::new(YouTubeConnector)),
         "hackernews" => Some(Box::new(HackerNewsConnector)),
         "google_news" => Some(Box::new(GoogleNewsRssConnector)),
         "bing_news" => Some(Box::new(BingNewsRssConnector)),
@@ -2628,6 +2634,521 @@ pub fn parse_dockerhub_json(payload: &Value, limit: usize) -> Vec<WebSearchResul
         .unwrap_or_default()
 }
 
+// ─── 20. Reddit Discussions (Public JSON API, zero-key) ─────────────────────
+
+struct RedditConnector;
+
+#[async_trait]
+impl SearchConnector for RedditConnector {
+    fn id(&self) -> &'static str {
+        "reddit"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let lim = ctx.limit.min(12).to_string();
+        let t_param = match ctx.recency {
+            Some("day") => "day",
+            Some("week") => "week",
+            Some("month") => "month",
+            Some("year") => "year",
+            _ => "year",
+        };
+        let sort = match ctx.recency {
+            Some("day" | "week" | "month") => "top",
+            _ => "relevance",
+        };
+        let resp = client
+            .get(ZSEARCH_REDDIT_SEARCH_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .header("Accept", "application/json")
+            .query(&[
+                ("q", ctx.query.as_str()),
+                ("sort", sort),
+                ("t", t_param),
+                ("limit", lim.as_str()),
+                ("raw_json", "1"),
+            ])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("reddit failed: {e}")))?;
+        check_http_status("reddit", &resp)?;
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_reddit_json(&payload, ctx.limit))
+    }
+}
+
+pub fn parse_reddit_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    payload
+        .get("data")
+        .and_then(|d| d.get("children"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|child| {
+                    let post = child.get("data")?;
+                    let title = post.get("title").and_then(Value::as_str)?.trim();
+                    let permalink = post.get("permalink").and_then(Value::as_str)?.trim();
+                    if title.is_empty() || permalink.is_empty() {
+                        return None;
+                    }
+                    let url = match permalink.starts_with("http://") || permalink.starts_with("https://") {
+                        true => permalink.to_string(),
+                        false => format!("{ZSEARCH_REDDIT_BASE}{permalink}"),
+                    };
+                    let sub = post
+                        .get("subreddit_name_prefixed")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                        .or_else(|| {
+                            post.get("subreddit")
+                                .and_then(Value::as_str)
+                                .map(|s| format!("r/{s}"))
+                        })
+                        .unwrap_or_else(|| "r/all".into());
+                    let score = post.get("score").and_then(Value::as_i64).unwrap_or(0);
+                    let comments = post.get("num_comments").and_then(Value::as_u64).unwrap_or(0);
+                    let body = post
+                        .get("selftext")
+                        .and_then(Value::as_str)
+                        .map(collapse_ws)
+                        .unwrap_or_default();
+                    let clipped = match body.len() > 180 {
+                        true => format!("{}…", &body[..body.floor_char_boundary(179)]),
+                        false => body,
+                    };
+                    let meta = format!("{sub} · ▲{score} · 💬{comments}");
+                    let snippet = match clipped.is_empty() {
+                        true => meta,
+                        false => format!("{meta} — {clipped}"),
+                    };
+                    let mut item =
+                        WebSearchResultItem::basic(title, url, snippet, Some("reddit".into()));
+                    if let Some(ts) = post.get("created_utc").and_then(Value::as_f64)
+                        && let Some(dt) = chrono::DateTime::from_timestamp(ts as i64, 0)
+                    {
+                        item.published = Some(dt.format("%Y-%m-%d").to_string());
+                    }
+                    Some(item)
+                })
+                .take(limit)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ─── 21. Bluesky Public Pulse (ATProto Public AppView JSON, zero-key) ───────
+
+struct BlueskyConnector;
+
+#[async_trait]
+impl SearchConnector for BlueskyConnector {
+    fn id(&self) -> &'static str {
+        "bluesky"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let lim = ctx.limit.min(12).to_string();
+        let sort = match ctx.recency {
+            Some("day") => "latest",
+            _ => "top",
+        };
+        let resp = client
+            .get(ZSEARCH_BLUESKY_SEARCH_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .header("Accept", "application/json")
+            .query(&[
+                ("q", ctx.query.as_str()),
+                ("limit", lim.as_str()),
+                ("sort", sort),
+            ])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("bluesky failed: {e}")))?;
+        check_http_status("bluesky", &resp)?;
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_bluesky_json(&payload, ctx.limit))
+    }
+}
+
+pub fn parse_bluesky_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    payload
+        .get("posts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| {
+                    let handle = p
+                        .get("author")
+                        .and_then(|a| a.get("handle"))
+                        .and_then(Value::as_str)?
+                        .trim();
+                    let uri = p.get("uri").and_then(Value::as_str)?.trim();
+                    let rkey = uri.rsplit('/').next()?.trim();
+                    let text = p
+                        .get("record")
+                        .and_then(|r| r.get("text"))
+                        .and_then(Value::as_str)
+                        .map(collapse_ws)?;
+                    if handle.is_empty() || rkey.is_empty() || text.is_empty() {
+                        return None;
+                    }
+                    let url = format!("{ZSEARCH_BLUESKY_POST_BASE}/{handle}/post/{rkey}");
+                    let likes = p.get("likeCount").and_then(Value::as_u64).unwrap_or(0);
+                    let reposts = p.get("repostCount").and_then(Value::as_u64).unwrap_or(0);
+                    let replies = p.get("replyCount").and_then(Value::as_u64).unwrap_or(0);
+                    let short = match text.len() > 96 {
+                        true => format!("{}…", &text[..text.floor_char_boundary(95)]),
+                        false => text.clone(),
+                    };
+                    let title = format!("@{handle}: {short}");
+                    let clipped = match text.len() > 220 {
+                        true => format!("{}…", &text[..text.floor_char_boundary(219)]),
+                        false => text,
+                    };
+                    let snippet = format!("♥{likes} · ↻{reposts} · 💬{replies} — {clipped}");
+                    let mut item =
+                        WebSearchResultItem::basic(title, url, snippet, Some("bluesky".into()));
+                    item.published = p
+                        .get("indexedAt")
+                        .and_then(Value::as_str)
+                        .map(|s| s.chars().take(10).collect());
+                    Some(item)
+                })
+                .take(limit)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ─── 22. Polymarket Live Prediction Markets (Gamma Public JSON, zero-key) ───
+
+struct PolymarketConnector;
+
+#[async_trait]
+impl SearchConnector for PolymarketConnector {
+    fn id(&self) -> &'static str {
+        "polymarket"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let resp = client
+            .get(ZSEARCH_POLYMARKET_SEARCH_URL)
+            .header("User-Agent", ZSEARCH_API_USER_AGENT)
+            .header("Accept", "application/json")
+            .query(&[("q", ctx.query.as_str())])
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("polymarket failed: {e}")))?;
+        check_http_status("polymarket", &resp)?;
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        Ok(parse_polymarket_json(&payload, ctx.limit))
+    }
+}
+
+fn parse_polymarket_string_vec(val: Option<&Value>) -> Vec<String> {
+    match val {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| {
+                v.as_str()
+                    .map(String::from)
+                    .or_else(|| v.as_f64().map(|n| n.to_string()))
+            })
+            .collect(),
+        Some(Value::String(s)) => serde_json::from_str::<Vec<Value>>(s)
+            .ok()
+            .map(|arr| {
+                arr.into_iter()
+                    .filter_map(|v| {
+                        v.as_str()
+                            .map(String::from)
+                            .or_else(|| v.as_f64().map(|n| n.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn format_compact_usd(v: f64) -> String {
+    if v >= 1_000_000.0 {
+        format!("${:.1}M", v / 1_000_000.0)
+    } else if v >= 1_000.0 {
+        format!("${:.1}K", v / 1_000.0)
+    } else {
+        format!("${v:.0}")
+    }
+}
+
+pub fn parse_polymarket_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem> {
+    let events = payload
+        .get("events")
+        .and_then(Value::as_array)
+        .or_else(|| payload.as_array());
+    let Some(arr) = events else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|ev| {
+            let title = ev.get("title").and_then(Value::as_str)?.trim();
+            let slug = ev.get("slug").and_then(Value::as_str)?.trim();
+            if title.is_empty() || slug.is_empty() {
+                return None;
+            }
+            let url = format!("{ZSEARCH_POLYMARKET_EVENT_BASE}{slug}");
+            let volume = ev
+                .get("volume")
+                .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                .unwrap_or(0.0);
+            let mut odds_parts: Vec<String> = Vec::new();
+            if let Some(markets) = ev.get("markets").and_then(Value::as_array) {
+                for m in markets.iter().take(2) {
+                    let outcomes = parse_polymarket_string_vec(m.get("outcomes"));
+                    let prices = parse_polymarket_string_vec(m.get("outcomePrices"));
+                    let q_lbl = m
+                        .get("groupItemTitle")
+                        .or_else(|| m.get("question"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let pairs: Vec<String> = outcomes
+                        .iter()
+                        .zip(prices.iter())
+                        .filter_map(|(o, p)| {
+                            let prob = p.parse::<f64>().ok()?;
+                            Some(format!("{o} {:.0}%", (prob * 100.0).clamp(0.0, 100.0)))
+                        })
+                        .take(2)
+                        .collect();
+                    if !pairs.is_empty() {
+                        match q_lbl.is_empty() || q_lbl.eq_ignore_ascii_case(title) {
+                            true => odds_parts.push(pairs.join(" / ")),
+                            false => odds_parts.push(format!("{q_lbl}: {}", pairs.join(" / "))),
+                        }
+                    }
+                }
+            }
+            let mut meta: Vec<String> = Vec::new();
+            if !odds_parts.is_empty() {
+                meta.push(odds_parts.join(" | "));
+            }
+            if volume > 0.0 {
+                meta.push(format!("Vol {}", format_compact_usd(volume)));
+            }
+            let snippet = match meta.is_empty() {
+                true => "Polymarket prediction market".into(),
+                false => format!("Polymarket · {}", meta.join(" · ")),
+            };
+            let mut item =
+                WebSearchResultItem::basic(title, url, snippet, Some("polymarket".into()));
+            item.published = ev
+                .get("updatedAt")
+                .or_else(|| ev.get("endDate"))
+                .and_then(Value::as_str)
+                .map(|s| s.chars().take(10).collect());
+            Some(item)
+        })
+        .take(limit)
+        .collect()
+}
+
+// ─── 23. YouTube Native Search (zero-regex `ytInitialData` FSM; captions auto-read via `extract.rs`) ─
+
+struct YouTubeConnector;
+
+#[async_trait]
+impl SearchConnector for YouTubeConnector {
+    fn id(&self) -> &'static str {
+        "youtube"
+    }
+
+    async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
+        let mut params: Vec<(&str, &str)> = vec![("search_query", ctx.query.as_str())];
+        if let Some(sp) = match ctx.recency {
+            Some("day") => Some("EgIIAg=="),
+            Some("week") => Some("EgIIAw=="),
+            Some("month") => Some("EgIIBA=="),
+            _ => None,
+        } {
+            params.push(("sp", sp));
+        }
+        let resp = client
+            .get(ZSEARCH_YOUTUBE_SEARCH_URL)
+            .header("User-Agent", ZSEARCH_WEB_HTML_USER_AGENT)
+            .header("Accept", "text/html,application/xhtml+xml")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .query(&params)
+            .send()
+            .await
+            .map_err(|e| ZenkoError::Tool(format!("youtube failed: {e}")))?;
+        check_http_status("youtube", &resp)?;
+        let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES * 2).await?;
+        let html = String::from_utf8_lossy(&bytes);
+        Ok(parse_youtube_search_html(&html, ctx.limit))
+    }
+}
+
+/// Deterministic zero-regex string-aware balanced-brace JSON object extractor.
+fn extract_balanced_json_object(src: &str, start_brace: usize) -> Option<&str> {
+    let bytes = src.as_bytes();
+    if bytes.get(start_brace).copied() != Some(b'{') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escape = false;
+    for (idx, &b) in bytes[start_brace..].iter().enumerate() {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&src[start_brace..=start_brace + idx]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn yt_text(node: Option<&Value>) -> String {
+    let Some(v) = node else {
+        return String::new();
+    };
+    if let Some(s) = v.get("simpleText").and_then(Value::as_str) {
+        return collapse_ws(s);
+    }
+    if let Some(runs) = v.get("runs").and_then(Value::as_array) {
+        let joined: String = runs
+            .iter()
+            .filter_map(|r| r.get("text").and_then(Value::as_str))
+            .collect();
+        return collapse_ws(&joined);
+    }
+    String::new()
+}
+
+pub fn parse_youtube_search_html(html: &str, limit: usize) -> Vec<WebSearchResultItem> {
+    let marker_pos = html
+        .find("var ytInitialData = ")
+        .map(|p| p + "var ytInitialData = ".len())
+        .or_else(|| {
+            html.find("ytInitialData = ")
+                .map(|p| p + "ytInitialData = ".len())
+        });
+    let Some(pos) = marker_pos else {
+        return Vec::new();
+    };
+    let Some(rel_brace) = html[pos..].find('{') else {
+        return Vec::new();
+    };
+    let Some(json_slice) = extract_balanced_json_object(html, pos + rel_brace) else {
+        return Vec::new();
+    };
+    let Ok(root) = serde_json::from_str::<Value>(json_slice) else {
+        return Vec::new();
+    };
+
+    let mut out: Vec<WebSearchResultItem> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut stack: Vec<&Value> = vec![&root];
+
+    while let Some(cur) = stack.pop() {
+        if out.len() >= limit {
+            break;
+        }
+        match cur {
+            Value::Object(map) => {
+                if let Some(vr) = map.get("videoRenderer").and_then(Value::as_object) {
+                    if let Some(vid) = vr.get("videoId").and_then(Value::as_str)
+                        && !vid.is_empty()
+                        && seen.insert(vid.to_string())
+                    {
+                        let title = yt_text(vr.get("title"));
+                        if !title.is_empty() {
+                            let channel = yt_text(vr.get("ownerText"))
+                                .or_fallback(|| yt_text(vr.get("longBylineText")));
+                            let len = yt_text(vr.get("lengthText"));
+                            let views = yt_text(vr.get("shortViewCountText"))
+                                .or_fallback(|| yt_text(vr.get("viewCountText")));
+                            let pub_txt = yt_text(vr.get("publishedTimeText"));
+                            let mut parts: Vec<String> = Vec::new();
+                            if !channel.is_empty() {
+                                parts.push(channel);
+                            }
+                            if !len.is_empty() {
+                                parts.push(len);
+                            }
+                            if !views.is_empty() {
+                                parts.push(views);
+                            }
+                            let url = format!("{ZSEARCH_YOUTUBE_WATCH_BASE}{vid}");
+                            let snippet = match parts.is_empty() {
+                                true => "YouTube video".into(),
+                                false => format!("YouTube · {}", parts.join(" · ")),
+                            };
+                            let mut item = WebSearchResultItem::basic(
+                                title,
+                                url,
+                                snippet,
+                                Some("youtube".into()),
+                            );
+                            if !pub_txt.is_empty() {
+                                item.published = Some(pub_txt);
+                            }
+                            out.push(item);
+                        }
+                    }
+                    continue;
+                }
+                for v in map.values().rev() {
+                    if matches!(v, Value::Object(_) | Value::Array(_)) {
+                        stack.push(v);
+                    }
+                }
+            }
+            Value::Array(arr) => {
+                for v in arr.iter().rev() {
+                    if matches!(v, Value::Object(_) | Value::Array(_)) {
+                        stack.push(v);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+trait EmptyFallback {
+    fn or_fallback<F: FnOnce() -> String>(self, f: F) -> String;
+}
+
+impl EmptyFallback for String {
+    fn or_fallback<F: FnOnce() -> String>(self, f: F) -> String {
+        match self.is_empty() {
+            true => f(),
+            false => self,
+        }
+    }
+}
+
 // ─── Small Deterministic Helpers ────────────────────────────────────────────
 
 fn collapse_ws(s: &str) -> String {
@@ -2681,5 +3202,74 @@ fn unwrap_ddg_href(href: &str) -> String {
     match trimmed.starts_with("//") {
         true => format!("https:{trimmed}"),
         false => trimmed.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod v094_tests {
+    use super::*;
+
+    #[test]
+    fn parses_reddit_bluesky_polymarket_and_youtube_payloads() {
+        let reddit = json!({
+            "data": {
+                "children": [{
+                    "data": {
+                        "title": "Rust 1.90 release discussion",
+                        "permalink": "/r/rust/comments/abc123/rust_190/",
+                        "subreddit_name_prefixed": "r/rust",
+                        "score": 842,
+                        "num_comments": 195,
+                        "selftext": "Big compile-time wins across workspaces.",
+                        "created_utc": 1764633600.0
+                    }
+                }]
+            }
+        });
+        let r_items = parse_reddit_json(&reddit, 5);
+        assert_eq!(r_items.len(), 1);
+        assert_eq!(r_items[0].url, "https://www.reddit.com/r/rust/comments/abc123/rust_190/");
+        assert!(r_items[0].snippet.contains("r/rust · ▲842 · 💬195"));
+
+        let bsky = json!({
+            "posts": [{
+                "uri": "at://did:plc:123/app.bsky.feed.post/3kxyz",
+                "author": { "handle": "alice.bsky.social" },
+                "record": { "text": "Testing pure-Rust search engines today." },
+                "likeCount": 42,
+                "repostCount": 7,
+                "replyCount": 3,
+                "indexedAt": "2026-12-01T12:00:00Z"
+            }]
+        });
+        let b_items = parse_bluesky_json(&bsky, 5);
+        assert_eq!(b_items.len(), 1);
+        assert_eq!(b_items[0].url, "https://bsky.app/profile/alice.bsky.social/post/3kxyz");
+        assert!(b_items[0].snippet.contains("♥42 · ↻7 · 💬3"));
+
+        let poly = json!({
+            "events": [{
+                "title": "Fed rate cut in December?",
+                "slug": "fed-rate-cut-december",
+                "volume": 2450000.0,
+                "updatedAt": "2026-12-01T10:00:00Z",
+                "markets": [{
+                    "question": "Fed rate cut in December?",
+                    "outcomes": "[\"Yes\", \"No\"]",
+                    "outcomePrices": "[\"0.72\", \"0.28\"]"
+                }]
+            }]
+        });
+        let p_items = parse_polymarket_json(&poly, 5);
+        assert_eq!(p_items.len(), 1);
+        assert_eq!(p_items[0].url, "https://polymarket.com/event/fed-rate-cut-december");
+        assert!(p_items[0].snippet.contains("Yes 72% / No 28%"));
+        assert!(p_items[0].snippet.contains("$2.5M"));
+
+        let yt_html = r#"<html><script>var ytInitialData = {"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[{"videoRenderer":{"videoId":"dQw4w9WgXcQ","title":{"runs":[{"text":"Rust Async Deep Dive"}]},"ownerText":{"runs":[{"text":"Jon Gjengset"}]},"lengthText":{"simpleText":"42:10"},"shortViewCountText":{"simpleText":"120K views"},"publishedTimeText":{"simpleText":"3 days ago"}}}]}}]}}}}};</script></html>"#;
+        let y_items = parse_youtube_search_html(yt_html, 5);
+        assert_eq!(y_items.len(), 1);
+        assert_eq!(y_items[0].url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert!(y_items[0].snippet.contains("Jon Gjengset · 42:10 · 120K views"));
     }
 }

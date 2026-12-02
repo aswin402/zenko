@@ -460,6 +460,78 @@ pub const ZSEARCH_PUBMED_ESEARCH_URL: &str =
 pub const ZSEARCH_PUBMED_ESUMMARY_URL: &str =
     "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi";
 pub const ZSEARCH_PUBMED_ARTICLE_BASE: &str = "https://pubmed.ncbi.nlm.nih.gov";
+pub const ZSEARCH_REDDIT_SEARCH_URL: &str = "https://www.reddit.com/search.json";
+pub const ZSEARCH_REDDIT_BASE: &str = "https://www.reddit.com";
+pub const ZSEARCH_BLUESKY_SEARCH_URL: &str =
+    "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts";
+pub const ZSEARCH_BLUESKY_POST_BASE: &str = "https://bsky.app/profile";
+pub const ZSEARCH_POLYMARKET_SEARCH_URL: &str = "https://gamma-api.polymarket.com/public-search";
+pub const ZSEARCH_POLYMARKET_EVENT_BASE: &str = "https://polymarket.com/event/";
+pub const ZSEARCH_YOUTUBE_SEARCH_URL: &str = "https://www.youtube.com/results";
+pub const ZSEARCH_YOUTUBE_WATCH_BASE: &str = "https://www.youtube.com/watch?v=";
+pub const ZSEARCH_SOURCE_TIERS: &[&str] = &["all", "primary", "community", "academic"];
+pub const ZSEARCH_DEPTHS: &[&str] = &["quick", "standard", "deep"];
+pub const ZSEARCH_COMMUNITY_ENGINES: &[&str] =
+    &["reddit", "hackernews", "bluesky", "youtube", "polymarket"];
+pub const ZSEARCH_ACADEMIC_ENGINES: &[&str] = &[
+    "arxiv",
+    "openalex",
+    "semantic_scholar",
+    "huggingface_papers",
+    "pubmed",
+    "crossref",
+];
+pub const ZSEARCH_PRIMARY_AUTHORITY_DOMAINS: &[&str] = &[
+    "docs.rs",
+    "doc.rust-lang.org",
+    "developer.mozilla.org",
+    "docs.python.org",
+    "react.dev",
+    "nodejs.org",
+    "pkg.go.dev",
+    "github.com",
+    "gitlab.com",
+    "crates.io",
+    "pypi.org",
+    "npmjs.com",
+    "ietf.org",
+    "w3.org",
+    "arxiv.org",
+    "pubmed.ncbi.nlm.nih.gov",
+    "openalex.org",
+    "huggingface.co",
+    "kubernetes.io",
+    "postgresql.org",
+    "sqlite.org",
+    "llvm.org",
+    "webkit.org",
+    "kernel.org",
+    "en.wikipedia.org",
+];
+pub const ZSEARCH_PRIMARY_AUTHORITY_HOST_PREFIXES: &[&str] = &[
+    "docs.",
+    "doc.",
+    "developer.",
+    "developers.",
+    "spec.",
+    "specs.",
+    "api.",
+    "reference.",
+    "manual.",
+];
+pub const ZSEARCH_PRIMARY_AUTHORITY_TLD_SUFFIXES: &[&str] = &[".gov", ".edu"];
+pub const ZSEARCH_SECONDARY_BLOG_FARM_DOMAINS: &[&str] = &[
+    "medium.com",
+    "geeksforgeeks.org",
+    "tutorialspoint.com",
+    "w3schools.com",
+    "javatpoint.com",
+    "quora.com",
+    "pinterest.com",
+    "slideshare.net",
+    "dev.to",
+];
+pub const ZSEARCH_THIN_EVIDENCE_MIN_DOMAINS: usize = 2;
 pub const ZSEARCH_MAX_PAGE_NUM: usize = 5;
 pub const ZSEARCH_SEARXNG_SAFESEARCH_LEVELS: &[u8] = &[0, 1, 2];
 pub const ZSEARCH_PDF_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -945,6 +1017,9 @@ pub const ZCRAWL_MAX_TABLES: usize = 6;
 pub const ZCRAWL_MAX_TABLE_ROWS: usize = 24;
 pub const ZCRAWL_MAX_ROBOTS_BYTES: usize = 64 * 1024;
 pub const ZCRAWL_RENDER_MODES: &[&str] = &["adaptive", "http", "browser"];
+pub const ZCRAWL_MODES: &[&str] = &["crawl", "map"];
+pub const ZCRAWL_MAP_DEFAULT_LIMIT: usize = 120;
+pub const ZCRAWL_MAP_MAX_LIMIT: usize = 500;
 pub const ZCRAWL_EXTRACT_FORMATS: &[&str] = &["markdown", "structured", "both"];
 pub const ZCRAWL_STRATEGIES: &[&str] = &["best_first", "bfs", "dfs"];
 pub const ZCRAWL_EXPORT_FORMATS: &[&str] = &["json", "jsonl", "csv"];
@@ -3726,6 +3801,9 @@ pub const RESEARCH_VAULT_VALUE_WEIGHT_TIER: f64 = 0.18;
 pub const RESEARCH_VAULT_VALUE_WEIGHT_CONSENSUS: f64 = 0.16;
 pub const RESEARCH_VAULT_VALUE_WEIGHT_DENSITY: f64 = 0.24;
 pub const RESEARCH_VAULT_VALUE_WEIGHT_CITATIONS: f64 = 0.18;
+pub const RESEARCH_WATCH_KV_PREFIX: &str = "web_watch_v1:";
+pub const RESEARCH_WATCH_MAX_TRACKED: usize = 64;
+pub const RESEARCH_WATCH_OPS: &[&str] = &["add", "check", "list", "remove"];
 pub const RESEARCH_VAULT_VALUE_PENALTY_FAIL: f64 = 0.35;
 pub const RESEARCH_VAULT_PIN_FLOOR_BONUS: f64 = 0.18;
 pub const RESEARCH_VAULT_BAYES_PRIOR_ALPHA: f64 = 2.9;

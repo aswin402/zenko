@@ -11,6 +11,7 @@
 
 use crate::html_md::{html_to_readable_markdown, should_parse_as_html};
 use crate::web::{build_ssrf_safe_http_client, parse_http_url, verify_url_safe};
+use crate::zcrawl::dom::{CssSelectorList, DomTree};
 use crate::zsearch::extract::{chunk_markdown_by_headers, read_capped_bytes, resolve_redirect_url};
 use crate::zsearch::pdf::{extract_pdf_text, is_pdf_payload};
 use async_trait::async_trait;
@@ -32,7 +33,8 @@ use zenko_core::{
     RESEARCH_VAULT_DELTA_PREVIEW_CHARS, RESEARCH_VAULT_LIST_DEFAULT_LIMIT,
     RESEARCH_VAULT_LIST_MAX_LIMIT, RESEARCH_VAULT_MAX_REFRESH_CONCURRENCY,
     RESEARCH_VAULT_MAX_REFRESH_SOURCES, RESEARCH_VAULT_RECALL_DEFAULT_LIMIT,
-    RESEARCH_VAULT_RECALL_EXCERPT_CHARS, RESEARCH_VAULT_RECALL_MAX_LIMIT, ResearchClaim,
+    RESEARCH_VAULT_RECALL_EXCERPT_CHARS, RESEARCH_VAULT_RECALL_MAX_LIMIT, RESEARCH_WATCH_KV_PREFIX,
+    RESEARCH_WATCH_MAX_TRACKED, RESEARCH_WATCH_OPS, ResearchClaim,
     ResearchClaimStatus, ResearchFreshnessState, ResearchRefreshReport,
     ResearchRefreshSourceOutcome, ResearchRefreshStatus, ResearchSourceInput, ResearchSourceRecord,
     ResearchSourceRole, ResearchSourceTier, ResearchTopicUpsertInput, ResearchVaultAction,
@@ -100,7 +102,7 @@ impl Tool for ResearchVaultTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_RESEARCH_VAULT.into(),
-            description: "Zenko's persistent internal Research Vault (SQLite FTS5 + TurboQuant vector RAG + `hub:research/` Markdown dossiers). ALWAYS call `recall` first before re-researching a topic; call `refresh` on aging/stale hits to conditionally re-verify stored canonical URLs (`ETag`/`SHA-256` delta diff); call `upsert`/`update` to store or evolve high-value findings & canonical URLs. Full CRUD actions: `recall`, `get`, `list`, `stats`, `upsert`, `update`, `add_source`, `pin`, `refresh`, `merge`, `archive`, `delete_topic`, `delete_source`, `prune_stale`, `export`, `import`.".into(),
+            description: "Zenko's persistent internal Research Vault (SQLite FTS5 + TurboQuant vector RAG + `hub:research/` Markdown dossiers) + standalone Wigolo-style page change diff & URL watch monitor (`diff`, `watch`). ALWAYS call `recall` first before re-researching a topic; call `refresh` on aging/stale hits to conditionally re-verify stored canonical URLs (`ETag`/`SHA-256` delta diff); call `upsert`/`update` to store or evolve high-value findings; use `diff` / `watch` to track arbitrary docs, changelog, or pricing URLs (with optional CSS `selector` scoping) across runs.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -111,9 +113,9 @@ impl Tool for ResearchVaultTool {
                             "upsert", "update", "add_source", "pin",
                             "refresh", "merge", "archive",
                             "delete_topic", "delete_source", "prune_stale",
-                            "export", "import"
+                            "export", "import", "diff", "watch"
                         ],
-                        "description": "Research Vault CRUD operation (default `recall`)."
+                        "description": "Research Vault operation (default `recall`). Use `diff` for one-call page change comparison vs prior visit, or `watch` (`watch_op=add|check|list|remove`) to monitor tracked URLs."
                     },
                     "query": { "type": "string", "description": "Hybrid semantic + keyword recall query." },
                     "slug": { "type": "string", "description": "Topic slug (e.g. `hermes-agent`) or topic ID." },
@@ -161,7 +163,10 @@ impl Tool for ResearchVaultTool {
                             "required": ["url"]
                         }
                     },
-                    "url": { "type": "string", "description": "Single URL for `add_source`, `pin`, or `delete_source`." },
+                    "url": { "type": "string", "description": "Single URL for `add_source`, `pin`, `delete_source`, `diff`, or `watch`." },
+                    "selector": { "type": "string", "description": "Optional CSS selector scoping for `diff` or `watch` (e.g. `main`, `article`, `.pricing-table`)." },
+                    "watch_op": { "type": "string", "enum": RESEARCH_WATCH_OPS, "description": "Sub-operation for `action=\"watch\"`: `add`, `check` (default), `list`, or `remove`." },
+                    "name": { "type": "string", "description": "Optional human-friendly slug/label for `diff` or `watch`." },
                     "source_tier": { "type": "string", "description": "Optional source tier override for `add_source`." },
                     "role": { "type": "string", "description": "Optional source role for `add_source`." },
                     "tags": { "type": "array", "items": { "type": "string" } },
@@ -850,8 +855,549 @@ impl Tool for ResearchVaultTool {
                     "Imported {topics_n} research topic(s) and {sources_n} source link(s) from `hub:{HUB_SUBDIR_ARTIFACTS_RESEARCH}/{slug}.json`."
                 )))
             }
+
+            ResearchVaultAction::Diff => {
+                let raw_url = args
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let name = args
+                    .get("name")
+                    .or_else(|| args.get("slug"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let selector = args
+                    .get("selector")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                let mut watches = load_web_watches(&self.store);
+                let resolved_target = match (raw_url, name) {
+                    (Some(u), _) => (
+                        derive_watch_slug(name, u, selector),
+                        u.to_string(),
+                        selector.map(String::from),
+                    ),
+                    (None, Some(n)) => {
+                        let slug = sanitize_research_slug(n);
+                        let found = watches
+                            .iter()
+                            .find(|w| w.slug == slug)
+                            .ok_or_else(|| {
+                                ZenkoError::Tool(format!(
+                                    "watch `{slug}` not found; provide `url` to diff a new page"
+                                ))
+                            })?;
+                        (found.slug.clone(), found.url.clone(), found.selector.clone())
+                    }
+                    (None, None) => {
+                        return Err(ZenkoError::Tool(
+                            "`diff` requires `url` (or an existing watch `name`/`slug`)".into(),
+                        ));
+                    }
+                };
+
+                let report = run_page_diff_for_target(
+                    &self.http,
+                    &self.store,
+                    &mut watches,
+                    &resolved_target.0,
+                    &resolved_target.1,
+                    resolved_target.2.as_deref(),
+                    false,
+                    &secrets,
+                    &cancel,
+                )
+                .await?;
+                let mut out = ToolOutput::ok(report.rendered);
+                out.metadata = Some(report.metadata);
+                Ok(out)
+            }
+
+            ResearchVaultAction::Watch => {
+                let op = args
+                    .get("watch_op")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_else(|| {
+                        match args.get("url").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+                            true => "add".into(),
+                            false => "check".into(),
+                        }
+                    });
+                let mut watches = load_web_watches(&self.store);
+                match op.as_str() {
+                    "list" => {
+                        if watches.is_empty() {
+                            return Ok(ToolOutput::ok(
+                                "No URL watches registered. Add one via `research_vault(action=\"watch\", watch_op=\"add\", url=\"https://...\")`.",
+                            ));
+                        }
+                        let mut text = format!("Tracked URL Watches ({}):\n", watches.len());
+                        for (i, w) in watches.iter().enumerate() {
+                            let sel_note = match w.selector.as_deref() {
+                                Some(s) => format!(" · selector=`{s}`"),
+                                None => String::new(),
+                            };
+                            text.push_str(&format!(
+                                "{}. `{}` — {} [changes={} · checked={}{sel_note}]\n",
+                                i + 1,
+                                w.slug,
+                                w.url,
+                                w.change_count,
+                                w.last_checked_at
+                            ));
+                        }
+                        let mut out = ToolOutput::ok(text);
+                        out.metadata = serde_json::to_value(&watches).ok();
+                        Ok(out)
+                    }
+                    "remove" | "delete" => {
+                        let key = args
+                            .get("name")
+                            .or_else(|| args.get("slug"))
+                            .or_else(|| args.get("url"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                ZenkoError::Tool("`watch(remove)` requires `name`, `slug`, or `url`".into())
+                            })?;
+                        let want_slug = sanitize_research_slug(key);
+                        let before = watches.len();
+                        let mut removed_slugs = Vec::new();
+                        watches.retain(|w| {
+                            let hit = w.slug == want_slug || w.url.eq_ignore_ascii_case(key);
+                            if hit {
+                                removed_slugs.push(w.slug.clone());
+                            }
+                            !hit
+                        });
+                        if watches.len() == before {
+                            return Ok(ToolOutput::ok(format!("No watch matched `{key}`.")));
+                        }
+                        for slug in &removed_slugs {
+                            let _ = self.store.delete_kv(&watch_snapshot_kv_key(slug));
+                        }
+                        save_web_watches(&self.store, &watches)?;
+                        Ok(ToolOutput::ok(format!(
+                            "Removed watch(es): {}. Remaining: {}.",
+                            removed_slugs.join(", "),
+                            watches.len()
+                        )))
+                    }
+                    "add" => {
+                        let url = args
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| ZenkoError::Tool("`watch(add)` requires `url`".into()))?;
+                        let name = args
+                            .get("name")
+                            .or_else(|| args.get("slug"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let selector = args
+                            .get("selector")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let slug = derive_watch_slug(name, url, selector);
+                        if watches.len() >= RESEARCH_WATCH_MAX_TRACKED
+                            && !watches.iter().any(|w| w.slug == slug)
+                        {
+                            return Err(ZenkoError::Tool(format!(
+                                "watch limit ({RESEARCH_WATCH_MAX_TRACKED}) reached; remove an existing watch first"
+                            )));
+                        }
+                        let report = run_page_diff_for_target(
+                            &self.http,
+                            &self.store,
+                            &mut watches,
+                            &slug,
+                            url,
+                            selector,
+                            true,
+                            &secrets,
+                            &cancel,
+                        )
+                        .await?;
+                        let mut out = ToolOutput::ok(format!(
+                            "{}\n(Registered persistent watch `{slug}`; run `watch_op=\"check\"` anytime or schedule via `cron_tool`.)",
+                            report.rendered
+                        ));
+                        out.metadata = Some(report.metadata);
+                        Ok(out)
+                    }
+                    "check" => {
+                        let target_filter = args
+                            .get("name")
+                            .or_else(|| args.get("slug"))
+                            .or_else(|| args.get("url"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let targets: Vec<WebWatchRecord> = match target_filter {
+                            Some(f) => {
+                                let slug = sanitize_research_slug(f);
+                                watches
+                                    .iter()
+                                    .filter(|w| w.slug == slug || w.url.eq_ignore_ascii_case(f))
+                                    .cloned()
+                                    .collect()
+                            }
+                            None => watches.clone(),
+                        };
+                        if targets.is_empty() {
+                            return Ok(ToolOutput::ok(
+                                "No matching URL watches to check. Register one with `research_vault(action=\"watch\", watch_op=\"add\", url=\"https://...\")`.",
+                            ));
+                        }
+                        let mut changed_n = 0usize;
+                        let mut unchanged_n = 0usize;
+                        let mut failed_n = 0usize;
+                        let mut sections: Vec<String> = Vec::new();
+                        let mut reports_meta: Vec<Value> = Vec::new();
+                        for w in &targets {
+                            match run_page_diff_for_target(
+                                &self.http,
+                                &self.store,
+                                &mut watches,
+                                &w.slug,
+                                &w.url,
+                                w.selector.as_deref(),
+                                true,
+                                &secrets,
+                                &cancel,
+                            )
+                            .await
+                            {
+                                Ok(rep) => {
+                                    let status = rep
+                                        .metadata
+                                        .get("status")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("unchanged");
+                                    if status == "changed" {
+                                        changed_n += 1;
+                                    } else {
+                                        unchanged_n += 1;
+                                    }
+                                    sections.push(rep.rendered);
+                                    reports_meta.push(rep.metadata);
+                                }
+                                Err(e) => {
+                                    failed_n += 1;
+                                    sections.push(format!("- `{}` ({}) — ERROR: {e}", w.slug, w.url));
+                                }
+                            }
+                        }
+                        let header = format!(
+                            "URL Watch Check ({} checked: {} changed, {} unchanged, {} failed):\n\n",
+                            targets.len(),
+                            changed_n,
+                            unchanged_n,
+                            failed_n
+                        );
+                        let mut out = ToolOutput::ok(format!("{header}{}", sections.join("\n\n")));
+                        out.metadata = Some(json!({
+                            "checked": targets.len(),
+                            "changed": changed_n,
+                            "unchanged": unchanged_n,
+                            "failed": failed_n,
+                            "results": reports_meta,
+                        }));
+                        Ok(out)
+                    }
+                    other => Err(ZenkoError::Tool(format!(
+                        "invalid `watch_op` `{other}` (expected: {})",
+                        RESEARCH_WATCH_OPS.join(", ")
+                    ))),
+                }
+            }
         }
     }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct WebWatchRecord {
+    slug: String,
+    url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selector: Option<String>,
+    last_sha256: String,
+    last_title: String,
+    last_checked_at: String,
+    change_count: u64,
+}
+
+struct PageDiffReport {
+    rendered: String,
+    metadata: Value,
+}
+
+fn watch_index_kv_key() -> String {
+    format!("{RESEARCH_WATCH_KV_PREFIX}index")
+}
+
+fn watch_snapshot_kv_key(slug: &str) -> String {
+    format!("{RESEARCH_WATCH_KV_PREFIX}snap:{slug}")
+}
+
+fn load_web_watches(store: &SqliteStore) -> Vec<WebWatchRecord> {
+    store
+        .get_kv(&watch_index_kv_key())
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<WebWatchRecord>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_web_watches(store: &SqliteStore, watches: &[WebWatchRecord]) -> Result<()> {
+    let raw = serde_json::to_string(watches)
+        .map_err(|e| ZenkoError::Tool(format!("failed to serialize watches: {e}")))?;
+    store.set_kv(&watch_index_kv_key(), &raw)
+}
+
+fn derive_watch_slug(name: Option<&str>, url: &str, selector: Option<&str>) -> String {
+    if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+        return sanitize_research_slug(n);
+    }
+    let mut h = Sha256::new();
+    h.update(url.trim().as_bytes());
+    h.update(b"|");
+    h.update(selector.unwrap_or("").trim().as_bytes());
+    let digest = hex::encode(h.finalize());
+    let host_part = parse_http_url(url)
+        .map(|p| sanitize_research_slug(&p.host))
+        .unwrap_or_else(|_| "page".into());
+    format!("{}-{}", zenko_core::truncate_utf8_prefix(&host_part, 28), &digest[..10])
+}
+
+async fn fetch_watch_page_chunks(
+    client: &Client,
+    initial_url: &str,
+    selector: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<(String, String, Vec<WebResearchChunkInput>)> {
+    let mut current = initial_url.to_string();
+    let mut final_resp = None;
+    for _ in 0..=DEFAULT_WEB_FETCH_MAX_REDIRECTS {
+        verify_url_safe(&current).await?;
+        let fut = client
+            .get(&current)
+            .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
+            .header("Accept", RESEARCH_VAULT_ACCEPT_HEADER)
+            .send();
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
+            r = tokio::time::timeout(Duration::from_secs(ZSEARCH_PAGE_TIMEOUT_SECS), fut) => {
+                match r {
+                    Ok(Ok(res)) => res,
+                    Ok(Err(e)) => return Err(ZenkoError::Tool(format!("watch fetch failed: {e}"))),
+                    Err(_) => return Err(ZenkoError::Tool("watch fetch timed out".into())),
+                }
+            }
+        };
+        if resp.status().is_redirection()
+            && let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok())
+            && let Ok(next_url) = resolve_redirect_url(&current, loc)
+        {
+            current = next_url;
+            continue;
+        }
+        final_resp = Some(resp);
+        break;
+    }
+    let resp = final_resp.ok_or_else(|| ZenkoError::Tool("too many redirects".into()))?;
+    if !resp.status().is_success() {
+        return Err(ZenkoError::Tool(format!(
+            "HTTP {} fetching `{current}`",
+            resp.status()
+        )));
+    }
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let is_pdf = is_pdf_payload(ct.as_deref(), &current, &[]);
+    let cap = match is_pdf {
+        true => ZSEARCH_PDF_MAX_BYTES,
+        false => ZSEARCH_MAX_PAGE_BYTES,
+    };
+    let bytes = read_capped_bytes(resp, cap).await?;
+    let (title, markdown) = if is_pdf_payload(ct.as_deref(), &current, &bytes) {
+        let txt = extract_pdf_text(&bytes, ZSEARCH_PDF_MAX_CHARS)
+            .unwrap_or_else(|| "(unreadable PDF)".into());
+        (current.clone(), txt)
+    } else {
+        let body = String::from_utf8_lossy(&bytes);
+        if should_parse_as_html(ct.as_deref(), &body) {
+            let parsed = parse_http_url(&current).ok();
+            let (html_title, full_md) = html_to_readable_markdown(
+                &body,
+                parsed.as_ref().map(|p| p.origin.as_str()),
+                parsed.as_ref().map(|p| p.base_dir.as_str()),
+            );
+            let title = html_title.unwrap_or_else(|| current.clone());
+            if let Some(sel_raw) = selector {
+                let sel = CssSelectorList::parse(sel_raw)?;
+                let dom = DomTree::parse(&body);
+                let matched_ids = dom.select(0, &sel);
+                let scoped: Vec<String> = matched_ids
+                    .into_iter()
+                    .take(40)
+                    .map(|id| dom.text_content(id))
+                    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if scoped.is_empty() {
+                    return Err(ZenkoError::Tool(format!(
+                        "CSS selector `{sel_raw}` matched 0 elements on `{current}`"
+                    )));
+                }
+                (title, scoped.join("\n\n"))
+            } else {
+                (title, full_md)
+            }
+        } else {
+            (current.clone(), body.into_owned())
+        }
+    };
+    let normalized = sanitize_untrusted_markup(markdown.trim());
+    let sha = hex::encode(Sha256::digest(normalized.as_bytes()));
+    let chunks = chunk_markdown_by_headers(&title, &normalized, ZSEARCH_CHUNK_MAX_CHARS);
+    Ok((title, sha, chunks))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_page_diff_for_target(
+    client: &Client,
+    store: &SqliteStore,
+    watches: &mut Vec<WebWatchRecord>,
+    slug: &str,
+    url: &str,
+    selector: Option<&str>,
+    register_watch: bool,
+    secrets: &[String],
+    cancel: &CancellationToken,
+) -> Result<PageDiffReport> {
+    let (title, new_sha, new_chunks) = fetch_watch_page_chunks(client, url, selector, cancel).await?;
+    let snap_key = watch_snapshot_kv_key(slug);
+    let prev_chunks: Option<Vec<WebResearchChunkInput>> = store
+        .get_kv(&snap_key)?
+        .and_then(|raw| serde_json::from_str(&raw).ok());
+    let prev_meta = watches.iter().find(|w| w.slug == slug).cloned();
+    let now_iso = Utc::now().to_rfc3339();
+
+    let (status, rendered, delta_summary) = match prev_chunks {
+        None => {
+            let msg = format!(
+                "Baseline saved for `{slug}` ({url}) — {} chunk(s), sha256=`{}`.",
+                new_chunks.len(),
+                &new_sha[..12]
+            );
+            ("baseline", msg, None)
+        }
+        Some(old_chunks) => {
+            let prev_sha = prev_meta
+                .as_ref()
+                .map(|m| m.last_sha256.as_str())
+                .unwrap_or("");
+            let chunks_identical = old_chunks.len() == new_chunks.len()
+                && old_chunks
+                    .iter()
+                    .zip(new_chunks.iter())
+                    .all(|(a, b)| a.heading_path == b.heading_path && a.content == b.content);
+            if (!prev_sha.is_empty() && prev_sha == new_sha) || chunks_identical {
+                let since = prev_meta
+                    .as_ref()
+                    .map(|m| m.last_checked_at.as_str())
+                    .unwrap_or("previous check");
+                let msg = format!(
+                    "No changes on `{slug}` ({url}) — sha256=`{}` unchanged since {since}.",
+                    &new_sha[..12]
+                );
+                ("unchanged", msg, None)
+            } else {
+                let added_or_mod = compute_chunk_delta(&old_chunks, &new_chunks);
+                let removed = compute_chunk_delta(&new_chunks, &old_chunks);
+                let mut lines: Vec<String> = Vec::new();
+                for c in added_or_mod.iter().take(RESEARCH_VAULT_DELTA_MAX_CHUNKS_PREVIEW) {
+                    lines.push(format!(
+                        "+ [{}] {}",
+                        c.heading_path,
+                        compact_preview(&c.content, RESEARCH_VAULT_DELTA_CHUNK_PREVIEW_CHARS)
+                    ));
+                }
+                for c in removed.iter().take(RESEARCH_VAULT_DELTA_MAX_CHUNKS_PREVIEW) {
+                    lines.push(format!(
+                        "- [{}] {}",
+                        c.heading_path,
+                        compact_preview(&c.content, RESEARCH_VAULT_DELTA_CHUNK_PREVIEW_CHARS)
+                    ));
+                }
+                let raw_delta = match lines.is_empty() {
+                    true => format!(
+                        "Content hash changed ({} -> {} chunks).",
+                        old_chunks.len(),
+                        new_chunks.len()
+                    ),
+                    false => lines.join("\n"),
+                };
+                let safe_delta = scrub_secrets(&raw_delta, secrets);
+                let msg = format!(
+                    "CHANGED `{slug}` ({url}) — sha256=`{}`:\n{safe_delta}",
+                    &new_sha[..12]
+                );
+                ("changed", msg, Some(safe_delta))
+            }
+        }
+    };
+
+    let serialized_chunks = serde_json::to_string(&new_chunks)
+        .map_err(|e| ZenkoError::Tool(format!("failed to serialize snapshot chunks: {e}")))?;
+    store.set_kv(&snap_key, &serialized_chunks)?;
+
+    if let Some(existing) = watches.iter_mut().find(|w| w.slug == slug) {
+        existing.last_sha256 = new_sha.clone();
+        existing.last_title = title.clone();
+        existing.last_checked_at = now_iso.clone();
+        if status == "changed" {
+            existing.change_count = existing.change_count.saturating_add(1);
+        }
+        save_web_watches(store, watches)?;
+    } else if register_watch {
+        watches.push(WebWatchRecord {
+            slug: slug.to_string(),
+            url: url.to_string(),
+            selector: selector.map(String::from),
+            last_sha256: new_sha.clone(),
+            last_title: title.clone(),
+            last_checked_at: now_iso.clone(),
+            change_count: 0,
+        });
+        save_web_watches(store, watches)?;
+    }
+
+    let metadata = json!({
+        "slug": slug,
+        "url": url,
+        "selector": selector,
+        "title": title,
+        "status": status,
+        "sha256": new_sha,
+        "chunks": new_chunks.len(),
+        "checked_at": now_iso,
+        "delta": delta_summary,
+    });
+    Ok(PageDiffReport { rendered, metadata })
 }
 
 /// Shared parallel conditional HTTP delta refresh engine used by `research_vault(action="refresh")`,
@@ -1494,6 +2040,20 @@ mod tests {
             .await
             .expect("import");
         assert!(imp.content.contains("Imported 1 research topic"));
+
+        // 5. Watch registry & diff slug determinism
+        assert_eq!(ResearchVaultAction::parse("diff"), Some(ResearchVaultAction::Diff));
+        assert_eq!(ResearchVaultAction::parse("watch"), Some(ResearchVaultAction::Watch));
+        let slug1 = derive_watch_slug(None, "https://docs.rs/tokio", Some("main"));
+        let slug2 = derive_watch_slug(None, "https://docs.rs/tokio", Some("main"));
+        let slug3 = derive_watch_slug(None, "https://docs.rs/tokio", None);
+        assert_eq!(slug1, slug2);
+        assert_ne!(slug1, slug3);
+        let empty_list = tool
+            .execute(&ctx, json!({ "action": "watch", "watch_op": "list" }), CancellationToken::new())
+            .await
+            .expect("watch list");
+        assert!(empty_list.content.contains("No URL watches registered"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

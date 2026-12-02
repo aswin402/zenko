@@ -170,6 +170,228 @@ Systematically test a running web application like a meticulous QA engineer usin
    - After fixes, run `zbrowser(action="diff", diff_op="compare", visual=true, name="home")` and verify zero unexpected visual regressions.
 "#,
     },
+    BuiltinSkillSpec {
+        slug: "primary-source-research",
+        name: "Primary-Source Technical Research",
+        description: "Investigate external APIs, specs, library behavior, and version claims using strictly primary sources (official docs, source code, RFCs, changelogs — skipping secondary blog slop), delegating heavy reading to a fresh subagent when needed and writing an inline-cited brief.",
+        triggers: &[
+            "primary source",
+            "official docs",
+            "verify spec",
+            "how does api work",
+            "research library",
+            "check docs",
+            "rfc",
+            "changelog",
+            "fact check",
+        ],
+        allowed_tools: &[
+            "research_vault",
+            "zsearch",
+            "zcrawl",
+            "web_fetch",
+            "spawn_agent",
+        ],
+        content: r#"# Primary-Source Technical Research
+
+Answer external technical questions from **primary sources only** — never rely on stale memory or secondary tutorials/SEO blogs when official docs, source code, or specs exist.
+
+## Non-Negotiable Rules
+1. **Recall First:** Check `research_vault(action="recall", query=...)`. If a fresh dossier already cites primary URLs for this version, verify deltas (`action="refresh"`) rather than re-reading from scratch.
+2. **Primary Sources Only:** Run `zsearch(query=..., source_tier="primary", read_top=2)` (which boosts official docs, `docs.*`, `github.com`, `crates.io`, `mdn`, `ietf.org`, `w3.org`, `arxiv.org`, `.gov`/`.edu`, and demotes blog farms).
+3. **Map Before Reading Large Docs:** On unfamiliar documentation sites, call `zcrawl(mode="map", url=..., query=...)` first to discover exact canonical URLs in ~1s, then `web_fetch` only the 2–4 authoritative pages you need.
+4. **Delegate Heavy Legwork:** When an investigation requires reading >5 pages or cross-checking multiple repositories, spawn a focused background `explorer` subagent (`spawn_agent`) so the main engineering context stays clean.
+5. **Inline Citations & Persistence:** Every factual claim in your output must carry its exact primary URL + verified date. Store durable findings via `research_vault(action="upsert", ...)` so future sessions inherit verified truth.
+"#,
+    },
+    BuiltinSkillSpec {
+        slug: "last30days-pulse",
+        name: "Last-30-Days Community & Trend Pulse",
+        description: "Real-time 30-day community pulse across Reddit, Hacker News, Bluesky, YouTube transcripts, Polymarket odds, and live news — scored by engagement & cross-platform convergence with strict thin-evidence honesty.",
+        triggers: &[
+            "last 30 days",
+            "last30days",
+            "trending",
+            "what are people saying",
+            "community sentiment",
+            "reddit",
+            "bluesky",
+            "polymarket",
+            "pulse",
+            "buzz",
+            "recent consensus",
+        ],
+        allowed_tools: &["research_vault", "zsearch", "web_fetch"],
+        content: r#"# Last-30-Days Community & Trend Pulse
+
+Synthesize what practitioners and markets are **actually saying right now** (last 7–30 days), grounded in real community engagement rather than generic SEO listicles.
+
+## Execution Protocol
+1. **Parallel Multi-Platform Fan-Out:**
+   - Community pulse: `zsearch(query=..., source_tier="community", recency="month", read_top=2)` — queries `reddit`, `hackernews`, `bluesky`, `youtube` (auto-reading captions!), and `polymarket` odds in parallel.
+   - Live news cross-check: `zsearch(query=..., category="news", recency="month", read_top=2)`.
+2. **Weight by Real Signal:** Prioritize findings that recur across **2+ independent platforms** (e.g. Reddit discussion + HN thread + YouTube walkthrough + Polymarket odds) with meaningful upvotes/comments/volume.
+3. **Honest Thin-Evidence Gate:**
+   - Inspect `zsearch`'s `domains=N`, `thin_evidence`, and `failed_engines` telemetry.
+   - If fewer than 2 independent sources corroborate a claim, explicitly label it **"Thin evidence this window"** — never inflate a single post into a trend.
+4. **Structured Brief Contract:**
+   - **Pulse Summary:** 3-bullet consensus + biggest open disagreement.
+   - **Ranked Signals:** Group by theme with platform badges (`Reddit ▲`, `HN`, `Bluesky ♥`, `YouTube`, `Polymarket %`) and exact URLs.
+   - **Persist:** Save durable shifts via `research_vault(action="upsert", volatility="fast_moving", ...)`.
+"#,
+    },
+    BuiltinSkillSpec {
+        slug: "deep-research-dossier",
+        name: "Deep Research & Literature Review Dossier",
+        description: "Autonomous multi-stage deep research & academic literature review: Vault recall -> sub-question decomposition -> site topology mapping (`zcrawl(mode=\"map\")`) + parallel `zsearch(depth=\"deep\")` + academic paper triangulation + `similar_to_url` peer discovery -> structured claim/contradiction dossier.",
+        triggers: &[
+            "deep research",
+            "literature review",
+            "comprehensive report",
+            "research papers",
+            "arxiv",
+            "market analysis",
+            "compare landscape",
+            "dossier",
+            "state of the art",
+            "survey",
+        ],
+        allowed_tools: &[
+            "research_vault",
+            "zsearch",
+            "zsearch_recall",
+            "zcrawl",
+            "web_fetch",
+            "batch_tools",
+            "spawn_agent",
+        ],
+        content: r#"# Deep Research & Literature Review Dossier
+
+Execute rigorous, multi-source research with full provenance, contradiction tracking, and durable Research Vault storage.
+
+## Five-Stage Pipeline
+1. **Local-First Recall:** Query `research_vault(action="recall", query=...)`. Refresh any aging/stale matching dossiers (`action="refresh"`) to check for upstream deltas first.
+2. **Decompose Into 3–5 Focused Sub-Questions:** Split broad topics into crisp factual axes (architecture/mechanism, benchmarks/numbers, adoption/tradeoffs, primary competitors/alternatives, recent updates).
+3. **Parallel Multi-Angle Gathering (`batch_tools`):**
+   - Primary web & docs: `zsearch(query=..., source_tier="primary", depth="deep", read_top=3)`
+   - Academic papers (when technical/scientific): `zsearch(query=..., source_tier="academic", read_top=2)` (`arxiv`, `openalex`, `semantic_scholar`, `huggingface_papers`, `pubmed`, `crossref`)
+   - Peer/competitor discovery: `zsearch(similar_to_url="https://...", limit=8)`
+   - Deep docs topology: `zcrawl(mode="map", url=..., query=...)` → fetch only the highest-value sections.
+4. **Triangulate & Flag Contradictions:**
+   - Verify key numbers/dates across at least 2 independent domains.
+   - Surface unresolved disagreements explicitly as `status: "disputed"` claims — never silently average conflicting numbers.
+   - Honor `zsearch` `thin_evidence` and `failed_engines` telemetry honestly.
+5. **Compile & Persist Dossier:**
+   - Write a crisp structured report (Executive Verdict, Evidence Matrix with inline URLs, Open Unknowns/Contradictions, Watchlist).
+   - Persist via `research_vault(action="upsert", ...)` with explicit `claims`, `sources`, and `volatility`.
+   - For evolving specs/pricing/changelogs, optionally register `research_vault(action="watch", watch_op="add", url=...)`.
+"#,
+    },
+    BuiltinSkillSpec {
+        slug: "research-repro-rigor",
+        name: "Research Reproduction & Experiment Rigor",
+        description: "README-first paper & ML/systems repository reproduction workflow: locate the smallest verifiable inference/eval target first, isolate experiments in a git worktree, record every assumption/deviation/blocker, and require real command output before claiming reproduction.",
+        triggers: &[
+            "reproduce paper",
+            "repro",
+            "replicate experiment",
+            "run benchmark",
+            "ml repo",
+            "ablation",
+            "evaluate model",
+            "research code",
+        ],
+        allowed_tools: &[
+            "read_file",
+            "glob_find",
+            "code_search",
+            "shell_exec",
+            "worktree_tool",
+            "research_vault",
+            "web_fetch",
+        ],
+        content: r#"# Research Reproduction & Experiment Rigor
+
+Reproduce research repositories and benchmarks methodically without sprawling trial-and-error or unverified claims.
+
+## Strict Reproduction Discipline
+1. **README & Entrypoint First:** Read `README.md`, `pyproject.toml`/`Cargo.toml`/`Makefile`, and the primary eval/inference script BEFORE running installs or scanning the whole tree.
+2. **Smallest Verifiable Target First:** Identify the smallest deterministic smoke/inference/eval command (e.g., 1 sample, 1 epoch, CPU/small checkpoint) that validates the full pipeline end-to-end before scaling up.
+3. **Isolated Experiments (`worktree_tool`):** Keep exploratory code edits, adapter insertions, or benchmark patches on an isolated git worktree/branch so the baseline stays clean and diffable.
+4. **Auditable Ledger:** Explicitly record:
+   - Exact repo commit/tag, hardware/OS, runtime versions, and command line run.
+   - **Assumptions & Deviations:** Every hyper-parameter, dataset subset, precision, or dependency difference from the paper/README.
+   - **Blockers & Failures:** Exact exit codes and stderr — never silently work around a missing checkpoint or claim "reproduced" from synthetic mock outputs.
+5. **Preserve Ground Truth:** Report measured numbers side-by-side with published paper baselines and clearly mark `REPRODUCED`, `PARTIAL`, or `BLOCKED`.
+"#,
+    },
+    BuiltinSkillSpec {
+        slug: "site-design-extract",
+        name: "Website Design System Extractor (`DESIGN.md`)",
+        description: "Analyze any live website URL and synthesize a structured, agent-ready `DESIGN.md` design system (60/30/10 palette, typography scale, spacing/container rhythm, layout architecture, and component patterns) via `zbrowser` + `zcrawl`.",
+        triggers: &[
+            "design.md",
+            "extract design system",
+            "analyze site design",
+            "design tokens from url",
+            "clone design language",
+            "inspect website style",
+        ],
+        allowed_tools: &["zbrowser", "zcrawl", "web_fetch", "write_file"],
+        content: r#"# Website Design System Extractor (`DESIGN.md`)
+
+Convert any reference website into a concrete, reusable `DESIGN.md` token & component specification grounded in measured live DOM/CSS values — never guessed hex codes.
+
+## Four-Step Extraction Loop
+1. **Full Paint & Inspect (`zbrowser`):**
+   - Switch to `zbrowser(action="emulate", resource_policy="full_render")` and navigate to the target URL.
+   - Run `zbrowser(action="inspect", audit=true, audit_mode="taste_responsive")` to capture container widths, edge symmetry, typography sizes, and contrast pairs across `1440 / 1024 / 768 / 390`.
+2. **Measure Computed Tokens (`eval_js`):**
+   - Extract exact computed `background-color`, `color`, `border-color`, `font-family`, `font-size`, `line-height`, `letter-spacing`, `border-radius`, and section padding from `body`, `header`, `h1`–`h3`, primary CTA buttons, and cards.
+3. **Map Key Routes (Optional):**
+   - Use `zcrawl(mode="map", url=..., map_limit=30)` if analyzing a multi-page product site to sample 1–2 secondary templates (pricing/docs/dashboard).
+4. **Emit Clean `DESIGN.md`:**
+   - Document: Visual Thesis, 60/30/10 Color Palette (exact hex + semantic roles), Typography Scale, Layout Grid & Breakpoints, Core Components (buttons, cards, inputs, nav), Motion Guidelines, and Do/Don't guardrails.
+"#,
+    },
+    BuiltinSkillSpec {
+        slug: "skill-doctor",
+        name: "Skill & Transcript Doctor (Continuous Self-Improvement)",
+        description: "Audit recent Zenko session transcripts via `session_search` to identify tool friction, repeated retries, ignored parameters, and stale memory/skill guidance, then draft surgical skill or memory upgrades.",
+        triggers: &[
+            "skill doctor",
+            "audit transcripts",
+            "improve skills",
+            "why did agent fail",
+            "retrospective",
+            "continuous learning",
+            "session audit",
+            "agent friction",
+        ],
+        allowed_tools: &[
+            "session_search",
+            "skill_view",
+            "skill_manage",
+            "memory_tool",
+            "read_file",
+        ],
+        content: r#"# Skill & Transcript Doctor
+
+Turn real agent friction into durable, lightweight improvements across skills and persistent memory.
+
+## Diagnostic Workflow
+1. **Sample Recent Friction (`session_search`):**
+   - Search recent sessions for tool errors, retries, timeouts, or user corrections (`session_search(query="error OR failed OR timed out OR wrong", limit=12)`).
+2. **Classify Root Causes:**
+   - **Missing/Unclear Playbook:** Agent didn't know the right tool action, parameter, or workflow order → update/create a concise skill via `skill_manage`.
+   - **Stale Memory Entry:** Agent followed an outdated project/global memory note → surgically fix or delete it via `memory_tool(action="update_entry"|"delete_entry")`.
+   - **Genuine Tool/Code Bug:** Tool silently ignored an argument or returned noisy output → report exact session ID, tool call, and root cause in source code.
+3. **Keep Skills Lean & High-Signal:**
+   - Prefer crisp, trigger-focused playbooks (<150 lines) over bloated catch-all prompts.
+   - Never duplicate built-in tool schemas or encode one-off session state as permanent global rules.
+4. **Report Card:** Summarize Friction Found → Evidence (session IDs + exact failure pattern) → Concrete Fix Applied or Proposed.
+"#,
+    },
 ];
 
 /// Returns Zenko's compiled-in native skills (0ms, zero filesystem I/O).
@@ -201,7 +423,7 @@ mod tests {
     #[test]
     fn builtin_skills_have_unique_slugs_and_non_empty_specs() {
         let skills = builtin_skills();
-        assert_eq!(skills.len(), 4);
+        assert_eq!(skills.len(), 10);
         let mut slugs = std::collections::HashSet::new();
         for s in &skills {
             assert!(slugs.insert(s.slug.as_str()), "duplicate builtin slug {}", s.slug);
@@ -211,9 +433,19 @@ mod tests {
             assert!(s.enabled);
             assert_eq!(s.status, SkillStatus::Active);
         }
-        assert!(slugs.contains("frontend-taste"));
-        assert!(slugs.contains("web-skill-forge"));
-        assert!(slugs.contains("browser-automation-core"));
-        assert!(slugs.contains("browser-qa-dogfood"));
+        for required in [
+            "frontend-taste",
+            "web-skill-forge",
+            "browser-automation-core",
+            "browser-qa-dogfood",
+            "primary-source-research",
+            "last30days-pulse",
+            "deep-research-dossier",
+            "research-repro-rigor",
+            "site-design-extract",
+            "skill-doctor",
+        ] {
+            assert!(slugs.contains(required), "missing builtin skill {required}");
+        }
     }
 }

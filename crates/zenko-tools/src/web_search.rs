@@ -173,6 +173,9 @@ impl Tool for WebSearchTool {
                 max_chars,
                 fresh: false,
                 min_score: None,
+                source_tier: None,
+                depth: None,
+                similar_to_url: None,
             };
             let resp = engine.execute_search(zreq, cancel).await?;
             let rendered = crate::zsearch::format_zsearch_output(&resp, max_chars);
@@ -354,6 +357,9 @@ impl WebSearchTool {
             answers: parsed.answers,
             infoboxes: parsed.infoboxes,
             suggestions: parsed.suggestions,
+            unique_domains: 0,
+            failed_engines: Vec::new(),
+            thin_evidence: false,
         })
     }
 
@@ -410,6 +416,9 @@ impl WebSearchTool {
             answers: Vec::new(),
             infoboxes: Vec::new(),
             suggestions: Vec::new(),
+            unique_domains: 0,
+            failed_engines: Vec::new(),
+            thin_evidence: false,
         })
     }
 
@@ -462,6 +471,9 @@ impl WebSearchTool {
             answers: Vec::new(),
             infoboxes: Vec::new(),
             suggestions: Vec::new(),
+            unique_domains: 0,
+            failed_engines: Vec::new(),
+            thin_evidence: false,
         })
     }
 
@@ -507,6 +519,9 @@ impl WebSearchTool {
             answers: Vec::new(),
             infoboxes: Vec::new(),
             suggestions: Vec::new(),
+            unique_domains: 0,
+            failed_engines: Vec::new(),
+            thin_evidence: false,
         })
     }
 }

@@ -5,8 +5,10 @@ use crate::web::parse_http_url;
 use std::collections::HashMap;
 use zenko_core::{
     WebSearchResultItem, ZSEARCH_CONSENSUS_BONUS, ZSEARCH_DECOY_GUARD_STOPWORDS,
-    ZSEARCH_DEFAULT_SNIPPET_CHARS, ZSEARCH_RRF_K, ZSEARCH_TRACKING_QUERY_PARAMS,
-    sanitize_untrusted_markup, scrub_secrets,
+    ZSEARCH_DEFAULT_SNIPPET_CHARS, ZSEARCH_PRIMARY_AUTHORITY_DOMAINS,
+    ZSEARCH_PRIMARY_AUTHORITY_HOST_PREFIXES, ZSEARCH_PRIMARY_AUTHORITY_TLD_SUFFIXES, ZSEARCH_RRF_K,
+    ZSEARCH_SECONDARY_BLOG_FARM_DOMAINS, ZSEARCH_TRACKING_QUERY_PARAMS, sanitize_untrusted_markup,
+    scrub_secrets,
 };
 
 /// One engine's ranked result batch feeding into Weighted RRF.
@@ -236,6 +238,58 @@ fn lexical_relevance_multiplier(guard_terms: &[String], matched_terms: usize) ->
     }
 }
 
+/// Extracts the normalized registrable host (`www.` stripped, lowercase) for diversity & authority checks.
+pub fn extract_normalized_host(url: &str) -> Option<String> {
+    let parsed = parse_http_url(url).ok()?;
+    let host = parsed
+        .host
+        .trim_start_matches("www.")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
+/// Counts distinct domains across a fused search result list for honest evidence diversity telemetry.
+pub fn count_unique_domains(items: &[WebSearchResultItem]) -> usize {
+    let mut hosts = std::collections::HashSet::new();
+    for item in items {
+        if let Some(h) = extract_normalized_host(&item.url) {
+            hosts.insert(h);
+        }
+    }
+    hosts.len()
+}
+
+/// Authority multiplier for `source_tier = "primary"` (Matt Pocock primary-sources-only pattern):
+/// boosts official docs/specs/repos/gov/edu and demotes secondary SEO blog farms.
+fn primary_source_multiplier(url: &str, primary_only: bool) -> f32 {
+    if !primary_only {
+        return 1.0;
+    }
+    let Some(host) = extract_normalized_host(url) else {
+        return 1.0;
+    };
+    if ZSEARCH_PRIMARY_AUTHORITY_DOMAINS
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+        || ZSEARCH_PRIMARY_AUTHORITY_HOST_PREFIXES
+            .iter()
+            .any(|p| host.starts_with(p))
+        || ZSEARCH_PRIMARY_AUTHORITY_TLD_SUFFIXES
+            .iter()
+            .any(|tld| host.ends_with(tld))
+    {
+        return 1.45;
+    }
+    if ZSEARCH_SECONDARY_BLOG_FARM_DOMAINS
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+    {
+        return 0.40;
+    }
+    1.0
+}
+
 /// Fuses multiple parallel search engine result lists using Weighted Reciprocal Rank Fusion
 /// (`score += weight / (ZSEARCH_RRF_K + rank + 1)`), drops zero-overlap `GeneralWeb`/`yahoo_finance`
 /// decoys using word-boundary token matching, scales RRF by lexical relevance, adds a deterministic
@@ -248,6 +302,26 @@ pub fn fuse_ranked_results(
     blocked_domains: &[String],
     limit: usize,
     secrets: &[String],
+) -> Vec<WebSearchResultItem> {
+    fuse_ranked_results_with_tier(
+        query,
+        batches,
+        allowed_domains,
+        blocked_domains,
+        limit,
+        secrets,
+        false,
+    )
+}
+
+pub fn fuse_ranked_results_with_tier(
+    query: &str,
+    batches: Vec<EngineBatch>,
+    allowed_domains: &[String],
+    blocked_domains: &[String],
+    limit: usize,
+    secrets: &[String],
+    primary_only: bool,
 ) -> Vec<WebSearchResultItem> {
     let mut merged: HashMap<String, FusedEntry> = HashMap::new();
     let guard_terms = extract_decoy_guard_terms(query);
@@ -286,7 +360,9 @@ pub fn fuse_ranked_results(
                 continue;
             }
             let lex_mult = lexical_relevance_multiplier(&guard_terms, matched_terms);
-            let contrib = (batch.weight * lex_mult) / (ZSEARCH_RRF_K + (effective_rank as f32) + 1.0);
+            let auth_mult = primary_source_multiplier(&raw_item.url, primary_only);
+            let contrib = (batch.weight * lex_mult * auth_mult)
+                / (ZSEARCH_RRF_K + (effective_rank as f32) + 1.0);
             effective_rank += 1;
 
             let clean_url = strip_tracking_from_display_url(&raw_item.url);
@@ -453,5 +529,39 @@ mod tests {
         );
         assert_eq!(fused.len(), 2);
         assert!(fused[0].url.contains("greg-abel-berkshire"));
+    }
+
+    #[test]
+    fn primary_source_tier_boosts_official_docs_above_blog_farms() {
+        let batches = vec![EngineBatch {
+            engine_id: "bing_web",
+            weight: 1.0,
+            items: vec![
+                WebSearchResultItem::basic(
+                    "Tokio Rust Async Guide Tutorial",
+                    "https://medium.com/some-blog/tokio-rust-async-guide",
+                    "Tokio Rust async guide tutorial",
+                    Some("bing_web".into()),
+                ),
+                WebSearchResultItem::basic(
+                    "Tokio Rust Async Guide Documentation",
+                    "https://docs.rs/tokio/latest/tokio/",
+                    "Tokio Rust async guide documentation",
+                    Some("bing_web".into()),
+                ),
+            ],
+        }];
+        let fused = fuse_ranked_results_with_tier(
+            "Tokio Rust async guide",
+            batches,
+            &[],
+            &[],
+            5,
+            &[],
+            true,
+        );
+        assert_eq!(fused.len(), 2);
+        assert!(fused[0].url.contains("docs.rs/tokio"));
+        assert_eq!(count_unique_domains(&fused), 2);
     }
 }
