@@ -769,6 +769,14 @@ pub const ZSEARCH_GENERIC_TEMPORAL_TERMS: &[&str] = &[
     "2025", "2026", "2027", "latest", "today", "update", "updates", "released", "launch",
     "launched", "week", "yesterday",
 ];
+/// Explicit academic-artifact signal terms weighted above software terms during auto category
+/// routing so `"llm agent paper 2026"` routes to `science` while `"open source coding agent"`
+/// routes cleanly to `it`.
+pub const ZSEARCH_ACADEMIC_OVERRIDE_TERMS: &[&str] = &[
+    "arxiv", "paper", "papers", "preprint", "preprints", "doi", "pubmed", "journal", "theorem",
+    "meta-analysis", "citation", "citations",
+];
+pub const ZSEARCH_ACADEMIC_SIGNAL_WEIGHT: usize = 5;
 pub const ZSEARCH_SPECIFIC_SIGNAL_WEIGHT: usize = 2;
 pub const ZSEARCH_GENERIC_SIGNAL_WEIGHT: usize = 1;
 pub const ZSEARCH_GITHUB_RAW_BASE: &str = "https://raw.githubusercontent.com";
@@ -2689,6 +2697,16 @@ pub const VAULT_KEY_WEBUI_ADMIN: &str = "WEBUI_ADMIN_TOKEN";
 pub const VAULT_KEY_WEBHOOK_SECRET: &str = "WEBHOOK_HMAC_SECRET";
 pub const VAULT_KEY_BRAVE_SEARCH: &str = "BRAVE_API_KEY";
 pub const VAULT_KEY_TAVILY_SEARCH: &str = "TAVILY_API_KEY";
+pub const VAULT_KEY_GITHUB_TOKEN: &str = "GITHUB_TOKEN";
+pub const GITHUB_TOKEN_ENV_FALLBACKS: &[&str] = &["GITHUB_TOKEN", "GH_TOKEN"];
+/// Knowledge/memory persistence tools exempt from ZPowers' source-code plan-first gate
+/// (saving a research dossier, memory note, or project wiki page is not a workspace code edit).
+pub const ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS: &[&str] = &[
+    TOOL_RESEARCH_VAULT,
+    TOOL_MEMORY,
+    TOOL_PROJECT_BRAIN,
+    TOOL_KNOWLEDGE_CATALOG,
+];
 
 // Provider protocol constants
 pub const PROVIDER_HTTP_REFERER: &str = "https://github.com/aswin402/zenko";

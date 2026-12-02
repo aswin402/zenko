@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.91] - 2026-12-02
+
+Fixed the remaining search-routing, research-persistence, batch-error, and event-hygiene bugs caught in live session testing (`01M8V7RRG6QWSW0AP1W2EEMEYV`).
+
+### Fixed
+- **Academic-Override Category Routing for AI Agent & Coding Queries (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-tools/src/zsearch/mod.rs`):**
+  - Moved `"agent"` and `"llm"` out of `Science.signal_terms` into `It.signal_terms` alongside coding/leaderboard/agent software signals (`coding`, `leaderboard`, `swe-bench`, `openhands`, `aider`, `cline`, `opencode`, `goose`, `codex`, `langgraph`, `crewai`, `autogen`, `ollama`, `vllm`), and added declarative `ZSEARCH_ACADEMIC_OVERRIDE_TERMS` (`arxiv`, `paper`, `preprint`, `doi`, `pubmed`, `journal`, `theorem`, `citation`, weight `5`) so `"open source coding agent SWE-bench leaderboard"` routes cleanly to `it` while `"llm agent paper 2026"` still routes to `science`.
+- **ZPowers Plan-First Gate Exemption for Knowledge Vault Persistence (`crates/zenko-core/src/constants.rs`, `crates/zenko-runtime/src/orchestrator/guard.rs`):**
+  - Added declarative `ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS` (`research_vault`, `memory_tool`, `project_brain`, `knowledge_catalog`) and exempted non-code knowledge persistence (including via `invoke_tool` and `batch_tools`) from ZPowers' coding plan-first gate while keeping workspace code edits strictly gated and `PermissionMode::Plan` read-only protection intact.
+- **`web_fetch` HTTP `>= 400` Error Surfacing & `batch_tools` `contains:` Diagnostics (`crates/zenko-tools/src/{web,batch}.rs`):**
+  - Updated `web_fetch` to return `ToolOutput::err(...)` for HTTP `>= 400` responses (such as GitHub `HTTP 403` rate limits) so `batch_tools` counts and surfaces upstream errors instead of reporting `10/10 ok` with blank lines.
+  - Updated `batch_tools` `extract="contains:<needle>"` to emit a concise `[extract contains:... matched 0 lines; head: ...]` diagnostic when a non-empty payload has zero matches instead of silent blank output.
+- **Deduplicated `deferred_tools_activated` Notes & Optional `GITHUB_TOKEN` Auth (`crates/zenko-core/src/constants.rs`, `crates/zenko-tools/src/zsearch/{connectors,mod}.rs`, `crates/zenko-runtime/src/runtime/turn.rs`):**
+  - Tracked session-persisted deferred tool activations across turns in `turn.rs` so calling `invoke_tool(tool="web_fetch")` repeatedly never appends duplicate `deferred_tools_activated` system notes.
+  - Added optional `GITHUB_TOKEN` (`VAULT_KEY_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`) Bearer auth header in `GitHubConnector` to prevent unauthenticated IP rate-limit 403s when configured.
+
 ## [0.0.90] - 2026-12-02
 
 Fixed the real-world research & chat-badge regressions caught in live session testing (`zsearch` anti-bot decoy poisoning, GitHub/HN multi-word query failures, `science` misrouting, RRF engine monopoly, Research Vault off-topic recall leaks, and noisy WebUI vault badges).

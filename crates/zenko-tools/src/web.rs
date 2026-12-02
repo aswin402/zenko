@@ -538,12 +538,16 @@ impl Tool for WebFetchTool {
             false => "",
         };
 
-        Ok(ToolOutput::ok(format!(
+        let rendered = format!(
             "HTTP {} — {} ({}){cache_note}{gh_note}{cap_note}{spa_note}\n\n{final_text}",
             entry.status_code,
             entry.final_url,
             format.as_str()
-        )))
+        );
+        Ok(match entry.status_code >= 400 {
+            true => ToolOutput::err(rendered),
+            false => ToolOutput::ok(rendered),
+        })
     }
 }
 

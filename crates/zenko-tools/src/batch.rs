@@ -68,10 +68,25 @@ pub fn extract_step_output(raw: &str, expr: Option<&str>) -> String {
             Some((op, arg)) => match op.trim().to_ascii_lowercase().as_str() {
                 "contains" => {
                     let needle = arg.to_ascii_lowercase();
-                    raw.lines()
+                    let matched = raw
+                        .lines()
                         .filter(|l| l.to_ascii_lowercase().contains(&needle))
                         .collect::<Vec<_>>()
-                        .join("\n")
+                        .join("\n");
+                    match matched.is_empty() && !raw.trim().is_empty() {
+                        true => {
+                            let head = raw
+                                .lines()
+                                .map(str::trim)
+                                .find(|l| !l.is_empty())
+                                .unwrap_or("");
+                            let head_preview = truncate_chars_bounded(head, 160);
+                            format!(
+                                "[extract `contains:{arg}` matched 0 lines; head: {head_preview}]"
+                            )
+                        }
+                        false => matched,
+                    }
                 }
                 "head" => {
                     let n = arg.trim().parse::<usize>().unwrap_or(20).clamp(1, 500);
@@ -647,6 +662,14 @@ mod tests {
         assert_eq!(
             extract_step_output(search_out, Some("contains:pub mod")),
             "src/lib.rs:4: pub mod app;"
+        );
+        let zero_match = extract_step_output(
+            "HTTP 403 — https://api.github.com/repos/x/y\n{\"message\":\"API rate limit exceeded\"}",
+            Some("contains:stargazers_count"),
+        );
+        assert!(
+            zero_match.contains("matched 0 lines") && zero_match.contains("HTTP 403"),
+            "zero-match extract must preserve diagnostic head instead of blank output: {zero_match}"
         );
         assert_eq!(extract_step_output(&paths, Some("first_line")), "src/main.rs");
 

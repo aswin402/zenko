@@ -31,17 +31,18 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    HUB_SUBDIR_ARTIFACTS_RESEARCH, RESEARCH_VAULT_INLINE_MIN_SCORE, ResearchVaultHit, Result,
-    RiskLevel, SecretVault, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL, Tool, ToolAvailabilityContext,
-    ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec,
-    VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_TAVILY_SEARCH, WEB_SEARCH_MAX_LIMIT, WebResearchBundlePage,
-    WebSearchConfig, WebSearchResponse, ZSEARCH_CATEGORIES, ZSEARCH_CATEGORY_REGISTRY,
-    ZSEARCH_DEFAULT_LIMIT, ZSEARCH_DEFAULT_MAX_CHARS, ZSEARCH_DOCS_CACHE_TTL_SECS,
-    ZSEARCH_ENGINE_REGISTRY, ZSEARCH_ENGINE_TIMEOUT_SECS, ZSEARCH_GENERIC_SIGNAL_WEIGHT,
-    ZSEARCH_GENERIC_TEMPORAL_TERMS, ZSEARCH_HARD_MAX_CHARS, ZSEARCH_MAX_CONCURRENT_ENGINES,
-    ZSEARCH_MAX_LIMIT, ZSEARCH_MAX_PAGE_NUM, ZSEARCH_MAX_READ_TOP, ZSEARCH_MIN_MAX_CHARS,
-    ZSEARCH_QUERY_CACHE_TTL_SECS, ZSEARCH_RECALL_DEFAULT_LIMIT, ZSEARCH_RECALL_MAX_LIMIT,
-    ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, ZSEARCH_SPECIFIC_SIGNAL_WEIGHT,
+    GITHUB_TOKEN_ENV_FALLBACKS, HUB_SUBDIR_ARTIFACTS_RESEARCH, RESEARCH_VAULT_INLINE_MIN_SCORE,
+    ResearchVaultHit, Result, RiskLevel, SecretVault, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL, Tool,
+    ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet,
+    ToolSpec, VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_GITHUB_TOKEN, VAULT_KEY_TAVILY_SEARCH,
+    WEB_SEARCH_MAX_LIMIT, WebResearchBundlePage, WebSearchConfig, WebSearchResponse,
+    ZSEARCH_ACADEMIC_OVERRIDE_TERMS, ZSEARCH_ACADEMIC_SIGNAL_WEIGHT, ZSEARCH_CATEGORIES,
+    ZSEARCH_CATEGORY_REGISTRY, ZSEARCH_DEFAULT_LIMIT, ZSEARCH_DEFAULT_MAX_CHARS,
+    ZSEARCH_DOCS_CACHE_TTL_SECS, ZSEARCH_ENGINE_REGISTRY, ZSEARCH_ENGINE_TIMEOUT_SECS,
+    ZSEARCH_GENERIC_SIGNAL_WEIGHT, ZSEARCH_GENERIC_TEMPORAL_TERMS, ZSEARCH_HARD_MAX_CHARS,
+    ZSEARCH_MAX_CONCURRENT_ENGINES, ZSEARCH_MAX_LIMIT, ZSEARCH_MAX_PAGE_NUM, ZSEARCH_MAX_READ_TOP,
+    ZSEARCH_MIN_MAX_CHARS, ZSEARCH_QUERY_CACHE_TTL_SECS, ZSEARCH_RECALL_DEFAULT_LIMIT,
+    ZSEARCH_RECALL_MAX_LIMIT, ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, ZSEARCH_SPECIFIC_SIGNAL_WEIGHT,
     ZSEARCH_VAULT_INLINE_MAX_HITS, ZSearchCategory, ZenkoError, compact_preview,
     find_zsearch_category, find_zsearch_engine, sanitize_untrusted_markup, scrub_secrets,
 };
@@ -173,6 +174,21 @@ impl ZSearchEngine {
             .flatten()
             .filter(|k| !k.trim().is_empty())
             .map(|k| k.as_str().to_string());
+        let github_token = self
+            .vault
+            .get(VAULT_KEY_GITHUB_TOKEN)
+            .ok()
+            .flatten()
+            .filter(|k| !k.trim().is_empty())
+            .map(|k| k.as_str().to_string())
+            .or_else(|| {
+                GITHUB_TOKEN_ENV_FALLBACKS.iter().find_map(|env_key| {
+                    std::env::var(env_key)
+                        .ok()
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty())
+                })
+            });
 
         let selected_engines = select_engines_for_request(
             &cfg,
@@ -242,6 +258,7 @@ impl ZSearchEngine {
                 config: cfg.clone(),
                 tavily_key,
                 brave_key,
+                github_token,
             });
 
             let concurrency = cfg
@@ -494,9 +511,13 @@ pub fn infer_category_from_query(query: &str) -> ZSearchCategory {
             .signal_terms
             .iter()
             .filter(|term| token_set.contains(**term))
-            .map(|term| match ZSEARCH_GENERIC_TEMPORAL_TERMS.contains(term) {
-                true => ZSEARCH_GENERIC_SIGNAL_WEIGHT,
-                false => ZSEARCH_SPECIFIC_SIGNAL_WEIGHT,
+            .map(|term| match (
+                ZSEARCH_ACADEMIC_OVERRIDE_TERMS.contains(term),
+                ZSEARCH_GENERIC_TEMPORAL_TERMS.contains(term),
+            ) {
+                (true, _) => ZSEARCH_ACADEMIC_SIGNAL_WEIGHT,
+                (false, true) => ZSEARCH_GENERIC_SIGNAL_WEIGHT,
+                (false, false) => ZSEARCH_SPECIFIC_SIGNAL_WEIGHT,
             })
             .sum();
         if score > best.0 {
@@ -1491,6 +1512,26 @@ mod tests {
             infer_category_from_query(
                 "best self-hosted open source search engine 2025 comparison SearXNG Meilisearch Typesense"
             ),
+            ZSearchCategory::It
+        );
+        assert_eq!(
+            infer_category_from_query("open source coding agent SWE-bench verified leaderboard 2026"),
+            ZSearchCategory::It
+        );
+        assert_eq!(
+            infer_category_from_query(
+                "SWE-bench leaderboard open source agents OpenHands Aider Goose SWE-agent score"
+            ),
+            ZSearchCategory::It
+        );
+        assert_eq!(
+            infer_category_from_query(
+                "open source autonomous general purpose AI assistant agent personal local LLM goose openhands comparison 2026"
+            ),
+            ZSearchCategory::It
+        );
+        assert_eq!(
+            infer_category_from_query("best open source AI agent 2026"),
             ZSearchCategory::It
         );
     }

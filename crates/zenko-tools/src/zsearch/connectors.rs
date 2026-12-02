@@ -47,6 +47,7 @@ pub struct SearchQueryCtx {
     pub config: WebSearchConfig,
     pub tavily_key: Option<String>,
     pub brave_key: Option<String>,
+    pub github_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -761,14 +762,18 @@ impl SearchConnector for GitHubConnector {
     async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
         let per_page = ctx.limit.min(10).to_string();
         let clean_q = build_github_search_query(&ctx.query);
-        let resp = client
+        let mut req = client
             .get(ZSEARCH_GITHUB_REPOS_URL)
             .header("User-Agent", ZSEARCH_API_USER_AGENT)
             .header("Accept", "application/vnd.github+json")
             .query(&[
                 ("q", clean_q.as_str()),
                 ("per_page", per_page.as_str()),
-            ])
+            ]);
+        if let Some(ref tok) = ctx.github_token {
+            req = req.header("Authorization", format!("Bearer {tok}"));
+        }
+        let resp = req
             .send()
             .await
             .map_err(|e| ZenkoError::Tool(format!("github failed: {e}")))?;

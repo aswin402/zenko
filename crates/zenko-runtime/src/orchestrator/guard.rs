@@ -24,9 +24,9 @@ use zenko_core::{
     TOOL_SHELL_EXEC, TOOL_SKILL_MANAGE, TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_ZPOWERS,
     VERIFICATION_CMD_PREFIXES, VERIFICATION_SHELL_TOOLS, VERIFICATION_SPOOF_FLAGS_CI,
     VERIFICATION_SPOOF_FLAGS_EXACT, WorktreeAction, ZPOWERS_DEFAULT_DEBUG_STRIKE_LIMIT,
-    ZPOWERS_GUIDED_MAX_GATE_REDIRECTS, ZPOWERS_STRICT_HANDOFF_MIN_FILES,
-    ZPOWERS_STRICT_MAX_GATE_REDIRECTS, ZPowersAction, ZPowersMode, ZPowersPhase, ZPowersState,
-    compact_preview, find_subagent_role,
+    ZPOWERS_GUIDED_MAX_GATE_REDIRECTS, ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS,
+    ZPOWERS_STRICT_HANDOFF_MIN_FILES, ZPOWERS_STRICT_MAX_GATE_REDIRECTS, ZPowersAction,
+    ZPowersMode, ZPowersPhase, ZPowersState, compact_preview, find_subagent_role,
     is_brain_tool_args_mutating, is_code_refactor_args_mutating, is_economy_args_mutating,
     is_git_tool_args_mutating, is_goal_loop_args_mutating, is_lsp_tool_args_mutating,
     is_memory_mutating_action, is_skill_manage_args_mutating, is_zpowers_args_mutating,
@@ -165,6 +165,56 @@ pub fn call_satisfies_plan_gate(tool_name: &str, arguments: &Value) -> bool {
         ),
         _ => false,
     }
+}
+
+/// Returns `true` when `tool_name` (including via `invoke_tool` or `batch_tools`) only mutates
+/// non-code knowledge/memory stores (`ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS`) rather than workspace source code.
+fn is_zpowers_knowledge_exempt(tool_name: &str, arguments: &Value) -> bool {
+    if tool_name == TOOL_INVOKE_TOOL {
+        let inner_name = arguments
+            .get("tool")
+            .or_else(|| arguments.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if inner_name.is_empty() || inner_name == TOOL_INVOKE_TOOL {
+            return false;
+        }
+        let inner_args = arguments
+            .get("args")
+            .or_else(|| arguments.get("arguments"))
+            .unwrap_or(&Value::Null);
+        return is_zpowers_knowledge_exempt(inner_name, inner_args);
+    }
+    if tool_name == TOOL_BATCH_TOOLS {
+        let Some(calls) = arguments.get("calls").and_then(Value::as_array) else {
+            return false;
+        };
+        let mut saw_mutating = false;
+        for item in calls {
+            let inner_name = item
+                .get("tool")
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if inner_name.is_empty() || inner_name == TOOL_BATCH_TOOLS {
+                continue;
+            }
+            let inner_args = item
+                .get("args")
+                .or_else(|| item.get("arguments"))
+                .unwrap_or(&Value::Null);
+            if classify_tool_category(inner_name, inner_args) == ToolCategory::Mutation {
+                saw_mutating = true;
+                if !is_zpowers_knowledge_exempt(inner_name, inner_args) {
+                    return false;
+                }
+            }
+        }
+        return saw_mutating;
+    }
+    ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS.contains(&tool_name)
 }
 
 /// Deterministic tool classifier driving the `OrchestratorPhase` state machine.
@@ -479,7 +529,9 @@ impl ExecutionGuard {
         if category != ToolCategory::Mutation {
             return PhaseGateDecision::Allow;
         }
-        if self.is_mutation_inside_own_session_dir(tool_name, arguments) {
+        if self.is_mutation_inside_own_session_dir(tool_name, arguments)
+            || is_zpowers_knowledge_exempt(tool_name, arguments)
+        {
             return PhaseGateDecision::Allow;
         }
 
@@ -2827,5 +2879,57 @@ mod tests {
             !verify_guard.verification_state().0,
             "file-mutating shell append must never falsely satisfy verification"
         );
+    }
+
+    #[test]
+    fn zpowers_plan_gate_exempts_research_vault_and_knowledge_persistence() {
+        let ws = std::env::temp_dir().join("zenko_guard_rv_exempt");
+        let zp_state = ZPowersState::new("sess_research", ZPowersMode::Guided);
+        let mut guard = ExecutionGuard::new(
+            ExecutionTier::Standard,
+            IntentKind::Implement,
+            DeliberationDepth::Standard,
+        );
+        guard.configure_zpowers(
+            ZPowersMode::Guided,
+            false,
+            false,
+            3,
+            ws,
+            "sess_research".into(),
+            &zp_state,
+        );
+
+        // Saving a Research Vault dossier or memory note is NOT a workspace code edit.
+        assert_eq!(
+            guard.check_pre_tool_phase_gate(
+                true,
+                zenko_core::TOOL_RESEARCH_VAULT,
+                &json!({"action": "upsert", "slug": "oss-ai-agents", "title": "OSS AI Agents"}),
+            ),
+            PhaseGateDecision::Allow
+        );
+        assert_eq!(
+            guard.check_pre_tool_phase_gate(
+                true,
+                TOOL_INVOKE_TOOL,
+                &json!({"tool": zenko_core::TOOL_RESEARCH_VAULT, "args": {"action": "upsert"}}),
+            ),
+            PhaseGateDecision::Allow
+        );
+        assert_eq!(
+            guard.check_pre_tool_phase_gate(
+                true,
+                TOOL_MEMORY,
+                &json!({"action": "write", "title": "note"}),
+            ),
+            PhaseGateDecision::Allow
+        );
+
+        // Actual source-code file edits MUST still be gated!
+        assert!(matches!(
+            guard.check_pre_tool_phase_gate(true, "write_file", &json!({"path": "src/app.rs"})),
+            PhaseGateDecision::Redirect { ref hint, .. } if hint.contains("zpowers_plan_first")
+        ));
     }
 }

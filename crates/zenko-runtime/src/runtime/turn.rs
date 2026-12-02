@@ -415,7 +415,7 @@ impl AgentRuntime {
                 }
             });
         // Hydrate session-scoped activated deferred tools & active post-checkpoint JIT DOX rules
-        let _ = self.hydrate_activated_deferred(&session_id, &initial_branch);
+        let mut persisted_deferred = self.hydrate_activated_deferred(&session_id, &initial_branch);
         let _ = self.hydrate_loaded_scoped_rules(&session_id, &initial_branch);
 
         let mut model = match orch.route.as_ref() {
@@ -2483,17 +2483,29 @@ impl AgentRuntime {
                         .as_ref()
                         .and_then(|m| m.get("activated_tools"))
                         .and_then(Value::as_array)
-                        .filter(|arr| !arr.is_empty())
                         .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .filter(|name| persisted_deferred.insert((*name).to_string()))
+                                .map(|name| Value::String(name.to_string()))
+                                .collect::<Vec<_>>()
+                        })
+                        .filter(|newly| !newly.is_empty())
+                        .map(|newly| {
                             json!({
                                 "note_kind": NOTE_KIND_DEFERRED_TOOLS,
-                                "tools": arr,
+                                "tools": newly,
                             })
                         }),
-                    (false, name, false) if self.tools.is_deferred(name) => Some(json!({
-                        "note_kind": NOTE_KIND_DEFERRED_TOOLS,
-                        "tools": [name],
-                    })),
+                    (false, name, false)
+                        if self.tools.is_deferred(name)
+                            && persisted_deferred.insert(name.to_string()) =>
+                    {
+                        Some(json!({
+                            "note_kind": NOTE_KIND_DEFERRED_TOOLS,
+                            "tools": [name],
+                        }))
+                    }
                     _ => None,
                 };
                 if let Some(payload) = note_payload {
