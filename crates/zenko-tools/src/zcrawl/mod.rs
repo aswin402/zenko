@@ -518,10 +518,20 @@ async fn run_site_map(
     let mut allowed_hosts: HashSet<String> = HashSet::new();
     let mut seed_origins: Vec<String> = Vec::new();
     let mut seen_origins: HashSet<String> = HashSet::new();
+    let mut seed_path_prefixes: Vec<String> = Vec::new();
     for raw in seeds {
         verify_url_safe(raw).await?;
         let parsed = parse_http_url(raw)?;
         allowed_hosts.insert(parsed.host.to_ascii_lowercase());
+        if let Some((_, rest)) = raw.split_once("://")
+            && let Some((_, path_part)) = rest.split_once('/')
+            && let Some(first_seg) = path_part.split(['/', '?', '#']).next().filter(|s| !s.is_empty())
+        {
+            let prefix = format!("/{}/", first_seg.to_ascii_lowercase());
+            if !seed_path_prefixes.contains(&prefix) {
+                seed_path_prefixes.push(prefix);
+            }
+        }
         let orig_key = parsed.origin.to_ascii_lowercase();
         if seen_origins.insert(orig_key) {
             seed_origins.push(parsed.origin);
@@ -601,6 +611,21 @@ async fn run_site_map(
     }
 
     let mut ranked: Vec<(String, String, f32, &'static str)> = discovered.into_values().collect();
+    // On multi-project hosts (e.g. `docs.rs/tokio/...`, `org.github.io/repo/...`), keep subpath-scoped
+    // URLs clean by dropping unrelated global-host sitemap entries whenever in-scope URLs exist.
+    if include_glob.is_none() && !seed_path_prefixes.is_empty() {
+        let in_scope_count = ranked
+            .iter()
+            .filter(|(u, _, _, src)| {
+                *src == "seed" || url_matches_seed_prefix(u, &seed_path_prefixes)
+            })
+            .count();
+        if in_scope_count >= 3 {
+            ranked.retain(|(u, _, _, src)| {
+                *src != "sitemap" || url_matches_seed_prefix(u, &seed_path_prefixes)
+            });
+        }
+    }
     ranked.sort_by(|a, b| {
         b.2.partial_cmp(&a.2)
             .unwrap_or(Ordering::Equal)
@@ -656,6 +681,18 @@ async fn run_site_map(
         "urls": json_urls,
     });
     Ok(CrawlReport { rendered, metadata })
+}
+
+fn url_matches_seed_prefix(url: &str, prefixes: &[String]) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let Some((_, rest)) = lower.split_once("://") else {
+        return false;
+    };
+    let Some((_, path)) = rest.split_once('/') else {
+        return false;
+    };
+    let normalized = format!("/{path}/");
+    prefixes.iter().any(|p| normalized.contains(p.as_str()))
 }
 
 struct CrawlParams {

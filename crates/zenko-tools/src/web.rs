@@ -492,6 +492,7 @@ impl Tool for WebFetchTool {
         );
         let mut spa_rendered = false;
         if format != WebFetchFormat::Raw
+            && entry.status_code < 400
             && !entry.github_raw_readme
             && should_parse_as_html(entry.content_type.as_deref(), &entry.body)
             && crate::zsearch::extract::looks_like_empty_spa_shell(&entry.body, &formatted)

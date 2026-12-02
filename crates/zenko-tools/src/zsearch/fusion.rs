@@ -5,10 +5,13 @@ use crate::web::parse_http_url;
 use std::collections::HashMap;
 use zenko_core::{
     WebSearchResultItem, ZSEARCH_CONSENSUS_BONUS, ZSEARCH_DECOY_GUARD_STOPWORDS,
-    ZSEARCH_DEFAULT_SNIPPET_CHARS, ZSEARCH_PRIMARY_AUTHORITY_DOMAINS,
-    ZSEARCH_PRIMARY_AUTHORITY_HOST_PREFIXES, ZSEARCH_PRIMARY_AUTHORITY_TLD_SUFFIXES, ZSEARCH_RRF_K,
-    ZSEARCH_SECONDARY_BLOG_FARM_DOMAINS, ZSEARCH_TRACKING_QUERY_PARAMS, sanitize_untrusted_markup,
-    scrub_secrets,
+    ZSEARCH_DEFAULT_SNIPPET_CHARS, ZSEARCH_PRIMARY_AUTHORITY_HOST_PREFIXES,
+    ZSEARCH_PRIMARY_AUTHORITY_TLD_SUFFIXES, ZSEARCH_PRIMARY_DOCS_DOMAINS,
+    ZSEARCH_PRIMARY_DOCS_MULTIPLIER, ZSEARCH_PRIMARY_LOW_STAR_GITHUB_PENALTY,
+    ZSEARCH_PRIMARY_LOW_STAR_THRESHOLD, ZSEARCH_PRIMARY_REPO_MULTIPLIER,
+    ZSEARCH_PRIMARY_REPO_REGISTRY_DOMAINS, ZSEARCH_RRF_K, ZSEARCH_SECONDARY_BLOG_FARM_DOMAINS,
+    ZSEARCH_SECONDARY_BLOG_FARM_MULTIPLIER, ZSEARCH_TRACKING_QUERY_PARAMS,
+    sanitize_untrusted_markup, scrub_secrets,
 };
 
 /// One engine's ranked result batch feeding into Weighted RRF.
@@ -260,34 +263,68 @@ pub fn count_unique_domains(items: &[WebSearchResultItem]) -> usize {
     hosts.len()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthorityClass {
+    OfficialDocs,
+    CodeRegistry,
+    BlogFarm,
+    Neutral,
+}
+
+fn host_matches_domain_table(host: &str, domains: &[&str]) -> bool {
+    domains
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+fn classify_authority_host(host: &str) -> AuthorityClass {
+    let is_docs = host_matches_domain_table(host, ZSEARCH_PRIMARY_DOCS_DOMAINS)
+        || ZSEARCH_PRIMARY_AUTHORITY_HOST_PREFIXES
+            .iter()
+            .any(|p| host.starts_with(p))
+        || ZSEARCH_PRIMARY_AUTHORITY_TLD_SUFFIXES
+            .iter()
+            .any(|tld| host.ends_with(tld));
+    match is_docs {
+        true => AuthorityClass::OfficialDocs,
+        false => match host_matches_domain_table(host, ZSEARCH_PRIMARY_REPO_REGISTRY_DOMAINS) {
+            true => AuthorityClass::CodeRegistry,
+            false => match host_matches_domain_table(host, ZSEARCH_SECONDARY_BLOG_FARM_DOMAINS) {
+                true => AuthorityClass::BlogFarm,
+                false => AuthorityClass::Neutral,
+            },
+        },
+    }
+}
+
+/// Deterministic zero-regex parser for leading GitHub star badges (`★42 ...`).
+fn parse_leading_star_count(snippet: &str) -> Option<u64> {
+    let rest = snippet.trim_start().strip_prefix('★')?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u64>().ok()
+}
+
 /// Authority multiplier for `source_tier = "primary"` (Matt Pocock primary-sources-only pattern):
-/// boosts official docs/specs/repos/gov/edu and demotes secondary SEO blog farms.
-fn primary_source_multiplier(url: &str, primary_only: bool) -> f32 {
+/// ranks official documentation/specs (`1.75x`) clearly above code registries (`1.25x`),
+/// penalizes ultra-low-star hobby repos (`★0..4`) below official docs, and demotes blog farms (`0.40x`).
+fn primary_source_multiplier(url: &str, snippet: &str, primary_only: bool) -> f32 {
     if !primary_only {
         return 1.0;
     }
     let Some(host) = extract_normalized_host(url) else {
         return 1.0;
     };
-    if ZSEARCH_PRIMARY_AUTHORITY_DOMAINS
-        .iter()
-        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
-        || ZSEARCH_PRIMARY_AUTHORITY_HOST_PREFIXES
-            .iter()
-            .any(|p| host.starts_with(p))
-        || ZSEARCH_PRIMARY_AUTHORITY_TLD_SUFFIXES
-            .iter()
-            .any(|tld| host.ends_with(tld))
-    {
-        return 1.45;
+    match classify_authority_host(&host) {
+        AuthorityClass::OfficialDocs => ZSEARCH_PRIMARY_DOCS_MULTIPLIER,
+        AuthorityClass::CodeRegistry => match parse_leading_star_count(snippet) {
+            Some(stars) if stars < ZSEARCH_PRIMARY_LOW_STAR_THRESHOLD => {
+                ZSEARCH_PRIMARY_LOW_STAR_GITHUB_PENALTY
+            }
+            _ => ZSEARCH_PRIMARY_REPO_MULTIPLIER,
+        },
+        AuthorityClass::BlogFarm => ZSEARCH_SECONDARY_BLOG_FARM_MULTIPLIER,
+        AuthorityClass::Neutral => 1.0,
     }
-    if ZSEARCH_SECONDARY_BLOG_FARM_DOMAINS
-        .iter()
-        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
-    {
-        return 0.40;
-    }
-    1.0
 }
 
 /// Fuses multiple parallel search engine result lists using Weighted Reciprocal Rank Fusion
@@ -360,7 +397,8 @@ pub fn fuse_ranked_results_with_tier(
                 continue;
             }
             let lex_mult = lexical_relevance_multiplier(&guard_terms, matched_terms);
-            let auth_mult = primary_source_multiplier(&raw_item.url, primary_only);
+            let auth_mult =
+                primary_source_multiplier(&raw_item.url, &raw_item.snippet, primary_only);
             let contrib = (batch.weight * lex_mult * auth_mult)
                 / (ZSEARCH_RRF_K + (effective_rank as f32) + 1.0);
             effective_rank += 1;
@@ -563,5 +601,42 @@ mod tests {
         assert_eq!(fused.len(), 2);
         assert!(fused[0].url.contains("docs.rs/tokio"));
         assert_eq!(count_unique_domains(&fused), 2);
+    }
+
+    #[test]
+    fn primary_source_tier_ranks_official_docs_above_zero_star_github_repos() {
+        let batches = vec![
+            EngineBatch {
+                engine_id: "github",
+                weight: 1.18,
+                items: vec![WebSearchResultItem::basic(
+                    "user/weighted-mpsc",
+                    "https://github.com/user/weighted-mpsc",
+                    "★0 · Rust — Tokio mpsc channel",
+                    Some("github".into()),
+                )],
+            },
+            EngineBatch {
+                engine_id: "duckduckgo",
+                weight: 1.0,
+                items: vec![WebSearchResultItem::basic(
+                    "tokio::sync::mpsc - Rust - Docs.rs",
+                    "https://docs.rs/tokio/latest/tokio/sync/mpsc/",
+                    "Bounded Tokio mpsc channel in Rust",
+                    Some("duckduckgo".into()),
+                )],
+            },
+        ];
+        let fused = fuse_ranked_results_with_tier(
+            "tokio mpsc channel rust",
+            batches,
+            &[],
+            &[],
+            5,
+            &[],
+            true,
+        );
+        assert_eq!(fused.len(), 2);
+        assert!(fused[0].url.contains("docs.rs/tokio/latest/tokio/sync/mpsc"));
     }
 }

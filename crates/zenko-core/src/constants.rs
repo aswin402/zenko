@@ -462,13 +462,62 @@ pub const ZSEARCH_PUBMED_ESUMMARY_URL: &str =
 pub const ZSEARCH_PUBMED_ARTICLE_BASE: &str = "https://pubmed.ncbi.nlm.nih.gov";
 pub const ZSEARCH_REDDIT_SEARCH_URL: &str = "https://www.reddit.com/search.json";
 pub const ZSEARCH_REDDIT_BASE: &str = "https://www.reddit.com";
+pub const ZSEARCH_REDDIT_DOMAIN: &str = "reddit.com";
+pub const ZSEARCH_REDDIT_DIRECT_TIMEOUT_SECS: u64 = 4;
 pub const ZSEARCH_BLUESKY_SEARCH_URL: &str =
+    "https://api.bsky.app/xrpc/app.bsky.feed.searchPosts";
+pub const ZSEARCH_BLUESKY_PUBLIC_SEARCH_URL: &str =
     "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts";
 pub const ZSEARCH_BLUESKY_POST_BASE: &str = "https://bsky.app/profile";
+pub const ZSEARCH_BLUESKY_DOMAIN: &str = "bsky.app";
 pub const ZSEARCH_POLYMARKET_SEARCH_URL: &str = "https://gamma-api.polymarket.com/public-search";
 pub const ZSEARCH_POLYMARKET_EVENT_BASE: &str = "https://polymarket.com/event/";
 pub const ZSEARCH_YOUTUBE_SEARCH_URL: &str = "https://www.youtube.com/results";
+pub const ZSEARCH_YOUTUBE_INNERTUBE_SEARCH_URL: &str =
+    "https://www.youtube.com/youtubei/v1/search?prettyPrint=false";
+pub const ZSEARCH_YOUTUBE_INNERTUBE_PLAYER_URL: &str =
+    "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+pub const ZSEARCH_YOUTUBE_INNERTUBE_CLIENT_NAME: &str = "WEB";
+pub const ZSEARCH_YOUTUBE_INNERTUBE_CLIENT_VERSION: &str = "2.20260101.01.00";
+pub const ZSEARCH_YOUTUBE_ANDROID_CLIENT_NAME: &str = "ANDROID";
+pub const ZSEARCH_YOUTUBE_ANDROID_CLIENT_VERSION: &str = "20.10.38";
+pub const ZSEARCH_YOUTUBE_CAPTION_MAX_CHARS: usize = 18_000;
+pub const ZSEARCH_YOUTUBE_MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const ZSEARCH_YOUTUBE_WATCH_BASE: &str = "https://www.youtube.com/watch?v=";
+pub const ZSEARCH_YOUTUBE_RECENCY_SP_TABLE: &[(&str, &str)] = &[
+    ("day", "EgIIAg=="),
+    ("week", "EgIIAw=="),
+    ("month", "EgIIBA=="),
+    ("year", "EgIIBQ=="),
+];
+pub const ZSEARCH_RECENCY_WINDOW_SECS: &[(&str, i64)] = &[
+    ("day", 86_400),
+    ("week", 7 * 86_400),
+    ("month", 30 * 86_400),
+    ("year", 365 * 86_400),
+];
+pub const ZSEARCH_RELATIVE_TIME_UNITS_SECS: &[(&str, i64)] = &[
+    ("second", 1),
+    ("minute", 60),
+    ("hour", 3_600),
+    ("day", 86_400),
+    ("week", 7 * 86_400),
+    ("month", 30 * 86_400),
+    ("year", 365 * 86_400),
+];
+pub const ZSEARCH_HISTORICAL_QUERY_CUES: &[&str] = &[
+    "resolved",
+    "history",
+    "historical",
+    "past",
+    "archive",
+    "archived",
+    "2020",
+    "2021",
+    "2022",
+    "2023",
+    "2024",
+];
 pub const ZSEARCH_SOURCE_TIERS: &[&str] = &["all", "primary", "community", "academic"];
 pub const ZSEARCH_DEPTHS: &[&str] = &["quick", "standard", "deep"];
 pub const ZSEARCH_COMMUNITY_ENGINES: &[&str] =
@@ -481,6 +530,73 @@ pub const ZSEARCH_ACADEMIC_ENGINES: &[&str] = &[
     "pubmed",
     "crossref",
 ];
+pub const ZSEARCH_PRIMARY_EXCLUDED_ENGINES: &[&str] = &[
+    "hackernews",
+    "reddit",
+    "bluesky",
+    "polymarket",
+];
+pub const ZSEARCH_PRIMARY_DOCS_DOMAINS: &[&str] = &[
+    "docs.rs",
+    "doc.rust-lang.org",
+    "developer.mozilla.org",
+    "docs.python.org",
+    "react.dev",
+    "nodejs.org",
+    "pkg.go.dev",
+    "tokio.rs",
+    "rust-lang.org",
+    "ietf.org",
+    "w3.org",
+    "rfc-editor.org",
+    "arxiv.org",
+    "pubmed.ncbi.nlm.nih.gov",
+    "openalex.org",
+    "kubernetes.io",
+    "postgresql.org",
+    "sqlite.org",
+    "llvm.org",
+    "webkit.org",
+    "kernel.org",
+    "en.wikipedia.org",
+];
+pub const ZSEARCH_PRIMARY_REPO_REGISTRY_DOMAINS: &[&str] = &[
+    "github.com",
+    "gitlab.com",
+    "crates.io",
+    "pypi.org",
+    "npmjs.com",
+    "huggingface.co",
+];
+pub const ZSEARCH_PRIMARY_DOCS_MULTIPLIER: f32 = 1.75;
+pub const ZSEARCH_PRIMARY_REPO_MULTIPLIER: f32 = 1.25;
+pub const ZSEARCH_PRIMARY_LOW_STAR_GITHUB_PENALTY: f32 = 0.55;
+pub const ZSEARCH_PRIMARY_LOW_STAR_THRESHOLD: u64 = 5;
+pub const ZSEARCH_SECONDARY_BLOG_FARM_MULTIPLIER: f32 = 0.40;
+pub const ZSEARCH_SIMILAR_MAX_KEYWORDS: usize = 6;
+pub const ZSEARCH_SIMILAR_TITLE_WEIGHT: f32 = 3.5;
+pub const ZSEARCH_SIMILAR_HEADING_WEIGHT: f32 = 3.0;
+pub const ZSEARCH_SIMILAR_BODY_WEIGHT: f32 = 1.0;
+pub const ZSEARCH_SIMILAR_BOILERPLATE_STOPWORDS: &[&str] = &[
+    "https", "www", "com", "org", "net", "html", "htm", "io", "dev", "rs",
+    "commercial", "sponsor", "sponsors", "privacy", "terms", "policy", "contact", "about",
+    "provides", "provide", "convenient", "higher", "level", "low", "simple", "easy",
+    "fast", "modern", "lightweight", "powerful", "flexible", "clean", "pure", "native",
+    "library", "crate", "crates", "package", "packages", "module", "modules", "struct",
+    "trait", "enum", "function", "method", "type", "types", "impl", "pub", "use",
+    "documentation", "docs", "doc", "reference", "manual", "overview", "introduction",
+    "getting", "started", "usage", "example", "examples", "install", "installation",
+    "version", "latest", "default", "defaults", "feature", "features", "standard",
+    "official", "welcome", "home", "index", "page", "pages", "click", "learn", "more",
+    "read", "see", "also", "note", "notes", "copyright", "license", "mit", "apache",
+    "github", "gitlab", "cargo", "toml", "dependencies", "handles", "things", "most",
+    "people", "just", "expect", "make", "making", "made", "used", "using", "built",
+    "build", "supports", "support", "supported", "based", "written", "designed",
+    "allows", "allow", "can", "will", "should", "may", "your", "their", "our", "its",
+    "very", "many", "some", "all", "any", "each", "both", "such", "than", "then",
+    "there", "here", "these", "those", "been", "being", "have", "has", "had", "does",
+    "not", "but", "are", "was", "were", "only", "well", "also", "like", "other",
+];
 pub const ZSEARCH_PRIMARY_AUTHORITY_DOMAINS: &[&str] = &[
     "docs.rs",
     "doc.rust-lang.org",
@@ -489,6 +605,8 @@ pub const ZSEARCH_PRIMARY_AUTHORITY_DOMAINS: &[&str] = &[
     "react.dev",
     "nodejs.org",
     "pkg.go.dev",
+    "tokio.rs",
+    "rust-lang.org",
     "github.com",
     "gitlab.com",
     "crates.io",
@@ -496,6 +614,7 @@ pub const ZSEARCH_PRIMARY_AUTHORITY_DOMAINS: &[&str] = &[
     "npmjs.com",
     "ietf.org",
     "w3.org",
+    "rfc-editor.org",
     "arxiv.org",
     "pubmed.ncbi.nlm.nih.gov",
     "openalex.org",
@@ -1256,6 +1375,12 @@ pub const ZBROWSER_DEFAULT_PROFILE: &str = "default";
 pub const ZBROWSER_PROFILES_DIR_NAME: &str = "browser_profiles";
 pub const ZBROWSER_DEFAULT_VIEWPORT_WIDTH: u32 = 1280;
 pub const ZBROWSER_DEFAULT_VIEWPORT_HEIGHT: u32 = 840;
+pub const ZBROWSER_XVFB_MIN_WIDTH: u32 = 1920;
+pub const ZBROWSER_XVFB_MIN_HEIGHT: u32 = 1200;
+pub const ZBROWSER_VIEWPORT_SETTLE_MS: u64 = 120;
+pub const ZBROWSER_CLICK_NAV_SETTLE_MS: u64 = 180;
+pub const ZBROWSER_MOBILE_USER_AGENT: &str =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1";
 pub const ZBROWSER_MIN_VIEWPORT: u32 = 320;
 pub const ZBROWSER_MAX_VIEWPORT: u32 = 3840;
 pub const ZBROWSER_DEFAULT_IDLE_TIMEOUT_SECS: u64 = 180;

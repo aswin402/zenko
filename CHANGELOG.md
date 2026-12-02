@@ -4,6 +4,28 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.95] - 2026-12-02
+
+Real-world live audit & algorithmic hardening across `zsearch`, `zcrawl`, `web_fetch`, `research_vault`, and `zbrowser` / `zenko-webkit` — zero hardcoding, zero regex, zero `if/else` ladders, all constants centralized in `zenko-core`.
+
+### Fixed
+- **Zero-Key Community, Media & Academic Connectors (`crates/zenko-tools/src/zsearch/{connectors,extract}.rs`, `crates/zenko-core/src/constants.rs`):**
+  - **`youtube` search & captions**: Switched primary YouTube search to zero-key InnerTube `POST /youtubei/v1/search?prettyPrint=false` (with 2 MB HTML balanced-brace fallback) and added deterministic zero-regex `parse_relative_time_to_iso_date` (`"2 weeks ago"` → `YYYY-MM-DD`). Upgraded `fetch_youtube_captions` to query InnerTube `POST /youtubei/v1/player` (`WEB` client) for clean XML captions and `videoDetails` fallback instead of truncated watch HTML.
+  - **`bluesky`**: Switched primary ATProto endpoint to uncached `api.bsky.app/xrpc/app.bsky.feed.searchPosts` (resolving `public.api.bsky.app` unauthenticated 403s) with `public.api.bsky.app` and `site:bsky.app/profile` fallbacks.
+  - **`reddit`**: Added fast-timeout direct JSON → automatic zero-key domain-scoped web fallback (`site:reddit.com` via Bing/DDG with recency relaxation and `r/<subreddit>` path extraction) so blocked/datacenter IPs never stall on Reddit `403`.
+  - **`huggingface_papers`**: Added reusable deterministic byte-level streaming FSM `parse_json_array_prefix_items` so >512 KB responses truncated at `WEB_SEARCH_MAX_BYTES` cleanly parse leading complete JSON objects instead of failing with EOF errors.
+  - **`hackernews`**: Enforced Algolia `numericFilters=created_at_i>{cutoff}` via declarative `ZSEARCH_RECENCY_WINDOW_SECS` so `recency="day"|"week"|"month"|"year"` never leaks multi-year-old threads.
+  - **`polymarket`**: Filtered closed/resolved markets by default (unless historical query cues are present) and applied a deterministic multi-token lexical relevance gate so single-token collisions (e.g. `"Rust"` → `"Kamala Rust Belt"`) are rejected.
+- **Authority Ranking, Peer Discovery, Site Map Scoping & Fetch Hygiene (`crates/zenko-tools/src/zsearch/{fusion,mod}.rs`, `crates/zenko-tools/src/{zcrawl/mod,web,research_vault_tool}.rs`):**
+  - Split `source_tier="primary"` into declarative `AuthorityClass` tiers (`OfficialDocs` `1.75×` vs `CodeRegistry` `1.25×` with `★0..4` GitHub penalty `0.55×`, and `BlogFarm` `0.40×`) and excluded pure social/community engines (`ZSEARCH_PRIMARY_EXCLUDED_ENGINES`) from `primary` tier so official docs (`docs.rs`, `tokio.rs`, `doc.rust-lang.org`) consistently rank above 0-star hobby repos.
+  - Upgraded `similar_to_url` to sublinear TF-saturated positional keyword extraction (`extract_distinctive_topic_keywords`: `zone_weight * (1 + ln(tf))`, stripping seed host/path identity slugs and boilerplate stopwords) so peer discovery finds real alternatives instead of hosted mirrors of the seed library.
+  - Scoped `zcrawl(mode="map")` on multi-project hosts (e.g. `docs.rs/<crate>/...`) to filter unrelated global `/sitemap.xml` entries when subpath-matching URLs exist.
+  - Guarded `web_fetch` `zbrowser` SPA fallback with `entry.status_code < 400` so HTTP 404/410/500 pages never waste 3s launching headless WebKit.
+  - Surfaced `failed_engines` telemetry even when `zsearch` returns zero results, and formatted `research_vault(action="watch")` timestamps cleanly to seconds.
+- **Headless `zenko-webkit` Exact Viewport Resizing & Live `resource_policy` Wiring (`crates/zenko-webkit/src/{engine,ffi}.rs`, `crates/zenko-browser/src/{backend,webkit,lib}.rs`, `crates/zenko-tools/src/browser_tool.rs`, `crates/zenko-memory/src/builtin_skills.rs`):**
+  - Fixed GTK3/`GtkOffscreenWindow` viewport shrinking/growing by clearing rigid minimum size requests (`gtk_widget_set_size_request(..., -1, -1)`) before applying target `w×h`, calling `gtk_widget_queue_resize`, pumping pending GTK layout iterations, restoring default viewport on `emulate(reset=true)`, and spawning headless Xvfb at `>= 1920×1200` (`taste_responsive` now measures exact `1440×900`, `1024×768`, `768×1024`, `390×844` viewports).
+  - Wired `resource_policy` end-to-end across `zbrowser(action="open")`, `BrowserBackend::set_resource_policy`, and `zenko-webkit` `"set_resource_policy"` RPC (dynamically detaching C++ `headless_asset_filter` and toggling MSE/WebAudio/image settings on `full_render`), plus added post-click navigation settle (`wait_settle_and_url`) in `click_compositor` and documented `gui`/`cdp` media guidance in `browser-automation-core`.
+
 ## [0.0.94] - 2026-12-02
 
 Upgraded Zenko's native Rust research engine and compiled-in skills with the highest-leverage capabilities synthesized from `KnockOutEZ/wigolo`, `mvanhorn/last30days-skill`, `mattpocock/skills`, `firecrawl/skills`, `firecrawl/firecrawl-workflows`, `tavily-ai/skills`, `lllllllama/rigorpilot-skills`, `warpdotdev/common-skills`, and `affaan-m/ECC` (100% pure Rust + `rustls`, zero Node.js/Python at runtime, zero `.unwrap()` in production paths).

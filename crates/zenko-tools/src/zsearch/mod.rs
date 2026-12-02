@@ -48,8 +48,11 @@ use zenko_core::{
     ZSEARCH_ENGINE_TIMEOUT_SECS, ZSEARCH_GENERIC_SIGNAL_WEIGHT, ZSEARCH_GENERIC_TEMPORAL_TERMS,
     ZSEARCH_HARD_MAX_CHARS, ZSEARCH_MAX_CONCURRENT_ENGINES, ZSEARCH_MAX_LIMIT, ZSEARCH_MAX_PAGE_NUM,
     ZSEARCH_MAX_READ_TOP, ZSEARCH_MIN_MAX_CHARS, ZSEARCH_OPAQUE_REDIRECT_URL_MARKERS,
-    ZSEARCH_QUERY_CACHE_TTL_SECS, ZSEARCH_RECALL_DEFAULT_LIMIT, ZSEARCH_RECALL_MAX_LIMIT,
-    ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, ZSEARCH_SOURCE_TIERS, ZSEARCH_SPECIFIC_SIGNAL_WEIGHT,
+    ZSEARCH_PRIMARY_EXCLUDED_ENGINES, ZSEARCH_QUERY_CACHE_TTL_SECS, ZSEARCH_RECALL_DEFAULT_LIMIT,
+    ZSEARCH_RECALL_MAX_LIMIT, ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, ZSEARCH_SIMILAR_BODY_WEIGHT,
+    ZSEARCH_SIMILAR_BOILERPLATE_STOPWORDS, ZSEARCH_SIMILAR_HEADING_WEIGHT,
+    ZSEARCH_SIMILAR_MAX_KEYWORDS, ZSEARCH_SIMILAR_TITLE_WEIGHT, ZSEARCH_SOURCE_TIERS,
+    ZSEARCH_SPECIFIC_SIGNAL_WEIGHT,
     ZSEARCH_THIN_EVIDENCE_MIN_DOMAINS, ZSEARCH_VAULT_INLINE_MAX_HITS, ZSearchCategory, ZenkoError,
     compact_preview, find_zsearch_category, find_zsearch_engine, sanitize_untrusted_markup,
     scrub_secrets,
@@ -279,7 +282,7 @@ impl ZSearchEngine {
             _ => {}
         }
 
-        let selected_engines = select_engines_for_request(
+        let mut selected_engines = select_engines_for_request(
             &effective_cfg,
             resolved_cat,
             req.provider_override.as_deref(),
@@ -288,6 +291,16 @@ impl ZSearchEngine {
             brave_key.is_some(),
             &self.circuit,
         );
+        if source_tier == "primary" && req.explicit_engines.is_empty() {
+            let filtered: Vec<&'static str> = selected_engines
+                .iter()
+                .copied()
+                .filter(|eid| !ZSEARCH_PRIMARY_EXCLUDED_ENGINES.contains(eid))
+                .collect();
+            if !filtered.is_empty() {
+                selected_engines = filtered;
+            }
+        }
 
         let pageno = req.pageno.clamp(1, ZSEARCH_MAX_PAGE_NUM);
         let min_score = req
@@ -597,27 +610,33 @@ impl ZSearchEngine {
         Ok(final_resp)
     }
 
-    /// Wigolo-style `find_similar` seed-URL conceptual query extractor (zero LLM calls):
-    /// reads cached page title/headings or fetches the seed page cleanly via SSRF-safe HTTP
-    /// and distills its top distinctive topic tokens.
+    /// Wigolo-style `find_similar` seed-URL conceptual peer extractor (zero LLM calls, zero regex):
+    /// reads cached page title/headings or fetches the seed page via SSRF-safe HTTP, extracts
+    /// seed identity slugs (host/crate/repo name) to exclude mirrors of the same project, and
+    /// scores distinctive topic keywords by positional TF weight (headings 3x, title 2x, body 1x).
     async fn derive_similar_query_from_url(
         &self,
         seed_url: &str,
         cancel: &CancellationToken,
     ) -> Result<String> {
         verify_url_safe(seed_url).await?;
-        let mut raw_text = String::new();
+        let mut title_text = String::new();
+        let mut heading_text = String::new();
+        let mut body_text = String::new();
         if let Some(ref db) = self.store
-            && let Ok(hits) = db.recall_web_research("", Some(seed_url), None, 2)
-            && let Some(first) = hits.first()
+            && let Ok(hits) = db.recall_web_research("", Some(seed_url), None, 3)
+            && !hits.is_empty()
         {
-            raw_text.push_str(&first.title);
-            raw_text.push(' ');
-            raw_text.push_str(&first.heading_path);
-            raw_text.push(' ');
-            raw_text.push_str(compact_preview(&first.content, 240).as_str());
+            for h in &hits {
+                title_text.push_str(&h.title);
+                title_text.push(' ');
+                heading_text.push_str(&h.heading_path);
+                heading_text.push(' ');
+                body_text.push_str(compact_preview(&h.content, 400).as_str());
+                body_text.push(' ');
+            }
         }
-        if raw_text.trim().is_empty() {
+        if title_text.trim().is_empty() && body_text.trim().is_empty() {
             let fut = self
                 .fetch_client
                 .get(seed_url)
@@ -637,35 +656,148 @@ impl ZSearchEngine {
                     parsed.as_ref().map(|p| p.base_dir.as_str()),
                 );
                 if let Some(t) = title {
-                    raw_text.push_str(&t);
-                    raw_text.push(' ');
+                    title_text.push_str(&t);
                 }
-                raw_text.push_str(&compact_preview(&md, 320));
+                for line in md.lines().take(60) {
+                    let trimmed = line.trim();
+                    match trimmed.starts_with('#') {
+                        true => {
+                            heading_text.push_str(trimmed.trim_start_matches('#').trim());
+                            heading_text.push(' ');
+                        }
+                        false => {
+                            if body_text.len() < 1200 {
+                                body_text.push_str(trimmed);
+                                body_text.push(' ');
+                            }
+                        }
+                    }
+                }
             }
         }
-        if raw_text.trim().is_empty() {
-            raw_text.push_str(seed_url);
+        Ok(extract_distinctive_topic_keywords(
+            seed_url,
+            &title_text,
+            &heading_text,
+            &body_text,
+        ))
+    }
+}
+
+/// Deterministic positional-TF keyword extractor for `similar_to_url` peer discovery:
+/// pairs the primary seed project slug (when available) with top sublinear-TF distinctive topic
+/// terms and an `"alternatives"` peer cue so search engines surface true peer tools/libraries
+/// instead of unrelated languages or hosted mirrors of the exact seed docs.
+pub fn extract_distinctive_topic_keywords(
+    seed_url: &str,
+    title: &str,
+    headings: &str,
+    body: &str,
+) -> String {
+    let mut seed_identity: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut primary_slug: Option<String> = None;
+    if let Some((_, rest)) = seed_url.split_once("://")
+        && let Some((_, path_part)) = rest.split_once('/')
+    {
+        for seg in path_part
+            .split(['/', '?', '#', '-', '_'])
+            .take(5)
+            .map(|s| s.to_ascii_lowercase())
+            .filter(|s| {
+                s.len() >= 3
+                    && !s.chars().all(|c| c.is_ascii_digit())
+                    && !ZSEARCH_SIMILAR_BOILERPLATE_STOPWORDS.contains(&s.as_str())
+            })
+        {
+            if primary_slug.is_none() {
+                primary_slug = Some(seg.clone());
+            }
+            seed_identity.insert(seg);
         }
-        let mut terms: Vec<String> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for tok in raw_text.split(|c: char| !c.is_ascii_alphanumeric()) {
-            let lw = tok.to_ascii_lowercase();
-            if lw.len() >= 3
-                && !lw.chars().all(|c| c.is_ascii_digit())
-                && !matches!(lw.as_str(), "http" | "https" | "www" | "com" | "org" | "net" | "html" | "htm")
-                && !ZSEARCH_DECOY_GUARD_STOPWORDS.contains(&lw.as_str())
-                && seen.insert(lw.clone())
+    }
+    if let Ok(parsed) = parse_http_url(seed_url) {
+        for seg in parsed
+            .host
+            .trim_start_matches("www.")
+            .split('.')
+            .filter(|s| {
+                s.len() >= 3
+                    && !ZSEARCH_SIMILAR_BOILERPLATE_STOPWORDS
+                        .contains(&s.to_ascii_lowercase().as_str())
+            })
+        {
+            let lw = seg.to_ascii_lowercase();
+            if primary_slug.is_none() {
+                primary_slug = Some(lw.clone());
+            }
+            seed_identity.insert(lw);
+        }
+    }
+
+    // Sublinear TF-saturated positional scoring (`zone_weight * (1 + ln(tf))`) so `<title>` &
+    // headings dominate over repeated footer/body words without regex or hardcoding.
+    let mut scores: std::collections::HashMap<String, (f32, usize, String)> =
+        std::collections::HashMap::new();
+    let mut order = 0usize;
+    let zones: [(&str, f32); 3] = [
+        (title, ZSEARCH_SIMILAR_TITLE_WEIGHT),
+        (headings, ZSEARCH_SIMILAR_HEADING_WEIGHT),
+        (body, ZSEARCH_SIMILAR_BODY_WEIGHT),
+    ];
+    for (text, weight) in zones {
+        let mut zone_tf: std::collections::HashMap<String, (usize, String)> =
+            std::collections::HashMap::new();
+        for raw_tok in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+            let lw = raw_tok.to_ascii_lowercase();
+            if lw.len() < 3
+                || lw.chars().all(|c| c.is_ascii_digit())
+                || seed_identity.contains(&lw)
+                || ZSEARCH_SIMILAR_BOILERPLATE_STOPWORDS.contains(&lw.as_str())
+                || ZSEARCH_DECOY_GUARD_STOPWORDS.contains(&lw.as_str())
             {
-                terms.push(tok.to_string());
-                if terms.len() >= 7 {
-                    break;
-                }
+                continue;
             }
+            zone_tf
+                .entry(lw)
+                .and_modify(|e| e.0 += 1)
+                .or_insert_with(|| (1, raw_tok.to_string()));
         }
-        match terms.is_empty() {
-            true => Ok(seed_url.to_string()),
-            false => Ok(terms.join(" ")),
+        for (lw, (tf, display)) in zone_tf {
+            order += 1;
+            let contrib = weight * (1.0 + (tf as f32).ln());
+            scores
+                .entry(lw)
+                .and_modify(|entry| entry.0 += contrib)
+                .or_insert_with(|| (contrib, order, display));
         }
+    }
+
+    let mut ranked: Vec<(f32, usize, String)> = scores.into_values().collect();
+    ranked.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    let mut chosen: Vec<String> = Vec::with_capacity(ZSEARCH_SIMILAR_MAX_KEYWORDS + 1);
+    if let Some(slug) = primary_slug {
+        chosen.push(slug);
+    }
+    let topic_slots = match chosen.is_empty() {
+        true => ZSEARCH_SIMILAR_MAX_KEYWORDS,
+        false => ZSEARCH_SIMILAR_MAX_KEYWORDS.saturating_sub(2).max(2),
+    };
+    chosen.extend(
+        ranked
+            .into_iter()
+            .take(topic_slots)
+            .map(|(_, _, display)| display),
+    );
+    if !chosen.is_empty() && !seed_identity.is_empty() {
+        chosen.push("alternatives".to_string());
+    }
+    match chosen.is_empty() {
+        true => seed_url.to_string(),
+        false => chosen.join(" "),
     }
 }
 
@@ -1354,12 +1486,19 @@ pub fn format_vault_inline_section(hits: &[ResearchVaultHit], budget_chars: usiz
 
 pub fn format_zsearch_output(resp: &WebSearchResponse, max_chars: usize) -> String {
     if resp.results.is_empty() && resp.answers.is_empty() && resp.infoboxes.is_empty() {
-        return format!(
+        let mut empty = format!(
             "No zsearch results for `{}` (category={}, attempted=[{}]).",
             resp.query,
             resp.category,
             resp.attempted_providers.join(", ")
         );
+        if !resp.failed_engines.is_empty() {
+            empty.push_str(&format!(
+                "\nEngine telemetry (degraded/unavailable): {}",
+                resp.failed_engines.join("; ")
+            ));
+        }
+        return empty;
     }
     let cache_tag = match resp.cache_hit {
         true => " · cache=hit",
@@ -2377,5 +2516,20 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn similar_to_url_extracts_distinctive_topic_keywords_without_seed_brand_or_boilerplate() {
+        let q = extract_distinctive_topic_keywords(
+            "https://docs.rs/reqwest/latest/reqwest/",
+            "reqwest - Rust",
+            "HTTP Client Async TLS",
+            "The reqwest crate provides a convenient, higher-level HTTP Client. Plain bodies, JSON, urlencoded, multipart, cookies, proxies.",
+        );
+        let lower = q.to_ascii_lowercase();
+        assert!(lower.starts_with("reqwest "), "must anchor peer search on primary slug: {q}");
+        assert!(!lower.contains("provides"), "must exclude boilerplate: {q}");
+        assert!(lower.contains("http") && lower.contains("client"), "must retain core topic: {q}");
+        assert!(lower.contains("alternatives"), "must append peer discovery cue: {q}");
     }
 }

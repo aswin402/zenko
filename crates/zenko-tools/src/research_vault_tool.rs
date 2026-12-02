@@ -1318,7 +1318,7 @@ async fn run_page_diff_for_target(
             if (!prev_sha.is_empty() && prev_sha == new_sha) || chunks_identical {
                 let since = prev_meta
                     .as_ref()
-                    .map(|m| m.last_checked_at.as_str())
+                    .map(|m| m.last_checked_at.split('.').next().unwrap_or(m.last_checked_at.as_str()))
                     .unwrap_or("previous check");
                 let msg = format!(
                     "No changes on `{slug}` ({url}) — sha256=`{}` unchanged since {since}.",

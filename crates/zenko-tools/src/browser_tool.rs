@@ -282,6 +282,11 @@ impl ZBrowserTool {
                 let profile = args.get("profile").and_then(Value::as_str);
                 let cdp_url = args.get("cdp_url").and_then(Value::as_str);
                 let url = args.get("url").and_then(Value::as_str);
+                let resource_policy = args
+                    .get("resource_policy")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let viewport = match (
                     args.get("viewport_width").and_then(Value::as_u64),
                     args.get("viewport_height").and_then(Value::as_u64),
@@ -289,19 +294,44 @@ impl ZBrowserTool {
                     (Some(w), Some(h)) => Some((w as u32, h as u32)),
                     _ => None,
                 };
-                let st = self
-                    .manager
-                    .open(mode, backend, profile, cdp_url, viewport, url)
-                    .await?;
+                let (st, applied_policy) = match resource_policy {
+                    Some(rp) => {
+                        let _ = self
+                            .manager
+                            .open(mode, backend, profile, cdp_url, viewport, None)
+                            .await?;
+                        let pol_val = self.manager.apply_resource_policy(rp, ws).await?;
+                        if let Some(target_url) = url.filter(|u| !u.trim().is_empty()) {
+                            let _ = self.manager.navigate(target_url, false, ws, false).await?;
+                        }
+                        let updated = self.manager.status().await;
+                        (updated, Some(pol_val))
+                    }
+                    None => (
+                        self.manager
+                            .open(mode, backend, profile, cdp_url, viewport, url)
+                            .await?,
+                        None,
+                    ),
+                };
+                let policy_note = applied_policy
+                    .as_ref()
+                    .and_then(|v| v.get("resource_policy").and_then(Value::as_str))
+                    .map(|p| format!(", resource_policy={p}"))
+                    .unwrap_or_default();
                 let mut out = ToolOutput::ok(format!(
-                    "ZBrowser ready (backend={}, mode={}, profile={}, tabs={}, url={}).",
+                    "ZBrowser ready (backend={}, mode={}, profile={}, tabs={}, url={}{policy_note}).",
                     st.backend,
                     st.mode.as_str(),
                     st.profile,
                     st.tab_count,
                     st.active_url.as_deref().unwrap_or("about:blank")
                 ));
-                out.metadata = serde_json::to_value(&st).ok();
+                let mut meta = serde_json::to_value(&st).unwrap_or_else(|_| json!({}));
+                if let (Some(pol), Some(obj)) = (applied_policy, meta.as_object_mut()) {
+                    obj.insert("resource_policy".into(), pol);
+                }
+                out.metadata = Some(meta);
                 Ok(out)
             }
             BrowserAction::Show => {
@@ -1199,6 +1229,11 @@ impl ZBrowserTool {
                 if let Some(rp) = resource_policy {
                     let pol_res = self.manager.apply_resource_policy(rp, ws).await?;
                     if let Some(obj) = val.as_object_mut() {
+                        if let Some(applied) = obj.get_mut("applied").and_then(Value::as_object_mut)
+                            && let Some(canon) = pol_res.get("resource_policy").cloned()
+                        {
+                            applied.insert("resource_policy".into(), canon);
+                        }
                         obj.insert("resource_policy".into(), pol_res);
                     }
                 }

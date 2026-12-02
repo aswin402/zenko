@@ -124,9 +124,9 @@ Persist the verified recipe (flow name, parameters, output schema, and edge-case
 
 ## The Efficient Browser Loop
 1. **Static pages first:** Prefer `zsearch`, `web_fetch`, or `zcrawl` when JS rendering or interaction is unnecessary.
-2. **Choose the right resource policy:**
-   - Use `zbrowser(action="emulate", resource_policy="text_only")` for pure scraping/navigation (lowest RAM & latency).
-   - Switch to `zbrowser(action="emulate", resource_policy="full_render")` before visual `screenshot` or `taste_responsive` audits.
+2. **Choose the right resource policy & backend:**
+   - Pass `resource_policy="text_only"` or `full_render` directly on `zbrowser(action="open", ...)` or switch live via `zbrowser(action="emulate", resource_policy=...)`.
+   - Use `full_render` before visual `screenshot` or `taste_responsive` audits; for YouTube/MSE video playback checks, use `mode="gui"` or `backend="cdp"` (headless offscreen WebKit omits hardware GStreamer sinks).
 3. **Compact Perception:** Call `zbrowser(action="tree", axtree=true, wait_stable=true)` (or `page_agent(page_agent_op="observe")` for `*[N]` new-element deltas).
 4. **Act Precisely:**
    - Target elements by `@eN` / `axN` ref OR semantic locators (`role="button", name="Sign in"`, `placeholder="Search..."`, `label="Email"`).

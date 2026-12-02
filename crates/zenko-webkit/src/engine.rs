@@ -106,6 +106,7 @@ struct TrackedDownload {
 struct EngineState {
     api: WebKitApi,
     gui: bool,
+    full_render_override: bool,
     webgl: bool,
     disable_gpu: bool,
     block_images: bool,
@@ -924,11 +925,12 @@ impl EngineState {
         }
     }
 
-    /// Attaches the native C++ headless font/media asset blocker when in headless mode and removes
-    /// it cleanly on `Headless -> GUI` reparenting so desktop windows render full fonts and media.
+    /// Attaches the native C++ headless font/media asset blocker when in headless mode (unless
+    /// `full_render_override` is active) and removes it cleanly on `Headless -> GUI` or `full_render`.
     fn sync_headless_asset_filter(&self) {
+        let allow_full_assets = self.gui || self.full_render_override;
         unsafe {
-            match self.gui {
+            match allow_full_assets {
                 true => {
                     if let Some(rem) = self.api.webkit_user_content_manager_remove_filter_by_id
                         && !self.headless_asset_filter_id.is_empty()
@@ -2224,19 +2226,86 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
             state.viewport_width = width.max(320);
             state.viewport_height = height.max(320);
             unsafe {
+                // GTK3 shrink algorithm: clear rigid minimum size requests (`-1, -1`) first so
+                // `GtkOffscreenWindow` and `GtkWindow` can shrink below prior widths (e.g. 1280 -> 390).
                 if let Some(set_req) = state.api.gtk_widget_set_size_request {
+                    set_req(state.window, -1, -1);
+                    set_req(state.notebook, -1, -1);
+                    for tab in &state.tabs {
+                        set_req(tab.view, -1, -1);
+                    }
                     set_req(state.notebook, state.viewport_width, state.viewport_height);
                     for tab in &state.tabs {
                         set_req(tab.view, state.viewport_width, state.viewport_height);
                     }
+                    if !state.gui {
+                        set_req(state.window, state.viewport_width, state.viewport_height);
+                    }
                 }
+                (state.api.gtk_window_set_default_size)(
+                    state.window,
+                    state.viewport_width,
+                    state.viewport_height,
+                );
                 (state.api.gtk_window_resize)(
                     state.window,
                     state.viewport_width,
                     state.viewport_height,
                 );
+                if let Some(q_resize) = state.api.gtk_widget_queue_resize {
+                    q_resize(state.window);
+                    q_resize(state.notebook);
+                }
+                if let Some(iter_do) = state.api.gtk_main_iteration_do {
+                    for _ in 0..16 {
+                        if iter_do(0) == 0 {
+                            break;
+                        }
+                    }
+                }
             }
-            send_response(RpcResponse::ok(id, json!({ "width": width, "height": height })));
+            send_response(RpcResponse::ok(
+                id,
+                json!({ "width": state.viewport_width, "height": state.viewport_height }),
+            ));
+        }
+        "set_resource_policy" => {
+            let raw = params
+                .get("policy")
+                .and_then(Value::as_str)
+                .unwrap_or("agent_default");
+            let norm = raw.trim().to_ascii_lowercase();
+            let (full_override, block_imgs) = match norm.as_str() {
+                "full_render" | "full" => (true, false),
+                "text_only" | "text" => (false, true),
+                _ => (false, state.block_images),
+            };
+            state.full_render_override = full_override;
+            let effective_rich = state.gui || state.full_render_override;
+            apply_webkit_settings(
+                &state.api,
+                state.settings,
+                effective_rich,
+                state.webgl,
+                state.disable_gpu,
+                block_imgs,
+            );
+            unsafe {
+                let cm = match effective_rich {
+                    true => WEBKIT_CACHE_MODEL_WEB_BROWSER,
+                    false => WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
+                };
+                (state.api.webkit_web_context_set_cache_model)(state.web_context, cm);
+            }
+            state.sync_headless_asset_filter();
+            send_response(RpcResponse::ok(
+                id,
+                json!({
+                    "ok": true,
+                    "policy": norm,
+                    "full_render_override": state.full_render_override
+                }),
+            ));
         }
         "set_user_agent" => {
             let ua = params.get("user_agent").and_then(Value::as_str).unwrap_or("");
@@ -2878,6 +2947,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
     let mut state = EngineState {
         api,
         gui: cfg.gui,
+        full_render_override: false,
         webgl,
         disable_gpu,
         block_images: cfg.block_images,

@@ -82,6 +82,12 @@ pub trait BrowserBackend: Send + Sync {
     async fn reload(&mut self) -> Result<(String, String)>;
     async fn set_viewport(&mut self, width: u32, height: u32) -> Result<()>;
 
+    /// Syncs a live `resource_policy` (`agent_default`, `text_only`, `full_render`) into the
+    /// native engine (e.g. detaching WebKit's C++ headless asset blocker & enabling MSE on `full_render`).
+    async fn set_resource_policy(&mut self, _policy: &str) -> Result<()> {
+        Ok(())
+    }
+
     async fn eval_bridge(&mut self, expr: &str, timeout_secs: u64) -> Result<Value>;
     async fn wait_settle_and_url(&mut self, timeout_secs: u64) -> Result<(String, String)>;
     async fn dispatch_key(&mut self, key: &str, modifiers: u8) -> Result<()>;

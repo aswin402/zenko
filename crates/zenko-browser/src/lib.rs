@@ -1845,8 +1845,11 @@ impl BrowserManager {
             .backend
             .dispatch_mouse_click(x, y, button, click_count)
             .await?;
-        tokio::time::sleep(Duration::from_millis(260)).await;
+        tokio::time::sleep(Duration::from_millis(zenko_core::ZBROWSER_CLICK_NAV_SETTLE_MS)).await;
         let pending_dialog = active.backend.pending_dialog().await;
+        if pending_dialog.is_none() {
+            let _ = active.backend.wait_settle_and_url(4).await;
+        }
         let diff = match pending_dialog {
             Some(_) => Value::Null,
             None => match active
@@ -2865,6 +2868,13 @@ impl BrowserManager {
                 )));
             }
         };
+        {
+            self.ensure_running().await?;
+            let mut guard = self.session.lock().await;
+            if let Some(active) = guard.as_mut() {
+                let _ = active.backend.set_resource_policy(canonical).await;
+            }
+        }
         let _ = self.route("clear", None, 200, None, None, workspace).await?;
         for pat in patterns {
             let _ = self
@@ -2912,7 +2922,7 @@ impl BrowserManager {
                 reset: false,
             };
             let _ = self.emulate(&spec, workspace).await?;
-            tokio::time::sleep(Duration::from_millis(180)).await;
+            tokio::time::sleep(Duration::from_millis(zenko_core::ZBROWSER_VIEWPORT_SETTLE_MS)).await;
             let audit = self
                 .call_bridge_method(
                     "tasteAudit",
@@ -2937,6 +2947,7 @@ impl BrowserManager {
                 "breakpoint": label,
                 "width": width,
                 "height": height,
+                "measured_viewport": audit.get("viewport").cloned().unwrap_or(Value::Null),
                 "passed": passed,
                 "total_issues": issues,
                 "high_issues": high,

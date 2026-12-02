@@ -144,8 +144,11 @@ impl WebKitBackend {
         let (xvfb, x11_target, wayland_fallback) = match (spec.mode, x11_display) {
             (BrowserDisplayMode::Headless, Some(disp)) => (None, Some(disp), None),
             (BrowserDisplayMode::Headless, None) => {
-                let (proc, disp) =
-                    spawn_xvfb(spec.viewport_width, spec.viewport_height).await?;
+                let (proc, disp) = spawn_xvfb(
+                    spec.viewport_width.max(zenko_core::ZBROWSER_XVFB_MIN_WIDTH),
+                    spec.viewport_height.max(zenko_core::ZBROWSER_XVFB_MIN_HEIGHT),
+                )
+                .await?;
                 (Some(proc), Some(disp), None)
             }
             (BrowserDisplayMode::Gui, Some(disp)) => (None, Some(disp), None),
@@ -828,6 +831,14 @@ impl BrowserBackend for WebKitBackend {
         Ok(())
     }
 
+    async fn set_resource_policy(&mut self, policy: &str) -> Result<()> {
+        let _ = self
+            .rpc
+            .call("set_resource_policy", json!({"policy": policy}), 8)
+            .await?;
+        Ok(())
+    }
+
     async fn eval_bridge(&mut self, expr: &str, timeout_secs: u64) -> Result<Value> {
         self.rpc
             .call("eval_bridge", json!({"expr": expr}), timeout_secs + 3)
@@ -1248,6 +1259,14 @@ impl BrowserBackend for WebKitBackend {
             self.set_viewport(w, h).await?;
         }
         if spec.reset {
+            if spec.viewport_width.is_none() || spec.viewport_height.is_none() {
+                let _ = self
+                    .set_viewport(
+                        zenko_core::ZBROWSER_DEFAULT_VIEWPORT_WIDTH,
+                        zenko_core::ZBROWSER_DEFAULT_VIEWPORT_HEIGHT,
+                    )
+                    .await;
+            }
             let _ = self
                 .rpc
                 .call("set_user_agent", json!({"user_agent": ""}), 6)
@@ -1257,7 +1276,7 @@ impl BrowserBackend for WebKitBackend {
                 .rpc
                 .call(
                     "set_user_agent",
-                    json!({"user_agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36"}),
+                    json!({"user_agent": zenko_core::ZBROWSER_MOBILE_USER_AGENT}),
                     6,
                 )
                 .await;

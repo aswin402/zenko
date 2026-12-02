@@ -23,7 +23,9 @@ use zenko_core::{
     ZSEARCH_DOCS_CACHE_TTL_SECS, ZSEARCH_DOCS_DOMAINS, ZSEARCH_GITHUB_RAW_BASE,
     ZSEARCH_MAX_CHUNKS_PER_PAGE, ZSEARCH_MAX_CONCURRENT_READS, ZSEARCH_MAX_PAGE_BYTES,
     ZSEARCH_PAGE_CACHE_TTL_SECS, ZSEARCH_PAGE_TIMEOUT_SECS, ZSEARCH_PDF_MAX_BYTES,
-    ZSEARCH_PDF_MAX_CHARS, ZenkoError, sanitize_untrusted_markup, scrub_secrets,
+    ZSEARCH_PDF_MAX_CHARS, ZSEARCH_WEB_HTML_USER_AGENT, ZSEARCH_YOUTUBE_CAPTION_MAX_CHARS,
+    ZSEARCH_YOUTUBE_INNERTUBE_CLIENT_NAME, ZSEARCH_YOUTUBE_INNERTUBE_CLIENT_VERSION,
+    ZSEARCH_YOUTUBE_INNERTUBE_PLAYER_URL, ZenkoError, sanitize_untrusted_markup, scrub_secrets,
 };
 use zenko_memory::SqliteStore;
 use zenko_memory::algorithms::tokenize_terms;
@@ -710,11 +712,98 @@ async fn fetch_youtube_captions(
     video_id: &str,
     cancel: &CancellationToken,
 ) -> Option<(Option<String>, String)> {
+    // Priority 1: InnerTube `/youtubei/v1/player` (WEB client matching `ZSEARCH_WEB_HTML_USER_AGENT`)
+    // — returns compact structured JSON with `captionTracks[].baseUrl` + `videoDetails`.
+    let player_body = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": ZSEARCH_YOUTUBE_INNERTUBE_CLIENT_NAME,
+                "clientVersion": ZSEARCH_YOUTUBE_INNERTUBE_CLIENT_VERSION,
+                "hl": "en",
+                "gl": "US"
+            }
+        },
+        "videoId": video_id,
+    });
+    let player_fut = client
+        .post(ZSEARCH_YOUTUBE_INNERTUBE_PLAYER_URL)
+        .header("User-Agent", ZSEARCH_WEB_HTML_USER_AGENT)
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
+        .json(&player_body)
+        .send();
+    let player_res = tokio::select! {
+        _ = cancel.cancelled() => return None,
+        r = tokio::time::timeout(Duration::from_secs(ZSEARCH_PAGE_TIMEOUT_SECS), player_fut) => r,
+    };
+    if let Ok(Ok(resp)) = player_res
+        && resp.status().is_success()
+        && let Ok(bytes) = read_capped_bytes(resp, ZSEARCH_MAX_PAGE_BYTES).await
+        && let Ok(root) = serde_json::from_slice::<serde_json::Value>(&bytes)
+    {
+        let details = root.get("videoDetails");
+        let title = details
+            .and_then(|d| d.get("title"))
+            .and_then(serde_json::Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let author = details
+            .and_then(|d| d.get("author"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let short_desc = details
+            .and_then(|d| d.get("shortDescription"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+
+        if let Some(tracks) = root
+            .get("captions")
+            .and_then(|c| c.get("playerCaptionsTracklistRenderer"))
+            .and_then(|r| r.get("captionTracks"))
+            .and_then(serde_json::Value::as_array)
+        {
+            let best_url = tracks
+                .iter()
+                .find(|t| {
+                    t.get("languageCode")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|lc| lc.eq_ignore_ascii_case("en") || lc.starts_with("en-"))
+                })
+                .or_else(|| tracks.first())
+                .and_then(|t| t.get("baseUrl"))
+                .and_then(serde_json::Value::as_str);
+            if let Some(cap_url) = best_url
+                && cap_url.starts_with("https://")
+                && let Ok((_, _, xml)) = fetch_ssrf_safe_body(client, cap_url, cancel).await
+            {
+                let transcript = parse_timedtext_captions(&xml, ZSEARCH_YOUTUBE_CAPTION_MAX_CHARS);
+                if transcript.trim().len() >= 60 {
+                    let header = match (title.as_deref(), author.is_empty()) {
+                        (Some(t), false) => format!("# {t}\nChannel: {author}\n\n## Transcript\n"),
+                        (Some(t), true) => format!("# {t}\n\n## Transcript\n"),
+                        (None, _) => String::from("## Transcript\n"),
+                    };
+                    return Some((title, format!("{header}{transcript}")));
+                }
+            }
+        }
+        if short_desc.len() >= 60 {
+            let header = match (title.as_deref(), author.is_empty()) {
+                (Some(t), false) => format!("# {t}\nChannel: {author}\n\n## Video Description\n"),
+                (Some(t), true) => format!("# {t}\n\n## Video Description\n"),
+                (None, _) => String::from("## Video Description\n"),
+            };
+            return Some((title, format!("{header}{short_desc}")));
+        }
+    }
+
+    // Priority 2: Watch HTML captionTracks scan fallback (zero regex!)
     let watch_url = format!("https://www.youtube.com/watch?v={video_id}");
     let (_, _, html) = fetch_ssrf_safe_body(client, &watch_url, cancel).await.ok()?;
     let title = crate::html_md::extract_html_title(&html);
 
-    // Deterministic string scan for `"captionTracks":[{"baseUrl":"..."` (zero regex!)
     let marker = "\"captionTracks\":[";
     let start = html.find(marker)? + marker.len();
     let url_marker = "\"baseUrl\":\"";
@@ -726,7 +815,7 @@ async fn fetch_youtube_captions(
         return None;
     }
     let (_, _, xml) = fetch_ssrf_safe_body(client, &raw_caption_url, cancel).await.ok()?;
-    let transcript = parse_timedtext_captions(&xml, 18_000);
+    let transcript = parse_timedtext_captions(&xml, ZSEARCH_YOUTUBE_CAPTION_MAX_CHARS);
     match transcript.trim().len() >= 60 {
         true => Some((title, transcript)),
         false => None,
