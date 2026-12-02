@@ -1366,6 +1366,30 @@ impl BrowserManager {
         Ok(res)
     }
 
+    async fn check_human_takeover_locked(active: &mut ActiveSession, action: &str) -> Option<Value> {
+        let mut paused = active.backend.is_human_takeover();
+        if !paused && active.backend.mode() == BrowserDisplayMode::Gui {
+            paused = active
+                .backend
+                .eval_bridge("Boolean(window.__zbrowser && window.__zbrowser.isPaused && window.__zbrowser.isPaused())", 3)
+                .await
+                .ok()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+        }
+        match paused {
+            true => Some(json!({
+                "ok": false,
+                "paused_by_human": true,
+                "human_takeover": true,
+                "error": format!(
+                    "Browser automation is paused for human takeover during `{action}`. Wait for the user to click Resume (or call `page_agent(page_agent_op=\"resume\")`)."
+                ),
+            })),
+            false => None,
+        }
+    }
+
     pub async fn call_bridge_method(
         &self,
         method: &str,
@@ -1381,6 +1405,20 @@ impl BrowserManager {
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         active.last_used = Instant::now();
         let is_gui = active.backend.mode() == BrowserDisplayMode::Gui;
+        let is_interactive_method = matches!(
+            method,
+            "click" | "clickAt" | "hover" | "type" | "fillForm" | "select" | "scroll" | "moveCursor" | "pageAgentAct"
+        );
+        if is_interactive_method && active.backend.is_human_takeover() {
+            return Ok(json!({
+                "ok": false,
+                "paused_by_human": true,
+                "human_takeover": true,
+                "error": format!(
+                    "Browser automation is paused for human takeover during `{method}`. Wait for the user to click Resume (or call `page_agent(page_agent_op=\"resume\")`)."
+                ),
+            }));
+        }
         if is_gui
             && matches!(
                 method,
@@ -1479,6 +1517,9 @@ impl BrowserManager {
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        if let Some(blocked) = Self::check_human_takeover_locked(active, "press_key").await {
+            return Ok(blocked);
+        }
         let is_gui = active.backend.mode() == BrowserDisplayMode::Gui;
         if is_gui {
             Self::sync_overlay_locked(active, &cfg, &theme).await;
@@ -1688,6 +1729,9 @@ impl BrowserManager {
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        if let Some(blocked) = Self::check_human_takeover_locked(active, "upload_file").await {
+            return Ok(blocked);
+        }
         let arg_json = serde_json::to_string(&target)?;
         let tag_res = active
             .backend
@@ -1738,6 +1782,9 @@ impl BrowserManager {
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        if let Some(blocked) = Self::check_human_takeover_locked(active, "click").await {
+            return Ok(blocked);
+        }
         if active.backend.mode() == BrowserDisplayMode::Gui {
             Self::sync_overlay_locked(active, &cfg, &theme).await;
             let _ = active
@@ -2008,6 +2055,9 @@ impl BrowserManager {
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        if let Some(blocked) = Self::check_human_takeover_locked(active, "drag_drop").await {
+            return Ok(blocked);
+        }
         active
             .backend
             .dispatch_drag_drop(x1, y1, x2, y2, steps)
@@ -2045,6 +2095,9 @@ impl BrowserManager {
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
+        if let Some(blocked) = Self::check_human_takeover_locked(active, "move_cursor").await {
+            return Ok(blocked);
+        }
         let is_gui = active.backend.mode() == BrowserDisplayMode::Gui;
         if is_gui {
             Self::sync_overlay_locked(active, &cfg, &theme).await;
@@ -2112,6 +2165,20 @@ impl BrowserManager {
         }
         let norm = op.trim().to_ascii_lowercase();
         let res = match norm.as_str() {
+            "pause" => {
+                active.backend.set_human_takeover(true);
+                active
+                    .backend
+                    .eval_bridge("window.__zbrowser.setHumanTakeover(true)", 6)
+                    .await?
+            }
+            "resume" => {
+                active.backend.set_human_takeover(false);
+                active
+                    .backend
+                    .eval_bridge("window.__zbrowser.setHumanTakeover(false)", 6)
+                    .await?
+            }
             "highlight" | "marks" => {
                 let enable = payload
                     .get("enable")
@@ -2123,21 +2190,30 @@ impl BrowserManager {
                     .await?
             }
             "act" | "run" | "execute" => {
-                let arg = serde_json::to_string(&payload)?;
-                active
-                    .backend
-                    .eval_bridge(&format!("window.__zbrowser.pageAgentAct({arg})"), 30)
-                    .await?
+                if let Some(blocked) = Self::check_human_takeover_locked(active, "page_agent:act").await {
+                    blocked
+                } else {
+                    let arg = serde_json::to_string(&payload)?;
+                    active
+                        .backend
+                        .eval_bridge(&format!("window.__zbrowser.pageAgentAct({arg})"), 30)
+                        .await?
+                }
             }
             "status" => {
                 let info = active
                     .backend
                     .eval_bridge("window.__zbrowser.info()", 6)
                     .await?;
+                let page_paused = info
+                    .get("human_takeover")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 json!({
                     "ok": true,
                     "backend": active.backend.backend_name(),
                     "mode": active.backend.mode().as_str(),
+                    "human_takeover": active.backend.is_human_takeover() || page_paused,
                     "overlay": cfg.overlay,
                     "page": info,
                 })

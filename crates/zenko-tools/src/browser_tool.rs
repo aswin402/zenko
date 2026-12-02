@@ -16,7 +16,8 @@ use zenko_core::{
     ZBROWSER_AUDIT_MAX_FINDINGS, ZBROWSER_BACKENDS, ZBROWSER_COLOR_SCHEMES, ZBROWSER_COOKIE_OPS,
     ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DIALOG_OPS, ZBROWSER_DIFF_OPS,
     ZBROWSER_DISPLAY_MODES, ZBROWSER_EMULATE_DEVICES, ZBROWSER_FRAME_OPS, ZBROWSER_MOUSE_BUTTONS,
-    ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE, ZBROWSER_ROUTE_OPS, ZBROWSER_STATE_OPS,
+    ZBROWSER_PAGE_AGENT_OPS, ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE, ZBROWSER_ROUTE_OPS,
+    ZBROWSER_SCROLL_DIRECTIONS, ZBROWSER_STATE_OPS,
     ZBROWSER_VISION_MAX_IMAGE_BYTES, ZBROWSER_WAIT_MS_MAX, ZBROWSER_WAIT_MS_MIN,
     ZBROWSER_WCAG_AA_LARGE_RATIO, ZBROWSER_WCAG_AA_NORMAL_RATIO, ZCRAWL_EXTRACT_FORMATS,
     ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS, ZCRAWL_VIRTUAL_SCROLL_MAX_STEPS, ZenkoError,
@@ -96,7 +97,7 @@ impl Tool for ZBrowserTool {
             ("prompt_text", s.clone()),
             ("cdp_method", json!({ "type": "string", "description": "Raw CDP Domain.method." })),
             ("cdp_params", json!({ "type": "object" })),
-            ("page_agent_op", json!({ "type": "string", "enum": ["observe", "act", "highlight", "status"] })),
+            ("page_agent_op", json!({ "type": "string", "enum": ZBROWSER_PAGE_AGENT_OPS })),
             ("page_agent_steps", json!({ "type": "array", "items": { "type": "object" } })),
             ("devtools_op", json!({ "type": "string", "enum": ["open", "close", "toggle"] })),
             ("enable", b.clone()),
@@ -135,7 +136,7 @@ impl Tool for ZBrowserTool {
             ("query", s.clone()),
             ("role", s.clone()),
             ("viewport_only", b.clone()),
-            ("direction", json!({ "type": "string", "enum": ["down", "up", "top", "bottom"] })),
+            ("direction", json!({ "type": "string", "enum": ZBROWSER_SCROLL_DIRECTIONS })),
             ("amount", i.clone()),
             ("key", s.clone()),
             ("url_contains", s.clone()),
@@ -1402,9 +1403,19 @@ impl ZBrowserTool {
                 let payload = json!({
                     "viewportOnly": args.get("viewport_only").and_then(Value::as_bool).unwrap_or(false),
                     "enable": args.get("enable").and_then(Value::as_bool).unwrap_or(true),
+                    "maxChars": max_chars,
                     "steps": args.get("page_agent_steps").or_else(|| args.get("steps")).cloned().unwrap_or_else(|| json!([])),
                 });
                 let val = self.manager.page_agent(op, payload, ws).await?;
+                if val.get("ok").and_then(Value::as_bool) == Some(false) {
+                    let err = val
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("page_agent action failed");
+                    let mut out = ToolOutput::err(format!("PageAgent ({op}) failed: {err}"));
+                    out.metadata = Some(val);
+                    return Ok(out);
+                }
                 let text = val
                     .get("summary")
                     .and_then(Value::as_str)

@@ -98,6 +98,7 @@ pub struct WebKitBackend {
     using_xvfb: bool,
     routes: Vec<BrowserRouteRule>,
     human_takeover: Arc<AtomicBool>,
+    human_takeover_dirty: Arc<AtomicBool>,
 }
 
 impl Drop for WebKitBackend {
@@ -318,10 +319,12 @@ impl WebKitBackend {
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let human_takeover = Arc::new(AtomicBool::new(false));
+        let human_takeover_dirty = Arc::new(AtomicBool::new(false));
         let child_slot: Arc<std::sync::Mutex<Option<Child>>> =
             Arc::new(std::sync::Mutex::new(Some(child)));
         let pending_reader = pending.clone();
         let takeover_reader = human_takeover.clone();
+        let takeover_dirty_reader = human_takeover_dirty.clone();
         let tail_reader = stderr_tail.clone();
         let child_reaper = child_slot.clone();
         let reader_task = tokio::spawn(async move {
@@ -336,6 +339,7 @@ impl WebKitBackend {
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
                         takeover_reader.store(paused, Ordering::Relaxed);
+                        takeover_dirty_reader.store(true, Ordering::Relaxed);
                         continue;
                     }
                     Some("web_process_terminated") => {
@@ -421,6 +425,7 @@ impl WebKitBackend {
             using_xvfb,
             routes: Vec::new(),
             human_takeover,
+            human_takeover_dirty,
         })
     }
 
@@ -938,13 +943,25 @@ impl BrowserBackend for WebKitBackend {
     async fn set_overlay(&mut self, overlay: &Value) -> Result<()> {
         let mut payload = overlay.clone();
         if let Some(obj) = payload.as_object_mut() {
-            obj.insert(
-                "paused".into(),
-                json!(self.human_takeover.load(Ordering::Relaxed)),
-            );
+            let paused = self.human_takeover.load(Ordering::Relaxed);
+            if self.human_takeover_dirty.swap(false, Ordering::Relaxed) {
+                obj.insert("paused".into(), json!(paused));
+                obj.insert("force_paused".into(), json!(true));
+            } else if paused {
+                obj.insert("paused".into(), json!(true));
+            }
         }
         let _ = self.rpc.call("set_overlay", payload, 5).await;
         Ok(())
+    }
+
+    fn is_human_takeover(&self) -> bool {
+        self.human_takeover.load(Ordering::Relaxed)
+    }
+
+    fn set_human_takeover(&self, paused: bool) {
+        self.human_takeover.store(paused, Ordering::Relaxed);
+        self.human_takeover_dirty.store(true, Ordering::Relaxed);
     }
 
     async fn set_window_mode(

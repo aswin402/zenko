@@ -1283,7 +1283,16 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "devtools",
     "close",
 ];
-pub const ZBROWSER_BRIDGE_VERSION: u32 = 13;
+pub const ZBROWSER_BRIDGE_VERSION: u32 = 14;
+pub const ZBROWSER_SCROLL_DIRECTIONS: &[&str] = &["down", "up", "top", "bottom", "left", "right"];
+pub const ZBROWSER_PAGE_AGENT_OPS: &[&str] = &[
+    "observe",
+    "act",
+    "highlight",
+    "status",
+    "pause",
+    "resume",
+];
 pub const ZBROWSER_DEFAULT_CHROME_STYLE: &str = "minimal";
 pub const ZBROWSER_DEFAULT_WINDOW_CONTROLS: &str = "minimal_glyphs";
 pub const ZBROWSER_DEFAULT_BEAM_STYLE: &str = "md";

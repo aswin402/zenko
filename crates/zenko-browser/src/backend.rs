@@ -128,6 +128,12 @@ pub trait BrowserBackend: Send + Sync {
         Ok(())
     }
 
+    fn is_human_takeover(&self) -> bool {
+        false
+    }
+
+    fn set_human_takeover(&self, _paused: bool) {}
+
     /// Switches between Headless and GUI in-place when supported without restarting the process.
     /// Returns `Ok(true)` if switched in-place, or `Ok(false)` to trigger a relaunch handoff.
     async fn set_window_mode(

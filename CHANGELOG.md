@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.88] - 2026-12-02
+
+Upgraded **Zenko Browser (`bridge.js` v14, `zenko-browser`, `zenko-tools`)** to full **`alibaba/page-agent` parity** natively inside Rust — closing all 6 remaining DOM perception, rich-widget interaction, scrolling, and human-takeover gaps.
+
+### Added
+- **Dehydrated Semantic Page Tree, `*[N]` New-Element Diffs & Scrollable Container Map (`crates/zenko-browser/src/bridge.js`, `crates/zenko-core/src/constants.rs`):**
+  - Upgraded `bridge.js` to v14 (`ZBROWSER_BRIDGE_VERSION = 14`): `pageAgentObserve` now builds a hierarchical dehydrated DOM tree (`buildDehydratedDomTree`) preserving semantic landmarks (`<nav>`, `<main>`, `<dialog>`, `<form>`, `<table>`, headings, and concise surrounding context text without duplicating interactive children), annotates newly appeared targets with `*[N]` (`new_refs`, `is_new`), previews native `<select>` options (`options=[...]`), and maps inner scrollable containers (`scrollable_containers` with `pixels_above`/`pixels_below`/`pixels_left`/`pixels_right`).
+- **`cursor: pointer` Custom Widget Detection & 5-Point Hit-Test Occlusion Pruning (`crates/zenko-browser/src/bridge.js`):**
+  - Added `isPointerClickable` with parent deduplication so React/Vue/Tailwind `<div>`/`<span>`/`<li>` cards and menu items styled with `cursor: pointer` are indexed cleanly once without spamming child spans.
+  - Added `isTopElement` (5-point `deepElementFromPoint` piercing Shadow DOM + `<label>` containment) during `walkDom` and `buildDehydratedDomTree` so background buttons and scrollables hidden behind modals, dialogs, or overlays are pruned cleanly.
+- **Horizontal Scrolling (`left` / `right`) & Custom ARIA Dropdown Selection (`crates/zenko-core/src/constants.rs`, `crates/zenko-browser/src/bridge.js`, `crates/zenko-tools/src/browser_tool.rs`):**
+  - Centralized `ZBROWSER_SCROLL_DIRECTIONS` (`down`, `up`, `top`, `bottom`, `left`, `right`) and upgraded `findScrollableContainer`/`scrollAction` for horizontal carousels, kanban boards, and wide tables (`scroll_x`, `pixels_left`, `pixels_right`, `at_right`), plus `scroll_horiz` step alias in `pageAgentAct`.
+  - Upgraded `setNativeValue` for rich `contentEditable` editors (Lexical/ProseMirror/Slate/TipTap) using `Range` + `Selection` + `InputEvent('beforeinput')` + `document.execCommand('insertText')` with safe fallback.
+  - Upgraded `selectAction` to handle custom ARIA `combobox`/`listbox`/`menu` dropdown triggers (auto-opens via `aria-controls`/`aria-owns` or global listbox/menu portals and selects matching options).
+- **Enforced Human-Takeover (`Pause` / `Resume`) Gate & Lightweight `SimulatorMask` (`crates/zenko-core/src/constants.rs`, `crates/zenko-browser/src/{backend,webkit,lib,bridge.js}`, `crates/zenko-tools/src/browser_tool.rs`):**
+  - Centralized `ZBROWSER_PAGE_AGENT_OPS` (`observe`, `act`, `highlight`, `status`, `pause`, `resume`), added `BrowserBackend::is_human_takeover` / `set_human_takeover`, fixed non-forced `set_overlay` sync from clobbering in-page Pause clicks, and enforced pause gates across Rust compositor actions (`click_compositor`, `press_key`, `drag_drop`, `upload_file`, `move_cursor`, `page_agent(act)`) and `bridge.js` interactions.
+  - Added a lightweight zero-blur `.zb-mask` input shield (`setSimulatorMask` + `withMaskPassThrough`) active only during GUI `pageAgentAct` sequences and always unlocked in `finally` or on Pause.
+
 ## [0.0.87] - 2026-12-02
 
 Applied **Firefox**, **Helium**, and **Obscura**-inspired browser optimizations across `zenko-webkit`, `zenko-browser`, and the WebUI — cutting warm-cache heavy SPA navigation latency by **46%** (`9.2s -> 5.0s`), lowering `WebKitWebProcess` RAM further to **`482.3 MB` PSS** (`579.8 MB` total tree PSS, ~237 MB below `v0.0.85`), protecting audio-playing tabs from auto-unloading, and surfacing live physical RAM telemetry + 1-click memory trimming in Settings.
