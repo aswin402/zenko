@@ -2,8 +2,8 @@ use super::*;
 use zenko_core::{
     DomainRenderHint, WebDomainProfile, WebResearchBundlePage, WebResearchCacheStats,
     WebResearchChunkInput, WebResearchHit, ZCRAWL_DOMAIN_PROFILE_TTL_SECS, ZCRAWL_ROBOTS_TTL_SECS,
-    ZSEARCH_MAX_CACHED_PAGES, ZSEARCH_MAX_CACHED_QUERIES, ZSEARCH_RECALL_DEFAULT_LIMIT,
-    ZSEARCH_RECALL_MAX_LIMIT,
+    ZSEARCH_DECOY_GUARD_STOPWORDS, ZSEARCH_MAX_CACHED_PAGES, ZSEARCH_MAX_CACHED_QUERIES,
+    ZSEARCH_RECALL_DEFAULT_LIMIT, ZSEARCH_RECALL_MAX_LIMIT,
 };
 
 impl SqliteStore {
@@ -235,6 +235,25 @@ impl SqliteStore {
         .flatten()
         .collect();
         let scan_cap = (cap * 4).clamp(16, 120) as i64;
+        let query_terms: Vec<String> = {
+            let mut seen_t = std::collections::HashSet::new();
+            let mut all = Vec::new();
+            for raw in trimmed.split(|c: char| !c.is_ascii_alphanumeric()) {
+                let lw = raw.to_ascii_lowercase();
+                if lw.len() >= 3 && seen_t.insert(lw.clone()) {
+                    all.push(lw);
+                }
+            }
+            let meaningful: Vec<String> = all
+                .iter()
+                .filter(|t| !ZSEARCH_DECOY_GUARD_STOPWORDS.contains(&t.as_str()))
+                .cloned()
+                .collect();
+            match meaningful.is_empty() {
+                true => all,
+                false => meaningful,
+            }
+        };
         let mut hits: Vec<WebResearchHit> = Vec::new();
         let mut seen: std::collections::HashSet<(String, usize)> = std::collections::HashSet::new();
 
@@ -295,6 +314,25 @@ impl SqliteStore {
                 }
                 if !seen.insert((url.clone(), chunk_index)) {
                     continue;
+                }
+                // Lexical overlap gate on relaxed OR tier: prevent single-word incidental chunks
+                // (e.g. a sidebar or unrelated "CEO" article) from leaking into multi-term recalls.
+                if tier_idx >= 2 && query_terms.len() >= 2 {
+                    let hay_tokens: std::collections::HashSet<String> = title
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .chain(heading_path.split(|c: char| !c.is_ascii_alphanumeric()))
+                        .chain(content.split(|c: char| !c.is_ascii_alphanumeric()))
+                        .chain(url.split(|c: char| !c.is_ascii_alphanumeric()))
+                        .filter(|w| w.len() >= 2)
+                        .map(|w| w.to_ascii_lowercase())
+                        .collect();
+                    let matched = query_terms
+                        .iter()
+                        .filter(|t| hay_tokens.contains(t.as_str()))
+                        .count();
+                    if matched < 2 {
+                        continue;
+                    }
                 }
                 let bm25_pos = (-bm25_raw).max(0.01);
                 let age_hours = (now - fetched_at).num_hours().max(0) as f64;

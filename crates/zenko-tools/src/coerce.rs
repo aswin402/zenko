@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use zenko_core::{
     COERCE_SAFE_INT_MAX_F64, TOOL_COERCE_MAX_DEPTH, TOOL_COERCE_MAX_JSON_REPAIR_BYTES,
     TOOL_FUZZY_EDIT_WEIGHT, TOOL_FUZZY_MIN_SCORE, TOOL_FUZZY_SUBSTR_BONUS, TOOL_FUZZY_TOKEN_WEIGHT,
+    TOOL_SCHEMA_HINT_MAX_ENUM_OPTIONAL, TOOL_SCHEMA_HINT_MAX_ENUM_REQUIRED,
     TOOL_SCHEMA_HINT_MAX_PROPS, ToolSpec,
 };
 
@@ -413,15 +414,24 @@ pub fn format_compact_schema_hint(spec: &ToolSpec) -> String {
                 false => "",
             };
             let ty = schema_primary_type(prop).unwrap_or("any");
+            let max_enum = match is_req {
+                true => TOOL_SCHEMA_HINT_MAX_ENUM_REQUIRED,
+                false => TOOL_SCHEMA_HINT_MAX_ENUM_OPTIONAL,
+            };
             let enum_hint = prop
                 .get("enum")
                 .and_then(Value::as_array)
-                .filter(|vals| !vals.is_empty() && vals.len() <= 6)
+                .filter(|vals| !vals.is_empty())
                 .map(|vals| {
                     let opts: Vec<&str> = vals.iter().filter_map(Value::as_str).collect();
                     match opts.is_empty() {
                         true => String::new(),
-                        false => format!("[{}]", opts.join("|")),
+                        false if opts.len() <= max_enum => format!("[{}]", opts.join("|")),
+                        false => format!(
+                            "[{}|+{}]",
+                            opts[..max_enum].join("|"),
+                            opts.len() - max_enum
+                        ),
                     }
                 })
                 .unwrap_or_default();
@@ -647,5 +657,23 @@ mod tests {
         let hint = format_compact_schema_hint(&spec);
         assert!(hint.contains("pattern*: string"), "hint={hint}");
         assert!(hint.contains("sort: string[mtime|path]"), "hint={hint}");
+
+        let mem_spec = ToolSpec {
+            name: "memory_tool".into(),
+            description: "mem".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": zenko_core::MEMORY_TOOL_ACTIONS }
+                },
+                "required": ["action"]
+            }),
+            risk: RiskLevel::Safe,
+        };
+        let mem_hint = format_compact_schema_hint(&mem_spec);
+        assert!(
+            mem_hint.contains("action*: string[search|add_entry|update_entry|"),
+            "mem_hint={mem_hint}"
+        );
     }
 }

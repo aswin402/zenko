@@ -229,7 +229,9 @@ impl CdpRpc {
             self.pending.lock().await.remove(&id);
             return Err(ZenkoError::Tool("CDP WebSocket writer closed".into()));
         }
-        let dur = Duration::from_secs(timeout_secs.clamp(2, 60));
+        let dur = Duration::from_secs(
+            timeout_secs.clamp(2, zenko_core::ZBROWSER_MAX_ACTION_TIMEOUT_SECS),
+        );
         match tokio::time::timeout(dur, resp_rx).await {
             Ok(Ok(inner)) => inner,
             Ok(Err(_)) => Err(ZenkoError::Tool(format!("CDP `{method}` channel closed"))),

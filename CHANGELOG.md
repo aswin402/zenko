@@ -4,6 +4,28 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.93] - 2026-12-02
+
+Fixed the WebKit YouTube mid-stream `"Something went wrong"` playback failure, idle GUI window hibernation, `zsearch`/`web_fetch`/vault-recall noise, `memory_tool`/`tool_search` ergonomics, and `zbrowser` timeout/limit/locator bugs uncovered in live test sessions (`01M8VGJ9KXC72RD61A5KPDAF1K`, `01M8VGRZ2E3WTXVMK22R3DDFCN`).
+
+### Fixed
+- **Zenko Browser (`zenko-webkit`) YouTube Mid-Stream `"Something went wrong"` Playback Failure (`crates/zenko-webkit/src/{content_filter,engine,ffi}.rs`, `crates/zenko-browser/src/{bridge.js,lib.rs}`, `crates/zenko-core/src/constants.rs`):**
+  - Exempted YouTube origins (`*youtube.com`, `*youtu.be`, `*youtube-nocookie.com`) via native WebKit `unless-domain` triggers on YouTube-sensitive Google ad/measurement & cosmetic filter rules so YouTube's anti-adblock checks no longer kill video playback after 1–3 minutes while keeping full C++ tracker/ad blocking across all other sites.
+  - Stopped injecting Chromium-only `window.chrome` / Chrome PDF plugin spoofs on Safari/WebKit user agents (which broke YouTube's player feature detection and BotGuard integrity checks), updated `ZBROWSER_WEBKIT_DEFAULT_USER_AGENT` to `Version/18.3 Safari/605.1.15`, and fixed the `bridge.js` version guard (`__v === 16`).
+  - Stopped falsely blocking `vp9`/`vp09`/HD/60fps queries in `MediaSource.isTypeSupported` (blocking only heavy unaccelerated `av01`/`hev1`/`hvc1`/`smpte2084`) so YouTube adaptive/SABR stream & ad transitions never abort MSE playback.
+  - Raised GUI WebKit memory-pressure headroom (`ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB = 2560`, `conservative = 0.82`, `strict = 0.94`, `poll = 15s`, GUI `JSC_forceRAMSize = 512 MiB`) and enabled `WEBKIT_CACHE_MODEL_WEB_BROWSER` in GUI mode so WebKit doesn't evict live MSE `SourceBuffer`s mid-video (headless stays ultra-lean at 384 MB / `DOCUMENT_VIEWER`).
+  - Prevented `BrowserManager`'s idle reaper from closing visible GUI windows while a tab is actively playing audio or in human takeover mode.
+- **Search Precision, Google News `read_top`, Soft-Block `web_fetch`, & Ephemeral Vault Recall (`crates/zenko-tools/src/{zsearch/{fusion,connectors,mod},web}.rs`, `crates/zenko-memory/src/sqlite/web_research.rs`):**
+  - Upgraded `zsearch` decoy filtering to exact word-boundary token matching (preventing `"net"` from matching `"Internet"` on Zhihu spam), rejected zero-overlap `yahoo_finance` mismatches & non-matching-script spam, and added a deterministic lexical-relevance multiplier in RRF so single-word coincidences (`Greg - Wikipedia`, `Maya Angelou`) cannot outrank multi-term matches.
+  - Disabled `enableFuzzyQuery` on `YahooFinanceConnector` (eliminating `"Warren"` -> `"Warrior Met Coal"`) and stripped editorial/news filler tokens (`ZSEARCH_ENCYCLOPEDIA_STOPWORDS`) on `WikipediaConnector`.
+  - Filtered opaque `news.google.com/rss/articles/` redirect shells out of `zsearch(read_top=...)` so every fetch reads a real publisher article.
+  - Detected HTTP 200 WAF/CDN soft-block walls (`errors.edgesuite.net` Akamai Access Denied, Cloudflare `Just a moment...`) in `web_fetch` so they are never cached and surface cleanly as errors.
+  - Added lexical-overlap gating to `recall_web_research` relaxed-OR tier so off-topic ephemeral web-cache chunks no longer leak into `research_vault(action="recall")`.
+- **`memory_tool`, `tool_search`, & `zbrowser` Tool Ergonomics (`crates/zenko-tools/src/{coerce,memory_cron,browser_tool}.rs`, `crates/zenko-browser/src/{axtree,cdp,lib,bridge.js}`):**
+  - Updated `format_compact_schema_hint` to display up to 20 enum values on required parameters (`action*`) so `tool_search(names=["memory_tool"])` exposes every valid action directly.
+  - Added natural `memory_tool` action aliases (`list`/`list_entries` -> `search`, `add`/`save`/`remember` -> `add_entry`, `update`/`edit` -> `update_entry`, `delete`/`remove` -> `delete_entry`) plus valid-action hints on unknown actions.
+  - Wired `timeout_ms` through `zbrowser(action="eval_js")` (clamped up to `180s` across `BrowserManager` and `CdpRpc`), wired `limit` through `zbrowser(action="tree")` (both `axtree=true` and DOM tree), and added automatic live-DOM snapshot refresh + tokenized name matching in `bridge.js` `resolveElement` for dynamically mounted SPA controls.
+
 ## [0.0.92] - 2026-12-02
 
 Integrated the highest-value native browser capabilities and compiled-in skills inspired by `vercel-labs/agent-browser`, `nhrbuilds/flashbrowse`, `browser-act/skills`, and `leonxlnx/taste-skill` directly into pure Rust (zero Node.js / zero Python at runtime, zero `.unwrap()` in production paths).

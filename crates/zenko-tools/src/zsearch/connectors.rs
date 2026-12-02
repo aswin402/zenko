@@ -18,7 +18,8 @@ use zenko_core::{
     ZSEARCH_BING_WEB_URL, ZSEARCH_CODE_API_STOPWORDS, ZSEARCH_COMPARISON_CUES,
     ZSEARCH_CRATES_IO_URL, ZSEARCH_CRATES_PAGE_BASE, ZSEARCH_CROSSREF_URL,
     ZSEARCH_DDG_INSTANT_URL, ZSEARCH_DDG_LITE_URL, ZSEARCH_DOCKERHUB_OFFICIAL_BASE,
-    ZSEARCH_DOCKERHUB_REPO_BASE, ZSEARCH_DOCKERHUB_SEARCH_URL, ZSEARCH_FINANCE_API_STOPWORDS,
+    ZSEARCH_DOCKERHUB_REPO_BASE, ZSEARCH_DOCKERHUB_SEARCH_URL, ZSEARCH_ENCYCLOPEDIA_STOPWORDS,
+    ZSEARCH_FINANCE_API_STOPWORDS,
     ZSEARCH_GITHUB_REPOS_URL, ZSEARCH_GITLAB_PROJECTS_URL, ZSEARCH_GOOGLE_NEWS_RSS_URL,
     ZSEARCH_HF_PAPER_BASE, ZSEARCH_HF_PAPERS_URL, ZSEARCH_HN_ALGOLIA_URL, ZSEARCH_HN_ITEM_BASE,
     ZSEARCH_MDN_PAGE_BASE, ZSEARCH_MDN_SEARCH_URL, ZSEARCH_NPM_SEARCH_URL, ZSEARCH_OPENALEX_URL,
@@ -691,6 +692,7 @@ impl SearchConnector for WikipediaConnector {
 
     async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
         let lim_str = ctx.limit.min(10).to_string();
+        let clean_q = strip_api_stopwords(&ctx.query, ZSEARCH_ENCYCLOPEDIA_STOPWORDS, 5);
         let resp = client
             .get(ZSEARCH_WIKIPEDIA_API_URL)
             .header("User-Agent", ZSEARCH_API_USER_AGENT)
@@ -698,7 +700,7 @@ impl SearchConnector for WikipediaConnector {
             .query(&[
                 ("action", "query"),
                 ("list", "search"),
-                ("srsearch", ctx.query.as_str()),
+                ("srsearch", clean_q.as_str()),
                 ("srlimit", lim_str.as_str()),
                 ("format", "json"),
                 ("utf8", "1"),
@@ -1383,12 +1385,19 @@ impl SearchConnector for YahooFinanceConnector {
             .get("quotes")
             .and_then(Value::as_array)
             .is_some_and(|a| !a.is_empty());
-        if !has_quotes
-            && let Some(first_token) = clean_q.split_whitespace().next()
-            && first_token != clean_q
-            && let Ok(fallback_payload) = fetch_yahoo_search_payload(client, first_token).await
-        {
-            payload = fallback_payload;
+        if !has_quotes {
+            let tokens: Vec<&str> = clean_q.split_whitespace().collect();
+            let fallback_query: Option<String> = if tokens.len() >= 2 {
+                Some(format!("{} {}", tokens[0], tokens[1]))
+            } else {
+                None
+            };
+            if let Some(fb) = fallback_query
+                && fb != clean_q
+                && let Ok(fallback_payload) = fetch_yahoo_search_payload(client, &fb).await
+            {
+                payload = fallback_payload;
+            }
         }
         let mut results = parse_yahoo_finance_json(&payload, ctx.limit);
 
@@ -1415,7 +1424,7 @@ async fn fetch_yahoo_search_payload(client: &Client, query: &str) -> Result<Valu
             ("q", query),
             ("quotesCount", "5"),
             ("newsCount", "6"),
-            ("enableFuzzyQuery", "true"),
+            ("enableFuzzyQuery", "false"),
         ])
         .send()
         .await

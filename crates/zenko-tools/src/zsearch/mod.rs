@@ -41,7 +41,8 @@ use zenko_core::{
     ZSEARCH_DOCS_CACHE_TTL_SECS, ZSEARCH_ENGINE_REGISTRY, ZSEARCH_ENGINE_TIMEOUT_SECS,
     ZSEARCH_GENERIC_SIGNAL_WEIGHT, ZSEARCH_GENERIC_TEMPORAL_TERMS, ZSEARCH_HARD_MAX_CHARS,
     ZSEARCH_MAX_CONCURRENT_ENGINES, ZSEARCH_MAX_LIMIT, ZSEARCH_MAX_PAGE_NUM, ZSEARCH_MAX_READ_TOP,
-    ZSEARCH_MIN_MAX_CHARS, ZSEARCH_QUERY_CACHE_TTL_SECS, ZSEARCH_RECALL_DEFAULT_LIMIT,
+    ZSEARCH_MIN_MAX_CHARS, ZSEARCH_OPAQUE_REDIRECT_URL_MARKERS, ZSEARCH_QUERY_CACHE_TTL_SECS,
+    ZSEARCH_RECALL_DEFAULT_LIMIT,
     ZSEARCH_RECALL_MAX_LIMIT, ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, ZSEARCH_SPECIFIC_SIGNAL_WEIGHT,
     ZSEARCH_VAULT_INLINE_MAX_HITS, ZSearchCategory, ZenkoError, compact_preview,
     find_zsearch_category, find_zsearch_engine, sanitize_untrusted_markup, scrub_secrets,
@@ -452,11 +453,19 @@ impl ZSearchEngine {
             ZenkoError::Tool("zsearch produced no response".into())
         })?;
 
-        // 3. Optional concurrent `read_top` Readability extraction + BM25 excerpt packing
+        // 3. Optional concurrent `read_top` Readability extraction + BM25 excerpt packing.
+        // Skip opaque JS redirect wrappers (e.g. `news.google.com/rss/articles/...`) so every
+        // `read_top` slot fetches a real readable publisher article instead of an empty shell.
         if read_top > 0 && !final_resp.results.is_empty() {
             let targets: Vec<(String, String)> = final_resp
                 .results
                 .iter()
+                .filter(|r| {
+                    let lower = r.url.to_ascii_lowercase();
+                    !ZSEARCH_OPAQUE_REDIRECT_URL_MARKERS
+                        .iter()
+                        .any(|m| lower.contains(m))
+                })
                 .take(read_top)
                 .map(|r| (r.url.clone(), r.title.clone()))
                 .collect();

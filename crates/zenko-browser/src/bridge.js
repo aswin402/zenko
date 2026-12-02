@@ -1,9 +1,11 @@
 (() => {
-  if (window.__zbrowser && window.__zbrowser.__v === 14) return;
+  if (window.__zbrowser && window.__zbrowser.__v === 16) return;
 
   // ─── Stealth Fingerprint Hygiene (runs at DOCUMENT_START; zero regex) ───
   (() => {
     try {
+      const ua = String((typeof navigator !== 'undefined' && navigator.userAgent) || '');
+      const isChromiumUa = ua.includes('Chrome/') || ua.includes('Chromium/') || ua.includes('Edg/');
       const navProto = typeof Navigator !== 'undefined' && Navigator.prototype ? Navigator.prototype : navigator;
       Object.defineProperty(navProto, 'webdriver', { get: () => false, configurable: true });
       if (!navigator.languages || navigator.languages.length === 0) {
@@ -12,18 +14,20 @@
       if (!navigator.hardwareConcurrency || navigator.hardwareConcurrency <= 1) {
         Object.defineProperty(navProto, 'hardwareConcurrency', { get: () => 8, configurable: true });
       }
-      if (!('deviceMemory' in navigator)) {
+      if (!('deviceMemory' in navigator) && isChromiumUa) {
         Object.defineProperty(navProto, 'deviceMemory', { get: () => 8, configurable: true });
       }
-      if (!navigator.plugins || navigator.plugins.length === 0) {
+      if (isChromiumUa && (!navigator.plugins || navigator.plugins.length === 0)) {
         const fakePlugins = [
           { name: 'PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
           { name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-          { name: 'WebKit built-in PDF', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+          { name: 'Chromium PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
         ];
         Object.defineProperty(navProto, 'plugins', { get: () => fakePlugins, configurable: true });
       }
-      if (typeof window.chrome === 'undefined') {
+      // Never inject `window.chrome` on WebKit/Safari or Firefox: YouTube's player and BotGuard
+      // feature-detect Chromium via `window.chrome` and break mid-stream on Safari UA mismatches.
+      if (isChromiumUa && typeof window.chrome === 'undefined') {
         window.chrome = { runtime: {}, app: { isInstalled: false } };
       }
       if (window.outerWidth === 0) {
@@ -46,9 +50,13 @@
         if (!ctor || !ctor.prototype || !ctor.prototype.getParameter) return;
         const orig = ctor.prototype.getParameter;
         ctor.prototype.getParameter = function (param) {
-          if (param === 37445) return 'Intel Inc.';
-          if (param === 37446) return 'Intel Iris OpenGL Engine';
-          return orig.apply(this, arguments);
+          const val = orig.apply(this, arguments);
+          if (param === 37445 || param === 37446) {
+            const low = String(val || '').toLowerCase();
+            const isSoftware = !low || low.includes('swiftshader') || low.includes('llvmpipe') || low.includes('offscreen');
+            if (isSoftware) return param === 37445 ? 'Intel Inc.' : 'Intel Iris OpenGL Engine';
+          }
+          return val;
         };
       };
       if (typeof WebGLRenderingContext !== 'undefined') patchWebGl(WebGLRenderingContext);
@@ -56,24 +64,16 @@
     } catch (_) {}
   })();
 
-  // ─── Smart Media & Memory Diet (steers players to lightweight H.264 <= 720p30; zero regex) ───
+  // ─── Smart Media & Memory Diet (blocks only heavy unaccelerated AV1/HEVC/HDR; preserves H.264 & VP9 MSE) ───
   const mediaDietState = { enabled: true };
   function isHeavySoftwareCodecQuery(mimeStr) {
     if (!mediaDietState.enabled || !mimeStr) return false;
     const s = String(mimeStr).toLowerCase();
-    const heavyTokens = ['vp09', 'vp9', 'av01', 'av1', 'hev1', 'hvc1', 'smpte2084', 'framerate=60'];
+    // Keep H.264, VP8, VP9, and standard adaptive resolution/framerate queries intact so YouTube's
+    // MSE/SABR player never fails mid-stream quality or ad transitions; only block heavy AV1/HDR.
+    const heavyTokens = ['av01', 'av1', 'hev1', 'hvc1', 'smpte2084'];
     for (let i = 0; i < heavyTokens.length; i += 1) {
       if (s.includes(heavyTokens[i])) return true;
-    }
-    const wIdx = s.indexOf('width=');
-    if (wIdx !== -1) {
-      const wVal = parseInt(s.slice(wIdx + 6), 10);
-      if (!Number.isNaN(wVal) && wVal > 1280) return true;
-    }
-    const hIdx = s.indexOf('height=');
-    if (hIdx !== -1) {
-      const hVal = parseInt(s.slice(hIdx + 7), 10);
-      if (!Number.isNaN(hVal) && hVal > 720) return true;
     }
     return false;
   }
@@ -973,6 +973,9 @@
     const roleFilter = (opts.role || '').trim().toLowerCase();
     const viewportOnly = Boolean(opts.viewportOnly);
     const maxChars = Math.max(800, Math.min(24000, opts.maxChars || 9000));
+    const maxItems = typeof opts.limit === 'number' && opts.limit > 0
+      ? Math.max(1, Math.min(320, Math.floor(opts.limit)))
+      : 320;
 
     const found = [];
     const doc = currentDoc();
@@ -992,7 +995,7 @@
 
       if (roleFilter && !found[i].role.includes(roleFilter)) continue;
       if (query && !line.toLowerCase().includes(query)) continue;
-      lines.push(line);
+      if (lines.length < maxItems) lines.push(line);
 
       if (diff) {
         const prev = prevSnapshotMap.get(sig + '#' + i);
@@ -1063,52 +1066,81 @@
       const wantName = target.name ? String(target.name).trim().toLowerCase() : '';
       const wantPlaceholder = target.placeholder ? String(target.placeholder).trim().toLowerCase() : '';
       const exact = Boolean(target.exact);
-      if (!lastNodes.length) snapshotTree({ maxChars: 2400 });
-      const matchText = (hay, needle) => {
+      const matchText = (hay, needle, extraContext) => {
         if (!needle) return true;
         const h = String(hay || '').trim().toLowerCase();
-        return exact ? h === needle : h.includes(needle);
+        if (exact) return h === needle;
+        if (h.includes(needle)) return true;
+        if (extraContext) {
+          const words = needle.split(/\s+/).filter((w) => w.length >= 2);
+          if (words.length >= 2) {
+            const combined = (h + ' ' + String(extraContext).toLowerCase());
+            if (h.length > 0 && words.every((w) => combined.includes(w))) return true;
+          }
+        }
+        return false;
       };
-      const candidates = lastNodes.slice();
-      if (wantPlaceholder) {
-        for (const el of currentDoc().querySelectorAll('input[placeholder], textarea[placeholder]')) {
-          if (!candidates.includes(el)) candidates.push(el);
-        }
-      }
-      for (const el of candidates) {
-        if (!el || !el.isConnected) continue;
-        if (wantRole) {
-          const r = String(elementRole(el) || '').toLowerCase();
-          const tag = String(el.tagName || '').toLowerCase();
-          const roleOk = r === wantRole
-            || (wantRole === 'textbox' && (tag === 'input' || tag === 'textarea' || el.isContentEditable))
-            || (wantRole === 'searchbox' && tag === 'input' && (el.type === 'search' || el.type === 'text'))
-            || (wantRole === 'link' && tag === 'a')
-            || (wantRole === 'button' && (tag === 'button' || (tag === 'input' && (el.type === 'submit' || el.type === 'button'))));
-          if (!roleOk) continue;
-        }
+      const searchSemantic = () => {
+        const candidates = lastNodes.slice();
         if (wantPlaceholder) {
-          const ph = el.getAttribute && (el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || '');
-          if (!matchText(ph, wantPlaceholder)) continue;
+          for (const el of currentDoc().querySelectorAll('input[placeholder], textarea[placeholder]')) {
+            if (!candidates.includes(el)) candidates.push(el);
+          }
         }
-        if (wantName) {
-          if (!matchText(elementLabel(el), wantName)) continue;
+        for (const el of candidates) {
+          if (!el || !el.isConnected) continue;
+          if (wantRole) {
+            const r = String(elementRole(el) || '').toLowerCase();
+            const tag = String(el.tagName || '').toLowerCase();
+            const roleOk = r === wantRole
+              || (wantRole === 'textbox' && (tag === 'input' || tag === 'textarea' || el.isContentEditable))
+              || (wantRole === 'searchbox' && tag === 'input' && (el.type === 'search' || el.type === 'text'))
+              || (wantRole === 'link' && tag === 'a')
+              || (wantRole === 'button' && (tag === 'button' || (tag === 'input' && (el.type === 'submit' || el.type === 'button'))));
+            if (!roleOk) continue;
+          }
+          if (wantPlaceholder) {
+            const ph = el.getAttribute && (el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || '');
+            if (!matchText(ph, wantPlaceholder, '')) continue;
+          }
+          if (wantName) {
+            const cls = el.className && typeof el.className === 'string' ? el.className : '';
+            const extra = (el.getAttribute ? ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.id || '')) : '') + ' ' + cls;
+            if (!matchText(elementLabel(el), wantName, extra)) continue;
+          }
+          return el;
         }
-        return el;
-      }
+        return null;
+      };
+      if (!lastNodes.length) snapshotTree({ maxChars: 6000 });
+      const firstHit = searchSemantic();
+      if (firstHit) return firstHit;
+      // Dynamic SPAs (e.g. YouTube skip-ad button) mount controls after earlier snapshots;
+      // refresh once against live DOM before reporting not found.
+      snapshotTree({ maxChars: 6000 });
+      const refreshedHit = searchSemantic();
+      if (refreshedHit) return refreshedHit;
     }
     if (target.text) {
       const want = String(target.text).trim().toLowerCase();
-      if (!lastNodes.length) snapshotTree({ maxChars: 2000 });
+      if (!lastNodes.length) snapshotTree({ maxChars: 6000 });
       for (const el of lastNodes) {
-        if (elementLabel(el).toLowerCase().includes(want)) return el;
+        if (el && el.isConnected && elementLabel(el).toLowerCase().includes(want)) return el;
+      }
+      snapshotTree({ maxChars: 6000 });
+      for (const el of lastNodes) {
+        if (el && el.isConnected && elementLabel(el).toLowerCase().includes(want)) return el;
       }
     }
     if (target.label) {
       const want = String(target.label).trim().toLowerCase();
-      if (!lastNodes.length) snapshotTree({ maxChars: 2000 });
+      if (!lastNodes.length) snapshotTree({ maxChars: 6000 });
       for (const el of lastNodes) {
-        if (elementLabel(el).toLowerCase().includes(want)) return el;
+        if (el && el.isConnected && elementLabel(el).toLowerCase().includes(want)) return el;
+      }
+      snapshotTree({ maxChars: 6000 });
+      for (const el of lastNodes) {
+        if (el && el.isConnected && elementLabel(el).toLowerCase().includes(want)) return el;
       }
     }
     return null;
@@ -3954,7 +3986,7 @@
   }
 
   window.__zbrowser = {
-    __v: 15,
+    __v: 16,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,

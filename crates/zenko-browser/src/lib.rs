@@ -14,7 +14,7 @@ pub mod png_diff;
 pub mod ssrf;
 pub mod webkit;
 
-use crate::axtree::{compress_ax_tree, diff_snapshots, fingerprint_text};
+use crate::axtree::{compress_ax_tree_with_limit, diff_snapshots, fingerprint_text};
 use crate::backend::{BrowserBackend, CdpEngineFlavor, LaunchSpec};
 use crate::bidi::BidiBackend;
 use crate::cdp::{CdpBackend, is_cdp_method_denied};
@@ -44,7 +44,8 @@ use zenko_core::{
     ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DEFAULT_MAX_CHARS,
     ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PRIORITY_ORDER, ZBROWSER_DEFAULT_PROFILE,
     ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS, ZBROWSER_EVAL_JS_STMT_PREFIXES, ZBROWSER_HARD_MAX_CHARS,
-    ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT,
+    ZBROWSER_MAX_ACTION_TIMEOUT_SECS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS,
+    ZBROWSER_MIN_VIEWPORT,
     ZBROWSER_PROFILES_DIR_NAME, ZBROWSER_RESOURCE_POLICY_AGENT_DEFAULT_PATTERNS,
     ZBROWSER_RESOURCE_POLICY_TEXT_ONLY_PATTERNS, ZBROWSER_SENSITIVE_ACTION_KEYWORDS,
     ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZBROWSER_TASTE_VIEWPORTS, ZenkoError,
@@ -295,6 +296,9 @@ impl BrowserManager {
                         }
                     };
                     if do_hibernate {
+                        if Self::should_defer_gui_hibernation(&mgr).await {
+                            continue;
+                        }
                         let _ = mgr.close().await;
                         break;
                     }
@@ -333,6 +337,9 @@ impl BrowserManager {
                                 (close, suspend)
                             };
                             if should_close {
+                                if Self::should_defer_gui_hibernation(&mgr).await {
+                                    continue;
+                                }
                                 let _ = mgr.close().await;
                                 break;
                             }
@@ -360,6 +367,29 @@ impl BrowserManager {
                 }
             }
         });
+    }
+
+    /// Keeps a visible desktop GUI browser alive while a human has taken over or a tab is
+    /// actively playing audio/video (e.g. YouTube playback) instead of closing it mid-session.
+    async fn should_defer_gui_hibernation(mgr: &Arc<Self>) -> bool {
+        let mut guard = mgr.session.lock().await;
+        let Some(active) = guard.as_mut() else {
+            return false;
+        };
+        if active.backend.mode() != BrowserDisplayMode::Gui {
+            return false;
+        }
+        let keep_alive = active.backend.is_human_takeover()
+            || active
+                .backend
+                .list_tabs()
+                .await
+                .map(|tabs| tabs.iter().any(|t| t.playing_audio))
+                .unwrap_or(false);
+        if keep_alive {
+            active.last_used = Instant::now();
+        }
+        keep_alive
     }
 
     fn sanitize_profile_name(raw: Option<&str>, fallback: &str) -> String {
@@ -1490,14 +1520,25 @@ impl BrowserManager {
     }
 
     pub async fn eval_js(&self, expression: &str, workspace: Option<&str>) -> Result<Value> {
+        self.eval_js_with_timeout(expression, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, workspace)
+            .await
+    }
+
+    pub async fn eval_js_with_timeout(
+        &self,
+        expression: &str,
+        timeout_secs: u64,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
         self.ensure_running().await?;
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         let normalized = normalize_eval_js_expression(expression);
+        let bounded_secs = timeout_secs.clamp(2, ZBROWSER_MAX_ACTION_TIMEOUT_SECS);
         let val = active
             .backend
-            .eval_bridge(&normalized, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS)
+            .eval_bridge(&normalized, bounded_secs)
             .await?;
         if let Some(id) = tid {
             Self::record_tab_activity(active, &id, workspace, "eval_js");
@@ -2317,6 +2358,19 @@ impl BrowserManager {
         wait_stable: bool,
         workspace: Option<&str>,
     ) -> Result<Value> {
+        self.snapshot_axtree_with_limit(query, role, max_chars, None, wait_stable, workspace)
+            .await
+    }
+
+    pub async fn snapshot_axtree_with_limit(
+        &self,
+        query: &str,
+        role: &str,
+        max_chars: usize,
+        limit: Option<usize>,
+        wait_stable: bool,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
         self.ensure_running().await?;
         let mut guard = self.session.lock().await;
         let active = guard.as_mut().ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
@@ -2336,13 +2390,16 @@ impl BrowserManager {
             let url = info.get("url").and_then(Value::as_str).unwrap_or("");
             let title = info.get("title").and_then(Value::as_str).unwrap_or("");
             let snap = match active.backend.accessibility_tree().await? {
-                Some(nodes) => compress_ax_tree(&nodes, url, title, query, role, max_chars),
+                Some(nodes) => {
+                    compress_ax_tree_with_limit(&nodes, url, title, query, role, max_chars, limit)
+                }
                 None => {
                     let arg_json = serde_json::to_string(&json!({
                         "diff": false,
                         "query": query,
                         "role": role,
                         "maxChars": max_chars,
+                        "limit": limit,
                     }))?;
                     active
                         .backend

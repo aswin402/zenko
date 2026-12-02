@@ -7,11 +7,11 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
     CONCISE_MODES, ConciseMode, CronJob, CronKind, MEMORY_DEFAULT_SEARCH_LIMIT,
-    MEMORY_SCOPE_GLOBAL, MemoryKind, PROJECT_MEMORY_DOC_NAME, Result, RiskLevel,
-    SESSION_CONTEXT_DEFAULT_WINDOW, SESSION_CONTEXT_MAX_WINDOW, SESSION_SEARCH_DEFAULT_LIMIT,
-    SESSION_SEARCH_MAX_LIMIT, SecretVault, SessionSearchFilter, TOOL_CRON, TOOL_MEMORY,
-    TOOL_SESSION_SEARCH, Tool, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSpec,
-    ZenkoError, new_id,
+    MEMORY_SCOPE_GLOBAL, MEMORY_TOOL_ACTIONS, MemoryKind, PROJECT_MEMORY_DOC_NAME, Result,
+    RiskLevel, SESSION_CONTEXT_DEFAULT_WINDOW, SESSION_CONTEXT_MAX_WINDOW,
+    SESSION_SEARCH_DEFAULT_LIMIT, SESSION_SEARCH_MAX_LIMIT, SecretVault, SessionSearchFilter,
+    TOOL_CRON, TOOL_MEMORY, TOOL_SESSION_SEARCH, Tool, ToolConcurrency, ToolContext, ToolExposure,
+    ToolOutput, ToolSpec, ZenkoError, new_id,
 };
 use zenko_memory::{
     SnapshotManager, SqliteStore, parse_since_window, project_scope_for_workspace, resolve_git_root,
@@ -91,7 +91,7 @@ impl Tool for MemoryTool {
 
     fn concurrency_for_args(&self, args: &Value) -> ToolConcurrency {
         match args.get("action").and_then(Value::as_str) {
-            Some("search" | "read_snapshot" | "history" | "get_var" | "list_vars") => {
+            Some("search" | "list" | "list_entries" | "read_snapshot" | "history" | "get_var" | "list_vars") => {
                 ToolConcurrency::Shared
             }
             _ => ToolConcurrency::Global,
@@ -107,24 +107,7 @@ impl Tool for MemoryTool {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": [
-                            "search",
-                            "add_entry",
-                            "update_entry",
-                            "delete_entry",
-                            "patch_doc",
-                            "append_doc",
-                            "append_user",
-                            "append_memory",
-                            "compress_doc",
-                            "read_snapshot",
-                            "history",
-                            "rollback_doc",
-                            "set_var",
-                            "get_var",
-                            "list_vars",
-                            "delete_var"
-                        ]
+                        "enum": MEMORY_TOOL_ACTIONS
                     },
                     "id": { "type": "string", "description": "Memory entry ID (for update_entry / delete_entry)" },
                     "key": { "type": "string", "description": "Session scratchpad variable name (for set_var / get_var / delete_var)" },
@@ -156,10 +139,17 @@ impl Tool for MemoryTool {
         args: Value,
         _cancel: CancellationToken,
     ) -> Result<ToolOutput> {
-        let action = args
+        let raw_action = args
             .get("action")
             .and_then(Value::as_str)
             .ok_or_else(|| ZenkoError::Tool("missing `action`".into()))?;
+        let action = match raw_action.trim() {
+            "list" | "list_entries" => "search",
+            "add" | "save" | "remember" | "store" | "create" => "add_entry",
+            "update" | "edit" | "modify" => "update_entry",
+            "delete" | "remove" | "forget" => "delete_entry",
+            other => other,
+        };
         let proj_scope = project_scope_for_workspace(&ctx.workspace_dir);
 
         match action {
@@ -527,7 +517,10 @@ impl Tool for MemoryTool {
                     false => format!("Session var `{key}` not found."),
                 }))
             }
-            other => Ok(ToolOutput::err(format!("Unknown memory action: {other}"))),
+            other => Ok(ToolOutput::err(format!(
+                "Unknown memory action `{other}`. Valid actions: {}.",
+                MEMORY_TOOL_ACTIONS.join(", ")
+            ))),
         }
     }
 }

@@ -11,9 +11,11 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use zenko_core::{
-    ZBROWSER_COSMETIC_AD_SELECTORS, ZBROWSER_TRACKER_DOMAINS, ZBROWSER_WEBKIT_CONTENT_FILTER_DIR_NAME,
+    ZBROWSER_CONTENT_FILTER_YOUTUBE_EXEMPT_DOMAINS, ZBROWSER_COSMETIC_AD_SELECTORS,
+    ZBROWSER_TRACKER_DOMAINS, ZBROWSER_WEBKIT_CONTENT_FILTER_DIR_NAME,
     ZBROWSER_WEBKIT_CONTENT_FILTER_ID, ZBROWSER_WEBKIT_CONTENT_FILTER_TMP_PREFIX,
     ZBROWSER_WEBKIT_HEADLESS_ASSET_FILTER_ID, ZBROWSER_WEBKIT_HEADLESS_BLOCKED_RESOURCE_TYPES,
+    ZBROWSER_YOUTUBE_ANTI_ADBLOCK_SENSITIVE_DOMAINS,
 };
 
 /// Deterministic 64-bit FNV-1a hex digest used to version cached WebKit filter bytecode.
@@ -35,11 +37,20 @@ pub fn build_tracker_filter_rules_json() -> String {
         .iter()
         .map(|domain| {
             let escaped = domain.replace('.', "\\.");
+            let mut trigger = json!({
+                "url-filter": format!("^https?://([^/]+\\.)?{escaped}[:/]"),
+                "load-type": ["third-party"],
+            });
+            if ZBROWSER_YOUTUBE_ANTI_ADBLOCK_SENSITIVE_DOMAINS.contains(domain)
+                && let Some(obj) = trigger.as_object_mut()
+            {
+                obj.insert(
+                    "unless-domain".into(),
+                    json!(ZBROWSER_CONTENT_FILTER_YOUTUBE_EXEMPT_DOMAINS),
+                );
+            }
             json!({
-                "trigger": {
-                    "url-filter": format!("^https?://([^/]+\\.)?{escaped}[:/]"),
-                    "load-type": ["third-party"],
-                },
+                "trigger": trigger,
                 "action": {
                     "type": "block",
                 }
@@ -50,6 +61,7 @@ pub fn build_tracker_filter_rules_json() -> String {
         rules.push(json!({
             "trigger": {
                 "url-filter": ".*",
+                "unless-domain": ZBROWSER_CONTENT_FILTER_YOUTUBE_EXEMPT_DOMAINS,
             },
             "action": {
                 "type": "css-display-none",
@@ -292,6 +304,20 @@ mod tests {
         assert!(last["action"]["selector"]
             .as_str()
             .is_some_and(|s| s.contains("ytd-ad-slot-renderer")));
+        assert!(last["trigger"]["unless-domain"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v == "*youtube.com")));
+        let dbl = arr
+            .iter()
+            .find(|r| {
+                r["trigger"]["url-filter"]
+                    .as_str()
+                    .is_some_and(|u| u.contains("doubleclick\\.net"))
+            })
+            .expect("doubleclick rule");
+        assert!(dbl["trigger"]["unless-domain"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v == "*youtube.com")));
     }
 
     #[test]

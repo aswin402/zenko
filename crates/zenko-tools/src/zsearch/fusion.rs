@@ -141,26 +141,106 @@ fn extract_decoy_guard_terms(query: &str) -> Vec<String> {
     }
 }
 
-/// Rejects zero-overlap anti-bot decoy results (e.g. trending `WhatsApp` / `Instagram` / `Snapchat`
-/// pages injected by web search engines) while keeping any result mentioning at least one
-/// meaningful topic token in its title, URL, or snippet.
-fn is_general_web_decoy(engine_id: &str, guard_terms: &[String], item: &WebSearchResultItem) -> bool {
-    if !matches!(engine_id, "bing_web" | "duckduckgo") || guard_terms.is_empty() {
+/// Extracts exact lowercase alphanumeric word tokens for word-boundary matching (zero regex).
+fn extract_word_tokens(text: &str) -> std::collections::HashSet<String> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| w.len() >= 2)
+        .map(|w| w.to_ascii_lowercase())
+        .collect()
+}
+
+fn is_ascii_query(query: &str) -> bool {
+    let total = query.chars().filter(|c| !c.is_whitespace()).count();
+    if total == 0 {
+        return true;
+    }
+    let ascii = query
+        .chars()
+        .filter(|c| !c.is_whitespace() && c.is_ascii())
+        .count();
+    ascii * 10 >= total * 9
+}
+
+fn is_predominantly_non_ascii(title: &str) -> bool {
+    let total = title.chars().filter(|c| !c.is_whitespace()).count();
+    if total < 4 {
         return false;
     }
-    let hay = format!(
-        "{} {} {}",
-        item.title.to_ascii_lowercase(),
-        item.url.to_ascii_lowercase(),
-        item.snippet.to_ascii_lowercase()
-    );
-    !guard_terms.iter().any(|tok| hay.contains(tok.as_str()))
+    let non_ascii = title
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_ascii())
+        .count();
+    non_ascii * 10 >= total * 4
+}
+
+fn count_matched_guard_terms(guard_terms: &[String], item: &WebSearchResultItem) -> usize {
+    if guard_terms.is_empty() {
+        return 0;
+    }
+    let mut hay_tokens = extract_word_tokens(&item.title);
+    hay_tokens.extend(extract_word_tokens(&item.url));
+    hay_tokens.extend(extract_word_tokens(&item.snippet));
+    guard_terms
+        .iter()
+        .filter(|tok| {
+            hay_tokens.contains(tok.as_str())
+                || (tok.len() >= 5
+                    && hay_tokens
+                        .iter()
+                        .any(|ht| ht.starts_with(tok.as_str()) && ht.len() <= tok.len() + 3))
+        })
+        .count()
+}
+
+/// Rejects zero-overlap anti-bot decoy & fuzzy-mismatched results (e.g. Zhihu/WhatsApp spam on
+/// `bing_web` where `"net"` substring-matched `"Internet"`, or `yahoo_finance` fuzzy mismatches
+/// like `"Warrior Met Coal"` for `"Warren Buffett"`) using exact word-boundary token matching.
+fn is_off_topic_decoy(
+    engine_id: &str,
+    query_is_ascii: bool,
+    guard_terms: &[String],
+    item: &WebSearchResultItem,
+    matched_terms: usize,
+) -> bool {
+    if guard_terms.is_empty() {
+        return false;
+    }
+    match engine_id {
+        "bing_web" | "duckduckgo" => {
+            if matched_terms == 0 {
+                return true;
+            }
+            if query_is_ascii && is_predominantly_non_ascii(&item.title) && matched_terms < 2 {
+                return true;
+            }
+            false
+        }
+        "yahoo_finance" => matched_terms == 0,
+        _ => false,
+    }
+}
+
+/// Smooth deterministic lexical overlap multiplier so single-word coincidences (e.g.
+/// `Greg - Wikipedia` or `Maya Angelou` matching 1 of 7 terms) never outrank multi-term matches.
+fn lexical_relevance_multiplier(guard_terms: &[String], matched_terms: usize) -> f32 {
+    if guard_terms.len() < 3 {
+        return 1.0;
+    }
+    let denom = guard_terms.len().min(6) as f32;
+    let ratio = (matched_terms as f32 / denom).min(1.0);
+    let base = 0.40 + 0.60 * ratio;
+    if matched_terms <= 1 && guard_terms.len() >= 4 {
+        base * 0.45
+    } else {
+        base
+    }
 }
 
 /// Fuses multiple parallel search engine result lists using Weighted Reciprocal Rank Fusion
-/// (`score += weight / (ZSEARCH_RRF_K + rank + 1)`), drops zero-overlap `GeneralWeb` anti-bot
-/// decoys, adds a deterministic multi-engine consensus bonus when independent engines agree on
-/// a URL, enforces domain allow/deny fencing, sanitizes untrusted markup, and scrubs Vault secrets.
+/// (`score += weight / (ZSEARCH_RRF_K + rank + 1)`), drops zero-overlap `GeneralWeb`/`yahoo_finance`
+/// decoys using word-boundary token matching, scales RRF by lexical relevance, adds a deterministic
+/// multi-engine consensus bonus when independent engines agree on a URL, enforces domain allow/deny
+/// fencing, sanitizes untrusted markup, and scrubs Vault secrets.
 pub fn fuse_ranked_results(
     query: &str,
     batches: Vec<EngineBatch>,
@@ -171,13 +251,21 @@ pub fn fuse_ranked_results(
 ) -> Vec<WebSearchResultItem> {
     let mut merged: HashMap<String, FusedEntry> = HashMap::new();
     let guard_terms = extract_decoy_guard_terms(query);
+    let query_is_ascii = is_ascii_query(query);
 
     for batch in batches {
         let mut seen_in_engine: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut effective_rank = 0usize;
 
         for raw_item in batch.items {
-            if is_general_web_decoy(batch.engine_id, &guard_terms, &raw_item) {
+            let matched_terms = count_matched_guard_terms(&guard_terms, &raw_item);
+            if is_off_topic_decoy(
+                batch.engine_id,
+                query_is_ascii,
+                &guard_terms,
+                &raw_item,
+                matched_terms,
+            ) {
                 continue;
             }
             if !allowed_domains.is_empty()
@@ -197,7 +285,8 @@ pub fn fuse_ranked_results(
             if canon.is_empty() || !seen_in_engine.insert(canon.clone()) {
                 continue;
             }
-            let contrib = batch.weight / (ZSEARCH_RRF_K + (effective_rank as f32) + 1.0);
+            let lex_mult = lexical_relevance_multiplier(&guard_terms, matched_terms);
+            let contrib = (batch.weight * lex_mult) / (ZSEARCH_RRF_K + (effective_rank as f32) + 1.0);
             effective_rank += 1;
 
             let clean_url = strip_tracking_from_display_url(&raw_item.url);
@@ -280,4 +369,89 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_boundary_decoy_guard_rejects_internet_substring_and_yahoo_fuzzy_mismatch() {
+        let batches = vec![
+            EngineBatch {
+                engine_id: "bing_web",
+                weight: 1.15,
+                items: vec![
+                    WebSearchResultItem::basic(
+                        "Internet Download Manager 正版更新版本是否永久免费? - 知乎",
+                        "https://www.zhihu.com/question/19928574/answers/updated",
+                        "",
+                        Some("bing_web".into()),
+                    ),
+                    WebSearchResultItem::basic(
+                        "Warren Buffett Net Worth & Berkshire Hathaway Succession",
+                        "https://example.com/warren-buffett-net-worth",
+                        "Warren Buffett Berkshire Hathaway CEO successor details",
+                        Some("bing_web".into()),
+                    ),
+                ],
+            },
+            EngineBatch {
+                engine_id: "yahoo_finance",
+                weight: 1.25,
+                items: vec![WebSearchResultItem::basic(
+                    "Warrior Met Coal, Inc. (HCC)",
+                    "https://finance.yahoo.com/quote/HCC/",
+                    "Price: USD 84.16 NYSE Coking Coal",
+                    Some("yahoo_finance".into()),
+                )],
+            },
+        ];
+        let fused = fuse_ranked_results(
+            "Warren Buffett Berkshire Hathaway CEO successor net worth 2026",
+            batches,
+            &[],
+            &[],
+            8,
+            &[],
+        );
+        assert_eq!(fused.len(), 1);
+        assert!(fused[0].url.contains("warren-buffett"));
+    }
+
+    #[test]
+    fn lexical_relevance_demotes_single_word_greg_wikipedia_below_multi_term_match() {
+        let batches = vec![
+            EngineBatch {
+                engine_id: "bing_web",
+                weight: 1.15,
+                items: vec![WebSearchResultItem::basic(
+                    "Greg - Wikipedia",
+                    "https://en.wikipedia.org/wiki/Greg",
+                    "Greg is a masculine given name",
+                    Some("bing_web".into()),
+                )],
+            },
+            EngineBatch {
+                engine_id: "bing_news",
+                weight: 1.0,
+                items: vec![WebSearchResultItem::basic(
+                    "Greg Abel takes over as Berkshire Hathaway CEO in Buffett succession",
+                    "https://reuters.com/business/greg-abel-berkshire-hathaway-ceo",
+                    "Greg Abel succeeded Warren Buffett at Berkshire Hathaway in January 2026",
+                    Some("bing_news".into()),
+                )],
+            },
+        ];
+        let fused = fuse_ranked_results(
+            "Greg Abel Berkshire Hathaway CEO took over January 2026 Buffett succession",
+            batches,
+            &[],
+            &[],
+            8,
+            &[],
+        );
+        assert_eq!(fused.len(), 2);
+        assert!(fused[0].url.contains("greg-abel-berkshire"));
+    }
 }

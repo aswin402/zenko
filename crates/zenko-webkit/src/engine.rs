@@ -24,7 +24,7 @@ use crate::content_filter::{
 use crate::ffi::{
     CAIRO_FORMAT_ARGB32, CAIRO_STATUS_SUCCESS, G_SOURCE_REMOVE, GBoolean, GError,
     GTK_WINDOW_TOPLEVEL, GdkRGBA, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
-    WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,
+    WEBKIT_CACHE_MODEL_WEB_BROWSER, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,
     WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER, WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND,
     WEBKIT_LOAD_FINISHED,
     WEBKIT_SCRIPT_DIALOG_ALERT, WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM,
@@ -1108,6 +1108,11 @@ impl EngineState {
                 self.block_images,
             );
             apply_webkit_memory_pressure_diet(&self.api, self.gui);
+            let cache_model = match self.gui {
+                true => WEBKIT_CACHE_MODEL_WEB_BROWSER,
+                false => WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
+            };
+            (self.api.webkit_web_context_set_cache_model)(self.web_context, cache_model);
             for tab in &self.tabs {
                 if let Some(set_muted) = self.api.webkit_web_view_set_is_muted {
                     set_muted(tab.view, i32::from(self.mute_audio));
@@ -2804,8 +2809,13 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
             }
         }
         let web_context = (api.webkit_web_context_new_with_website_data_manager)(wdm);
-        // Zero BFCache / decoded-page retention across navigations in both modes.
-        (api.webkit_web_context_set_cache_model)(web_context, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER);
+        // Use full `WEB_BROWSER` cache model in GUI mode so MSE/media subresources stay stable
+        // during long playback; keep zero-BFCache `DOCUMENT_VIEWER` in headless mode for low RAM.
+        let initial_cache_model = match cfg.gui {
+            true => WEBKIT_CACHE_MODEL_WEB_BROWSER,
+            false => WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
+        };
+        (api.webkit_web_context_set_cache_model)(web_context, initial_cache_model);
         let sig_dl = WebKitApi::cstring("download-started");
         (api.g_signal_connect_data)(
             web_context,

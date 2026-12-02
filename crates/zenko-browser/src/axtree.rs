@@ -62,6 +62,23 @@ pub fn compress_ax_tree(
     role_filter: &str,
     max_chars: usize,
 ) -> Value {
+    compress_ax_tree_with_limit(nodes, url, title, query, role_filter, max_chars, None)
+}
+
+/// Compresses a raw CDP AXTree with an optional explicit node display cap (`limit`).
+pub fn compress_ax_tree_with_limit(
+    nodes: &[Value],
+    url: &str,
+    title: &str,
+    query: &str,
+    role_filter: &str,
+    max_chars: usize,
+    limit: Option<usize>,
+) -> Value {
+    let line_cap = limit
+        .filter(|&n| n > 0)
+        .map(|n| n.clamp(1, ZBROWSER_AXTREE_MAX_NODES))
+        .unwrap_or(ZBROWSER_AXTREE_MAX_NODES);
     let mut by_id: HashMap<&str, &Value> = HashMap::with_capacity(nodes.len());
     let mut child_ids: HashSet<&str> = HashSet::new();
     for node in nodes {
@@ -195,7 +212,7 @@ pub fn compress_ax_tree(
                 let role_ok = role_lc.is_empty() || role.to_ascii_lowercase().contains(&role_lc);
                 let query_ok =
                     query_lc.is_empty() || line.to_ascii_lowercase().contains(&query_lc);
-                if role_ok && query_ok {
+                if role_ok && query_ok && lines.len() < line_cap {
                     lines.push(line);
                 }
             }
@@ -363,6 +380,9 @@ mod tests {
         assert!(text.contains("checkbox \"Accept\" (checked)"));
         assert!(text.contains("textbox \"Email\" (required) (invalid)"));
         assert_eq!(res["raw_nodes"], 7);
+
+        let limited = compress_ax_tree_with_limit(&nodes, "https://example.com", "Demo", "", "", 4000, Some(2));
+        assert_eq!(limited["shown"], 2);
     }
 
     #[test]

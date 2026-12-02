@@ -18,7 +18,8 @@ use zenko_core::{
     DEFAULT_WEB_FETCH_USER_AGENT, Result, RiskLevel, TOOL_WEB_FETCH, Tool, ToolContext,
     ToolExposure, ToolOutput, ToolSpec, WEB_FETCH_CACHE_MAX_ENTRIES, WEB_FETCH_CACHE_TTL_SECS,
     WEB_FETCH_DEFAULT_MAX_CHARS, WEB_FETCH_FORMATS, WEB_FETCH_GITHUB_README_CANDIDATES,
-    WEB_FETCH_HARD_MAX_CHARS, WEB_FETCH_MIN_MAX_CHARS, WebFetchFormat,
+    WEB_FETCH_HARD_MAX_CHARS, WEB_FETCH_MIN_MAX_CHARS, WEB_FETCH_SOFT_BLOCK_MARKERS,
+    WEB_FETCH_SOFT_BLOCK_MAX_CHARS, WebFetchFormat,
     ZCRAWL_DEFAULT_FIT_THRESHOLD, ZSEARCH_GITHUB_RAW_BASE, ZenkoError, sanitize_untrusted_markup,
 };
 
@@ -461,6 +462,7 @@ impl Tool for WebFetchTool {
                             }
                         };
                         let body = String::from_utf8_lossy(&raw_bytes).into_owned();
+                        let is_soft_block = looks_like_soft_block_page(&body);
                         let fresh = CachedFetchEntry {
                             request_url: initial_url.to_string(),
                             final_url,
@@ -471,7 +473,7 @@ impl Tool for WebFetchTool {
                             github_raw_readme: false,
                             fetched_at: Instant::now(),
                         };
-                        if status.is_success() {
+                        if status.is_success() && !is_soft_block {
                             self.cache_put(fresh.clone());
                         }
                         (fresh, false)
@@ -538,17 +540,37 @@ impl Tool for WebFetchTool {
             false => "",
         };
 
+        let soft_blocked = entry.status_code < 400
+            && !spa_rendered
+            && looks_like_soft_block_page(&final_text);
+        let block_note = match soft_blocked {
+            true => " [blocked/challenge page]",
+            false => "",
+        };
         let rendered = format!(
-            "HTTP {} — {} ({}){cache_note}{gh_note}{cap_note}{spa_note}\n\n{final_text}",
+            "HTTP {} — {} ({}){cache_note}{gh_note}{cap_note}{spa_note}{block_note}\n\n{final_text}",
             entry.status_code,
             entry.final_url,
             format.as_str()
         );
-        Ok(match entry.status_code >= 400 {
+        Ok(match entry.status_code >= 400 || soft_blocked {
             true => ToolOutput::err(rendered),
             false => ToolOutput::ok(rendered),
         })
     }
+}
+
+/// Detects HTTP 200 WAF / CDN soft-block pages (e.g. Akamai EdgeSuite `Access Denied` or
+/// Cloudflare `Just a moment...`) so `web_fetch` surfaces an error instead of caching garbage.
+pub fn looks_like_soft_block_page(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > WEB_FETCH_SOFT_BLOCK_MAX_CHARS {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    WEB_FETCH_SOFT_BLOCK_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
 }
 
 fn format_fetched_body(
@@ -1015,5 +1037,15 @@ mod tests {
         assert!(page1.contains("Hello 🚀 wo") && page1.contains("start_char=10"), "{page1}");
         let page2 = paginate_utf8_text("Hello 🚀 world! More text here.", 10, 50);
         assert!(page2.contains("rld! More text here.") && page2.contains("end of document"), "{page2}");
+    }
+
+    #[test]
+    fn soft_block_detector_catches_akamai_and_cloudflare_http_200_walls() {
+        let akamai = "# Access Denied\n\nYou don't have permission to access \"http://www.theweek.in/...\" on this server.\nhttps://errors.edgesuite.net/18.abc";
+        assert!(looks_like_soft_block_page(akamai));
+        let cf = "Just a moment...\nEnable JavaScript and cookies to continue";
+        assert!(looks_like_soft_block_page(cf));
+        let normal = "# Warren Buffett\nWarren Edward Buffett was an American investor and philanthropist.";
+        assert!(!looks_like_soft_block_page(normal));
     }
 }

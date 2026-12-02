@@ -22,7 +22,7 @@ use zenko_core::{
     ZBROWSER_AUDIT_MODES, ZBROWSER_BACKENDS, ZBROWSER_COLOR_SCHEMES, ZBROWSER_COOKIE_OPS,
     ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DIALOG_OPS, ZBROWSER_DIFF_OPS,
     ZBROWSER_DISPLAY_MODES, ZBROWSER_EMULATE_DEVICES, ZBROWSER_FLOW_OPS, ZBROWSER_FRAME_OPS,
-    ZBROWSER_MOUSE_BUTTONS, ZBROWSER_PAGE_AGENT_OPS, ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE,
+    ZBROWSER_MAX_ACTION_TIMEOUT_SECS, ZBROWSER_MOUSE_BUTTONS, ZBROWSER_PAGE_AGENT_OPS, ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE,
     ZBROWSER_RESOURCE_POLICIES, ZBROWSER_ROUTE_OPS, ZBROWSER_SCROLL_DIRECTIONS, ZBROWSER_STATE_OPS,
     ZBROWSER_VISION_MAX_IMAGE_BYTES, ZBROWSER_WAIT_MS_MAX, ZBROWSER_WAIT_MS_MIN,
     ZBROWSER_WCAG_AA_LARGE_RATIO, ZBROWSER_WCAG_AA_NORMAL_RATIO, ZCRAWL_EXTRACT_FORMATS,
@@ -449,13 +449,18 @@ impl ZBrowserTool {
                     .unwrap_or(false);
                 let query = args.get("query").and_then(Value::as_str).unwrap_or("");
                 let role = args.get("role").and_then(Value::as_str).unwrap_or("");
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .filter(|&n| n > 0)
+                    .map(|n| n as usize);
                 let val = if use_axtree {
                     let wait_stable = args
                         .get("wait_stable")
                         .and_then(Value::as_bool)
                         .unwrap_or(true);
                     self.manager
-                        .snapshot_axtree(query, role, max_chars, wait_stable, ws)
+                        .snapshot_axtree_with_limit(query, role, max_chars, limit, wait_stable, ws)
                         .await?
                 } else {
                     let payload = json!({
@@ -464,6 +469,7 @@ impl ZBrowserTool {
                         "role": role,
                         "viewportOnly": args.get("viewport_only").and_then(Value::as_bool).unwrap_or(false),
                         "maxChars": max_chars,
+                        "limit": limit,
                     });
                     self.manager
                         .call_bridge_method(
@@ -1437,7 +1443,15 @@ impl ZBrowserTool {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| ZenkoError::Tool("`eval_js` requires `expression`".into()))?;
-                let val = self.manager.eval_js(expr, ws).await?;
+                let timeout_secs = args
+                    .get("timeout_ms")
+                    .and_then(Value::as_u64)
+                    .map(|ms| ms.div_ceil(1000).clamp(2, ZBROWSER_MAX_ACTION_TIMEOUT_SECS))
+                    .unwrap_or(ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS);
+                let val = self
+                    .manager
+                    .eval_js_with_timeout(expr, timeout_secs, ws)
+                    .await?;
                 let mut rendered = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "null".into());
                 if rendered.len() > max_chars {
                     let cut = rendered.floor_char_boundary(max_chars.saturating_sub(1));

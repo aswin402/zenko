@@ -469,13 +469,13 @@ pub const ZCRAWL_MAX_SITEMAP_BYTES: usize = 512 * 1024;
 pub const ZCRAWL_MAX_SITEMAP_URLS: usize = 200;
 pub const ZCRAWL_MAX_SITEMAP_CHILDREN: usize = 4;
 pub const ZBROWSER_WEBKIT_RAM_LIMIT_MB: u32 = 384;
-pub const ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB: u32 = 1536;
+pub const ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB: u32 = 2560;
 pub const ZBROWSER_WEBKIT_RAM_CONSERVATIVE_HEADLESS: f64 = 0.60;
 pub const ZBROWSER_WEBKIT_RAM_STRICT_HEADLESS: f64 = 0.85;
-pub const ZBROWSER_WEBKIT_RAM_CONSERVATIVE_GUI: f64 = 0.75;
-pub const ZBROWSER_WEBKIT_RAM_STRICT_GUI: f64 = 0.90;
+pub const ZBROWSER_WEBKIT_RAM_CONSERVATIVE_GUI: f64 = 0.82;
+pub const ZBROWSER_WEBKIT_RAM_STRICT_GUI: f64 = 0.94;
 pub const ZBROWSER_WEBKIT_RAM_POLL_SECS_HEADLESS: f64 = 4.0;
-pub const ZBROWSER_WEBKIT_RAM_POLL_SECS_GUI: f64 = 5.0;
+pub const ZBROWSER_WEBKIT_RAM_POLL_SECS_GUI: f64 = 15.0;
 pub const ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB: u64 = 384;
 pub const ZBROWSER_WEBKIT_DPI_PANGO_SCALE: i32 = 1024;
 pub const ZBROWSER_WEBKIT_CONTENT_FILTER_ID: &str = "zenko-tracker-policy";
@@ -525,8 +525,8 @@ pub const ZBROWSER_WEBKIT_RAM_DIET_ENV: &[(&str, &str)] = &[
 pub const ZBROWSER_WEBKIT_GUI_ENV: &[(&str, &str)] = &[
     ("MALLOC_ARENA_MAX", "2"),
     ("NO_AT_BRIDGE", "1"),
-    ("JSC_jitMemoryReservationSize", "33554432"),
-    ("JSC_forceRAMSize", "268435456"),
+    ("JSC_jitMemoryReservationSize", "67108864"),
+    ("JSC_forceRAMSize", "536870912"),
     ("JSC_freeRetiredWasmCode", "1"),
     ("JSC_maxNumWasmFastMemories", "0"),
     ("JSC_numberOfDFGCompilerThreads", "1"),
@@ -699,12 +699,30 @@ pub const ZBROWSER_COSMETIC_AD_SELECTORS: &[&str] = &[
     "[id^=\"google_ads_iframe\"]",
     "[data-ad-slot]",
 ];
+/// Domains exempt from YouTube-sensitive Google ad/cosmetic WebKit Content Blocker rules so
+/// YouTube's anti-adblock telemetry never kills active playback mid-stream ("Something went wrong").
+pub const ZBROWSER_CONTENT_FILTER_YOUTUBE_EXEMPT_DOMAINS: &[&str] = &[
+    "*youtube.com",
+    "*youtu.be",
+    "*youtube-nocookie.com",
+];
+/// Google ad/measurement third-party hosts that YouTube probes during playback; blocked everywhere
+/// EXCEPT YouTube origins via native WebKit `unless-domain` triggers.
+pub const ZBROWSER_YOUTUBE_ANTI_ADBLOCK_SENSITIVE_DOMAINS: &[&str] = &[
+    "adservice.google.com",
+    "doubleclick.net",
+    "google-analytics.com",
+    "googleadservices.com",
+    "googlesyndication.com",
+    "googletagmanager.com",
+    "googletagservices.com",
+];
 /// Resource types blocked natively at WebKit's C++ network layer in headless mode (Obscura-inspired
 /// network diet — skips downloading/decoding heavy web fonts and background media when invisible).
 pub const ZBROWSER_WEBKIT_HEADLESS_BLOCKED_RESOURCE_TYPES: &[&str] = &["font", "media"];
 /// Clean desktop Safari/WebKit User-Agent so modern SPAs and media sites never downgrade to legacy fallbacks.
 pub const ZBROWSER_WEBKIT_DEFAULT_USER_AGENT: &str =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15";
 pub const ZBROWSER_WEBKIT_DEFAULT_DPI: f64 = 96.0;
 pub const ZBROWSER_WEBKIT_NAV_SETTLE_MS: u32 = 220;
 pub const ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES: u8 = 4;
@@ -875,6 +893,19 @@ pub const ZSEARCH_FINANCE_API_STOPWORDS: &[&str] = &[
     "ticker", "symbol", "quote", "quotes", "financials", "quarterly", "results", "valuation",
     "pe", "ratio", "cap", "mcap", "revenue", "profit", "earnings", "fy24", "fy25", "fy26",
     "fy27", "fy28", "q1", "q2", "q3", "q4", "2024", "2025", "2026", "2027", "right", "now",
+];
+/// Declarative opaque news redirect shell URLs that return empty JS wrappers on plain HTTP GET
+/// and should be skipped by `zsearch(read_top=...)` in favor of direct readable publisher URLs.
+pub const ZSEARCH_OPAQUE_REDIRECT_URL_MARKERS: &[&str] = &[
+    "news.google.com/rss/articles/",
+    "news.google.com/articles/",
+];
+/// Declarative news/editorial filler tokens stripped when querying Wikipedia so encyclopedic search
+/// resolves the core subject instead of random articles citing news agencies in footnotes.
+pub const ZSEARCH_ENCYCLOPEDIA_STOPWORDS: &[&str] = &[
+    "reuters", "bloomberg", "cnbc", "wsj", "bbc", "cnn", "nytimes", "official", "statement",
+    "breaking", "latest", "today", "yesterday", "obituary", "news", "report", "reports",
+    "update", "updates", "died", "dies", "death", "2024", "2025", "2026", "2027",
 ];
 pub const ZSEARCH_DOCS_DOMAINS: &[&str] = &[
     "docs.rs",
@@ -1155,6 +1186,7 @@ pub const ZBROWSER_MAX_VIEWPORT: u32 = 3840;
 pub const ZBROWSER_DEFAULT_IDLE_TIMEOUT_SECS: u64 = 180;
 pub const ZBROWSER_DEFAULT_TAB_SUSPEND_SECS: u64 = 60;
 pub const ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS: u64 = 25;
+pub const ZBROWSER_MAX_ACTION_TIMEOUT_SECS: u64 = 180;
 pub const ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS: u64 = 30;
 pub const ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS: u64 = 12;
 pub const ZBROWSER_DEFAULT_MAX_CHARS: usize = 9_000;
@@ -1330,7 +1362,7 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "devtools",
     "close",
 ];
-pub const ZBROWSER_BRIDGE_VERSION: u32 = 15;
+pub const ZBROWSER_BRIDGE_VERSION: u32 = 16;
 pub const ZBROWSER_SCROLL_DIRECTIONS: &[&str] = &["down", "up", "top", "bottom", "left", "right"];
 pub const ZBROWSER_PAGE_AGENT_OPS: &[&str] = &[
     "observe",
@@ -1963,6 +1995,26 @@ pub const CODE_SEARCH_MAX_RESULTS_CAP: usize = 200;
 pub const CODE_SEARCH_MAX_CONTEXT_LINES: usize = 5;
 pub const TOOL_SEARCH_FUZZY_MAX_SUGGESTIONS: usize = 3;
 pub const TOOL_SCHEMA_HINT_MAX_PROPS: usize = 10;
+pub const TOOL_SCHEMA_HINT_MAX_ENUM_REQUIRED: usize = 20;
+pub const TOOL_SCHEMA_HINT_MAX_ENUM_OPTIONAL: usize = 8;
+pub const MEMORY_TOOL_ACTIONS: &[&str] = &[
+    "search",
+    "add_entry",
+    "update_entry",
+    "delete_entry",
+    "patch_doc",
+    "append_doc",
+    "append_user",
+    "append_memory",
+    "compress_doc",
+    "read_snapshot",
+    "history",
+    "rollback_doc",
+    "set_var",
+    "get_var",
+    "list_vars",
+    "delete_var",
+];
 pub const TOOL_COERCE_MAX_DEPTH: usize = 8;
 pub const TOOL_COERCE_MAX_JSON_REPAIR_BYTES: usize = 256 * 1024;
 pub const COERCE_SAFE_INT_MAX_F64: f64 = 9_007_199_254_740_992.0;
@@ -1991,6 +2043,19 @@ pub const LSP_RENAME_MAX_EDITS: usize = 512;
 pub const HASH_EDIT_OPS: &[&str] = &["replace", "insert_after", "insert_before", "delete"];
 pub const PATCH_FILE_ACTIONS: &[&str] = &["update", "create", "delete", "move"];
 pub const WEB_FETCH_FORMATS: &[&str] = &["markdown", "text", "raw"];
+pub const WEB_FETCH_SOFT_BLOCK_MAX_CHARS: usize = 2_400;
+/// Declarative WAF/bot soft-block signatures returned with HTTP 200 (e.g. Akamai EdgeSuite /
+/// Cloudflare challenge pages) that must not be cached or reported as successful page reads.
+pub const WEB_FETCH_SOFT_BLOCK_MARKERS: &[&str] = &[
+    "errors.edgesuite.net",
+    "you don't have permission to access",
+    "just a moment...",
+    "checking if the site connection is secure",
+    "enable javascript and cookies to continue",
+    "attention required! | cloudflare",
+    "cf-browser-verification",
+    "access to this page has been denied",
+];
 
 // Minicode Tool System v4 constants (KV-cache frozen tools, Landlock sandbox, PTY sessions, dataflow batching)
 pub const PTY_MAX_SESSIONS_PER_CHAT: usize = 4;
