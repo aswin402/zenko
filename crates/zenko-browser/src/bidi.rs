@@ -22,8 +22,8 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use zenko_core::{
     BrowserDisplayMode, BrowserTabInfo, Result, ZBROWSER_BACKEND_ID_FIREFOX,
-    ZBROWSER_CDP_POLL_INTERVAL_MS, ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_MAX_TABS,
-    ZBROWSER_SNAP_FIREFOX_PROFILE_REL, ZenkoError,
+    ZBROWSER_CDP_POLL_INTERVAL_MS, ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_FIREFOX_LOW_RAM_PREFS,
+    ZBROWSER_MAX_TABS, ZBROWSER_SNAP_FIREFOX_PROFILE_REL, ZenkoError,
 };
 
 struct BidiRpc {
@@ -803,15 +803,16 @@ async fn wait_for_bidi_rpc(ws_url: &str, child: &mut Child) -> Result<BidiRpc> {
 }
 
 fn write_firefox_prefs(profile_dir: &PathBuf, mute_audio: bool) {
-    let autoplay_pref = match mute_audio {
-        true => "user_pref(\"media.volume_scale\", \"0.0\");\n",
-        false => "user_pref(\"media.autoplay.default\", 0);\nuser_pref(\"media.autoplay.blocking_policy\", 0);\n",
-    };
-    let prefs = format!(
-        "user_pref(\"browser.shell.checkDefaultBrowser\", false);\n\
-         user_pref(\"datareporting.policy.dataSubmissionEnabled\", false);\n\
-         user_pref(\"toolkit.telemetry.enabled\", false);\n\
-         {autoplay_pref}"
-    );
+    let mut prefs = String::new();
+    for &(key, val) in ZBROWSER_FIREFOX_LOW_RAM_PREFS {
+        prefs.push_str(&format!("user_pref(\"{key}\", {val});\n"));
+    }
+    match mute_audio {
+        true => prefs.push_str("user_pref(\"media.volume_scale\", \"0.0\");\n"),
+        false => {
+            prefs.push_str("user_pref(\"media.autoplay.default\", 0);\n");
+            prefs.push_str("user_pref(\"media.autoplay.blocking_policy\", 0);\n");
+        }
+    }
     let _ = std::fs::write(profile_dir.join("user.js"), prefs);
 }

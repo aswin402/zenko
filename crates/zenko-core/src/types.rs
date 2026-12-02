@@ -4434,6 +4434,8 @@ pub struct BrowserTabInfo {
     pub isolated: bool,
     #[serde(default)]
     pub suspended: bool,
+    #[serde(default)]
+    pub playing_audio: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_action: Option<String>,
 }
@@ -4462,6 +4464,10 @@ pub struct BrowserRuntimeStatus {
     pub workspaces: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rss_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pss_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renderer_count: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_action: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

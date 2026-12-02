@@ -583,6 +583,12 @@ pub async fn api_browser_control(
             .suspend_idle_tabs(Some(0))
             .await
             .map(|suspended| json!({"ok": true, "suspended": suspended})),
+        "trim_memory" | "trim" => state
+            .runtime
+            .browser
+            .trim_memory()
+            .await
+            .map(|res| json!({"ok": true, "trim": res})),
         "dialog_accept" => state
             .runtime
             .browser

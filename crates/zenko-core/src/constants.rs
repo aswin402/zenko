@@ -477,6 +477,8 @@ pub const ZBROWSER_WEBKIT_RAM_POLL_SECS_GUI: f64 = 5.0;
 pub const ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB: u64 = 384;
 pub const ZBROWSER_WEBKIT_DPI_PANGO_SCALE: i32 = 1024;
 pub const ZBROWSER_WEBKIT_CONTENT_FILTER_ID: &str = "zenko-tracker-policy";
+pub const ZBROWSER_WEBKIT_HEADLESS_ASSET_FILTER_ID: &str = "zenko-headless-assets";
+pub const ZBROWSER_WEBKIT_CONTENT_FILTER_DIR_NAME: &str = "webkit_filters";
 pub const ZBROWSER_WEBKIT_CONTENT_FILTER_TMP_PREFIX: &str = "zenko-webkit-ucf-";
 pub const ZBROWSER_WEBKIT_EGL_DISABLE_ENV: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
 pub const ZBROWSER_WEBKIT_EGL_NULL_DEVICE: &str = "/dev/null";
@@ -595,30 +597,44 @@ pub const ZBROWSER_UPLOAD_MIME_TYPES: &[(&str, &str)] = &[
     ("yml", "text/yaml"),
     ("zip", "application/zip"),
 ];
-/// Sorted ad/tracker domain list compiled into native WebKit `WebKitUserContentFilterStore` rules.
+/// Sorted ad/tracker/beacon domain list compiled into native WebKit `WebKitUserContentFilterStore` rules.
 pub const ZBROWSER_TRACKER_DOMAINS: &[&str] = &[
     "2mdn.net",
     "adnxs.com",
     "ads-twitter.com",
+    "ads.linkedin.com",
+    "ads.reddit.com",
+    "ads.tiktok.com",
+    "ads.yahoo.com",
     "adsafeprotected.com",
+    "adservice.google.com",
     "adsrvr.org",
+    "adsystem.com",
     "amazon-adsystem.com",
     "amplitude.com",
     "analytics.tiktok.com",
+    "app-measurement.com",
     "bat.bing.com",
+    "bingads.microsoft.com",
+    "bounceexchange.com",
     "branch.io",
     "bugsnag.com",
+    "casalemedia.com",
+    "cdn.cookielaw.org",
     "chartbeat.com",
     "chartbeat.net",
     "clarity.ms",
     "cloudflareinsights.com",
     "comscore.com",
     "connect.facebook.net",
+    "consent.cookiebot.com",
     "criteo.com",
     "criteo.net",
     "datadoghq-browser-agent.com",
     "demdex.net",
     "doubleclick.net",
+    "everesttech.net",
+    "exelator.com",
     "facebook.net",
     "fullstory.com",
     "google-analytics.com",
@@ -631,14 +647,20 @@ pub const ZBROWSER_TRACKER_DOMAINS: &[&str] = &[
     "hotjar.io",
     "hs-analytics.net",
     "hs-scripts.com",
+    "indexww.com",
     "intercom.io",
+    "krxd.net",
+    "liadm.com",
     "logrocket.com",
     "logrocket.io",
+    "mathtag.com",
+    "media.net",
     "mixpanel.com",
     "moatads.com",
     "newrelic.com",
     "nr-data.net",
     "omtrdc.net",
+    "onetrust.com",
     "openx.net",
     "outbrain.com",
     "pendo.io",
@@ -652,9 +674,32 @@ pub const ZBROWSER_TRACKER_DOMAINS: &[&str] = &[
     "segment.io",
     "sentry-cdn.com",
     "sentry.io",
+    "sharethrough.com",
+    "smartadserver.com",
     "snap.licdn.com",
     "taboola.com",
+    "tapad.com",
+    "teads.tv",
+    "triplelift.com",
+    "yieldmo.com",
+    "zemanta.com",
 ];
+/// Native WebKit C++ `css-display-none` cosmetic ad-container selectors (Helium uBlock-inspired,
+/// zero JS runtime overhead; prevents layout/decoding of sponsored ad slots).
+pub const ZBROWSER_COSMETIC_AD_SELECTORS: &[&str] = &[
+    "ytd-ad-slot-renderer",
+    "ytd-promoted-sparkles-web-renderer",
+    "ytd-display-ad-renderer",
+    "ytd-in-feed-ad-layout-renderer",
+    "ytd-banner-promo-renderer",
+    "ins.adsbygoogle",
+    ".adsbygoogle",
+    "[id^=\"google_ads_iframe\"]",
+    "[data-ad-slot]",
+];
+/// Resource types blocked natively at WebKit's C++ network layer in headless mode (Obscura-inspired
+/// network diet — skips downloading/decoding heavy web fonts and background media when invisible).
+pub const ZBROWSER_WEBKIT_HEADLESS_BLOCKED_RESOURCE_TYPES: &[&str] = &["font", "media"];
 /// Clean desktop Safari/WebKit User-Agent so modern SPAs and media sites never downgrade to legacy fallbacks.
 pub const ZBROWSER_WEBKIT_DEFAULT_USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
@@ -1331,11 +1376,42 @@ pub const ZBROWSER_LOW_RAM_FLAGS: &[&str] = &[
     "--disable-default-apps",
     "--disable-domain-reliability",
     "--disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication",
+    "--enable-features=HighEfficiencyModeAvailable,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes",
     "--metrics-recording-only",
     "--renderer-process-limit=2",
     "--js-flags=--max-old-space-size=192",
     "--password-store=basic",
     "--use-mock-keychain",
+];
+/// Helium-inspired Linux GUI compositor flags for Chromium-family CDP backends (offloads raster
+/// to GPU with zero-copy buffers and auto-detects Wayland/X11 Ozone platform).
+pub const ZBROWSER_CHROMIUM_GUI_GPU_FLAGS: &[&str] = &[
+    "--enable-gpu-rasterization",
+    "--enable-zero-copy",
+    "--ozone-platform-hint=auto",
+];
+/// Declarative Firefox `user.js` low-RAM + WebRender optimization table for `BidiBackend`
+/// (bounds Fission content processes, disables BFCache/disk-cache/prefetch bloat, keeps WebRender GPU).
+pub const ZBROWSER_FIREFOX_LOW_RAM_PREFS: &[(&str, &str)] = &[
+    ("browser.shell.checkDefaultBrowser", "false"),
+    ("datareporting.policy.dataSubmissionEnabled", "false"),
+    ("toolkit.telemetry.enabled", "false"),
+    ("toolkit.telemetry.unified", "false"),
+    ("dom.ipc.processCount", "2"),
+    ("browser.sessionhistory.max_total_viewers", "0"),
+    ("browser.cache.disk.enable", "false"),
+    ("browser.cache.memory.enable", "true"),
+    ("browser.cache.memory.capacity", "65536"),
+    ("browser.tabs.unloadOnLowMemory", "true"),
+    ("gfx.webrender.all", "true"),
+    ("network.prefetch-next", "false"),
+    ("network.dns.disablePrefetch", "true"),
+    ("network.predictor.enabled", "false"),
+    (
+        "browser.newtabpage.activity-stream.feeds.section.topstories",
+        "false",
+    ),
+    ("browser.newtabpage.activity-stream.feeds.telemetry", "false"),
 ];
 /// Declarative Tier-1 browser directive (zero hardcoding in prompt builders; KV-cache frozen).
 pub const ZBROWSER_ENVIRONMENT_POLICY: &str = "browser_policy: Prefer `zsearch` / `zcrawl` / `web_fetch` for static pages. When a site requires JavaScript rendering, live interactive UI control, form filling, hover menus, drag-and-drop, cross-origin iframe/canvas coordinate clicks, JS alert/confirm dialogs, file uploads/downloads, PDF export, cookie inspection, DOM/CSS occlusion inspection, or visual screenshots, use `zbrowser` (starts lazily in headless mode and auto-hibernates to 0 MB when idle). Use `tree(axtree=true, wait_stable=true)` for ultra-compact native CDP accessibility trees or `tree(diff=true, query=...)` for `[0] @e1` stable refs, `diff` (`baseline`/`compare`) to verify exact UI mutations, `inspect` to check bounding boxes/occlusion, `isolated=true` for clean BrowserContext Spaces, `state` (`save`/`load`/`list`) for portable jailed session snapshots, `route` (`block`/`mock`/`list`/`clear`) for deterministic network mocking/blocking, `dialog` if a JS alert/confirm blocks the page, `downloads` for files saved into `hub:artifacts/downloads/`, and `cdp` for advanced DevTools overrides. Never attempt to bypass CAPTCHAs or anti-bot walls — switch to visible GUI (`action=\"show\"`) and call `ask_user` so the human can sign in or complete verification.";

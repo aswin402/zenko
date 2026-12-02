@@ -4,6 +4,28 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.87] - 2026-12-02
+
+Applied **Firefox**, **Helium**, and **Obscura**-inspired browser optimizations across `zenko-webkit`, `zenko-browser`, and the WebUI — cutting warm-cache heavy SPA navigation latency by **46%** (`9.2s -> 5.0s`), lowering `WebKitWebProcess` RAM further to **`482.3 MB` PSS** (`579.8 MB` total tree PSS, ~237 MB below `v0.0.85`), protecting audio-playing tabs from auto-unloading, and surfacing live physical RAM telemetry + 1-click memory trimming in Settings.
+
+### Added
+- **Persistent Pre-Compiled WebKit Content Filter Cache, Cosmetic Ad Hiding & Headless Asset Diet (`crates/zenko-core/src/constants.rs`, `crates/zenko-webkit/src/{ffi,content_filter,engine}.rs`):**
+  - Replaced ephemeral `/tmp` filter compilation with a persistent FNV-1a versioned `WebKitUserContentFilterStore` in `<profile_dir>/webkit_filters/` (loads pre-compiled native C++ bytecode from disk via `webkit_user_content_filter_store_load` on startup so rules are active from request #1 with zero re-compile overhead).
+  - Expanded `ZBROWSER_TRACKER_DOMAINS` to 81 telemetry/ad/tracking domains and added native WebKit C++ `css-display-none` cosmetic ad-slot hiding (`ZBROWSER_COSMETIC_AD_SELECTORS`) for zero-JS layout suppression (e.g. `ins.adsbygoogle`, `ytd-ad-slot-renderer`, promoted cards).
+  - Added an Obscura-inspired headless C++ asset filter (`ZBROWSER_WEBKIT_HEADLESS_ASSET_FILTER_ID`, `ZBROWSER_WEBKIT_HEADLESS_BLOCKED_RESOURCE_TYPES`) blocking fonts & media (plus images when `block_images=true`) during headless scraping and automatically detaching it on `Headless -> GUI` reparenting so interactive GUI pages render fonts and video normally.
+- **Audio-Safe Tab Unloading (`crates/zenko-core/src/types.rs`, `crates/zenko-webkit/src/{ffi,protocol,engine}.rs`, `crates/zenko-browser/src/lib.rs`):**
+  - Bound `webkit_web_view_is_playing_audio` into `SidecarTab.playing_audio` -> `BrowserTabInfo.playing_audio` and updated `BrowserManager::suspend_stale_tabs_locked` to skip audio-playing background tabs (matching Firefox `about:unloads` priority).
+- **Live Physical RAM Telemetry & 1-Click `Trim RAM` in WebUI (`crates/zenko-browser/src/{backend,webkit,lib}.rs`, `crates/zenko-webui/src/api/mcp_lsp.rs`, `webui/src/lib/types.ts`, `webui/src/components/views/SetupView.tsx`):**
+  - Added Linux `/proc/<pid>/smaps_rollup` PSS + renderer count measurement (`BrowserRuntimeStatus.pss_mb`, `renderer_count`) and `BrowserManager::trim_memory()` wired to `action: "trim_memory"` in `/api/browser/control`.
+  - Displayed `{pss_mb} MB RAM · {renderer_count} proc` badge with themed `<ZenkoTooltip>` breakdown (PSS / RSS / renderers), `· audio` tab badges, and a 1-click **`Trim RAM`** button in Browser Settings.
+
+### Improved
+- **Lower-Overhead WebKit Defaults & Debounced GTK Title Updates (`crates/zenko-webkit/src/{ffi,engine}.rs`):**
+  - Disabled speculative DNS prefetching, `<a ping>` hyperlink auditing, back/forward swipe gesture snapshots, and legacy offline appcache (`webkit_settings_set_enable_*`), and debounced redundant GTK tab/headerbar label updates in `on_view_title_changed`.
+- **Firefox BiDi Low-RAM `user.js` & Helium/Chromium Linux GPU/Memory Flags (`crates/zenko-core/src/constants.rs`, `crates/zenko-browser/src/{bidi,cdp}.rs`):**
+  - Added `ZBROWSER_FIREFOX_LOW_RAM_PREFS` in `bidi.rs` (capped content processes, disabled bfcache/telemetry/Pocket/speculative connections, enabled WebRender hardware compositing and `browser.tabs.unloadOnLowMemory`).
+  - Added `ZBROWSER_CHROMIUM_GUI_GPU_FLAGS` for Linux GUI sessions in `cdp.rs` (Vulkan/VA-API/zero-copy raster) and enabled `HighEfficiencyModeAvailable` + `ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes` in `ZBROWSER_LOW_RAM_FLAGS`.
+
 ## [0.0.86] - 2026-12-02
 
 Slashed **Zenko Browser (`zenko-webkit` & `zenko-browser`)** renderer RAM consumption (`-155` to `-200 MB` PSS on heavy SPAs, `-204 MB` PSS / `-515 MB` RSS on suspended multi-tab sessions) and dropped idle GUI CPU to **`0.3%`** while keeping smooth **`~59 FPS`** scrolling and full WebKit Gigacage security.

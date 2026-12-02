@@ -17,7 +17,10 @@ use crate::chrome::{
     ChromeHandles, apply_theme_css, attach_minimal_chrome, make_clean_tab_title, set_widget_name,
     update_header_title,
 };
-use crate::content_filter::{compile_tracker_filter_async, create_filter_store};
+use crate::content_filter::{
+    create_filter_store, headless_asset_filter_spec, load_or_compile_filter_async,
+    tracker_filter_spec,
+};
 use crate::ffi::{
     CAIRO_FORMAT_ARGB32, CAIRO_STATUS_SUCCESS, G_SOURCE_REMOVE, GBoolean, GError,
     GTK_WINDOW_TOPLEVEL, GdkRGBA, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
@@ -80,6 +83,7 @@ struct TabEntry {
     ephemeral_ucm: *mut c_void,
     ephemeral_cookie_manager: *mut c_void,
     last_origin: String,
+    last_tab_label: String,
 }
 
 struct PendingScriptDialog {
@@ -122,8 +126,12 @@ struct EngineState {
     settings: *mut c_void,
     filter_store: *mut c_void,
     filter_store_dir: Option<PathBuf>,
+    filter_store_ephemeral: bool,
     compiled_filter: *mut c_void,
+    headless_asset_filter: *mut c_void,
+    headless_asset_filter_id: String,
     chrome: ChromeHandles,
+    last_header_key: String,
     theme: BrowserThemeColors,
     overlay_config_json: Option<String>,
     devtools_open: bool,
@@ -273,20 +281,38 @@ fn on_chrome_nav_action(action: &'static str) {
 
 extern "C" fn on_view_title_changed(view: *mut c_void, _pspec: *mut c_void, _user: *mut c_void) {
     ENGINE.with(|cell| {
-        let Ok(borrow) = cell.try_borrow() else {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
             return;
         };
-        let Some(state) = borrow.as_ref() else {
+        let Some(state) = borrow.as_mut() else {
             return;
         };
         let (url, title) = state.tab_url_and_title(view);
         let label = make_clean_tab_title(&title, &url);
-        if let Some(set_tab) = state.api.gtk_notebook_set_tab_label_text {
+        let label_changed = state
+            .tabs
+            .iter_mut()
+            .find(|t| t.view == view)
+            .is_none_or(|t| {
+                if t.last_tab_label == label {
+                    false
+                } else {
+                    t.last_tab_label = label.clone();
+                    true
+                }
+            });
+        if label_changed
+            && let Some(set_tab) = state.api.gtk_notebook_set_tab_label_text
+        {
             let c = WebKitApi::cstring(&label);
             unsafe { set_tab(state.notebook, view, c.as_ptr()) };
         }
         if state.active_view() == Some(view) {
-            update_header_title(&state.api, &state.chrome, &title, &url);
+            let header_key = format!("{title}\0{url}");
+            if state.last_header_key != header_key {
+                state.last_header_key = header_key;
+                update_header_title(&state.api, &state.chrome, &title, &url);
+            }
         }
     });
 }
@@ -412,11 +438,10 @@ extern "C" fn on_view_load_overlay_sync(
     });
 }
 
-extern "C" fn on_tracker_filter_compiled(
-    source_obj: *mut c_void,
-    res: *mut c_void,
-    _user_data: *mut c_void,
-) {
+fn on_tracker_filter_ready(filter: *mut c_void) {
+    if filter.is_null() {
+        return;
+    }
     ENGINE.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
             return;
@@ -424,18 +449,6 @@ extern "C" fn on_tracker_filter_compiled(
         let Some(state) = borrow.as_mut() else {
             return;
         };
-        let Some(save_finish) = state.api.webkit_user_content_filter_store_save_finish else {
-            return;
-        };
-        let mut err: *mut GError = ptr::null_mut();
-        let filter = unsafe { save_finish(source_obj, res, &mut err) };
-        if !err.is_null() {
-            let _ = unsafe { state.api.take_gerror(err) };
-            return;
-        }
-        if filter.is_null() {
-            return;
-        }
         if !state.compiled_filter.is_null()
             && let Some(unref_f) = state.api.webkit_user_content_filter_unref
         {
@@ -452,6 +465,27 @@ extern "C" fn on_tracker_filter_compiled(
                 }
             }
         }
+    });
+}
+
+fn on_headless_asset_filter_ready(filter: *mut c_void) {
+    if filter.is_null() {
+        return;
+    }
+    ENGINE.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(state) = borrow.as_mut() else {
+            return;
+        };
+        if !state.headless_asset_filter.is_null()
+            && let Some(unref_f) = state.api.webkit_user_content_filter_unref
+        {
+            unsafe { unref_f(state.headless_asset_filter) };
+        }
+        state.headless_asset_filter = filter;
+        state.sync_headless_asset_filter();
     });
 }
 
@@ -521,6 +555,18 @@ fn apply_webkit_settings(
         }
         if let Some(set_dev) = api.webkit_settings_set_enable_developer_extras {
             set_dev(settings, i32::from(gui));
+        }
+        if let Some(set_dns) = api.webkit_settings_set_enable_dns_prefetching {
+            set_dns(settings, 0);
+        }
+        if let Some(set_audit) = api.webkit_settings_set_enable_hyperlink_auditing {
+            set_audit(settings, 0);
+        }
+        if let Some(set_gest) = api.webkit_settings_set_enable_back_forward_navigation_gestures {
+            set_gest(settings, 0);
+        }
+        if let Some(set_appcache) = api.webkit_settings_set_enable_offline_web_application_cache {
+            set_appcache(settings, 0);
         }
         if let Some(set_ua) = api.webkit_settings_set_user_agent {
             let ua_c = WebKitApi::cstring(ZBROWSER_WEBKIT_DEFAULT_USER_AGENT);
@@ -788,7 +834,11 @@ extern "C" fn on_download_started(_ctx: *mut c_void, download: *mut c_void, _use
     });
 }
 
-unsafe fn create_bridge_ucm(api: &WebKitApi, compiled_filter: *mut c_void) -> *mut c_void {
+unsafe fn create_bridge_ucm(
+    api: &WebKitApi,
+    compiled_filter: *mut c_void,
+    headless_filter: *mut c_void,
+) -> *mut c_void {
     let ucm = unsafe { (api.webkit_user_content_manager_new)() };
     let bridge_c = WebKitApi::cstring(ZBROWSER_BRIDGE_JS);
     let script = unsafe {
@@ -803,10 +853,13 @@ unsafe fn create_bridge_ucm(api: &WebKitApi, compiled_filter: *mut c_void) -> *m
     unsafe {
         (api.webkit_user_content_manager_add_script)(ucm, script);
         (api.webkit_user_script_unref)(script);
-        if !compiled_filter.is_null()
-            && let Some(add_filter) = api.webkit_user_content_manager_add_filter
-        {
-            add_filter(ucm, compiled_filter);
+        if let Some(add_filter) = api.webkit_user_content_manager_add_filter {
+            if !compiled_filter.is_null() {
+                add_filter(ucm, compiled_filter);
+            }
+            if !headless_filter.is_null() {
+                add_filter(ucm, headless_filter);
+            }
         }
     }
     ucm
@@ -868,6 +921,40 @@ impl EngineState {
         if let Some(view) = self.active_view() {
             let (url, title) = self.tab_url_and_title(view);
             update_header_title(&self.api, &self.chrome, &title, &url);
+        }
+    }
+
+    /// Attaches the native C++ headless font/media asset blocker when in headless mode and removes
+    /// it cleanly on `Headless -> GUI` reparenting so desktop windows render full fonts and media.
+    fn sync_headless_asset_filter(&self) {
+        unsafe {
+            match self.gui {
+                true => {
+                    if let Some(rem) = self.api.webkit_user_content_manager_remove_filter_by_id
+                        && !self.headless_asset_filter_id.is_empty()
+                    {
+                        let cid = WebKitApi::cstring(&self.headless_asset_filter_id);
+                        rem(self.user_content, cid.as_ptr());
+                        for tab in &self.tabs {
+                            if !tab.ephemeral_ucm.is_null() {
+                                rem(tab.ephemeral_ucm, cid.as_ptr());
+                            }
+                        }
+                    }
+                }
+                false => {
+                    if !self.headless_asset_filter.is_null()
+                        && let Some(add_filter) = self.api.webkit_user_content_manager_add_filter
+                    {
+                        add_filter(self.user_content, self.headless_asset_filter);
+                        for tab in &self.tabs {
+                            if !tab.ephemeral_ucm.is_null() {
+                                add_filter(tab.ephemeral_ucm, self.headless_asset_filter);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1009,6 +1096,8 @@ impl EngineState {
             self.window_destroy_hid = new_destroy_hid;
             self.chrome = new_chrome;
             self.gui = target_gui;
+            self.last_header_key.clear();
+            self.sync_headless_asset_filter();
 
             apply_webkit_settings(
                 &self.api,
@@ -1115,7 +1204,11 @@ impl EngineState {
                             ptr::null(),
                             0,
                         );
-                        let eucm = create_bridge_ucm(&self.api, self.compiled_filter);
+                        let h_filter = match self.gui {
+                            true => ptr::null_mut(),
+                            false => self.headless_asset_filter,
+                        };
+                        let eucm = create_bridge_ucm(&self.api, self.compiled_filter, h_filter);
                         (ectx, eucm, ectx, eucm, ecm, true)
                     } else {
                         if !ecm.is_null() {
@@ -1238,6 +1331,7 @@ impl EngineState {
             ephemeral_ucm,
             ephemeral_cookie_manager,
             last_origin: initial_origin,
+            last_tab_label: String::new(),
         });
         self.active_idx = page_idx.min(self.tabs.len().saturating_sub(1));
         self.sync_tab_bar_visibility();
@@ -1287,6 +1381,11 @@ impl EngineState {
             .enumerate()
             .map(|(idx, tab)| {
                 let (url, title) = self.tab_url_and_title(tab.view);
+                let playing_audio = self
+                    .api
+                    .webkit_web_view_is_playing_audio
+                    .map(|f| unsafe { f(tab.view) != 0 })
+                    .unwrap_or(false);
                 SidecarTab {
                     id: tab.id.clone(),
                     index: idx,
@@ -1294,6 +1393,7 @@ impl EngineState {
                     url,
                     active: idx == self.active_idx,
                     isolated: tab.isolated,
+                    playing_audio,
                 }
             })
             .collect()
@@ -2681,6 +2781,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         settings,
         filter_store,
         filter_store_dir,
+        filter_store_ephemeral,
         chrome,
     ) = unsafe {
         apply_webkit_memory_pressure_diet(&api, cfg.gui);
@@ -2715,11 +2816,9 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
             0,
         );
 
-        let user_content = create_bridge_ucm(&api, ptr::null_mut());
-        let (filter_store, filter_store_dir) = match cfg.block_trackers {
-            true => create_filter_store(&api),
-            false => (ptr::null_mut(), None),
-        };
+        let user_content = create_bridge_ucm(&api, ptr::null_mut(), ptr::null_mut());
+        let (filter_store, filter_store_dir, filter_store_ephemeral) =
+            create_filter_store(&api, &cfg.profile_dir);
 
         let settings = (api.webkit_settings_new)();
         (api.g_object_ref_sink)(settings);
@@ -2758,9 +2857,13 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
             settings,
             filter_store,
             filter_store_dir,
+            filter_store_ephemeral,
             chrome,
         )
     };
+
+    let (headless_filter_id, headless_filter_rules) =
+        headless_asset_filter_spec(cfg.block_images);
 
     let mut state = EngineState {
         api,
@@ -2785,8 +2888,12 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         settings,
         filter_store,
         filter_store_dir,
+        filter_store_ephemeral,
         compiled_filter: ptr::null_mut(),
+        headless_asset_filter: ptr::null_mut(),
+        headless_asset_filter_id: headless_filter_id.clone(),
         chrome,
+        last_header_key: String::new(),
         theme: cfg.theme,
         overlay_config_json: None,
         devtools_open: false,
@@ -2803,19 +2910,28 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         apply_webkit_focus_state(&api, state.window, view, true);
     }
 
-    let start_filter_store = match state.block_trackers {
-        true => state.filter_store,
-        false => ptr::null_mut(),
-    };
+    let start_filter_store = state.filter_store;
+    let load_trackers = state.block_trackers;
     ENGINE.with(|cell| {
         *cell.borrow_mut() = Some(state);
     });
     if !start_filter_store.is_null() {
-        compile_tracker_filter_async(
+        if load_trackers {
+            let (tracker_id, tracker_rules) = tracker_filter_spec();
+            load_or_compile_filter_async(
+                &api,
+                start_filter_store,
+                tracker_id,
+                tracker_rules,
+                on_tracker_filter_ready,
+            );
+        }
+        load_or_compile_filter_async(
             &api,
             start_filter_store,
-            on_tracker_filter_compiled,
-            ptr::null_mut(),
+            headless_filter_id,
+            headless_filter_rules,
+            on_headless_asset_filter_ready,
         );
     }
 
@@ -2881,10 +2997,17 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
                 {
                     unref_f(st.compiled_filter);
                 }
+                if !st.headless_asset_filter.is_null()
+                    && let Some(unref_f) = st.api.webkit_user_content_filter_unref
+                {
+                    unref_f(st.headless_asset_filter);
+                }
                 if !st.filter_store.is_null() {
                     (st.api.g_object_unref)(st.filter_store);
                 }
-                if let Some(ref dir) = st.filter_store_dir {
+                if st.filter_store_ephemeral
+                    && let Some(ref dir) = st.filter_store_dir
+                {
                     let _ = std::fs::remove_dir_all(dir);
                 }
                 if !st.chrome.css_provider.is_null() {

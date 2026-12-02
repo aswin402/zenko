@@ -1876,6 +1876,8 @@ export interface BrowserStatusPayload {
   tab_count: number
   suspended_tab_count?: number
   rss_mb?: number | null
+  pss_mb?: number | null
+  renderer_count?: number | null
   last_action?: string | null
   pending_dialog?: { dialog_type: string; message: string; url?: string } | null
   downloads_count?: number
@@ -1889,6 +1891,7 @@ export interface BrowserStatusPayload {
     workspace?: string
     isolated?: boolean
     suspended?: boolean
+    playing_audio?: boolean
     last_action?: string | null
   }>
   binary_path?: string

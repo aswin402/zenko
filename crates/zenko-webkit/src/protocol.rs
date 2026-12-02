@@ -52,6 +52,8 @@ pub struct SidecarTab {
     pub active: bool,
     #[serde(default)]
     pub isolated: bool,
+    #[serde(default)]
+    pub playing_audio: bool,
 }
 
 /// Declarative Linux X11/evdev hardware keycodes (`evdev + 8`) for ASCII letters and digits.

@@ -1305,6 +1305,15 @@ impl BrowserBackend for WebKitBackend {
             .unwrap_or(false))
     }
 
+    async fn trim_memory(&mut self) -> Result<Value> {
+        let mut val = self.rpc.call("trim_memory", json!({}), 8).await?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("trimmed".into(), json!(true));
+            obj.insert("backend".into(), json!(self.backend_name()));
+        }
+        Ok(val)
+    }
+
     async fn shutdown(&mut self) -> Result<()> {
         let _ = self.rpc.call("shutdown", json!({}), 3).await;
         let maybe_child = self.child.lock().ok().and_then(|mut g| g.take());

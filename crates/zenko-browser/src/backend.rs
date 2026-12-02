@@ -303,5 +303,10 @@ pub trait BrowserBackend: Send + Sync {
         }
     }
 
+    /// Triggers an engine-native memory trim (flushing decoded caches / idle media buffers).
+    async fn trim_memory(&mut self) -> Result<Value> {
+        Ok(serde_json::json!({ "trimmed": false, "backend": self.backend_name() }))
+    }
+
     async fn shutdown(&mut self) -> Result<()>;
 }

@@ -43,6 +43,7 @@ import {
 } from '@/components/chat/ZModeControl'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
+import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs'
 import { TokenEconomyPanel } from './TokenEconomyPanel'
 import { BrowserBeamFrame, BrowserOverlayStudio } from './BrowserOverlayStudio'
@@ -1108,11 +1109,22 @@ export function SetupView({
                       ? `Running · ${browserStatus.backend || 'cdp'} · ${browserStatus.mode} · ${browserStatus.tab_count} tab${browserStatus.tab_count === 1 ? '' : 's'}${browserStatus.suspended_tab_count ? ` (${browserStatus.suspended_tab_count} idle)` : ''}${browserStatus.downloads_count ? ` · ${browserStatus.downloads_count} dl` : ''}`
                       : `Hibernated · 0 MB RAM${browserStatus?.available_backends?.length ? ` · ready: ${browserStatus.available_backends.join(', ')}` : ''}`}
                   </span>
-                  {browserStatus?.running && typeof browserStatus.rss_mb === 'number' && (
-                    <span className="rounded-[var(--radius-xs)] border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
-                      {browserStatus.rss_mb} MB RSS
-                    </span>
-                  )}
+                  {browserStatus?.running &&
+                    (typeof browserStatus.pss_mb === 'number' || typeof browserStatus.rss_mb === 'number') && (
+                      <ZenkoTooltip
+                        label={`Physical RAM (PSS): ${browserStatus.pss_mb ?? browserStatus.rss_mb} MB${typeof browserStatus.rss_mb === 'number' ? ` · RSS: ${browserStatus.rss_mb} MB` : ''}${typeof browserStatus.renderer_count === 'number' ? ` · ${browserStatus.renderer_count} renderer${browserStatus.renderer_count === 1 ? '' : 's'}` : ''}`}
+                        side="top"
+                      >
+                        <span className="cursor-default rounded-[var(--radius-xs)] border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
+                          {typeof browserStatus.pss_mb === 'number'
+                            ? `${browserStatus.pss_mb} MB RAM`
+                            : `${browserStatus.rss_mb} MB RSS`}
+                          {typeof browserStatus.renderer_count === 'number'
+                            ? ` · ${browserStatus.renderer_count} proc`
+                            : ''}
+                        </span>
+                      </ZenkoTooltip>
+                    )}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {(
@@ -1120,6 +1132,7 @@ export function SetupView({
                       { act: 'show', label: 'GUI' },
                       { act: 'hide', label: 'Headless' },
                       { act: 'devtools', label: 'DevTools' },
+                      { act: 'trim_memory', label: 'Trim RAM' },
                       { act: 'suspend_idle', label: 'Suspend Idle' },
                       { act: 'close', label: 'Close' },
                     ] as const
@@ -1210,6 +1223,7 @@ export function SetupView({
                       <span className="shrink-0 text-[10px] text-[var(--muted)]">
                         {tab.workspace || 'default'}
                         {tab.isolated ? ' · space' : ''}
+                        {tab.playing_audio ? ' · audio' : ''}
                         {tab.suspended ? ' · suspended' : ''}
                       </span>
                     </div>

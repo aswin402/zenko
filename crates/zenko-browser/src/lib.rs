@@ -539,7 +539,7 @@ impl BrowserManager {
         };
         let mut suspended = 0usize;
         for tab in tabs {
-            if tab.active {
+            if tab.active || tab.playing_audio {
                 continue;
             }
             let already_suspended = active
@@ -598,7 +598,14 @@ impl BrowserManager {
                 let (tabs, suspended_tab_count, workspaces) = Self::decorate_tabs(raw_tabs, active);
                 Self::remember_tabs_urls(active, &tabs);
                 let active_tab = tabs.iter().find(|t| t.active).or_else(|| tabs.first());
-                let rss_mb = active.backend.process_id().and_then(measure_process_tree_rss_mb);
+                let (rss_mb, pss_mb, renderer_count) = match active
+                    .backend
+                    .process_id()
+                    .and_then(measure_process_tree_stats)
+                {
+                    Some((rss, pss, renderers)) => (Some(rss), Some(pss), Some(renderers)),
+                    None => (None, None, None),
+                };
                 let pending_dialog = active.backend.pending_dialog().await;
                 let downloads_count = active.backend.list_downloads().await.len();
                 let active_routes_count = active.backend.list_routes().await.len();
@@ -619,6 +626,8 @@ impl BrowserManager {
                     tabs,
                     workspaces,
                     rss_mb,
+                    pss_mb,
+                    renderer_count,
                     last_action: active.last_action.clone(),
                     pending_dialog,
                     downloads_count,
@@ -686,6 +695,8 @@ impl BrowserManager {
             tabs: Vec::new(),
             workspaces: Vec::new(),
             rss_mb: None,
+            pss_mb: None,
+            renderer_count: None,
             last_action: None,
             pending_dialog: None,
             downloads_count: 0,
@@ -1337,6 +1348,22 @@ impl BrowserManager {
         drop(guard);
         self.touch_activity();
         Ok(count)
+    }
+
+    pub async fn trim_memory(&self) -> Result<Value> {
+        let mut guard = self.session.lock().await;
+        let Some(active) = guard.as_mut() else {
+            return Ok(json!({ "trimmed": false, "running": false }));
+        };
+        if !active.backend.is_alive() {
+            *guard = None;
+            return Ok(json!({ "trimmed": false, "running": false }));
+        }
+        let res = active.backend.trim_memory().await?;
+        active.last_action = Some("trimmed browser memory caches".into());
+        drop(guard);
+        self.touch_activity();
+        Ok(res)
     }
 
     pub async fn call_bridge_method(
@@ -3005,9 +3032,10 @@ fn redact_cookies(cookies: Vec<Value>, reveal: bool) -> Vec<Value> {
         .collect()
 }
 
-/// Sums `VmRSS` across `root_pid` and all descendant processes from Linux `/proc/<pid>/status`.
+/// Measures `(rss_mb, pss_mb, renderer_count)` across `root_pid` and all descendant processes
+/// from Linux `/proc` (`status` + `smaps_rollup` + `comm`/`cmdline`).
 #[cfg(target_os = "linux")]
-pub fn measure_process_tree_rss_mb(root_pid: u32) -> Option<u64> {
+pub fn measure_process_tree_stats(root_pid: u32) -> Option<(u64, u64, usize)> {
     let entries = std::fs::read_dir("/proc").ok()?;
     let mut rss_kb: HashMap<u32, u64> = HashMap::new();
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -3044,28 +3072,62 @@ pub fn measure_process_tree_rss_mb(root_pid: u32) -> Option<u64> {
     if !rss_kb.contains_key(&root_pid) {
         return None;
     }
-    let mut total_kb: u64 = 0;
+    let mut total_rss_kb: u64 = 0;
+    let mut total_pss_kb: u64 = 0;
+    let mut renderers: usize = 0;
     let mut visited: HashSet<u32> = HashSet::new();
     let mut queue: VecDeque<u32> = VecDeque::from([root_pid]);
     while let Some(pid) = queue.pop_front() {
         if !visited.insert(pid) {
             continue;
         }
-        if let Some(&kb) = rss_kb.get(&pid) {
-            total_kb = total_kb.saturating_add(kb);
+        let proc_rss = rss_kb.get(&pid).copied().unwrap_or(0);
+        total_rss_kb = total_rss_kb.saturating_add(proc_rss);
+        let pss_val = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup"))
+            .ok()
+            .and_then(|s| {
+                s.lines().find_map(|ln| {
+                    ln.strip_prefix("Pss:")
+                        .and_then(|r| r.split_whitespace().next())
+                        .and_then(|n| n.parse::<u64>().ok())
+                })
+            })
+            .unwrap_or(proc_rss);
+        total_pss_kb = total_pss_kb.saturating_add(pss_val);
+
+        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        let comm_t = comm.trim();
+        let is_renderer = comm_t.starts_with("WebKitWebProce")
+            || comm_t.starts_with("Isolated Web Co")
+            || comm_t == "Web Content"
+            || std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
+                .map(|c| c.contains("--type=renderer"))
+                .unwrap_or(false);
+        if is_renderer {
+            renderers += 1;
         }
+
         if let Some(kids) = children.get(&pid) {
             for &kid in kids {
                 queue.push_back(kid);
             }
         }
     }
-    Some(total_kb.div_ceil(1024))
+    Some((
+        total_rss_kb.div_ceil(1024),
+        total_pss_kb.div_ceil(1024),
+        renderers,
+    ))
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn measure_process_tree_rss_mb(_root_pid: u32) -> Option<u64> {
+pub fn measure_process_tree_stats(_root_pid: u32) -> Option<(u64, u64, usize)> {
     None
+}
+
+/// Sums `VmRSS` across `root_pid` and all descendant processes from Linux `/proc/<pid>/status`.
+pub fn measure_process_tree_rss_mb(root_pid: u32) -> Option<u64> {
+    measure_process_tree_stats(root_pid).map(|(rss, _, _)| rss)
 }
 
 fn extract_ax_ref(target: &Value) -> Option<String> {

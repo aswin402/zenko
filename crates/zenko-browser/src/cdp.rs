@@ -27,7 +27,8 @@ use zenko_core::{
     BrowserFrameInfo, BrowserRouteRule, BrowserTabInfo, HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result,
     ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI,
     ZBROWSER_BACKEND_ID_OBSCURA, ZBROWSER_BLOCKED_ASSET_PATTERNS, ZBROWSER_CDP_POLL_INTERVAL_MS,
-    ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_DENIED_CDP_METHODS, ZBROWSER_GUI_AUTOPLAY_FLAG,
+    ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_CHROMIUM_GUI_GPU_FLAGS, ZBROWSER_DENIED_CDP_METHODS,
+    ZBROWSER_GUI_AUTOPLAY_FLAG,
     ZBROWSER_HEADLESS_AUDIO_FLAG, ZBROWSER_IGNORED_URL_PREFIXES, ZBROWSER_LOW_RAM_FLAGS,
     ZBROWSER_MAX_TABS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_VIEWPORT,
     ZBROWSER_TRACKER_URL_PATTERNS, ZenkoError, find_device_preset,
@@ -1997,7 +1998,11 @@ fn spawn_chromium_process(
             cmd.arg("--disable-software-rasterizer");
         }
         BrowserDisplayMode::Gui => {
-            // Visible desktop window: keep GPU and audio enabled; allow immediate playback on user command.
+            // Visible desktop window: keep GPU rasterization, zero-copy compositing, and audio enabled.
+            #[cfg(target_os = "linux")]
+            for flag in ZBROWSER_CHROMIUM_GUI_GPU_FLAGS {
+                cmd.arg(flag);
+            }
             if !mute_audio {
                 cmd.arg(ZBROWSER_GUI_AUTOPLAY_FLAG);
             }

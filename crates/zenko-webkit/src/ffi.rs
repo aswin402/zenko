@@ -395,8 +395,21 @@ pub struct WebKitApi {
     pub webkit_user_content_manager_new: unsafe extern "C" fn() -> *mut c_void,
     pub webkit_user_content_manager_add_script: unsafe extern "C" fn(*mut c_void, *mut c_void),
     pub webkit_user_content_manager_add_filter: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    pub webkit_user_content_manager_remove_filter_by_id:
+        Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
     pub webkit_user_content_filter_store_new:
         Option<unsafe extern "C" fn(*const c_char) -> *mut c_void>,
+    pub webkit_user_content_filter_store_load: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *const c_char,
+            *mut c_void,
+            GAsyncReadyCallback,
+            *mut c_void,
+        ),
+    >,
+    pub webkit_user_content_filter_store_load_finish:
+        Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut *mut GError) -> *mut c_void>,
     pub webkit_user_content_filter_store_save: Option<
         unsafe extern "C" fn(
             *mut c_void,
@@ -442,11 +455,20 @@ pub struct WebKitApi {
         Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_settings_set_enable_encrypted_media:
         Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_settings_set_enable_dns_prefetching:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_settings_set_enable_hyperlink_auditing:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_settings_set_enable_back_forward_navigation_gestures:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_settings_set_enable_offline_web_application_cache:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_settings_set_user_agent:
         Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
     pub webkit_web_view_set_background_color:
         Option<unsafe extern "C" fn(*mut c_void, *const GdkRGBA)>,
     pub webkit_web_view_set_is_muted: Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_web_view_is_playing_audio: Option<unsafe extern "C" fn(*mut c_void) -> GBoolean>,
     pub webkit_web_view_set_zoom_level: Option<unsafe extern "C" fn(*mut c_void, f64)>,
     pub webkit_web_view_terminate_web_process: Option<unsafe extern "C" fn(*mut c_void)>,
     pub webkit_web_view_get_inspector: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
@@ -801,9 +823,21 @@ impl WebKitApi {
                     wk,
                     "webkit_user_content_manager_add_filter",
                 ),
+                webkit_user_content_manager_remove_filter_by_id: load_opt_sym(
+                    wk,
+                    "webkit_user_content_manager_remove_filter_by_id",
+                ),
                 webkit_user_content_filter_store_new: load_opt_sym(
                     wk,
                     "webkit_user_content_filter_store_new",
+                ),
+                webkit_user_content_filter_store_load: load_opt_sym(
+                    wk,
+                    "webkit_user_content_filter_store_load",
+                ),
+                webkit_user_content_filter_store_load_finish: load_opt_sym(
+                    wk,
+                    "webkit_user_content_filter_store_load_finish",
                 ),
                 webkit_user_content_filter_store_save: load_opt_sym(
                     wk,
@@ -872,6 +906,22 @@ impl WebKitApi {
                     wk,
                     "webkit_settings_set_enable_encrypted_media",
                 ),
+                webkit_settings_set_enable_dns_prefetching: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_enable_dns_prefetching",
+                ),
+                webkit_settings_set_enable_hyperlink_auditing: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_enable_hyperlink_auditing",
+                ),
+                webkit_settings_set_enable_back_forward_navigation_gestures: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_enable_back_forward_navigation_gestures",
+                ),
+                webkit_settings_set_enable_offline_web_application_cache: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_enable_offline_web_application_cache",
+                ),
                 webkit_settings_set_user_agent: load_opt_sym(
                     wk,
                     "webkit_settings_set_user_agent",
@@ -881,6 +931,10 @@ impl WebKitApi {
                     "webkit_web_view_set_background_color",
                 ),
                 webkit_web_view_set_is_muted: load_opt_sym(wk, "webkit_web_view_set_is_muted"),
+                webkit_web_view_is_playing_audio: load_opt_sym(
+                    wk,
+                    "webkit_web_view_is_playing_audio",
+                ),
                 webkit_web_view_set_zoom_level: load_opt_sym(wk, "webkit_web_view_set_zoom_level"),
                 webkit_web_view_terminate_web_process: load_opt_sym(
                     wk,
