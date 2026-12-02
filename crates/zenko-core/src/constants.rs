@@ -420,8 +420,8 @@ pub const ZSEARCH_PAGE_TIMEOUT_SECS: u64 = 10;
 pub const ZSEARCH_CHUNK_MAX_CHARS: usize = 1_400;
 pub const ZSEARCH_CHUNK_MIN_CHARS: usize = 100;
 pub const ZSEARCH_MAX_CHUNKS_PER_PAGE: usize = 48;
-pub const ZSEARCH_RRF_K: f32 = 60.0;
-pub const ZSEARCH_CONSENSUS_BONUS: f32 = 0.008;
+pub const ZSEARCH_RRF_K: f32 = 12.0;
+pub const ZSEARCH_CONSENSUS_BONUS: f32 = 0.035;
 pub const ZSEARCH_BM25_K1: f64 = 1.2;
 pub const ZSEARCH_BM25_B: f64 = 0.75;
 pub const ZSEARCH_CB_FAILURE_THRESHOLD: u32 = 2;
@@ -734,7 +734,11 @@ pub const ZBROWSER_EVAL_JS_STMT_PREFIXES: &[&str] = &[
     "async function ",
 ];
 pub const ZSEARCH_DDG_LITE_URL: &str = "https://lite.duckduckgo.com/lite/";
+pub const ZSEARCH_BING_WEB_URL: &str = "https://www.bing.com/search";
 pub const ZSEARCH_BING_WEB_RSS_URL: &str = "https://www.bing.com/search";
+/// Desktop browser User-Agent for HTML SERP endpoints (`bing_web`) that serve anti-bot decoys to script UAs.
+pub const ZSEARCH_WEB_HTML_USER_AGENT: &str =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 pub const ZSEARCH_MDN_SEARCH_URL: &str = "https://developer.mozilla.org/api/v1/search";
 pub const ZSEARCH_MDN_PAGE_BASE: &str = "https://developer.mozilla.org";
 pub const ZSEARCH_HF_PAPERS_URL: &str = "https://huggingface.co/api/papers/search";
@@ -831,6 +835,21 @@ pub const ZSEARCH_CODE_API_STOPWORDS: &[&str] = &[
     "repository", "github", "latest", "newest", "version", "release", "features", "feature",
     "main", "summary", "summarize", "readme", "docs", "documentation", "guide", "tutorial",
     "how", "what", "find", "the", "and", "for", "with", "about", "its", "of",
+    "best", "top", "good", "comparison", "compare", "vs", "versus", "benchmark", "benchmarks",
+    "alternative", "alternatives", "list", "review", "reviews", "2024", "2025", "2026", "2027",
+];
+/// Declarative generic query tokens ignored by the `GeneralWeb` anti-bot decoy filter so
+/// poisoned trending decoys (zero overlap on meaningful topic tokens) are rejected before RRF.
+pub const ZSEARCH_DECOY_GUARD_STOPWORDS: &[&str] = &[
+    "best", "top", "good", "free", "open", "source", "comparison", "compare", "vs", "versus",
+    "list", "guide", "review", "reviews", "benchmark", "benchmarks", "alternative", "alternatives",
+    "how", "what", "why", "where", "when", "which", "the", "and", "for", "with", "from", "about",
+    "into", "that", "this", "self", "hosted", "instance", "instances", "latest", "new", "2024",
+    "2025", "2026", "2027",
+];
+/// Declarative cues indicating a multi-entity comparison/alternative query for GitHub `OR` query expansion.
+pub const ZSEARCH_COMPARISON_CUES: &[&str] = &[
+    "comparison", "compare", "vs", "versus", "alternative", "alternatives", "best", "top", "list",
 ];
 /// Declarative filler terms stripped when building structured `arXiv` boolean `all:` queries.
 pub const ZSEARCH_SCIENCE_API_STOPWORDS: &[&str] = &[
@@ -3609,6 +3628,28 @@ pub const RESEARCH_VAULT_CHUNK_JACCARD_SAME_THRESHOLD: f64 = 0.85;
 pub const RESEARCH_VAULT_DREAM_MAX_TOPICS_PER_RUN: usize = 6;
 pub const RESEARCH_VAULT_DREAM_MAX_PINNED_REFRESH: usize = 3;
 pub const RESEARCH_VAULT_TURBOQUANT_SCAN_LIMIT: usize = 512;
+/// Minimum cosine similarity required for a TurboQuant-only semantic Research Vault recall match
+/// (prevents weak hashed-vector overlap from inflating unrelated dossiers via RRF normalization).
+pub const RESEARCH_VAULT_RECALL_MIN_COSINE: f32 = 0.48;
+/// Minimum lexical token overlap ratio required for multi-term (`>= 4` meaningful terms) vault recall.
+pub const RESEARCH_VAULT_RECALL_LONG_LEXICAL_RATIO: f64 = 0.40;
+/// Minimum final blended score for a curated Research Vault dossier to be returned from `recall`.
+pub const RESEARCH_VAULT_RECALL_MIN_SCORE: f64 = 0.38;
+/// Stricter minimum score for unlinked standalone staged `source:<domain>` pages in `recall`.
+pub const RESEARCH_VAULT_STANDALONE_MIN_SCORE: f64 = 0.56;
+/// Strict minimum score for inline curated dossier previews attached to `zsearch` outputs.
+pub const RESEARCH_VAULT_INLINE_MIN_SCORE: f64 = 0.48;
+/// Declarative generic filler terms excluded from Research Vault lexical relevance gating
+/// so shared boilerplate like `"open source"` or `"2026"` never cross-contaminates unrelated topics.
+pub const RESEARCH_VAULT_RECALL_STOPWORDS: &[&str] = &[
+    "open", "source", "opensource", "best", "top", "good", "free", "list", "guide", "review",
+    "reviews", "comparison", "compare", "vs", "versus", "benchmark", "benchmarks", "alternative",
+    "alternatives", "self", "hosted", "how", "what", "why", "when", "where", "which", "about",
+    "with", "from", "into", "this", "that", "these", "those", "they", "their", "your", "more",
+    "most", "some", "latest", "new", "2024", "2025", "2026", "2027", "report", "research",
+    "analysis", "overview", "summary", "update", "updates", "info", "information", "the", "and",
+    "for", "are", "was", "were", "can", "will",
+];
 
 /// Returns `true` when `research_vault` tool arguments mutate stored research topics or URLs.
 pub fn is_research_vault_args_mutating(args: &serde_json::Value) -> bool {

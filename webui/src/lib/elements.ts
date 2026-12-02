@@ -597,7 +597,9 @@ function extractRecallHitSlugs(content?: string): string[] {
     const endTick = trimmed.indexOf('`', i + 1)
     if (endTick <= i + 1) continue
     const slug = trimmed.slice(i + 1, endTick).trim()
-    if (slug && !seen.has(slug.toLowerCase())) {
+    // Never surface unlinked cached-URL pseudo-slugs (`source:<domain>`) as vault dossier badges.
+    if (!slug || slug.toLowerCase().startsWith('source:')) continue
+    if (!seen.has(slug.toLowerCase())) {
       seen.add(slug.toLowerCase())
       slugs.push(slug)
       if (slugs.length >= 4) break
@@ -605,6 +607,17 @@ function extractRecallHitSlugs(content?: string): string[] {
   }
   return slugs
 }
+
+const EXPLICIT_RESEARCH_VAULT_ACTIONS = new Set([
+  'get',
+  'upsert',
+  'update',
+  'patch',
+  'refresh',
+  'create',
+  'pin',
+  'merge',
+])
 
 interface UnwrappedToolCall {
   name: string
@@ -723,6 +736,22 @@ export function extractMemoryAndSkillChips(
     }
   }
 
+  // Pre-scan whether this turn explicitly opened or saved concrete Research Vault dossiers;
+  // when it did, skip speculative `research_vault(action="recall")` search-probe hits so
+  // rejected/off-topic probe matches never pollute chat badges.
+  let hasExplicitResearchVaultAction = false
+  for (const rawTool of tools) {
+    for (const call of unwrapInternalCalls(rawTool)) {
+      if (call.name !== 'research_vault') continue
+      const action = pickFieldValue(call.argsObj, call.argsRaw, ['action']).toLowerCase()
+      if (EXPLICIT_RESEARCH_VAULT_ACTIONS.has(action)) {
+        hasExplicitResearchVaultAction = true
+        break
+      }
+    }
+    if (hasExplicitResearchVaultAction) break
+  }
+
   for (const rawTool of tools) {
     for (const call of unwrapInternalCalls(rawTool)) {
       const desc = ZENKO_INTERNAL_TOOL_BADGES[call.name]
@@ -753,15 +782,17 @@ export function extractMemoryAndSkillChips(
               : 'added'
             : 'existing'
 
-      // For `research_vault(action="recall")` hits, surface the actual loaded dossier slugs.
+      // For `research_vault(action="recall")` probes, only surface curated dossier slugs when
+      // the turn did not already perform explicit `get`/`upsert`/`refresh` dossier actions,
+      // and never fall through to emit raw query strings as badges.
       if (call.name === 'research_vault' && (!action || action === 'recall')) {
-        const hitSlugs = extractRecallHitSlugs(rawTool.content)
-        if (hitSlugs.length > 0) {
+        if (!hasExplicitResearchVaultAction) {
+          const hitSlugs = extractRecallHitSlugs(rawTool.content)
           for (const slug of hitSlugs) {
             pushBadge(desc, prefix, slug, change)
           }
-          continue
         }
+        continue
       }
 
       pushBadge(desc, prefix, value || action || prefix, change)

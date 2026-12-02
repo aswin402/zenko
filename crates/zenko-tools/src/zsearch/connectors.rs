@@ -7,7 +7,7 @@ use crate::web_search::{
     parse_brave_json, parse_duckduckgo_html, parse_searxng_full_json, parse_tavily_json,
 };
 use crate::zsearch::extract::read_capped_bytes;
-use crate::zsearch::xml_fsm::{parse_atom_entries, parse_rss_items};
+use crate::zsearch::xml_fsm::{parse_atom_entries, parse_rss_items, unwrap_feed_redirect};
 use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -15,19 +15,20 @@ use zenko_core::{
     DEFAULT_WEB_FETCH_USER_AGENT, Result, WEB_SEARCH_BRAVE_URL, WEB_SEARCH_DDG_URL,
     WEB_SEARCH_MAX_BYTES, WEB_SEARCH_TAVILY_URL, WebSearchConfig, WebSearchResultItem,
     ZSEARCH_API_USER_AGENT, ZSEARCH_ARXIV_API_URL, ZSEARCH_BING_NEWS_RSS_URL,
-    ZSEARCH_BING_WEB_RSS_URL, ZSEARCH_CODE_API_STOPWORDS, ZSEARCH_CRATES_IO_URL,
-    ZSEARCH_CRATES_PAGE_BASE, ZSEARCH_CROSSREF_URL, ZSEARCH_DDG_INSTANT_URL, ZSEARCH_DDG_LITE_URL,
-    ZSEARCH_DOCKERHUB_OFFICIAL_BASE, ZSEARCH_DOCKERHUB_REPO_BASE, ZSEARCH_DOCKERHUB_SEARCH_URL,
-    ZSEARCH_FINANCE_API_STOPWORDS, ZSEARCH_GITHUB_REPOS_URL, ZSEARCH_GITLAB_PROJECTS_URL,
-    ZSEARCH_GOOGLE_NEWS_RSS_URL, ZSEARCH_HF_PAPER_BASE, ZSEARCH_HF_PAPERS_URL,
-    ZSEARCH_HN_ALGOLIA_URL, ZSEARCH_HN_ITEM_BASE, ZSEARCH_MDN_PAGE_BASE, ZSEARCH_MDN_SEARCH_URL,
-    ZSEARCH_NPM_SEARCH_URL, ZSEARCH_OPENALEX_URL, ZSEARCH_PUBMED_ARTICLE_BASE,
-    ZSEARCH_PUBMED_ESEARCH_URL, ZSEARCH_PUBMED_ESUMMARY_URL, ZSEARCH_PYPI_JSON_BASE,
-    ZSEARCH_RETRY_AFTER_MAX_SECS, ZSEARCH_RETRY_AFTER_MIN_SECS, ZSEARCH_SCIENCE_API_STOPWORDS,
-    ZSEARCH_SEMANTIC_SCHOLAR_URL, ZSEARCH_STACKEXCHANGE_URL, ZSEARCH_WIKIDATA_API_URL,
-    ZSEARCH_WIKIDATA_ENTITY_BASE, ZSEARCH_WIKIPEDIA_API_URL, ZSEARCH_WIKIPEDIA_PAGE_BASE,
-    ZSEARCH_YAHOO_FINANCE_CHART_URL, ZSEARCH_YAHOO_FINANCE_QUOTE_BASE,
-    ZSEARCH_YAHOO_FINANCE_SEARCH_URL, ZSearchCategory, ZenkoError,
+    ZSEARCH_BING_WEB_URL, ZSEARCH_CODE_API_STOPWORDS, ZSEARCH_COMPARISON_CUES,
+    ZSEARCH_CRATES_IO_URL, ZSEARCH_CRATES_PAGE_BASE, ZSEARCH_CROSSREF_URL,
+    ZSEARCH_DDG_INSTANT_URL, ZSEARCH_DDG_LITE_URL, ZSEARCH_DOCKERHUB_OFFICIAL_BASE,
+    ZSEARCH_DOCKERHUB_REPO_BASE, ZSEARCH_DOCKERHUB_SEARCH_URL, ZSEARCH_FINANCE_API_STOPWORDS,
+    ZSEARCH_GITHUB_REPOS_URL, ZSEARCH_GITLAB_PROJECTS_URL, ZSEARCH_GOOGLE_NEWS_RSS_URL,
+    ZSEARCH_HF_PAPER_BASE, ZSEARCH_HF_PAPERS_URL, ZSEARCH_HN_ALGOLIA_URL, ZSEARCH_HN_ITEM_BASE,
+    ZSEARCH_MDN_PAGE_BASE, ZSEARCH_MDN_SEARCH_URL, ZSEARCH_NPM_SEARCH_URL, ZSEARCH_OPENALEX_URL,
+    ZSEARCH_PUBMED_ARTICLE_BASE, ZSEARCH_PUBMED_ESEARCH_URL, ZSEARCH_PUBMED_ESUMMARY_URL,
+    ZSEARCH_PYPI_JSON_BASE, ZSEARCH_RETRY_AFTER_MAX_SECS, ZSEARCH_RETRY_AFTER_MIN_SECS,
+    ZSEARCH_SCIENCE_API_STOPWORDS, ZSEARCH_SEMANTIC_SCHOLAR_URL, ZSEARCH_STACKEXCHANGE_URL,
+    ZSEARCH_WEB_HTML_USER_AGENT, ZSEARCH_WIKIDATA_API_URL, ZSEARCH_WIKIDATA_ENTITY_BASE,
+    ZSEARCH_WIKIPEDIA_API_URL, ZSEARCH_WIKIPEDIA_PAGE_BASE, ZSEARCH_YAHOO_FINANCE_CHART_URL,
+    ZSEARCH_YAHOO_FINANCE_QUOTE_BASE, ZSEARCH_YAHOO_FINANCE_SEARCH_URL, ZSearchCategory,
+    ZenkoError,
 };
 
 #[derive(Debug, Clone)]
@@ -73,7 +74,7 @@ pub fn resolve_connector(engine_id: &str) -> Option<Box<dyn SearchConnector>> {
     match engine_id {
         "duckduckgo" => Some(Box::new(DuckDuckGoConnector)),
         "ddg_instant" => Some(Box::new(DdgInstantConnector)),
-        "bing_web" => Some(Box::new(BingWebRssConnector)),
+        "bing_web" => Some(Box::new(BingWebConnector)),
         "mdn" => Some(Box::new(MdnConnector)),
         "huggingface_papers" => Some(Box::new(HuggingFacePapersConnector)),
         "openalex" => Some(Box::new(OpenAlexConnector)),
@@ -255,22 +256,31 @@ pub fn parse_ddg_lite_html(html: &str, limit: usize) -> Vec<WebSearchResultItem>
     results
 }
 
-// ─── 1b. Bing Web RSS (XML FSM, zero-key general web discovery) ────────────
+// ─── 1b. Bing Web HTML SERP (zero-regex `b_algo` FSM + `u=a1` base64url unwrap) ───
 
-struct BingWebRssConnector;
+struct BingWebConnector;
 
 #[async_trait]
-impl SearchConnector for BingWebRssConnector {
+impl SearchConnector for BingWebConnector {
     fn id(&self) -> &'static str {
         "bing_web"
     }
 
     async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
         let first_offset = (ctx.pageno.saturating_sub(1) * 10 + 1).to_string();
+        let lang = ctx
+            .language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+            .unwrap_or("en");
         let mut params: Vec<(&str, &str)> = vec![
             ("q", ctx.domain_scoped_query.as_str()),
-            ("format", "rss"),
+            ("setlang", lang),
         ];
+        if lang.eq_ignore_ascii_case("en") {
+            params.push(("cc", "US"));
+        }
         if ctx.pageno > 1 {
             params.push(("first", first_offset.as_str()));
         }
@@ -283,17 +293,138 @@ impl SearchConnector for BingWebRssConnector {
             params.push(("filters", filter));
         }
         let resp = client
-            .get(ZSEARCH_BING_WEB_RSS_URL)
-            .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT)
+            .get(ZSEARCH_BING_WEB_URL)
+            .header("User-Agent", ZSEARCH_WEB_HTML_USER_AGENT)
+            .header(
+                "Accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            .header("Accept-Language", "en-US,en;q=0.9")
             .query(&params)
             .send()
             .await
             .map_err(|e| ZenkoError::Tool(format!("bing_web failed: {e}")))?;
         check_http_status("bing_web", &resp)?;
         let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
-        let xml = String::from_utf8_lossy(&bytes);
-        Ok(parse_bing_web_rss(&xml, ctx.limit))
+        let html = String::from_utf8_lossy(&bytes);
+        Ok(parse_bing_web_html(&html, ctx.limit))
     }
+}
+
+/// Deterministic zero-regex parser for Bing Web HTML organic `<li class="b_algo">` results.
+/// Extracts `<h2><a href="...">Title</a></h2>` (unwrapping `bing.com/ck/a?...&u=a1<b64url>`)
+/// and `<div class="b_caption"><p>...</p>` snippets with O(N) byte scanning.
+pub fn parse_bing_web_html(html: &str, limit: usize) -> Vec<WebSearchResultItem> {
+    let mut results: Vec<WebSearchResultItem> = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let mut cursor = 0usize;
+
+    while results.len() < limit && cursor < lower.len() {
+        let Some(rel) = lower[cursor..].find("class=\"b_algo") else {
+            break;
+        };
+        let pos = cursor + rel;
+        let Some(li_start) = lower[..pos].rfind("<li") else {
+            cursor = pos + 13;
+            continue;
+        };
+        if pos.saturating_sub(li_start) > 48 {
+            cursor = pos + 13;
+            continue;
+        }
+        let search_after = pos + 13;
+        let next_algo = lower[search_after..]
+            .find("class=\"b_algo")
+            .map(|r| search_after + r);
+        let block_end = next_algo
+            .unwrap_or(html.len())
+            .min(pos.saturating_add(20_000))
+            .min(html.len());
+        cursor = next_algo.unwrap_or(block_end);
+
+        let block = &html[pos..block_end];
+        let block_lo = &lower[pos..block_end];
+
+        let Some(h2_start) = block_lo.find("<h2") else {
+            continue;
+        };
+        let Some(h2_gt_rel) = block[h2_start..].find('>') else {
+            continue;
+        };
+        let h2_body_start = h2_start + h2_gt_rel + 1;
+        let Some(h2_close_rel) = block_lo[h2_body_start..].find("</h2>") else {
+            continue;
+        };
+        let h2_inner = &block[h2_body_start..h2_body_start + h2_close_rel];
+        let h2_inner_lo = &block_lo[h2_body_start..h2_body_start + h2_close_rel];
+
+        let Some(a_start) = h2_inner_lo.find("<a") else {
+            continue;
+        };
+        let Some(a_gt_rel) = h2_inner[a_start..].find('>') else {
+            continue;
+        };
+        let a_open = &h2_inner[a_start..=a_start + a_gt_rel];
+        let Some(raw_href) = extract_attr_ci(a_open, "href") else {
+            continue;
+        };
+        let a_text_start = a_start + a_gt_rel + 1;
+        let a_text_end = h2_inner_lo[a_text_start..]
+            .find("</a>")
+            .map(|r| a_text_start + r)
+            .unwrap_or(h2_inner.len());
+        let title = collapse_ws(&html_to_plain_text(&h2_inner[a_text_start..a_text_end]));
+        let url = unwrap_feed_redirect(&decode_html_entities(&raw_href));
+
+        let url_lo = url.to_ascii_lowercase();
+        if title.is_empty()
+            || (!url.starts_with("http://") && !url.starts_with("https://"))
+            || url_lo.contains("bing.com/ck/a")
+            || url_lo.contains("bing.com/search")
+        {
+            continue;
+        }
+
+        let after_h2_offset = h2_body_start + h2_close_rel + 5;
+        let after_h2 = &block[after_h2_offset..];
+        let after_h2_lo = &block_lo[after_h2_offset..];
+        let cap_start = after_h2_lo.find("b_caption").unwrap_or(0);
+        let cap_slice = &after_h2[cap_start..];
+        let cap_lo = &after_h2_lo[cap_start..];
+
+        let mut snippet = String::new();
+        let mut p_scan = 0usize;
+        while p_scan < cap_lo.len() {
+            let Some(p_rel) = cap_lo[p_scan..].find("<p") else {
+                break;
+            };
+            let p_idx = p_scan + p_rel;
+            let after_p = p_idx + 2;
+            let next_byte = cap_lo.as_bytes().get(after_p).copied();
+            if !matches!(next_byte, Some(b'>' | b' ' | b'\t' | b'\r' | b'\n')) {
+                p_scan = after_p;
+                continue;
+            }
+            if let Some(p_gt_rel) = cap_slice[p_idx..].find('>') {
+                let p_body_start = p_idx + p_gt_rel + 1;
+                if let Some(p_close_rel) = cap_lo[p_body_start..].find("</p>") {
+                    snippet = collapse_ws(&html_to_plain_text(
+                        &cap_slice[p_body_start..p_body_start + p_close_rel],
+                    ));
+                    break;
+                }
+            }
+            break;
+        }
+
+        results.push(WebSearchResultItem::basic(
+            title,
+            url,
+            snippet,
+            Some("bing_web".into()),
+        ));
+    }
+    results
 }
 
 pub fn parse_bing_web_rss(xml: &str, limit: usize) -> Vec<WebSearchResultItem> {
@@ -629,7 +760,7 @@ impl SearchConnector for GitHubConnector {
 
     async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
         let per_page = ctx.limit.min(10).to_string();
-        let clean_q = strip_api_stopwords(&ctx.query, ZSEARCH_CODE_API_STOPWORDS, 4);
+        let clean_q = build_github_search_query(&ctx.query);
         let resp = client
             .get(ZSEARCH_GITHUB_REPOS_URL)
             .header("User-Agent", ZSEARCH_API_USER_AGENT)
@@ -637,14 +768,11 @@ impl SearchConnector for GitHubConnector {
             .query(&[
                 ("q", clean_q.as_str()),
                 ("per_page", per_page.as_str()),
-                ("sort", "stars"),
             ])
             .send()
             .await
             .map_err(|e| ZenkoError::Tool(format!("github failed: {e}")))?;
-        if !resp.status().is_success() {
-            return Err(ZenkoError::Tool(format!("github HTTP {}", resp.status())));
-        }
+        check_http_status("github", &resp)?;
         let bytes = read_capped_bytes(resp, WEB_SEARCH_MAX_BYTES).await?;
         let payload: Value = serde_json::from_slice(&bytes)?;
         Ok(parse_github_json(&payload, ctx.limit))
@@ -1069,15 +1197,27 @@ impl SearchConnector for HackerNewsConnector {
 
     async fn search(&self, client: &Client, ctx: &SearchQueryCtx) -> Result<Vec<WebSearchResultItem>> {
         let hits = ctx.limit.min(10).to_string();
+        let clean_q = strip_api_stopwords(&ctx.query, ZSEARCH_CODE_API_STOPWORDS, 6);
+        let q = match clean_q.is_empty() {
+            true => ctx.query.as_str(),
+            false => clean_q.as_str(),
+        };
+        let mut params: Vec<(&str, &str)> = vec![
+            ("query", q),
+            ("tags", "story"),
+            ("hitsPerPage", hits.as_str()),
+        ];
+        // Algolia defaults to strict AND; for multi-word (3+) natural-language queries, pass
+        // `optionalWords` so stories matching the highest subset of keywords rank first instead
+        // of returning zero results when no single HN headline contains every word.
+        if q.split_whitespace().count() >= 3 {
+            params.push(("optionalWords", q));
+        }
         let resp = client
             .get(ZSEARCH_HN_ALGOLIA_URL)
             .header("User-Agent", ZSEARCH_API_USER_AGENT)
             .header("Accept", "application/json")
-            .query(&[
-                ("query", ctx.query.as_str()),
-                ("tags", "story"),
-                ("hitsPerPage", hits.as_str()),
-            ])
+            .query(&params)
             .send()
             .await
             .map_err(|e| ZenkoError::Tool(format!("hackernews failed: {e}")))?;
@@ -1304,6 +1444,67 @@ fn strip_api_stopwords(raw: &str, stopwords: &[&str], max_terms: usize) -> Strin
     match filtered.is_empty() {
         true => raw.trim().to_string(),
         false => filtered.join(" "),
+    }
+}
+
+/// Builds a high-precision GitHub repository search query (zero regex):
+/// - Preserves explicit GitHub qualifiers (`language:rust`, `org:tokio-rs`) untouched.
+/// - For multi-entity comparison queries naming `>= 2` branded/proper-noun projects (e.g.
+///   `SearXNG Meilisearch Typesense` or `Elasticsearch OpenSearch Vespa Solr`), emits a native
+///   GitHub `OR` query (capped at 5 terms / 4 `OR` operators) instead of strict `AND` that
+///   would match zero repositories.
+/// - Otherwise strips generic filler stopwords and keeps up to 5 meaningful terms for GitHub's
+///   native best-match BM25 + popularity ranker.
+pub fn build_github_search_query(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.split_whitespace().any(|w| w.contains(':')) {
+        return trimmed.to_string();
+    }
+
+    let mut has_comparison_cue = false;
+    let mut seen_brand: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut branded: Vec<&str> = Vec::new();
+    let mut seen_all: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut general: Vec<&str> = Vec::new();
+
+    for (idx, w) in trimmed.split_whitespace().enumerate() {
+        let clean = w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+        let lw = clean.to_ascii_lowercase();
+        if lw.is_empty() {
+            continue;
+        }
+        if ZSEARCH_COMPARISON_CUES.contains(&lw.as_str()) {
+            has_comparison_cue = true;
+        }
+        if ZSEARCH_CODE_API_STOPWORDS.contains(&lw.as_str()) {
+            continue;
+        }
+        if seen_all.insert(lw.clone()) && general.len() < 5 {
+            general.push(clean);
+        }
+        let has_inner_upper = clean.chars().skip(1).any(|c| c.is_ascii_uppercase());
+        let is_non_initial_cap = idx > 0
+            && clean
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase());
+        let has_alnum_mix = clean.chars().any(|c| c.is_ascii_digit())
+            && clean.chars().any(|c| c.is_ascii_alphabetic());
+        if (has_inner_upper || is_non_initial_cap || has_alnum_mix)
+            && clean.len() >= 4
+            && seen_brand.insert(lw)
+            && branded.len() < 5
+        {
+            branded.push(clean);
+        }
+    }
+
+    if branded.len() >= 2 && (has_comparison_cue || general.len() >= 4) {
+        return branded.join(" OR ");
+    }
+    match general.is_empty() {
+        true => trimmed.to_string(),
+        false => general.join(" "),
     }
 }
 

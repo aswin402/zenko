@@ -15,9 +15,12 @@ use zenko_core::{
     RESEARCH_VAULT_MAX_MATCHED_URLS, RESEARCH_VAULT_MAX_REVISIONS_RETURNED,
     RESEARCH_VAULT_MAX_SOURCES_PER_TOPIC, RESEARCH_VAULT_MAX_SUMMARY_CHARS,
     RESEARCH_VAULT_MAX_TAGS_PER_TOPIC, RESEARCH_VAULT_MAX_TITLE_CHARS,
-    RESEARCH_VAULT_RECALL_DEFAULT_LIMIT, RESEARCH_VAULT_RECALL_MAX_LIMIT, RESEARCH_VAULT_RRF_K,
+    RESEARCH_VAULT_RECALL_DEFAULT_LIMIT, RESEARCH_VAULT_RECALL_LONG_LEXICAL_RATIO,
+    RESEARCH_VAULT_RECALL_MAX_LIMIT, RESEARCH_VAULT_RECALL_MIN_COSINE,
+    RESEARCH_VAULT_RECALL_MIN_SCORE, RESEARCH_VAULT_RECALL_STOPWORDS, RESEARCH_VAULT_RRF_K,
     RESEARCH_VAULT_RRF_WEIGHT_FTS, RESEARCH_VAULT_RRF_WEIGHT_VEC,
-    RESEARCH_VAULT_STANDALONE_SOURCE_FACTOR, RESEARCH_VAULT_TOPIC_BASE_VALUE,
+    RESEARCH_VAULT_STANDALONE_MIN_SCORE, RESEARCH_VAULT_STANDALONE_SOURCE_FACTOR,
+    RESEARCH_VAULT_TOPIC_BASE_VALUE,
     RESEARCH_VAULT_TOPIC_CLAIM_CAP, RESEARCH_VAULT_TOPIC_CLAIM_STEP,
     RESEARCH_VAULT_TOPIC_PIN_BONUS, RESEARCH_VAULT_TURBOQUANT_SCAN_LIMIT, ResearchClaim,
     ResearchClaimStatus, ResearchFreshnessState, ResearchRevisionRecord, ResearchSourceInput,
@@ -49,22 +52,113 @@ fn domain_bayesian_reputation_tx(conn: &Connection, domain: &str) -> f64 {
     compute_bayesian_domain_reputation(stats.0, stats.1, stats.2, stats.3)
 }
 
+struct TopicRrfAccum {
+    rrf: f64,
+    max_cos: f32,
+    excerpt: String,
+    matched_urls: BTreeSet<String>,
+}
+
 fn accumulate_topic_rrf(
-    topic_rrf: &mut HashMap<String, (f64, String, BTreeSet<String>)>,
+    topic_rrf: &mut HashMap<String, TopicRrfAccum>,
     topic_id: String,
     rrf: f64,
+    cos: f32,
     excerpt: &str,
     url: Option<String>,
 ) {
-    let entry = topic_rrf
-        .entry(topic_id)
-        .or_insert((0.0, String::new(), BTreeSet::new()));
-    entry.0 += rrf;
-    if entry.1.is_empty() && !excerpt.is_empty() {
-        entry.1 = compact_preview(excerpt, RESEARCH_VAULT_EXCERPT_PREVIEW_CHARS);
+    let entry = topic_rrf.entry(topic_id).or_insert_with(|| TopicRrfAccum {
+        rrf: 0.0,
+        max_cos: 0.0,
+        excerpt: String::new(),
+        matched_urls: BTreeSet::new(),
+    });
+    entry.rrf += rrf;
+    if cos > entry.max_cos {
+        entry.max_cos = cos;
+    }
+    if entry.excerpt.is_empty() && !excerpt.is_empty() {
+        entry.excerpt = compact_preview(excerpt, RESEARCH_VAULT_EXCERPT_PREVIEW_CHARS);
     }
     if let Some(u) = url {
-        entry.2.insert(u);
+        entry.matched_urls.insert(u);
+    }
+}
+
+/// Deterministic zero-regex extractor of atomic lowercase alphanumeric query terms,
+/// filtering generic Research Vault boilerplate (`open`, `source`, `best`, `2026`, ...)
+/// with fallback to all non-trivial terms if a query consists exclusively of stopwords.
+fn extract_meaningful_vault_terms(query: &str) -> Vec<String> {
+    let mut all_terms: Vec<String> = Vec::new();
+    let mut seen_all: BTreeSet<String> = BTreeSet::new();
+    for raw in query.split(|c: char| !c.is_alphanumeric()) {
+        let lower = raw.to_ascii_lowercase();
+        if lower.len() >= 2 && seen_all.insert(lower.clone()) {
+            all_terms.push(lower);
+        }
+    }
+    let meaningful: Vec<String> = all_terms
+        .iter()
+        .filter(|t| !RESEARCH_VAULT_RECALL_STOPWORDS.contains(&t.as_str()))
+        .cloned()
+        .collect();
+    match meaningful.is_empty() {
+        true => all_terms,
+        false => meaningful,
+    }
+}
+
+fn tokenize_vault_corpus(text: &str) -> BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.len() >= 2)
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// Exact or simple English inflection match (`-s`, `-es`, `-ed`, `-ing`), avoiding
+/// false stems like `"engine"` matching `"engineer"`.
+fn vault_token_matches(q: &str, doc_tokens: &BTreeSet<String>) -> bool {
+    if doc_tokens.contains(q) {
+        return true;
+    }
+    if q.len() < 4 {
+        return false;
+    }
+    for suffix in ["s", "es", "ed", "ing"] {
+        if doc_tokens.contains(&format!("{q}{suffix}")) {
+            return true;
+        }
+        if let Some(stem) = q.strip_suffix(suffix)
+            && stem.len() >= 4
+            && doc_tokens.contains(stem)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn compute_vault_lexical_overlap(q_terms: &[String], corpus: &str) -> (usize, usize, f64) {
+    let total = q_terms.len();
+    if total == 0 {
+        return (0, 0, 0.0);
+    }
+    let doc_tokens = tokenize_vault_corpus(corpus);
+    let matched = q_terms
+        .iter()
+        .filter(|t| vault_token_matches(t, &doc_tokens))
+        .count();
+    (matched, total, (matched as f64) / (total as f64))
+}
+
+fn min_lexical_terms_needed(total_terms: usize) -> usize {
+    match total_terms {
+        0 => 0,
+        1 => 1,
+        2..=3 => 2,
+        n => ((n as f64) * RESEARCH_VAULT_RECALL_LONG_LEXICAL_RATIO)
+            .ceil()
+            .max(2.0) as usize,
     }
 }
 
@@ -1032,7 +1126,10 @@ impl SqliteStore {
         let cat_filter = category.map(str::trim).filter(|s| !s.is_empty());
         let now = Utc::now();
 
-        let (fts_ranks, vec_ranks, snippets_by_key) = self.with_conn(|conn| {
+        let q_terms = extract_meaningful_vault_terms(trimmed);
+        let min_lex_needed = min_lexical_terms_needed(q_terms.len());
+
+        let (fts_ranks, vec_ranks, vec_cosines, snippets_by_key) = self.with_conn(|conn| {
             // 1. FTS5 3-tier BM25 retrieval
             let plan = build_fts5_query_plan(trimmed);
             let mut fts_ranks: HashMap<String, usize> = HashMap::new();
@@ -1103,12 +1200,14 @@ impl SqliteStore {
             }
             vec_scored.sort_by(|a, b| b.3.total_cmp(&a.3));
             let mut vec_ranks: HashMap<String, usize> = HashMap::new();
-            for (idx, (dkey, tid, surl, _)) in vec_scored.into_iter().take(cap * 6).enumerate() {
+            let mut vec_cosines: HashMap<String, f32> = HashMap::new();
+            for (idx, (dkey, tid, surl, cos)) in vec_scored.into_iter().take(cap * 6).enumerate() {
                 vec_ranks.insert(dkey.clone(), idx + 1);
+                vec_cosines.insert(dkey.clone(), cos);
                 snippets.entry(dkey).or_insert((tid, surl, String::new()));
             }
 
-            Ok((fts_ranks, vec_ranks, snippets))
+            Ok((fts_ranks, vec_ranks, vec_cosines, snippets))
         })?;
 
         // 3. Fuse FTS5 + TurboQuant via Reciprocal Rank Fusion (RRF) & aggregate by topic / source
@@ -1120,7 +1219,7 @@ impl SqliteStore {
             return Ok(Vec::new());
         }
 
-        let mut topic_rrf: HashMap<String, (f64, String, BTreeSet<String>)> = HashMap::new();
+        let mut topic_rrf: HashMap<String, TopicRrfAccum> = HashMap::new();
         let mut standalone_sources: HashMap<String, (f64, String)> = HashMap::new();
 
         self.with_conn(|conn| {
@@ -1134,6 +1233,7 @@ impl SqliteStore {
                     .map(|&r| RESEARCH_VAULT_RRF_WEIGHT_VEC / (RESEARCH_VAULT_RRF_K + r as f64))
                     .unwrap_or(0.0);
                 let rrf = rrf_fts + rrf_vec;
+                let cos = vec_cosines.get(&key).copied().unwrap_or(0.0);
                 let (tid_opt, surl_opt, excerpt) = snippets_by_key
                     .get(&key)
                     .cloned()
@@ -1141,7 +1241,7 @@ impl SqliteStore {
 
                 match (tid_opt, surl_opt) {
                     (Some(tid), url_opt) => {
-                        accumulate_topic_rrf(&mut topic_rrf, tid, rrf, &excerpt, url_opt);
+                        accumulate_topic_rrf(&mut topic_rrf, tid, rrf, cos, &excerpt, url_opt);
                     }
                     (None, Some(url)) => {
                         // Map staged source chunks to any parent topics linked in `research_topic_sources`.
@@ -1168,6 +1268,7 @@ impl SqliteStore {
                                         &mut topic_rrf,
                                         pid,
                                         rrf,
+                                        cos,
                                         &excerpt,
                                         Some(url.clone()),
                                     );
@@ -1183,14 +1284,20 @@ impl SqliteStore {
 
         let max_rrf = topic_rrf
             .values()
-            .map(|(v, _, _)| *v)
+            .map(|a| a.rrf)
             .chain(standalone_sources.values().map(|(v, _)| *v))
             .fold(0.0001_f64, f64::max);
 
         let mut hits: Vec<ResearchVaultHit> = Vec::new();
 
         self.with_conn(|conn| {
-            for (tid, (rrf, excerpt, mut matched_urls)) in topic_rrf {
+            for (tid, accum) in topic_rrf {
+                let TopicRrfAccum {
+                    rrf,
+                    max_cos,
+                    excerpt,
+                    mut matched_urls,
+                } = accum;
                 let Some(topic) = conn
                     .query_row(
                         "SELECT t.id, t.slug, t.title, t.category, t.volatility, t.summary, t.claims_json, t.tags_json,
@@ -1214,6 +1321,34 @@ impl SqliteStore {
                 {
                     continue;
                 }
+
+                // Relevance gate: require genuine meaningful-term lexical overlap OR strong semantic
+                // cosine similarity so relaxed FTS5 OR / low-cosine noise never cross-contaminates topics.
+                let claims_text: String = topic
+                    .claims
+                    .iter()
+                    .filter(|c| c.status == ResearchClaimStatus::Active)
+                    .take(6)
+                    .map(|c| c.statement.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let corpus = format!(
+                    "{} {} {} {} {} {}",
+                    topic.slug,
+                    topic.title,
+                    topic.tags.join(" "),
+                    topic.summary,
+                    claims_text,
+                    excerpt
+                );
+                let (lex_matched, lex_total, lex_ratio) =
+                    compute_vault_lexical_overlap(&q_terms, &corpus);
+                let lex_ok = lex_total > 0 && lex_matched >= min_lex_needed;
+                let vec_ok = max_cos >= RESEARCH_VAULT_RECALL_MIN_COSINE;
+                if !lex_ok && !vec_ok {
+                    continue;
+                }
+
                 let mut ustmt = conn.prepare(
                     "SELECT s.canonical_url FROM research_topic_sources ts
                      JOIN research_sources s ON s.canonical_url = ts.canonical_url
@@ -1230,11 +1365,19 @@ impl SqliteStore {
                 }
 
                 let rrf_norm = (rrf / max_rrf).clamp(0.0, 1.0);
+                let abs_rel = lex_ratio.max(match vec_ok {
+                    true => f64::from(max_cos),
+                    false => 0.0,
+                });
+                let calibrated_rrf = rrf_norm * (0.30 + 0.70 * abs_rel);
                 let score = compute_research_recall_score(
-                    rrf_norm,
+                    calibrated_rrf,
                     topic.value_score,
                     topic.freshness_score,
                 );
+                if score < RESEARCH_VAULT_RECALL_MIN_SCORE {
+                    continue;
+                }
                 let final_excerpt = match excerpt.is_empty() {
                     true => compact_preview(&topic.summary, RESEARCH_VAULT_EXCERPT_PREVIEW_CHARS),
                     false => excerpt,
@@ -1252,7 +1395,7 @@ impl SqliteStore {
                     matched_excerpt: final_excerpt,
                     matched_urls: matched_urls.into_iter().collect(),
                     score,
-                    rrf_score: rrf_norm,
+                    rrf_score: calibrated_rrf,
                     value_score: topic.value_score,
                     pinned: topic.pinned,
                     claims_count: topic
@@ -1264,7 +1407,8 @@ impl SqliteStore {
                 });
             }
 
-            // Include top standalone staged sources (unassigned to a topic dossier yet) so passive staging pays off immediately.
+            // Include top standalone staged sources ONLY when they pass strict lexical relevance
+            // and the higher standalone score floor (prevents raw cached pages from polluting misses).
             for (url, (rrf, excerpt)) in standalone_sources {
                 let Some(src) = conn
                     .query_row(
@@ -1281,12 +1425,22 @@ impl SqliteStore {
                 else {
                     continue;
                 };
+                let src_corpus = format!("{} {} {}", src.title, src.domain, excerpt);
+                let (lex_matched, lex_total, lex_ratio) =
+                    compute_vault_lexical_overlap(&q_terms, &src_corpus);
+                if lex_total == 0 || lex_matched < min_lex_needed {
+                    continue;
+                }
                 let rrf_norm = (rrf / max_rrf).clamp(0.0, 1.0);
+                let calibrated_rrf = rrf_norm * (0.25 + 0.75 * lex_ratio);
                 let score = compute_research_recall_score(
-                    rrf_norm,
+                    calibrated_rrf,
                     src.value_score,
                     src.freshness_score,
                 ) * RESEARCH_VAULT_STANDALONE_SOURCE_FACTOR;
+                if score < RESEARCH_VAULT_STANDALONE_MIN_SCORE {
+                    continue;
+                }
                 let preview = match excerpt.is_empty() {
                     true => format!("Staged {} source from {}", src.source_tier.as_str(), src.domain),
                     false => excerpt,
@@ -1304,7 +1458,7 @@ impl SqliteStore {
                     matched_excerpt: preview,
                     matched_urls: vec![src.canonical_url],
                     score,
-                    rrf_score: rrf_norm,
+                    rrf_score: calibrated_rrf,
                     value_score: src.value_score,
                     pinned: src.pinned,
                     claims_count: 0,
@@ -1884,6 +2038,126 @@ mod tests {
         let (imp_t, _) = db.import_research_vault_bundle(&bundle, &[]).expect("import");
         assert_eq!(imp_t, 1);
         assert!(db.get_research_topic("hermes-agent", false).expect("reload").is_some());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn research_vault_recall_rejects_unrelated_topics_and_unlinked_noise() {
+        let base = std::env::temp_dir().join(format!("zenko_rv_precision_{}", new_id()));
+        let db = SqliteStore::open(base.join("zenko.db")).expect("open db");
+
+        // Seed two unrelated topics (`hermes-agent` + `nvda-stock`) and an unlinked staged page
+        // mirroring session `01M8V4Y3KTHY6E9XSYVYZTFTGP`.
+        db.upsert_research_topic(
+            &ResearchTopicUpsertInput {
+                slug: Some("hermes-agent".into()),
+                title: "Hermes Agent (Nous Research) — self-improving open-source AI agent".into(),
+                category: Some("ai".into()),
+                volatility: Some(ResearchVolatility::FastMoving),
+                summary: "MIT-licensed Python open-source AI agent that creates skills and searches its own past workflows. Reverse engineer plugins supported.".into(),
+                claims: Vec::new(),
+                tags: vec!["agents".into(), "nous".into()],
+                sources: Vec::new(),
+                pinned: Some(false),
+                trigger: Some("test".into()),
+                delta_summary: None,
+                supersede_claim_ids: Vec::new(),
+            },
+            &[],
+        )
+        .expect("seed hermes");
+
+        db.upsert_research_topic(
+            &ResearchTopicUpsertInput {
+                slug: Some("nvda-stock".into()),
+                title: "NVIDIA (NVDA) stock — valuation & market snapshot".into(),
+                category: Some("finance".into()),
+                volatility: Some(ResearchVolatility::Realtime),
+                summary: "NVDA live snapshot USD 158.35 market cap 3.82T trailing P/E 17.".into(),
+                claims: Vec::new(),
+                tags: vec!["nvda".into(), "stocks".into()],
+                sources: Vec::new(),
+                pinned: Some(false),
+                trigger: Some("test".into()),
+                delta_summary: None,
+                supersede_claim_ids: Vec::new(),
+            },
+            &[],
+        )
+        .expect("seed nvda");
+
+        db.upsert_research_source(
+            &ResearchSourceInput {
+                url: "https://www.geeky-gadgets.com/hermes-agent-open-source/".into(),
+                title: Some("Hermes Agent Open Source Overview".into()),
+                source_tier: None,
+                role: ResearchSourceRole::Reference,
+                pinned: false,
+                etag: None,
+                last_modified: None,
+                content_sha256: None,
+                http_status: Some(200),
+                engine_consensus: Some(1),
+                text_density: Some(0.6),
+                chunks: vec![WebResearchChunkInput {
+                    heading_path: "Intro".into(),
+                    chunk_index: 0,
+                    content: "Open source AI assistant overview from Geeky Gadgets.".into(),
+                }],
+            },
+            &[],
+        )
+        .expect("seed unlinked source");
+
+        // Unrelated query sharing only boilerplate (`open source`) MUST return 0 hits!
+        let miss = db
+            .recall_research_vault("open source search engine", None, 5)
+            .expect("recall miss");
+        assert!(
+            miss.is_empty(),
+            "unrelated topics/sources must not leak into `open source search engine` recall, got: {:?}",
+            miss.iter().map(|h| (&h.slug, h.score)).collect::<Vec<_>>()
+        );
+
+        // Genuine queries against seeded dossiers MUST still recall cleanly!
+        let hermes_hits = db
+            .recall_research_vault("Nous Research Hermes Agent", None, 5)
+            .expect("recall hermes");
+        assert_eq!(hermes_hits.len(), 1);
+        assert_eq!(hermes_hits[0].slug, "hermes-agent");
+
+        let nvda_hits = db
+            .recall_research_vault("NVIDIA NVDA valuation", None, 5)
+            .expect("recall nvda");
+        assert_eq!(nvda_hits.len(), 1);
+        assert_eq!(nvda_hits[0].slug, "nvda-stock");
+
+        // Once the real dossier is saved, `"open source search engine"` recalls ONLY that dossier.
+        db.upsert_research_topic(
+            &ResearchTopicUpsertInput {
+                slug: Some("oss-search-engines".into()),
+                title: "Open-Source Search Engines — Verified Landscape".into(),
+                category: Some("it".into()),
+                volatility: Some(ResearchVolatility::Evolving),
+                summary: "SearXNG, Meilisearch, Typesense, OpenSearch, and Vespa open-source search engines comparison.".into(),
+                claims: Vec::new(),
+                tags: vec!["search-engine".into(), "searxng".into(), "meilisearch".into()],
+                sources: Vec::new(),
+                pinned: Some(false),
+                trigger: Some("test".into()),
+                delta_summary: None,
+                supersede_claim_ids: Vec::new(),
+            },
+            &[],
+        )
+        .expect("seed oss-search-engines");
+
+        let hit = db
+            .recall_research_vault("open source search engine", None, 5)
+            .expect("recall oss");
+        assert_eq!(hit.len(), 1, "expected only oss-search-engines, got: {hit:?}");
+        assert_eq!(hit[0].slug, "oss-search-engines");
 
         let _ = std::fs::remove_dir_all(&base);
     }

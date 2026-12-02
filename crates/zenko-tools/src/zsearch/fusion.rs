@@ -4,8 +4,9 @@
 use crate::web::parse_http_url;
 use std::collections::HashMap;
 use zenko_core::{
-    WebSearchResultItem, ZSEARCH_CONSENSUS_BONUS, ZSEARCH_DEFAULT_SNIPPET_CHARS, ZSEARCH_RRF_K,
-    ZSEARCH_TRACKING_QUERY_PARAMS, sanitize_untrusted_markup, scrub_secrets,
+    WebSearchResultItem, ZSEARCH_CONSENSUS_BONUS, ZSEARCH_DECOY_GUARD_STOPWORDS,
+    ZSEARCH_DEFAULT_SNIPPET_CHARS, ZSEARCH_RRF_K, ZSEARCH_TRACKING_QUERY_PARAMS,
+    sanitize_untrusted_markup, scrub_secrets,
 };
 
 /// One engine's ranked result batch feeding into Weighted RRF.
@@ -119,11 +120,49 @@ struct FusedEntry {
     engine_count: usize,
 }
 
+/// Extracts meaningful lowercase topic tokens used by the `GeneralWeb` anti-bot decoy filter.
+fn extract_decoy_guard_terms(query: &str) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for raw in query.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let lower = raw.to_ascii_lowercase();
+        if lower.len() >= 3 && seen.insert(lower.clone()) {
+            all.push(lower);
+        }
+    }
+    let meaningful: Vec<String> = all
+        .iter()
+        .filter(|t| !ZSEARCH_DECOY_GUARD_STOPWORDS.contains(&t.as_str()))
+        .cloned()
+        .collect();
+    match meaningful.is_empty() {
+        true => all,
+        false => meaningful,
+    }
+}
+
+/// Rejects zero-overlap anti-bot decoy results (e.g. trending `WhatsApp` / `Instagram` / `Snapchat`
+/// pages injected by web search engines) while keeping any result mentioning at least one
+/// meaningful topic token in its title, URL, or snippet.
+fn is_general_web_decoy(engine_id: &str, guard_terms: &[String], item: &WebSearchResultItem) -> bool {
+    if !matches!(engine_id, "bing_web" | "duckduckgo") || guard_terms.is_empty() {
+        return false;
+    }
+    let hay = format!(
+        "{} {} {}",
+        item.title.to_ascii_lowercase(),
+        item.url.to_ascii_lowercase(),
+        item.snippet.to_ascii_lowercase()
+    );
+    !guard_terms.iter().any(|tok| hay.contains(tok.as_str()))
+}
+
 /// Fuses multiple parallel search engine result lists using Weighted Reciprocal Rank Fusion
-/// (`score += weight / (ZSEARCH_RRF_K + rank + 1)`), adds a deterministic multi-engine
-/// consensus bonus when independent engines agree on a URL, enforces domain allow/deny fencing,
-/// sanitizes untrusted prompt-injection markup, and scrubs Vault secrets.
+/// (`score += weight / (ZSEARCH_RRF_K + rank + 1)`), drops zero-overlap `GeneralWeb` anti-bot
+/// decoys, adds a deterministic multi-engine consensus bonus when independent engines agree on
+/// a URL, enforces domain allow/deny fencing, sanitizes untrusted markup, and scrubs Vault secrets.
 pub fn fuse_ranked_results(
+    query: &str,
     batches: Vec<EngineBatch>,
     allowed_domains: &[String],
     blocked_domains: &[String],
@@ -131,12 +170,16 @@ pub fn fuse_ranked_results(
     secrets: &[String],
 ) -> Vec<WebSearchResultItem> {
     let mut merged: HashMap<String, FusedEntry> = HashMap::new();
+    let guard_terms = extract_decoy_guard_terms(query);
 
     for batch in batches {
         let mut seen_in_engine: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut effective_rank = 0usize;
 
         for raw_item in batch.items {
+            if is_general_web_decoy(batch.engine_id, &guard_terms, &raw_item) {
+                continue;
+            }
             if !allowed_domains.is_empty()
                 && !allowed_domains
                     .iter()

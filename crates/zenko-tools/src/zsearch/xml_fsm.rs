@@ -285,23 +285,72 @@ fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Unwraps Bing News RSS redirect wrapper (`https://www.bing.com/news/apiclick.aspx?...&url=...`)
-/// into the direct publisher URL so deduplication & readability extraction work cleanly.
+/// Unwraps Bing News RSS (`bing.com/news/apiclick.aspx?...&url=...`) and Bing Web HTML click
+/// (`bing.com/ck/a?...&u=a1<base64url>`) redirect wrappers into the direct publisher URL so
+/// deduplication & readability extraction work cleanly (zero regex, zero external crates).
 pub fn unwrap_feed_redirect(raw: &str) -> String {
     let trimmed = raw.trim();
-    if let Some((_, query)) = trimmed.split_once('?')
-        && trimmed.to_ascii_lowercase().contains("bing.com/news/apiclick")
-    {
-        for pair in query.split('&') {
-            if let Some(encoded) = pair.strip_prefix("url=") {
-                let decoded = percent_decode_url(encoded);
-                if decoded.starts_with("http://") || decoded.starts_with("https://") {
-                    return decoded;
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some((_, query)) = trimmed.split_once('?') {
+        if lower.contains("bing.com/news/apiclick") {
+            for pair in query.split('&') {
+                if let Some(encoded) = pair.strip_prefix("url=") {
+                    let decoded = percent_decode_url(encoded);
+                    if decoded.starts_with("http://") || decoded.starts_with("https://") {
+                        return decoded;
+                    }
+                }
+            }
+        } else if lower.contains("bing.com/ck/a") {
+            for pair in query.split('&') {
+                if let Some(encoded) = pair.strip_prefix("u=") {
+                    let unescaped = percent_decode_url(encoded);
+                    if let Some(b64) = unescaped.strip_prefix("a1")
+                        && let Some(bytes) = decode_base64_url(b64)
+                        && let Ok(decoded) = String::from_utf8(bytes)
+                        && (decoded.starts_with("http://") || decoded.starts_with("https://"))
+                    {
+                        return decoded;
+                    }
                 }
             }
         }
     }
     trimmed.to_string()
+}
+
+/// Deterministic zero-dependency RFC 4648 base64 / base64url decoder (tolerates missing `=` padding).
+pub fn decode_base64_url(input: &str) -> Option<Vec<u8>> {
+    let mut vals: Vec<u8> = Vec::with_capacity(input.len());
+    for b in input.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\r' | b'\n' | b' ' => continue,
+            _ => return None,
+        };
+        vals.push(v);
+    }
+    let mut out = Vec::with_capacity((vals.len() * 3) / 4);
+    let mut i = 0usize;
+    while i + 1 < vals.len() {
+        let a = vals[i];
+        let b = vals[i + 1];
+        out.push((a << 2) | (b >> 4));
+        if i + 2 < vals.len() {
+            let c = vals[i + 2];
+            out.push((b << 4) | (c >> 2));
+            if i + 3 < vals.len() {
+                let d = vals[i + 3];
+                out.push((c << 6) | d);
+            }
+        }
+        i += 4;
+    }
+    Some(out)
 }
 
 pub fn percent_decode_url(input: &str) -> String {

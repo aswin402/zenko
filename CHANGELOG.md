@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.90] - 2026-12-02
+
+Fixed the real-world research & chat-badge regressions caught in live session testing (`zsearch` anti-bot decoy poisoning, GitHub/HN multi-word query failures, `science` misrouting, RRF engine monopoly, Research Vault off-topic recall leaks, and noisy WebUI vault badges).
+
+### Fixed
+- **Research Vault Recall Precision & Inline `zsearch` Filtering (`crates/zenko-core/src/constants.rs`, `crates/zenko-memory/src/sqlite/research_vault.rs`, `crates/zenko-tools/src/zsearch/mod.rs`):**
+  - Added meaningful-term lexical overlap gating (`RESEARCH_VAULT_RECALL_STOPWORDS`, plural/inflection matching without false stems like `engine` -> `engineer`) and a real TurboQuant semantic cosine floor (`RESEARCH_VAULT_RECALL_MIN_COSINE = 0.48`) to `recall_research_vault`, calibrating RRF scores against actual relevance instead of normalizing weak single-word FTS5 `OR` / low-cosine noise to `1.0`.
+  - Applied strict lexical + score floors (`RESEARCH_VAULT_RECALL_MIN_SCORE = 0.38`, `RESEARCH_VAULT_STANDALONE_MIN_SCORE = 0.56`) and restricted `zsearch`'s inline `recall_vault_inline` banner strictly to curated topic dossiers (`!topic_id.is_empty() && score >= RESEARCH_VAULT_INLINE_MIN_SCORE`), preventing unrelated dossiers (`hermes-agent`, `nvda-stock`) and unlinked `source:<domain>` pages from leaking into unrelated searches.
+- **WebUI Vault Chat Badges (`webui/src/lib/elements.ts`):**
+  - Excluded unlinked `source:<domain>` pseudo-slugs from `extractRecallHitSlugs`.
+  - Updated `extractMemoryAndSkillChips` so speculative `research_vault(action="recall")` search-probe hits are skipped whenever the turn already opens or saves concrete dossiers (`get`/`upsert`/`update`/`patch`/`refresh`), and never fall through to emit raw query strings as vault badges.
+- **Bing Web HTML `b_algo` Parser, `u=a1` Base64url Unwrapper & Anti-Bot Decoy Filter (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-tools/src/zsearch/{xml_fsm,connectors,fusion,mod}.rs`):**
+  - Replaced Bing's decoy-poisoned `format=rss` path in `bing_web` with a deterministic zero-regex Bing Web HTML `<li class="b_algo">` parser (`parse_bing_web_html`) using desktop Chrome headers (`ZSEARCH_WEB_HTML_USER_AGENT`) and zero-dependency base64url decoding (`decode_base64_url`) for `bing.com/ck/a?...&u=a1<b64url>` redirect URLs.
+  - Added a query-aware `GeneralWeb` anti-bot decoy filter in `fuse_ranked_results` rejecting zero-overlap decoy pages (`WhatsApp`, `Instagram`, `Snapchat`) before RRF fusion, and computed `fused_engines` strictly from surviving post-filter results.
+- **GitHub Comparison `OR` Query Builder, Hacker News `optionalWords`, Category Routing & RRF Balance (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-tools/src/zsearch/connectors.rs`):**
+  - Upgraded `GitHubConnector` to drop blind `sort=stars` (using GitHub's native best-match relevance) and added `build_github_search_query` to emit native GitHub `OR` queries for multi-entity comparisons (e.g. `SearXNG OR Meilisearch OR Typesense`, `Elasticsearch OR OpenSearch OR Vespa OR Solr`) instead of truncating to 4 generic words.
+  - Upgraded `HackerNewsConnector` to pass Algolia `optionalWords` on multi-word (3+) natural-language queries so rich HN engineering threads surface instead of returning `0` hits.
+  - Removed generic `"benchmark"` from `Science.signal_terms`, expanded `It.signal_terms` with core open-source/search/infra software terms, prioritized `bing_web` + `github` + `hackernews` at the head of `It.engines`, and tuned `ZSEARCH_RRF_K` (`60 -> 12`) + `ZSEARCH_CONSENSUS_BONUS` (`0.008 -> 0.035`) with balanced weights (`bing_web=1.25`, `github=1.18`, `hackernews=1.12`) so top results interleave cleanly across engines instead of letting one engine monopolize top-6.
+
 ## [0.0.89] - 2026-12-02
 
 Upgraded Zenko's pure-Rust search & fetch stack (**`zsearch`**, **`zsearch_recall`**, **`web_fetch`**) with the strongest capabilities from `mcp-searxng`, `open-websearch`, and `duckduckgo-mcp-server` — expanding zero-key coverage to **23 native engines** (26 total), adding token-bucket rate limiting + `Retry-After` backoff, multi-replica SearXNG failover, `min_score` relevance filtering, live engine health telemetry, and paginated/section-aware `web_fetch` with a direct GitHub raw README fast-path.

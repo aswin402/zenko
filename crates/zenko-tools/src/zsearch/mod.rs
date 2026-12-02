@@ -31,15 +31,15 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    HUB_SUBDIR_ARTIFACTS_RESEARCH, ResearchVaultHit, Result, RiskLevel, SecretVault, TOOL_ZSEARCH,
-    TOOL_ZSEARCH_RECALL, Tool, ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure,
-    ToolOutput, ToolSet, ToolSpec, VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_TAVILY_SEARCH,
-    WEB_SEARCH_MAX_LIMIT, WebResearchBundlePage, WebSearchConfig, WebSearchResponse,
-    ZSEARCH_CATEGORIES, ZSEARCH_CATEGORY_REGISTRY, ZSEARCH_DEFAULT_LIMIT,
-    ZSEARCH_DEFAULT_MAX_CHARS, ZSEARCH_DOCS_CACHE_TTL_SECS, ZSEARCH_ENGINE_REGISTRY,
-    ZSEARCH_ENGINE_TIMEOUT_SECS, ZSEARCH_GENERIC_SIGNAL_WEIGHT, ZSEARCH_GENERIC_TEMPORAL_TERMS,
-    ZSEARCH_HARD_MAX_CHARS, ZSEARCH_MAX_CONCURRENT_ENGINES, ZSEARCH_MAX_LIMIT,
-    ZSEARCH_MAX_PAGE_NUM, ZSEARCH_MAX_READ_TOP, ZSEARCH_MIN_MAX_CHARS,
+    HUB_SUBDIR_ARTIFACTS_RESEARCH, RESEARCH_VAULT_INLINE_MIN_SCORE, ResearchVaultHit, Result,
+    RiskLevel, SecretVault, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL, Tool, ToolAvailabilityContext,
+    ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec,
+    VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_TAVILY_SEARCH, WEB_SEARCH_MAX_LIMIT, WebResearchBundlePage,
+    WebSearchConfig, WebSearchResponse, ZSEARCH_CATEGORIES, ZSEARCH_CATEGORY_REGISTRY,
+    ZSEARCH_DEFAULT_LIMIT, ZSEARCH_DEFAULT_MAX_CHARS, ZSEARCH_DOCS_CACHE_TTL_SECS,
+    ZSEARCH_ENGINE_REGISTRY, ZSEARCH_ENGINE_TIMEOUT_SECS, ZSEARCH_GENERIC_SIGNAL_WEIGHT,
+    ZSEARCH_GENERIC_TEMPORAL_TERMS, ZSEARCH_HARD_MAX_CHARS, ZSEARCH_MAX_CONCURRENT_ENGINES,
+    ZSEARCH_MAX_LIMIT, ZSEARCH_MAX_PAGE_NUM, ZSEARCH_MAX_READ_TOP, ZSEARCH_MIN_MAX_CHARS,
     ZSEARCH_QUERY_CACHE_TTL_SECS, ZSEARCH_RECALL_DEFAULT_LIMIT, ZSEARCH_RECALL_MAX_LIMIT,
     ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, ZSEARCH_SPECIFIC_SIGNAL_WEIGHT,
     ZSEARCH_VAULT_INLINE_MAX_HITS, ZSearchCategory, ZenkoError, compact_preview,
@@ -121,7 +121,8 @@ impl ZSearchEngine {
     }
 
     /// Queries Zenko's permanent Research Vault (FTS5 + vector hybrid) so `zsearch` automatically
-    /// surfaces verified local dossiers alongside live web results (local-first recall).
+    /// surfaces verified curated dossiers alongside live web results (local-first recall),
+    /// excluding unlinked raw cached-URL `source:<domain>` pages and weak noise hits.
     pub fn recall_vault_inline(&self, query: &str) -> Vec<ResearchVaultHit> {
         self.store
             .as_ref()
@@ -130,6 +131,9 @@ impl ZSearchEngine {
                     .ok()
             })
             .unwrap_or_default()
+            .into_iter()
+            .filter(|h| !h.topic_id.is_empty() && h.score >= RESEARCH_VAULT_INLINE_MIN_SCORE)
+            .collect()
     }
 
     pub async fn execute_search(
@@ -355,6 +359,7 @@ impl ZSearchEngine {
 
             let secrets = self.vault.all_values();
             let mut fused = fuse_ranked_results(
+                &req.query,
                 batches,
                 &req.allowed_domains,
                 &req.blocked_domains,
@@ -374,7 +379,16 @@ impl ZSearchEngine {
                     .filter(|s| !s.trim().is_empty())
                     .collect()
             };
-            fused_engines.sort();
+            let surviving_engines: BTreeSet<String> = fused
+                .iter()
+                .flat_map(|item| item.engines.iter().cloned())
+                .collect();
+            if !surviving_engines.is_empty() {
+                fused_engines = surviving_engines.into_iter().collect();
+            } else {
+                fused_engines.sort();
+                fused_engines.dedup();
+            }
             attempted.sort();
 
             let provider_label = match fused_engines.len() {
@@ -651,7 +665,7 @@ impl Tool for ZSearchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_ZSEARCH.into(),
-            description: "Native parallel metasearch + Readability & PDF reader with Weighted RRF, token-bucket rate limiting + Retry-After backoff, automatic local Research Vault recall, and SQLite FTS5 caching. Zero-key fan-out across 23 engines (Bing Web RSS, DuckDuckGo + Instant Answers/Infoboxes, Wikipedia, Wikidata, GitHub, GitLab, Docker Hub, MDN, crates.io, PyPI, npm, StackOverflow, arXiv, OpenAlex, HuggingFace Papers, Semantic Scholar, CrossRef, PubMed, HN, Google/Bing News RSS, Yahoo Finance; plus optional multi-replica SearXNG/Brave/Tavily). Set `read_top=2..3` to concurrently read HTML/PDFs and pack BM25 excerpts in one call.".into(),
+            description: "Native parallel metasearch + Readability & PDF reader with Weighted RRF, anti-bot decoy filtering, token-bucket rate limiting + Retry-After backoff, automatic local Research Vault recall, and SQLite FTS5 caching. Zero-key fan-out across 23 engines (Bing Web HTML, DuckDuckGo + Instant Answers/Infoboxes, Wikipedia, Wikidata, GitHub, GitLab, Docker Hub, MDN, crates.io, PyPI, npm, StackOverflow, arXiv, OpenAlex, HuggingFace Papers, Semantic Scholar, CrossRef, PubMed, HN, Google/Bing News RSS, Yahoo Finance; plus optional multi-replica SearXNG/Brave/Tavily). Set `read_top=2..3` to concurrently read HTML/PDFs and pack BM25 excerpts in one call.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -1406,6 +1420,7 @@ mod tests {
             )],
         };
         let fused = fuse_ranked_results(
+            "tokio async runtime rust",
             vec![b1, b2],
             &[],
             &[],
@@ -1465,6 +1480,82 @@ mod tests {
         assert_eq!(
             infer_category_from_query("history of tea"),
             ZSearchCategory::General
+        );
+        assert_eq!(
+            infer_category_from_query(
+                "open source search engines 2025 benchmark Elasticsearch OpenSearch Vespa Solr comparison"
+            ),
+            ZSearchCategory::It
+        );
+        assert_eq!(
+            infer_category_from_query(
+                "best self-hosted open source search engine 2025 comparison SearXNG Meilisearch Typesense"
+            ),
+            ZSearchCategory::It
+        );
+    }
+
+    #[test]
+    fn v090_bing_html_parser_decoy_guard_and_github_query_builder() {
+        let bing_html = r#"<ol id="b_results">
+            <li class="b_algo" data-id="1">
+                <link rel="stylesheet" href="https://r.bing.com/x.css"/>
+                <h2><a href="https://www.bing.com/ck/a?!&amp;&amp;u=a1aHR0cHM6Ly93d3cubWVpbGlzZWFyY2guY29tL2Jsb2cvbWVpbGlzZWFyY2gtdnMtdHlwZXNlbnNl&amp;ntb=1"><strong>Meilisearch</strong> vs <strong>Typesense</strong></a></h2>
+                <div class="b_caption"><p class="b_lineclamp2">Compare Meilisearch and Typesense open-source search engines.</p></div>
+            </li>
+            <li class="b_algo" data-id="2">
+                <h2><a href="https://web.whatsapp.com/">WhatsApp Web</a></h2>
+                <div class="b_caption"><p>Log in to WhatsApp Web for simple private messaging.</p></div>
+            </li>
+        </ol>"#;
+        let parsed = crate::zsearch::connectors::parse_bing_web_html(bing_html, 5);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed[0].url,
+            "https://www.meilisearch.com/blog/meilisearch-vs-typesense"
+        );
+        assert_eq!(parsed[0].title, "Meilisearch vs Typesense");
+        assert!(parsed[0].snippet.contains("Compare Meilisearch"));
+
+        // Decoy guard must reject zero-overlap WhatsApp Web decoy while preserving Meilisearch!
+        let fused = fuse_ranked_results(
+            "best self-hosted open source search engine 2025 comparison SearXNG Meilisearch Typesense",
+            vec![EngineBatch {
+                engine_id: "bing_web",
+                weight: 1.15,
+                items: parsed,
+            }],
+            &[],
+            &[],
+            5,
+            &[],
+        );
+        assert_eq!(fused.len(), 1);
+        assert_eq!(
+            fused[0].url,
+            "https://www.meilisearch.com/blog/meilisearch-vs-typesense"
+        );
+
+        // GitHub query builder uses native `OR` for multi-entity comparisons and clean terms for normal queries.
+        assert_eq!(
+            crate::zsearch::connectors::build_github_search_query(
+                "best self-hosted open source search engine 2025 comparison SearXNG Meilisearch Typesense"
+            ),
+            "SearXNG OR Meilisearch OR Typesense"
+        );
+        assert_eq!(
+            crate::zsearch::connectors::build_github_search_query(
+                "open source search engines 2025 benchmark Elasticsearch OpenSearch Vespa Solr comparison"
+            ),
+            "Elasticsearch OR OpenSearch OR Vespa OR Solr"
+        );
+        assert_eq!(
+            crate::zsearch::connectors::build_github_search_query("open source search engine"),
+            "open source search engine"
+        );
+        assert_eq!(
+            crate::zsearch::connectors::build_github_search_query("org:tokio-rs tokio"),
+            "org:tokio-rs tokio"
         );
     }
 
@@ -1930,6 +2021,86 @@ mod tests {
             cached_sec.content
         );
         println!("[LIVE web_fetch GitHub README] outline + 0ms cached section verified!");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live internet access"]
+    async fn live_v090_session_regression_queries() {
+        let base = std::env::temp_dir().join(format!("zenko_v090_live_{}", zenko_core::new_id()));
+        std::fs::create_dir_all(&base).expect("mkdir");
+        let cfg = Arc::new(RwLock::new(WebSearchConfig::default()));
+        let vault = Arc::new(SecretVault::open(
+            base.join("vault.enc"),
+            base.join("vault.key"),
+        ));
+        let engine = Arc::new(ZSearchEngine::new(Client::new(), cfg, vault, None));
+        let cancel = CancellationToken::new();
+
+        for (q, must_match_any) in [
+            (
+                "best self-hosted open source search engine 2025 comparison SearXNG Meilisearch Typesense",
+                &["meilisearch", "typesense", "searxng"][..],
+            ),
+            (
+                "open source search engines 2025 benchmark Elasticsearch OpenSearch Vespa Solr comparison",
+                &["elasticsearch", "opensearch", "vespa", "solr"][..],
+            ),
+            (
+                "4get LibreY Right Dao SearXNG alternative instance list",
+                &["searxng", "4get", "librey", "searx"][..],
+            ),
+        ] {
+            let resp = engine
+                .execute_search(
+                    ZSearchRequest {
+                        query: q.into(),
+                        category: ZSearchCategory::Auto,
+                        limit: 8,
+                        recency: None,
+                        pageno: 1,
+                        language: None,
+                        safesearch: None,
+                        allowed_domains: Vec::new(),
+                        blocked_domains: Vec::new(),
+                        explicit_engines: Vec::new(),
+                        provider_override: None,
+                        read_top: 0,
+                        max_chars: 6000,
+                        fresh: true,
+                        min_score: None,
+                    },
+                    cancel.clone(),
+                )
+                .await
+                .expect("live v090 zsearch");
+            println!(
+                "[LIVE v090] cat={} engines={:?} results={} elapsed={}ms",
+                resp.category,
+                resp.fused_engines,
+                resp.results.len(),
+                resp.elapsed_ms
+            );
+            for (i, r) in resp.results.iter().take(5).enumerate() {
+                println!("  {}. [{}]({}) ({:?})", i + 1, r.title, r.url, r.engines);
+            }
+            assert!(!resp.results.is_empty(), "empty results for `{q}`");
+            let hay = resp
+                .results
+                .iter()
+                .take(5)
+                .map(|r| format!("{} {} {}", r.title, r.url, r.snippet).to_ascii_lowercase())
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                must_match_any.iter().any(|k| hay.contains(k)),
+                "top-5 results for `{q}` missed expected keywords {must_match_any:?}"
+            );
+            assert!(
+                !hay.contains("whatsapp") && !hay.contains("snapchat") && !hay.contains("instagram"),
+                "anti-bot decoy leaked into top-5 for `{q}`"
+            );
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 }
