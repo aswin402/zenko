@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.96] - 2026-12-03
+
+Added zero-browser, zero-key social post/thread fast-paths and full-DOM `detailed` Markdown extraction directly inside Zenko's existing `web_fetch` and `zsearch` tools (synthesized from `supermemoryai/markdowner` without adding redundant tools or CLI bloat; 100% pure Rust, zero hardcoding, zero regex, zero `.unwrap()` in production paths).
+
+### Added
+- **Zero-Browser X/Twitter & Bluesky Thread Fast-Path (`crates/zenko-tools/src/social_fastpath.rs`, `crates/zenko-core/src/constants.rs`):**
+  - **`x.com` / `twitter.com` status URLs**: Extracts full posts, Note Tweets, X Articles, quoted posts, polls, media alt-text, and engagement metrics (`♥ · ↻ · 💬 · 🔖 · 👁`) via FxTwitter JSON with an automatic fallback to Twitter's CDN Syndication API powered by a pure mathematical base-36 `PI` token algorithm (`compute_x_syndication_token`, zero hardcoded static token).
+  - **`bsky.app` post URLs**: Resolves handle-to-DID (`com.atproto.identity.resolveHandle`) and fetches chronological parent thread context, focal post embeds/quotes/alt-text, and top replies (`app.bsky.feed.getPostThread`) at 0 MB browser RAM.
+  - Wired into **both** `web_fetch` (with unified `fast_path_label` caching and `[x/twitter fast-path]` / `[bluesky fast-path]` receipts) and `zsearch` `extract.rs` (`read_top > 0` now extracts full Bluesky and X threads directly into SQLite FTS5 without hitting JS walls or launching `zenko-webkit`).
+- **Full-DOM `detailed` Mode on `web_fetch` (`crates/zenko-tools/src/web.rs`):**
+  - Added optional `detailed: bool` (default `false`) converting the full cleaned HTML DOM to Markdown (skipping only `<script>/<style>/<noscript>/<svg>/<template>`) without Readability main-article cropping, preserving sidebars, pricing tables, and navigation when needed.
+
 ## [0.0.95] - 2026-12-02
 
 Real-world live audit & algorithmic hardening across `zsearch`, `zcrawl`, `web_fetch`, `research_vault`, and `zbrowser` / `zenko-webkit` — zero hardcoding, zero regex, zero `if/else` ladders, all constants centralized in `zenko-core`.

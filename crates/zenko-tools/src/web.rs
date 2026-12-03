@@ -2,9 +2,10 @@
 //! RFC-compliant IP range filtering — zero regex, zero unbounded RAM reads.
 
 use crate::html_md::{
-    html_to_plain_text, html_to_readable_markdown, markdown_with_citations, prune_to_fit_markdown,
-    should_parse_as_html,
+    html_to_markdown, html_to_plain_text, html_to_readable_markdown, markdown_with_citations,
+    prune_to_fit_markdown, should_parse_as_html,
 };
+use crate::social_fastpath::try_fetch_social_fastpath;
 use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -80,7 +81,7 @@ struct CachedFetchEntry {
     content_type: Option<String>,
     body: String,
     byte_capped: bool,
-    github_raw_readme: bool,
+    fast_path_label: Option<&'static str>,
     fetched_at: Instant,
 }
 
@@ -336,7 +337,7 @@ impl Tool for WebFetchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_WEB_FETCH.into(),
-            description: "Fetch a public HTTP/HTTPS URL safely (SSRF-protected, streaming byte-bounded, 15-min LRU cache, automatic GitHub raw README fast-path & SPA fallback) and return structured Markdown (default), plain text, or raw body. Supports `headings_only`, `section`, and `start_char` pagination over cached pages at 0ms.".into(),
+            description: "Fetch a public HTTP/HTTPS URL safely (SSRF-protected, streaming byte-bounded, 15-min LRU cache, zero-browser fast-paths for GitHub raw READMEs, X/Twitter posts & Bluesky threads, plus SPA fallback) and return structured Markdown (default), plain text, or raw body. Supports `detailed` full-DOM Markdown, `fit_markdown`, `citations`, `headings_only`, `section`, and `start_char` pagination over cached pages at 0ms.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -369,6 +370,10 @@ impl Tool for WebFetchTool {
                     "fit_markdown": {
                         "type": "boolean",
                         "description": "Apply Crawl4AI-style block density pruning to strip boilerplate nav/footer noise in markdown mode (default false)"
+                    },
+                    "detailed": {
+                        "type": "boolean",
+                        "description": "Convert the full cleaned HTML DOM to Markdown (skipping only scripts/styles/svg) instead of Readability main-article cropping, preserving sidebars/tables/navigation (default false)"
                     },
                     "citations": {
                         "type": "boolean",
@@ -431,6 +436,10 @@ impl Tool for WebFetchTool {
             .get("fit_markdown")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let detailed = args
+            .get("detailed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let citations = args
             .get("citations")
             .and_then(Value::as_bool)
@@ -440,12 +449,15 @@ impl Tool for WebFetchTool {
         {
             Some(hit) => (hit, true),
             None => {
-                // Fast-path: `https://github.com/<owner>/<repo>` -> raw Markdown README (~150ms, zero HTML chrome).
-                let gh_fast = match format != WebFetchFormat::Raw {
-                    true => self.try_fetch_github_readme(initial_url, cancel.clone()).await,
+                // Zero-browser fast-paths: GitHub raw README -> X/Twitter & Bluesky threads (~200ms, 0 MB browser RAM).
+                let fast_entry = match format != WebFetchFormat::Raw {
+                    true => match self.try_fetch_github_readme(initial_url, cancel.clone()).await {
+                        Some(gh) => Some(gh),
+                        None => self.try_fetch_social_post(initial_url, cancel.clone()).await,
+                    },
                     false => None,
                 };
-                match gh_fast {
+                match fast_entry {
                     Some(fresh) => {
                         self.cache_put(fresh.clone());
                         (fresh, false)
@@ -470,7 +482,7 @@ impl Tool for WebFetchTool {
                             content_type,
                             body,
                             byte_capped,
-                            github_raw_readme: false,
+                            fast_path_label: None,
                             fetched_at: Instant::now(),
                         };
                         if status.is_success() && !is_soft_block {
@@ -488,12 +500,13 @@ impl Tool for WebFetchTool {
             &entry.body,
             format,
             fit_markdown,
+            detailed,
             citations,
         );
         let mut spa_rendered = false;
         if format != WebFetchFormat::Raw
             && entry.status_code < 400
-            && !entry.github_raw_readme
+            && entry.fast_path_label.is_none()
             && should_parse_as_html(entry.content_type.as_deref(), &entry.body)
             && crate::zsearch::extract::looks_like_empty_spa_shell(&entry.body, &formatted)
             && let Some(ref br) = self.browser
@@ -532,8 +545,12 @@ impl Tool for WebFetchTool {
             true => " [cached]",
             false => "",
         };
-        let gh_note = match entry.github_raw_readme {
-            true => " [github raw README]",
+        let fast_note = match entry.fast_path_label {
+            Some(lbl) => format!(" [{lbl}]"),
+            None => String::new(),
+        };
+        let detailed_note = match detailed && format == WebFetchFormat::Markdown {
+            true => " [detailed]",
             false => "",
         };
         let spa_note = match spa_rendered {
@@ -543,13 +560,14 @@ impl Tool for WebFetchTool {
 
         let soft_blocked = entry.status_code < 400
             && !spa_rendered
+            && entry.fast_path_label.is_none()
             && looks_like_soft_block_page(&final_text);
         let block_note = match soft_blocked {
             true => " [blocked/challenge page]",
             false => "",
         };
         let rendered = format!(
-            "HTTP {} — {} ({}){cache_note}{gh_note}{cap_note}{spa_note}{block_note}\n\n{final_text}",
+            "HTTP {} — {} ({}){cache_note}{fast_note}{detailed_note}{cap_note}{spa_note}{block_note}\n\n{final_text}",
             entry.status_code,
             entry.final_url,
             format.as_str()
@@ -580,6 +598,7 @@ fn format_fetched_body(
     body: &str,
     format: WebFetchFormat,
     fit_markdown: bool,
+    detailed: bool,
     citations: bool,
 ) -> String {
     match format {
@@ -587,12 +606,12 @@ fn format_fetched_body(
         WebFetchFormat::Markdown => match should_parse_as_html(content_type, body) {
             true => {
                 let parsed = parse_http_url(final_url).ok();
-                let mut md = html_to_readable_markdown(
-                    body,
-                    parsed.as_ref().map(|p| p.origin.as_str()),
-                    parsed.as_ref().map(|p| p.base_dir.as_str()),
-                )
-                .1;
+                let origin = parsed.as_ref().map(|p| p.origin.as_str());
+                let base_dir = parsed.as_ref().map(|p| p.base_dir.as_str());
+                let mut md = match detailed {
+                    true => html_to_markdown(body, origin, base_dir),
+                    false => html_to_readable_markdown(body, origin, base_dir).1,
+                };
                 if fit_markdown {
                     md = prune_to_fit_markdown(&md, ZCRAWL_DEFAULT_FIT_THRESHOLD);
                 }
@@ -611,6 +630,25 @@ fn format_fetched_body(
 }
 
 impl WebFetchTool {
+    async fn try_fetch_social_post(
+        &self,
+        initial_url: &str,
+        cancel: CancellationToken,
+    ) -> Option<CachedFetchEntry> {
+        let client = self.client.as_ref()?;
+        let doc = try_fetch_social_fastpath(client, initial_url, &cancel).await?;
+        Some(CachedFetchEntry {
+            request_url: initial_url.to_string(),
+            final_url: doc.source_url,
+            status_code: 200,
+            content_type: Some("text/markdown; charset=utf-8".into()),
+            body: doc.markdown,
+            byte_capped: false,
+            fast_path_label: Some(doc.label),
+            fetched_at: Instant::now(),
+        })
+    }
+
     async fn try_fetch_github_readme(
         &self,
         initial_url: &str,
@@ -638,7 +676,7 @@ impl WebFetchTool {
                         content_type: Some("text/markdown; charset=utf-8".into()),
                         body,
                         byte_capped,
-                        github_raw_readme: true,
+                        fast_path_label: Some("github raw README"),
                         fetched_at: Instant::now(),
                     });
                 }
@@ -925,7 +963,7 @@ mod tests {
 
     #[test]
     fn html_state_machine_converts_markdown_and_plain_text_and_caches() {
-        let html = "<html><style>body{color:red}</style><script>alert(1)</script><h1>Zenko</h1><p>Fast <a href=\"/docs\">Rust</a></p></html>";
+        let html = "<html><style>body{color:red}</style><script>alert(1)</script><nav><a href=\"/pricing\">Pricing</a></nav><main><h1>Zenko</h1><p>Fast <a href=\"/docs\">Rust</a></p></main></html>";
         let md = format_fetched_body(
             "https://zenko.dev/index.html",
             Some("text/html; charset=utf-8"),
@@ -933,16 +971,33 @@ mod tests {
             WebFetchFormat::Markdown,
             false,
             false,
+            false,
         );
         assert!(md.contains("# Zenko"), "md={md}");
         assert!(md.contains("[Rust](https://zenko.dev/docs)"), "md={md}");
         assert!(!md.contains("alert(1)"));
+
+        let detailed_md = format_fetched_body(
+            "https://zenko.dev/index.html",
+            Some("text/html; charset=utf-8"),
+            html,
+            WebFetchFormat::Markdown,
+            false,
+            true,
+            false,
+        );
+        assert!(
+            detailed_md.contains("[Pricing](https://zenko.dev/pricing)")
+                && detailed_md.contains("# Zenko"),
+            "detailed_md={detailed_md}"
+        );
 
         let txt = format_fetched_body(
             "https://zenko.dev/index.html",
             Some("text/html"),
             html,
             WebFetchFormat::Text,
+            false,
             false,
             false,
         );
@@ -956,7 +1011,7 @@ mod tests {
             content_type: Some("text/plain".into()),
             body: "hello".into(),
             byte_capped: false,
-            github_raw_readme: false,
+            fast_path_label: None,
             fetched_at: Instant::now(),
         });
         assert_eq!(

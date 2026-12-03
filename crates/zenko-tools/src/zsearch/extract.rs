@@ -2,6 +2,7 @@
 //! and BM25 token-budget excerpt packing for `zsearch` (zero regex, SSRF-hardened).
 
 use crate::html_md::{html_to_readable_markdown, should_parse_as_html};
+use crate::social_fastpath::try_fetch_social_fastpath;
 use crate::web::{parse_http_url, verify_url_safe};
 use crate::zcrawl::structured::{extract_structured_data, format_structured_markdown};
 use crate::zsearch::fusion::{canonicalize_search_url, url_host_matches_domain};
@@ -169,7 +170,26 @@ async fn extract_single_page(
         });
     }
 
-    // 3. Fast-path: YouTube watch/short URL -> fetch page & extract caption track if available
+    // 3. Fast-path: X/Twitter status & Bluesky post/thread URLs -> zero-browser structured Markdown
+    if let Some(social) = try_fetch_social_fastpath(client, url, cancel).await {
+        let raw_title = match social.title.trim().is_empty() {
+            true => fallback_title.trim().to_string(),
+            false => social.title,
+        };
+        let title = scrub_secrets(&sanitize_untrusted_markup(&raw_title), secrets);
+        let sanitized = scrub_secrets(&sanitize_untrusted_markup(&social.markdown), secrets);
+        let chunks = chunk_markdown_by_headers(&title, &sanitized, ZSEARCH_CHUNK_MAX_CHARS);
+        persist_page_chunks(store, url, &canonical, &title, category, &chunks);
+        return Ok(ExtractedPage {
+            url: url.to_string(),
+            canonical_url: canonical,
+            title,
+            chunks,
+            from_cache: false,
+        });
+    }
+
+    // 4. Fast-path: YouTube watch/short URL -> fetch page & extract caption track if available
     if let Some(video_id) = parse_youtube_video_id(url)
         && let Some((yt_title, transcript)) = fetch_youtube_captions(client, &video_id, cancel).await
     {

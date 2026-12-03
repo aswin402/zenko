@@ -468,8 +468,29 @@ pub const ZSEARCH_BLUESKY_SEARCH_URL: &str =
     "https://api.bsky.app/xrpc/app.bsky.feed.searchPosts";
 pub const ZSEARCH_BLUESKY_PUBLIC_SEARCH_URL: &str =
     "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts";
+pub const ZSEARCH_BLUESKY_RESOLVE_HANDLE_URL: &str =
+    "https://api.bsky.app/xrpc/com.atproto.identity.resolveHandle";
+pub const ZSEARCH_BLUESKY_THREAD_URL: &str =
+    "https://api.bsky.app/xrpc/app.bsky.feed.getPostThread";
 pub const ZSEARCH_BLUESKY_POST_BASE: &str = "https://bsky.app/profile";
 pub const ZSEARCH_BLUESKY_DOMAIN: &str = "bsky.app";
+pub const ZSEARCH_BLUESKY_THREAD_DEPTH: usize = 4;
+pub const ZSEARCH_BLUESKY_THREAD_MAX_REPLIES: usize = 8;
+pub const ZSEARCH_X_HOSTS: &[&str] = &[
+    "x.com",
+    "twitter.com",
+    "mobile.twitter.com",
+    "mobile.x.com",
+    "fxtwitter.com",
+    "vxtwitter.com",
+    "fixupx.com",
+];
+pub const ZSEARCH_X_FXTWITTER_API_BASE: &str = "https://api.fxtwitter.com/status/";
+pub const ZSEARCH_X_SYNDICATION_URL: &str = "https://cdn.syndication.twimg.com/tweet-result";
+pub const ZSEARCH_X_SYNDICATION_DIVISOR: f64 = 1e15;
+pub const ZSEARCH_X_SYNDICATION_FRAC_DIGITS: usize = 10;
+pub const ZSEARCH_SOCIAL_FASTPATH_TIMEOUT_SECS: u64 = 7;
+pub const ZSEARCH_SOCIAL_FASTPATH_MAX_BYTES: usize = 256 * 1024;
 pub const ZSEARCH_POLYMARKET_SEARCH_URL: &str = "https://gamma-api.polymarket.com/public-search";
 pub const ZSEARCH_POLYMARKET_EVENT_BASE: &str = "https://polymarket.com/event/";
 pub const ZSEARCH_YOUTUBE_SEARCH_URL: &str = "https://www.youtube.com/results";

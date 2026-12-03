@@ -29,6 +29,7 @@ pub mod sandbox;
 pub mod search;
 pub mod service_brief;
 pub mod shell;
+pub mod social_fastpath;
 pub mod struct_code;
 pub mod trigram;
 pub mod web;
