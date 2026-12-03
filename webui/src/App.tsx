@@ -165,6 +165,7 @@ export default function App() {
   const [queuedPrompts, setQueuedPrompts] = useState<QueuedPrompt[]>([])
   const [sessionTasks, setSessionTasks] = useState<SessionTask[]>([])
   const [sessionCheckpoints, setSessionCheckpoints] = useState<WorkspaceCheckpoint[]>([])
+  const [skillVersion, setSkillVersion] = useState(0)
   const [logCategories, setLogCategories] = useState<LogCategoryMeta[]>([])
   const [logCounts, setLogCounts] = useState<Record<string, number>>({})
   const [logsDir, setLogsDir] = useState<string>('')
@@ -647,6 +648,9 @@ export default function App() {
         if (Array.isArray(ev.servers)) {
           setMcpServers(ev.servers)
         }
+      },
+      skill_updated: () => {
+        setSkillVersion((v) => v + 1)
       },
       log: (ev) => {
         pendingLogs.push(ev)
@@ -1178,6 +1182,8 @@ export default function App() {
               siblings={siblings}
               checkpoints={sessionCheckpoints}
               sessionTasks={sessionTasks}
+              skillVersion={skillVersion}
+              onSkillNotify={(message, tone) => toast(message, tone)}
               pendingApprovals={pendingApprovals}
               pendingClarifications={pendingClarifications}
               liveOrchestrator={liveOrchestrator}

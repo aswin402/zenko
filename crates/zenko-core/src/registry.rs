@@ -1674,31 +1674,6 @@ enabled: true\n\
 - Write concise, concrete, pure-ASCII procedural rules citing exact Zenko tools; save/update via `invoke_tool(tool=\"skill_manage\", ...)` and verify trigger clarity and size discipline before finalizing.\n",
     },
     DefaultSkillTemplate {
-        filename: "design-taste-frontend.md",
-        content: "---\n\
-name: Design Taste Frontend Engineering\n\
-description: Anti-slop UI design discipline for frontend, dashboard, landing page, CSS, React, and WebUI tasks with explicit Design Read, 3 calibrated taste dials, 60/30/10 color restraint, and zbrowser visual pre-flight verification.\n\
-enabled: true\n\
----\n\n\
-- DESIGN READ FIRST: Before writing markup or CSS, state a 1-line design read naming page type, audience, visual family (editorial, brutalist, technical cockpit, quiet minimal), and target design system.\n\
-- CALIBRATE 3 TASTE DIALS (1-10) to match the brief: `DESIGN_VARIANCE` (1-3 symmetric grids, 4-7 offset split layouts, 8-10 asymmetric editorial grids), `MOTION_INTENSITY` (1-3 subtle hover/focus, 4-7 scroll/state choreography, 8-10 physics transitions), and `VISUAL_DENSITY` (1-3 airy gallery, 4-7 daily app, 8-10 compact metric cockpit with 1px rules and tabular monospace).\n\
-- ANTI-SLOP CONSTRAINTS: Reject generic AI templates (centered hero over purple gradient, monotonous identical 3-card feature rows, decorative rainbow status dots, weak heading-to-body scale contrast). Strictly enforce a 60% dominant background / 30% neutral surface + text / 10% single accent palette inherited from theme tokens.\n\
-- PRE-FLIGHT BROWSER VERIFICATION: Launch the dev server and inspect the live UI with `zbrowser`: check `console(level=\"error\")` for zero runtime errors, run `inspect(audit=true)` to catch horizontal overflow, clipped text, overlapping interactive controls, broken images, and WCAG AA contrast failures, verify responsive viewports via `emulate(device=\"desktop\"|\"mobile\")`, and run `diff(visual=true)` pixel-diff checks before shipping.\n",
-    },
-    DefaultSkillTemplate {
-        filename: "zbrowser-automation.md",
-        content: "---\n\
-name: ZBrowser Automation & Web Verification\n\
-description: Token-efficient web automation, SPA scraping, form filling, QA testing, API mocking, emulation, iframe control, HAR traces, visual pixel-diff, and human login handoff workflows using zsearch, zcrawl, and zbrowser.\n\
-enabled: true\n\
----\n\n\
-- RIGHT-TOOL LADDER: Use `zsearch` for discovery, `zcrawl` for multi-page site indexing/structured data, and `zbrowser` for live JS apps, interactive flows, downloads, PDFs, or visual verification.\n\
-- SNAPSHOT-ACT-VERIFY LOOP: Prefer `zbrowser(action=\"page_agent\", page_agent_op=\"observe\")` for one unified dehydrated semantic page tree (indexed targets including `cursor:pointer` React/Vue widgets, hit-test modal occlusion pruning, `*[N]` newly appeared elements, scrollable container refs + pixel distances, `<select>` options, active video/audio + ad/skip state), `zbrowser(action=\"tree\", axtree=true)` (whose `[axN]` refs are directly clickable via `click(ref=\"axN\")`), or `tree(diff=true, query=...)` for stable `@eN` refs. Batch multi-field inputs with `fill_form` or multi-step UI sequences with `page_agent(page_agent_op=\"act\", steps=[...])`; use `scroll(direction=\"left\"|\"right\"|\"down\"|\"up\", ref=\"@eN\")` for horizontal/vertical inner panes, `select` for native `<select>` and ARIA `combobox`/`listbox` menus, and `page_agent_op=\"pause\"|\"resume\"` for human takeover.\n\
-- INTERACTION, CURSOR, WAITS & DEBUG: `click(ref=...)`, `move_cursor`, `hover`, `drag_drop`, and `press_key(key=\"Enter\", ref=\"@eN\")` glide the live Bibata cursor and dispatch trusted OS-level pointer/key events across Zenko Browser (WebKit2GTK), Firefox BiDi, and Chromium CDP. `navigate`, `tree`, and `click` automatically include a 1-line `Media[video]: ... [AD_SHOWING] [SKIP_AVAILABLE: @eN]` status line whenever audio/video or skippable ads are present, so click any Skip button first instead of polling with `eval_js`. For timed delays, ALWAYS use `zbrowser(action=\"wait_for\", wait_ms=3000)` -- NEVER run `shell_exec(\"sleep ...\")`. Use `devtools(devtools_op=\"open\"|\"close\")` to toggle native browser DevTools, `inspect(ref=\"@eN\")` / `inspect(audit=true)` for geometry and WCAG checks, `frame(frame_op=\"list\"|\"select\"|\"main\")` for iframes, `screenshot` (attaches visual state + PNG), and `scroll(virtual_scroll=true, steps=6)` for infinite feeds.\n\
-- EMULATION, ISOLATION, STATE & TRACES: Use `emulate(device=\"mobile\"|\"tablet\"|\"desktop\", timezone=..., color_scheme=...)` for responsive/locale QA; pass `isolated=true` on `navigate` for clean BrowserContext Spaces; persist test sessions via `state(state_op=\"save\"|\"load\")`; mock APIs with `route(route_op=\"mock\"|\"block\")`; export HAR 1.2 traces via `network(export_name=...)`; verify visual regressions with `diff(visual=true, diff_op=\"baseline\"|\"compare\")`.\n\
-- HUMAN-IN-THE-LOOP SAFETY: Never attempt to bypass CAPTCHAs or anti-bot walls. Switch to a visible window (`zbrowser(action=\"show\")`) and call `ask_user` so the human completes authentication or verification.\n",
-    },
-    DefaultSkillTemplate {
         filename: "zcrawl-scraping.md",
         content: "---\n\
 name: ZCrawl Adaptive Scraping & Structured Extraction\n\

@@ -1237,7 +1237,7 @@ async fn execute_mcp_tool(
             }
             let mgr = SnapshotManager::new(cfg.resolved_data_dir(), cfg.resolved_workspace_dir())
                 .with_hub_dir(cfg.resolved_hub_dir());
-            Ok(serde_json::to_value(mgr.list_skills()?)?)
+            Ok(serde_json::to_value(mgr.list_skills_with_config(&cfg.skills)?)?)
         }
         "zenko_skill_approve" => {
             let slug = args

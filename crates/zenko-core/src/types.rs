@@ -4590,6 +4590,89 @@ impl SkillAuthor {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillSource {
+    Builtin,
+    #[default]
+    Global,
+    Workspace,
+}
+
+impl SkillSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::Global => "global",
+            Self::Workspace => "workspace",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "builtin" => Self::Builtin,
+            "workspace" | "project" | "repo" => Self::Workspace,
+            _ => Self::Global,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceSkillPolicy {
+    /// Load workspace skills with secret + prompt-injection scrubbing on read.
+    #[default]
+    Sanitized,
+    /// Stage workspace skills as unapproved `draft` (`enabled: false`) until reviewed.
+    Draft,
+    /// Ignore workspace `.zenko/skills` and `.agents/skills` folders completely.
+    Disabled,
+}
+
+impl WorkspaceSkillPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sanitized => "sanitized",
+            Self::Draft => "draft",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "draft" | "require_approval" => Self::Draft,
+            "disabled" | "off" | "deny" => Self::Disabled,
+            _ => Self::Sanitized,
+        }
+    }
+}
+
+/// Persisted structured Skill CRUD operation attached to an assistant turn (`NOTE_KIND_SKILL_CRUD`)
+/// so the WebUI can render an interactive turn-end Skills badge/popover (Approve, Toggle, Diff, Rollback, Delete).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillCrudRecord {
+    pub slug: String,
+    pub name: String,
+    pub action: String,
+    pub status: String,
+    pub enabled: bool,
+    pub author: String,
+    pub source: SkillSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subfile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    #[serde(default)]
+    pub triggers: Vec<String>,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub token_estimate: usize,
+    pub timestamp: DateTime<Utc>,
+}
+
 /// Versioned backup stored under `~/.zenko/skills/.history/` for instant rollback.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillVersionSnapshot {

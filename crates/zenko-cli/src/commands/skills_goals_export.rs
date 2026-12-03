@@ -9,7 +9,7 @@ pub async fn run_skills_list(config_path: &Path, json_out: bool) -> Result<()> {
         Err(_) => {
             let mgr = SnapshotManager::new(cfg.resolved_data_dir(), cfg.resolved_workspace_dir())
                 .with_hub_dir(cfg.resolved_hub_dir());
-            serde_json::to_value(mgr.list_skills()?)?
+            serde_json::to_value(mgr.list_skills_with_config(&cfg.skills)?)?
         }
     };
     match json_out {
@@ -22,13 +22,14 @@ pub async fn run_skills_list(config_path: &Path, json_out: bool) -> Result<()> {
             }
             for s in skills {
                 println!(
-                    "{:<24} [{:<6}] {:<8} ({})  ~{} tok — {}",
+                    "{:<24} [{:<6}] {:<8} ({:<9} · {})  ~{} tok — {}",
                     s["slug"].as_str().unwrap_or(""),
                     s["status"].as_str().unwrap_or("active"),
                     match s["enabled"].as_bool().unwrap_or(true) {
                         true => "enabled",
                         false => "disabled",
                     },
+                    s["source"].as_str().unwrap_or("global"),
                     s["author"].as_str().unwrap_or("user"),
                     s["token_estimate"].as_u64().unwrap_or(0),
                     s["description"].as_str().unwrap_or(""),
@@ -57,7 +58,7 @@ pub async fn run_skill_show(
         Err(_) => {
             let mgr = SnapshotManager::new(cfg.resolved_data_dir(), cfg.resolved_workspace_dir())
                 .with_hub_dir(cfg.resolved_hub_dir());
-            let (skill, sub) = mgr.read_skill(slug, file_path)?;
+            let (skill, sub) = mgr.read_skill_with_config(slug, file_path, &cfg.skills)?;
             json!({ "skill": skill, "subfile": sub })
         }
     };

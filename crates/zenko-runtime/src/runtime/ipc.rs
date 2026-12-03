@@ -1596,17 +1596,21 @@ impl AgentRuntime {
                 let stopped = self.lsp.stop_all().await;
                 json!({"ok": true, "result": {"stopped": stopped}})
             }
-            IPC_METHOD_SKILLS_LIST => match self.snapshots.list_skills() {
-                Ok(skills) => json!({"ok": true, "result": skills}),
-                Err(e) => json!({"ok": false, "error": e.to_string()}),
-            },
+            IPC_METHOD_SKILLS_LIST => {
+                let skills_cfg = self.config().skills;
+                match self.snapshots.list_skills_with_config(&skills_cfg) {
+                    Ok(skills) => json!({"ok": true, "result": skills}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
             IPC_METHOD_SKILL_GET => {
                 let slug = params
                     .and_then(|p| p.get("slug"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let subfile = params.and_then(|p| p.get("file_path")).and_then(Value::as_str);
-                match self.snapshots.read_skill(slug, subfile) {
+                let skills_cfg = self.config().skills;
+                match self.snapshots.read_skill_with_config(slug, subfile, &skills_cfg) {
                     Ok((skill, sub)) => json!({"ok": true, "result": {"skill": skill, "subfile": sub}}),
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
@@ -1655,11 +1659,7 @@ impl AgentRuntime {
                             cfg.max_history_snapshots,
                         ) {
                             Ok((doc, snap)) => {
-                                self.emit(AgentEvent::SkillUpdated {
-                                    slug: doc.slug.clone(),
-                                    action: "created".into(),
-                                    status: doc.status.as_str().into(),
-                                });
+                                self.notify_skill_updated(&doc.slug, "created", doc.status.as_str());
                                 json!({"ok": true, "result": {"skill": doc, "snapshot": snap}})
                             }
                             Err(e) => json!({"ok": false, "error": e.to_string()}),
@@ -1675,18 +1675,19 @@ impl AgentRuntime {
                             .toggle_skill(slug, enabled, cfg.max_history_snapshots)
                         {
                             Ok((doc, snap)) => {
-                                self.emit(AgentEvent::SkillUpdated {
-                                    slug: doc.slug.clone(),
-                                    action: "toggled".into(),
-                                    status: doc.status.as_str().into(),
-                                });
+                                self.notify_skill_updated(&doc.slug, "toggled", doc.status.as_str());
                                 json!({"ok": true, "result": {"skill": doc, "snapshot": snap}})
                             }
                             Err(e) => json!({"ok": false, "error": e.to_string()}),
                         }
                     }
                     SkillManageAction::Delete => match self.snapshots.delete_skill(slug) {
-                        Ok(deleted) => json!({"ok": true, "result": {"deleted": deleted}}),
+                        Ok(deleted) => {
+                            if deleted {
+                                self.notify_skill_updated(slug, "deleted", "deleted");
+                            }
+                            json!({"ok": true, "result": {"deleted": deleted}})
+                        }
                         Err(e) => json!({"ok": false, "error": e.to_string()}),
                     },
                     SkillManageAction::Patch => {
@@ -1707,6 +1708,7 @@ impl AgentRuntime {
                             cfg.max_history_snapshots,
                         ) {
                             Ok((doc, diff, snap)) => {
+                                self.notify_skill_updated(&doc.slug, "patched", doc.status.as_str());
                                 json!({"ok": true, "result": {"skill": doc, "diff": diff, "snapshot": snap}})
                             }
                             Err(e) => json!({"ok": false, "error": e.to_string()}),
@@ -1723,11 +1725,7 @@ impl AgentRuntime {
                 let max_h = self.config().skills.max_history_snapshots;
                 match self.snapshots.approve_skill(slug, max_h) {
                     Ok((doc, snap)) => {
-                        self.emit(AgentEvent::SkillUpdated {
-                            slug: doc.slug.clone(),
-                            action: "approved".into(),
-                            status: doc.status.as_str().into(),
-                        });
+                        self.notify_skill_updated(&doc.slug, "approved", doc.status.as_str());
                         json!({"ok": true, "result": {"skill": doc, "snapshot": snap}})
                     }
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
@@ -1748,11 +1746,7 @@ impl AgentRuntime {
                 let max_h = self.config().skills.max_history_snapshots;
                 match self.snapshots.rollback_skill(sid, max_h) {
                     Ok((doc, diff)) => {
-                        self.emit(AgentEvent::SkillUpdated {
-                            slug: doc.slug.clone(),
-                            action: "rollback".into(),
-                            status: doc.status.as_str().into(),
-                        });
+                        self.notify_skill_updated(&doc.slug, "rollback", doc.status.as_str());
                         json!({"ok": true, "result": {"skill": doc, "diff": diff}})
                     }
                     Err(e) => json!({"ok": false, "error": e.to_string()}),

@@ -39,6 +39,7 @@ import type {
   SessionEvent,
   SessionTask,
   SessionTaskStatus,
+  SkillCrudOperation,
   UiCustomization,
   WorkspaceCheckpoint,
 } from '@/lib/types'
@@ -74,6 +75,7 @@ import {
 import type { LoaderVariant } from '@/components/motion/loader'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { CheckpointMenuButton } from '@/components/chat/Phase6Bar'
+import { SkillCrudMenuButton } from '@/components/chat/SkillCrudMenuButton'
 import { AskUserCard, AskUserReceipt } from '@/components/chat/AskUserCard'
 import { DayDivider } from '@/components/assistant-ui/elements/day-separator'
 import { StreamingText } from '@/components/assistant-ui/elements/streaming-text'
@@ -208,6 +210,7 @@ interface AssistantGroup {
   plan?: ExecutionPlan | null
   brainstorms: BrainstormSpec[]
   decisions: ClarificationDecisionNote[]
+  skillCruds: SkillCrudOperation[]
   tokens: number
   cache_read: number
   cost_usd: number
@@ -341,6 +344,67 @@ const SYSTEM_NOTE_ATTACHERS: Record<
       group.decisions.push(ev.content_json.decision as ClarificationDecisionNote)
     }
   },
+  skill_crud: (group, ev) => {
+    if (ev.content_json?.op) {
+      group.skillCruds.push(ev.content_json.op as SkillCrudOperation)
+    }
+  },
+}
+
+const MUTATING_SKILL_CRUD_ACTIONS = new Set([
+  'create',
+  'save',
+  'upsert',
+  'patch',
+  'edit',
+  'write_subfile',
+  'write_file',
+  'remove_subfile',
+  'remove_file',
+  'toggle',
+  'enable',
+  'disable',
+  'rollback',
+  'restore',
+  'delete',
+  'remove',
+])
+
+function extractFallbackSkillCruds(tools: AssistantGroup['tools']): SkillCrudOperation[] {
+  const ops: SkillCrudOperation[] = []
+  for (const t of tools) {
+    if (t.is_error) continue
+    let rawArgs = t.raw_args as Record<string, unknown> | undefined
+    let toolName = t.name
+    if (toolName === 'invoke_tool' && rawArgs && typeof rawArgs === 'object') {
+      const innerTool = typeof rawArgs.tool === 'string' ? rawArgs.tool : ''
+      if (innerTool === 'skill_manage') {
+        toolName = innerTool
+        rawArgs = (rawArgs.args || rawArgs.arguments) as Record<string, unknown> | undefined
+      }
+    }
+    if (toolName !== 'skill_manage' || !rawArgs || typeof rawArgs !== 'object') continue
+    const action = typeof rawArgs.action === 'string' ? rawArgs.action.trim().toLowerCase() : ''
+    if (!MUTATING_SKILL_CRUD_ACTIONS.has(action)) continue
+    const slug = typeof rawArgs.slug === 'string' ? rawArgs.slug.trim() : ''
+    if (!slug) continue
+    const isDraft = t.content.includes('`draft`') || t.content.includes('status=draft')
+    const isDeleted = action === 'delete' || action === 'remove'
+    ops.push({
+      slug,
+      name: typeof rawArgs.name === 'string' && rawArgs.name.trim() ? rawArgs.name.trim() : slug,
+      action,
+      status: isDeleted ? 'deleted' : isDraft ? 'draft' : 'active',
+      enabled: !isDraft && !isDeleted,
+      author: 'agent',
+      source: 'global',
+      subfile: typeof rawArgs.file_path === 'string' ? rawArgs.file_path : null,
+      snapshot_id: typeof rawArgs.snapshot_id === 'string' ? rawArgs.snapshot_id : null,
+      diff: t.diff || null,
+      token_estimate: 0,
+    })
+  }
+  return ops
 }
 
 function classifyActivityAction(toolName: string): 'read' | 'edit' | 'run' | string {
@@ -396,6 +460,7 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
         plan: null,
         brainstorms: [],
         decisions: [],
+        skillCruds: [],
         tokens: 0,
         cache_read: 0,
         cost_usd: 0,
@@ -457,6 +522,7 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
           plan: null,
           brainstorms: [],
           decisions: [],
+          skillCruds: [],
           tokens: ev.tokens_in + ev.tokens_out,
           cache_read: ev.cache_read_tokens,
           cost_usd: ev.cost_usd,
@@ -637,6 +703,8 @@ const AssistantTurnView = memo(function AssistantTurnView({
   checkpoints = [],
   turnCheckpointId = null,
   showCheckpointCount = false,
+  skillVersion = 0,
+  onSkillNotify,
   onRegenerate,
   onRetryTool,
   onRewindCheckpoint,
@@ -650,6 +718,8 @@ const AssistantTurnView = memo(function AssistantTurnView({
   checkpoints?: WorkspaceCheckpoint[]
   turnCheckpointId?: string | null
   showCheckpointCount?: boolean
+  skillVersion?: number
+  onSkillNotify?: (message: string, tone: 'success' | 'error' | 'info') => void
   onRegenerate?: (prompt: string, parentId?: string | null) => void
   onRetryTool?: (toolName: string, argsPreview?: string) => void
   onRewindCheckpoint?: (
@@ -735,6 +805,23 @@ const AssistantTurnView = memo(function AssistantTurnView({
   const useBeuiInlineActions =
     chatSlot.streaming_style === 'beui_stream' && actionsStyle === 'beui_inline'
 
+  const turnSkillCruds = useMemo(
+    () => (group.skillCruds.length > 0 ? group.skillCruds : extractFallbackSkillCruds(group.tools)),
+    [group.skillCruds, group.tools],
+  )
+
+  const skillCrudActionNode =
+    turnSkillCruds.length > 0 ? (
+      <SkillCrudMenuButton
+        sessionId={sessionId}
+        operations={turnSkillCruds}
+        popoverStyle={ui.surface.popover_style || 'gooey'}
+        minimalTrigger={actionsStyle === 'minimal' && !useBeuiInlineActions}
+        skillVersion={skillVersion}
+        onNotify={onSkillNotify}
+      />
+    ) : null
+
   const checkpointActionNode =
     onRewindCheckpoint && checkpoints.length > 0 && (Boolean(turnCheckpointId) || showCheckpointCount) ? (
       <CheckpointMenuButton
@@ -746,6 +833,14 @@ const AssistantTurnView = memo(function AssistantTurnView({
         minimalTrigger={actionsStyle === 'minimal' && !useBeuiInlineActions}
         onRewind={onRewindCheckpoint}
       />
+    ) : null
+
+  const footerExtraActions =
+    skillCrudActionNode || checkpointActionNode ? (
+      <span className="inline-flex items-center gap-1">
+        {skillCrudActionNode}
+        {checkpointActionNode}
+      </span>
     ) : null
 
   const exactTokenTitle =
@@ -1072,9 +1167,9 @@ const AssistantTurnView = memo(function AssistantTurnView({
                   linkHoverStyle={ui.surface.link_hover_style}
                 />
               </EaseStreamingResponse>
-              {(citations.length > 0 || checkpointActionNode || tokenMetaNode) && (
+              {(citations.length > 0 || footerExtraActions || tokenMetaNode) && (
                 <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
-                  {checkpointActionNode}
+                  {footerExtraActions}
                   <CitationsDisplay citations={citations} style={chatSlot.citations_style} />
                   {tokenMetaNode}
                 </div>
@@ -1090,9 +1185,9 @@ const AssistantTurnView = memo(function AssistantTurnView({
                 linkHoverStyle={ui.surface.link_hover_style}
                 onRetry={handleRegenerate}
               />
-              {(citations.length > 0 || checkpointActionNode || tokenMetaNode) && (
+              {(citations.length > 0 || footerExtraActions || tokenMetaNode) && (
                 <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
-                  {checkpointActionNode}
+                  {footerExtraActions}
                   <CitationsDisplay citations={citations} style={chatSlot.citations_style} />
                   {tokenMetaNode}
                 </div>
@@ -1104,7 +1199,7 @@ const AssistantTurnView = memo(function AssistantTurnView({
                 status="complete"
                 copyText={group.text}
                 onRetry={handleRegenerate}
-                extraActions={checkpointActionNode}
+                extraActions={footerExtraActions}
                 sources={
                   !chatSlot.citations_style || chatSlot.citations_style === 'beui_citations'
                     ? citations
@@ -1142,7 +1237,7 @@ const AssistantTurnView = memo(function AssistantTurnView({
                 citationsStyle={chatSlot.citations_style}
                 text={group.text}
                 citations={citations}
-                extraActions={checkpointActionNode}
+                extraActions={footerExtraActions}
                 tokenMeta={tokenMetaNode}
                 onRegenerate={handleRegenerate}
                 onToggleSteps={stepCount > 0 ? () => setStepsOpen((v) => !v) : undefined}
@@ -1784,6 +1879,8 @@ export function ChatStream({
   siblings,
   checkpoints = [],
   sessionTasks = [],
+  skillVersion = 0,
+  onSkillNotify,
   pendingApprovals,
   pendingClarifications = [],
   liveOrchestrator = null,
@@ -1815,6 +1912,8 @@ export function ChatStream({
   siblings: Record<string, string[]>
   checkpoints?: WorkspaceCheckpoint[]
   sessionTasks?: SessionTask[]
+  skillVersion?: number
+  onSkillNotify?: (message: string, tone: 'success' | 'error' | 'info') => void
   pendingApprovals: ApprovalRecord[]
   pendingClarifications?: ClarificationRecord[]
   liveOrchestrator?: OrchestratorStatus | null
@@ -2153,6 +2252,8 @@ export function ChatStream({
                 checkpoints={checkpoints}
                 turnCheckpointId={matchedCheckpoint?.id ?? null}
                 showCheckpointCount={blockIdx === lastAssistantIdx}
+                skillVersion={skillVersion}
+                onSkillNotify={onSkillNotify}
                 onRegenerate={onRegenerate}
                 onRetryTool={onRetryTool}
                 onRewindCheckpoint={onRewindCheckpoint}

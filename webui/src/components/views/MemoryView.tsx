@@ -842,7 +842,12 @@ export function MemoryView({
                       >
                         {isDraft ? 'draft' : sk.enabled ? 'active' : 'disabled'}
                       </span>
-                      {sk.author && sk.author !== 'user' && (
+                      {sk.source && (
+                        <span className="rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)]">
+                          {sk.source}
+                        </span>
+                      )}
+                      {sk.author && sk.author !== 'user' && sk.author !== sk.source && (
                         <span className="rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)]">
                           {sk.author}
                         </span>
@@ -894,20 +899,26 @@ export function MemoryView({
                         {sk.enabled ? 'Disable' : 'Enable'}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className="z-btn z-btn-danger z-btn-sm"
-                      title="Delete skill"
-                      onClick={async () => {
-                        await api(`/api/skills/${encodeURIComponent(sk.slug)}`, {
-                          method: 'DELETE',
-                        })
-                        toast(`Deleted skill ${sk.slug}`, 'info')
-                        load(query, scopeFilter, activeDoc)
-                      }}
-                    >
-                      <Trash2 size={12.5} />
-                    </button>
+                    {sk.source !== 'builtin' && (
+                      <button
+                        type="button"
+                        className="z-btn z-btn-danger z-btn-sm"
+                        title="Delete skill"
+                        onClick={async () => {
+                          try {
+                            await api(`/api/skills/${encodeURIComponent(sk.slug)}`, {
+                              method: 'DELETE',
+                            })
+                            toast(`Deleted skill ${sk.slug}`, 'info')
+                            load(query, scopeFilter, activeDoc)
+                          } catch (e: any) {
+                            toast(e.message, 'error')
+                          }
+                        }}
+                      >
+                        <Trash2 size={12.5} />
+                      </button>
+                    )}
                   </div>
                 </div>
               )

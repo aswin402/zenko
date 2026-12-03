@@ -1880,12 +1880,32 @@ pub const TOOL_SKILL_MANAGE: &str = "skill_manage";
 pub const TOOL_GOAL_LOOP: &str = "goal_loop";
 
 pub const SKILL_HISTORY_DIR_NAME: &str = ".history";
+pub const SKILL_OVERRIDES_FILE_NAME: &str = ".overrides.json";
 pub const SKILL_MAX_HISTORY_SNAPSHOTS: usize = 24;
 pub const SKILL_MAX_CONTENT_BYTES: usize = 128 * 1024;
 pub const SKILL_SLUG_MAX_CHARS: usize = 64;
 pub const SKILL_REASON_MAX_CHARS: usize = 24;
 pub const SKILL_HISTORY_LIST_DEFAULT_LIMIT: usize = 25;
+pub const SKILL_CATALOG_MAX_TOKENS: usize = 2_400;
+pub const SKILL_SUBFILE_MAX_DEPTH: usize = 6;
+pub const SKILL_SUBFILE_MAX_COUNT: usize = 128;
+pub const SKILL_CRUD_DIFF_PREVIEW_MAX_BYTES: usize = 12_000;
 pub const SKILL_DEFAULT_DESCRIPTION: &str = "Reusable Zenko procedural skill";
+/// Legacy disk-seeded skill templates superseded by richer compiled-in built-ins.
+/// Format: `(legacy_slug, canonical_builtin_slug, stock_legacy_description)`.
+/// Only unmodified stock disk copies are skipped so user customizations remain intact.
+pub const SUPERSEDED_SKILL_TEMPLATES: &[(&str, &str, &str)] = &[
+    (
+        "design-taste-frontend",
+        "frontend-taste",
+        "Anti-slop UI design discipline for frontend, dashboard, landing page, CSS, React, and WebUI tasks with explicit Design Read, 3 calibrated taste dials, 60/30/10 color restraint, and zbrowser visual pre-flight verification.",
+    ),
+    (
+        "zbrowser-automation",
+        "browser-automation-core",
+        "Token-efficient web automation, SPA scraping, form filling, QA testing, API mocking, emulation, iframe control, HAR traces, visual pixel-diff, and human login handoff workflows using zsearch, zcrawl, and zbrowser.",
+    ),
+];
 /// Maximum number of relevant installed skills surfaced per turn in Tier-3 `<recommended_skills>`.
 pub const SKILL_MATCH_MAX_SUGGESTIONS: usize = 4;
 /// Minimum deterministic lexical match score required before suggesting an installed skill.
@@ -2021,6 +2041,10 @@ pub const MEMORY_INJECTION_BLOCKED_TAGS: &[&str] = &[
     "goal_loop_context",
     "background_job_updates",
     "deferred_tools",
+    "available_skills",
+    "recommended_skills",
+    "environment",
+    "repo_micro_skills",
     "agent_mailbox",
     "subagent_directive",
     "forked_parent_context",
@@ -2565,6 +2589,7 @@ pub const NOTE_KIND_REWIND_SUMMARY: &str = "rewind_summary";
 pub const NOTE_KIND_PLAN_APPROVED: &str = "plan_approved";
 pub const NOTE_KIND_ORCHESTRATE_CONTROL: &str = "orchestrate_control";
 pub const NOTE_KIND_CONCISE_MODE: &str = "concise_mode";
+pub const NOTE_KIND_SKILL_CRUD: &str = "skill_crud";
 
 pub const ORCH_STAGE_TRIAGED: &str = "triaged";
 pub const ORCH_STAGE_POSTURE: &str = "posture";

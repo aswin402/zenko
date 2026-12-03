@@ -85,7 +85,12 @@ pub async fn api_get_memory(
     State(state): State<WebState>,
     Query(q): Query<SearchQuery>,
 ) -> Response {
-    let snap = match state.runtime.snapshots.load_snapshot() {
+    let cfg = state.runtime.config();
+    let snap = match state
+        .runtime
+        .snapshots
+        .load_snapshot_with_skill_options(cfg.context.auto_repo_rules, &cfg.skills)
+    {
         Ok(s) => s,
         Err(e) => {
             return (
@@ -95,7 +100,6 @@ pub async fn api_get_memory(
                 .into_response()
         }
     };
-    let cfg = state.runtime.config();
     let ws = cfg.resolved_workspace_dir();
     let proj_scope = project_scope_for_workspace(&ws);
     let (scope_opt, include_global) = match q
@@ -178,7 +182,8 @@ pub async fn api_save_doc(
 }
 
 pub async fn api_list_skills(State(state): State<WebState>) -> Response {
-    match state.runtime.snapshots.list_skills() {
+    let skills_cfg = state.runtime.config().skills;
+    match state.runtime.snapshots.list_skills_with_config(&skills_cfg) {
         Ok(skills) => Json(skills).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -203,11 +208,9 @@ pub async fn api_save_skill(
         cfg.max_history_snapshots,
     ) {
         Ok((sk, snap)) => {
-            state.runtime.emit(AgentEvent::SkillUpdated {
-                slug: sk.slug.clone(),
-                action: "saved".into(),
-                status: sk.status.as_str().into(),
-            });
+            state
+                .runtime
+                .notify_skill_updated(&sk.slug, "saved", sk.status.as_str());
             Json(json!({"skill": sk, "snapshot": snap})).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
@@ -231,11 +234,9 @@ pub async fn api_toggle_skill(
         .toggle_skill(&slug, req.enabled, max_h)
     {
         Ok((sk, snap)) => {
-            state.runtime.emit(AgentEvent::SkillUpdated {
-                slug: sk.slug.clone(),
-                action: "toggled".into(),
-                status: sk.status.as_str().into(),
-            });
+            state
+                .runtime
+                .notify_skill_updated(&sk.slug, "toggled", sk.status.as_str());
             Json(json!({"skill": sk, "snapshot": snap})).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
@@ -249,11 +250,9 @@ pub async fn api_approve_skill(
     let max_h = state.runtime.config().skills.max_history_snapshots;
     match state.runtime.snapshots.approve_skill(&slug, max_h) {
         Ok((sk, snap)) => {
-            state.runtime.emit(AgentEvent::SkillUpdated {
-                slug: sk.slug.clone(),
-                action: "approved".into(),
-                status: sk.status.as_str().into(),
-            });
+            state
+                .runtime
+                .notify_skill_updated(&sk.slug, "approved", sk.status.as_str());
             Json(json!({"skill": sk, "snapshot": snap})).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
@@ -299,11 +298,9 @@ pub async fn api_rollback_skill(
         .rollback_skill(&req.snapshot_id, max_h)
     {
         Ok((sk, diff)) => {
-            state.runtime.emit(AgentEvent::SkillUpdated {
-                slug: sk.slug.clone(),
-                action: "rollback".into(),
-                status: sk.status.as_str().into(),
-            });
+            state
+                .runtime
+                .notify_skill_updated(&sk.slug, "rollback", sk.status.as_str());
             Json(json!({"ok": true, "skill": sk, "diff": diff})).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
@@ -315,12 +312,15 @@ pub async fn api_delete_skill(
     Path(slug): Path<String>,
 ) -> Response {
     match state.runtime.snapshots.delete_skill(&slug) {
-        Ok(ok) => Json(json!({"deleted": ok})).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response(),
+        Ok(ok) => {
+            if ok {
+                state
+                    .runtime
+                    .notify_skill_updated(&slug, "deleted", "deleted");
+            }
+            Json(json!({"deleted": ok})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
     }
 }
 

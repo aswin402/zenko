@@ -792,6 +792,7 @@ mod tests {
             enabled,
             status,
             author: zenko_core::SkillAuthor::User,
+            source: zenko_core::SkillSource::Global,
             triggers: triggers.iter().map(|s| (*s).to_string()).collect(),
             allowed_tools: Vec::new(),
             token_estimate: 100,

@@ -1008,11 +1008,11 @@ impl AgentRuntime {
                 }
                 if orch.triage.tier != zenko_core::ExecutionTier::Instant
                     && active_role.is_none()
-                    && !snapshot.skills.is_empty()
                 {
+                    let live_skills = self.live_skills_for_workspace(&tool_ctx.workspace_dir, cfg);
                     let matched_skills = crate::context_engine::match_relevant_skills(
                         user_text,
-                        &snapshot.skills,
+                        &live_skills,
                         zenko_core::SKILL_MATCH_MAX_SUGGESTIONS,
                     );
                     if !matched_skills.is_empty() {
@@ -2477,7 +2477,7 @@ impl AgentRuntime {
                             })
                         })
                     }
-                    (false, TOOL_TOOL_SEARCH, false) => done
+                    (false, TOOL_TOOL_SEARCH | zenko_core::TOOL_SKILL_VIEW, false) => done
                         .output
                         .metadata
                         .as_ref()
@@ -2518,6 +2518,30 @@ impl AgentRuntime {
                         &UsageStats::default(),
                     )?;
                     head_id = Some(note_ev.id);
+                }
+                // Persist structured Skill CRUD operations independently so both deferred-tool
+                // activation and turn-end WebUI Skill CRUD badges survive reloads seamlessly.
+                if !was_phase_redirect
+                    && eff_tool_name == zenko_core::TOOL_SKILL_MANAGE
+                    && !done.output.is_error
+                    && let Some(crud_op) = done
+                        .output
+                        .metadata
+                        .as_ref()
+                        .and_then(|m| m.get("skill_crud"))
+                {
+                    let crud_ev = self.store.append_event(
+                        &session_id,
+                        head_id.as_deref(),
+                        EventRole::System,
+                        EventKind::SystemNote,
+                        json!({
+                            "note_kind": NOTE_KIND_SKILL_CRUD,
+                            "op": crud_op,
+                        }),
+                        &UsageStats::default(),
+                    )?;
+                    head_id = Some(crud_ev.id);
                 }
             }
 

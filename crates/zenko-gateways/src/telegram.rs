@@ -734,11 +734,11 @@ impl TelegramGateway {
                         let max_h = self.runtime.config().skills.max_history_snapshots;
                         match self.runtime.snapshots.approve_skill(slug, max_h) {
                             Ok((sk, _)) => {
-                                self.runtime.emit(AgentEvent::SkillUpdated {
-                                    slug: sk.slug.clone(),
-                                    action: "approve".into(),
-                                    status: sk.status.as_str().into(),
-                                });
+                                self.runtime.notify_skill_updated(
+                                    &sk.slug,
+                                    "approve",
+                                    sk.status.as_str(),
+                                );
                                 let _ = self
                                     .answer_callback_query(
                                         token,

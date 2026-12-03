@@ -103,7 +103,8 @@ use zenko_core::{
     McpServerStatus, ModelInfo, ModelRoutingRole, NOTE_KIND_BRAINSTORM_SPEC,
     NOTE_KIND_CLARIFICATION_DECISION, NOTE_KIND_CONCISE_MODE, NOTE_KIND_DEFERRED_TOOLS,
     NOTE_KIND_EXECUTION_PLAN, NOTE_KIND_MINIMALISM_MODE, NOTE_KIND_ORCHESTRATE_CONTROL,
-    NOTE_KIND_PLAN_APPROVED, NOTE_KIND_REWIND_SUMMARY, ORCH_MAX_TRUNCATION_RETRIES,
+    NOTE_KIND_PLAN_APPROVED, NOTE_KIND_REWIND_SUMMARY, NOTE_KIND_SKILL_CRUD,
+    ORCH_MAX_TRUNCATION_RETRIES,
     ORCH_MONITORING_TOOLS, ORCH_REASONING_MAX_OUTPUT_CAP, ORCH_REASONING_MIN_MAX_TOKENS,
     ORCH_STAGE_BUDGET_GUARD, ORCH_STAGE_CHECKPOINT, ORCH_STAGE_CIRCUIT_BREAKER,
     ORCH_STAGE_COMPACTION, ORCH_STAGE_CONCISE, ORCH_STAGE_ECONOMY, ORCH_STAGE_ESCALATED,
@@ -1561,10 +1562,10 @@ impl AgentRuntime {
         let loaded = match workspace_dir == self.snapshots.workspace_dir() {
             true => self
                 .snapshots
-                .load_snapshot_with_options(cfg.context.auto_repo_rules)?,
+                .load_snapshot_with_skill_options(cfg.context.auto_repo_rules, &cfg.skills)?,
             false => SnapshotManager::new(cfg.resolved_data_dir(), workspace_dir)
                 .with_hub_dir(cfg.resolved_hub_dir())
-                .load_snapshot_with_options(cfg.context.auto_repo_rules)?,
+                .load_snapshot_with_skill_options(cfg.context.auto_repo_rules, &cfg.skills)?,
         };
         let arc = Arc::new(loaded);
         if let Ok(mut map) = self.frozen_snapshots.lock() {
@@ -1649,6 +1650,37 @@ impl AgentRuntime {
                 }
             }
         }
+    }
+
+    /// Emits `AgentEvent::SkillUpdated` and broadcasts a non-cache-breaking Tier-3 `<memory_delta>`
+    /// so active sessions immediately learn about newly created, patched, approved, toggled, or
+    /// rolled-back skills without invalidating frozen Tier-1/Tier-2 KV prefixes.
+    pub fn notify_skill_updated(&self, slug: &str, action: &str, status: &str) {
+        self.emit(AgentEvent::SkillUpdated {
+            slug: slug.to_string(),
+            action: action.to_string(),
+            status: status.to_string(),
+        });
+        self.broadcast_memory_delta(format!(
+            "Skill `{slug}` {action} (status={status}). Call `skill_view(\"{slug}\")` to inspect or load updated instructions."
+        ));
+    }
+
+    /// Reads the live active skill list for `workspace_dir` honoring `cfg.skills` so Turn-N
+    /// Tier-3 `<recommended_skills>` immediately reflects newly approved/toggled skills without
+    /// mutating the frozen Tier-2 prefix.
+    pub(crate) fn live_skills_for_workspace(
+        &self,
+        workspace_dir: &std::path::Path,
+        cfg: &ZenkoConfig,
+    ) -> Vec<zenko_memory::SkillDoc> {
+        let res = match workspace_dir == self.snapshots.workspace_dir() {
+            true => self.snapshots.list_skills_with_config(&cfg.skills),
+            false => SnapshotManager::new(cfg.resolved_data_dir(), workspace_dir)
+                .with_hub_dir(cfg.resolved_hub_dir())
+                .list_skills_with_config(&cfg.skills),
+        };
+        res.unwrap_or_default()
     }
 
     fn drain_memory_deltas(&self, session_id: &str) -> Vec<String> {

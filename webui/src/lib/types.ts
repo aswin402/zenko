@@ -1068,6 +1068,8 @@ export interface PairingCode {
   expires_at: string
 }
 
+export type SkillSource = 'builtin' | 'global' | 'workspace'
+
 export interface SkillDoc {
   slug: string
   name: string
@@ -1076,12 +1078,30 @@ export interface SkillDoc {
   enabled: boolean
   status?: 'active' | 'draft'
   author?: 'user' | 'agent' | 'dream' | 'builtin'
+  source?: SkillSource
   triggers?: string[]
   allowed_tools?: string[]
   token_estimate: number
   subfiles?: string[]
   source_dir?: string | null
   file_path?: string | null
+}
+
+export interface SkillCrudOperation {
+  slug: string
+  name: string
+  action: string
+  status: 'active' | 'draft' | 'deleted'
+  enabled: boolean
+  author: string
+  source?: SkillSource
+  subfile?: string | null
+  snapshot_id?: string | null
+  diff?: string | null
+  triggers?: string[]
+  allowed_tools?: string[]
+  token_estimate: number
+  timestamp?: string
 }
 
 export interface SkillVersionSnapshot {

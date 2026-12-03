@@ -3,7 +3,7 @@
 //! built-in skills by slug.
 
 use crate::snapshot::SkillDoc;
-use zenko_core::{SkillAuthor, SkillStatus};
+use zenko_core::{SkillAuthor, SkillSource, SkillStatus};
 
 struct BuiltinSkillSpec {
     slug: &'static str,
@@ -37,12 +37,13 @@ const BUILTIN_SKILL_SPECS: &[BuiltinSkillSpec] = &[
 Build pages that look crafted by a strong product design studio — never generic AI templates.
 
 ## Core Craft Rules
-1. **Plain, concrete product copy:** Say what the product does and show the real interface or real data. Ban hype filler ("unleash", "revolutionize", "next-gen AI-powered synergy").
-2. **One coherent design system & strict 60/30/10 color discipline:** 60% dominant background, 30% secondary surfaces/neutral text, 10% single crisp accent. Never scatter competing rainbow badges or status dots.
-3. **One section per screen & clean hero pacing:** The hero occupies the first viewport cleanly with one unmistakable focal point and primary CTA — never let a second section heading awkwardly peek into the bottom edge of 1440x900.
-4. **Equal left and right content edges:** Maintain consistent max-width container gutters and symmetric alignment across desktop, laptop, tablet, and mobile.
-5. **Every visual renders — never an empty ground:** Never ship broken `<img>` tags (`naturalWidth === 0`), hollow placeholder boxes, unstyled empty `<canvas>`/`<svg>`, or captions dangling beneath decorative media.
-6. **Quiet, purposeful micro-interactions:** Subtle hover lift (`1–2px`), crisp button press feedback, smooth focus rings, and zero distracting gimmicks (no gratuitous 3D card tilt, auto-advancing carousels, or infinite bouncing icons).
+1. **Design Read & 3 Taste Dials first:** Before writing markup or CSS, state a 1-line design read (page type, audience, visual family) and calibrate `DESIGN_VARIANCE` (1–10), `MOTION_INTENSITY` (1–10), and `VISUAL_DENSITY` (1–10) to match the brief.
+2. **Plain, concrete product copy:** Say what the product does and show the real interface or real data. Ban hype filler ("unleash", "revolutionize", "next-gen AI-powered synergy").
+3. **One coherent design system & strict 60/30/10 color discipline:** 60% dominant background, 30% secondary surfaces/neutral text, 10% single crisp accent inherited from theme tokens. Reject generic AI templates (purple gradient heroes, monotonous 3-card grids, decorative rainbow status dots).
+4. **One section per screen & clean hero pacing:** The hero occupies the first viewport cleanly with one unmistakable focal point and primary CTA — never let a second section heading awkwardly peek into the bottom edge of 1440x900.
+5. **Equal left and right content edges:** Maintain consistent max-width container gutters and symmetric alignment across desktop, laptop, tablet, and mobile.
+6. **Every visual renders — never an empty ground:** Never ship broken `<img>` tags (`naturalWidth === 0`), hollow placeholder boxes, unstyled empty `<canvas>`/`<svg>`, or captions dangling beneath decorative media.
+7. **Quiet, purposeful micro-interactions:** Subtle hover lift (`1–2px`), crisp button press feedback, smooth focus rings, and zero distracting gimmicks (no gratuitous 3D card tilt, auto-advancing carousels, or infinite bouncing icons).
 
 ## Mandatory Real-Browser Visual Finish Gate (`zbrowser`)
 Before marking any frontend build done, verify it live in Zenko's native browser:
@@ -125,17 +126,18 @@ Persist the verified recipe (flow name, parameters, output schema, and edge-case
 ## The Efficient Browser Loop
 1. **Static pages first:** Prefer `zsearch`, `web_fetch`, or `zcrawl` when JS rendering or interaction is unnecessary.
 2. **Choose the right resource policy & backend:**
-   - Pass `resource_policy="text_only"` or `full_render` directly on `zbrowser(action="open", ...)` or switch live via `zbrowser(action="emulate", resource_policy=...)`.
+   - Pass `resource_policy="text_only"` or `full_render` directly on `zbrowser(action="open", ...)` or switch live via `zbrowser(action="emulate", resource_policy=...)` (also supports `device="mobile"|"tablet"|"desktop"`, `timezone`, `color_scheme`).
    - Use `full_render` before visual `screenshot` or `taste_responsive` audits; for YouTube/MSE video playback checks, use `mode="gui"` or `backend="cdp"` (headless offscreen WebKit omits hardware GStreamer sinks).
-3. **Compact Perception:** Call `zbrowser(action="tree", axtree=true, wait_stable=true)` (or `page_agent(page_agent_op="observe")` for `*[N]` new-element deltas).
-4. **Act Precisely:**
+3. **Compact Perception:** Call `zbrowser(action="page_agent", page_agent_op="observe")` for a unified semantic tree (with `*[N]` new-element deltas, scrollable containers, `<select>` options, and `Media[video]: ... [AD_SHOWING] [SKIP_AVAILABLE: @eN]` status lines — click Skip first instead of polling with `eval_js`), or `zbrowser(action="tree", axtree=true, wait_stable=true)` for `@eN`/`axN` refs.
+4. **Act Precisely & Batch Safely:**
    - Target elements by `@eN` / `axN` ref OR semantic locators (`role="button", name="Sign in"`, `placeholder="Search..."`, `label="Email"`).
-   - Use `fill_form` to populate multi-field forms in a single tool call.
+   - Batch inputs with `fill_form` or multi-step flows with `page_agent(page_agent_op="act", steps=[...])`; use `frame(frame_op="list"|"select"|"main")` for iframes and `scroll(virtual_scroll=true, steps=6)` for infinite feeds.
+   - For timed delays, ALWAYS use `zbrowser(action="wait_for", wait_ms=3000)` — NEVER `shell_exec("sleep ...")`.
 5. **Handle Strict Click Interception Cleanly:**
    - `zbrowser(action="click")` verifies visibility, enabled state, and hit-test occlusion before clicking.
    - If a click returns `Click intercepted by <cookie-banner|modal>`, dismiss the covering element first, refresh `tree`, and retry — only pass `force: true` when intentionally overriding custom pointer layers.
-6. **Persist Auth & Handoff Safely:**
-   - Save reusable authenticated browser states via `zbrowser(action="state", state_op="save", name=...)`.
+6. **State, Mocks, Traces & Safe Handoff:**
+   - Save reusable authenticated browser states via `zbrowser(action="state", state_op="save", name=...)`; isolate sessions with `isolated=true`; mock/block APIs via `route(route_op="mock"|"block")`; export HAR traces via `network(export_name=...)`; verify regressions with `diff(visual=true, diff_op="baseline"|"compare")`.
    - Never bypass CAPTCHAs or 2FA: switch to visible GUI (`zbrowser(action="show")`) and call `ask_user` so the human completes verification directly.
 "#,
     },
@@ -394,26 +396,37 @@ Turn real agent friction into durable, lightweight improvements across skills an
     },
 ];
 
+fn spec_to_doc(spec: &BuiltinSkillSpec) -> SkillDoc {
+    SkillDoc {
+        slug: spec.slug.to_string(),
+        name: spec.name.to_string(),
+        description: spec.description.to_string(),
+        content: spec.content.to_string(),
+        enabled: true,
+        status: SkillStatus::Active,
+        author: SkillAuthor::Builtin,
+        source: SkillSource::Builtin,
+        triggers: spec.triggers.iter().map(|s| (*s).to_string()).collect(),
+        allowed_tools: spec.allowed_tools.iter().map(|s| (*s).to_string()).collect(),
+        token_estimate: (spec.content.len() / 4).max(1),
+        subfiles: Vec::new(),
+        source_dir: None,
+        file_path: None,
+    }
+}
+
 /// Returns Zenko's compiled-in native skills (0ms, zero filesystem I/O).
 pub fn builtin_skills() -> Vec<SkillDoc> {
+    BUILTIN_SKILL_SPECS.iter().map(spec_to_doc).collect()
+}
+
+/// Looks up a compiled-in built-in skill by slug (case-insensitive).
+pub fn find_builtin_skill(slug: &str) -> Option<SkillDoc> {
+    let needle = slug.trim();
     BUILTIN_SKILL_SPECS
         .iter()
-        .map(|spec| SkillDoc {
-            slug: spec.slug.to_string(),
-            name: spec.name.to_string(),
-            description: spec.description.to_string(),
-            content: spec.content.to_string(),
-            enabled: true,
-            status: SkillStatus::Active,
-            author: SkillAuthor::Builtin,
-            triggers: spec.triggers.iter().map(|s| (*s).to_string()).collect(),
-            allowed_tools: spec.allowed_tools.iter().map(|s| (*s).to_string()).collect(),
-            token_estimate: (spec.content.len() / 4).max(1),
-            subfiles: Vec::new(),
-            source_dir: None,
-            file_path: None,
-        })
-        .collect()
+        .find(|spec| spec.slug.eq_ignore_ascii_case(needle))
+        .map(spec_to_doc)
 }
 
 #[cfg(test)]

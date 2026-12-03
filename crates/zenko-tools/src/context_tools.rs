@@ -5,25 +5,85 @@
 
 use crate::coerce::format_compact_schema_hint;
 use async_trait::async_trait;
+use chrono::Utc;
 use serde_json::{Value, json};
 use std::sync::{Arc, RwLock};
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    ContextBridge, ResourceLockKey, Result, RiskLevel, SKILL_HISTORY_LIST_DEFAULT_LIMIT,
-    SecretVault, SkillAuthor, SkillManageAction, SkillStatus, SkillsConfig, TOOL_CONTEXT_INSPECT,
+    ContextBridge, ResourceLockKey, Result, RiskLevel, SKILL_CRUD_DIFF_PREVIEW_MAX_BYTES,
+    SKILL_HISTORY_LIST_DEFAULT_LIMIT, SecretVault, SkillAuthor, SkillCrudRecord,
+    SkillManageAction, SkillSource, SkillStatus, SkillsConfig, TOOL_CONTEXT_INSPECT,
     TOOL_INVOKE_TOOL, TOOL_SEARCH_DEFAULT_LIMIT, TOOL_SEARCH_MAX_LIMIT, TOOL_SKILL_MANAGE,
     TOOL_SKILL_VIEW, TOOL_TOOL_SEARCH, Tool, ToolAvailabilityContext, ToolConcurrency, ToolContext,
     ToolExposure, ToolOutput, ToolSet, ToolSpec, ZenkoError,
 };
-use zenko_memory::SnapshotManager;
+use zenko_memory::{SkillDoc, SnapshotManager};
+
+fn workspace_snapshots(base: &Arc<SnapshotManager>, ctx: &ToolContext) -> Arc<SnapshotManager> {
+    match ctx.workspace_dir != base.workspace_dir() {
+        true => Arc::new(
+            SnapshotManager::new(&ctx.data_dir, &ctx.workspace_dir).with_hub_dir(&ctx.hub_dir),
+        ),
+        false => base.clone(),
+    }
+}
+
+fn cap_utf8_bytes(raw: &str, max_bytes: usize) -> String {
+    match raw.len() <= max_bytes {
+        true => raw.to_string(),
+        false => {
+            let cut = raw.floor_char_boundary(max_bytes);
+            format!("{}\n... [truncated]", &raw[..cut])
+        }
+    }
+}
+
+fn build_skill_crud_record(
+    doc: &SkillDoc,
+    action: SkillManageAction,
+    subfile: Option<String>,
+    snapshot_id: Option<String>,
+    diff: Option<&str>,
+) -> SkillCrudRecord {
+    SkillCrudRecord {
+        slug: doc.slug.clone(),
+        name: doc.name.clone(),
+        action: action.as_str().to_string(),
+        status: doc.status.as_str().to_string(),
+        enabled: doc.enabled,
+        author: doc.author.as_str().to_string(),
+        source: doc.source,
+        subfile,
+        snapshot_id,
+        diff: diff.map(|d| cap_utf8_bytes(d, SKILL_CRUD_DIFF_PREVIEW_MAX_BYTES)),
+        triggers: doc.triggers.clone(),
+        allowed_tools: doc.allowed_tools.clone(),
+        token_estimate: doc.token_estimate,
+        timestamp: Utc::now(),
+    }
+}
 
 pub struct SkillViewTool {
     snapshots: Arc<SnapshotManager>,
+    skills_cfg: Arc<RwLock<SkillsConfig>>,
 }
 
 impl SkillViewTool {
     pub fn new(snapshots: Arc<SnapshotManager>) -> Self {
-        Self { snapshots }
+        Self {
+            snapshots,
+            skills_cfg: Arc::new(RwLock::new(SkillsConfig::default())),
+        }
+    }
+
+    pub fn with_skills_cfg(
+        snapshots: Arc<SnapshotManager>,
+        skills_cfg: Arc<RwLock<SkillsConfig>>,
+    ) -> Self {
+        Self {
+            snapshots,
+            skills_cfg,
+        }
     }
 }
 
@@ -79,17 +139,16 @@ impl Tool for SkillViewTool {
             .filter(|s| !s.is_empty())
             .map(String::from);
 
-        let mgr = match ctx.workspace_dir != self.snapshots.workspace_dir() {
-            true => Arc::new(
-                SnapshotManager::new(&ctx.data_dir, &ctx.workspace_dir)
-                    .with_hub_dir(&ctx.hub_dir),
-            ),
-            false => self.snapshots.clone(),
-        };
+        let mgr = workspace_snapshots(&self.snapshots, ctx);
+        let cfg = self
+            .skills_cfg
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
 
         tokio::task::spawn_blocking(move || -> Result<ToolOutput> {
             let Some(slug_str) = slug else {
-                let skills = mgr.list_skills()?;
+                let skills = mgr.list_skills_with_config(&cfg)?;
                 if skills.is_empty() {
                     return Ok(ToolOutput::ok("No skills installed."));
                 }
@@ -106,10 +165,11 @@ impl Tool for SkillViewTool {
                             false => format!(" · subfiles=[{}]", s.subfiles.join(", ")),
                         };
                         format!(
-                            "- `{}` ({}, {}, author={}, ~{} tok): {}{refs}",
+                            "- `{}` ({}, {}, source={}, author={}, ~{} tok): {}{refs}",
                             s.slug,
                             s.name,
                             state,
+                            s.source.as_str(),
                             s.author.as_str(),
                             s.token_estimate,
                             s.description
@@ -120,13 +180,21 @@ impl Tool for SkillViewTool {
                 return Ok(ToolOutput::ok(lines));
             };
 
-            let (skill, subfile_content) = mgr.read_skill(&slug_str, file_path.as_deref())?;
+            let (skill, subfile_content) =
+                mgr.read_skill_with_config(&slug_str, file_path.as_deref(), &cfg)?;
             match (file_path, subfile_content) {
                 (Some(rel), Some(body)) => Ok(ToolOutput::ok(format!(
                     "# Skill `{}` · `{rel}`\n\n{body}",
                     skill.slug
                 ))),
                 _ => {
+                    let tools_line = match skill.allowed_tools.is_empty() {
+                        true => String::new(),
+                        false => format!(
+                            "\n\nRecommended tools: `{}`",
+                            skill.allowed_tools.join("`, `")
+                        ),
+                    };
                     let sub_footer = match skill.subfiles.is_empty() {
                         true => String::new(),
                         false => format!(
@@ -134,10 +202,25 @@ impl Tool for SkillViewTool {
                             skill.subfiles.join("\n- ")
                         ),
                     };
-                    Ok(ToolOutput::ok(format!(
-                        "# Skill: {} (`{}`)\n\n{}{sub_footer}",
-                        skill.name, skill.slug, skill.content
-                    )))
+                    Ok(ToolOutput {
+                        content: format!(
+                            "# Skill: {} (`{}` · {})\n\n{}{tools_line}{sub_footer}",
+                            skill.name,
+                            skill.slug,
+                            skill.source.as_str(),
+                            skill.content
+                        ),
+                        is_error: false,
+                        diff: None,
+                        metadata: Some(json!({
+                            "skill": {
+                                "slug": skill.slug,
+                                "name": skill.name,
+                                "source": skill.source,
+                                "allowed_tools": skill.allowed_tools,
+                            }
+                        })),
+                    })
                 }
             }
         })
@@ -611,7 +694,7 @@ impl Tool for SkillManageTool {
 
     async fn execute(
         &self,
-        _ctx: &ToolContext,
+        ctx: &ToolContext,
         args: Value,
         _cancel: CancellationToken,
     ) -> Result<ToolOutput> {
@@ -629,13 +712,13 @@ impl Tool for SkillManageTool {
             .read()
             .map(|g| g.clone())
             .unwrap_or_default();
-        let snapshots = self.snapshots.clone();
+        let snapshots = workspace_snapshots(&self.snapshots, ctx);
         let known_secrets = self.vault.all_values();
 
         tokio::task::spawn_blocking(move || -> Result<ToolOutput> {
             match action {
                 SkillManageAction::List => {
-                    let skills = snapshots.list_skills()?;
+                    let skills = snapshots.list_skills_with_config(&cfg)?;
                     if skills.is_empty() {
                         return Ok(ToolOutput::ok("No skills installed."));
                     }
@@ -643,11 +726,12 @@ impl Tool for SkillManageTool {
                         .iter()
                         .map(|s| {
                             format!(
-                                "- `{}` ({}) [status={}, enabled={}, author={}, ~{} tok]: {}",
+                                "- `{}` ({}) [status={}, enabled={}, source={}, author={}, ~{} tok]: {}",
                                 s.slug,
                                 s.name,
                                 s.status.as_str(),
                                 s.enabled,
+                                s.source.as_str(),
                                 s.author.as_str(),
                                 s.token_estimate,
                                 s.description
@@ -693,6 +777,13 @@ impl Tool for SkillManageTool {
                         &known_secrets,
                         cfg.max_history_snapshots,
                     )?;
+                    let crud = build_skill_crud_record(
+                        &doc,
+                        SkillManageAction::Create,
+                        None,
+                        snap.as_ref().map(|s| s.id.clone()),
+                        None,
+                    );
                     let gate_note = match doc.status {
                         SkillStatus::Draft => format!(
                             " Saved as `draft` (awaiting human approval via `zenko skills approve {}` or WebUI Memory -> Skills).",
@@ -710,6 +801,7 @@ impl Tool for SkillManageTool {
                         metadata: Some(json!({
                             "skill": doc,
                             "backup_snapshot": snap,
+                            "skill_crud": crud,
                         })),
                     })
                 }
@@ -727,6 +819,13 @@ impl Tool for SkillManageTool {
                         cfg.max_history_snapshots,
                         cfg.require_approval,
                     )?;
+                    let crud = build_skill_crud_record(
+                        &doc,
+                        SkillManageAction::Patch,
+                        None,
+                        snap.as_ref().map(|s| s.id.clone()),
+                        Some(&diff),
+                    );
                     Ok(ToolOutput {
                         content: format!("Patched skill `{}` (~{} tok).", doc.slug, doc.token_estimate),
                         is_error: false,
@@ -734,6 +833,7 @@ impl Tool for SkillManageTool {
                         metadata: Some(json!({
                             "skill": doc,
                             "backup_snapshot": snap,
+                            "skill_crud": crud,
                         })),
                     })
                 }
@@ -747,6 +847,13 @@ impl Tool for SkillManageTool {
                         content,
                         &known_secrets,
                     )?;
+                    let crud = build_skill_crud_record(
+                        &doc,
+                        SkillManageAction::WriteSubfile,
+                        Some(file_path.to_string()),
+                        None,
+                        None,
+                    );
                     Ok(ToolOutput {
                         content: format!(
                             "Wrote subfile `{file_path}` inside skill `{}` (total subfiles: {}).",
@@ -755,17 +862,35 @@ impl Tool for SkillManageTool {
                         ),
                         is_error: false,
                         diff: None,
-                        metadata: Some(json!({ "skill": doc })),
+                        metadata: Some(json!({ "skill": doc, "skill_crud": crud })),
                     })
                 }
                 SkillManageAction::RemoveSubfile => {
                     let slug = req_str(&args, "slug")?;
                     let file_path = req_str(&args, "file_path")?;
                     let removed = snapshots.remove_skill_subfile(slug, file_path)?;
-                    Ok(ToolOutput::ok(match removed {
-                        true => format!("Removed subfile `{file_path}` from skill `{slug}`."),
-                        false => format!("Subfile `{file_path}` not found in skill `{slug}`."),
-                    }))
+                    let meta = match removed {
+                        true => snapshots.get_global_skill(slug).ok().flatten().map(|doc| {
+                            let crud = build_skill_crud_record(
+                                &doc,
+                                SkillManageAction::RemoveSubfile,
+                                Some(file_path.to_string()),
+                                None,
+                                None,
+                            );
+                            json!({ "skill": doc, "skill_crud": crud })
+                        }),
+                        false => None,
+                    };
+                    Ok(ToolOutput {
+                        content: match removed {
+                            true => format!("Removed subfile `{file_path}` from skill `{slug}`."),
+                            false => format!("Subfile `{file_path}` not found in skill `{slug}`."),
+                        },
+                        is_error: false,
+                        diff: None,
+                        metadata: meta,
+                    })
                 }
                 SkillManageAction::Toggle => {
                     let slug = req_str(&args, "slug")?;
@@ -783,11 +908,22 @@ impl Tool for SkillManageTool {
                             }
                     let (doc, snap) =
                         snapshots.toggle_skill(slug, enabled, cfg.max_history_snapshots)?;
+                    let crud = build_skill_crud_record(
+                        &doc,
+                        SkillManageAction::Toggle,
+                        None,
+                        snap.as_ref().map(|s| s.id.clone()),
+                        None,
+                    );
                     Ok(ToolOutput {
                         content: format!("Set skill `{}` enabled={}.", doc.slug, doc.enabled),
                         is_error: false,
                         diff: None,
-                        metadata: Some(json!({ "skill": doc, "backup_snapshot": snap })),
+                        metadata: Some(json!({
+                            "skill": doc,
+                            "backup_snapshot": snap,
+                            "skill_crud": crud,
+                        })),
                     })
                 }
                 SkillManageAction::Approve => Err(ZenkoError::PolicyDenied(
@@ -828,6 +964,13 @@ impl Tool for SkillManageTool {
                         cfg.max_history_snapshots,
                         cfg.require_approval,
                     )?;
+                    let crud = build_skill_crud_record(
+                        &doc,
+                        SkillManageAction::Rollback,
+                        None,
+                        Some(snapshot_id.to_string()),
+                        Some(&diff),
+                    );
                     Ok(ToolOutput {
                         content: format!(
                             "Rolled back skill `{}` to snapshot `{snapshot_id}` (status={}, enabled={}).",
@@ -837,16 +980,69 @@ impl Tool for SkillManageTool {
                         ),
                         is_error: false,
                         diff: Some(diff),
-                        metadata: Some(json!({ "skill": doc })),
+                        metadata: Some(json!({ "skill": doc, "skill_crud": crud })),
                     })
                 }
                 SkillManageAction::Delete => {
                     let slug = req_str(&args, "slug")?;
+                    let before = snapshots.get_global_skill(slug).ok().flatten();
                     let deleted = snapshots.delete_skill(slug)?;
-                    Ok(ToolOutput::ok(match deleted {
-                        true => format!("Deleted skill `{slug}` (backup saved in `.history/`)."),
-                        false => format!("Skill `{slug}` not found."),
-                    }))
+                    let meta = match deleted {
+                        true => {
+                            let snap_id = snapshots
+                                .list_skill_history(Some(
+                                    before.as_ref().map(|d| d.slug.as_str()).unwrap_or(slug),
+                                ))
+                                .ok()
+                                .and_then(|v| v.into_iter().next())
+                                .map(|s| s.id);
+                            let crud = SkillCrudRecord {
+                                slug: before
+                                    .as_ref()
+                                    .map(|d| d.slug.clone())
+                                    .unwrap_or_else(|| slug.to_ascii_lowercase()),
+                                name: before
+                                    .as_ref()
+                                    .map(|d| d.name.clone())
+                                    .unwrap_or_else(|| slug.to_string()),
+                                action: SkillManageAction::Delete.as_str().to_string(),
+                                status: "deleted".to_string(),
+                                enabled: false,
+                                author: before
+                                    .as_ref()
+                                    .map(|d| d.author.as_str().to_string())
+                                    .unwrap_or_else(|| SkillAuthor::User.as_str().to_string()),
+                                source: before
+                                    .as_ref()
+                                    .map(|d| d.source)
+                                    .unwrap_or(SkillSource::Global),
+                                subfile: None,
+                                snapshot_id: snap_id,
+                                diff: None,
+                                triggers: before
+                                    .as_ref()
+                                    .map(|d| d.triggers.clone())
+                                    .unwrap_or_default(),
+                                allowed_tools: before
+                                    .as_ref()
+                                    .map(|d| d.allowed_tools.clone())
+                                    .unwrap_or_default(),
+                                token_estimate: before.as_ref().map(|d| d.token_estimate).unwrap_or(0),
+                                timestamp: Utc::now(),
+                            };
+                            Some(json!({ "skill_crud": crud }))
+                        }
+                        false => None,
+                    };
+                    Ok(ToolOutput {
+                        content: match deleted {
+                            true => format!("Deleted skill `{slug}` (backup saved in `.history/`)."),
+                            false => format!("Skill `{slug}` not found."),
+                        },
+                        is_error: false,
+                        diff: None,
+                        metadata: meta,
+                    })
                 }
             }
         })
@@ -1044,6 +1240,129 @@ mod tests {
             .expect("exists");
         assert_eq!(restored.status, SkillStatus::Draft);
         assert!(!restored.enabled);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn skill_tools_emit_crud_metadata_surface_allowed_tools_and_honor_workspace_override() {
+        let base = std::env::temp_dir().join(format!("zenko_sk_meta_{}", new_id()));
+        let default_ws = base.join("ws_default");
+        let other_ws = base.join("ws_other");
+        std::fs::create_dir_all(other_ws.join(".agents/skills/ws-only-skill")).expect("ws skill");
+        std::fs::write(
+            other_ws.join(".agents/skills/ws-only-skill/SKILL.md"),
+            "---\nname: Workspace Only\ndescription: Custom workspace skill\nallowed_tools: [zbrowser, zcrawl]\n---\nFollow workspace steps.\n",
+        )
+        .expect("write ws skill");
+        let snaps = Arc::new(SnapshotManager::new(base.join("data"), &default_ws));
+        snaps.ensure_defaults().expect("defaults");
+        let vault = Arc::new(SecretVault::open(base.join("vault.enc"), base.join("vault.key")));
+        let cfg = Arc::new(RwLock::new(SkillsConfig::default()));
+        let manage_tool = SkillManageTool::new(snaps.clone(), vault, cfg.clone());
+        let view_tool = SkillViewTool::with_skills_cfg(snaps.clone(), cfg);
+
+        let other_ctx = ToolContext {
+            session_id: "sess_ws".into(),
+            workspace_dir: other_ws.clone(),
+            data_dir: base.join("data"),
+            hub_dir: base.join("hub"),
+            shell_timeout_secs: 10,
+            auto_background_after_secs: 0,
+            max_output_bytes: 8192,
+            headless_no_wait: true,
+            demote_bg: Arc::new(tokio::sync::Notify::new()),
+            file_state: None,
+        };
+        let cancel = CancellationToken::new();
+
+        // 1. SkillManageTool::list honors ctx.workspace_dir override
+        let list_out = manage_tool
+            .execute(&other_ctx, json!({ "action": "list" }), cancel.clone())
+            .await
+            .expect("list ok");
+        assert!(list_out.content.contains("ws-only-skill"));
+        assert!(list_out.content.contains("source=workspace"));
+
+        // 2. SkillViewTool surfaces allowed_tools in text + structured metadata
+        let view_out = view_tool
+            .execute(&other_ctx, json!({ "slug": "ws-only-skill" }), cancel.clone())
+            .await
+            .expect("view ok");
+        assert!(view_out.content.contains("Recommended tools: `zbrowser`, `zcrawl`"));
+        let allowed = view_out
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("skill"))
+            .and_then(|s| s.get("allowed_tools"))
+            .and_then(Value::as_array)
+            .expect("allowed_tools meta");
+        assert_eq!(allowed.len(), 2);
+
+        // 3. SkillManageTool emits structured `skill_crud` metadata on create + patch + delete
+        let created = manage_tool
+            .execute(
+                &other_ctx,
+                json!({
+                    "action": "create",
+                    "slug": "crud-badge-test",
+                    "name": "CRUD Badge Test",
+                    "description": "Verify CRUD note",
+                    "content": "Step A",
+                    "triggers": ["badge"],
+                    "allowed_tools": ["zbrowser"]
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("create");
+        let crud = created
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("skill_crud"))
+            .expect("skill_crud meta");
+        assert_eq!(crud["slug"].as_str(), Some("crud-badge-test"));
+        assert_eq!(crud["action"].as_str(), Some("create"));
+        assert_eq!(crud["status"].as_str(), Some("draft"));
+
+        let patched = manage_tool
+            .execute(
+                &other_ctx,
+                json!({
+                    "action": "patch",
+                    "slug": "crud-badge-test",
+                    "old_text": "Step A",
+                    "new_text": "Step B"
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("patch");
+        let p_crud = patched
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("skill_crud"))
+            .expect("patch crud meta");
+        assert_eq!(p_crud["action"].as_str(), Some("patch"));
+        assert!(p_crud["snapshot_id"].as_str().is_some());
+        assert!(p_crud["diff"].as_str().is_some_and(|d| d.contains("Step B")));
+
+        let deleted = manage_tool
+            .execute(
+                &other_ctx,
+                json!({ "action": "delete", "slug": "crud-badge-test" }),
+                cancel,
+            )
+            .await
+            .expect("delete");
+        let d_crud = deleted
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("skill_crud"))
+            .expect("delete crud meta");
+        assert_eq!(d_crud["action"].as_str(), Some("delete"));
+        assert_eq!(d_crud["status"].as_str(), Some("deleted"));
+        assert!(d_crud["snapshot_id"].as_str().is_some());
 
         let _ = std::fs::remove_dir_all(base);
     }

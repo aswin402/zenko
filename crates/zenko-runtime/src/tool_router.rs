@@ -22,9 +22,9 @@ use zenko_core::{
     ScriptBlockAction, ShuntActionKind, SkillManageAction, TOOL_APPLY_PATCH,
     TOOL_ARG_PREVIEW_PRIORITY_KEYS, TOOL_CODE_SEARCH, TOOL_GIT, TOOL_HASH_EDIT, TOOL_INVOKE_TOOL,
     TOOL_LSP, TOOL_PROJECT_BRAIN, TOOL_READ_FILE, TOOL_SCRIPT_BLOCK,
-    TOOL_SEARCH_FUZZY_MAX_SUGGESTIONS, TOOL_SHELL_EXEC, TOOL_SKILL_MANAGE, TOOL_TOOL_SEARCH,
-    TOOL_WRITE_FILE, Tool, ToolCall, ToolConcurrency, ToolContext, ToolOutput, ToolSpec,
-    ZenkoConfig, ZenkoError, is_brain_tool_args_mutating, is_git_tool_args_mutating,
+    TOOL_SEARCH_FUZZY_MAX_SUGGESTIONS, TOOL_SHELL_EXEC, TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW,
+    TOOL_TOOL_SEARCH, TOOL_WRITE_FILE, Tool, ToolCall, ToolConcurrency, ToolContext, ToolOutput,
+    ToolSpec, ZenkoConfig, ZenkoError, is_brain_tool_args_mutating, is_git_tool_args_mutating,
     is_lsp_tool_args_mutating, resolve_tool_name_alias,
 };
 use zenko_tools::coerce::{coerce_and_repair_args, format_compact_schema_hint};
@@ -1101,6 +1101,50 @@ pub(crate) async fn dispatch_tool_call(
         output_preview: truncate_preview(&tool_output.content, 600),
     });
 
+    if tc.name == TOOL_SKILL_VIEW
+        && !tool_output.is_error
+        && let Some(allowed) = tool_output
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("skill"))
+            .and_then(|s| s.get("allowed_tools"))
+            .and_then(Value::as_array)
+    {
+        let scope = rt.effective_session_scope(session_id);
+        let permitted: Vec<String> = allowed
+            .iter()
+            .filter_map(Value::as_str)
+            .map(resolve_tool_name_alias)
+            .filter(|name| {
+                rt.tools.get(name).is_some_and(|tool| {
+                    tool.is_available(&scope.availability) && scope.permits_spec(&tool.spec())
+                })
+            })
+            .map(String::from)
+            .collect();
+        let newly = rt.activate_deferred_tools(session_id, &permitted);
+        if !newly.is_empty() {
+            let joined = newly.join(", ");
+            let note = match cfg.context.freeze_tool_schemas {
+                true => format!(
+                    "\n\n[skill allowed_tools ready via `{TOOL_INVOKE_TOOL}` (schemas frozen for KV cache): {joined}]"
+                ),
+                false => format!("\n\n[auto-activated deferred tools for this skill: {joined}]"),
+            };
+            tool_output.content.push_str(&note);
+            if let Some(Value::Object(ref mut map)) = tool_output.metadata {
+                map.insert("activated_tools".into(), json!(newly));
+            }
+            rt.emit(AgentEvent::OrchestratorUpdated {
+                session_id: session_id.to_string(),
+                stage: ORCH_STAGE_TOOL_ACTIVATED.into(),
+                tier: zenko_core::ExecutionTier::Standard,
+                detail: format!("Skill auto-activated: {joined}"),
+                model: None,
+            });
+        }
+    }
+
     if tc.name == TOOL_SKILL_MANAGE
         && !tool_output.is_error
         && let Some(action_raw) = tc.arguments.get("action").and_then(Value::as_str)
@@ -1108,23 +1152,22 @@ pub(crate) async fn dispatch_tool_call(
         && action.is_mutating()
     {
         let meta_skill = tool_output.metadata.as_ref().and_then(|m| m.get("skill"));
+        let meta_crud = tool_output.metadata.as_ref().and_then(|m| m.get("skill_crud"));
         let slug = meta_skill
             .and_then(|s| s.get("slug"))
             .and_then(Value::as_str)
+            .or_else(|| meta_crud.and_then(|s| s.get("slug")).and_then(Value::as_str))
             .or_else(|| tc.arguments.get("slug").and_then(Value::as_str))
             .unwrap_or("")
             .to_string();
         let status = meta_skill
             .and_then(|s| s.get("status"))
             .and_then(Value::as_str)
+            .or_else(|| meta_crud.and_then(|s| s.get("status")).and_then(Value::as_str))
             .unwrap_or("active")
             .to_string();
         if !slug.is_empty() {
-            rt.emit(AgentEvent::SkillUpdated {
-                slug,
-                action: action_raw.to_string(),
-                status,
-            });
+            rt.notify_skill_updated(&slug, action_raw, &status);
         }
     }
 

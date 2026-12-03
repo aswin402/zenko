@@ -843,11 +843,7 @@ async fn execute_dream_stages(
                 cfg.skills.max_history_snapshots,
             ) {
                 rec.skills_proposed += 1;
-                runtime.emit(AgentEvent::SkillUpdated {
-                    slug: saved.slug,
-                    action: "proposed".into(),
-                    status: saved.status.as_str().into(),
-                });
+                runtime.notify_skill_updated(&saved.slug, "proposed", saved.status.as_str());
             }
         }
     }

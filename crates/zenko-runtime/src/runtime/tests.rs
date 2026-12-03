@@ -2122,6 +2122,44 @@
         );
         drop(_fast_guard);
 
+        // 21. Skill `allowed_tools` auto-activation via `skill_view` + non-cache-breaking live skill sync
+        let skill_view_res = rt
+            .execute_single_tool_call(
+                &cfg_now,
+                &sess.id,
+                PermissionMode::Autonomous,
+                &tool_ctx,
+                true,
+                ToolCall {
+                    id: "t21a".into(),
+                    name: zenko_core::TOOL_SKILL_VIEW.into(),
+                    arguments: json!({ "slug": "web-skill-forge" }),
+                },
+                &cancel,
+            )
+            .await
+            .expect("skill_view");
+        assert!(!skill_view_res.output.is_error);
+        assert!(
+            skill_view_res.output.content.contains("Recommended tools:"),
+            "skill_view must surface recommended allowed_tools: {}",
+            skill_view_res.output.content
+        );
+        let activated_after_skill = rt.activated_deferred_for(&sess.id);
+        assert!(
+            activated_after_skill.contains(zenko_core::TOOL_SKILL_MANAGE)
+                || activated_after_skill.contains(zenko_core::TOOL_ZCRAWL),
+            "loading web-skill-forge must auto-activate permitted deferred allowed_tools: {activated_after_skill:?}"
+        );
+
+        let _ = rt.frozen_snapshot_for_session(&sess.id, &dir, &cfg_now);
+        rt.notify_skill_updated("live-sync-test", "approved", "active");
+        let deltas = rt.drain_memory_deltas(&sess.id);
+        assert!(
+            deltas.iter().any(|d| d.contains("live-sync-test") && d.contains("approved")),
+            "notify_skill_updated must broadcast a non-cache-breaking Tier-3 delta: {deltas:?}"
+        );
+
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);
     }

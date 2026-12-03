@@ -397,6 +397,15 @@ pub struct SkillsConfig {
     pub dream_propose_skills: bool,
     #[serde(default = "default_skill_max_history")]
     pub max_history_snapshots: usize,
+    /// Trust & sanitization boundary for repository-local `.zenko/skills` and `.agents/skills`.
+    #[serde(default)]
+    pub workspace_policy: crate::types::WorkspaceSkillPolicy,
+    /// When `false` (default), workspace skills cannot silently override built-in or global skills by slug.
+    #[serde(default)]
+    pub allow_workspace_overrides: bool,
+    /// Hard token budget cap for Tier-2 `<available_skills>` catalog rendering.
+    #[serde(default = "default_skill_catalog_max_tokens")]
+    pub catalog_max_tokens: usize,
 }
 
 impl Default for SkillsConfig {
@@ -405,12 +414,19 @@ impl Default for SkillsConfig {
             require_approval: true,
             dream_propose_skills: true,
             max_history_snapshots: default_skill_max_history(),
+            workspace_policy: crate::types::WorkspaceSkillPolicy::default(),
+            allow_workspace_overrides: false,
+            catalog_max_tokens: default_skill_catalog_max_tokens(),
         }
     }
 }
 
 fn default_skill_max_history() -> usize {
     SKILL_MAX_HISTORY_SNAPSHOTS
+}
+
+fn default_skill_catalog_max_tokens() -> usize {
+    SKILL_CATALOG_MAX_TOKENS
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

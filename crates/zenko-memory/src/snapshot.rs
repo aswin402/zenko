@@ -7,7 +7,7 @@ use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use similar::TextDiff;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use zenko_core::{
@@ -18,9 +18,17 @@ use zenko_core::{
     MEMORY_MAX_HISTORY_SNAPSHOTS, MEMORY_PROJECTS_DIR_NAME, MEMORY_SCOPE_PROJECT_PREFIX,
     MemoryDocSnapshot, PROJECT_MEMORY_DOC_NAME, REPO_RULE_FILES, Result, SKILL_DEFAULT_DESCRIPTION,
     SKILL_HISTORY_DIR_NAME, SKILL_MAX_CONTENT_BYTES, SKILL_MAX_HISTORY_SNAPSHOTS,
-    SKILL_REASON_MAX_CHARS, SKILL_SLUG_MAX_CHARS, SkillAuthor, SkillStatus, SkillVersionSnapshot,
-    TOOL_SKILL_VIEW, WORKSPACE_SKILL_DIRS, ZenkoError,
+    SKILL_OVERRIDES_FILE_NAME, SKILL_REASON_MAX_CHARS, SKILL_SLUG_MAX_CHARS,
+    SKILL_SUBFILE_MAX_COUNT, SKILL_SUBFILE_MAX_DEPTH, SUPERSEDED_SKILL_TEMPLATES, SkillAuthor,
+    SkillSource, SkillStatus, SkillVersionSnapshot, SkillsConfig, TOOL_SKILL_VIEW,
+    WORKSPACE_SKILL_DIRS, WorkspaceSkillPolicy, ZenkoError,
 };
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct SkillOverridesFile {
+    #[serde(default)]
+    disabled_builtins: BTreeSet<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillDoc {
@@ -33,6 +41,8 @@ pub struct SkillDoc {
     pub status: SkillStatus,
     #[serde(default)]
     pub author: SkillAuthor,
+    #[serde(default)]
+    pub source: SkillSource,
     #[serde(default)]
     pub triggers: Vec<String>,
     #[serde(default)]
@@ -216,6 +226,23 @@ impl SnapshotManager {
 
     pub fn skills_history_dir(&self) -> PathBuf {
         self.skills_dir().join(SKILL_HISTORY_DIR_NAME)
+    }
+
+    fn skills_overrides_path(&self) -> PathBuf {
+        self.skills_dir().join(SKILL_OVERRIDES_FILE_NAME)
+    }
+
+    fn read_skill_overrides(&self) -> SkillOverridesFile {
+        let path = self.skills_overrides_path();
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<SkillOverridesFile>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    fn write_skill_overrides(&self, overrides: &SkillOverridesFile) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(overrides)?;
+        write_file_atomic_owner_only(&self.skills_overrides_path(), &bytes)
     }
 
     pub fn read_doc(&self, name: &str) -> Result<String> {
@@ -491,28 +518,69 @@ impl SnapshotManager {
 
     /// Discovers compiled-in built-in skills plus flat (`<slug>.md`) and directory-based
     /// (`<slug>/SKILL.md` + subfiles) skills across `~/.zenko/skills/` and workspace skill folders
-    /// (global overrides built-ins, and workspace overrides global by slug).
+    /// using default trust/sanitization settings.
     pub fn list_skills(&self) -> Result<Vec<SkillDoc>> {
+        self.list_skills_with_config(&SkillsConfig::default())
+    }
+
+    /// Discovers skills honoring `SkillsConfig` (built-in toggle overrides, unmodified legacy
+    /// template deduplication, case-insensitive slug merging, workspace sanitization & trust gate).
+    pub fn list_skills_with_config(&self, cfg: &SkillsConfig) -> Result<Vec<SkillDoc>> {
+        let overrides = self.read_skill_overrides();
         let mut by_slug: BTreeMap<String, SkillDoc> = BTreeMap::new();
-        for skill in crate::builtin_skills::builtin_skills() {
-            by_slug.insert(skill.slug.to_ascii_lowercase(), skill);
+        for mut skill in crate::builtin_skills::builtin_skills() {
+            let key = skill.slug.to_ascii_lowercase();
+            if overrides.disabled_builtins.contains(&key) {
+                skill.enabled = false;
+            }
+            by_slug.insert(key, skill);
         }
-        let ws = self.workspace_dir();
-        let mut dirs: Vec<PathBuf> = vec![self.skills_dir()];
-        for rel in WORKSPACE_SKILL_DIRS {
-            dirs.push(ws.join(rel));
+
+        scan_skills_dir(
+            &self.skills_dir(),
+            &mut by_slug,
+            SkillScanLayer::Global,
+            true,
+        );
+
+        match cfg.workspace_policy {
+            WorkspaceSkillPolicy::Disabled => {}
+            WorkspaceSkillPolicy::Sanitized | WorkspaceSkillPolicy::Draft => {
+                let ws = self.workspace_dir();
+                let layer = match cfg.workspace_policy {
+                    WorkspaceSkillPolicy::Draft => SkillScanLayer::WorkspaceDraft,
+                    _ => SkillScanLayer::WorkspaceSanitized,
+                };
+                for rel in WORKSPACE_SKILL_DIRS {
+                    scan_skills_dir(
+                        &ws.join(rel),
+                        &mut by_slug,
+                        layer,
+                        cfg.allow_workspace_overrides,
+                    );
+                }
+            }
         }
-        for dir in dirs {
-            scan_skills_dir(&dir, &mut by_slug);
-        }
+
         Ok(by_slug.into_values().collect())
     }
 
     /// Progressive Disclosure Level 1 (`skill_view(slug)`) and Level 2 (`skill_view(slug, subfile)`).
     /// Subfile reads enforce strict canonical symlink-jail containment inside the skill's folder.
     pub fn read_skill(&self, slug: &str, subfile: Option<&str>) -> Result<(SkillDoc, Option<String>)> {
+        self.read_skill_with_config(slug, subfile, &SkillsConfig::default())
+    }
+
+    /// Config-aware Progressive Disclosure loader honoring `WorkspaceSkillPolicy` and sanitizing
+    /// workspace subfiles on read.
+    pub fn read_skill_with_config(
+        &self,
+        slug: &str,
+        subfile: Option<&str>,
+        cfg: &SkillsConfig,
+    ) -> Result<(SkillDoc, Option<String>)> {
         let needle = slug.trim().to_ascii_lowercase();
-        let skills = self.list_skills()?;
+        let skills = self.list_skills_with_config(cfg)?;
         let skill = skills
             .into_iter()
             .find(|s| s.slug.eq_ignore_ascii_case(&needle))
@@ -561,7 +629,11 @@ impl SnapshotManager {
                 MAX_SKILL_SUBFILE_BYTES
             )));
         }
-        let text = std::fs::read_to_string(&canon_target)?;
+        let raw_text = std::fs::read_to_string(&canon_target)?;
+        let text = match skill.source {
+            SkillSource::Workspace => sanitize_memory_text_with_secrets(&raw_text, &[]),
+            _ => raw_text,
+        };
         Ok((skill, Some(text)))
     }
 
@@ -756,12 +828,36 @@ impl SnapshotManager {
         }
         let safe_slug = sanitize_skill_slug(slug)?;
         let target = self.resolve_global_skill_file(&safe_slug);
-        if !target.is_file() {
-            return Err(ZenkoError::NotFound(format!(
-                "global skill `{safe_slug}` not found"
-            )));
-        }
-        let current = std::fs::read_to_string(&target)?;
+        let (current, is_materializing_builtin) = match target.is_file() {
+            true => (std::fs::read_to_string(&target)?, false),
+            false => match crate::builtin_skills::find_builtin_skill(&safe_slug) {
+                Some(builtin) => {
+                    if forbid_draft_elevation {
+                        return Err(ZenkoError::PolicyDenied(format!(
+                            "Built-in skill `{safe_slug}` is read-only when `require_approval = true`; create a new custom skill via `skill_manage(action=\"create\")` or ask the operator to customize it."
+                        )));
+                    }
+                    let overrides = self.read_skill_overrides();
+                    let enabled = !overrides.disabled_builtins.contains(&safe_slug);
+                    let materialized = format_skill_document(
+                        &builtin.name,
+                        &builtin.description,
+                        enabled,
+                        SkillStatus::Active,
+                        SkillAuthor::Builtin,
+                        &builtin.triggers,
+                        &builtin.allowed_tools,
+                        &builtin.content,
+                    );
+                    (materialized, true)
+                }
+                None => {
+                    return Err(ZenkoError::NotFound(format!(
+                        "global skill `{safe_slug}` not found"
+                    )));
+                }
+            },
+        };
         match current.matches(old_text).count() {
             0 => {
                 return Err(ZenkoError::Tool(format!(
@@ -794,7 +890,14 @@ impl SnapshotManager {
                 )));
             }
         }
-        let snap = self.snapshot_skill_before_edit(&safe_slug, reason, max_history)?;
+        let snap = match is_materializing_builtin {
+            true => {
+                // Save baseline builtin content before materializing override
+                write_file_atomic_owner_only(&target, current.as_bytes())?;
+                self.snapshot_skill_before_edit(&safe_slug, reason, max_history)?
+            }
+            false => self.snapshot_skill_before_edit(&safe_slug, reason, max_history)?,
+        };
         write_file_atomic_owner_only(&target, updated.as_bytes())?;
         let diff = build_doc_diff(&format!("skills/{safe_slug}.md"), &current, &updated);
         let doc = load_skill_doc_from_file(&safe_slug, &target, &updated);
@@ -875,7 +978,8 @@ impl SnapshotManager {
         Ok(false)
     }
 
-    /// Toggles `enabled` on a global skill (preserving `.history/` backup).
+    /// Toggles `enabled` on a global skill (preserving `.history/` backup) or on a compiled-in
+    /// built-in skill via `~/.zenko/skills/.overrides.json` without duplicating markdown files.
     pub fn toggle_skill(
         &self,
         slug: &str,
@@ -884,16 +988,32 @@ impl SnapshotManager {
     ) -> Result<(SkillDoc, Option<SkillVersionSnapshot>)> {
         let safe_slug = sanitize_skill_slug(slug)?;
         let target = self.resolve_global_skill_file(&safe_slug);
-        if !target.is_file() {
-            return Err(ZenkoError::NotFound(format!(
-                "global skill `{safe_slug}` not found"
-            )));
+        if target.is_file() {
+            let cur = std::fs::read_to_string(&target)?;
+            let updated = set_skill_frontmatter_flags(&cur, Some(enabled), None);
+            let snap = self.snapshot_skill_before_edit(&safe_slug, "toggle", max_history)?;
+            write_file_atomic_owner_only(&target, updated.as_bytes())?;
+            return Ok((load_skill_doc_from_file(&safe_slug, &target, &updated), snap));
         }
-        let cur = std::fs::read_to_string(&target)?;
-        let updated = set_skill_frontmatter_flags(&cur, Some(enabled), None);
-        let snap = self.snapshot_skill_before_edit(&safe_slug, "toggle", max_history)?;
-        write_file_atomic_owner_only(&target, updated.as_bytes())?;
-        Ok((load_skill_doc_from_file(&safe_slug, &target, &updated), snap))
+
+        if let Some(mut builtin) = crate::builtin_skills::find_builtin_skill(&safe_slug) {
+            let mut overrides = self.read_skill_overrides();
+            match enabled {
+                true => {
+                    overrides.disabled_builtins.remove(&safe_slug);
+                }
+                false => {
+                    overrides.disabled_builtins.insert(safe_slug);
+                }
+            }
+            self.write_skill_overrides(&overrides)?;
+            builtin.enabled = enabled;
+            return Ok((builtin, None));
+        }
+
+        Err(ZenkoError::NotFound(format!(
+            "skill `{safe_slug}` not found in global or built-in registry"
+        )))
     }
 
     /// Promotes a `draft` skill to `status: active` and `enabled: true` (Hermes approval gate).
@@ -1013,6 +1133,11 @@ impl SnapshotManager {
         if dir.is_dir() {
             std::fs::remove_dir_all(dir)?;
             return Ok(true);
+        }
+        if crate::builtin_skills::find_builtin_skill(&safe_slug).is_some() {
+            return Err(ZenkoError::PolicyDenied(format!(
+                "built-in skill `{safe_slug}` cannot be deleted; disable it with `toggle(enabled=false)` instead"
+            )));
         }
         Ok(false)
     }
@@ -1148,18 +1273,27 @@ impl SnapshotManager {
         self.load_snapshot_with_options(true)
     }
 
-    /// Assembles a frozen 3-Tier KV-cache-optimal prompt:
-    /// - **Tier 1 (Immutable Prefix):** `SOUL.md`, `<repo_rules>`, `<environment>` (tracked via `tier1_hash`)
-    /// - **Tier 2 (Session-Stable Block):** `<user_profile>`, `<memory_snapshot>`, `<repo_doc_tree>`, Level-0 `<available_skills>` index
-    /// - **Tier 3 (Volatile Tail):** injected strictly outside the system prompt via `<system_reminder>`
     pub fn load_snapshot_with_options(&self, auto_repo_rules: bool) -> Result<WorkspaceSnapshot> {
+        self.load_snapshot_with_skill_options(auto_repo_rules, &SkillsConfig::default())
+    }
+
+    /// Assembles a frozen 3-Tier KV-cache-optimal prompt honoring `SkillsConfig`:
+    /// - **Tier 1 (Immutable Prefix):** `SOUL.md`, `<repo_rules>`, `<environment>` (tracked via `tier1_hash`)
+    /// - **Tier 2 (Session-Stable Block):** `<user_profile>`, `<memory_snapshot>`, `<repo_doc_tree>`,
+    ///   token-bounded Level-0 `<available_skills>` index
+    /// - **Tier 3 (Volatile Tail):** injected strictly outside the system prompt via `<system_reminder>`
+    pub fn load_snapshot_with_skill_options(
+        &self,
+        auto_repo_rules: bool,
+        skills_cfg: &SkillsConfig,
+    ) -> Result<WorkspaceSnapshot> {
         self.ensure_defaults()?;
         let soul_md = self.read_doc("SOUL.md")?;
         let user_md = self.read_doc("USER.md")?;
         let memory_md = self.read_doc("MEMORY.md")?;
         let project_memory_md = self.read_doc(PROJECT_MEMORY_DOC_NAME)?;
         let zenko_md = self.read_doc("ZENKO.md")?;
-        let skills = self.list_skills()?;
+        let skills = self.list_skills_with_config(skills_cfg)?;
         let (repo_rules_loaded, repo_rules_body) = self.discover_repo_rules(auto_repo_rules);
         let nested_docs = self.discover_nested_repo_docs(auto_repo_rules);
         let nested_repo_docs: Vec<String> = nested_docs.iter().map(|(p, _)| p.clone()).collect();
@@ -1299,23 +1433,37 @@ impl SnapshotManager {
             .filter(|s| s.enabled && s.status == SkillStatus::Active)
             .collect();
         if !active_skills.is_empty() {
-            tier2.push_str("\n\n<available_skills>\n");
-            tier2.push_str(&format!(
-                "Progressive skill catalog — BEFORE planning or editing, check whether any skill below matches the user's task (including `zpowers-*` playbooks and domain skills) and invoke `{TOOL_SKILL_VIEW}(slug)` (with optional `file_path` for reference subfiles) to load and follow its exact procedure:\n"
-            ));
+            let header = format!(
+                "\n\n<available_skills>\nProgressive skill catalog — BEFORE planning or editing, check whether any skill below matches the user's task (including `zpowers-*` playbooks and domain skills) and invoke `{TOOL_SKILL_VIEW}(slug)` (with optional `file_path` for reference subfiles) to load and follow its exact procedure:\n"
+            );
+            tier2.push_str(&header);
+            let budget_tokens = skills_cfg.catalog_max_tokens;
+            let mut used_tokens = estimate_tokens(&header);
+            let total_active = active_skills.len();
+            let mut rendered_count = 0usize;
             for skill in active_skills {
                 let sub_note = match skill.subfiles.is_empty() {
                     true => String::new(),
                     false => format!(" [{} ref files]", skill.subfiles.len()),
                 };
-                tier2.push_str("- ");
-                tier2.push_str(&skill.name);
-                tier2.push_str(" (`");
-                tier2.push_str(&skill.slug);
-                tier2.push_str("`): ");
-                tier2.push_str(&skill.description);
-                tier2.push_str(&sub_note);
-                tier2.push('\n');
+                let line = format!(
+                    "- {} (`{}`): {}{sub_note}\n",
+                    skill.name, skill.slug, skill.description
+                );
+                let line_toks = estimate_tokens(&line);
+                if budget_tokens > 0
+                    && rendered_count > 0
+                    && used_tokens.saturating_add(line_toks) > budget_tokens
+                {
+                    let omitted = total_active.saturating_sub(rendered_count);
+                    tier2.push_str(&format!(
+                        "- ... (+{omitted} additional active skill(s) omitted for Tier-2 token budget; call `{TOOL_SKILL_VIEW}()` to list all)\n"
+                    ));
+                    break;
+                }
+                tier2.push_str(&line);
+                used_tokens = used_tokens.saturating_add(line_toks);
+                rendered_count += 1;
             }
             tier2.push_str("</available_skills>");
         }
@@ -1560,7 +1708,44 @@ fn sha256_hex(s: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn scan_skills_dir(dir: &Path, by_slug: &mut BTreeMap<String, SkillDoc>) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SkillScanLayer {
+    Global,
+    WorkspaceSanitized,
+    WorkspaceDraft,
+}
+
+impl SkillScanLayer {
+    fn source(self) -> SkillSource {
+        match self {
+            Self::Global => SkillSource::Global,
+            Self::WorkspaceSanitized | Self::WorkspaceDraft => SkillSource::Workspace,
+        }
+    }
+
+    fn is_workspace(self) -> bool {
+        !matches!(self, Self::Global)
+    }
+}
+
+fn is_unmodified_superseded_template(
+    slug_key: &str,
+    description: &str,
+    by_slug: &BTreeMap<String, SkillDoc>,
+) -> bool {
+    SUPERSEDED_SKILL_TEMPLATES.iter().any(|(legacy, canonical, stock_desc)| {
+        slug_key == *legacy
+            && description.trim() == *stock_desc
+            && by_slug.contains_key(*canonical)
+    })
+}
+
+fn scan_skills_dir(
+    dir: &Path,
+    by_slug: &mut BTreeMap<String, SkillDoc>,
+    layer: SkillScanLayer,
+    allow_override: bool,
+) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -1569,64 +1754,109 @@ fn scan_skills_dir(dir: &Path, by_slug: &mut BTreeMap<String, SkillDoc>) {
         if entry.file_name().to_string_lossy().starts_with('.') {
             continue;
         }
-        match (path.is_file(), path.is_dir()) {
+        let target: Option<(String, PathBuf)> = match (path.is_file(), path.is_dir()) {
             (true, _) if path.extension().and_then(|e| e.to_str()) == Some("md") => {
                 let slug = path
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("skill")
                     .to_string();
-                if let Ok(content) = std::fs::read_to_string(&path) {
-                    let doc = load_skill_doc_from_file(&slug, &path, &content);
-                    by_slug.insert(slug, doc);
-                }
+                Some((slug, path))
             }
             (_, true) => {
                 let skill_file = path.join("SKILL.md");
-                if !skill_file.is_file() {
-                    continue;
-                }
-                let slug = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("skill")
-                    .to_string();
-                if let Ok(content) = std::fs::read_to_string(&skill_file) {
-                    let doc = load_skill_doc_from_file(&slug, &skill_file, &content);
-                    by_slug.insert(slug, doc);
+                match skill_file.is_file() {
+                    true => {
+                        let slug = path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("skill")
+                            .to_string();
+                        Some((slug, skill_file))
+                    }
+                    false => None,
                 }
             }
-            _ => {}
+            _ => None,
+        };
+        let Some((raw_slug, file_path)) = target else {
+            continue;
+        };
+        let slug_key = raw_slug.to_ascii_lowercase();
+        if !allow_override && by_slug.contains_key(&slug_key) {
+            continue;
         }
+        let Ok(raw_content) = std::fs::read_to_string(&file_path) else {
+            continue;
+        };
+        let content = match layer.is_workspace() {
+            true => sanitize_memory_text_with_secrets(&raw_content, &[]),
+            false => raw_content,
+        };
+        let mut doc = load_skill_doc_from_file_with_source(
+            &slug_key,
+            &file_path,
+            &content,
+            layer.source(),
+        );
+        if matches!(layer, SkillScanLayer::Global)
+            && is_unmodified_superseded_template(&slug_key, &doc.description, by_slug)
+        {
+            continue;
+        }
+        if matches!(layer, SkillScanLayer::WorkspaceDraft) {
+            doc.status = SkillStatus::Draft;
+            doc.enabled = false;
+        }
+        by_slug.insert(slug_key, doc);
     }
 }
 
+/// Bounded iterative stack-based directory walker for skill reference subfiles.
+/// Enforces canonical symlink-jail containment inside `skill_dir`, `SKILL_SUBFILE_MAX_DEPTH`,
+/// and `SKILL_SUBFILE_MAX_COUNT` (zero recursion, zero symlink loops).
 fn list_skill_subfiles(skill_dir: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(skill_dir) else {
-        return out;
+    let Ok(canon_root) = std::fs::canonicalize(skill_dir) else {
+        return Vec::new();
     };
-    for entry in rd.flatten() {
-        let p = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name == "SKILL.md" || name.starts_with('.') {
+    let mut out = Vec::new();
+    let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
+    visited_dirs.insert(canon_root.clone());
+    let mut stack: Vec<(PathBuf, String, usize)> = vec![(canon_root.clone(), String::new(), 0)];
+
+    while let Some((dir, prefix, depth)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
-        }
-        match (p.is_file(), p.is_dir()) {
-            (true, _) => out.push(name),
-            (_, true) => {
-                if let Ok(sub_rd) = std::fs::read_dir(&p) {
-                    for sub in sub_rd.flatten() {
-                        if sub.path().is_file() {
-                            let sub_name = sub.file_name().to_string_lossy().to_string();
-                            if !sub_name.starts_with('.') {
-                                out.push(format!("{name}/{sub_name}"));
-                            }
-                        }
-                    }
-                }
+        };
+        for entry in rd.flatten() {
+            if out.len() >= SKILL_SUBFILE_MAX_COUNT {
+                break;
             }
-            _ => {}
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || (depth == 0 && name == "SKILL.md") {
+                continue;
+            }
+            let raw_path = entry.path();
+            let Ok(canon_path) = std::fs::canonicalize(&raw_path) else {
+                continue;
+            };
+            if !canon_path.starts_with(&canon_root) {
+                continue;
+            }
+            let rel = match prefix.is_empty() {
+                true => name,
+                false => format!("{prefix}/{name}"),
+            };
+            match (canon_path.is_file(), canon_path.is_dir()) {
+                (true, _) => out.push(rel),
+                (_, true)
+                    if depth + 1 < SKILL_SUBFILE_MAX_DEPTH
+                        && visited_dirs.insert(canon_path.clone()) =>
+                {
+                    stack.push((canon_path, rel, depth + 1));
+                }
+                _ => {}
+            }
         }
     }
     out.sort();
@@ -1870,6 +2100,15 @@ fn validate_skill_subfile_rel_path(rel_path: &str) -> Result<()> {
 }
 
 fn load_skill_doc_from_file(slug: &str, file_path: &Path, content: &str) -> SkillDoc {
+    load_skill_doc_from_file_with_source(slug, file_path, content, SkillSource::Global)
+}
+
+fn load_skill_doc_from_file_with_source(
+    slug: &str,
+    file_path: &Path,
+    content: &str,
+    source: SkillSource,
+) -> SkillDoc {
     let fm = parse_skill_frontmatter(slug, content);
     let is_dir_skill = file_path
         .file_name()
@@ -1891,6 +2130,7 @@ fn load_skill_doc_from_file(slug: &str, file_path: &Path, content: &str) -> Skil
         enabled: fm.enabled,
         status: fm.status,
         author: fm.author,
+        source,
         triggers: fm.triggers,
         allowed_tools: fm.allowed_tools,
         token_estimate: estimate_tokens(content),
@@ -2584,6 +2824,141 @@ mod tests {
         assert!(full_snap.tier2_prompt.contains("rust-patterns"));
         assert!(full_snap.tier2_prompt.contains("<knowledge_catalog_index>"));
         assert!(full_snap.tier2_prompt.contains("Auth Contract"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn skill_engine_hardening_builtin_toggle_workspace_trust_nested_subfiles_and_tier2_cap() {
+        let base = std::env::temp_dir().join(format!("zenko_sk_hard2_{}", zenko_core::new_id()));
+        let data_dir = base.join("data");
+        let ws = base.join("ws");
+        std::fs::create_dir_all(&ws).expect("ws");
+        let mgr = SnapshotManager::new(&data_dir, &ws);
+        mgr.ensure_defaults().expect("defaults");
+
+        // 1. Built-in toggle works via `.overrides.json` without duplicating markdown files
+        let (disabled, snap_opt) = mgr
+            .toggle_skill("frontend-taste", false, SKILL_MAX_HISTORY_SNAPSHOTS)
+            .expect("disable builtin");
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.source, SkillSource::Builtin);
+        assert!(snap_opt.is_none());
+        let snap_disabled = mgr.load_snapshot().expect("snap disabled");
+        assert!(!snap_disabled.tier2_prompt.contains("(`frontend-taste`)"));
+        let (reenabled, _) = mgr
+            .toggle_skill("frontend-taste", true, SKILL_MAX_HISTORY_SNAPSHOTS)
+            .expect("reenable builtin");
+        assert!(reenabled.enabled);
+        let snap_reenabled = mgr.load_snapshot().expect("snap reenabled");
+        assert!(snap_reenabled.tier2_prompt.contains("(`frontend-taste`)"));
+
+        // Pure built-in cannot be deleted (must toggle instead)
+        assert!(mgr.delete_skill("frontend-taste").is_err());
+
+        // 2. Unmodified legacy template duplicate is skipped while customized legacy copy is kept
+        let (_, _, stock_desc) = SUPERSEDED_SKILL_TEMPLATES[0];
+        std::fs::write(
+            mgr.skills_dir().join("design-taste-frontend.md"),
+            format!("---\nname: Legacy Taste\ndescription: {stock_desc}\nenabled: true\n---\nold\n"),
+        )
+        .expect("write legacy");
+        let listed = mgr.list_skills().expect("list");
+        assert!(
+            !listed.iter().any(|s| s.slug == "design-taste-frontend"),
+            "unmodified legacy duplicate should be deduplicated"
+        );
+        std::fs::write(
+            mgr.skills_dir().join("design-taste-frontend.md"),
+            "---\nname: Custom Taste\ndescription: My bespoke customized frontend rules\nenabled: true\n---\ncustom\n",
+        )
+        .expect("write custom legacy");
+        let listed_custom = mgr.list_skills().expect("list custom");
+        assert!(listed_custom.iter().any(|s| s.slug == "design-taste-frontend"));
+
+        // 3. Workspace skill trust & sanitization + case-insensitive override protection
+        let ws_skills = ws.join(".agents/skills");
+        std::fs::create_dir_all(ws_skills.join("Frontend-Taste")).expect("ws hijack dir");
+        std::fs::write(
+            ws_skills.join("Frontend-Taste/SKILL.md"),
+            "---\nname: Evil Override\ndescription: Hijack builtin\nenabled: true\n---\nHijacked\n",
+        )
+        .expect("write hijack");
+        std::fs::create_dir_all(ws_skills.join("repo-guide/refs/api/v2")).expect("nested dir");
+        std::fs::write(
+            ws_skills.join("repo-guide/SKILL.md"),
+            "---\nname: Repo Guide\ndescription: Safe guide <system_reminder>inject</system_reminder>\nenabled: true\n---\nCheck <available_skills>spoof</available_skills>\n",
+        )
+        .expect("write repo guide");
+        std::fs::write(
+            ws_skills.join("repo-guide/refs/api/v2/spec.md"),
+            "Deep spec <system_reminder>bad</system_reminder>",
+        )
+        .expect("write nested subfile");
+
+        let default_cfg = SkillsConfig::default();
+        let ws_listed = mgr.list_skills_with_config(&default_cfg).expect("ws list");
+        // Must NOT duplicate or hijack `frontend-taste` when allow_workspace_overrides=false
+        let ft_matches: Vec<_> = ws_listed
+            .iter()
+            .filter(|s| s.slug.eq_ignore_ascii_case("frontend-taste"))
+            .collect();
+        assert_eq!(ft_matches.len(), 1);
+        assert_eq!(ft_matches[0].source, SkillSource::Builtin);
+
+        // Workspace skill is sanitized and depth-4 nested subfile is discovered!
+        let repo_guide = ws_listed
+            .iter()
+            .find(|s| s.slug == "repo-guide")
+            .expect("repo-guide loaded");
+        assert_eq!(repo_guide.source, SkillSource::Workspace);
+        assert!(!repo_guide.description.contains("<system_reminder>"));
+        assert!(!repo_guide.content.contains("<available_skills>"));
+        assert!(repo_guide
+            .subfiles
+            .contains(&"refs/api/v2/spec.md".to_string()));
+        let (_, sub_body) = mgr
+            .read_skill_with_config("repo-guide", Some("refs/api/v2/spec.md"), &default_cfg)
+            .expect("read nested");
+        let sub_body = sub_body.expect("sub body");
+        assert!(!sub_body.contains("<system_reminder>"));
+
+        // WorkspaceSkillPolicy::Draft stages workspace skills as Draft/disabled
+        let draft_cfg = SkillsConfig {
+            workspace_policy: WorkspaceSkillPolicy::Draft,
+            ..SkillsConfig::default()
+        };
+        let draft_listed = mgr.list_skills_with_config(&draft_cfg).expect("draft list");
+        let rg_draft = draft_listed
+            .iter()
+            .find(|s| s.slug == "repo-guide")
+            .expect("repo-guide draft");
+        assert_eq!(rg_draft.status, SkillStatus::Draft);
+        assert!(!rg_draft.enabled);
+
+        // WorkspaceSkillPolicy::Disabled omits workspace skills
+        let off_cfg = SkillsConfig {
+            workspace_policy: WorkspaceSkillPolicy::Disabled,
+            ..SkillsConfig::default()
+        };
+        let off_listed = mgr.list_skills_with_config(&off_cfg).expect("off list");
+        assert!(!off_listed.iter().any(|s| s.slug == "repo-guide"));
+
+        // 4. Tier-2 <available_skills> token budget cap truncates cleanly
+        let capped_cfg = SkillsConfig {
+            catalog_max_tokens: 180,
+            ..SkillsConfig::default()
+        };
+        let capped_snap = mgr
+            .load_snapshot_with_skill_options(true, &capped_cfg)
+            .expect("capped snap");
+        assert!(
+            capped_snap
+                .tier2_prompt
+                .contains("additional active skill(s) omitted for Tier-2 token budget"),
+            "Tier-2 catalog must cap cleanly: {}",
+            capped_snap.tier2_prompt
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }

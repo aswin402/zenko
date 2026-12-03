@@ -4,6 +4,29 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.97] - 2026-12-03
+
+Unified and hardened Zenko's core Skills Engine (built-in overrides, workspace trust/sanitization boundary, Tier-2 catalog token cap, recursive subfile discovery, live `allowed_tools` deferred activation, and KV-cache-safe mid-session sync) and added an interactive turn-end **Skill Changes** badge & review popover in WebUI right alongside Checkpoints.
+
+### Added
+- **Turn-End Skill CRUD Badge & Interactive Review Popover (`webui/src/components/chat/SkillCrudMenuButton.tsx`, `webui/src/components/chat/ChatStream.tsx`, `crates/zenko-runtime/src/runtime/turn.rs`):**
+  - Persists structured `SkillCrudRecord` operations as `EventKind::SystemNote` (`NOTE_KIND_SKILL_CRUD = "skill_crud"`) on the active session branch whenever `skill_manage` (direct or via `invoke_tool`) creates, patches, toggles, updates subfiles, rolls back, or deletes a skill — plus graceful fallback extraction for older turns.
+  - Renders a compact, theme-native 60/30/10 **Skill Changes** button beside `CheckpointMenuButton` at the end of assistant turns (`Skills · N` or `N draft` in `var(--accent)` when drafts await approval).
+  - Interactive popover lets operators inspect unified diffs or live skill content, 1-click **Approve** drafts, **Toggle** active skills on/off, **Undo / Restore** via `.history/` snapshot ID, or **Delete** directly from chat — synced live on WebSocket `skill_updated` events.
+- **Built-in Skill Toggle Overrides & Source Attribution (`crates/zenko-memory/src/snapshot.rs`, `crates/zenko-core/src/types.rs`):**
+  - Added `SkillSource` (`builtin` | `global` | `workspace`) to `SkillDoc` across Rust, CLI, IPC, MCP, and WebUI (`MemoryView`).
+  - Added atomic `~/.zenko/skills/.overrides.json` persistence so compiled-in built-in skills can be cleanly disabled/re-enabled via `toggle_skill` without duplicating markdown files, while blocking accidental deletion of pure built-ins.
+- **Workspace Skill Trust & Sanitization Boundary (`crates/zenko-core/src/config.rs`, `crates/zenko-core/src/constants.rs`, `crates/zenko-memory/src/snapshot.rs`):**
+  - Added `WorkspaceSkillPolicy` (`sanitized` default | `draft` | `disabled`), `allow_workspace_overrides` (default `false` — prevents untrusted repos from hijacking built-in or global skills by slug), and `catalog_max_tokens` (default `2_400` tokens) to `SkillsConfig`.
+  - Scrubs secrets and internal XML control tags (`available_skills`, `recommended_skills`, `environment`, `repo_micro_skills`, `system_reminder`, etc.) on workspace skill & subfile reads.
+- **Live `allowed_tools` Auto-Activation & Zero-Cache-Break Skill Sync (`crates/zenko-tools/src/context_tools.rs`, `crates/zenko-runtime/src/tool_router.rs`, `crates/zenko-runtime/src/runtime/{mod,turn}.rs`):**
+  - `skill_view(slug)` now surfaces `Recommended tools:` and emits `allowed_tools` metadata; `tool_router` automatically activates permitted deferred tools for that session (strictly honoring role/Plan Mode permissions and `freeze_tool_schemas`) and persists `NOTE_KIND_DEFERRED_TOOLS`.
+  - Added `AgentRuntime::notify_skill_updated` across `tool_router`, `dream`, `ipc`, `webui`, and `telegram` to broadcast a non-cache-breaking Tier-3 `<memory_delta>`, while Turn-N `<recommended_skills>` matches live workspace skills so newly approved skills appear immediately without invalidating frozen Tier-1/Tier-2 prefixes.
+
+### Fixed
+- **Deduplicated Overlapping Default Skills (`crates/zenko-core/src/registry.rs`, `crates/zenko-memory/src/builtin_skills.rs`, `crates/zenko-memory/src/snapshot.rs`):** Merged unique `design-taste-frontend` and `zbrowser-automation` guidance into compiled-in `frontend-taste` and `browser-automation-core`, removed the duplicate templates from `DEFAULT_SKILL_TEMPLATES`, and added `SUPERSEDED_SKILL_TEMPLATES` deduplication for unmodified legacy disk copies (preserving customized user copies).
+- **Case-Insensitive Slug Merging, Workspace-Aware `skill_manage`, and Deep Subfile Discovery:** Normalized disk skill slugs to lowercase in `scan_skills_dir`, wired `ctx.workspace_dir` override into `SkillManageTool`, and replaced depth-2 subfile listing with a bounded iterative stack walker (`SKILL_SUBFILE_MAX_DEPTH = 6`, `SKILL_SUBFILE_MAX_COUNT = 128`) with canonical symlink-jail containment.
+
 ## [0.0.96] - 2026-12-03
 
 Added zero-browser, zero-key social post/thread fast-paths and full-DOM `detailed` Markdown extraction directly inside Zenko's existing `web_fetch` and `zsearch` tools (synthesized from `supermemoryai/markdowner` without adding redundant tools or CLI bloat; 100% pure Rust, zero hardcoding, zero regex, zero `.unwrap()` in production paths).

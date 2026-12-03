@@ -192,6 +192,10 @@ impl ToolRegistry {
         skills_cfg: Arc<RwLock<SkillsConfig>>,
         goal_bridge: Arc<dyn GoalLoopBridge>,
     ) {
+        self.register(Arc::new(context_tools::SkillViewTool::with_skills_cfg(
+            snapshots.clone(),
+            skills_cfg.clone(),
+        )));
         self.register(Arc::new(context_tools::SkillManageTool::new(
             snapshots,
             vault,
