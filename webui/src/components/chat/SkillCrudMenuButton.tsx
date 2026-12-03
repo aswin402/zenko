@@ -291,7 +291,9 @@ export function SkillCrudMenuButton({
                     : enabled
                       ? 'active'
                       : 'disabled'
-                const hasPreview = Boolean(op.diff || live?.content)
+                const hasPreview = Boolean(
+                  op.diff || live?.content || (op.lint_warnings && op.lint_warnings.length > 0),
+                )
                 const busy = busyKey !== null
 
                 return (
@@ -432,6 +434,18 @@ export function SkillCrudMenuButton({
                             {op.allowed_tools && op.allowed_tools.length > 0 && (
                               <span>tools: {op.allowed_tools.join(', ')}</span>
                             )}
+                          </div>
+                        )}
+                        {op.lint_warnings && op.lint_warnings.length > 0 && (
+                          <div className="mb-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-[9.5px] text-[var(--muted)]">
+                            <div className="mb-0.5 font-medium text-[var(--fg)]/85">
+                              Lint notes ({op.lint_warnings.length})
+                            </div>
+                            {op.lint_warnings.map((w, wi) => (
+                              <div key={wi} className="leading-snug">
+                                • {w}
+                              </div>
+                            ))}
                           </div>
                         )}
                         <CompactScrollArea

@@ -525,6 +525,10 @@ impl AgentRuntime {
         );
         let mut economy_trace = crate::economy::TurnEconomyTrace::new(repo_scope.clone());
         economy_trace.injected_skills = active_micro_skills.clone();
+        let mut turn_recommended_skills: BTreeSet<String> = BTreeSet::new();
+        let mut turn_loaded_skills: BTreeSet<String> = BTreeSet::new();
+        let mut turn_tool_errors: u32 = 0;
+        let mut turn_failed_tools: BTreeSet<String> = BTreeSet::new();
         let unpruned_eager_specs = self.tools.specs_for_session_filtered(
             cfg.context.deferred_tool_loading,
             &BTreeSet::new(),
@@ -1021,6 +1025,7 @@ impl AgentRuntime {
                              Relevant installed skills matched this request — load them via `skill_view(slug)` BEFORE planning or editing and follow their workflow:\n",
                         );
                         for sk in matched_skills {
+                            turn_recommended_skills.insert(sk.slug.clone());
                             rec.push_str(&format!("- `{}`: {}\n", sk.slug, sk.description));
                         }
                         rec.push_str("</recommended_skills>");
@@ -2221,6 +2226,23 @@ impl AgentRuntime {
                 }
 
                 if !was_phase_redirect {
+                    if done.output.is_error {
+                        turn_tool_errors = turn_tool_errors.saturating_add(1);
+                        turn_failed_tools.insert(eff_tool_name.to_string());
+                    } else if eff_tool_name == zenko_core::TOOL_SKILL_VIEW
+                        && let Some(loaded_slug) = done
+                            .output
+                            .metadata
+                            .as_ref()
+                            .and_then(|m| m.get("skill"))
+                            .and_then(|s| s.get("slug"))
+                            .and_then(Value::as_str)
+                            .or_else(|| eff_tool_args.get("slug").and_then(Value::as_str))
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    {
+                        turn_loaded_skills.insert(loaded_slug.to_ascii_lowercase());
+                    }
                     crate::economy::record_tool_outcome_in_economy_trace(
                         &mut economy_trace,
                         eff_tool_name,
@@ -2953,6 +2975,36 @@ impl AgentRuntime {
             json!({ "session_id": session_id }),
         )
         .await;
+
+        if session.parent_session_id.is_none() {
+            let _ = self.store.record_turn_skill_telemetry(
+                &turn_recommended_skills,
+                &turn_loaded_skills,
+                ended_with_final_text,
+                turn_tool_errors,
+            );
+            if ended_with_final_text
+                && turn_tool_errors >= zenko_core::SKILL_HIGH_FRICTION_ERROR_THRESHOLD
+                && tool_calls_count >= zenko_core::SKILL_HIGH_FRICTION_MIN_TOOLS
+            {
+                let failed_list: Vec<String> = turn_failed_tools.into_iter().collect();
+                let loaded_list: Vec<String> = turn_loaded_skills.into_iter().collect();
+                let _ = self.store.append_event(
+                    &session_id,
+                    head_id.as_deref(),
+                    EventRole::System,
+                    EventKind::SystemNote,
+                    json!({
+                        "note_kind": NOTE_KIND_FRICTION_SIGNAL,
+                        "tool_errors": turn_tool_errors,
+                        "tool_calls": tool_calls_count,
+                        "failed_tools": failed_list,
+                        "loaded_skills": loaded_list,
+                    }),
+                    &UsageStats::default(),
+                );
+            }
+        }
 
         if cfg.economy.enabled && session.parent_session_id.is_none() {
             let econ_update = crate::economy::after_turn_update(

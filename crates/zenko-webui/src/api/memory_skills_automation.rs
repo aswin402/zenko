@@ -142,6 +142,7 @@ pub async fn api_get_memory(
         .snapshots
         .list_skill_history(None)
         .unwrap_or_default();
+    let skill_health = state.runtime.skill_health_report().ok();
     Json(json!({
         "snapshot": snap,
         "entries": entries,
@@ -151,6 +152,7 @@ pub async fn api_get_memory(
         "dream": dream,
         "history": history,
         "skill_history": skill_history,
+        "skill_health": skill_health,
         "skills_config": cfg.skills,
     }))
     .into_response()
@@ -320,6 +322,37 @@ pub async fn api_delete_skill(
             }
             Json(json!({"deleted": ok})).into_response()
         }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+pub async fn api_skill_health(State(state): State<WebState>) -> Response {
+    match state.runtime.skill_health_report() {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_apply_skill_patch(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.runtime.apply_skill_patch_proposal(&id) {
+        Ok((skill, diff)) => Json(json!({ "ok": true, "skill": skill, "diff": diff })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+pub async fn api_dismiss_skill_patch(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.runtime.dismiss_skill_patch_proposal(&id) {
+        Ok(dismissed) => Json(json!({ "ok": true, "dismissed": dismissed })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
     }
 }

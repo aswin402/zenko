@@ -332,8 +332,17 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/memory/history", get(api::api_list_memory_history))
         .route("/api/memory/rollback", post(api::api_rollback_memory_doc))
         .route("/api/skills", get(api::api_list_skills))
+        .route("/api/skills/health", get(api::api_skill_health))
         .route("/api/skills/history", get(api::api_list_skill_history))
         .route("/api/skills/rollback", post(api::api_rollback_skill))
+        .route(
+            "/api/skills/patches/{id}/apply",
+            post(api::api_apply_skill_patch),
+        )
+        .route(
+            "/api/skills/patches/{id}/dismiss",
+            post(api::api_dismiss_skill_patch),
+        )
         .route(
             "/api/skills/{slug}",
             put(api::api_save_skill).delete(api::api_delete_skill),

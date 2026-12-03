@@ -90,7 +90,8 @@ use zenko_core::{
     IPC_METHOD_SESSION_CONTEXT, IPC_METHOD_SESSION_DELETE, IPC_METHOD_SESSION_GET,
     IPC_METHOD_SESSION_QUEUE_CANCEL, IPC_METHOD_SESSION_QUEUE_LIST, IPC_METHOD_SESSION_STEER,
     IPC_METHOD_SESSIONS_LIST, IPC_METHOD_SESSIONS_SEARCH, IPC_METHOD_SKILL_APPROVE,
-    IPC_METHOD_SKILL_GET, IPC_METHOD_SKILL_HISTORY, IPC_METHOD_SKILL_MANAGE,
+    IPC_METHOD_SKILL_GET, IPC_METHOD_SKILL_HEALTH, IPC_METHOD_SKILL_HISTORY,
+    IPC_METHOD_SKILL_MANAGE, IPC_METHOD_SKILL_PATCH_APPLY, IPC_METHOD_SKILL_PATCH_DISMISS,
     IPC_METHOD_SKILL_ROLLBACK, IPC_METHOD_SKILLS_LIST, IPC_METHOD_STATUS, IPC_METHOD_STOP,
     IPC_METHOD_TASKS_DAG_CREATE, IPC_METHOD_TASKS_DAG_DELETE, IPC_METHOD_TASKS_DAG_LIST,
     IPC_METHOD_TASKS_DAG_UPDATE, IPC_METHOD_TRIGGERS_LIST, JOB_DEFAULT_LIST_LIMIT,
@@ -102,9 +103,9 @@ use zenko_core::{
     MODEL_KV_PROVIDER_PREFIX, MODEL_KV_REGISTRY_KEY, MUTATING_FILE_TOOLS, McpServerConfig,
     McpServerStatus, ModelInfo, ModelRoutingRole, NOTE_KIND_BRAINSTORM_SPEC,
     NOTE_KIND_CLARIFICATION_DECISION, NOTE_KIND_CONCISE_MODE, NOTE_KIND_DEFERRED_TOOLS,
-    NOTE_KIND_EXECUTION_PLAN, NOTE_KIND_MINIMALISM_MODE, NOTE_KIND_ORCHESTRATE_CONTROL,
-    NOTE_KIND_PLAN_APPROVED, NOTE_KIND_REWIND_SUMMARY, NOTE_KIND_SKILL_CRUD,
-    ORCH_MAX_TRUNCATION_RETRIES,
+    NOTE_KIND_EXECUTION_PLAN, NOTE_KIND_FRICTION_SIGNAL, NOTE_KIND_MINIMALISM_MODE,
+    NOTE_KIND_ORCHESTRATE_CONTROL, NOTE_KIND_PLAN_APPROVED, NOTE_KIND_REWIND_SUMMARY,
+    NOTE_KIND_SKILL_CRUD, ORCH_MAX_TRUNCATION_RETRIES,
     ORCH_MONITORING_TOOLS, ORCH_REASONING_MAX_OUTPUT_CAP, ORCH_REASONING_MIN_MAX_TOKENS,
     ORCH_STAGE_BUDGET_GUARD, ORCH_STAGE_CHECKPOINT, ORCH_STAGE_CIRCUIT_BREAKER,
     ORCH_STAGE_COMPACTION, ORCH_STAGE_CONCISE, ORCH_STAGE_ECONOMY, ORCH_STAGE_ESCALATED,
@@ -1681,6 +1682,86 @@ impl AgentRuntime {
                 .list_skills_with_config(&cfg.skills),
         };
         res.unwrap_or_default()
+    }
+
+    /// Returns aggregated closed-loop Skill Health: SQLite telemetry, deterministic lint findings
+    /// checked against the live tool registry, and pending Dream/Agent skill patch proposals.
+    pub fn skill_health_report(&self) -> Result<zenko_core::SkillHealthReport> {
+        let cfg = self.config();
+        let skills = self.snapshots.list_skills_with_config(&cfg.skills)?;
+        let known_tools: BTreeSet<String> = self
+            .tools
+            .specs()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        let lint = zenko_memory::lint_all_skills(&skills, Some(&known_tools));
+        let telemetry = self.store.list_skill_telemetry().unwrap_or_default();
+        let patch_proposals = self
+            .store
+            .list_skill_patch_proposals(true, 40)
+            .unwrap_or_default();
+        Ok(zenko_core::SkillHealthReport {
+            telemetry,
+            lint,
+            patch_proposals,
+        })
+    }
+
+    /// Operator-approved application of a staged `SkillPatchProposal` (writes `.history/` backup,
+    /// patches the skill safely, marks the proposal `applied`, and broadcasts live skill sync).
+    pub fn apply_skill_patch_proposal(
+        &self,
+        proposal_id: &str,
+    ) -> Result<(zenko_memory::SkillDoc, String)> {
+        let Some(prop) = self.store.get_skill_patch_proposal(proposal_id)? else {
+            return Err(ZenkoError::NotFound(format!(
+                "skill patch proposal `{proposal_id}` not found"
+            )));
+        };
+        if prop.status != zenko_core::SkillPatchProposalStatus::Pending {
+            return Err(ZenkoError::Tool(format!(
+                "skill patch proposal `{proposal_id}` is already {}",
+                prop.status.as_str()
+            )));
+        }
+        let cfg = self.config();
+        let secrets = self.vault.all_values();
+        let (doc, diff, _) = self.snapshots.patch_skill_with_secrets(
+            &prop.slug,
+            &prop.old_text,
+            &prop.new_text,
+            "dream_patch_apply",
+            &secrets,
+            cfg.skills.max_history_snapshots,
+        )?;
+        let _ = self.store.set_skill_patch_proposal_status(
+            proposal_id,
+            zenko_core::SkillPatchProposalStatus::Applied,
+        );
+        self.notify_skill_updated(&doc.slug, "patch_applied", doc.status.as_str());
+        Ok((doc, diff))
+    }
+
+    /// Dismisses a pending `SkillPatchProposal` without mutating any skill file.
+    pub fn dismiss_skill_patch_proposal(&self, proposal_id: &str) -> Result<bool> {
+        let slug = self
+            .store
+            .get_skill_patch_proposal(proposal_id)?
+            .map(|p| p.slug)
+            .unwrap_or_default();
+        let changed = self.store.set_skill_patch_proposal_status(
+            proposal_id,
+            zenko_core::SkillPatchProposalStatus::Dismissed,
+        )?;
+        if changed && !slug.is_empty() {
+            self.emit(AgentEvent::SkillUpdated {
+                slug,
+                action: "patch_dismissed".into(),
+                status: "dismissed".into(),
+            });
+        }
+        Ok(changed)
     }
 
     fn drain_memory_deltas(&self, session_id: &str) -> Vec<String> {

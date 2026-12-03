@@ -809,6 +809,71 @@ impl SnapshotManager {
         )
     }
 
+    /// Validates a proposed surgical patch against an existing global or built-in skill without
+    /// writing to disk, returning the unified diff preview if `old_text` matches uniquely.
+    pub fn preview_skill_patch(
+        &self,
+        slug: &str,
+        old_text: &str,
+        new_text: &str,
+        known_secrets: &[String],
+    ) -> Result<String> {
+        if old_text.is_empty() || old_text == new_text {
+            return Err(ZenkoError::Tool(
+                "skill patch requires non-empty distinct `old_text` and `new_text`".into(),
+            ));
+        }
+        let safe_slug = sanitize_skill_slug(slug)?;
+        let target = self.resolve_global_skill_file(&safe_slug);
+        let current = match target.is_file() {
+            true => std::fs::read_to_string(&target)?,
+            false => match crate::builtin_skills::find_builtin_skill(&safe_slug) {
+                Some(builtin) => {
+                    let overrides = self.read_skill_overrides();
+                    let enabled = !overrides.disabled_builtins.contains(&safe_slug);
+                    format_skill_document(
+                        &builtin.name,
+                        &builtin.description,
+                        enabled,
+                        SkillStatus::Active,
+                        SkillAuthor::Builtin,
+                        &builtin.triggers,
+                        &builtin.allowed_tools,
+                        &builtin.content,
+                    )
+                }
+                None => {
+                    return Err(ZenkoError::NotFound(format!(
+                        "skill `{safe_slug}` not found for patch preview"
+                    )));
+                }
+            },
+        };
+        match current.matches(old_text).count() {
+            1 => {
+                let sanitized_new = sanitize_memory_text_with_secrets(new_text, known_secrets);
+                let updated = current.replacen(old_text, &sanitized_new, 1);
+                if updated.len() > SKILL_MAX_CONTENT_BYTES {
+                    return Err(ZenkoError::Tool(format!(
+                        "patched skill `{safe_slug}` exceeds {} byte limit",
+                        SKILL_MAX_CONTENT_BYTES
+                    )));
+                }
+                Ok(build_doc_diff(
+                    &format!("skills/{safe_slug}.md"),
+                    &current,
+                    &updated,
+                ))
+            }
+            0 => Err(ZenkoError::Tool(format!(
+                "`old_text` not found in skill `{safe_slug}`"
+            ))),
+            n => Err(ZenkoError::Tool(format!(
+                "`old_text` matched {n} places in skill `{safe_slug}`"
+            ))),
+        }
+    }
+
     /// Surgical unique-substring patch with optional draft self-activation guard (for agent tools).
     #[allow(clippy::too_many_arguments)]
     pub fn patch_skill_guarded(

@@ -2160,6 +2160,80 @@
             "notify_skill_updated must broadcast a non-cache-breaking Tier-3 delta: {deltas:?}"
         );
 
+        // 22. Closed-loop Skill Telemetry, Plan Mode `lint`, and reviewable SkillPatchProposal apply
+        let plan_lint = rt
+            .execute_single_tool_call(
+                &cfg_now,
+                &sess.id,
+                PermissionMode::Plan,
+                &tool_ctx,
+                true,
+                ToolCall {
+                    id: "t22a".into(),
+                    name: zenko_core::TOOL_SKILL_MANAGE.into(),
+                    arguments: json!({ "action": "lint" }),
+                },
+                &cancel,
+            )
+            .await
+            .expect("plan_lint");
+        assert!(
+            !plan_lint.output.is_error,
+            "Plan Mode must permit read-only skill_manage(lint): {}",
+            plan_lint.output.content
+        );
+
+        let _ = rt
+            .snapshots
+            .create_skill_structured(
+                "patchable-skill",
+                Some("Patchable Skill"),
+                "Verify closed-loop reviewable Dream skill patching end-to-end.",
+                "Step 1: old check\nStep 2: finish",
+                true,
+                zenko_core::SkillStatus::Active,
+                zenko_core::SkillAuthor::User,
+                &["patchable check".into()],
+                &["read_file".into(), "totally_unknown_tool_99".into()],
+                "init",
+                &[],
+                10,
+            )
+            .expect("create patchable");
+        let preview_diff = rt
+            .snapshots
+            .preview_skill_patch("patchable-skill", "Step 1: old check", "Step 1: new verified check", &[])
+            .expect("preview diff");
+        let staged = rt
+            .store
+            .upsert_skill_patch_proposal(
+                "patchable-skill",
+                "Eliminate retry loop seen in recent session",
+                "Step 1: old check",
+                "Step 1: new verified check",
+                &preview_diff,
+                zenko_core::SkillAuthor::Dream,
+                std::slice::from_ref(&sess.id),
+            )
+            .expect("stage proposal");
+        let health = rt.skill_health_report().expect("skill health");
+        assert!(
+            health.lint.iter().any(|f| {
+                f.slug == "patchable-skill"
+                    && f.code == zenko_core::SkillLintCode::UnknownAllowedTool
+            }),
+            "skill_health_report must flag unknown allowed_tools against live ToolRegistry"
+        );
+        assert!(health.patch_proposals.iter().any(|p| p.id == staged.id));
+
+        let (patched_doc, applied_diff) = rt
+            .apply_skill_patch_proposal(&staged.id)
+            .expect("apply proposal");
+        assert!(patched_doc.content.contains("Step 1: new verified check"));
+        assert!(applied_diff.contains("new verified check"));
+        let health_after = rt.skill_health_report().expect("health after");
+        assert!(!health_after.patch_proposals.iter().any(|p| p.id == staged.id));
+
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);
     }

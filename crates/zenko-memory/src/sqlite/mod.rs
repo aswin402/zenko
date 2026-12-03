@@ -529,6 +529,34 @@ impl SqliteStore {
                 CREATE INDEX IF NOT EXISTS idx_micro_skills_scope_status
                     ON repo_micro_skills(repo_scope, status, corroborations DESC);
 
+                CREATE TABLE IF NOT EXISTS skill_telemetry (
+                    slug TEXT PRIMARY KEY,
+                    recommended_count INTEGER NOT NULL DEFAULT 0,
+                    loaded_count INTEGER NOT NULL DEFAULT 0,
+                    turns_succeeded INTEGER NOT NULL DEFAULT 0,
+                    turns_with_retries INTEGER NOT NULL DEFAULT 0,
+                    total_tool_errors INTEGER NOT NULL DEFAULT 0,
+                    last_recommended_at TEXT,
+                    last_loaded_at TEXT,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS skill_patch_proposals (
+                    id TEXT PRIMARY KEY,
+                    slug TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    old_text TEXT NOT NULL,
+                    new_text TEXT NOT NULL,
+                    diff_preview TEXT NOT NULL DEFAULT '',
+                    author TEXT NOT NULL DEFAULT 'dream',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    source_session_ids_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_skill_patch_proposals_status
+                    ON skill_patch_proposals(status, updated_at DESC);
+
                 CREATE TABLE IF NOT EXISTS repo_tool_usage (
                     repo_scope TEXT NOT NULL,
                     tool_name TEXT NOT NULL,
@@ -1191,6 +1219,7 @@ mod jobs_agents;
 mod memories;
 mod research_vault;
 mod sessions;
+mod skills;
 mod tasks_checkpoints_goals;
 mod web_research;
 #[cfg(test)]

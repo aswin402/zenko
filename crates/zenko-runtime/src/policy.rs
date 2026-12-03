@@ -913,7 +913,7 @@ fn evaluate_plan_mode_policy(spec: &ToolSpec, args: &Value) -> PolicyVerdict {
         TOOL_SKILL_MANAGE => match is_skill_manage_args_mutating(args) {
             false => PolicyVerdict::Allow,
             true => PolicyVerdict::Deny(
-                "Read-only Plan Mode only permits read-only `skill_manage` actions (`list`, `history`). Approve the plan before creating, patching, or deleting skills."
+                "Read-only Plan Mode only permits read-only `skill_manage` actions (`list`, `history`, `lint`). Approve the plan before creating, patching, or deleting skills."
                     .into(),
             ),
         },

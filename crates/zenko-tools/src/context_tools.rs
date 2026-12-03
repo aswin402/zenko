@@ -44,6 +44,7 @@ fn build_skill_crud_record(
     subfile: Option<String>,
     snapshot_id: Option<String>,
     diff: Option<&str>,
+    lint_warnings: Vec<String>,
 ) -> SkillCrudRecord {
     SkillCrudRecord {
         slug: doc.slug.clone(),
@@ -59,8 +60,16 @@ fn build_skill_crud_record(
         triggers: doc.triggers.clone(),
         allowed_tools: doc.allowed_tools.clone(),
         token_estimate: doc.token_estimate,
+        lint_warnings,
         timestamp: Utc::now(),
     }
+}
+
+fn format_lint_warnings(findings: &[zenko_core::SkillLintFinding]) -> Vec<String> {
+    findings
+        .iter()
+        .map(|f| format!("[{}:{}] {}", f.severity.as_str(), f.code.as_str(), f.message))
+        .collect()
 }
 
 pub struct SkillViewTool {
@@ -664,14 +673,14 @@ impl Tool for SkillManageTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_SKILL_MANAGE.into(),
-            description: "Author, patch, version, toggle, and roll back reusable procedural skills under `~/.zenko/skills/` (Agent Skills standard). Every edit writes an atomic `.history/` backup and strips secrets/injection tags. When `[skills].require_approval = true`, agent-created skills save as `draft` until approved.".into(),
+            description: "Author, patch, lint, version, toggle, and roll back reusable procedural skills under `~/.zenko/skills/` (Agent Skills standard). Every edit writes an atomic `.history/` backup, runs deterministic quality/trigger-collision linting, and strips secrets/injection tags. When `[skills].require_approval = true`, agent-created skills save as `draft` until approved.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "create", "patch", "write_subfile", "remove_subfile", "toggle", "history", "rollback", "delete"],
-                        "description": "Skill operation to perform"
+                        "enum": ["list", "create", "patch", "write_subfile", "remove_subfile", "toggle", "history", "rollback", "delete", "lint"],
+                        "description": "Skill operation to perform (`lint` audits trigger collisions, missing triggers, bloat, and markup hygiene)"
                     },
                     "slug": { "type": "string", "description": "Skill slug (lowercase alphanumeric/hyphens, e.g. 'rust-sqlx-migrations')" },
                     "name": { "type": "string", "description": "Human title for `create`" },
@@ -704,7 +713,7 @@ impl Tool for SkillManageTool {
             .ok_or_else(|| ZenkoError::Tool("missing `action` for `skill_manage`".into()))?;
         let action = SkillManageAction::parse(action_raw).ok_or_else(|| {
             ZenkoError::Tool(format!(
-                "unknown `skill_manage` action `{action_raw}` (use list, create, patch, write_subfile, remove_subfile, toggle, history, rollback, delete)"
+                "unknown `skill_manage` action `{action_raw}` (use list, create, patch, write_subfile, remove_subfile, toggle, history, rollback, delete, lint)"
             ))
         })?;
         let cfg = self
@@ -777,12 +786,16 @@ impl Tool for SkillManageTool {
                         &known_secrets,
                         cfg.max_history_snapshots,
                     )?;
+                    let all_skills = snapshots.list_skills_with_config(&cfg).unwrap_or_default();
+                    let lint_findings = zenko_memory::lint_skill(&doc, &all_skills, None);
+                    let lint_warnings = format_lint_warnings(&lint_findings);
                     let crud = build_skill_crud_record(
                         &doc,
                         SkillManageAction::Create,
                         None,
                         snap.as_ref().map(|s| s.id.clone()),
                         None,
+                        lint_warnings.clone(),
                     );
                     let gate_note = match doc.status {
                         SkillStatus::Draft => format!(
@@ -791,9 +804,13 @@ impl Tool for SkillManageTool {
                         ),
                         SkillStatus::Active => " Active immediately.".into(),
                     };
+                    let lint_note = match lint_warnings.is_empty() {
+                        true => String::new(),
+                        false => format!("\nLint warnings:\n- {}", lint_warnings.join("\n- ")),
+                    };
                     Ok(ToolOutput {
                         content: format!(
-                            "Saved procedural skill `{}` ({} · ~{} tok).{gate_note}",
+                            "Saved procedural skill `{}` ({} · ~{} tok).{gate_note}{lint_note}",
                             doc.slug, doc.name, doc.token_estimate
                         ),
                         is_error: false,
@@ -802,6 +819,7 @@ impl Tool for SkillManageTool {
                             "skill": doc,
                             "backup_snapshot": snap,
                             "skill_crud": crud,
+                            "lint_findings": lint_findings,
                         })),
                     })
                 }
@@ -819,21 +837,33 @@ impl Tool for SkillManageTool {
                         cfg.max_history_snapshots,
                         cfg.require_approval,
                     )?;
+                    let all_skills = snapshots.list_skills_with_config(&cfg).unwrap_or_default();
+                    let lint_findings = zenko_memory::lint_skill(&doc, &all_skills, None);
+                    let lint_warnings = format_lint_warnings(&lint_findings);
                     let crud = build_skill_crud_record(
                         &doc,
                         SkillManageAction::Patch,
                         None,
                         snap.as_ref().map(|s| s.id.clone()),
                         Some(&diff),
+                        lint_warnings.clone(),
                     );
+                    let lint_note = match lint_warnings.is_empty() {
+                        true => String::new(),
+                        false => format!("\nLint warnings:\n- {}", lint_warnings.join("\n- ")),
+                    };
                     Ok(ToolOutput {
-                        content: format!("Patched skill `{}` (~{} tok).", doc.slug, doc.token_estimate),
+                        content: format!(
+                            "Patched skill `{}` (~{} tok).{lint_note}",
+                            doc.slug, doc.token_estimate
+                        ),
                         is_error: false,
                         diff: Some(diff),
                         metadata: Some(json!({
                             "skill": doc,
                             "backup_snapshot": snap,
                             "skill_crud": crud,
+                            "lint_findings": lint_findings,
                         })),
                     })
                 }
@@ -853,6 +883,7 @@ impl Tool for SkillManageTool {
                         Some(file_path.to_string()),
                         None,
                         None,
+                        Vec::new(),
                     );
                     Ok(ToolOutput {
                         content: format!(
@@ -877,6 +908,7 @@ impl Tool for SkillManageTool {
                                 Some(file_path.to_string()),
                                 None,
                                 None,
+                                Vec::new(),
                             );
                             json!({ "skill": doc, "skill_crud": crud })
                         }),
@@ -914,6 +946,7 @@ impl Tool for SkillManageTool {
                         None,
                         snap.as_ref().map(|s| s.id.clone()),
                         None,
+                        Vec::new(),
                     );
                     Ok(ToolOutput {
                         content: format!("Set skill `{}` enabled={}.", doc.slug, doc.enabled),
@@ -970,6 +1003,7 @@ impl Tool for SkillManageTool {
                         None,
                         Some(snapshot_id.to_string()),
                         Some(&diff),
+                        Vec::new(),
                     );
                     Ok(ToolOutput {
                         content: format!(
@@ -1028,6 +1062,7 @@ impl Tool for SkillManageTool {
                                     .map(|d| d.allowed_tools.clone())
                                     .unwrap_or_default(),
                                 token_estimate: before.as_ref().map(|d| d.token_estimate).unwrap_or(0),
+                                lint_warnings: Vec::new(),
                                 timestamp: Utc::now(),
                             };
                             Some(json!({ "skill_crud": crud }))
@@ -1042,6 +1077,47 @@ impl Tool for SkillManageTool {
                         is_error: false,
                         diff: None,
                         metadata: meta,
+                    })
+                }
+                SkillManageAction::Lint => {
+                    let slug_filter = opt_str(&args, "slug").map(|s| s.to_ascii_lowercase());
+                    let skills = snapshots.list_skills_with_config(&cfg)?;
+                    let findings: Vec<_> = match slug_filter {
+                        Some(ref want) => match skills
+                            .iter()
+                            .find(|s| s.slug.eq_ignore_ascii_case(want))
+                        {
+                            Some(target) => zenko_memory::lint_skill(target, &skills, None),
+                            None => {
+                                return Err(ZenkoError::NotFound(format!(
+                                    "skill `{want}` not found"
+                                )));
+                            }
+                        },
+                        None => zenko_memory::lint_all_skills(&skills, None),
+                    };
+                    let body = match findings.is_empty() {
+                        true => "All audited skills passed deterministic lint checks with zero warnings.".into(),
+                        false => findings
+                            .iter()
+                            .take(40)
+                            .map(|f| {
+                                format!(
+                                    "- `{}` [{} · {}]: {}",
+                                    f.slug,
+                                    f.severity.as_str(),
+                                    f.code.as_str(),
+                                    f.message
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    };
+                    Ok(ToolOutput {
+                        content: body,
+                        is_error: false,
+                        diff: None,
+                        metadata: Some(json!({ "findings": findings })),
                     })
                 }
             }

@@ -4670,7 +4670,154 @@ pub struct SkillCrudRecord {
     pub allowed_tools: Vec<String>,
     #[serde(default)]
     pub token_estimate: usize,
+    #[serde(default)]
+    pub lint_warnings: Vec<String>,
     pub timestamp: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillHealthStatus {
+    #[default]
+    Healthy,
+    LowAdoption,
+    HighFriction,
+    Unused,
+}
+
+impl SkillHealthStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::LowAdoption => "low_adoption",
+            Self::HighFriction => "high_friction",
+            Self::Unused => "unused",
+        }
+    }
+}
+
+/// Zero-LLM per-skill closed-loop usage and effectiveness telemetry persisted in SQLite.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillTelemetryRecord {
+    pub slug: String,
+    pub recommended_count: u64,
+    pub loaded_count: u64,
+    pub turns_succeeded: u64,
+    pub turns_with_retries: u64,
+    pub total_tool_errors: u64,
+    pub adoption_rate: f64,
+    pub friction_rate: f64,
+    pub health: SkillHealthStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_recommended_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_loaded_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillLintSeverity {
+    Warning,
+    Error,
+}
+
+impl SkillLintSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillLintCode {
+    MissingTriggers,
+    GenericTrigger,
+    TriggerCollision,
+    UnknownAllowedTool,
+    TokenBloat,
+    DescriptionTooShort,
+    DescriptionTooLong,
+    InjectionMarkup,
+}
+
+impl SkillLintCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingTriggers => "missing_triggers",
+            Self::GenericTrigger => "generic_trigger",
+            Self::TriggerCollision => "trigger_collision",
+            Self::UnknownAllowedTool => "unknown_allowed_tool",
+            Self::TokenBloat => "token_bloat",
+            Self::DescriptionTooShort => "description_too_short",
+            Self::DescriptionTooLong => "description_too_long",
+            Self::InjectionMarkup => "injection_markup",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillLintFinding {
+    pub slug: String,
+    pub severity: SkillLintSeverity,
+    pub code: SkillLintCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillPatchProposalStatus {
+    #[default]
+    Pending,
+    Applied,
+    Dismissed,
+}
+
+impl SkillPatchProposalStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Applied => "applied",
+            Self::Dismissed => "dismissed",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "applied" | "approved" => Self::Applied,
+            "dismissed" | "rejected" => Self::Dismissed,
+            _ => Self::Pending,
+        }
+    }
+}
+
+/// Reviewable draft patch against an existing skill proposed by Dream consolidation or an agent.
+/// Never mutates the active skill until explicitly applied by the operator.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillPatchProposal {
+    pub id: String,
+    pub slug: String,
+    pub reason: String,
+    pub old_text: String,
+    pub new_text: String,
+    pub diff_preview: String,
+    pub author: SkillAuthor,
+    pub status: SkillPatchProposalStatus,
+    #[serde(default)]
+    pub source_session_ids: Vec<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Aggregated skill health report returned by WebUI `/api/skills/health`, IPC, and `skill_manage(action="lint")`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillHealthReport {
+    pub telemetry: Vec<SkillTelemetryRecord>,
+    pub lint: Vec<SkillLintFinding>,
+    pub patch_proposals: Vec<SkillPatchProposal>,
 }
 
 /// Versioned backup stored under `~/.zenko/skills/.history/` for instant rollback.
@@ -4696,6 +4843,7 @@ pub enum SkillManageAction {
     History,
     Rollback,
     Delete,
+    Lint,
 }
 
 impl SkillManageAction {
@@ -4711,6 +4859,7 @@ impl SkillManageAction {
             "history" | "versions" => Some(Self::History),
             "rollback" | "restore" => Some(Self::Rollback),
             "delete" | "remove" => Some(Self::Delete),
+            "lint" | "audit" | "validate" | "health" => Some(Self::Lint),
             _ => None,
         }
     }
@@ -4727,11 +4876,12 @@ impl SkillManageAction {
             Self::History => "history",
             Self::Rollback => "rollback",
             Self::Delete => "delete",
+            Self::Lint => "lint",
         }
     }
 
     pub fn is_mutating(self) -> bool {
-        !matches!(self, Self::List | Self::History)
+        !matches!(self, Self::List | Self::History | Self::Lint)
     }
 }
 

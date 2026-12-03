@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 use zenko_core::{
     ECONOMY_CMD_PREVIEW_CHARS, ECONOMY_CONTRADICTION_MARKERS, ECONOMY_LEARNABLE_FAIL_MARKERS,
-    ECONOMY_SHELL_WRAPPERS, FNV1A_OFFSET_BASIS, FNV1A_PRIME, MicroSkillStatus, RepoMicroSkill,
+    ECONOMY_SHELL_MAX_ADDED_FLAGS, ECONOMY_SHELL_WRAPPERS, ECONOMY_TOOL_FAIL_MARKERS,
+    ECONOMY_TOOL_TRACE_LOOKAHEAD, FNV1A_OFFSET_BASIS, FNV1A_PRIME, MicroSkillStatus,
+    RepoMicroSkill,
 };
 
 #[derive(Debug, Clone)]
@@ -13,6 +15,29 @@ pub struct ShellTraceEntry {
     pub is_error: bool,
     pub output_preview: String,
 }
+
+#[derive(Debug, Clone)]
+pub struct ToolTraceEntry {
+    pub tool_name: String,
+    pub action: Option<String>,
+    pub is_error: bool,
+    pub output_preview: String,
+}
+
+/// Non-recoverable meta/diagnostic tools excluded from tool->recovery micro-skill mining.
+const META_TOOLS_SKIP_MINING: &[&str] = &[
+    "shell_exec",
+    "batch_tools",
+    "invoke_tool",
+    "skill_view",
+    "skill_manage",
+    "tool_search",
+    "context_inspect",
+    "session_task",
+    "plan_update",
+    "ask_user",
+    "token_economy",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MinedMicroSkill {
@@ -134,8 +159,74 @@ fn contains_any_marker(text: &str, markers: &[&str]) -> bool {
     markers.iter().any(|m| lower.contains(m))
 }
 
+fn extract_flag_tokens(raw_cmd: &str) -> Vec<String> {
+    let first_line = raw_cmd.lines().next().unwrap_or("").trim();
+    let seg = first_line
+        .split("&&")
+        .next()
+        .unwrap_or(first_line)
+        .split(';')
+        .next()
+        .unwrap_or(first_line);
+    let mut flags = Vec::new();
+    let mut seen = BTreeSet::new();
+    for tok in seg.split_whitespace() {
+        let is_valid_flag = tok.starts_with("--")
+            && tok.len() >= 4
+            && tok.len() <= 32
+            && !tok.contains('=')
+            && !tok.contains('/')
+            && tok[2..]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if is_valid_flag && seen.insert(tok.to_ascii_lowercase()) {
+            flags.push(tok.to_string());
+        }
+    }
+    flags
+}
+
+fn matches_shell_target(raw_cmd: &str, target: &str) -> bool {
+    let target_trim = target.trim();
+    if target_trim.starts_with("tool:") {
+        return false;
+    }
+    let Some(head) = extract_command_head(raw_cmd) else {
+        return false;
+    };
+    if head.eq_ignore_ascii_case(target_trim) {
+        return true;
+    }
+    // Support flag-level micro-skills (`cargo test --workspace`)
+    let Some(target_head) = extract_command_head(target_trim) else {
+        return false;
+    };
+    if !head.eq_ignore_ascii_case(&target_head) {
+        return false;
+    }
+    let req_flags = extract_flag_tokens(target_trim);
+    if req_flags.is_empty() {
+        return false;
+    }
+    let cmd_flags: BTreeSet<String> = extract_flag_tokens(raw_cmd)
+        .into_iter()
+        .map(|f| f.to_ascii_lowercase())
+        .collect();
+    req_flags
+        .iter()
+        .all(|rf| cmd_flags.contains(&rf.to_ascii_lowercase()))
+}
+
+pub fn format_tool_head(tool_name: &str, action: Option<&str>) -> String {
+    let clean_tool = tool_name.trim().to_ascii_lowercase();
+    match action.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(act) => format!("{clean_tool}({})", act.to_ascii_lowercase()),
+        None => clean_tool,
+    }
+}
+
 /// Deterministically mines 1-line verified fail->fix repository facts from a completed turn's
-/// `shell_exec` history with zero LLM calls and zero regex.
+/// `shell_exec` history (both command-head swaps and flag-delta retries) with zero LLM calls.
 pub fn mine_turn_shell_micro_skills(traces: &[ShellTraceEntry]) -> Vec<MinedMicroSkill> {
     if traces.len() < 2 {
         return Vec::new();
@@ -151,14 +242,76 @@ pub fn mine_turn_shell_micro_skills(traces: &[ShellTraceEntry]) -> Vec<MinedMicr
         let Some(failed_head) = extract_command_head(&fail.command) else {
             continue;
         };
+        let fail_flags: BTreeSet<String> = extract_flag_tokens(&fail.command)
+            .into_iter()
+            .map(|f| f.to_ascii_lowercase())
+            .collect();
 
-        // Look ahead for the first succeeding command with a distinct command head within the next 4 shell calls
+        // Look ahead for the first succeeding command with a distinct head OR added recovery flags
         let lookahead_end = (i + 5).min(traces.len());
-        let Some(fixed_head) = traces[i + 1..lookahead_end].iter().find_map(|succ| {
+        let Some(fixed_target) = traces[i + 1..lookahead_end].iter().find_map(|succ| {
             if succ.is_error {
                 return None;
             }
             let head = extract_command_head(&succ.command)?;
+            match head.eq_ignore_ascii_case(&failed_head) {
+                false => Some(head),
+                true => {
+                    let added: Vec<String> = extract_flag_tokens(&succ.command)
+                        .into_iter()
+                        .filter(|f| !fail_flags.contains(&f.to_ascii_lowercase()))
+                        .take(ECONOMY_SHELL_MAX_ADDED_FLAGS)
+                        .collect();
+                    match added.is_empty() {
+                        true => None,
+                        false => Some(format!("{head} {}", added.join(" "))),
+                    }
+                }
+            }
+        }) else {
+            continue;
+        };
+
+        let sig = micro_skill_signature(&format!("{failed_head}=>{fixed_target}"));
+        if !seen_sigs.insert(sig.clone()) {
+            continue;
+        }
+        let fact = format!(
+            "In this workspace, `{failed_head}` failed; use `{fixed_target}` instead."
+        );
+        mined.push(MinedMicroSkill {
+            signature: sig,
+            fact,
+            failed_cmd: failed_head,
+            fixed_cmd: fixed_target,
+        });
+    }
+    mined
+}
+
+/// Deterministically mines zero-LLM non-shell `tool -> error -> recovery_tool` patterns
+/// (e.g. `web_fetch` 403/JS-wall -> `zbrowser(open)`, `hash_edit` mismatch -> `apply_patch`).
+pub fn mine_turn_tool_micro_skills(traces: &[ToolTraceEntry]) -> Vec<MinedMicroSkill> {
+    if traces.len() < 2 {
+        return Vec::new();
+    }
+    let mut mined = Vec::new();
+    let mut seen_sigs: BTreeSet<String> = BTreeSet::new();
+
+    for (i, fail) in traces.iter().enumerate() {
+        if !fail.is_error
+            || META_TOOLS_SKIP_MINING.contains(&fail.tool_name.as_str())
+            || !contains_any_marker(&fail.output_preview, ECONOMY_TOOL_FAIL_MARKERS)
+        {
+            continue;
+        }
+        let failed_head = format_tool_head(&fail.tool_name, fail.action.as_deref());
+        let lookahead_end = (i + 1 + ECONOMY_TOOL_TRACE_LOOKAHEAD).min(traces.len());
+        let Some(fixed_head) = traces[i + 1..lookahead_end].iter().find_map(|succ| {
+            if succ.is_error || META_TOOLS_SKIP_MINING.contains(&succ.tool_name.as_str()) {
+                return None;
+            }
+            let head = format_tool_head(&succ.tool_name, succ.action.as_deref());
             match head.eq_ignore_ascii_case(&failed_head) {
                 true => None,
                 false => Some(head),
@@ -167,18 +320,20 @@ pub fn mine_turn_shell_micro_skills(traces: &[ShellTraceEntry]) -> Vec<MinedMicr
             continue;
         };
 
-        let sig = micro_skill_signature(&format!("{failed_head}=>{fixed_head}"));
+        let failed_cmd = format!("tool:{failed_head}");
+        let fixed_cmd = format!("tool:{fixed_head}");
+        let sig = micro_skill_signature(&format!("{failed_cmd}=>{fixed_cmd}"));
         if !seen_sigs.insert(sig.clone()) {
             continue;
         }
         let fact = format!(
-            "In this workspace, `{failed_head}` failed; use `{fixed_head}` instead."
+            "When `{failed_head}` hits a learnable error in this workspace, recover with `{fixed_head}`."
         );
         mined.push(MinedMicroSkill {
             signature: sig,
             fact,
-            failed_cmd: failed_head,
-            fixed_cmd: fixed_head,
+            failed_cmd,
+            fixed_cmd,
         });
     }
     mined
@@ -198,8 +353,34 @@ pub fn detect_contradicted_micro_skills(
         let failed_match = traces.iter().any(|t| {
             t.is_error
                 && contains_any_marker(&t.output_preview, ECONOMY_CONTRADICTION_MARKERS)
-                && extract_command_head(&t.command)
-                    .is_some_and(|head| head.eq_ignore_ascii_case(skill.fixed_cmd.trim()))
+                && matches_shell_target(&t.command, &skill.fixed_cmd)
+        });
+        if failed_match {
+            contradicted.push(skill.id.clone());
+        }
+    }
+    contradicted
+}
+
+/// Detects active non-shell `tool:*` micro-skills whose recommended recovery tool failed with a
+/// learnable failure marker in this turn.
+pub fn detect_contradicted_tool_micro_skills(
+    active_skills: &[RepoMicroSkill],
+    traces: &[ToolTraceEntry],
+) -> Vec<String> {
+    let mut contradicted = Vec::new();
+    for skill in active_skills {
+        let Some(target_head) = skill.fixed_cmd.trim().strip_prefix("tool:") else {
+            continue;
+        };
+        if skill.status != MicroSkillStatus::Active || target_head.is_empty() {
+            continue;
+        }
+        let failed_match = traces.iter().any(|t| {
+            t.is_error
+                && contains_any_marker(&t.output_preview, ECONOMY_TOOL_FAIL_MARKERS)
+                && format_tool_head(&t.tool_name, t.action.as_deref())
+                    .eq_ignore_ascii_case(target_head)
         });
         if failed_match {
             contradicted.push(skill.id.clone());
@@ -219,10 +400,33 @@ pub fn detect_hit_micro_skills(
         if skill.status != MicroSkillStatus::Active || skill.fixed_cmd.trim().is_empty() {
             continue;
         }
+        let matched = traces
+            .iter()
+            .any(|t| !t.is_error && matches_shell_target(&t.command, &skill.fixed_cmd));
+        if matched {
+            hits.insert(skill.id.clone());
+        }
+    }
+    hits
+}
+
+/// Detects injected active `tool:*` micro-skills whose recommended tool head succeeded in this turn.
+pub fn detect_hit_tool_micro_skills(
+    active_skills: &[RepoMicroSkill],
+    traces: &[ToolTraceEntry],
+) -> BTreeSet<String> {
+    let mut hits = BTreeSet::new();
+    for skill in active_skills {
+        let Some(target_head) = skill.fixed_cmd.trim().strip_prefix("tool:") else {
+            continue;
+        };
+        if skill.status != MicroSkillStatus::Active || target_head.is_empty() {
+            continue;
+        }
         let matched = traces.iter().any(|t| {
             !t.is_error
-                && extract_command_head(&t.command)
-                    .is_some_and(|head| head.eq_ignore_ascii_case(skill.fixed_cmd.trim()))
+                && format_tool_head(&t.tool_name, t.action.as_deref())
+                    .eq_ignore_ascii_case(target_head)
         });
         if matched {
             hits.insert(skill.id.clone());
@@ -303,5 +507,44 @@ mod tests {
         }];
         let contradicted = detect_contradicted_micro_skills(&active, &broken_traces);
         assert_eq!(contradicted, vec!["ms_1".to_string()]);
+    }
+
+    #[test]
+    fn mines_shell_flag_delta_and_non_shell_tool_recovery_micro_skills() {
+        let shell_traces = vec![
+            ShellTraceEntry {
+                command: "cargo test".into(),
+                is_error: true,
+                output_preview: "exit_code: 101\nerror: no such file or directory".into(),
+            },
+            ShellTraceEntry {
+                command: "cargo test --workspace --offline".into(),
+                is_error: false,
+                output_preview: "exit_code: 0\nok".into(),
+            },
+        ];
+        let mined_shell = mine_turn_shell_micro_skills(&shell_traces);
+        assert_eq!(mined_shell.len(), 1);
+        assert_eq!(mined_shell[0].failed_cmd, "cargo test");
+        assert_eq!(mined_shell[0].fixed_cmd, "cargo test --workspace --offline");
+
+        let tool_traces = vec![
+            ToolTraceEntry {
+                tool_name: "web_fetch".into(),
+                action: None,
+                is_error: true,
+                output_preview: "HTTP 403 blocked by JS challenge".into(),
+            },
+            ToolTraceEntry {
+                tool_name: "zbrowser".into(),
+                action: Some("open".into()),
+                is_error: false,
+                output_preview: "Opened page cleanly".into(),
+            },
+        ];
+        let mined_tool = mine_turn_tool_micro_skills(&tool_traces);
+        assert_eq!(mined_tool.len(), 1);
+        assert_eq!(mined_tool[0].failed_cmd, "tool:web_fetch");
+        assert_eq!(mined_tool[0].fixed_cmd, "tool:zbrowser(open)");
     }
 }

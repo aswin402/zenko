@@ -1101,7 +1101,52 @@ export interface SkillCrudOperation {
   triggers?: string[]
   allowed_tools?: string[]
   token_estimate: number
+  lint_warnings?: string[]
   timestamp?: string
+}
+
+export type SkillHealthStatus = 'healthy' | 'low_adoption' | 'high_friction' | 'unused'
+
+export interface SkillTelemetryRecord {
+  slug: string
+  recommended_count: number
+  loaded_count: number
+  turns_succeeded: number
+  turns_with_retries: number
+  total_tool_errors: number
+  adoption_rate: number
+  friction_rate: number
+  health: SkillHealthStatus
+  last_recommended_at?: string | null
+  last_loaded_at?: string | null
+  updated_at: string
+}
+
+export interface SkillLintFinding {
+  slug: string
+  severity: 'warning' | 'error'
+  code: string
+  message: string
+}
+
+export interface SkillPatchProposal {
+  id: string
+  slug: string
+  reason: string
+  old_text: string
+  new_text: string
+  diff_preview: string
+  author: 'user' | 'agent' | 'dream' | 'builtin'
+  status: 'pending' | 'applied' | 'dismissed'
+  source_session_ids?: string[]
+  created_at: string
+  updated_at: string
+}
+
+export interface SkillHealthReport {
+  telemetry: SkillTelemetryRecord[]
+  lint: SkillLintFinding[]
+  patch_proposals: SkillPatchProposal[]
 }
 
 export interface SkillVersionSnapshot {

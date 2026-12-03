@@ -1921,6 +1921,24 @@ pub const SKILL_MATCH_WEIGHT_DESCRIPTION: u32 = 1;
 /// does not cause every ZPowers playbook to tie.
 pub const SKILL_MATCH_IGNORED_TERMS: &[&str] = &["zpowers", "skill", "skills", "zenko"];
 pub const DREAM_MAX_PROPOSED_SKILLS: usize = 2;
+pub const DREAM_MAX_PROPOSED_SKILL_PATCHES: usize = 2;
+pub const DREAM_MAX_SKILL_HEALTH_ROWS: usize = 12;
+pub const DREAM_MAX_UNDERPERFORMING_SKILL_EXCERPTS: usize = 3;
+pub const DREAM_UNDERPERFORMING_SKILL_EXCERPT_CHARS: usize = 1_600;
+
+// Closed-loop Skill Telemetry & Deterministic Quality/Collision Linter thresholds
+pub const SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD: u32 = 2;
+pub const SKILL_TELEMETRY_MIN_RECOMMENDED_FOR_ADOPTION: u64 = 6;
+pub const SKILL_TELEMETRY_LOW_ADOPTION_RATE: f64 = 0.20;
+pub const SKILL_TELEMETRY_MIN_LOADED_FOR_FRICTION: u64 = 3;
+pub const SKILL_TELEMETRY_HIGH_FRICTION_RATE: f64 = 0.45;
+pub const SKILL_HIGH_FRICTION_ERROR_THRESHOLD: u32 = 3;
+pub const SKILL_HIGH_FRICTION_MIN_TOOLS: usize = 5;
+pub const SKILL_LINT_MAX_TOKENS_WARN: usize = 1_500;
+pub const SKILL_LINT_MIN_DESC_CHARS: usize = 20;
+pub const SKILL_LINT_MAX_DESC_CHARS: usize = 320;
+pub const SKILL_LINT_TRIGGER_JACCARD_THRESHOLD: f64 = 0.75;
+pub const SKILL_LINT_MAX_FINDINGS_PER_SKILL: usize = 12;
 
 pub const GOAL_LOOP_ID_PREFIX: &str = "goal_";
 pub const GOAL_LOOP_DEFAULT_MAX_ITERATIONS: usize = 10;
@@ -2145,6 +2163,9 @@ pub const IPC_METHOD_SKILL_MANAGE: &str = "skill_manage";
 pub const IPC_METHOD_SKILL_APPROVE: &str = "skill_approve";
 pub const IPC_METHOD_SKILL_HISTORY: &str = "skill_history";
 pub const IPC_METHOD_SKILL_ROLLBACK: &str = "skill_rollback";
+pub const IPC_METHOD_SKILL_HEALTH: &str = "skill_health";
+pub const IPC_METHOD_SKILL_PATCH_APPLY: &str = "skill_patch_apply";
+pub const IPC_METHOD_SKILL_PATCH_DISMISS: &str = "skill_patch_dismiss";
 pub const IPC_METHOD_GOALS_LIST: &str = "goals_list";
 pub const IPC_METHOD_GOAL_GET: &str = "goal_get";
 pub const IPC_METHOD_GOAL_CREATE: &str = "goal_create";
@@ -2590,6 +2611,7 @@ pub const NOTE_KIND_PLAN_APPROVED: &str = "plan_approved";
 pub const NOTE_KIND_ORCHESTRATE_CONTROL: &str = "orchestrate_control";
 pub const NOTE_KIND_CONCISE_MODE: &str = "concise_mode";
 pub const NOTE_KIND_SKILL_CRUD: &str = "skill_crud";
+pub const NOTE_KIND_FRICTION_SIGNAL: &str = "friction_signal";
 
 pub const ORCH_STAGE_TRIAGED: &str = "triaged";
 pub const ORCH_STAGE_POSTURE: &str = "posture";
@@ -3240,6 +3262,27 @@ pub const ECONOMY_FAST_JUDGE_MAX_TOKENS: u32 = 220;
 pub const ECONOMY_FAST_JUDGE_MIN_CONFIDENCE: f64 = 0.70;
 pub const ECONOMY_CMD_PREVIEW_CHARS: usize = 120;
 pub const ECONOMY_SHELL_OUTPUT_PREVIEW_CHARS: usize = 280;
+pub const ECONOMY_SHELL_MAX_ADDED_FLAGS: usize = 2;
+pub const ECONOMY_TOOL_TRACE_LOOKAHEAD: usize = 3;
+/// Deterministic learnable failure markers for non-shell tool recovery micro-skill mining.
+pub const ECONOMY_TOOL_FAIL_MARKERS: &[&str] = &[
+    "not found",
+    "403",
+    "404",
+    "429",
+    "timed out",
+    "timeout",
+    "intercepted",
+    "no match",
+    "hash mismatch",
+    "stale hash",
+    "unknown action",
+    "invalid",
+    "permission denied",
+    "blocked",
+    "empty response",
+    "js required",
+];
 
 /// Core operational tools permanently protected from experience-driven tool pruning.
 pub const ECONOMY_PROTECTED_CORE_TOOLS: &[&str] = &[

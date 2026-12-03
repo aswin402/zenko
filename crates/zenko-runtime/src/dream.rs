@@ -23,16 +23,18 @@ use zenko_core::{
     DREAM_AUTO_COMPRESS_MIN_SAVED_BYTES, DREAM_AUTO_COMPRESS_THRESHOLD_DEN,
     DREAM_AUTO_COMPRESS_THRESHOLD_NUM, DREAM_KV_LAST_RUN_KEY, DREAM_KV_WATERMARK_KEY,
     DREAM_LEASE_SECS, DREAM_MAX_ORIENTATION_MEMORIES, DREAM_MAX_OUTPUT_TOKENS,
-    DREAM_MAX_PROPOSED_SKILLS, DREAM_MAX_SESSIONS_PER_RUN, DREAM_MAX_TRANSCRIPT_CHARS,
-    DREAM_MIN_SESSION_EVENTS, DreamRunRecord, DreamStatus, EventKind, EventRole, ExecutionTier,
-    LlmDelta, LlmProvider, LogChannel, LogDirection, LogStatusTone, MEMORY_SCOPE_GLOBAL,
-    MemoryKind, NOTE_KIND_BRAINSTORM_SPEC, NOTE_KIND_CLARIFICATION_DECISION,
-    NOTE_KIND_EXECUTION_PLAN, ORCH_STAGE_DREAM, PROJECT_MEMORY_DOC_NAME,
+    DREAM_MAX_PROPOSED_SKILL_PATCHES, DREAM_MAX_PROPOSED_SKILLS, DREAM_MAX_SESSIONS_PER_RUN,
+    DREAM_MAX_SKILL_HEALTH_ROWS, DREAM_MAX_TRANSCRIPT_CHARS,
+    DREAM_MAX_UNDERPERFORMING_SKILL_EXCERPTS, DREAM_MIN_SESSION_EVENTS,
+    DREAM_UNDERPERFORMING_SKILL_EXCERPT_CHARS, DreamRunRecord, DreamStatus, EventKind, EventRole,
+    ExecutionTier, LlmDelta, LlmProvider, LogChannel, LogDirection, LogStatusTone,
+    MEMORY_SCOPE_GLOBAL, MemoryKind, NOTE_KIND_BRAINSTORM_SPEC, NOTE_KIND_CLARIFICATION_DECISION,
+    NOTE_KIND_EXECUTION_PLAN, NOTE_KIND_FRICTION_SIGNAL, ORCH_STAGE_DREAM, PROJECT_MEMORY_DOC_NAME,
     RESEARCH_VAULT_DREAM_MAX_PINNED_REFRESH, RESEARCH_VAULT_DREAM_MAX_TOPICS_PER_RUN,
     RESEARCH_VAULT_LIST_MAX_LIMIT, ResearchClaim, ResearchClaimStatus, ResearchSourceInput,
     ResearchSourceRole, ResearchTopicUpsertInput, ResearchVolatility, Result, Session,
-    SessionEvent, SessionRolloutSummary, SkillAuthor, SkillStatus, UsageStats, compact_preview,
-    format_hono_entry, new_id, scrub_secrets,
+    SessionEvent, SessionRolloutSummary, SkillAuthor, SkillHealthStatus, SkillLintSeverity,
+    SkillStatus, UsageStats, compact_preview, format_hono_entry, new_id, scrub_secrets,
 };
 use zenko_memory::{
     SnapshotManager, estimate_tokens, find_missing_workspace_paths, project_scope_for_workspace,
@@ -49,7 +51,21 @@ struct DreamExtractionPayload {
     #[serde(default)]
     proposed_skills: Vec<ProposedSkill>,
     #[serde(default)]
+    proposed_skill_patches: Vec<ProposedSkillPatch>,
+    #[serde(default)]
     research_topics: Vec<ExtractedResearchTopic>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProposedSkillPatch {
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    old_text: String,
+    #[serde(default)]
+    new_text: String,
+    #[serde(default)]
+    reason: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -553,18 +569,69 @@ async fn execute_dream_stages(
         .collect::<Vec<_>>()
         .join("\n");
 
-    let snapshot = runtime.snapshots.load_snapshot()?;
+    let snapshot = runtime
+        .snapshots
+        .load_snapshot_with_skill_options(cfg.context.auto_repo_rules, &cfg.skills)?;
     let existing_skill_slugs: Vec<String> = snapshot
         .skills
         .iter()
         .map(|s| format!("`{}` ({})", s.slug, s.name))
+        .collect();
+    let skill_telemetry = runtime.store.list_skill_telemetry().unwrap_or_default();
+    let skill_lint = zenko_memory::lint_all_skills(&snapshot.skills, None);
+    let mut lint_counts: HashMap<String, usize> = HashMap::new();
+    for f in &skill_lint {
+        *lint_counts.entry(f.slug.to_ascii_lowercase()).or_insert(0) += 1;
+    }
+    let skill_health_lines: Vec<String> = skill_telemetry
+        .iter()
+        .take(DREAM_MAX_SKILL_HEALTH_ROWS)
+        .map(|t| {
+            let lw = lint_counts.get(&t.slug.to_ascii_lowercase()).copied().unwrap_or(0);
+            format!(
+                "- `{}` [health={}]: loaded={}, recommended={} (adoption={:.0}%), retries={} (friction={:.0}%), errors={}, lint_warnings={}",
+                t.slug,
+                t.health.as_str(),
+                t.loaded_count,
+                t.recommended_count,
+                t.adoption_rate * 100.0,
+                t.turns_with_retries,
+                t.friction_rate * 100.0,
+                t.total_tool_errors,
+                lw
+            )
+        })
+        .collect();
+    let underperforming_excerpts: Vec<String> = skill_telemetry
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.health,
+                SkillHealthStatus::HighFriction | SkillHealthStatus::LowAdoption
+            )
+        })
+        .take(DREAM_MAX_UNDERPERFORMING_SKILL_EXCERPTS)
+        .filter_map(|t| {
+            snapshot
+                .skills
+                .iter()
+                .find(|s| s.slug.eq_ignore_ascii_case(&t.slug))
+                .map(|sk| {
+                    format!(
+                        "### Skill `{}` ({})\n{}",
+                        sk.slug,
+                        t.health.as_str(),
+                        compact_preview(&sk.content, DREAM_UNDERPERFORMING_SKILL_EXCERPT_CHARS)
+                    )
+                })
+        })
         .collect();
     let (_, existing_research_lines) =
         zenko_memory::research_dossier::build_research_vault_index_lines(&runtime.store);
     let today_iso = Utc::now().format("%Y-%m-%d").to_string();
     let sys_prompt = format!(
         "You are Zenko's autonomous memory & research consolidation engine (today={today_iso}).\n\
-         Orient against `<existing_memories>`, `<existing_skills>`, `<existing_research_topics>`, `<current_user_md>`, `<current_memory_md>`, and `<current_project_memory_md>`, then analyze `<recent_sessions>`.\n\
+         Orient against `<existing_memories>`, `<existing_skills>`, `<skill_health_telemetry>`, `<underperforming_skill_excerpts>`, `<existing_research_topics>`, `<current_user_md>`, `<current_memory_md>`, and `<current_project_memory_md>`, then analyze `<recent_sessions>`.\n\
          Extract ONLY durable, non-obvious, high-signal facts worth remembering across future sessions:\n\
          - `user`: stable developer habits, communication style, toolchain preferences (scope=`global`).\n\
          - `feedback`: explicit user corrections, banned patterns, testing standards (scope=`global` or `project`).\n\
@@ -576,14 +643,17 @@ async fn execute_dream_stages(
          3. For contradicted or dead `[stale-path]` entries visible in `<existing_memories>`, list their exact IDs in `archive_ids` (and/or populate `supersedes_query`).\n\
          4. Only propose `doc_patches` for high-value curated updates: global habits -> `USER.md`, cross-repo notes -> `MEMORY.md`, repo-specific architecture -> `PROJECT_MEMORY.md`.\n\
          5. Only populate `proposed_skills` (max {DREAM_MAX_PROPOSED_SKILLS}) when a session resolved a genuinely reusable multi-step debugging/engineering workflow not already in `<existing_skills>` (saved safely as `draft` for human review).\n\
-         6. Populate `research_topics` (max {RESEARCH_VAULT_DREAM_MAX_TOPICS_PER_RUN}) ONLY when recent sessions researched external topics/tools/repos/papers via web tools and gathered verified URLs & high-value findings that should be created or updated in the persistent Research Vault (ONLY cite URLs literally observed in `<recent_sessions>`).\n\
+         6. Only populate `proposed_skill_patches` (max {DREAM_MAX_PROPOSED_SKILL_PATCHES}) when `<skill_health_telemetry>` or `[FRICTION]` session signals show an EXISTING skill in `<underperforming_skill_excerpts>` caused retries or missed a key nuance; `old_text` MUST be an exact verbatim substring of that skill (staged safely as reviewable diffs, never auto-applied).\n\
+         7. Populate `research_topics` (max {RESEARCH_VAULT_DREAM_MAX_TOPICS_PER_RUN}) ONLY when recent sessions researched external topics/tools/repos/papers via web tools and gathered verified URLs & high-value findings that should be created or updated in the persistent Research Vault (ONLY cite URLs literally observed in `<recent_sessions>`).\n\
          Return STRICT JSON ONLY (no prose outside JSON):\n\
-         {{\"memories\":[{{\"kind\":\"project\",\"scope\":\"project\",\"title\":\"...\",\"content\":\"...\",\"salience\":1.2,\"supersedes_query\":null,\"source_session_id\":\"...\"}}],\"archive_ids\":[],\"doc_patches\":[{{\"doc\":\"PROJECT_MEMORY.md\",\"action\":\"append\",\"old_text\":null,\"new_text\":\"...\"}}],\"proposed_skills\":[{{\"slug\":\"my-workflow\",\"name\":\"My Workflow\",\"description\":\"When to use this recipe\",\"content\":\"1. Step one...\",\"triggers\":[\"keyword\"],\"allowed_tools\":[\"read_file\"]}}],\"research_topics\":[{{\"slug\":\"hermes-agent\",\"title\":\"Hermes Agent\",\"category\":\"ai\",\"volatility\":\"fast_moving\",\"summary\":\"...\",\"claims\":[\"...\"],\"urls\":[\"https://...\"],\"tags\":[\"agents\"],\"delta_summary\":\"...\"}}]}}"
+         {{\"memories\":[{{\"kind\":\"project\",\"scope\":\"project\",\"title\":\"...\",\"content\":\"...\",\"salience\":1.2,\"supersedes_query\":null,\"source_session_id\":\"...\"}}],\"archive_ids\":[],\"doc_patches\":[{{\"doc\":\"PROJECT_MEMORY.md\",\"action\":\"append\",\"old_text\":null,\"new_text\":\"...\"}}],\"proposed_skills\":[{{\"slug\":\"my-workflow\",\"name\":\"My Workflow\",\"description\":\"When to use this recipe\",\"content\":\"1. Step one...\",\"triggers\":[\"keyword\"],\"allowed_tools\":[\"read_file\"]}}],\"proposed_skill_patches\":[{{\"slug\":\"existing-skill\",\"old_text\":\"exact line\",\"new_text\":\"improved line\",\"reason\":\"Why this fixes observed friction\"}}],\"research_topics\":[{{\"slug\":\"hermes-agent\",\"title\":\"Hermes Agent\",\"category\":\"ai\",\"volatility\":\"fast_moving\",\"summary\":\"...\",\"claims\":[\"...\"],\"urls\":[\"https://...\"],\"tags\":[\"agents\"],\"delta_summary\":\"...\"}}]}}"
     );
 
     let user_prompt = format!(
         "<existing_memories>\n{}\n</existing_memories>\n\n\
          <existing_skills>\n{}\n</existing_skills>\n\n\
+         <skill_health_telemetry>\n{}\n</skill_health_telemetry>\n\n\
+         <underperforming_skill_excerpts>\n{}\n</underperforming_skill_excerpts>\n\n\
          <existing_research_topics>\n{}\n</existing_research_topics>\n\n\
          <current_user_md>\n{}\n</current_user_md>\n\n\
          <current_memory_md>\n{}\n</current_memory_md>\n\n\
@@ -596,6 +666,14 @@ async fn execute_dream_stages(
         match existing_skill_slugs.is_empty() {
             true => "(none)".to_string(),
             false => existing_skill_slugs.join(", "),
+        },
+        match skill_health_lines.is_empty() {
+            true => "(none)".to_string(),
+            false => skill_health_lines.join("\n"),
+        },
+        match underperforming_excerpts.is_empty() {
+            true => "(none)".to_string(),
+            false => underperforming_excerpts.join("\n\n"),
         },
         match existing_research_lines.is_empty() {
             true => "(none)".to_string(),
@@ -842,8 +920,53 @@ async fn execute_dream_stages(
                 &known_secrets,
                 cfg.skills.max_history_snapshots,
             ) {
+                let lint_errs = zenko_memory::lint_skill(&saved, &snapshot.skills, None)
+                    .into_iter()
+                    .any(|f| f.severity == SkillLintSeverity::Error);
+                if lint_errs {
+                    let _ = runtime.snapshots.delete_skill(&saved.slug);
+                    continue;
+                }
                 rec.skills_proposed += 1;
                 runtime.notify_skill_updated(&saved.slug, "proposed", saved.status.as_str());
+            }
+        }
+
+        // Stage reviewable patch proposals against existing skills (validated deterministically;
+        // never mutates active skills until operator explicitly applies).
+        let scanned_session_ids: Vec<String> = sessions
+            .iter()
+            .take(processed_count)
+            .map(|s| s.id.clone())
+            .collect();
+        for pp in parsed
+            .proposed_skill_patches
+            .into_iter()
+            .take(DREAM_MAX_PROPOSED_SKILL_PATCHES)
+        {
+            let slug = pp.slug.trim();
+            if slug.is_empty() || pp.old_text.trim().is_empty() || pp.new_text.trim().is_empty() {
+                continue;
+            }
+            if let Ok(diff_preview) = runtime.snapshots.preview_skill_patch(
+                slug,
+                &pp.old_text,
+                &pp.new_text,
+                &known_secrets,
+            ) && let Ok(staged) = runtime.store.upsert_skill_patch_proposal(
+                slug,
+                match pp.reason.trim().is_empty() {
+                    true => "Dream friction-driven skill refinement",
+                    false => pp.reason.trim(),
+                },
+                &pp.old_text,
+                &pp.new_text,
+                &diff_preview,
+                SkillAuthor::Dream,
+                &scanned_session_ids,
+            ) {
+                rec.skills_proposed += 1;
+                runtime.notify_skill_updated(&staged.slug, "patch_proposed", "pending");
             }
         }
     }
@@ -997,6 +1120,23 @@ fn build_session_digest(
                             .as_str()
                             .unwrap_or("")
                     )),
+                    Some(NOTE_KIND_FRICTION_SIGNAL) => {
+                        let errs = ev.content_json["tool_errors"].as_u64().unwrap_or(0);
+                        let calls = ev.content_json["tool_calls"].as_u64().unwrap_or(0);
+                        let failed: Vec<&str> = ev.content_json["failed_tools"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                            .unwrap_or_default();
+                        let skills: Vec<&str> = ev.content_json["loaded_skills"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                            .unwrap_or_default();
+                        Some(format!(
+                            "- [FRICTION] recovered after {errs} errors/{calls} calls (failed=[{}], loaded_skills=[{}])",
+                            failed.join(","),
+                            skills.join(",")
+                        ))
+                    }
                     _ => None,
                 }
             }

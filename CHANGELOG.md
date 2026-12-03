@@ -4,6 +4,27 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.98] - 2026-12-03
+
+Closed the self-improvement feedback loop across Zenko's Skills Engine, Dream Consolidation, and Token Economy Micro-Skills — adding zero-LLM skill telemetry, deterministic quality & trigger-collision linting, reviewable Dream skill-patch proposals, broadened flag/tool micro-skill mining, and WebUI visibility.
+
+### Added
+- **Closed-Loop Zero-LLM Skill Telemetry (`crates/zenko-memory/src/sqlite/skills.rs`, `crates/zenko-runtime/src/runtime/turn.rs`):**
+  - Added SQLite `skill_telemetry` tracking `recommended_count`, `loaded_count`, `turns_succeeded`, `turns_with_retries`, `total_tool_errors`, derived `adoption_rate`, `friction_rate`, and deterministic `SkillHealthStatus` (`healthy` | `low_adoption` | `high_friction` | `unused`) automatically at the end of every root turn.
+  - Emits compact `NOTE_KIND_FRICTION_SIGNAL` session notes when a turn recovers after repeated tool errors (`>= 3` errors across `>= 5` tool calls) so Dream immediately surfaces high-value recovery lessons.
+- **Deterministic Quality & Trigger-Collision Linter (`crates/zenko-memory/src/skill_lint.rs`, `crates/zenko-tools/src/context_tools.rs`):**
+  - Pure zero-regex linter detecting missing/generic triggers, cross-skill trigger collisions (exact or Jaccard token overlap `>= 75%`), unknown `allowed_tools` checked against the live `ToolRegistry`, token bloat (`> 1500` tokens), description length hygiene, and blocked prompt-injection markup.
+  - Runs automatically on `skill_manage(action="create"|"patch")` (attaching advisory `lint_warnings` to `SkillCrudRecord` and the turn-end WebUI popover) and adds read-only `skill_manage(action="lint")` (permitted in Plan Mode).
+- **Reviewable Dream Skill-Patch Proposals (`crates/zenko-runtime/src/dream.rs`, `crates/zenko-memory/src/sqlite/skills.rs`, `crates/zenko-runtime/src/runtime/mod.rs`):**
+  - Feeds `<skill_health_telemetry>` and `<underperforming_skill_excerpts>` into Dream Stage-1 and adds `proposed_skill_patches` (validated deterministically via `SnapshotManager::preview_skill_patch` for unique `old_text` match + unified diff) staged safely in SQLite `skill_patch_proposals` without mutating active skills until operator approval.
+  - Gates newly Dream-proposed skills against lint errors before persisting.
+- **Broadened Zero-LLM Micro-Skills (`crates/zenko-runtime/src/economy/{micro_skills,mod}.rs`):**
+  - Extended shell micro-skill mining to capture **flag-delta retries** (`cargo test` -> `cargo test --workspace --offline`) alongside command-head swaps.
+  - Added non-shell **`tool -> error -> recovery_tool`** mining (`ToolTraceEntry`, e.g. `web_fetch` 403/JS-wall -> `zbrowser(open)`) sharing the same cross-session corroboration, hit-rate, and 1-strike contradiction retirement pipeline.
+- **Skill Health & Patch Proposal APIs + WebUI Controls (`crates/zenko-webui/src/api/memory_skills_automation.rs`, `crates/zenko-runtime/src/runtime/ipc.rs`, `webui/src/components/views/MemoryView.tsx`, `webui/src/components/chat/SkillCrudMenuButton.tsx`):**
+  - Added `GET /api/skills/health`, `POST /api/skills/patches/{id}/apply`, `POST /api/skills/patches/{id}/dismiss`, and matching IPC methods (`skill_health`, `skill_patch_apply`, `skill_patch_dismiss`).
+  - Added a strict 60/30/10 **Pending Skill Patch Proposals** review panel (inline Diff, 1-click Apply/Dismiss) plus per-skill telemetry & expandable lint notes in `MemoryView`, and inline `lint_warnings` in the turn-end `SkillCrudMenuButton` popover.
+
 ## [0.0.97] - 2026-12-03
 
 Unified and hardened Zenko's core Skills Engine (built-in overrides, workspace trust/sanitization boundary, Tier-2 catalog token cap, recursive subfile discovery, live `allowed_tools` deferred activation, and KV-cache-safe mid-session sync) and added an interactive turn-end **Skill Changes** badge & review popover in WebUI right alongside Checkpoints.

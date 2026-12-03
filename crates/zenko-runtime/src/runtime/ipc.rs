@@ -1752,6 +1752,30 @@ impl AgentRuntime {
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
             }
+            IPC_METHOD_SKILL_HEALTH => match self.skill_health_report() {
+                Ok(report) => json!({"ok": true, "result": report}),
+                Err(e) => json!({"ok": false, "error": e.to_string()}),
+            },
+            IPC_METHOD_SKILL_PATCH_APPLY => {
+                let id = params
+                    .and_then(|p| p.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match self.apply_skill_patch_proposal(id) {
+                    Ok((doc, diff)) => json!({"ok": true, "result": {"skill": doc, "diff": diff}}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_SKILL_PATCH_DISMISS => {
+                let id = params
+                    .and_then(|p| p.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match self.dismiss_skill_patch_proposal(id) {
+                    Ok(dismissed) => json!({"ok": true, "result": {"dismissed": dismissed}}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
             IPC_METHOD_GOALS_LIST => {
                 let limit = params
                     .and_then(|p| p.get("limit"))

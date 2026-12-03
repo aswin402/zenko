@@ -4,6 +4,7 @@ pub mod builtin_skills;
 pub mod compress;
 pub mod okf;
 pub mod research_dossier;
+pub mod skill_lint;
 pub mod snapshot;
 pub mod sqlite;
 pub mod turboquant;
@@ -18,6 +19,7 @@ pub use algorithms::{
 };
 pub use builtin_skills::builtin_skills;
 pub use compress::{MarkdownCompressionOutcome, compress_markdown_doc};
+pub use skill_lint::{lint_all_skills, lint_skill};
 pub use snapshot::{SkillDoc, SnapshotManager, WorkspaceSnapshot, estimate_tokens};
 pub use sqlite::{SqliteDashboardMetrics, SqliteStore};
 pub use turboquant::{

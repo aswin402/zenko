@@ -26,6 +26,7 @@ import type {
   MemoryKindMeta,
   ScoredMemoryHit,
   SessionSearchHit,
+  SkillHealthReport,
   SkillVersionSnapshot,
   WorkspaceSnapshot,
 } from '@/lib/types'
@@ -94,6 +95,9 @@ export function MemoryView({
   const [dream, setDream] = useState<DreamStatus | null>(null)
   const [history, setHistory] = useState<MemoryDocSnapshot[]>([])
   const [skillHistory, setSkillHistory] = useState<SkillVersionSnapshot[]>([])
+  const [skillHealth, setSkillHealth] = useState<SkillHealthReport | null>(null)
+  const [expandedLintSlug, setExpandedLintSlug] = useState<string | null>(null)
+  const [expandedProposalId, setExpandedProposalId] = useState<string | null>(null)
   const [showSkillHistory, setShowSkillHistory] = useState(false)
   const [newSkillSlug, setNewSkillSlug] = useState('')
   const [newSkillBody, setNewSkillBody] = useState('')
@@ -153,6 +157,7 @@ export function MemoryView({
         dream?: DreamStatus
         history?: MemoryDocSnapshot[]
         skill_history?: SkillVersionSnapshot[]
+        skill_health?: SkillHealthReport | null
       }>(`/api/memory${qs ? `?${qs}` : ''}`, { signal: controller.signal })
       if (seq !== loadSeqRef.current) return
       setSnap(res.snapshot)
@@ -169,6 +174,7 @@ export function MemoryView({
       if (res.dream) setDream(res.dream)
       if (res.history) setHistory(res.history)
       if (res.skill_history) setSkillHistory(res.skill_history)
+      if (res.skill_health !== undefined) setSkillHealth(res.skill_health ?? null)
       if (opts?.forceSyncDoc || !docDirtyRef.current) {
         pickDoc(preserveDoc, res.snapshot)
       }
@@ -819,14 +825,106 @@ export function MemoryView({
             </div>
           )}
 
+          {skillHealth && skillHealth.patch_proposals.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-[var(--radius-sm)] border border-[var(--accent)]/40 bg-[var(--bg)] p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] font-medium text-[var(--fg)]">
+                  Pending Skill Patch Proposals ({skillHealth.patch_proposals.length})
+                </span>
+                <span className="font-mono text-[10px] text-[var(--muted)]">
+                  Review diff before applying
+                </span>
+              </div>
+              {skillHealth.patch_proposals.map((prop) => {
+                const openDiff = expandedProposalId === prop.id
+                return (
+                  <div
+                    key={prop.id}
+                    className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 text-[12px]"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-medium text-[var(--fg)]">
+                            {prop.slug}
+                          </span>
+                          <span className="rounded border border-[var(--accent)]/45 px-1.5 py-px font-mono text-[9.5px] uppercase text-[var(--accent)]">
+                            {prop.author} patch
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[11.5px] text-[var(--muted)]">{prop.reason}</p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          className="z-btn z-btn-ghost z-btn-sm font-mono text-[10.5px]"
+                          onClick={() => setExpandedProposalId(openDiff ? null : prop.id)}
+                        >
+                          {openDiff ? 'Hide Diff' : 'Diff'}
+                        </button>
+                        <button
+                          type="button"
+                          className="z-btn z-btn-vermilion-soft z-btn-sm font-mono text-[10.5px]"
+                          onClick={async () => {
+                            try {
+                              await api(`/api/skills/patches/${encodeURIComponent(prop.id)}/apply`, {
+                                method: 'POST',
+                              })
+                              toast(`Applied patch to ${prop.slug}`, 'success')
+                              load(query, scopeFilter, activeDoc)
+                            } catch (e: any) {
+                              toast(e.message, 'error')
+                            }
+                          }}
+                        >
+                          <Check size={11} /> Apply
+                        </button>
+                        <button
+                          type="button"
+                          className="z-btn z-btn-ghost z-btn-sm font-mono text-[10.5px]"
+                          onClick={async () => {
+                            try {
+                              await api(`/api/skills/patches/${encodeURIComponent(prop.id)}/dismiss`, {
+                                method: 'POST',
+                              })
+                              toast(`Dismissed patch for ${prop.slug}`, 'info')
+                              load(query, scopeFilter, activeDoc)
+                            } catch (e: any) {
+                              toast(e.message, 'error')
+                            }
+                          }}
+                        >
+                          <X size={11} /> Dismiss
+                        </button>
+                      </div>
+                    </div>
+                    {openDiff && (
+                      <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded border border-[var(--border)] bg-[var(--bg)] p-2 font-mono text-[10px] leading-relaxed text-[var(--fg)]/85">
+                        {prop.diff_preview}
+                      </pre>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
           <div className="flex flex-col gap-1.5">
             {(snap?.skills ?? []).map((sk) => {
               const isDraft = sk.status === 'draft'
+              const tel = skillHealth?.telemetry.find(
+                (t) => t.slug.toLowerCase() === sk.slug.toLowerCase(),
+              )
+              const skLint = (skillHealth?.lint ?? []).filter(
+                (f) => f.slug.toLowerCase() === sk.slug.toLowerCase(),
+              )
+              const lintOpen = expandedLintSlug === sk.slug
               return (
                 <div
                   key={sk.slug}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[12.5px]"
+                  className="flex flex-col gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[12.5px]"
                 >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-medium">{sk.name}</span>
@@ -855,6 +953,31 @@ export function MemoryView({
                       <span className="font-mono text-[10.5px] text-[var(--muted)]">
                         ~{sk.token_estimate} tok
                       </span>
+                      {tel && (tel.loaded_count > 0 || tel.recommended_count > 0) && (
+                        <span
+                          className="font-mono text-[10px] tabular-nums"
+                          style={{
+                            color:
+                              tel.health === 'high_friction' ? 'var(--accent)' : 'var(--muted)',
+                          }}
+                        >
+                          {tel.loaded_count}x loaded
+                          {tel.health === 'high_friction'
+                            ? ` · ${Math.round(tel.friction_rate * 100)}% friction`
+                            : tel.health === 'low_adoption'
+                              ? ` · ${Math.round(tel.adoption_rate * 100)}% adopt`
+                              : ''}
+                        </span>
+                      )}
+                      {skLint.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedLintSlug(lintOpen ? null : sk.slug)}
+                          className="cursor-pointer rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums text-[var(--muted)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
+                        >
+                          {skLint.length} lint
+                        </button>
+                      )}
                     </div>
                     <p className="mt-0.5 truncate text-[11.5px] text-[var(--muted)]">
                       {sk.description}
@@ -920,6 +1043,16 @@ export function MemoryView({
                       </button>
                     )}
                   </div>
+                  </div>
+                  {lintOpen && skLint.length > 0 && (
+                    <div className="border-t border-[var(--border)]/70 pt-1.5 font-mono text-[10.5px] text-[var(--muted)]">
+                      {skLint.map((f, fi) => (
+                        <div key={fi} className="leading-snug">
+                          • [{f.code}] {f.message}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )
             })}

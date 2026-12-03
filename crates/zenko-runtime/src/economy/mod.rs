@@ -6,8 +6,9 @@
 pub mod micro_skills;
 
 use micro_skills::{
-    ShellTraceEntry, detect_contradicted_micro_skills, detect_hit_micro_skills,
-    micro_skill_signature, mine_turn_shell_micro_skills,
+    ShellTraceEntry, ToolTraceEntry, detect_contradicted_micro_skills,
+    detect_contradicted_tool_micro_skills, detect_hit_micro_skills, detect_hit_tool_micro_skills,
+    micro_skill_signature, mine_turn_shell_micro_skills, mine_turn_tool_micro_skills,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +27,7 @@ pub struct TurnEconomyTrace {
     pub repo_scope: String,
     pub used_tools: BTreeSet<String>,
     pub shell_traces: Vec<ShellTraceEntry>,
+    pub tool_traces: Vec<ToolTraceEntry>,
     pub injected_skills: Vec<RepoMicroSkill>,
     pub pruned_tokens_saved_per_iter: usize,
     pub iters_executed: usize,
@@ -68,6 +70,25 @@ impl TurnEconomyTrace {
         let preview: String = output.chars().take(ECONOMY_SHELL_OUTPUT_PREVIEW_CHARS).collect();
         self.shell_traces.push(ShellTraceEntry {
             command: command.to_string(),
+            is_error,
+            output_preview: preview,
+        });
+    }
+
+    pub fn record_tool_outcome(
+        &mut self,
+        tool_name: &str,
+        action: Option<&str>,
+        is_error: bool,
+        output: &str,
+    ) {
+        if self.tool_traces.len() >= 48 {
+            return;
+        }
+        let preview: String = output.chars().take(ECONOMY_SHELL_OUTPUT_PREVIEW_CHARS).collect();
+        self.tool_traces.push(ToolTraceEntry {
+            tool_name: tool_name.to_string(),
+            action: action.map(String::from),
             is_error,
             output_preview: preview,
         });
@@ -157,10 +178,13 @@ pub fn record_tool_outcome_in_economy_trace(
         }
         return;
     }
-    if eff_tool_name == TOOL_SHELL_EXEC
-        && let Some(cmd) = eff_tool_args.get("command").and_then(Value::as_str)
-    {
-        trace.record_shell_outcome(cmd, output.is_error, &output.content);
+    if eff_tool_name == TOOL_SHELL_EXEC {
+        if let Some(cmd) = eff_tool_args.get("command").and_then(Value::as_str) {
+            trace.record_shell_outcome(cmd, output.is_error, &output.content);
+        }
+    } else {
+        let act = eff_tool_args.get("action").and_then(Value::as_str);
+        trace.record_tool_outcome(eff_tool_name, act, output.is_error, &output.content);
     }
     if output
         .metadata
@@ -335,16 +359,27 @@ pub fn after_turn_update(
     let scope = &trace.repo_scope;
     let mut update = EconomyTurnUpdate::default();
 
-    // 1. Micro-skill contradiction retirement, hit-rate tracking, and zero-LLM fail->fix mining
+    // 1. Micro-skill contradiction retirement, hit-rate tracking, and zero-LLM shell + tool recovery mining
     if cfg.auto_micro_skills {
-        let contradicted = detect_contradicted_micro_skills(&trace.injected_skills, &trace.shell_traces);
+        let mut contradicted =
+            detect_contradicted_micro_skills(&trace.injected_skills, &trace.shell_traces);
+        contradicted.extend(detect_contradicted_tool_micro_skills(
+            &trace.injected_skills,
+            &trace.tool_traces,
+        ));
+        contradicted.sort();
+        contradicted.dedup();
         for id in contradicted {
             if store.record_micro_skill_contradiction(&id).unwrap_or(false) {
                 update.retired_micro_skills += 1;
             }
         }
         let injected_ids: Vec<String> = trace.injected_skills.iter().map(|s| s.id.clone()).collect();
-        let hits = detect_hit_micro_skills(&trace.injected_skills, &trace.shell_traces);
+        let mut hits = detect_hit_micro_skills(&trace.injected_skills, &trace.shell_traces);
+        hits.extend(detect_hit_tool_micro_skills(
+            &trace.injected_skills,
+            &trace.tool_traces,
+        ));
         if let Ok(retired_low_rate) = store.record_micro_skill_exposures(&injected_ids, &hits) {
             update.retired_micro_skills += retired_low_rate;
         }
@@ -358,7 +393,8 @@ pub fn after_turn_update(
             );
         }
 
-        let mined = mine_turn_shell_micro_skills(&trace.shell_traces);
+        let mut mined = mine_turn_shell_micro_skills(&trace.shell_traces);
+        mined.extend(mine_turn_tool_micro_skills(&trace.tool_traces));
         for item in mined {
             if store
                 .upsert_micro_skill_evidence(
