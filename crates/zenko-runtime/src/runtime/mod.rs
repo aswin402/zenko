@@ -82,7 +82,9 @@ use zenko_core::{
     IPC_METHOD_JOBS_STOP, IPC_METHOD_JOBS_UPDATE, IPC_METHOD_JOBS_WAIT, IPC_METHOD_LOGS_FOLLOW,
     IPC_METHOD_LOGS_QUERY, IPC_METHOD_LOGS_RECENT, IPC_METHOD_LOGS_STATS, IPC_METHOD_LSP_STATUS,
     IPC_METHOD_LSP_STOP, IPC_METHOD_MCP_SERVER_DELETE, IPC_METHOD_MCP_SERVER_SYNC,
-    IPC_METHOD_MCP_SERVER_UPSERT, IPC_METHOD_MCP_SERVERS_LIST, IPC_METHOD_MEMORY_ADD,
+    IPC_METHOD_CONTEXT_BROWSE, IPC_METHOD_CONTEXT_LINK, IPC_METHOD_CONTEXT_RELATIONS,
+    IPC_METHOD_CONTEXT_RETRIEVE, IPC_METHOD_CONTEXT_UNLINK, IPC_METHOD_MCP_SERVER_UPSERT,
+    IPC_METHOD_MCP_SERVERS_LIST, IPC_METHOD_MEMORY_ADD, IPC_METHOD_MEMORY_CONSOLIDATE,
     IPC_METHOD_MEMORY_DELETE, IPC_METHOD_MEMORY_DREAM, IPC_METHOD_MEMORY_HISTORY,
     IPC_METHOD_MEMORY_ROLLBACK, IPC_METHOD_MEMORY_SEARCH, IPC_METHOD_MEMORY_UPDATE,
     IPC_METHOD_ORCHESTRATOR_TRIAGE, IPC_METHOD_PAIR, IPC_METHOD_SESSION_APPROVE_PLAN,
@@ -1759,6 +1761,29 @@ impl AgentRuntime {
             Some(u) => self.store.list_context_relations_for_uri(u, limit),
             None => self.store.list_recent_context_relations(limit),
         }
+    }
+
+    /// Upserts a typed cross-store relation edge between two `zenko://` URIs.
+    pub fn link_context_relation(
+        &self,
+        from_uri: &str,
+        to_uri: &str,
+        kind: zenko_core::ContextRelationKind,
+        reason: &str,
+        weight: Option<f64>,
+    ) -> Result<zenko_core::ContextRelation> {
+        self.store
+            .upsert_context_relation(from_uri, to_uri, kind, reason, weight)
+    }
+
+    /// Deletes a cross-store relation edge between `from_uri` and `to_uri` (optionally scoped by kind).
+    pub fn unlink_context_relation(
+        &self,
+        from_uri: &str,
+        to_uri: &str,
+        kind: Option<zenko_core::ContextRelationKind>,
+    ) -> Result<bool> {
+        self.store.delete_context_relation(from_uri, to_uri, kind)
     }
 
     /// Runs deterministic in-place memory consolidation (Union-Find over SimHash64 + Jaccard).

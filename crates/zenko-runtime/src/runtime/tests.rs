@@ -2425,6 +2425,155 @@
         let recon_text = crate::orchestrator::recon::format_recon_context(&recon);
         assert!(recon_text.contains("unified_context_zenko_uri"));
 
+        // 5. `read_file("zenko://skills/<slug>")` unifies skill telemetry & `allowed_tools` activation
+        let (_custom_sk, _) = rt
+            .snapshots
+            .create_skill_structured(
+                "ctx-polish-skill",
+                Some("Context Polish Skill"),
+                "Skill verifying unified read_file loading",
+                "1. Always verify with read_file.",
+                true,
+                zenko_core::SkillStatus::Active,
+                zenko_core::SkillAuthor::User,
+                &["polish check".into()],
+                &["zsearch".into()],
+                "test",
+                &[],
+                10,
+            )
+            .expect("create skill");
+        let sk_read = read_file
+            .execute(
+                &tool_ctx,
+                json!({ "path": "zenko://skills/ctx-polish-skill", "mode": "l1" }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("read skill uri");
+        assert!(!sk_read.is_error);
+        assert_eq!(
+            crate::runtime::turn::extract_loaded_skill_slug(
+                zenko_core::TOOL_READ_FILE,
+                &json!({ "path": "zenko://skills/ctx-polish-skill" }),
+                sk_read.metadata.as_ref(),
+            )
+            .as_deref(),
+            Some("ctx-polish-skill")
+        );
+        assert!(
+            sk_read
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("activated_tools"))
+                .and_then(|a| a.as_array())
+                .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("zsearch"))),
+            "read_file on zenko://skills/<slug> must emit activated_tools: {:?}",
+            sk_read.metadata
+        );
+
+        // 6. Post-tool provenance auto-linker writes DerivedFrom & RelatedTo edges automatically
+        crate::runtime::turn::record_tool_provenance_relations(
+            &rt.store,
+            &sess.id,
+            zenko_core::TOOL_PROJECT_BRAIN,
+            &json!({ "action": "create_page", "id": "auth-flow", "affects": ["session-store"] }),
+            Some(&json!({ "page": { "id": "auth-flow" } })),
+        );
+        crate::runtime::turn::record_tool_provenance_relations(
+            &rt.store,
+            &sess.id,
+            zenko_core::TOOL_RESEARCH_VAULT,
+            &json!({ "action": "upsert", "slug": "rust-wal" }),
+            Some(&json!({ "topic": { "slug": "rust-wal" } })),
+        );
+        let brain_rels = rt
+            .list_context_relations(Some("zenko://brain/auth-flow"), 16)
+            .expect("brain rels");
+        assert!(brain_rels.iter().any(|r| {
+            r.kind == zenko_core::ContextRelationKind::DerivedFrom
+                && r.to_uri == format!("zenko://sessions/{}", sess.id)
+        }));
+        assert!(brain_rels.iter().any(|r| {
+            r.kind == zenko_core::ContextRelationKind::RelatedTo
+                && r.to_uri == "zenko://brain/session-store"
+        }));
+        let rv_rels = rt
+            .list_context_relations(Some("zenko://research/rust-wal"), 16)
+            .expect("rv rels");
+        assert!(rv_rels.iter().any(|r| {
+            r.kind == zenko_core::ContextRelationKind::DerivedFrom
+                && r.to_uri == format!("zenko://sessions/{}", sess.id)
+        }));
+
+        // 7. Daemon Unix IPC parity for all 6 context & consolidation methods
+        let ipc_browse = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_CONTEXT_BROWSE,
+                    "params": { "uri": "zenko://skills/ctx-polish-skill", "tier": "l0" }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_browse.get("ok"), Some(&json!(true)), "ipc_browse={ipc_browse}");
+
+        let ipc_link = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_CONTEXT_LINK,
+                    "params": {
+                        "from_uri": "zenko://skills/ctx-polish-skill",
+                        "to_uri": "zenko://brain/auth-flow",
+                        "kind": "implements",
+                        "reason": "IPC link check"
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_link.get("ok"), Some(&json!(true)), "ipc_link={ipc_link}");
+
+        let ipc_retrieve = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_CONTEXT_RETRIEVE,
+                    "params": { "query": "SQLite lock error busy_timeout", "mode": "quick", "limit": 4 }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_retrieve.get("ok"), Some(&json!(true)));
+
+        let ipc_unlink = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_CONTEXT_UNLINK,
+                    "params": {
+                        "from_uri": "zenko://skills/ctx-polish-skill",
+                        "to_uri": "zenko://brain/auth-flow",
+                        "kind": "implements"
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(
+            ipc_unlink.get("result").and_then(|r| r.get("removed")),
+            Some(&json!(true))
+        );
+
+        let ipc_cons = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_MEMORY_CONSOLIDATE,
+                    "params": { "scope": "current", "dry_run": true }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_cons.get("ok"), Some(&json!(true)));
+
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);
     }

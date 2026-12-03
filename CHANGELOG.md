@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.100] - 2026-12-03
+
+Closed all remaining runtime, provenance, IPC, and WebUI edges on Zenko's unified `zenko://` context engine so skill loading, cross-store graph edges, daemon IPC, and WebUI controls have 100% end-to-end parity.
+
+### Added
+- **Unified Skill Telemetry & `allowed_tools` Activation via `read_file("zenko://skills/<slug>")` (`crates/zenko-tools/src/fs_tools.rs`, `crates/zenko-runtime/src/runtime/turn.rs`):**
+  - `ReadFileTool` attaches `skill_slug` and `activated_tools` when resolving `zenko://skills/<slug>` URIs; `turn.rs` (`extract_loaded_skill_slug`) unifies `skill_view` and `read_file("zenko://skills/...")` so both record `skill_telemetry` and auto-activate deferred `allowed_tools` identically.
+- **Centralized Cross-Store Provenance Auto-Linking (`crates/zenko-runtime/src/runtime/turn.rs`, `crates/zenko-runtime/src/dream.rs`):**
+  - Added `record_tool_provenance_relations` automatically recording `DerivedFrom` edges to `zenko://sessions/<id>` (and `RelatedTo` edges for Project Brain `affects`) whenever `skill_manage`, `project_brain`, `research_vault`, or `knowledge_catalog` mutations succeed during a turn, plus `DerivedFrom` edges when Dream stages `proposed_skill_patches`.
+- **Daemon Unix IPC Parity (`crates/zenko-core/src/constants.rs`, `crates/zenko-runtime/src/runtime/{mod,ipc}.rs`):**
+  - Added `context_browse`, `context_retrieve`, `context_relations`, `context_link`, `context_unlink`, and `memory_consolidate` IPC methods alongside `AgentRuntime::link_context_relation` / `unlink_context_relation`.
+- **WebUI Inline Context Link & Unlink Controls (`crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`, `webui/src/components/views/MemoryView.tsx`):**
+  - Added `POST` and `DELETE /api/context/relations` and an inline 60/30/10 **+ Link** form and 1-click unlink action on relation chips inside the `zenko://` Context Explorer.
+
 ## [0.0.99] - 2026-12-03
 
 Introduced Zenko's native Pure-Rust Unified Context Filesystem (`zenko://`), zero-LLM L0/L1/L2 progressive context tiers, best-first hierarchical scoped retrieval with observable trajectories, a cross-store typed relation graph, troubleshooting `case` memories, and deterministic in-place memory consolidation — automatically invoked by the orchestrator and Dream with zero `/commands`, zero regex, and zero extra servers.

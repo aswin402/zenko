@@ -82,6 +82,16 @@ const CONTEXT_ROOT_SCOPES = [
   { uri: 'zenko://sessions', label: 'Sessions' },
 ] as const
 
+const CONTEXT_RELATION_KINDS = [
+  { value: 'related_to', label: 'related_to' },
+  { value: 'derived_from', label: 'derived_from' },
+  { value: 'implements', label: 'implements' },
+  { value: 'cites', label: 'cites' },
+  { value: 'applies_to', label: 'applies_to' },
+  { value: 'supersedes', label: 'supersedes' },
+  { value: 'contradicts', label: 'contradicts' },
+] as const
+
 function getDocText(name: MemoryDocName, s: WorkspaceSnapshot): string {
   switch (name) {
     case 'SOUL.md':
@@ -131,6 +141,11 @@ export function MemoryView({
   const [ctxResult, setCtxResult] = useState<HierarchicalRetrievalResult | null>(null)
   const [ctxNode, setCtxNode] = useState<ContextNodeView | null>(null)
   const [ctxTier, setCtxTier] = useState<ContextTier>('l1')
+  const [showLinkForm, setShowLinkForm] = useState(false)
+  const [linkTargetUri, setLinkTargetUri] = useState('')
+  const [linkKind, setLinkKind] = useState('related_to')
+  const [linkReason, setLinkReason] = useState('')
+  const [linkingSaving, setLinkingSaving] = useState(false)
   const [query, setQuery] = useState('')
   const [scopeFilter, setScopeFilter] = useState<MemoryScopeFilter>('all')
   const [newTitle, setNewTitle] = useState('')
@@ -575,25 +590,120 @@ export function MemoryView({
               <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded border border-[var(--border)] bg-[var(--surface)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--fg)]">
                 {ctxNode.body}
               </pre>
-              {ctxNode.relations.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--muted)]">
-                  <span className="font-mono">Links:</span>
-                  {ctxNode.relations.slice(0, 8).map((r) => {
-                    const target = r.from_uri === ctxNode.uri ? r.to_uri : r.from_uri
-                    return (
-                      <button
-                        key={r.id}
-                        type="button"
-                        onClick={() => void browseContextUri(target, 'l1')}
-                        className="rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--fg)] hover:border-[var(--accent)]"
-                        title={r.reason || r.kind}
-                      >
-                        {r.kind} → {target.replace('zenko://', '')}
-                      </button>
-                    )
-                  })}
+              <div className="flex flex-col gap-2 border-t border-[var(--border)] pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted)]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono">Links ({ctxNode.relations.length}):</span>
+                    {ctxNode.relations.slice(0, 10).map((r) => {
+                      const target = r.from_uri === ctxNode.uri ? r.to_uri : r.from_uri
+                      return (
+                        <span
+                          key={r.id}
+                          className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--fg)]"
+                          title={r.reason || r.kind}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => void browseContextUri(target, 'l1')}
+                            className="hover:text-[var(--accent)]"
+                          >
+                            {r.kind} → {target.replace('zenko://', '')}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Remove link to ${target}`}
+                            onClick={async () => {
+                              try {
+                                await api('/api/context/relations', {
+                                  method: 'DELETE',
+                                  body: JSON.stringify({
+                                    from_uri: r.from_uri,
+                                    to_uri: r.to_uri,
+                                    kind: r.kind,
+                                  }),
+                                })
+                                toast(`Removed ${r.kind} link`, 'success')
+                                await browseContextUri(ctxNode.uri, ctxNode.tier)
+                              } catch (e: any) {
+                                toast(e?.message || 'Failed to remove link', 'error')
+                              }
+                            }}
+                            className="text-[var(--muted)] hover:text-[var(--accent)]"
+                          >
+                            <X size={10.5} />
+                          </button>
+                        </span>
+                      )
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowLinkForm((v) => !v)}
+                    className={
+                      showLinkForm
+                        ? 'z-btn z-btn-vermilion-soft z-btn-sm font-mono text-[10.5px]'
+                        : 'z-btn z-btn-ghost z-btn-sm font-mono text-[10.5px]'
+                    }
+                  >
+                    <Plus size={11} /> Link
+                  </button>
                 </div>
-              )}
+
+                {showLinkForm && (
+                  <div className="flex flex-wrap items-center gap-1.5 rounded border border-[var(--border)] bg-[var(--surface)] p-2">
+                    <ZenkoSelect
+                      value={linkKind}
+                      onChange={setLinkKind}
+                      options={CONTEXT_RELATION_KINDS.map((k) => ({ value: k.value, label: k.label }))}
+                      className="w-32"
+                    />
+                    <input
+                      type="text"
+                      value={linkTargetUri}
+                      onChange={(e) => setLinkTargetUri(e.target.value)}
+                      placeholder="Target zenko://... URI"
+                      className="min-w-[180px] flex-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-[11.5px] text-[var(--fg)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={linkReason}
+                      onChange={(e) => setLinkReason(e.target.value)}
+                      placeholder="Optional reason"
+                      className="w-40 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[11.5px] text-[var(--fg)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={linkingSaving || !linkTargetUri.trim()}
+                      className="z-btn z-btn-primary z-btn-sm"
+                      onClick={async () => {
+                        setLinkingSaving(true)
+                        try {
+                          await api('/api/context/relations', {
+                            method: 'POST',
+                            body: JSON.stringify({
+                              from_uri: ctxNode.uri,
+                              to_uri: linkTargetUri.trim(),
+                              kind: linkKind,
+                              reason: linkReason.trim(),
+                            }),
+                          })
+                          toast(`Linked ${ctxNode.uri} → ${linkTargetUri.trim()}`, 'success')
+                          setLinkTargetUri('')
+                          setLinkReason('')
+                          setShowLinkForm(false)
+                          await browseContextUri(ctxNode.uri, ctxNode.tier)
+                        } catch (e: any) {
+                          toast(e?.message || 'Failed to create link', 'error')
+                        } finally {
+                          setLinkingSaving(false)
+                        }
+                      }}
+                    >
+                      <Check size={12} /> Save
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

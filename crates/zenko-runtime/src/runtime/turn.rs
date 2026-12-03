@@ -2284,22 +2284,27 @@ impl AgentRuntime {
                 }
 
                 if !was_phase_redirect {
-                    if done.output.is_error {
-                        turn_tool_errors = turn_tool_errors.saturating_add(1);
-                        turn_failed_tools.insert(eff_tool_name.to_string());
-                    } else if eff_tool_name == zenko_core::TOOL_SKILL_VIEW
-                        && let Some(loaded_slug) = done
-                            .output
-                            .metadata
-                            .as_ref()
-                            .and_then(|m| m.get("skill"))
-                            .and_then(|s| s.get("slug"))
-                            .and_then(Value::as_str)
-                            .or_else(|| eff_tool_args.get("slug").and_then(Value::as_str))
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                    {
-                        turn_loaded_skills.insert(loaded_slug.to_ascii_lowercase());
+                    match done.output.is_error {
+                        true => {
+                            turn_tool_errors = turn_tool_errors.saturating_add(1);
+                            turn_failed_tools.insert(eff_tool_name.to_string());
+                        }
+                        false => {
+                            if let Some(loaded_slug) = extract_loaded_skill_slug(
+                                eff_tool_name,
+                                eff_tool_args,
+                                done.output.metadata.as_ref(),
+                            ) {
+                                turn_loaded_skills.insert(loaded_slug);
+                            }
+                            record_tool_provenance_relations(
+                                &self.store,
+                                &session_id,
+                                eff_tool_name,
+                                eff_tool_args,
+                                done.output.metadata.as_ref(),
+                            );
+                        }
                     }
                     crate::economy::record_tool_outcome_in_economy_trace(
                         &mut economy_trace,
@@ -2557,7 +2562,7 @@ impl AgentRuntime {
                             })
                         })
                     }
-                    (false, TOOL_TOOL_SEARCH | zenko_core::TOOL_SKILL_VIEW, false) => done
+                    (false, TOOL_TOOL_SEARCH | zenko_core::TOOL_SKILL_VIEW | zenko_core::TOOL_READ_FILE, false) => done
                         .output
                         .metadata
                         .as_ref()
@@ -3220,6 +3225,190 @@ pub(crate) fn strip_leaked_tool_markup(text: &str) -> String {
     {
         Some(idx) => text[..idx].trim_end().to_string(),
         None => text.to_string(),
+    }
+}
+
+/// Extracts the canonical lowercase skill slug when either `skill_view` or
+/// `read_file(path="zenko://skills/<slug>...")` loads a skill so telemetry and
+/// `allowed_tools` activation stay unified across both interfaces.
+pub(crate) fn extract_loaded_skill_slug(
+    tool_name: &str,
+    tool_args: &Value,
+    metadata: Option<&Value>,
+) -> Option<String> {
+    let raw = match tool_name {
+        zenko_core::TOOL_SKILL_VIEW => metadata
+            .and_then(|m| m.get("skill"))
+            .and_then(|s| s.get("slug"))
+            .and_then(Value::as_str)
+            .or_else(|| tool_args.get("slug").and_then(Value::as_str))
+            .map(str::to_string),
+        zenko_core::TOOL_READ_FILE => metadata
+            .and_then(|m| m.get("skill_slug"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                let path = tool_args.get("path").and_then(Value::as_str)?;
+                let (root, sub) = zenko_memory::parse_context_uri(path).ok()?;
+                match root {
+                    Some(zenko_core::ContextRoot::Skills) => sub
+                        .split('/')
+                        .next()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                    _ => None,
+                }
+            }),
+        _ => None,
+    }?;
+    let trimmed = raw.trim();
+    match trimmed.is_empty() {
+        true => None,
+        false => Some(trimmed.to_ascii_lowercase()),
+    }
+}
+
+/// Automatically records typed cross-store provenance edges (`context_relations`) when
+/// knowledge/skill/brain/research mutations succeed during a session (catches both direct
+/// tool calls and `invoke_tool` proxies in one centralized place).
+pub(crate) fn record_tool_provenance_relations(
+    store: &SqliteStore,
+    session_id: &str,
+    tool_name: &str,
+    tool_args: &Value,
+    metadata: Option<&Value>,
+) {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return;
+    }
+    let session_uri = format!("{}sessions/{sid}", zenko_core::CONTEXT_URI_SCHEME);
+    let action = tool_args
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
+    match tool_name {
+        zenko_core::TOOL_SKILL_MANAGE => match action.as_str() {
+            "create" | "save" | "upsert" | "patch" | "edit" | "write_subfile" | "write_file" => {
+                if let Some(slug) = metadata
+                    .and_then(|m| m.get("skill_crud"))
+                    .and_then(|c| c.get("slug"))
+                    .and_then(Value::as_str)
+                    .or_else(|| tool_args.get("slug").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let _ = store.upsert_context_relation(
+                        &format!("{}skills/{slug}", zenko_core::CONTEXT_URI_SCHEME),
+                        &session_uri,
+                        zenko_core::ContextRelationKind::DerivedFrom,
+                        &format!("Skill {action} during session"),
+                        None,
+                    );
+                }
+            }
+            _ => {}
+        },
+        zenko_core::TOOL_PROJECT_BRAIN => match action.as_str() {
+            "create_page" | "update_truth" | "append_timeline" => {
+                let root = match tool_args
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .as_deref()
+                {
+                    Some("hub" | "wiki") => zenko_core::ContextRoot::Wiki,
+                    _ => zenko_core::ContextRoot::Brain,
+                };
+                if let Some(id) = metadata
+                    .and_then(|m| m.get("page"))
+                    .and_then(|p| p.get("id"))
+                    .and_then(Value::as_str)
+                    .or_else(|| tool_args.get("id").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let page_uri = format!("{}{}/{id}", zenko_core::CONTEXT_URI_SCHEME, root.as_str());
+                    let _ = store.upsert_context_relation(
+                        &page_uri,
+                        &session_uri,
+                        zenko_core::ContextRelationKind::DerivedFrom,
+                        &format!("Project Brain {action} during session"),
+                        None,
+                    );
+                    if let Some(affects) = tool_args.get("affects").and_then(Value::as_array) {
+                        for aff in affects
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(id))
+                            .take(8)
+                        {
+                            let target_uri = format!(
+                                "{}{}/{aff}",
+                                zenko_core::CONTEXT_URI_SCHEME,
+                                root.as_str()
+                            );
+                            let _ = store.upsert_context_relation(
+                                &page_uri,
+                                &target_uri,
+                                zenko_core::ContextRelationKind::RelatedTo,
+                                "Declared in brain page affects",
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        },
+        zenko_core::TOOL_RESEARCH_VAULT => match action.as_str() {
+            "upsert" | "save" | "create" | "update" | "patch" | "edit" => {
+                if let Some(slug) = metadata
+                    .and_then(|m| m.get("topic"))
+                    .and_then(|t| t.get("slug"))
+                    .and_then(Value::as_str)
+                    .or_else(|| tool_args.get("slug").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let _ = store.upsert_context_relation(
+                        &format!("{}research/{slug}", zenko_core::CONTEXT_URI_SCHEME),
+                        &session_uri,
+                        zenko_core::ContextRelationKind::DerivedFrom,
+                        &format!("Research dossier {action} during session"),
+                        None,
+                    );
+                }
+            }
+            _ => {}
+        },
+        zenko_core::TOOL_KNOWLEDGE_CATALOG => match action.as_str() {
+            "create" | "update" | "upsert" => {
+                if let Some(id) = metadata
+                    .and_then(|m| m.get("concept"))
+                    .and_then(|c| c.get("id"))
+                    .and_then(Value::as_str)
+                    .or_else(|| tool_args.get("id").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let _ = store.upsert_context_relation(
+                        &format!("{}knowledge/{id}", zenko_core::CONTEXT_URI_SCHEME),
+                        &session_uri,
+                        zenko_core::ContextRelationKind::DerivedFrom,
+                        &format!("OKF concept {action} during session"),
+                        None,
+                    );
+                }
+            }
+            _ => {}
+        },
+        _ => {}
     }
 }
 

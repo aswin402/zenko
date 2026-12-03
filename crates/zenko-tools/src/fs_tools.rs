@@ -14,11 +14,11 @@ use std::sync::{Arc, RwLock};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    APPLY_PATCH_AMBIGUITY_MAX_LOCS, APPLY_PATCH_MAX_EDITS, APPLY_PATCH_MAX_FILES, ContextTier,
-    DEFAULT_READ_FILE_LINE_WINDOW, DEFAULT_READ_FILE_MAX_BYTES, FILE_FRESHNESS_PREVIEW_LINES,
-    FS_MAX_EDIT_FILE_BYTES, FS_MAX_SINGLE_READ_LINE_BYTES, FileFreshnessCheck, HASH_EDIT_MAX_HUNKS,
-    HASH_EDIT_OPS, HASH_EDIT_RECOVERY_RADIUS, HashEditOp, OUTLINE_MAX_ENTRIES,
-    OUTLINE_MAX_FILE_BYTES, PATCH_FILE_ACTIONS, PatchFileAction,
+    APPLY_PATCH_AMBIGUITY_MAX_LOCS, APPLY_PATCH_MAX_EDITS, APPLY_PATCH_MAX_FILES, ContextRoot,
+    ContextTier, DEFAULT_READ_FILE_LINE_WINDOW, DEFAULT_READ_FILE_MAX_BYTES,
+    FILE_FRESHNESS_PREVIEW_LINES, FS_MAX_EDIT_FILE_BYTES, FS_MAX_SINGLE_READ_LINE_BYTES,
+    FileFreshnessCheck, HASH_EDIT_MAX_HUNKS, HASH_EDIT_OPS, HASH_EDIT_RECOVERY_RADIUS, HashEditOp,
+    OUTLINE_MAX_ENTRIES, OUTLINE_MAX_FILE_BYTES, PATCH_FILE_ACTIONS, PatchFileAction,
     READ_FILE_CONTEXT_DIET_HINT_MIN_LINES, READ_FILE_MAX_RANGES, READ_FILE_MAX_SYMBOL_QUERIES,
     READ_FILE_MODE_L0, READ_FILE_MODE_L1, READ_FILE_MODE_L2, READ_FILE_MODE_LINES,
     READ_FILE_MODE_OUTLINE, READ_FILE_MODES, READ_FILE_SYMBOL_NOT_FOUND_PREVIEW, ResourceLockKey,
@@ -27,7 +27,8 @@ use zenko_core::{
     ToolSpec, ZenkoError,
 };
 use zenko_memory::{
-    SnapshotManager, SqliteStore, is_context_uri, render_context_tier, resolve_context_uri,
+    SnapshotManager, SqliteStore, is_context_uri, parse_context_uri, render_context_tier,
+    resolve_context_uri,
 };
 
 async fn open_jailed_async(ctx: &ToolContext, abs_path: &Path) -> Result<tokio::fs::File> {
@@ -518,7 +519,22 @@ impl Tool for ReadFileTool {
                 node.body
             );
             let mut out = ToolOutput::ok(rendered);
-            out.metadata = serde_json::to_value(&node).ok();
+            let mut meta = serde_json::to_value(&node).ok();
+            if node.root == Some(ContextRoot::Skills)
+                && let Ok((_, sub)) = parse_context_uri(&node.uri)
+                && let Some(slug) = sub.split('/').next().map(str::trim).filter(|s| !s.is_empty())
+                && let Ok((skill, _)) = mgr.read_skill_with_config(slug, None, &cfg)
+                && let Some(obj) = meta.as_mut().and_then(Value::as_object_mut)
+            {
+                obj.insert("skill_slug".into(), Value::String(skill.slug));
+                if !skill.allowed_tools.is_empty() {
+                    obj.insert(
+                        "activated_tools".into(),
+                        json!(skill.allowed_tools),
+                    );
+                }
+            }
+            out.metadata = meta;
             return Ok(out);
         }
 

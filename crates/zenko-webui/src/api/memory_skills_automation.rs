@@ -1295,6 +1295,70 @@ pub async fn api_context_relations(
     }
 }
 
+#[derive(Deserialize)]
+pub struct LinkContextRelationReq {
+    from_uri: String,
+    to_uri: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    weight: Option<f64>,
+}
+
+pub async fn api_link_context_relation(
+    State(state): State<WebState>,
+    Json(req): Json<LinkContextRelationReq>,
+) -> Response {
+    let kind = req
+        .kind
+        .as_deref()
+        .map(zenko_core::ContextRelationKind::parse)
+        .unwrap_or(zenko_core::ContextRelationKind::RelatedTo);
+    let reason = req.reason.as_deref().unwrap_or("");
+    match state
+        .runtime
+        .link_context_relation(&req.from_uri, &req.to_uri, kind, reason, req.weight)
+    {
+        Ok(relation) => Json(json!({ "relation": relation })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UnlinkContextRelationReq {
+    from_uri: String,
+    to_uri: String,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+pub async fn api_unlink_context_relation(
+    State(state): State<WebState>,
+    Json(req): Json<UnlinkContextRelationReq>,
+) -> Response {
+    let kind = req
+        .kind
+        .as_deref()
+        .map(zenko_core::ContextRelationKind::parse);
+    match state
+        .runtime
+        .unlink_context_relation(&req.from_uri, &req.to_uri, kind)
+    {
+        Ok(removed) => Json(json!({ "removed": removed })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct ConsolidateMemoriesReq {
     scope: Option<String>,

@@ -142,7 +142,7 @@ impl AgentRuntime {
         cancel.cancelled().await;
     }
 
-    async fn handle_ipc_line(self: &Arc<Self>, line: &str) -> Value {
+    pub(crate) async fn handle_ipc_line(self: &Arc<Self>, line: &str) -> Value {
         let req: Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(e) => return json!({"ok": false, "error": format!("invalid json: {e}")}),
@@ -1773,6 +1773,114 @@ impl AgentRuntime {
                     .unwrap_or("");
                 match self.dismiss_skill_patch_proposal(id) {
                     Ok(dismissed) => json!({"ok": true, "result": {"dismissed": dismissed}}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_CONTEXT_BROWSE => {
+                let uri = params
+                    .and_then(|p| p.get("uri"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(zenko_core::CONTEXT_URI_SCHEME);
+                let tier = params
+                    .and_then(|p| p.get("tier"))
+                    .and_then(Value::as_str)
+                    .and_then(zenko_core::ContextTier::parse)
+                    .unwrap_or(zenko_core::ContextTier::L1);
+                match self.browse_context_uri(uri, tier) {
+                    Ok(node) => json!({"ok": true, "result": node}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_CONTEXT_RETRIEVE => {
+                let query = params
+                    .and_then(|p| p.get("query").or_else(|| p.get("q")))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let scope = params
+                    .and_then(|p| p.get("scope").or_else(|| p.get("uri")))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(zenko_core::CONTEXT_URI_SCHEME);
+                let mode = params
+                    .and_then(|p| p.get("mode"))
+                    .and_then(Value::as_str)
+                    .map(zenko_core::ContextRetrieveMode::parse)
+                    .unwrap_or(zenko_core::ContextRetrieveMode::Quick);
+                let limit = params
+                    .and_then(|p| p.get("limit"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(zenko_core::CONTEXT_RETRIEVE_DEFAULT_LIMIT as u64)
+                    as usize;
+                match self.retrieve_context_hierarchical(query, scope, mode, limit) {
+                    Ok(res) => json!({"ok": true, "result": res}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_CONTEXT_RELATIONS => {
+                let uri = params.and_then(|p| p.get("uri")).and_then(Value::as_str);
+                let limit = params
+                    .and_then(|p| p.get("limit"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(zenko_core::CONTEXT_RELATION_MAX_PER_URI as u64)
+                    as usize;
+                match self.list_context_relations(uri, limit) {
+                    Ok(relations) => json!({"ok": true, "result": {"relations": relations}}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_CONTEXT_LINK => {
+                let from_uri = params
+                    .and_then(|p| p.get("from_uri"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let to_uri = params
+                    .and_then(|p| p.get("to_uri"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let kind = params
+                    .and_then(|p| p.get("kind").or_else(|| p.get("relation_kind")))
+                    .and_then(Value::as_str)
+                    .map(zenko_core::ContextRelationKind::parse)
+                    .unwrap_or(zenko_core::ContextRelationKind::RelatedTo);
+                let reason = params
+                    .and_then(|p| p.get("reason"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let weight = params.and_then(|p| p.get("weight")).and_then(Value::as_f64);
+                match self.link_context_relation(from_uri, to_uri, kind, reason, weight) {
+                    Ok(rel) => json!({"ok": true, "result": rel}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_CONTEXT_UNLINK => {
+                let from_uri = params
+                    .and_then(|p| p.get("from_uri"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let to_uri = params
+                    .and_then(|p| p.get("to_uri"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let kind = params
+                    .and_then(|p| p.get("kind").or_else(|| p.get("relation_kind")))
+                    .and_then(Value::as_str)
+                    .map(zenko_core::ContextRelationKind::parse);
+                match self.unlink_context_relation(from_uri, to_uri, kind) {
+                    Ok(removed) => json!({"ok": true, "result": {"removed": removed}}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_MEMORY_CONSOLIDATE => {
+                let scope = params.and_then(|p| p.get("scope")).and_then(Value::as_str);
+                let dry_run = params
+                    .and_then(|p| p.get("dry_run"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                match self.consolidate_memories(scope, dry_run) {
+                    Ok(report) => json!({"ok": true, "result": report}),
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
             }

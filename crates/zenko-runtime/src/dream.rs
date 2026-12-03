@@ -998,6 +998,15 @@ async fn execute_dream_stages(
                 &scanned_session_ids,
             ) {
                 rec.skills_proposed += 1;
+                if let Some(first_sess) = sessions.first() {
+                    let _ = runtime.store.upsert_context_relation(
+                        &format!("{}skills/{}", zenko_core::CONTEXT_URI_SCHEME, staged.slug),
+                        &format!("{}sessions/{}", zenko_core::CONTEXT_URI_SCHEME, first_sess.id),
+                        zenko_core::ContextRelationKind::DerivedFrom,
+                        "Dream staged skill patch proposal from session",
+                        None,
+                    );
+                }
                 runtime.notify_skill_updated(&staged.slug, "patch_proposed", "pending");
             }
         }
