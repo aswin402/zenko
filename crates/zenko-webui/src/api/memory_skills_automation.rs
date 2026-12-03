@@ -1204,3 +1204,119 @@ pub async fn api_logs(
     Json(rows).into_response()
 }
 
+// ─── Unified `zenko://` Context FS, Hierarchical Retrieval & Consolidation ────
+
+#[derive(Deserialize, Default)]
+pub struct ContextBrowseQuery {
+    uri: Option<String>,
+    tier: Option<String>,
+}
+
+pub async fn api_context_browse(
+    State(state): State<WebState>,
+    Query(q): Query<ContextBrowseQuery>,
+) -> Response {
+    let uri = q
+        .uri
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(zenko_core::CONTEXT_URI_SCHEME);
+    let tier = q
+        .tier
+        .as_deref()
+        .and_then(zenko_core::ContextTier::parse)
+        .unwrap_or(zenko_core::ContextTier::L1);
+    match state.runtime.browse_context_uri(uri, tier) {
+        Ok(node) => Json(node).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct ContextRetrieveQuery {
+    q: Option<String>,
+    scope: Option<String>,
+    mode: Option<String>,
+    limit: Option<usize>,
+}
+
+pub async fn api_context_retrieve(
+    State(state): State<WebState>,
+    Query(q): Query<ContextRetrieveQuery>,
+) -> Response {
+    let query = q.q.unwrap_or_default();
+    let scope = q
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(zenko_core::CONTEXT_URI_SCHEME);
+    let mode = q
+        .mode
+        .as_deref()
+        .map(zenko_core::ContextRetrieveMode::parse)
+        .unwrap_or(zenko_core::ContextRetrieveMode::Quick);
+    let limit = q.limit.unwrap_or(zenko_core::CONTEXT_RETRIEVE_DEFAULT_LIMIT);
+    match state
+        .runtime
+        .retrieve_context_hierarchical(&query, scope, mode, limit)
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct ContextRelationsQuery {
+    uri: Option<String>,
+    limit: Option<usize>,
+}
+
+pub async fn api_context_relations(
+    State(state): State<WebState>,
+    Query(q): Query<ContextRelationsQuery>,
+) -> Response {
+    let limit = q.limit.unwrap_or(zenko_core::CONTEXT_RELATION_MAX_PER_URI);
+    match state
+        .runtime
+        .list_context_relations(q.uri.as_deref(), limit)
+    {
+        Ok(relations) => Json(json!({ "relations": relations })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct ConsolidateMemoriesReq {
+    scope: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+pub async fn api_consolidate_memories(
+    State(state): State<WebState>,
+    body: Option<Json<ConsolidateMemoriesReq>>,
+) -> Response {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    match state
+        .runtime
+        .consolidate_memories(req.scope.as_deref(), req.dry_run)
+    {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+

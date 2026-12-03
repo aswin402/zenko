@@ -1405,6 +1405,8 @@ impl SnapshotManager {
         tier1.push('\n');
         tier1.push_str(zenko_core::ZBROWSER_ENVIRONMENT_POLICY);
         tier1.push('\n');
+        tier1.push_str(zenko_core::CONTEXT_FS_ENVIRONMENT_POLICY);
+        tier1.push('\n');
         tier1.push_str(zenko_core::INSTRUCTION_PRECEDENCE_POLICY);
         tier1.push_str("\n</environment>");
 

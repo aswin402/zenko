@@ -1885,6 +1885,8 @@
         let brain_recon = crate::orchestrator::recon::run_parallel_recon(
             dir.clone(),
             cfg_now.resolved_hub_dir(),
+            cfg_now.resolved_data_dir(),
+            cfg_now.skills.clone(),
             brain_sess.id.clone(),
             "Revisit payment ledger SQLite WAL storage decision",
             rt.store.clone(),
@@ -2233,6 +2235,195 @@
         assert!(applied_diff.contains("new verified check"));
         let health_after = rt.skill_health_report().expect("health after");
         assert!(!health_after.patch_proposals.iter().any(|p| p.id == staged.id));
+
+        rt.shutdown_external_tools().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn unified_zenko_context_fs_tools_relations_consolidation_and_recon_work_end_to_end() {
+        let dir = std::env::temp_dir().join(format!("zenko_ctx_e2e_{}", new_id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let mut cfg = ZenkoConfig::default();
+        cfg.general.data_dir = dir.join("data").display().to_string();
+        cfg.general.hub_dir = dir.join("hub").display().to_string();
+        cfg.general.workspace_dir = dir.display().to_string();
+        let (rt, _logs) = AgentRuntime::build(dir.join("zenko.toml"), cfg).expect("build runtime");
+        let cfg_now = rt.config();
+        let sess = rt
+            .store
+            .create_session(
+                "Unified Context E2E",
+                "web",
+                None,
+                None,
+                PermissionMode::default(),
+            )
+            .expect("create session");
+
+        let tool_ctx = ToolContext {
+            session_id: sess.id.clone(),
+            workspace_dir: dir.clone(),
+            data_dir: cfg_now.resolved_data_dir(),
+            hub_dir: cfg_now.resolved_hub_dir(),
+            shell_timeout_secs: 10,
+            auto_background_after_secs: 0,
+            max_output_bytes: 16_384,
+            headless_no_wait: false,
+            demote_bg: Arc::new(tokio::sync::Notify::new()),
+            file_state: None,
+        };
+        let cancel = CancellationToken::new();
+
+        // 1. `list_dir("zenko://")` lists all 7 unified virtual roots
+        let list_dir = rt.tools.get(zenko_core::TOOL_LIST_DIR).expect("list_dir");
+        let listed = list_dir
+            .execute(&tool_ctx, json!({ "path": "zenko://" }), cancel.clone())
+            .await
+            .expect("list zenko://");
+        assert!(!listed.is_error, "list err: {}", listed.content);
+        assert!(listed.content.contains("zenko://skills"));
+        assert!(listed.content.contains("zenko://memories"));
+        assert!(listed.content.contains("zenko://research"));
+
+        // 2. `read_file("zenko://skills/frontend-taste", mode="l0"|"l2")` serves progressive tiers
+        let read_file = rt.tools.get(zenko_core::TOOL_READ_FILE).expect("read_file");
+        let l0 = read_file
+            .execute(
+                &tool_ctx,
+                json!({ "path": "zenko://skills/frontend-taste", "mode": "l0" }),
+                cancel.clone(),
+            )
+            .await
+            .expect("l0");
+        let l2 = read_file
+            .execute(
+                &tool_ctx,
+                json!({ "path": "zenko://skills/frontend-taste", "mode": "l2" }),
+                cancel.clone(),
+            )
+            .await
+            .expect("l2");
+        assert!(!l0.is_error && !l2.is_error);
+        assert!(l0.content.len() < l2.content.len());
+
+        // 3. `memory_tool` supports `kind="case"`, `link`, `retrieve` (with 1-hop graph boost + trajectory),
+        //    and in-place `consolidate`
+        let mem_tool = rt.tools.get(TOOL_MEMORY).expect("memory_tool");
+        let added = mem_tool
+            .execute(
+                &tool_ctx,
+                json!({
+                    "action": "add_entry",
+                    "kind": "case",
+                    "title": "Tokio WAL contention fix",
+                    "content": "Symptom: SQLite lock error during concurrent writes.\nRoot Cause: missing busy_timeout.\nVerified Fix: configure busy_timeout=5000 and WAL.",
+                    "salience": 1.4
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("add case");
+        assert!(!added.is_error, "add_entry err: {}", added.content);
+        let mem_id = added
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("entry"))
+            .and_then(|e| e.get("id"))
+            .and_then(|v| v.as_str())
+            .expect("entry id")
+            .to_string();
+
+        // Add a second near-duplicate directly (bypassing dedup) to verify `consolidate`
+        let scope = project_scope_for_workspace(&dir);
+        let _dup = rt
+            .store
+            .upsert_memory_dedup_with_secrets(
+                &scope,
+                "case",
+                "Tokio WAL contention fix follow-up",
+                "Symptom: SQLite lock error during concurrent writes.\nRoot Cause: missing busy_timeout.\nNote: also keep write transactions short.",
+                1.0,
+                None,
+                None,
+                false,
+                &[],
+            )
+            .expect("dup");
+
+        let linked = mem_tool
+            .execute(
+                &tool_ctx,
+                json!({
+                    "action": "link",
+                    "from_uri": format!("zenko://memories/{mem_id}"),
+                    "to_uri": "zenko://skills/frontend-taste",
+                    "relation_kind": "related_to",
+                    "reason": "Cross-store link verification",
+                    "weight": 0.95
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("link");
+        assert!(!linked.is_error, "link err: {}", linked.content);
+
+        let retrieved = mem_tool
+            .execute(
+                &tool_ctx,
+                json!({
+                    "action": "retrieve",
+                    "query": "SQLite lock error busy_timeout concurrent writes",
+                    "scope": "zenko://",
+                    "retrieve_mode": "deep",
+                    "limit": 6
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("retrieve");
+        assert!(!retrieved.is_error, "retrieve err: {}", retrieved.content);
+        assert!(retrieved.content.contains(&format!("zenko://memories/{mem_id}")));
+        assert!(retrieved.content.contains("Trajectory:"));
+        assert!(
+            retrieved.content.contains("zenko://skills/frontend-taste"),
+            "deep retrieve should surface 1-hop linked skill: {}",
+            retrieved.content
+        );
+
+        let consolidated = mem_tool
+            .execute(
+                &tool_ctx,
+                json!({ "action": "consolidate", "scope": "current", "dry_run": false }),
+                cancel,
+            )
+            .await
+            .expect("consolidate");
+        assert!(!consolidated.is_error);
+        assert!(consolidated.content.contains("1 cluster(s)"));
+
+        // 4. Orchestrator `run_parallel_recon` automatically populates `context_hits` + `context_trajectory`
+        let recon = crate::orchestrator::recon::run_parallel_recon(
+            dir.clone(),
+            cfg_now.resolved_hub_dir(),
+            cfg_now.resolved_data_dir(),
+            cfg_now.skills.clone(),
+            sess.id.clone(),
+            "Investigate SQLite lock error busy_timeout concurrent writes",
+            rt.store.clone(),
+            rt.jobs.clone(),
+        )
+        .await;
+        assert!(
+            !recon.context_hits.is_empty(),
+            "recon should auto-surface unified zenko:// hits"
+        );
+        assert!(
+            !recon.context_trajectory.is_empty(),
+            "recon should record retrieval trajectory"
+        );
+        let recon_text = crate::orchestrator::recon::format_recon_context(&recon);
+        assert!(recon_text.contains("unified_context_zenko_uri"));
 
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);

@@ -1002,6 +1002,7 @@ pub enum MemoryKind {
     #[default]
     Fact,
     Lesson,
+    Case,
 }
 
 impl MemoryKind {
@@ -1013,6 +1014,7 @@ impl MemoryKind {
             Self::Reference => "reference",
             Self::Fact => "fact",
             Self::Lesson => "lesson",
+            Self::Case => "case",
         }
     }
 
@@ -1023,14 +1025,16 @@ impl MemoryKind {
             "project" | "architecture" | "decision" => Self::Project,
             "reference" | "pointer" | "link" => Self::Reference,
             "lesson" | "episode" | "bug" => Self::Lesson,
+            "case" | "cases" | "troubleshooting" | "runbook" => Self::Case,
             _ => Self::Fact,
         }
     }
 
-    /// Declarative Ebbinghaus decay half-life in days (user preferences & feedback decay slowest).
+    /// Declarative Ebbinghaus decay half-life in days (user preferences, feedback & verified cases decay slowest).
     pub fn half_life_days(self) -> f64 {
         match self {
             Self::User | Self::Feedback => 120.0,
+            Self::Case => 90.0,
             Self::Reference => 60.0,
             Self::Lesson => 45.0,
             Self::Project | Self::Fact => 30.0,
@@ -1077,6 +1081,12 @@ pub const MEMORY_KINDS: &[MemoryKindMeta] = &[
         label: "Lesson",
         description: "Bug root causes, post-mortems, and debugging takeaways",
         half_life_days: 45,
+    },
+    MemoryKindMeta {
+        id: "case",
+        label: "Case",
+        description: "Reusable troubleshooting episodes (Symptom -> Root Cause -> Verified Fix)",
+        half_life_days: 90,
     },
     MemoryKindMeta {
         id: "reference",
@@ -2176,6 +2186,10 @@ pub struct ReconSummary {
     pub session_hits: Vec<String>,
     #[serde(default)]
     pub brain_hits: Vec<String>,
+    #[serde(default)]
+    pub context_hits: Vec<String>,
+    #[serde(default)]
+    pub context_trajectory: Vec<String>,
     pub active_tasks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
@@ -4818,6 +4832,264 @@ pub struct SkillHealthReport {
     pub telemetry: Vec<SkillTelemetryRecord>,
     pub lint: Vec<SkillLintFinding>,
     pub patch_proposals: Vec<SkillPatchProposal>,
+}
+
+// ─── Unified `zenko://` Context FS, L0/L1/L2 Tiers, Hierarchical Retrieval & Relations ──
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextTier {
+    L0,
+    #[default]
+    L1,
+    L2,
+}
+
+impl ContextTier {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "l0" | "abstract" => Some(Self::L0),
+            "l1" | "overview" => Some(Self::L1),
+            "l2" | "full" | "detail" | "lines" => Some(Self::L2),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::L0 => "l0",
+            Self::L1 => "l1",
+            Self::L2 => "l2",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextRoot {
+    Memories,
+    Skills,
+    Brain,
+    Wiki,
+    Research,
+    Knowledge,
+    Sessions,
+}
+
+impl ContextRoot {
+    pub const ALL: &'static [Self] = &[
+        Self::Memories,
+        Self::Skills,
+        Self::Brain,
+        Self::Wiki,
+        Self::Research,
+        Self::Knowledge,
+        Self::Sessions,
+    ];
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "memories" | "memory" => Some(Self::Memories),
+            "skills" | "skill" => Some(Self::Skills),
+            "brain" | "project_brain" => Some(Self::Brain),
+            "wiki" | "hub_wiki" => Some(Self::Wiki),
+            "research" | "research_vault" => Some(Self::Research),
+            "knowledge" | "okf" => Some(Self::Knowledge),
+            "sessions" | "session" => Some(Self::Sessions),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Memories => "memories",
+            Self::Skills => "skills",
+            Self::Brain => "brain",
+            Self::Wiki => "wiki",
+            Self::Research => "research",
+            Self::Knowledge => "knowledge",
+            Self::Sessions => "sessions",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Memories => "Persistent user/project memories, troubleshooting cases & curated docs (USER.md, MEMORY.md, PROJECT_MEMORY.md)",
+            Self::Skills => "Procedural skills (builtin, global, workspace) and Level-2 reference subfiles",
+            Self::Brain => "Git-tracked repository Project Brain architecture decisions, truth & timeline",
+            Self::Wiki => "Personal compounding Hub Wiki pages and raw ingested sources",
+            Self::Research => "Persistent Research Vault dossiers, verified claims & tracked URL diffs",
+            Self::Knowledge => "Repository Open Knowledge Format (OKF) concepts and trust tiers",
+            Self::Sessions => "Recent session rollout digests and friction recovery signals",
+        }
+    }
+
+    pub fn uri_prefix(self) -> String {
+        format!("{}{}/", crate::constants::CONTEXT_URI_SCHEME, self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextRetrieveMode {
+    #[default]
+    Quick,
+    Deep,
+}
+
+impl ContextRetrieveMode {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "deep" | "thinking" | "recursive" => Self::Deep,
+            _ => Self::Quick,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Quick => "quick",
+            Self::Deep => "deep",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextRelationKind {
+    DerivedFrom,
+    Implements,
+    Cites,
+    Supersedes,
+    Contradicts,
+    AppliesTo,
+    #[default]
+    RelatedTo,
+}
+
+impl ContextRelationKind {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "derived_from" | "from" | "source" => Self::DerivedFrom,
+            "implements" | "enforces" => Self::Implements,
+            "cites" | "references" => Self::Cites,
+            "supersedes" | "replaces" => Self::Supersedes,
+            "contradicts" | "conflicts" => Self::Contradicts,
+            "applies_to" | "scopes" | "targets" => Self::AppliesTo,
+            _ => Self::RelatedTo,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DerivedFrom => "derived_from",
+            Self::Implements => "implements",
+            Self::Cites => "cites",
+            Self::Supersedes => "supersedes",
+            Self::Contradicts => "contradicts",
+            Self::AppliesTo => "applies_to",
+            Self::RelatedTo => "related_to",
+        }
+    }
+
+    pub fn default_weight(self) -> f64 {
+        match self {
+            Self::Implements | Self::Supersedes => 1.0,
+            Self::DerivedFrom | Self::AppliesTo => 0.9,
+            Self::Cites | Self::Contradicts => 0.85,
+            Self::RelatedTo => 0.75,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextRelation {
+    pub id: String,
+    pub from_uri: String,
+    pub to_uri: String,
+    pub kind: ContextRelationKind,
+    pub reason: String,
+    pub weight: f64,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextChildEntry {
+    pub uri: String,
+    pub title: String,
+    pub is_dir: bool,
+    pub summary_l0: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextNodeView {
+    pub uri: String,
+    pub title: String,
+    pub root: Option<ContextRoot>,
+    pub is_dir: bool,
+    pub tier: ContextTier,
+    pub summary_l0: String,
+    pub body: String,
+    #[serde(default)]
+    pub children: Vec<ContextChildEntry>,
+    #[serde(default)]
+    pub relations: Vec<ContextRelation>,
+    pub token_estimate: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetrievalTrajectoryStep {
+    pub scope_uri: String,
+    pub local_score: f64,
+    pub propagated_score: f64,
+    pub expanded: bool,
+    pub children_scored: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetrievedContextHit {
+    pub uri: String,
+    pub title: String,
+    pub root: ContextRoot,
+    pub local_score: f64,
+    pub parent_score: f64,
+    pub relation_boost: f64,
+    pub final_score: f64,
+    pub tier: ContextTier,
+    pub snippet: String,
+    pub matched_via: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HierarchicalRetrievalResult {
+    pub query: String,
+    pub scope_uri: String,
+    pub mode: ContextRetrieveMode,
+    pub alpha: f64,
+    pub hits: Vec<RetrievedContextHit>,
+    pub trajectory: Vec<RetrievalTrajectoryStep>,
+    pub pruned_scopes: Vec<String>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryConsolidationCluster {
+    pub keep_id: String,
+    pub keep_title: String,
+    pub kind: String,
+    pub scope: String,
+    pub merged_ids: Vec<String>,
+    pub lines_added: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryConsolidationReport {
+    pub scope: String,
+    pub dry_run: bool,
+    pub scanned: usize,
+    pub clusters_found: usize,
+    pub entries_merged: usize,
+    pub entries_archived: usize,
+    pub clusters: Vec<MemoryConsolidationCluster>,
 }
 
 /// Versioned backup stored under `~/.zenko/skills/.history/` for instant rollback.

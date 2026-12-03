@@ -2,25 +2,29 @@ use async_trait::async_trait;
 use chrono::Utc;
 use croner::Cron;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    CONCISE_MODES, ConciseMode, CronJob, CronKind, MEMORY_DEFAULT_SEARCH_LIMIT,
-    MEMORY_SCOPE_GLOBAL, MEMORY_TOOL_ACTIONS, MemoryKind, PROJECT_MEMORY_DOC_NAME, Result,
-    RiskLevel, SESSION_CONTEXT_DEFAULT_WINDOW, SESSION_CONTEXT_MAX_WINDOW,
-    SESSION_SEARCH_DEFAULT_LIMIT, SESSION_SEARCH_MAX_LIMIT, SecretVault, SessionSearchFilter,
-    TOOL_CRON, TOOL_MEMORY, TOOL_SESSION_SEARCH, Tool, ToolConcurrency, ToolContext, ToolExposure,
-    ToolOutput, ToolSpec, ZenkoError, new_id,
+    CONCISE_MODES, CONTEXT_RELATION_MAX_PER_URI, CONTEXT_RETRIEVE_DEFAULT_LIMIT,
+    CONTEXT_URI_SCHEME, ConciseMode, ContextRelationKind, ContextRetrieveMode, ContextTier,
+    CronJob, CronKind, MEMORY_DEFAULT_SEARCH_LIMIT, MEMORY_KINDS, MEMORY_SCOPE_GLOBAL,
+    MEMORY_TOOL_ACTIONS, MemoryKind, PROJECT_MEMORY_DOC_NAME, Result, RiskLevel,
+    SESSION_CONTEXT_DEFAULT_WINDOW, SESSION_CONTEXT_MAX_WINDOW, SESSION_SEARCH_DEFAULT_LIMIT,
+    SESSION_SEARCH_MAX_LIMIT, SecretVault, SessionSearchFilter, SkillsConfig, TOOL_CRON,
+    TOOL_MEMORY, TOOL_SESSION_SEARCH, Tool, ToolConcurrency, ToolContext, ToolExposure, ToolOutput,
+    ToolSpec, ZenkoError, new_id,
 };
 use zenko_memory::{
-    SnapshotManager, SqliteStore, parse_since_window, project_scope_for_workspace, resolve_git_root,
+    SnapshotManager, SqliteStore, hierarchical_retrieve, parse_since_window,
+    project_scope_for_workspace, resolve_context_uri, resolve_git_root,
 };
 
 pub struct MemoryTool {
     store: SqliteStore,
     snapshots: Arc<SnapshotManager>,
     vault: Option<Arc<SecretVault>>,
+    skills_cfg: Option<Arc<RwLock<SkillsConfig>>>,
 }
 
 impl MemoryTool {
@@ -29,6 +33,7 @@ impl MemoryTool {
             store,
             snapshots,
             vault: None,
+            skills_cfg: None,
         }
     }
 
@@ -41,7 +46,20 @@ impl MemoryTool {
             store,
             snapshots,
             vault: Some(vault),
+            skills_cfg: None,
         }
+    }
+
+    pub fn with_skills_cfg(mut self, skills_cfg: Arc<RwLock<SkillsConfig>>) -> Self {
+        self.skills_cfg = Some(skills_cfg);
+        self
+    }
+
+    fn skills_config_snapshot(&self) -> SkillsConfig {
+        self.skills_cfg
+            .as_ref()
+            .and_then(|lock| lock.read().ok().map(|g| g.clone()))
+            .unwrap_or_default()
     }
 
     fn known_secrets(&self) -> Vec<String> {
@@ -91,17 +109,19 @@ impl Tool for MemoryTool {
 
     fn concurrency_for_args(&self, args: &Value) -> ToolConcurrency {
         match args.get("action").and_then(Value::as_str) {
-            Some("search" | "list" | "list_entries" | "read_snapshot" | "history" | "get_var" | "list_vars") => {
-                ToolConcurrency::Shared
-            }
+            Some(
+                "search" | "list" | "list_entries" | "read_snapshot" | "history" | "get_var"
+                | "list_vars" | "browse" | "retrieve" | "relations",
+            ) => ToolConcurrency::Shared,
             _ => ToolConcurrency::Global,
         }
     }
 
     fn spec(&self) -> ToolSpec {
+        let kinds: Vec<&str> = MEMORY_KINDS.iter().map(|k| k.id).collect();
         ToolSpec {
             name: TOOL_MEMORY.into(),
-            description: "Manage Zenko's scoped persistent memory & compaction-surviving session scratchpad (`set_var`/`get_var`/`list_vars`/`delete_var`): 3-way TurboQuant + FTS5 hybrid RRF search, deduplicated add/update/delete entries, surgical `patch_doc` / guarded `append_doc` / `compress_doc`, and versioned `.history/` rollback.".into(),
+            description: "Manage Zenko's unified `zenko://` context graph & scoped persistent memory: best-first hierarchical cross-store `retrieve` (with trajectory + 1-hop relation boosts), progressive L0/L1/L2 `browse`, typed cross-store `relations`/`link`/`unlink`, deterministic in-place `consolidate` deduplication, troubleshooting `case` memories, session scratchpad (`set_var`/`get_var`/`list_vars`/`delete_var`), and doc patching/compression.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -110,18 +130,26 @@ impl Tool for MemoryTool {
                         "enum": MEMORY_TOOL_ACTIONS
                     },
                     "id": { "type": "string", "description": "Memory entry ID (for update_entry / delete_entry)" },
+                    "uri": { "type": "string", "description": "Unified `zenko://...` context URI (for `browse` or `relations`, default `zenko://`)" },
+                    "tier": { "type": "string", "enum": ["l0", "l1", "l2"], "description": "Progressive tier for `browse` (`l0` abstract, `l1` overview default, `l2` full)" },
+                    "from_uri": { "type": "string", "description": "Source `zenko://...` URI (for `link` / `unlink`)" },
+                    "to_uri": { "type": "string", "description": "Target `zenko://...` URI (for `link` / `unlink`)" },
+                    "relation_kind": { "type": "string", "enum": ["derived_from", "implements", "cites", "supersedes", "contradicts", "applies_to", "related_to"], "description": "Typed cross-store relation kind (for `link` / `unlink`)" },
+                    "reason": { "type": "string", "description": "Concise explanation of why the relation edge exists (for `link`)" },
+                    "weight": { "type": "number", "description": "Optional relation boost weight 0.1..2.0 (for `link`)" },
+                    "retrieve_mode": { "type": "string", "enum": ["quick", "deep"], "description": "Retrieval depth for `retrieve` (`quick` fast L0 scan or `deep` L1 + 1-hop graph discovery)" },
                     "key": { "type": "string", "description": "Session scratchpad variable name (for set_var / get_var / delete_var)" },
                     "value": { "type": "string", "description": "Session scratchpad payload surviving Stage-B compaction (for set_var)" },
                     "summary": { "type": "string", "description": "Optional 1-line description shown in post-compaction `<session_vars>` index (for set_var)" },
-                    "query": { "type": "string", "description": "Search query (for search)" },
-                    "scope": { "type": "string", "description": "project (default for project/fact) | global (default for user/feedback) | all (for search)" },
-                    "kind": { "type": "string", "enum": ["user", "feedback", "project", "reference", "fact", "lesson"] },
+                    "query": { "type": "string", "description": "Search query (for `search` or hierarchical `retrieve`)" },
+                    "scope": { "type": "string", "description": "For `search`/`consolidate`: project | global | all; for `retrieve`: optional `zenko://...` scope URI (default `zenko://`)" },
+                    "kind": { "type": "string", "enum": kinds },
                     "title": { "type": "string" },
                     "content": { "type": "string" },
                     "salience": { "type": "number", "description": "Importance weight 0.1..3.0 (default 1.0)" },
                     "doc": { "type": "string", "enum": ["USER.md", "MEMORY.md", "PROJECT_MEMORY.md", "ZENKO.md"] },
                     "mode": { "type": "string", "enum": CONCISE_MODES, "description": "English compression intensity for `compress_doc` (`lite`, `full` default, or `ultra`)" },
-                    "dry_run": { "type": "boolean", "description": "When true on `compress_doc`, previews savings without writing to disk" },
+                    "dry_run": { "type": "boolean", "description": "When true on `compress_doc` or `consolidate`, previews changes without mutating storage" },
                     "old_text": { "type": "string", "description": "Exact unique substring to replace (for patch_doc)" },
                     "new_text": { "type": "string", "description": "Replacement text (for patch_doc)" },
                     "snapshot_id": { "type": "string", "description": "History snapshot ID (for rollback_doc)" },
@@ -243,6 +271,17 @@ impl Tool for MemoryTool {
                     true,
                     &secrets,
                 )?;
+                if !ctx.session_id.trim().is_empty()
+                    && self.store.get_session(&ctx.session_id).ok().flatten().is_some()
+                {
+                    let _ = self.store.upsert_context_relation(
+                        &format!("{CONTEXT_URI_SCHEME}memories/{}", res.entry.id),
+                        &format!("{CONTEXT_URI_SCHEME}sessions/{}", ctx.session_id),
+                        ContextRelationKind::DerivedFrom,
+                        "Recorded during active session",
+                        None,
+                    );
+                }
                 let verb = match res.merged {
                     true => format!(
                         "Merged with existing near-duplicate entry {} (similarity={:.0}%, scope={})",
@@ -516,6 +555,232 @@ impl Tool for MemoryTool {
                     true => format!("Deleted session var `{key}`."),
                     false => format!("Session var `{key}` not found."),
                 }))
+            }
+            "browse" => {
+                let uri = args
+                    .get("uri")
+                    .or_else(|| args.get("scope"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(CONTEXT_URI_SCHEME);
+                let tier = args
+                    .get("tier")
+                    .and_then(Value::as_str)
+                    .and_then(ContextTier::parse)
+                    .unwrap_or(ContextTier::L1);
+                let mgr = self.scoped_snapshots(ctx);
+                let cfg = self.skills_config_snapshot();
+                let node = resolve_context_uri(&self.store, &mgr, &cfg, uri, tier)?;
+                Ok(ToolOutput {
+                    content: format!(
+                        "URI: {}\nTier: {} (~{} tok)\n\n{}",
+                        node.uri,
+                        node.tier.as_str(),
+                        node.token_estimate,
+                        node.body
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&node).ok(),
+                })
+            }
+            "retrieve" => {
+                let query = args
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`retrieve` requires `query`".into()))?;
+                let scope_uri = args
+                    .get("scope")
+                    .or_else(|| args.get("uri"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(CONTEXT_URI_SCHEME);
+                let mode = args
+                    .get("retrieve_mode")
+                    .or_else(|| args.get("mode"))
+                    .and_then(Value::as_str)
+                    .map(ContextRetrieveMode::parse)
+                    .unwrap_or(ContextRetrieveMode::Quick);
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(CONTEXT_RETRIEVE_DEFAULT_LIMIT as u64) as usize;
+                let mgr = self.scoped_snapshots(ctx);
+                let cfg = self.skills_config_snapshot();
+                let res =
+                    hierarchical_retrieve(&self.store, &mgr, &cfg, query, scope_uri, mode, limit)?;
+                let mut out = format!(
+                    "Hierarchical retrieval (`{}` | mode={} | alpha={:.2} | {}ms) — {} hit(s):\n",
+                    res.scope_uri,
+                    res.mode.as_str(),
+                    res.alpha,
+                    res.elapsed_ms,
+                    res.hits.len()
+                );
+                match res.hits.is_empty() {
+                    true => out.push_str("(no matching context hits)\n"),
+                    false => {
+                        for h in &res.hits {
+                            let boost_note = match h.relation_boost > 0.0 {
+                                true => format!(" +rel:{:.2}", h.relation_boost),
+                                false => String::new(),
+                            };
+                            out.push_str(&format!(
+                                "- `{}` ({:.2}{boost_note}, via {}) [{}]: {}\n",
+                                h.uri, h.final_score, h.matched_via, h.tier.as_str(), h.snippet
+                            ));
+                        }
+                    }
+                }
+                if !res.trajectory.is_empty() {
+                    let steps: Vec<String> = res
+                        .trajectory
+                        .iter()
+                        .map(|t| {
+                            format!(
+                                "{}({:.2},{} items)",
+                                t.scope_uri, t.propagated_score, t.children_scored
+                            )
+                        })
+                        .collect();
+                    out.push_str(&format!("\nTrajectory: {}\n", steps.join(" -> ")));
+                }
+                if !res.pruned_scopes.is_empty() {
+                    out.push_str(&format!("Pruned: {}\n", res.pruned_scopes.join(", ")));
+                }
+                Ok(ToolOutput {
+                    content: out,
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&res).ok(),
+                })
+            }
+            "relations" => {
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(CONTEXT_RELATION_MAX_PER_URI as u64) as usize;
+                let rels = match args.get("uri").and_then(Value::as_str).map(str::trim) {
+                    Some(u) if !u.is_empty() => self.store.list_context_relations_for_uri(u, limit)?,
+                    _ => self.store.list_recent_context_relations(limit)?,
+                };
+                if rels.is_empty() {
+                    return Ok(ToolOutput::ok("No cross-store context relations found."));
+                }
+                let lines = rels
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            "- `{}` --[{} w={:.2}]--> `{}`{}",
+                            r.from_uri,
+                            r.kind.as_str(),
+                            r.weight,
+                            r.to_uri,
+                            match r.reason.is_empty() {
+                                true => String::new(),
+                                false => format!(" ({})", r.reason),
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(ToolOutput {
+                    content: format!("Context relations ({}):\n{lines}", rels.len()),
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "relations": rels })),
+                })
+            }
+            "link" => {
+                let from_uri = args
+                    .get("from_uri")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`link` requires `from_uri`".into()))?;
+                let to_uri = args
+                    .get("to_uri")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`link` requires `to_uri`".into()))?;
+                let kind = args
+                    .get("relation_kind")
+                    .or_else(|| args.get("kind"))
+                    .and_then(Value::as_str)
+                    .map(ContextRelationKind::parse)
+                    .unwrap_or(ContextRelationKind::RelatedTo);
+                let reason = args.get("reason").and_then(Value::as_str).unwrap_or("");
+                let weight = args.get("weight").and_then(Value::as_f64);
+                let rel = self
+                    .store
+                    .upsert_context_relation(from_uri, to_uri, kind, reason, weight)?;
+                Ok(ToolOutput {
+                    content: format!(
+                        "Linked `{}` --[{} w={:.2}]--> `{}`.",
+                        rel.from_uri,
+                        rel.kind.as_str(),
+                        rel.weight,
+                        rel.to_uri
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&rel).ok(),
+                })
+            }
+            "unlink" => {
+                let from_uri = args
+                    .get("from_uri")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`unlink` requires `from_uri`".into()))?;
+                let to_uri = args
+                    .get("to_uri")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`unlink` requires `to_uri`".into()))?;
+                let kind = args
+                    .get("relation_kind")
+                    .or_else(|| args.get("kind"))
+                    .and_then(Value::as_str)
+                    .map(ContextRelationKind::parse);
+                let removed = self.store.delete_context_relation(from_uri, to_uri, kind)?;
+                Ok(ToolOutput::ok(match removed {
+                    true => format!("Removed context relation `{from_uri}` -> `{to_uri}`."),
+                    false => format!("No matching context relation `{from_uri}` -> `{to_uri}`."),
+                }))
+            }
+            "consolidate" => {
+                let dry_run = args
+                    .get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let (scope_opt, include_global) = match args
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or("current")
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "global" => (None, false),
+                    "project" => (Some(proj_scope.as_str()), false),
+                    "all" => (None, true),
+                    _ => (Some(proj_scope.as_str()), true),
+                };
+                let report =
+                    self.store
+                        .consolidate_memories_in_place(scope_opt, include_global, dry_run)?;
+                let verb = match report.dry_run {
+                    true => "Dry-run consolidated",
+                    false => "Consolidated",
+                };
+                let summary = format!(
+                    "{verb} memories [scope={}]: scanned {}, {} cluster(s), {} merged, {} archived.",
+                    report.scope,
+                    report.scanned,
+                    report.clusters_found,
+                    report.entries_merged,
+                    report.entries_archived
+                );
+                Ok(ToolOutput {
+                    content: summary,
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&report).ok(),
+                })
             }
             other => Ok(ToolOutput::err(format!(
                 "Unknown memory action `{other}`. Valid actions: {}.",

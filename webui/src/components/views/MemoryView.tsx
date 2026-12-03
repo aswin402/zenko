@@ -19,8 +19,13 @@ import {
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import type {
+  ContextNodeView,
+  ContextRetrieveMode,
+  ContextTier,
   DreamRunRecord,
   DreamStatus,
+  HierarchicalRetrievalResult,
+  MemoryConsolidationReport,
   MemoryDocSnapshot,
   MemoryEntry,
   MemoryKindMeta,
@@ -58,12 +63,24 @@ const SESSION_SINCE_FILTERS = [
 
 const FALLBACK_MEMORY_KINDS: MemoryKindMeta[] = [
   { id: 'project', label: 'Project', description: 'Workspace architecture decisions', half_life_days: 30 },
+  { id: 'case', label: 'Case', description: 'Troubleshooting Symptom -> Root Cause -> Fix', half_life_days: 90 },
   { id: 'fact', label: 'Fact', description: 'Verified technical facts', half_life_days: 30 },
   { id: 'user', label: 'User', description: 'Developer habits & preferences', half_life_days: 120 },
   { id: 'feedback', label: 'Feedback', description: 'Explicit corrections & rules', half_life_days: 120 },
   { id: 'lesson', label: 'Lesson', description: 'Bug root causes & takeaways', half_life_days: 45 },
   { id: 'reference', label: 'Reference', description: 'Links, endpoints & pointers', half_life_days: 60 },
 ]
+
+const CONTEXT_ROOT_SCOPES = [
+  { uri: 'zenko://', label: 'All' },
+  { uri: 'zenko://memories', label: 'Memories' },
+  { uri: 'zenko://skills', label: 'Skills' },
+  { uri: 'zenko://brain', label: 'Brain' },
+  { uri: 'zenko://wiki', label: 'Wiki' },
+  { uri: 'zenko://research', label: 'Research' },
+  { uri: 'zenko://knowledge', label: 'Knowledge' },
+  { uri: 'zenko://sessions', label: 'Sessions' },
+] as const
 
 function getDocText(name: MemoryDocName, s: WorkspaceSnapshot): string {
   switch (name) {
@@ -106,6 +123,14 @@ export function MemoryView({
   const [docContent, setDocContent] = useState('')
   const [showHistory, setShowHistory] = useState(false)
   const [dreamRunning, setDreamRunning] = useState(false)
+  const [consolidating, setConsolidating] = useState(false)
+  const [ctxScope, setCtxScope] = useState<string>('zenko://')
+  const [ctxQuery, setCtxQuery] = useState('')
+  const [ctxMode, setCtxMode] = useState<ContextRetrieveMode>('quick')
+  const [ctxLoading, setCtxLoading] = useState(false)
+  const [ctxResult, setCtxResult] = useState<HierarchicalRetrievalResult | null>(null)
+  const [ctxNode, setCtxNode] = useState<ContextNodeView | null>(null)
+  const [ctxTier, setCtxTier] = useState<ContextTier>('l1')
   const [query, setQuery] = useState('')
   const [scopeFilter, setScopeFilter] = useState<MemoryScopeFilter>('all')
   const [newTitle, setNewTitle] = useState('')
@@ -181,6 +206,39 @@ export function MemoryView({
     } catch (e: any) {
       if (e?.name === 'AbortError') return
       toast(e?.message || 'Failed to load memory', 'error')
+    }
+  }
+
+  const browseContextUri = async (uri = ctxScope, tier: ContextTier = ctxTier) => {
+    setCtxLoading(true)
+    try {
+      const params = new URLSearchParams({ uri, tier })
+      const node = await api<ContextNodeView>(`/api/context/browse?${params.toString()}`)
+      setCtxNode(node)
+      setCtxTier(tier)
+    } catch (e: any) {
+      toast(e?.message || `Failed to browse ${uri}`, 'error')
+    } finally {
+      setCtxLoading(false)
+    }
+  }
+
+  const retrieveContext = async (q = ctxQuery, scope = ctxScope, mode: ContextRetrieveMode = ctxMode) => {
+    if (!q.trim()) {
+      await browseContextUri(scope, 'l1')
+      setCtxResult(null)
+      return
+    }
+    setCtxLoading(true)
+    try {
+      const params = new URLSearchParams({ q: q.trim(), scope, mode, limit: '8' })
+      const res = await api<HierarchicalRetrievalResult>(`/api/context/retrieve?${params.toString()}`)
+      setCtxResult(res)
+      setCtxNode(null)
+    } catch (e: any) {
+      toast(e?.message || 'Hierarchical retrieval failed', 'error')
+    } finally {
+      setCtxLoading(false)
     }
   }
 
@@ -271,32 +329,273 @@ export function MemoryView({
                 : 'Runs automatically during idle windows: SimHash hygiene, contradiction archival & reversible doc synthesis.'}
             </p>
           </div>
-          <button
-            type="button"
-            disabled={dreamRunning || dream?.running}
-            className="z-btn z-btn-vermilion-soft z-btn-sm shrink-0"
-            onClick={async () => {
-              setDreamRunning(true)
-              try {
-                const rec = await api<DreamRunRecord>('/api/memory/dream', {
-                  method: 'POST',
-                  body: JSON.stringify({ force: true }),
-                })
-                toast(
-                  `Dream ${rec.status}: +${rec.memories_added} added, ${rec.memories_archived} archived, ${rec.docs_patched} docs`,
-                  rec.status === 'failed' ? 'error' : 'success',
-                )
-                await load(query, scopeFilter, activeDoc)
-              } catch (e: any) {
-                toast(e.message || 'Dream run failed', 'error')
-              } finally {
-                setDreamRunning(false)
-              }
-            }}
-          >
-            <RefreshCw size={12.5} className={dreamRunning ? 'animate-spin' : ''} />
-            {dreamRunning ? 'Consolidating...' : 'Run Dream'}
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={consolidating}
+              className="z-btn z-btn-ghost z-btn-sm"
+              title="Deterministically merge near-duplicate memories in place (SimHash64 + Jaccard, zero LLM cost)"
+              onClick={async () => {
+                setConsolidating(true)
+                try {
+                  const rep = await api<MemoryConsolidationReport>('/api/memory/consolidate', {
+                    method: 'POST',
+                    body: JSON.stringify({ scope: scopeFilter === 'all' ? 'all' : scopeFilter, dry_run: false }),
+                  })
+                  toast(
+                    rep.clusters_found > 0
+                      ? `Consolidated ${rep.clusters_found} cluster(s): ${rep.entries_merged} merged, ${rep.entries_archived} archived`
+                      : `Scanned ${rep.scanned} memories — already deduplicated`,
+                    'success',
+                  )
+                  await load(query, scopeFilter, activeDoc)
+                } catch (e: any) {
+                  toast(e?.message || 'Memory consolidation failed', 'error')
+                } finally {
+                  setConsolidating(false)
+                }
+              }}
+            >
+              <Layers size={12.5} />
+              {consolidating ? 'Merging...' : 'Consolidate'}
+            </button>
+            <button
+              type="button"
+              disabled={dreamRunning || dream?.running}
+              className="z-btn z-btn-vermilion-soft z-btn-sm"
+              onClick={async () => {
+                setDreamRunning(true)
+                try {
+                  const rec = await api<DreamRunRecord>('/api/memory/dream', {
+                    method: 'POST',
+                    body: JSON.stringify({ force: true }),
+                  })
+                  toast(
+                    `Dream ${rec.status}: +${rec.memories_added} added, ${rec.memories_archived} archived, ${rec.docs_patched} docs`,
+                    rec.status === 'failed' ? 'error' : 'success',
+                  )
+                  await load(query, scopeFilter, activeDoc)
+                } catch (e: any) {
+                  toast(e.message || 'Dream run failed', 'error')
+                } finally {
+                  setDreamRunning(false)
+                }
+              }}
+            >
+              <RefreshCw size={12.5} className={dreamRunning ? 'animate-spin' : ''} />
+              {dreamRunning ? 'Consolidating...' : 'Run Dream'}
+            </button>
+          </div>
+        </div>
+
+        {/* Unified Virtual Context Namespace (`zenko://`) & Hierarchical Retrieval Inspector */}
+        <div className="z-surface-card flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Layers size={14} className="text-[var(--accent)]" />
+              <strong className="text-[13.5px]">Unified Context (`zenko://`)</strong>
+              <span className="rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--muted)]">
+                L0/L1/L2 · best-first
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {CONTEXT_ROOT_SCOPES.map((s) => (
+                <button
+                  key={s.uri}
+                  type="button"
+                  onClick={() => {
+                    setCtxScope(s.uri)
+                    if (ctxQuery.trim()) {
+                      void retrieveContext(ctxQuery, s.uri, ctxMode)
+                    } else {
+                      void browseContextUri(s.uri, 'l1')
+                    }
+                  }}
+                  className={
+                    ctxScope === s.uri
+                      ? 'z-btn z-btn-vermilion-soft z-btn-sm font-mono text-[11px]'
+                      : 'z-btn z-btn-ghost z-btn-sm font-mono text-[11px]'
+                  }
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-[200px] flex-1">
+              <SmoothCaretInput
+                value={ctxQuery}
+                onChange={(e) => setCtxQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void retrieveContext(ctxQuery, ctxScope, ctxMode)
+                }}
+                placeholder="Query across memories, skills, brain, wiki, research, OKF & sessions..."
+                className="w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-[12.5px] text-[var(--fg)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            </div>
+            <div className="flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-0.5">
+              {(['quick', 'deep'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setCtxMode(m)}
+                  className={
+                    ctxMode === m
+                      ? 'rounded px-2 py-1 font-mono text-[11px] bg-[var(--surface)] text-[var(--accent)]'
+                      : 'rounded px-2 py-1 font-mono text-[11px] text-[var(--muted)] hover:text-[var(--fg)]'
+                  }
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={ctxLoading}
+              className="z-btn z-btn-primary z-btn-sm"
+              onClick={() => void retrieveContext(ctxQuery, ctxScope, ctxMode)}
+            >
+              <Search size={12.5} /> {ctxLoading ? 'Searching...' : 'Retrieve'}
+            </button>
+            <button
+              type="button"
+              disabled={ctxLoading}
+              className="z-btn z-btn-ghost z-btn-sm"
+              onClick={() => void browseContextUri(ctxScope, 'l1')}
+            >
+              Browse
+            </button>
+          </div>
+
+          {ctxResult && (
+            <div className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted)] font-mono">
+                <span>
+                  {ctxResult.hits.length} hit(s) · scope {ctxResult.scope_uri} · {ctxResult.mode} · alpha={ctxResult.alpha.toFixed(2)} · {ctxResult.elapsed_ms}ms
+                </span>
+                <button
+                  type="button"
+                  className="text-[var(--muted)] hover:text-[var(--fg)]"
+                  onClick={() => setCtxResult(null)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+              {ctxResult.hits.length === 0 ? (
+                <p className="text-[12px] text-[var(--muted)]">No matching `zenko://` context hits.</p>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {ctxResult.hits.map((h) => (
+                    <button
+                      key={h.uri}
+                      type="button"
+                      onClick={() => void browseContextUri(h.uri, 'l1')}
+                      className="flex flex-col gap-1 rounded border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 text-left transition-colors hover:border-[var(--accent)]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono text-[11.5px] text-[var(--fg)]">{h.uri}</span>
+                        <span className="font-mono text-[10.5px] text-[var(--muted)]">
+                          {h.final_score.toFixed(2)}
+                          {h.relation_boost > 0 && (
+                            <span className="ml-1 text-[var(--accent)]">
+                              +rel {h.relation_boost.toFixed(2)}
+                            </span>
+                          )}
+                          {' · '}
+                          {h.matched_via}
+                        </span>
+                      </div>
+                      <p className="line-clamp-2 text-[12px] text-[var(--muted)]">{h.snippet}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {ctxResult.trajectory.length > 0 && (
+                <div className="border-t border-[var(--border)] pt-1.5 font-mono text-[10.5px] text-[var(--muted)]">
+                  <span>Trajectory: </span>
+                  {ctxResult.trajectory
+                    .map((t) => `${t.scope_uri}(${t.propagated_score.toFixed(2)}, ${t.children_scored})`)
+                    .join(' → ')}
+                  {ctxResult.pruned_scopes.length > 0 && (
+                    <span className="ml-2">· Pruned: {ctxResult.pruned_scopes.join(', ')}</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {ctxNode && (
+            <div className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2 font-mono text-[11.5px]">
+                  <span className="truncate text-[var(--fg)]">{ctxNode.uri}</span>
+                  <span className="text-[var(--muted)]">~{ctxNode.token_estimate} tok</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {(['l0', 'l1', 'l2'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => void browseContextUri(ctxNode.uri, t)}
+                      className={
+                        ctxNode.tier === t
+                          ? 'z-btn z-btn-vermilion-soft z-btn-sm font-mono text-[10.5px] uppercase'
+                          : 'z-btn z-btn-ghost z-btn-sm font-mono text-[10.5px] uppercase'
+                      }
+                    >
+                      {t}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="z-btn z-btn-ghost z-btn-sm"
+                    onClick={() => setCtxNode(null)}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              </div>
+              {ctxNode.children.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {ctxNode.children.slice(0, 16).map((ch) => (
+                    <button
+                      key={ch.uri}
+                      type="button"
+                      onClick={() => void browseContextUri(ch.uri, 'l1')}
+                      className="rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 font-mono text-[11px] text-[var(--fg)] hover:border-[var(--accent)]"
+                      title={ch.summary_l0}
+                    >
+                      {ch.uri.replace('zenko://', '')}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded border border-[var(--border)] bg-[var(--surface)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--fg)]">
+                {ctxNode.body}
+              </pre>
+              {ctxNode.relations.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--muted)]">
+                  <span className="font-mono">Links:</span>
+                  {ctxNode.relations.slice(0, 8).map((r) => {
+                    const target = r.from_uri === ctxNode.uri ? r.to_uri : r.from_uri
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => void browseContextUri(target, 'l1')}
+                        className="rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--fg)] hover:border-[var(--accent)]"
+                        title={r.reason || r.kind}
+                      >
+                        {r.kind} → {target.replace('zenko://', '')}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Frozen Markdown Prompt Docs + Reversible History */}

@@ -1,0 +1,1754 @@
+//! Unified Virtual Context Filesystem (`zenko://`) & Best-First Hierarchical Scoped Retriever.
+//!
+//! Projects all 7 existing Zenko stores (`memories`, `skills`, `brain`, `wiki`, `research`,
+//! `knowledge`, `sessions`) through one deterministic URI namespace with zero data duplication:
+//! - **L0 / L1 / L2 Progressive Tiers:** Synthesized on demand with zero LLM calls via `context_tiers`.
+//! - **Best-First Hierarchical Retrieval:** `BinaryHeap` priority queue over scope L0 indexes with
+//!   parent-to-child score propagation `(1 - alpha) * local + alpha * parent` and 1-hop cross-store
+//!   relation graph boosts (`context_relations`).
+//! - **Observable Retrieval Trajectory:** Every search returns the exact scopes scored, expanded,
+//!   and pruned so the agent and WebUI can inspect *why* context was recalled.
+
+use crate::algorithms::{
+    extract_searchable_event_text, is_stopword, project_scope_for_workspace, tokenize_terms,
+};
+use crate::brain::{
+    has_hub_wiki, has_project_brain, list_brain_pages_scoped, read_brain_page_scoped,
+    search_brain_pages_scoped,
+};
+use crate::context_tiers::{render_context_tier, synthesize_l0_abstract};
+use crate::okf::{read_okf_concept, scan_okf_catalog, search_okf_catalog};
+use crate::research_dossier::render_topic_dossier_markdown;
+use crate::snapshot::{SnapshotManager, estimate_tokens};
+use crate::sqlite::SqliteStore;
+use crate::turboquant::TurboQuantCodec;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::time::Instant;
+use zenko_core::{
+    BrainScope, CONTEXT_RELATION_MAX_PER_URI, CONTEXT_RETRIEVE_ALPHA,
+    CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_RETRIEVE_MAX_LIMIT,
+    CONTEXT_RETRIEVE_MAX_VISITED_SCOPES, CONTEXT_RETRIEVE_MIN_SCORE,
+    CONTEXT_RETRIEVE_RELATION_BOOST, CONTEXT_URI_SCHEME, ContextChildEntry, ContextNodeView,
+    ContextRelation, ContextRetrieveMode, ContextRoot, ContextTier, HierarchicalRetrievalResult,
+    MemoryEntry, MemoryKind, PROJECT_MEMORY_DOC_NAME, Result, RetrievalTrajectoryStep,
+    RetrievedContextHit, SessionSearchFilter, SkillStatus, SkillsConfig, TURBOQUANT_MIN_COSINE,
+    ZenkoError, compact_preview,
+};
+
+const CURATED_MEMORY_DOCS: &[&str] = &[
+    "SOUL.md",
+    "USER.md",
+    "MEMORY.md",
+    PROJECT_MEMORY_DOC_NAME,
+];
+
+/// Declarative lightweight domain-intent signal table per root for L0 directory prioritization.
+const ROOT_INTENT_SIGNALS: &[(ContextRoot, &[&str])] = &[
+    (
+        ContextRoot::Memories,
+        &[
+            "memory",
+            "preference",
+            "convention",
+            "case",
+            "bug",
+            "fix",
+            "error",
+            "workaround",
+            "symptom",
+            "lesson",
+            "remember",
+        ],
+    ),
+    (
+        ContextRoot::Skills,
+        &[
+            "skill",
+            "playbook",
+            "procedure",
+            "workflow",
+            "checklist",
+            "guide",
+            "template",
+            "recipe",
+            "design",
+            "browser",
+        ],
+    ),
+    (
+        ContextRoot::Brain,
+        &[
+            "architecture",
+            "decision",
+            "brain",
+            "design",
+            "tradeoff",
+            "invariant",
+            "module",
+            "contract",
+            "reversal",
+        ],
+    ),
+    (
+        ContextRoot::Wiki,
+        &["wiki", "notes", "personal", "study", "synthesis", "overview"],
+    ),
+    (
+        ContextRoot::Research,
+        &[
+            "research",
+            "benchmark",
+            "paper",
+            "docs",
+            "comparison",
+            "library",
+            "api",
+            "spec",
+            "dossier",
+            "release",
+        ],
+    ),
+    (
+        ContextRoot::Knowledge,
+        &[
+            "knowledge",
+            "concept",
+            "okf",
+            "runbook",
+            "standard",
+            "glossary",
+            "policy",
+        ],
+    ),
+    (
+        ContextRoot::Sessions,
+        &[
+            "session",
+            "earlier",
+            "previously",
+            "yesterday",
+            "conversation",
+            "discussed",
+            "chat",
+            "transcript",
+        ],
+    ),
+];
+
+/// Returns `true` when `raw` starts with the `zenko://` virtual context scheme (ASCII case-insensitive).
+pub fn is_context_uri(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed
+        .get(..CONTEXT_URI_SCHEME.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(CONTEXT_URI_SCHEME))
+}
+
+/// Parses a `zenko://` URI into `(Option<ContextRoot>, normalized_subpath)` with zero regex.
+/// Rejects path traversal (`..`) and unknown root segments.
+pub fn parse_context_uri(raw: &str) -> Result<(Option<ContextRoot>, String)> {
+    let trimmed = raw.trim();
+    if !is_context_uri(trimmed) {
+        return Err(ZenkoError::Tool(format!(
+            "invalid context URI `{trimmed}`: expected `{CONTEXT_URI_SCHEME}...`"
+        )));
+    }
+    let rest = trimmed
+        .get(CONTEXT_URI_SCHEME.len()..)
+        .unwrap_or("")
+        .trim_matches('/');
+    if rest.is_empty() {
+        return Ok((None, String::new()));
+    }
+    if rest.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err(ZenkoError::PolicyDenied(format!(
+            "context URI `{trimmed}` contains disallowed `..` segment"
+        )));
+    }
+    let (head, tail) = match rest.split_once('/') {
+        Some((h, t)) => (h.trim(), t.trim_matches('/')),
+        None => (rest, ""),
+    };
+    let Some(root) = ContextRoot::parse(head) else {
+        let valid: Vec<&str> = ContextRoot::ALL.iter().map(|r| r.as_str()).collect();
+        return Err(ZenkoError::NotFound(format!(
+            "unknown zenko:// root `{head}` (valid roots: {})",
+            valid.join(", ")
+        )));
+    };
+    Ok((Some(root), tail.to_string()))
+}
+
+/// Canonicalizes a parsed `(root, subpath)` back into a clean `zenko://...` URI.
+pub fn format_context_uri(root: Option<ContextRoot>, subpath: &str) -> String {
+    let clean_sub = subpath.trim().trim_matches('/');
+    match (root, clean_sub.is_empty()) {
+        (None, _) => CONTEXT_URI_SCHEME.to_string(),
+        (Some(r), true) => format!("{}{}", CONTEXT_URI_SCHEME, r.as_str()),
+        (Some(r), false) => format!("{}{}/{clean_sub}", CONTEXT_URI_SCHEME, r.as_str()),
+    }
+}
+
+fn memory_uri(id: &str) -> String {
+    format_context_uri(Some(ContextRoot::Memories), id)
+}
+
+fn memory_doc_uri(doc_name: &str) -> String {
+    format_context_uri(Some(ContextRoot::Memories), &format!("docs/{doc_name}"))
+}
+
+fn skill_uri(slug: &str, subfile: Option<&str>) -> String {
+    match subfile.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sub) => format_context_uri(Some(ContextRoot::Skills), &format!("{slug}/{sub}")),
+        None => format_context_uri(Some(ContextRoot::Skills), slug),
+    }
+}
+
+fn brain_uri(scope: BrainScope, page_id: &str) -> String {
+    let root = match scope {
+        BrainScope::Workspace => ContextRoot::Brain,
+        BrainScope::Hub => ContextRoot::Wiki,
+    };
+    format_context_uri(Some(root), page_id)
+}
+
+fn research_uri(slug: &str) -> String {
+    format_context_uri(Some(ContextRoot::Research), slug)
+}
+
+fn knowledge_uri(concept_id: &str) -> String {
+    format_context_uri(Some(ContextRoot::Knowledge), concept_id)
+}
+
+fn session_uri(session_id: &str) -> String {
+    format_context_uri(Some(ContextRoot::Sessions), session_id)
+}
+
+fn match_curated_doc(raw: &str) -> Option<&'static str> {
+    let clean = raw
+        .trim()
+        .trim_start_matches("docs/")
+        .trim_matches('/');
+    CURATED_MEMORY_DOCS
+        .iter()
+        .copied()
+        .find(|doc| doc.eq_ignore_ascii_case(clean))
+}
+
+fn render_memory_entry_markdown(entry: &MemoryEntry) -> String {
+    let mut out = String::with_capacity(entry.content.len() + 192);
+    out.push_str("---\n");
+    out.push_str(&format!("id: \"{}\"\n", entry.id));
+    out.push_str(&format!("scope: \"{}\"\n", entry.scope));
+    out.push_str(&format!("kind: \"{}\"\n", entry.kind));
+    out.push_str(&format!("salience: {:.2}\n", entry.salience));
+    out.push_str(&format!("access_count: {}\n", entry.access_count));
+    if let Some(ref sid) = entry.source_session_id {
+        out.push_str(&format!("source_session: \"{}\"\n", session_uri(sid)));
+    }
+    out.push_str(&format!("created_at: \"{}\"\n", entry.created_at.to_rfc3339()));
+    out.push_str("---\n\n");
+    out.push_str(&format!("# {}\n\n", entry.title));
+    out.push_str(entry.content.trim());
+    out.push('\n');
+    out
+}
+
+fn render_brain_page_markdown(page: &zenko_core::BrainPage) -> String {
+    let mut out = String::with_capacity(page.compiled_truth.len() + 512);
+    out.push_str("---\n");
+    out.push_str(&format!("id: \"{}\"\n", page.id));
+    out.push_str(&format!("title: \"{}\"\n", page.title));
+    out.push_str(&format!("category: \"{}\"\n", page.category.as_str()));
+    out.push_str(&format!("status: \"{}\"\n", page.status.as_str()));
+    out.push_str(&format!("updated: \"{}\"\n", page.updated));
+    if !page.tags.is_empty() {
+        out.push_str(&format!("tags: [{}]\n", page.tags.join(", ")));
+    }
+    out.push_str("---\n\n");
+    out.push_str(&format!("# {}\n\n", page.title));
+    out.push_str(page.compiled_truth.trim());
+    out.push('\n');
+    if !page.timeline.is_empty() {
+        out.push_str("\n## Timeline\n");
+        for entry in page.timeline.iter().take(16) {
+            out.push_str(&format!(
+                "- [{}] ({}) {}\n",
+                entry.time,
+                entry.kind.as_str(),
+                entry.summary.trim()
+            ));
+        }
+    }
+    out
+}
+
+fn render_okf_concept_markdown(concept: &zenko_core::OkfConcept) -> String {
+    let mut out = String::with_capacity(concept.body.len() + 256);
+    out.push_str("---\n");
+    out.push_str(&format!("type: \"{}\"\n", concept.doc_type));
+    out.push_str(&format!("title: \"{}\"\n", concept.title));
+    out.push_str(&format!("status: \"{}\"\n", concept.status.as_str()));
+    out.push_str(&format!("trust: \"{}\"\n", concept.trust_tier.as_str()));
+    out.push_str(&format!("freshness: \"{}\"\n", concept.freshness.as_str()));
+    if !concept.summary.trim().is_empty() {
+        out.push_str(&format!("summary: \"{}\"\n", concept.summary.trim()));
+    }
+    out.push_str("---\n\n");
+    out.push_str(&format!("# {}\n\n", concept.title));
+    out.push_str(concept.body.trim());
+    out.push('\n');
+    out
+}
+
+fn build_node_view(
+    store: &SqliteStore,
+    uri: String,
+    title: String,
+    root: Option<ContextRoot>,
+    is_dir: bool,
+    tier: ContextTier,
+    raw_markdown: &str,
+    children: Vec<ContextChildEntry>,
+) -> ContextNodeView {
+    let relations = store
+        .list_context_relations_for_uri(&uri, CONTEXT_RELATION_MAX_PER_URI)
+        .unwrap_or_default();
+    let summary_l0 = synthesize_l0_abstract(&title, raw_markdown, children.len());
+    let body = render_context_tier(&title, raw_markdown, tier, &children, &relations);
+    let token_estimate = estimate_tokens(&body);
+    ContextNodeView {
+        uri,
+        title,
+        root,
+        is_dir,
+        tier,
+        summary_l0,
+        body,
+        children,
+        relations,
+        token_estimate,
+    }
+}
+
+fn count_root_entries(
+    store: &SqliteStore,
+    snapshots: &SnapshotManager,
+    skills_cfg: &SkillsConfig,
+    root: ContextRoot,
+) -> (usize, String) {
+    let ws = snapshots.workspace_dir();
+    let hub = snapshots.hub_dir();
+    match root {
+        ContextRoot::Memories => {
+            let scope = project_scope_for_workspace(&ws);
+            let entries = store
+                .list_memories_scoped(Some(&scope), true, false, 64)
+                .unwrap_or_default();
+            let sample_titles: Vec<&str> = entries.iter().take(4).map(|m| m.title.as_str()).collect();
+            let preview = match sample_titles.is_empty() {
+                true => root.description().to_string(),
+                false => format!("{} — e.g. {}", root.description(), sample_titles.join("; ")),
+            };
+            (entries.len() + CURATED_MEMORY_DOCS.len(), preview)
+        }
+        ContextRoot::Skills => {
+            let skills: Vec<_> = snapshots
+                .list_skills_with_config(skills_cfg)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|s| s.enabled && s.status == SkillStatus::Active)
+                .collect();
+            let sample: Vec<&str> = skills.iter().take(5).map(|s| s.slug.as_str()).collect();
+            let preview = match sample.is_empty() {
+                true => root.description().to_string(),
+                false => format!("{} — {}", root.description(), sample.join(", ")),
+            };
+            (skills.len(), preview)
+        }
+        ContextRoot::Brain => match has_project_brain(&ws) {
+            true => {
+                let pages = list_brain_pages_scoped(&ws, &hub, BrainScope::Workspace, None, None);
+                let sample: Vec<&str> = pages.iter().take(4).map(|p| p.title.as_str()).collect();
+                let preview = match sample.is_empty() {
+                    true => root.description().to_string(),
+                    false => format!("{} — {}", root.description(), sample.join("; ")),
+                };
+                (pages.len(), preview)
+            }
+            false => (0, root.description().to_string()),
+        },
+        ContextRoot::Wiki => match has_hub_wiki(&hub) {
+            true => {
+                let pages = list_brain_pages_scoped(&ws, &hub, BrainScope::Hub, None, None);
+                let sample: Vec<&str> = pages.iter().take(4).map(|p| p.title.as_str()).collect();
+                let preview = match sample.is_empty() {
+                    true => root.description().to_string(),
+                    false => format!("{} — {}", root.description(), sample.join("; ")),
+                };
+                (pages.len(), preview)
+            }
+            false => (0, root.description().to_string()),
+        },
+        ContextRoot::Research => {
+            let topics = store
+                .list_research_topics(false, false, None, None, 40)
+                .unwrap_or_default();
+            let sample: Vec<&str> = topics.iter().take(4).map(|t| t.title.as_str()).collect();
+            let preview = match sample.is_empty() {
+                true => root.description().to_string(),
+                false => format!("{} — {}", root.description(), sample.join("; ")),
+            };
+            (topics.len(), preview)
+        }
+        ContextRoot::Knowledge => {
+            let concepts = scan_okf_catalog(&ws);
+            let sample: Vec<&str> = concepts.iter().take(4).map(|c| c.title.as_str()).collect();
+            let preview = match sample.is_empty() {
+                true => root.description().to_string(),
+                false => format!("{} — {}", root.description(), sample.join("; ")),
+            };
+            (concepts.len(), preview)
+        }
+        ContextRoot::Sessions => {
+            let sessions = store.list_root_sessions(24).unwrap_or_default();
+            let sample: Vec<&str> = sessions.iter().take(4).map(|s| s.title.as_str()).collect();
+            let preview = match sample.is_empty() {
+                true => root.description().to_string(),
+                false => format!("{} — {}", root.description(), sample.join("; ")),
+            };
+            (sessions.len(), preview)
+        }
+    }
+}
+
+/// Resolves any `zenko://` URI (root, store directory, or leaf item) at the requested L0/L1/L2 tier.
+pub fn resolve_context_uri(
+    store: &SqliteStore,
+    snapshots: &SnapshotManager,
+    skills_cfg: &SkillsConfig,
+    raw_uri: &str,
+    tier: ContextTier,
+) -> Result<ContextNodeView> {
+    let (root_opt, subpath) = parse_context_uri(raw_uri)?;
+    let ws = snapshots.workspace_dir();
+    let hub = snapshots.hub_dir();
+
+    match root_opt {
+        None => {
+            let mut children = Vec::with_capacity(ContextRoot::ALL.len());
+            let mut raw = String::from("# Zenko Unified Context Namespace (`zenko://`)\n\n");
+            for &root in ContextRoot::ALL {
+                let (count, preview) = count_root_entries(store, snapshots, skills_cfg, root);
+                let uri = format_context_uri(Some(root), "");
+                let l0 = synthesize_l0_abstract(root.as_str(), &preview, count);
+                raw.push_str(&format!("- `{uri}` ({count}): {}\n", root.description()));
+                children.push(ContextChildEntry {
+                    uri,
+                    title: root.as_str().to_string(),
+                    is_dir: true,
+                    summary_l0: l0,
+                });
+            }
+            Ok(build_node_view(
+                store,
+                CONTEXT_URI_SCHEME.to_string(),
+                "Zenko Unified Context".to_string(),
+                None,
+                true,
+                tier,
+                &raw,
+                children,
+            ))
+        }
+        Some(ContextRoot::Memories) => resolve_memories_node(store, snapshots, &subpath, tier),
+        Some(ContextRoot::Skills) => resolve_skills_node(store, snapshots, skills_cfg, &subpath, tier),
+        Some(ContextRoot::Brain) => {
+            resolve_brain_or_wiki_node(store, &ws, &hub, BrainScope::Workspace, &subpath, tier)
+        }
+        Some(ContextRoot::Wiki) => {
+            resolve_brain_or_wiki_node(store, &ws, &hub, BrainScope::Hub, &subpath, tier)
+        }
+        Some(ContextRoot::Research) => resolve_research_node(store, &subpath, tier),
+        Some(ContextRoot::Knowledge) => resolve_knowledge_node(store, &ws, &subpath, tier),
+        Some(ContextRoot::Sessions) => resolve_sessions_node(store, &subpath, tier),
+    }
+}
+
+fn resolve_memories_node(
+    store: &SqliteStore,
+    snapshots: &SnapshotManager,
+    subpath: &str,
+    tier: ContextTier,
+) -> Result<ContextNodeView> {
+    let ws = snapshots.workspace_dir();
+    let proj_scope = project_scope_for_workspace(&ws);
+
+    if let Some(doc_name) = match_curated_doc(subpath) {
+        let raw = snapshots.read_doc(doc_name)?;
+        return Ok(build_node_view(
+            store,
+            memory_doc_uri(doc_name),
+            doc_name.to_string(),
+            Some(ContextRoot::Memories),
+            false,
+            tier,
+            &raw,
+            Vec::new(),
+        ));
+    }
+
+    match subpath.trim().to_ascii_lowercase().as_str() {
+        "" => {
+            let entries = store.list_memories_scoped(Some(&proj_scope), true, false, 48)?;
+            let mut children = Vec::new();
+            let mut raw = String::from("# Memories\n\n");
+            for &doc in CURATED_MEMORY_DOCS {
+                let text = snapshots.read_doc(doc).unwrap_or_default();
+                let uri = memory_doc_uri(doc);
+                children.push(ContextChildEntry {
+                    uri: uri.clone(),
+                    title: doc.to_string(),
+                    is_dir: false,
+                    summary_l0: synthesize_l0_abstract(doc, &text, 0),
+                });
+                raw.push_str(&format!("- `{uri}` (curated doc)\n"));
+            }
+            for (sub, desc) in [
+                ("project", "Project-scoped persistent memories for active workspace"),
+                ("global", "Cross-project global user memories & preferences"),
+                ("cases", "Troubleshooting Cases (Symptom -> Root Cause -> Verified Fix)"),
+            ] {
+                let uri = format_context_uri(Some(ContextRoot::Memories), sub);
+                children.push(ContextChildEntry {
+                    uri: uri.clone(),
+                    title: sub.to_string(),
+                    is_dir: true,
+                    summary_l0: desc.to_string(),
+                });
+                raw.push_str(&format!("- `{uri}`: {desc}\n"));
+            }
+            for entry in entries.iter().take(24) {
+                let uri = memory_uri(&entry.id);
+                children.push(ContextChildEntry {
+                    uri: uri.clone(),
+                    title: format!("[{}] {}", entry.kind, entry.title),
+                    is_dir: false,
+                    summary_l0: synthesize_l0_abstract(&entry.title, &entry.content, 0),
+                });
+                raw.push_str(&format!(
+                    "- `{uri}` [{}|{}]: {}\n",
+                    entry.scope,
+                    entry.kind,
+                    compact_preview(&entry.title, 80)
+                ));
+            }
+            Ok(build_node_view(
+                store,
+                format_context_uri(Some(ContextRoot::Memories), ""),
+                "Memories".to_string(),
+                Some(ContextRoot::Memories),
+                true,
+                tier,
+                &raw,
+                children,
+            ))
+        }
+        "docs" => {
+            let mut children = Vec::new();
+            let mut raw = String::from("# Curated Memory Documents\n\n");
+            for &doc in CURATED_MEMORY_DOCS {
+                let text = snapshots.read_doc(doc).unwrap_or_default();
+                let uri = memory_doc_uri(doc);
+                children.push(ContextChildEntry {
+                    uri: uri.clone(),
+                    title: doc.to_string(),
+                    is_dir: false,
+                    summary_l0: synthesize_l0_abstract(doc, &text, 0),
+                });
+                raw.push_str(&format!("- `{uri}` ({} bytes)\n", text.len()));
+            }
+            Ok(build_node_view(
+                store,
+                format_context_uri(Some(ContextRoot::Memories), "docs"),
+                "Curated Memory Documents".to_string(),
+                Some(ContextRoot::Memories),
+                true,
+                tier,
+                &raw,
+                children,
+            ))
+        }
+        "project" | "global" | "cases" => {
+            let bucket = subpath.trim().to_ascii_lowercase();
+            let entries: Vec<MemoryEntry> = match bucket.as_str() {
+                "project" => store.list_memories_scoped(Some(&proj_scope), false, false, 48)?,
+                "global" => store.list_memories_scoped(None, false, false, 48)?,
+                _ => store
+                    .list_memories_scoped(Some(&proj_scope), true, false, 96)?
+                    .into_iter()
+                    .filter(|m| MemoryKind::from_str_loose(&m.kind) == MemoryKind::Case)
+                    .collect(),
+            };
+            let mut children = Vec::with_capacity(entries.len());
+            let mut raw = format!("# Memories / {bucket}\n\n");
+            for entry in &entries {
+                let uri = memory_uri(&entry.id);
+                children.push(ContextChildEntry {
+                    uri: uri.clone(),
+                    title: format!("[{}] {}", entry.kind, entry.title),
+                    is_dir: false,
+                    summary_l0: synthesize_l0_abstract(&entry.title, &entry.content, 0),
+                });
+                raw.push_str(&format!(
+                    "- `{uri}` [{}]: {}\n",
+                    entry.kind,
+                    compact_preview(&entry.content, 120)
+                ));
+            }
+            Ok(build_node_view(
+                store,
+                format_context_uri(Some(ContextRoot::Memories), &bucket),
+                format!("Memories ({bucket})"),
+                Some(ContextRoot::Memories),
+                true,
+                tier,
+                &raw,
+                children,
+            ))
+        }
+        _ => {
+            let Some(entry) = store.get_memory(subpath.trim())? else {
+                return Err(ZenkoError::NotFound(format!(
+                    "memory `{subpath}` not found under zenko://memories/"
+                )));
+            };
+            let raw = render_memory_entry_markdown(&entry);
+            Ok(build_node_view(
+                store,
+                memory_uri(&entry.id),
+                entry.title,
+                Some(ContextRoot::Memories),
+                false,
+                tier,
+                &raw,
+                Vec::new(),
+            ))
+        }
+    }
+}
+
+fn resolve_skills_node(
+    store: &SqliteStore,
+    snapshots: &SnapshotManager,
+    skills_cfg: &SkillsConfig,
+    subpath: &str,
+    tier: ContextTier,
+) -> Result<ContextNodeView> {
+    if subpath.is_empty() {
+        let skills = snapshots.list_skills_with_config(skills_cfg)?;
+        let mut children = Vec::with_capacity(skills.len());
+        let mut raw = String::from("# Skills\n\n");
+        for s in skills {
+            let uri = skill_uri(&s.slug, None);
+            let status_tag = match (s.enabled, s.status) {
+                (true, SkillStatus::Active) => "active",
+                (true, SkillStatus::Draft) => "draft",
+                (false, _) => "disabled",
+            };
+            let summary = match s.description.trim().is_empty() {
+                true => synthesize_l0_abstract(&s.name, &s.content, s.subfiles.len()),
+                false => synthesize_l0_abstract(&s.name, &s.description, s.subfiles.len()),
+            };
+            children.push(ContextChildEntry {
+                uri: uri.clone(),
+                title: format!("{} [{status_tag}]", s.name),
+                is_dir: !s.subfiles.is_empty(),
+                summary_l0: summary,
+            });
+            raw.push_str(&format!("- `{uri}` [{status_tag}]: {}\n", s.description));
+        }
+        return Ok(build_node_view(
+            store,
+            format_context_uri(Some(ContextRoot::Skills), ""),
+            "Skills".to_string(),
+            Some(ContextRoot::Skills),
+            true,
+            tier,
+            &raw,
+            children,
+        ));
+    }
+
+    let (slug, subfile) = match subpath.split_once('/') {
+        Some((s, rest)) if !rest.trim().is_empty() => (s.trim(), Some(rest.trim())),
+        _ => (subpath.trim(), None),
+    };
+    let (skill, sub_content) = snapshots.read_skill_with_config(slug, subfile, skills_cfg)?;
+    match sub_content {
+        Some(text) => {
+            let rel = subfile.unwrap_or("");
+            Ok(build_node_view(
+                store,
+                skill_uri(&skill.slug, Some(rel)),
+                format!("{} / {rel}", skill.name),
+                Some(ContextRoot::Skills),
+                false,
+                tier,
+                &text,
+                Vec::new(),
+            ))
+        }
+        None => {
+            let children: Vec<ContextChildEntry> = skill
+                .subfiles
+                .iter()
+                .map(|rel| ContextChildEntry {
+                    uri: skill_uri(&skill.slug, Some(rel)),
+                    title: rel.clone(),
+                    is_dir: false,
+                    summary_l0: format!("Reference subfile `{rel}` of skill `{}`", skill.slug),
+                })
+                .collect();
+            Ok(build_node_view(
+                store,
+                skill_uri(&skill.slug, None),
+                skill.name,
+                Some(ContextRoot::Skills),
+                !children.is_empty(),
+                tier,
+                &skill.content,
+                children,
+            ))
+        }
+    }
+}
+
+fn resolve_brain_or_wiki_node(
+    store: &SqliteStore,
+    ws: &std::path::Path,
+    hub: &std::path::Path,
+    scope: BrainScope,
+    subpath: &str,
+    tier: ContextTier,
+) -> Result<ContextNodeView> {
+    let root = match scope {
+        BrainScope::Workspace => ContextRoot::Brain,
+        BrainScope::Hub => ContextRoot::Wiki,
+    };
+    let heading = match scope {
+        BrainScope::Workspace => "Project Brain",
+        BrainScope::Hub => "Hub Wiki",
+    };
+
+    if subpath.is_empty() {
+        let pages = list_brain_pages_scoped(ws, hub, scope, None, None);
+        let mut children = Vec::with_capacity(pages.len());
+        let mut raw = format!("# {heading}\n\n");
+        for p in pages {
+            let uri = brain_uri(scope, &p.id);
+            children.push(ContextChildEntry {
+                uri: uri.clone(),
+                title: format!("{} [{}]", p.title, p.category.as_str()),
+                is_dir: false,
+                summary_l0: synthesize_l0_abstract(&p.title, &p.truth_preview, 0),
+            });
+            raw.push_str(&format!("- `{uri}` ({}): {}\n", p.status.as_str(), p.truth_preview));
+        }
+        return Ok(build_node_view(
+            store,
+            format_context_uri(Some(root), ""),
+            heading.to_string(),
+            Some(root),
+            true,
+            tier,
+            &raw,
+            children,
+        ));
+    }
+
+    let page = read_brain_page_scoped(ws, hub, scope, subpath)?;
+    let raw = render_brain_page_markdown(&page);
+    Ok(build_node_view(
+        store,
+        brain_uri(scope, &page.id),
+        page.title,
+        Some(root),
+        false,
+        tier,
+        &raw,
+        Vec::new(),
+    ))
+}
+
+fn resolve_research_node(
+    store: &SqliteStore,
+    subpath: &str,
+    tier: ContextTier,
+) -> Result<ContextNodeView> {
+    if subpath.is_empty() {
+        let topics = store.list_research_topics(false, false, None, None, 48)?;
+        let mut children = Vec::with_capacity(topics.len());
+        let mut raw = String::from("# Research Vault\n\n");
+        for t in topics {
+            let uri = research_uri(&t.slug);
+            children.push(ContextChildEntry {
+                uri: uri.clone(),
+                title: format!("{} [{}]", t.title, t.freshness_state.as_str()),
+                is_dir: false,
+                summary_l0: synthesize_l0_abstract(&t.title, &t.summary, t.source_count),
+            });
+            raw.push_str(&format!(
+                "- `{uri}` [{}|{} sources]: {}\n",
+                t.category,
+                t.source_count,
+                compact_preview(&t.summary, 110)
+            ));
+        }
+        return Ok(build_node_view(
+            store,
+            format_context_uri(Some(ContextRoot::Research), ""),
+            "Research Vault".to_string(),
+            Some(ContextRoot::Research),
+            true,
+            tier,
+            &raw,
+            children,
+        ));
+    }
+
+    let Some(detail) = store.get_research_topic(subpath, false)? else {
+        return Err(ZenkoError::NotFound(format!(
+            "research topic `{subpath}` not found under zenko://research/"
+        )));
+    };
+    let raw = render_topic_dossier_markdown(&detail, &[]);
+    Ok(build_node_view(
+        store,
+        research_uri(&detail.topic.slug),
+        detail.topic.title,
+        Some(ContextRoot::Research),
+        false,
+        tier,
+        &raw,
+        Vec::new(),
+    ))
+}
+
+fn resolve_knowledge_node(
+    store: &SqliteStore,
+    ws: &std::path::Path,
+    subpath: &str,
+    tier: ContextTier,
+) -> Result<ContextNodeView> {
+    if subpath.is_empty() {
+        let concepts = scan_okf_catalog(ws);
+        let mut children = Vec::with_capacity(concepts.len());
+        let mut raw = String::from("# Knowledge Catalog (OKF)\n\n");
+        for c in concepts {
+            let uri = knowledge_uri(&c.id);
+            let preview = match c.summary.trim().is_empty() {
+                true => c.body.as_str(),
+                false => c.summary.as_str(),
+            };
+            children.push(ContextChildEntry {
+                uri: uri.clone(),
+                title: format!("{} [{}|{}]", c.title, c.doc_type, c.trust_tier.as_str()),
+                is_dir: false,
+                summary_l0: synthesize_l0_abstract(&c.title, preview, c.outbound_links.len()),
+            });
+            raw.push_str(&format!("- `{uri}` [{}]: {}\n", c.doc_type, compact_preview(preview, 100)));
+        }
+        return Ok(build_node_view(
+            store,
+            format_context_uri(Some(ContextRoot::Knowledge), ""),
+            "Knowledge Catalog".to_string(),
+            Some(ContextRoot::Knowledge),
+            true,
+            tier,
+            &raw,
+            children,
+        ));
+    }
+
+    let Some(concept) = read_okf_concept(ws, subpath) else {
+        return Err(ZenkoError::NotFound(format!(
+            "OKF concept `{subpath}` not found under zenko://knowledge/"
+        )));
+    };
+    let raw = render_okf_concept_markdown(&concept);
+    Ok(build_node_view(
+        store,
+        knowledge_uri(&concept.id),
+        concept.title,
+        Some(ContextRoot::Knowledge),
+        false,
+        tier,
+        &raw,
+        Vec::new(),
+    ))
+}
+
+fn resolve_sessions_node(
+    store: &SqliteStore,
+    subpath: &str,
+    tier: ContextTier,
+) -> Result<ContextNodeView> {
+    if subpath.is_empty() {
+        let mut sessions = store.list_root_sessions(24)?;
+        if sessions.is_empty() {
+            sessions = store.list_sessions(24)?;
+        }
+        let mut children = Vec::with_capacity(sessions.len());
+        let mut raw = String::from("# Sessions\n\n");
+        for s in sessions {
+            let uri = session_uri(&s.id);
+            let summary = format!(
+                "{} session ({} tokens, updated {})",
+                s.channel,
+                s.total_tokens,
+                s.updated_at.format("%Y-%m-%d %H:%M UTC")
+            );
+            children.push(ContextChildEntry {
+                uri: uri.clone(),
+                title: s.title.clone(),
+                is_dir: false,
+                summary_l0: summary.clone(),
+            });
+            raw.push_str(&format!("- `{uri}` ({}): {}\n", s.title, summary));
+        }
+        return Ok(build_node_view(
+            store,
+            format_context_uri(Some(ContextRoot::Sessions), ""),
+            "Sessions".to_string(),
+            Some(ContextRoot::Sessions),
+            true,
+            tier,
+            &raw,
+            children,
+        ));
+    }
+
+    let Some(session) = store.get_session(subpath)? else {
+        return Err(ZenkoError::NotFound(format!(
+            "session `{subpath}` not found under zenko://sessions/"
+        )));
+    };
+    let branch = store.get_active_branch(&session.id).unwrap_or_default();
+    let start_idx = branch.len().saturating_sub(40);
+    let mut raw = format!(
+        "# Session: {}\n\nChannel: {} | Status: {} | Tokens: {}\n\n## Recent Transcript\n",
+        session.title,
+        session.channel,
+        session.status.as_str(),
+        session.total_tokens
+    );
+    for ev in branch.iter().skip(start_idx) {
+        let text = extract_searchable_event_text(ev.role, ev.kind, &ev.content_json);
+        if text.trim().is_empty() {
+            continue;
+        }
+        raw.push_str(&format!(
+            "- **{:?}** ({:?}): {}\n",
+            ev.role,
+            ev.kind,
+            compact_preview(&text, 220)
+        ));
+    }
+    Ok(build_node_view(
+        store,
+        session_uri(&session.id),
+        session.title,
+        Some(ContextRoot::Sessions),
+        false,
+        tier,
+        &raw,
+        Vec::new(),
+    ))
+}
+
+// ─── Best-First Hierarchical Scoped Retriever ────────────────────────────────────
+
+#[derive(Debug, Clone)]
+struct ScoredScope {
+    root: ContextRoot,
+    subpath: String,
+    scope_uri: String,
+    local_score: f64,
+    propagated_score: f64,
+}
+
+impl PartialEq for ScoredScope {
+    fn eq(&self, other: &Self) -> bool {
+        self.propagated_score.total_cmp(&other.propagated_score) == Ordering::Equal
+            && self.scope_uri == other.scope_uri
+    }
+}
+
+impl Eq for ScoredScope {}
+
+impl PartialOrd for ScoredScope {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ScoredScope {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.propagated_score
+            .total_cmp(&other.propagated_score)
+            .then_with(|| other.scope_uri.cmp(&self.scope_uri))
+    }
+}
+
+fn normalize_unbounded_score(raw: f64) -> f64 {
+    let clamped = raw.max(0.0);
+    (clamped / (1.0 + clamped)).clamp(0.0, 1.0)
+}
+
+fn score_text_hybrid(
+    q_terms: &BTreeSet<String>,
+    tq_codec: &TurboQuantCodec,
+    tq_query: &crate::turboquant::PreparedTurboQuery,
+    text: &str,
+) -> f64 {
+    let doc_terms: BTreeSet<String> = tokenize_terms(text)
+        .into_iter()
+        .filter(|t| !is_stopword(t))
+        .collect();
+    let lex_ratio = match q_terms.is_empty() {
+        true => 0.0,
+        false => q_terms.intersection(&doc_terms).count() as f64 / q_terms.len() as f64,
+    };
+    let vec_sim = match tq_query.is_zero() {
+        true => 0.0,
+        false => {
+            let v = tq_codec.encode_text(text);
+            let cos = tq_query.cosine(&v);
+            match cos >= TURBOQUANT_MIN_COSINE {
+                true => (cos as f64).clamp(0.0, 1.0),
+                false => 0.0,
+            }
+        }
+    };
+    (lex_ratio * 0.68 + vec_sim * 0.32).clamp(0.0, 1.0)
+}
+
+fn root_intent_bonus(root: ContextRoot, q_terms: &BTreeSet<String>) -> f64 {
+    let signals = ROOT_INTENT_SIGNALS
+        .iter()
+        .find(|(r, _)| *r == root)
+        .map(|(_, s)| *s)
+        .unwrap_or(&[]);
+    let hits = signals
+        .iter()
+        .filter(|sig| q_terms.contains(**sig))
+        .count();
+    ((hits as f64) * 0.14).min(0.28)
+}
+
+fn propagate_score(local_score: f64, parent_score: f64, alpha: f64) -> f64 {
+    ((1.0 - alpha) * local_score + alpha * parent_score).clamp(0.0, 1.5)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_or_merge_hit(
+    candidates: &mut HashMap<String, RetrievedContextHit>,
+    uri: String,
+    title: String,
+    root: ContextRoot,
+    local_score: f64,
+    parent_score: f64,
+    alpha: f64,
+    snippet: String,
+    matched_via: String,
+) {
+    let propagated = propagate_score(local_score, parent_score, alpha);
+    let key = uri.to_ascii_lowercase();
+    match candidates.get_mut(&key) {
+        Some(existing) => {
+            if propagated > existing.final_score {
+                existing.local_score = local_score;
+                existing.parent_score = parent_score;
+                existing.final_score = propagated + existing.relation_boost;
+                existing.snippet = snippet;
+                existing.matched_via = matched_via;
+            }
+        }
+        None => {
+            candidates.insert(
+                key,
+                RetrievedContextHit {
+                    uri,
+                    title,
+                    root,
+                    local_score,
+                    parent_score,
+                    relation_boost: 0.0,
+                    final_score: propagated,
+                    tier: ContextTier::L0,
+                    snippet,
+                    matched_via,
+                },
+            );
+        }
+    }
+}
+
+/// Best-first hierarchical retriever across the unified `zenko://` namespace.
+/// Zero LLM calls, zero regex, deterministic `BinaryHeap` expansion with parent-to-child
+/// score propagation and 1-hop cross-store relation boosts.
+pub fn hierarchical_retrieve(
+    store: &SqliteStore,
+    snapshots: &SnapshotManager,
+    skills_cfg: &SkillsConfig,
+    query: &str,
+    scope_uri: &str,
+    mode: ContextRetrieveMode,
+    limit: usize,
+) -> Result<HierarchicalRetrievalResult> {
+    let started = Instant::now();
+    let trimmed_query = query.trim();
+    let normalized_scope = match scope_uri.trim().is_empty() {
+        true => CONTEXT_URI_SCHEME.to_string(),
+        false => scope_uri.trim().to_string(),
+    };
+    let (start_root, start_subpath) = parse_context_uri(&normalized_scope)?;
+    let cap = match limit {
+        0 => CONTEXT_RETRIEVE_DEFAULT_LIMIT,
+        n => n.clamp(1, CONTEXT_RETRIEVE_MAX_LIMIT),
+    };
+    let alpha = CONTEXT_RETRIEVE_ALPHA;
+
+    if trimmed_query.is_empty() {
+        return Ok(HierarchicalRetrievalResult {
+            query: String::new(),
+            scope_uri: format_context_uri(start_root, &start_subpath),
+            mode,
+            alpha,
+            hits: Vec::new(),
+            trajectory: Vec::new(),
+            pruned_scopes: Vec::new(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        });
+    }
+
+    let q_terms: BTreeSet<String> = tokenize_terms(trimmed_query)
+        .into_iter()
+        .filter(|t| !is_stopword(t))
+        .collect();
+    let tq_codec = TurboQuantCodec::default_memory_codec();
+    let tq_query = tq_codec.prepare_text_query(trimmed_query);
+
+    let mut pq: BinaryHeap<ScoredScope> = BinaryHeap::new();
+    let mut pruned_scopes: Vec<String> = Vec::new();
+    let mut trajectory: Vec<RetrievalTrajectoryStep> = Vec::new();
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+
+    match start_root {
+        None => {
+            for &root in ContextRoot::ALL {
+                let (count, preview) = count_root_entries(store, snapshots, skills_cfg, root);
+                let uri = format_context_uri(Some(root), "");
+                if count == 0 {
+                    pruned_scopes.push(format!("{uri} (empty)"));
+                    continue;
+                }
+                let raw_sim = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &preview);
+                let bonus = root_intent_bonus(root, &q_terms);
+                // Baseline 0.12 guarantees active non-empty stores stay inspectable even when their
+                // top-4 title sample doesn't overlap exact query terms, while strongly prioritizing
+                // matching L0 directory summaries.
+                let local = (0.12 + raw_sim * 0.65 + bonus).clamp(0.0, 1.0);
+                pq.push(ScoredScope {
+                    root,
+                    subpath: String::new(),
+                    scope_uri: uri,
+                    local_score: local,
+                    propagated_score: local,
+                });
+            }
+        }
+        Some(root) => {
+            let uri = format_context_uri(Some(root), &start_subpath);
+            pq.push(ScoredScope {
+                root,
+                subpath: start_subpath.clone(),
+                scope_uri: uri,
+                local_score: 1.0,
+                propagated_score: 1.0,
+            });
+        }
+    }
+
+    let max_scopes = match mode {
+        ContextRetrieveMode::Quick => 7usize.min(CONTEXT_RETRIEVE_MAX_VISITED_SCOPES),
+        ContextRetrieveMode::Deep => CONTEXT_RETRIEVE_MAX_VISITED_SCOPES,
+    };
+    let per_store_cap = match mode {
+        ContextRetrieveMode::Quick => cap.clamp(3, 8),
+        ContextRetrieveMode::Deep => (cap * 2).clamp(6, 16),
+    };
+
+    let ws = snapshots.workspace_dir();
+    let hub = snapshots.hub_dir();
+    let proj_scope = project_scope_for_workspace(&ws);
+    let mut candidates: HashMap<String, RetrievedContextHit> = HashMap::new();
+    let mut expanded_count = 0usize;
+
+    while let Some(scope) = pq.pop() {
+        let key = scope.scope_uri.to_ascii_lowercase();
+        if !visited.insert(key) {
+            continue;
+        }
+        if expanded_count >= max_scopes {
+            pruned_scopes.push(format!("{} (scope_budget)", scope.scope_uri));
+            trajectory.push(RetrievalTrajectoryStep {
+                scope_uri: scope.scope_uri,
+                local_score: scope.local_score,
+                propagated_score: scope.propagated_score,
+                expanded: false,
+                children_scored: 0,
+            });
+            continue;
+        }
+        if scope.propagated_score < CONTEXT_RETRIEVE_MIN_SCORE {
+            pruned_scopes.push(format!("{} (score<{:.2})", scope.scope_uri, CONTEXT_RETRIEVE_MIN_SCORE));
+            trajectory.push(RetrievalTrajectoryStep {
+                scope_uri: scope.scope_uri,
+                local_score: scope.local_score,
+                propagated_score: scope.propagated_score,
+                expanded: false,
+                children_scored: 0,
+            });
+            continue;
+        }
+
+        expanded_count += 1;
+        let mut children_scored = 0usize;
+
+        match scope.root {
+            ContextRoot::Memories => {
+                let sub_lower = scope.subpath.to_ascii_lowercase();
+                let (proj_opt, include_global) = match sub_lower.as_str() {
+                    "project" => (Some(proj_scope.as_str()), false),
+                    "global" => (None, false),
+                    _ => (Some(proj_scope.as_str()), true),
+                };
+                if let Ok(hits) = store.search_memory_hybrid(
+                    trimmed_query,
+                    proj_opt,
+                    include_global,
+                    Some(&ws),
+                    per_store_cap,
+                ) {
+                    for hit in hits {
+                        if sub_lower == "cases"
+                            && MemoryKind::from_str_loose(&hit.entry.kind) != MemoryKind::Case
+                        {
+                            continue;
+                        }
+                        children_scored += 1;
+                        let local = normalize_unbounded_score(hit.score * 4.5);
+                        insert_or_merge_hit(
+                            &mut candidates,
+                            memory_uri(&hit.entry.id),
+                            format!("[{}] {}", hit.entry.kind, hit.entry.title),
+                            ContextRoot::Memories,
+                            local,
+                            scope.propagated_score,
+                            alpha,
+                            synthesize_l0_abstract(&hit.entry.title, &hit.entry.content, 0),
+                            format!("memories:hybrid({})", hit.entry.kind),
+                        );
+                    }
+                }
+                if sub_lower.is_empty() || sub_lower == "docs" {
+                    for &doc in CURATED_MEMORY_DOCS {
+                        if let Ok(raw) = snapshots.read_doc(doc)
+                            && !raw.trim().is_empty()
+                        {
+                            let sim = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &raw);
+                            if sim >= 0.16 {
+                                children_scored += 1;
+                                insert_or_merge_hit(
+                                    &mut candidates,
+                                    memory_doc_uri(doc),
+                                    doc.to_string(),
+                                    ContextRoot::Memories,
+                                    sim,
+                                    scope.propagated_score,
+                                    alpha,
+                                    synthesize_l0_abstract(doc, &raw, 0),
+                                    "memories:curated_doc".to_string(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            ContextRoot::Skills => {
+                if let Ok(skills) = snapshots.list_skills_with_config(skills_cfg) {
+                    let sub_filter = scope.subpath.to_ascii_lowercase();
+                    for skill in skills
+                        .into_iter()
+                        .filter(|s| s.enabled && s.status == SkillStatus::Active)
+                    {
+                        if !sub_filter.is_empty()
+                            && !skill.slug.to_ascii_lowercase().starts_with(&sub_filter)
+                        {
+                            continue;
+                        }
+                        let haystack = format!(
+                            "{} {} {} {}",
+                            skill.slug,
+                            skill.name,
+                            skill.description,
+                            skill.triggers.join(" ")
+                        );
+                        let sim = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &haystack);
+                        if sim >= 0.14 {
+                            children_scored += 1;
+                            let summary = match skill.description.trim().is_empty() {
+                                true => synthesize_l0_abstract(&skill.name, &skill.content, skill.subfiles.len()),
+                                false => synthesize_l0_abstract(&skill.name, &skill.description, skill.subfiles.len()),
+                            };
+                            insert_or_merge_hit(
+                                &mut candidates,
+                                skill_uri(&skill.slug, None),
+                                skill.name.clone(),
+                                ContextRoot::Skills,
+                                sim,
+                                scope.propagated_score,
+                                alpha,
+                                summary,
+                                "skills:catalog".to_string(),
+                            );
+                            if mode == ContextRetrieveMode::Deep && !skill.subfiles.is_empty() {
+                                for rel in skill.subfiles.iter().take(6) {
+                                    let sub_sim = score_text_hybrid(
+                                        &q_terms,
+                                        &tq_codec,
+                                        &tq_query,
+                                        &format!("{} {rel}", skill.name),
+                                    );
+                                    if sub_sim >= 0.18 {
+                                        children_scored += 1;
+                                        insert_or_merge_hit(
+                                            &mut candidates,
+                                            skill_uri(&skill.slug, Some(rel)),
+                                            format!("{} / {rel}", skill.name),
+                                            ContextRoot::Skills,
+                                            sub_sim,
+                                            propagate_score(sim, scope.propagated_score, alpha),
+                                            alpha,
+                                            format!("Reference subfile `{rel}` in skill `{}`", skill.slug),
+                                            "skills:subfile".to_string(),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ContextRoot::Brain | ContextRoot::Wiki => {
+                let bscope = match scope.root {
+                    ContextRoot::Brain => BrainScope::Workspace,
+                    _ => BrainScope::Hub,
+                };
+                let hits = search_brain_pages_scoped(
+                    &ws,
+                    &hub,
+                    bscope,
+                    trimmed_query,
+                    false,
+                    per_store_cap,
+                );
+                for hit in hits {
+                    if !scope.subpath.is_empty()
+                        && !hit
+                            .summary
+                            .id
+                            .eq_ignore_ascii_case(scope.subpath.trim())
+                    {
+                        continue;
+                    }
+                    children_scored += 1;
+                    let local = normalize_unbounded_score(hit.score * 0.45);
+                    insert_or_merge_hit(
+                        &mut candidates,
+                        brain_uri(bscope, &hit.summary.id),
+                        hit.summary.title.clone(),
+                        scope.root,
+                        local,
+                        scope.propagated_score,
+                        alpha,
+                        synthesize_l0_abstract(&hit.summary.title, &hit.summary.truth_preview, 0),
+                        format!("{}:hybrid", scope.root.as_str()),
+                    );
+                }
+            }
+            ContextRoot::Research => {
+                if let Ok(hits) = store.recall_research_vault(trimmed_query, None, per_store_cap) {
+                    for hit in hits {
+                        if !scope.subpath.is_empty()
+                            && !hit.slug.eq_ignore_ascii_case(scope.subpath.trim())
+                        {
+                            continue;
+                        }
+                        children_scored += 1;
+                        let local = normalize_unbounded_score(hit.score * 6.0);
+                        let snippet_src = match hit.matched_excerpt.trim().is_empty() {
+                            true => hit.summary.as_str(),
+                            false => hit.matched_excerpt.as_str(),
+                        };
+                        insert_or_merge_hit(
+                            &mut candidates,
+                            research_uri(&hit.slug),
+                            hit.title.clone(),
+                            ContextRoot::Research,
+                            local,
+                            scope.propagated_score,
+                            alpha,
+                            synthesize_l0_abstract(&hit.title, snippet_src, hit.sources_count),
+                            format!("research:vault({})", hit.freshness_state.as_str()),
+                        );
+                    }
+                }
+            }
+            ContextRoot::Knowledge => {
+                let hits = search_okf_catalog(&ws, trimmed_query, None, false, per_store_cap);
+                for hit in hits {
+                    if !scope.subpath.is_empty()
+                        && !hit
+                            .summary
+                            .id
+                            .to_ascii_lowercase()
+                            .starts_with(&scope.subpath.to_ascii_lowercase())
+                    {
+                        continue;
+                    }
+                    children_scored += 1;
+                    let local = normalize_unbounded_score(hit.score * 0.65);
+                    insert_or_merge_hit(
+                        &mut candidates,
+                        knowledge_uri(&hit.summary.id),
+                        hit.summary.title.clone(),
+                        ContextRoot::Knowledge,
+                        local,
+                        scope.propagated_score,
+                        alpha,
+                        synthesize_l0_abstract(
+                            &hit.summary.title,
+                            &hit.summary.preview,
+                            hit.outbound_links.len(),
+                        ),
+                        format!("knowledge:okf({})", hit.summary.trust_tier.as_str()),
+                    );
+                }
+            }
+            ContextRoot::Sessions => {
+                let filter = SessionSearchFilter {
+                    query: trimmed_query.to_string(),
+                    since: None,
+                    channel: None,
+                    workspace_dir: None,
+                    session_id: match scope.subpath.is_empty() {
+                        true => None,
+                        false => Some(scope.subpath.clone()),
+                    },
+                    exclude_session_id: None,
+                    role: None,
+                    limit: Some(per_store_cap),
+                };
+                if let Ok(hits) = store.search_sessions_fts(&filter) {
+                    let mut best_by_session: BTreeMap<String, (String, String, f64)> =
+                        BTreeMap::new();
+                    for hit in hits {
+                        // SQLite bm25() is negative (more negative = stronger match)
+                        let local = normalize_unbounded_score(hit.rank.abs() * 0.35 + 0.25);
+                        best_by_session
+                            .entry(hit.session_id.clone())
+                            .and_modify(|cur| {
+                                if local > cur.2 {
+                                    *cur = (hit.session_title.clone(), hit.snippet.clone(), local);
+                                }
+                            })
+                            .or_insert((hit.session_title, hit.snippet, local));
+                    }
+                    for (sid, (title, snippet, local)) in best_by_session {
+                        children_scored += 1;
+                        insert_or_merge_hit(
+                            &mut candidates,
+                            session_uri(&sid),
+                            title.clone(),
+                            ContextRoot::Sessions,
+                            local,
+                            scope.propagated_score,
+                            alpha,
+                            synthesize_l0_abstract(&title, &snippet, 0),
+                            "sessions:fts5".to_string(),
+                        );
+                    }
+                }
+            }
+        }
+
+        trajectory.push(RetrievalTrajectoryStep {
+            scope_uri: scope.scope_uri,
+            local_score: scope.local_score,
+            propagated_score: scope.propagated_score,
+            expanded: true,
+            children_scored,
+        });
+    }
+
+    // ─── 1-Hop Cross-Store Relation Graph Boost ───────────────────────────────
+    let mut seed_hits: Vec<(String, f64)> = candidates
+        .values()
+        .map(|h| (h.uri.clone(), h.final_score))
+        .collect();
+    seed_hits.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    seed_hits.truncate(cap.saturating_mul(2).clamp(4, 24));
+
+    let mut discovered_neighbors = 0usize;
+    let max_discovered = cap.clamp(2, 8);
+    let mut boosts: Vec<(String, f64, String, f64, ContextRelation)> = Vec::new();
+
+    for (seed_uri, seed_score) in &seed_hits {
+        let Ok(rels) = store.list_context_relations_for_uri(seed_uri, CONTEXT_RELATION_MAX_PER_URI)
+        else {
+            continue;
+        };
+        for rel in rels {
+            let neighbor = match rel.from_uri.eq_ignore_ascii_case(seed_uri) {
+                true => rel.to_uri.clone(),
+                false => rel.from_uri.clone(),
+            };
+            let delta = (CONTEXT_RETRIEVE_RELATION_BOOST * rel.weight * seed_score).clamp(0.0, 0.35);
+            if delta > 0.01 {
+                boosts.push((neighbor, delta, seed_uri.clone(), *seed_score, rel));
+            }
+        }
+    }
+
+    for (neighbor_uri, delta, seed_uri, seed_score, rel) in boosts {
+        let key = neighbor_uri.to_ascii_lowercase();
+        if let Some(existing) = candidates.get_mut(&key) {
+            let added = (existing.relation_boost + delta).min(0.40) - existing.relation_boost;
+            if added > 0.0 {
+                existing.relation_boost += added;
+                existing.final_score += added;
+                existing
+                    .matched_via
+                    .push_str(&format!("+{}", rel.kind.as_str()));
+            }
+            continue;
+        }
+        let allow_discover = mode == ContextRetrieveMode::Deep || rel.weight >= 0.85;
+        if !allow_discover || discovered_neighbors >= max_discovered {
+            continue;
+        }
+        if let Ok((Some(n_root), _)) = parse_context_uri(&neighbor_uri)
+            && let Ok(node) =
+                resolve_context_uri(store, snapshots, skills_cfg, &neighbor_uri, ContextTier::L0)
+        {
+            discovered_neighbors += 1;
+            let local = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &node.summary_l0);
+            let final_score = propagate_score(local, seed_score, alpha) + delta;
+            candidates.insert(
+                key,
+                RetrievedContextHit {
+                    uri: node.uri,
+                    title: node.title,
+                    root: n_root,
+                    local_score: local,
+                    parent_score: seed_score,
+                    relation_boost: delta,
+                    final_score,
+                    tier: ContextTier::L0,
+                    snippet: node.summary_l0,
+                    matched_via: format!("relation:{}<-{seed_uri}", rel.kind.as_str()),
+                },
+            );
+        }
+    }
+
+    let mut ranked: Vec<RetrievedContextHit> = candidates.into_values().collect();
+    ranked.sort_by(|a, b| {
+        b.final_score
+            .total_cmp(&a.final_score)
+            .then_with(|| a.uri.cmp(&b.uri))
+    });
+    ranked.truncate(cap);
+
+    // Upgrade top-3 Deep-mode hits to concise L1 previews for immediate structured reasoning
+    if mode == ContextRetrieveMode::Deep {
+        for hit in ranked.iter_mut().take(3) {
+            if let Ok(node) =
+                resolve_context_uri(store, snapshots, skills_cfg, &hit.uri, ContextTier::L1)
+            {
+                hit.tier = ContextTier::L1;
+                hit.snippet = compact_preview(&node.body, 520);
+            }
+        }
+    }
+
+    Ok(HierarchicalRetrievalResult {
+        query: trimmed_query.to_string(),
+        scope_uri: format_context_uri(start_root, &start_subpath),
+        mode,
+        alpha,
+        hits: ranked,
+        trajectory,
+        pruned_scopes,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zenko_core::{
+        ContextRelationKind, ResearchClaim, ResearchClaimStatus, ResearchTopicUpsertInput,
+        ResearchVolatility,
+    };
+
+    struct TempTestDir(std::path::PathBuf);
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_env() -> (TempTestDir, SqliteStore, SnapshotManager, SkillsConfig) {
+        let root = std::env::temp_dir().join(format!("zenko-ctx-fs-{}", zenko_core::new_id()));
+        let data_dir = root.join("data");
+        let ws_dir = root.join("ws");
+        std::fs::create_dir_all(&data_dir).expect("mkdir data");
+        std::fs::create_dir_all(&ws_dir).expect("mkdir ws");
+        let store = SqliteStore::open(&data_dir.join("zenko.db")).expect("open sqlite");
+        let snapshots = SnapshotManager::new(&data_dir, &ws_dir).with_hub_dir(root.join("hub"));
+        snapshots.ensure_defaults().expect("ensure defaults");
+        (TempTestDir(root), store, snapshots, SkillsConfig::default())
+    }
+
+    #[test]
+    fn parse_context_uri_validates_roots_and_blocks_traversal() {
+        assert_eq!(parse_context_uri("zenko://").expect("root"), (None, String::new()));
+        assert_eq!(
+            parse_context_uri("zenko://skills/frontend-taste").expect("skill"),
+            (Some(ContextRoot::Skills), "frontend-taste".to_string())
+        );
+        assert!(parse_context_uri("zenko://skills/../../etc/passwd").is_err());
+        assert!(parse_context_uri("zenko://unknown/foo").is_err());
+        assert!(parse_context_uri("/tmp/local.md").is_err());
+    }
+
+    #[test]
+    fn resolve_context_uri_supports_l0_l1_l2_and_roots() {
+        let (_dir, store, snapshots, cfg) = test_env();
+        let root_node =
+            resolve_context_uri(&store, &snapshots, &cfg, "zenko://", ContextTier::L1)
+                .expect("root");
+        assert!(root_node.is_dir);
+        assert_eq!(root_node.children.len(), ContextRoot::ALL.len());
+
+        let skill_l0 = resolve_context_uri(
+            &store,
+            &snapshots,
+            &cfg,
+            "zenko://skills/frontend-taste",
+            ContextTier::L0,
+        )
+        .expect("skill l0");
+        let skill_l2 = resolve_context_uri(
+            &store,
+            &snapshots,
+            &cfg,
+            "zenko://skills/frontend-taste",
+            ContextTier::L2,
+        )
+        .expect("skill l2");
+        assert!(skill_l0.token_estimate <= skill_l2.token_estimate);
+        assert!(skill_l2.body.len() > skill_l0.body.len());
+    }
+
+    #[test]
+    fn hierarchical_retrieve_propagates_scores_and_discovers_1hop_relations() {
+        let (_dir, store, snapshots, cfg) = test_env();
+        let scope = project_scope_for_workspace(&snapshots.workspace_dir());
+
+        let case_mem = store
+            .add_memory(
+                &scope,
+                MemoryKind::Case.as_str(),
+                "Cargo SQLite WAL lock contention fix",
+                "Symptom: database is locked during parallel integration tests.\nRoot Cause: missing busy_timeout on reader connection.\nVerified Fix: enable PRAGMA busy_timeout = 5000 and WAL mode.",
+                0.9,
+            )
+            .expect("add case");
+
+        let topic = store
+            .upsert_research_topic(
+                &ResearchTopicUpsertInput {
+                    slug: Some("sqlite-wal-tuning".to_string()),
+                    title: "SQLite WAL Concurrency Tuning".to_string(),
+                    category: Some("database".to_string()),
+                    volatility: Some(ResearchVolatility::Evergreen),
+                    summary: "Practical guidelines for SQLite WAL checkpoints, synchronous=NORMAL, and bounded page cache.".to_string(),
+                    claims: vec![ResearchClaim {
+                        id: "c1".to_string(),
+                        statement: "WAL allows concurrent readers alongside one writer.".to_string(),
+                        source_urls: Vec::new(),
+                        confidence: 0.95,
+                        status: ResearchClaimStatus::Active,
+                        verified_at: chrono::Utc::now(),
+                        superseded_by: None,
+                    }],
+                    tags: vec!["sqlite".to_string(), "wal".to_string()],
+                    sources: Vec::new(),
+                    pinned: Some(true),
+                    trigger: Some("test".to_string()),
+                    delta_summary: None,
+                    supersede_claim_ids: Vec::new(),
+                },
+                &[],
+            )
+            .expect("upsert topic");
+
+        // Link the troubleshooting case to the curated research dossier
+        store
+            .upsert_context_relation(
+                &memory_uri(&case_mem.id),
+                &research_uri(&topic.topic.slug),
+                ContextRelationKind::DerivedFrom,
+                "Troubleshooting fix backed by SQLite WAL dossier",
+                Some(0.95),
+            )
+            .expect("upsert relation");
+
+        let res = hierarchical_retrieve(
+            &store,
+            &snapshots,
+            &cfg,
+            "database is locked busy_timeout integration tests",
+            "zenko://",
+            ContextRetrieveMode::Deep,
+            6,
+        )
+        .expect("retrieve");
+
+        assert!(!res.hits.is_empty());
+        assert!(!res.trajectory.is_empty());
+        assert!(res.hits.iter().any(|h| h.uri == memory_uri(&case_mem.id)));
+        assert!(
+            res.hits
+                .iter()
+                .any(|h| h.uri == research_uri(&topic.topic.slug) && h.relation_boost > 0.0),
+            "1-hop cross-store relation should surface linked research dossier: {:?}",
+            res.hits
+        );
+    }
+}

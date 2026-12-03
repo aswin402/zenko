@@ -808,9 +808,9 @@ fn evaluate_plan_mode_policy(spec: &ToolSpec, args: &Value) -> PolicyVerdict {
     match name {
         TOOL_MEMORY => {
             let action = args.get("action").and_then(Value::as_str).unwrap_or("");
-            let dry_run_compress =
-                action == "compress_doc" && args.get("dry_run").and_then(Value::as_bool) == Some(true);
-            match dry_run_compress || !is_memory_mutating_action(action) {
+            let dry_run_safe = matches!(action, "compress_doc" | "consolidate")
+                && args.get("dry_run").and_then(Value::as_bool) == Some(true);
+            match dry_run_safe || !is_memory_mutating_action(action) {
                 true => PolicyVerdict::Allow,
                 false => PolicyVerdict::Deny(format!(
                     "Read-only Plan Mode blocks mutating `memory_tool` action `{action}`."

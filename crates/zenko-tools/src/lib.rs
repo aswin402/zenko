@@ -71,11 +71,17 @@ impl ToolRegistry {
         orchestrator: Option<Arc<dyn OrchestratorBridge>>,
     ) -> Self {
         let reg = Self::empty();
-        reg.register(Arc::new(fs_tools::ReadFileTool));
+        reg.register(Arc::new(fs_tools::ReadFileTool::with_context_fs(
+            store.clone(),
+            None,
+        )));
         reg.register(Arc::new(fs_tools::HashEditTool));
         reg.register(Arc::new(fs_tools::ApplyPatchTool));
         reg.register(Arc::new(fs_tools::WriteFileTool));
-        reg.register(Arc::new(fs_tools::ListDirTool));
+        reg.register(Arc::new(fs_tools::ListDirTool::with_context_fs(
+            store.clone(),
+            None,
+        )));
         reg.register(Arc::new(search::CodeSearchTool));
         reg.register(Arc::new(refactor_tool::CodeRefactorTool));
         reg.register(Arc::new(glob::GlobFindTool));

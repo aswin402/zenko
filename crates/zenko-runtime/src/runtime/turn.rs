@@ -1036,6 +1036,64 @@ impl AgentRuntime {
                             rec,
                         );
                     }
+                    // Automatic zero-LLM cross-store `zenko://` hierarchical recall (research,
+                    // cases, project brain, wiki, OKF, 1-hop linked artifacts) with zero /commands.
+                    let turn_mgr = SnapshotManager::new(&tool_ctx.data_dir, &tool_ctx.workspace_dir)
+                        .with_hub_dir(&tool_ctx.hub_dir);
+                    if let Ok(ctx_res) = zenko_memory::hierarchical_retrieve(
+                        &self.store,
+                        &turn_mgr,
+                        &cfg.skills,
+                        user_text,
+                        zenko_core::CONTEXT_URI_SCHEME,
+                        zenko_core::ContextRetrieveMode::Quick,
+                        zenko_core::CONTEXT_RECON_MAX_HITS,
+                    ) {
+                        let filtered_hits: Vec<_> = ctx_res
+                            .hits
+                            .into_iter()
+                            .filter(|h| h.final_score >= 0.28)
+                            .filter(|h| {
+                                !matches!(h.root, zenko_core::ContextRoot::Skills)
+                                    || !turn_recommended_skills.iter().any(|slug| {
+                                        h.uri.ends_with(&format!("/{slug}"))
+                                    })
+                            })
+                            .take(zenko_core::CONTEXT_RECON_MAX_HITS)
+                            .collect();
+                        if !filtered_hits.is_empty() {
+                            let traj_line: Vec<String> = ctx_res
+                                .trajectory
+                                .into_iter()
+                                .filter(|t| t.expanded && t.children_scored > 0)
+                                .map(|t| format!("{}({})", t.scope_uri, t.children_scored))
+                                .collect();
+                            let mut ctx_block = format!(
+                                "<recalled_context trajectory=\"{}\">\n\
+                                 High-signal cross-store `zenko://` context auto-recalled for this turn — inspect L1/L2 on demand via `read_file(path=\"zenko://...\", mode=\"l1\"|\"l2\")`:\n",
+                                traj_line.join(" -> ")
+                            );
+                            for hit in filtered_hits {
+                                let rel_tag = match hit.relation_boost > 0.0 {
+                                    true => format!(" +rel:{:.2}", hit.relation_boost),
+                                    false => String::new(),
+                                };
+                                ctx_block.push_str(&format!(
+                                    "- `{}` ({:.2}{rel_tag}): {}\n",
+                                    hit.uri,
+                                    hit.final_score,
+                                    compact_preview(&hit.snippet, 120)
+                                ));
+                            }
+                            ctx_block.push_str("</recalled_context>");
+                            tail_builder.push(
+                                zenko_core::InstructionPrecedence::ScopedMemory,
+                                "recalled_context",
+                                false,
+                                ctx_block,
+                            );
+                        }
+                    }
                 }
             }
             if stage_a_advanced && iter_idx > 0 && !compacted_now {

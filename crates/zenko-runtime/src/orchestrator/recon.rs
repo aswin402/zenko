@@ -17,14 +17,16 @@ use std::time::{Duration, Instant};
 use tokio::process::Command;
 use zenko_core::{
     BRAIN_RECON_MAX_HITS, BrainstormSpec, CODE_STATS_RECON_MAX_FILES, CODE_STATS_RECON_TOP_LANGS,
-    EventRole, ExecutionPlan, HUB_PATH_PREFIX, JobSupervisor, NOTE_KIND_BRAINSTORM_SPEC,
-    NOTE_KIND_EXECUTION_PLAN, ORCH_RECON_GIT_TIMEOUT_MS, ORCH_RECON_MAX_FILES,
-    ORCH_RECON_MAX_GIT_FILES, ORCH_RECON_MAX_MEMORIES, ORCH_RECON_MAX_MENTIONED_FILES,
-    ORCH_RECON_MAX_PROBE_BYTES, ORCH_RECON_MAX_SESSION_HITS, ORCH_RECON_MAX_TASKS,
-    REPO_MARKER_FILES, ReconSummary, SessionSearchFilter, compact_preview,
+    CONTEXT_RECON_MAX_HITS, CONTEXT_URI_SCHEME, ContextRetrieveMode, EventRole, ExecutionPlan,
+    HUB_PATH_PREFIX, JobSupervisor, NOTE_KIND_BRAINSTORM_SPEC, NOTE_KIND_EXECUTION_PLAN,
+    ORCH_RECON_GIT_TIMEOUT_MS, ORCH_RECON_MAX_FILES, ORCH_RECON_MAX_GIT_FILES,
+    ORCH_RECON_MAX_MEMORIES, ORCH_RECON_MAX_MENTIONED_FILES, ORCH_RECON_MAX_PROBE_BYTES,
+    ORCH_RECON_MAX_SESSION_HITS, ORCH_RECON_MAX_TASKS, REPO_MARKER_FILES, ReconSummary,
+    SessionSearchFilter, SkillsConfig, compact_preview,
 };
 use zenko_memory::{
-    SqliteStore, filter_query_terms, project_scope_for_workspace, resolve_git_root,
+    SnapshotManager, SqliteStore, filter_query_terms, hierarchical_retrieve,
+    project_scope_for_workspace, resolve_git_root,
 };
 
 fn extract_recon_query(prompt: &str) -> String {
@@ -203,10 +205,14 @@ fn load_prior_plan_summary_sync(store: &SqliteStore, session_id: &str) -> Option
 }
 
 /// Runs 5-way concurrent read-only recon across workspace layout, Git status,
-/// prompt-referenced files, SQLite FTS5 memory + prior plan continuity, and ZenkoTasks.
+/// prompt-referenced files, SQLite FTS5 memory + unified `zenko://` hierarchical context +
+/// prior plan continuity, and ZenkoTasks.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_parallel_recon(
     workspace_dir: PathBuf,
     hub_dir: PathBuf,
+    data_dir: PathBuf,
+    skills_cfg: SkillsConfig,
     session_id: String,
     prompt: &str,
     store: SqliteStore,
@@ -222,12 +228,14 @@ pub async fn run_parallel_recon(
     let git_fut = probe_git_state(workspace_dir.clone());
 
     let probe_ws = workspace_dir.clone();
+    let probe_hub = hub_dir.clone();
     let probe_fut = tokio::task::spawn_blocking(move || {
-        probe_mentioned_files_sync(&probe_ws, &hub_dir, &prompt_owned)
+        probe_mentioned_files_sync(&probe_ws, &probe_hub, &prompt_owned)
     });
 
     let mem_store = store.clone();
     let mem_ws = workspace_dir;
+    let mem_hub = hub_dir;
     let mem_fut = tokio::task::spawn_blocking(move || {
         let proj_scope = project_scope_for_workspace(&mem_ws);
         let hits = mem_store
@@ -294,7 +302,59 @@ pub async fn run_parallel_recon(
             false => Vec::new(),
         };
         let (okf_summary, okf_hits) = zenko_memory::okf::format_okf_recon(&mem_ws, &query);
-        (hits, sess_hits, prior_plan, brain_hits, okf_summary, okf_hits)
+        let (context_hits, context_trajectory) = match query.trim().is_empty() {
+            true => (Vec::new(), Vec::new()),
+            false => {
+                let recon_mgr = SnapshotManager::new(&data_dir, &mem_ws).with_hub_dir(&mem_hub);
+                match hierarchical_retrieve(
+                    &mem_store,
+                    &recon_mgr,
+                    &skills_cfg,
+                    &query,
+                    CONTEXT_URI_SCHEME,
+                    ContextRetrieveMode::Quick,
+                    CONTEXT_RECON_MAX_HITS,
+                ) {
+                    Ok(res) => {
+                        let ch = res
+                            .hits
+                            .into_iter()
+                            .filter(|h| h.final_score >= 0.22)
+                            .map(|h| {
+                                let rel_tag = match h.relation_boost > 0.0 {
+                                    true => format!(" +rel:{:.2}", h.relation_boost),
+                                    false => String::new(),
+                                };
+                                format!(
+                                    "`{}` ({:.2}{rel_tag}): {}",
+                                    h.uri,
+                                    h.final_score,
+                                    compact_preview(&h.snippet, 110)
+                                )
+                            })
+                            .collect();
+                        let traj = res
+                            .trajectory
+                            .into_iter()
+                            .filter(|t| t.expanded && t.children_scored > 0)
+                            .map(|t| format!("{}({})", t.scope_uri, t.children_scored))
+                            .collect();
+                        (ch, traj)
+                    }
+                    Err(_) => (Vec::new(), Vec::new()),
+                }
+            }
+        };
+        (
+            hits,
+            sess_hits,
+            prior_plan,
+            brain_hits,
+            okf_summary,
+            okf_hits,
+            context_hits,
+            context_trajectory,
+        )
     });
 
     let tasks_fut = tokio::task::spawn_blocking(move || {
@@ -319,8 +379,16 @@ pub async fn run_parallel_recon(
         ws_res.unwrap_or_default();
     let (git_branch, git_dirty_files) = git_res;
     let mentioned_files = probe_res.unwrap_or_default();
-    let (memory_hits, session_hits, prior_plan_summary, brain_hits, okf_summary, okf_hits) =
-        mem_res.unwrap_or_default();
+    let (
+        memory_hits,
+        session_hits,
+        prior_plan_summary,
+        brain_hits,
+        okf_summary,
+        okf_hits,
+        context_hits,
+        context_trajectory,
+    ) = mem_res.unwrap_or_default();
     let active_tasks = tasks_res.unwrap_or_default();
 
     ReconSummary {
@@ -333,6 +401,8 @@ pub async fn run_parallel_recon(
         memory_hits,
         session_hits,
         brain_hits,
+        context_hits,
+        context_trajectory,
         active_tasks,
         git_branch,
         git_dirty_files,
@@ -400,6 +470,16 @@ pub fn format_recon_context(summary: &ReconSummary) -> String {
         lines.push(format!(
             "relevant_memory:\n  - {}",
             summary.memory_hits.join("\n  - ")
+        ));
+    }
+    if !summary.context_hits.is_empty() {
+        let traj = match summary.context_trajectory.is_empty() {
+            true => String::new(),
+            false => format!(" [trajectory: {}]", summary.context_trajectory.join(" -> ")),
+        };
+        lines.push(format!(
+            "unified_context_zenko_uri (inspect deeper via `read_file(path=\"zenko://...\", mode=\"l1\"|\"l2\")`){traj}:\n  - {}",
+            summary.context_hits.join("\n  - ")
         ));
     }
     if !summary.session_hits.is_empty() {

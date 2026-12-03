@@ -625,11 +625,22 @@ impl AgentRuntime {
             os_sandbox.clone(),
         )));
         tool_reg.register(Arc::new(ScriptBlockTool::new(os_sandbox.clone())));
-        tool_reg.register(Arc::new(MemoryTool::new_with_vault(
-            store.clone(),
-            snapshots.clone(),
-            vault.clone(),
-        )));
+        tool_reg.register(Arc::new(
+            zenko_tools::fs_tools::ReadFileTool::with_context_fs(
+                store.clone(),
+                Some(skills_cfg.clone()),
+            ),
+        ));
+        tool_reg.register(Arc::new(
+            zenko_tools::fs_tools::ListDirTool::with_context_fs(
+                store.clone(),
+                Some(skills_cfg.clone()),
+            ),
+        ));
+        tool_reg.register(Arc::new(
+            MemoryTool::new_with_vault(store.clone(), snapshots.clone(), vault.clone())
+                .with_skills_cfg(skills_cfg.clone()),
+        ));
         tool_reg.register(Arc::new(zenko_tools::brain_tool::ProjectBrainTool::new_with_vault(
             vault.clone(),
         )));
@@ -1706,6 +1717,71 @@ impl AgentRuntime {
             lint,
             patch_proposals,
         })
+    }
+
+    /// Resolves any unified `zenko://` context URI at progressive L0/L1/L2 tier.
+    pub fn browse_context_uri(
+        &self,
+        uri: &str,
+        tier: zenko_core::ContextTier,
+    ) -> Result<zenko_core::ContextNodeView> {
+        let cfg = self.config();
+        zenko_memory::resolve_context_uri(&self.store, &self.snapshots, &cfg.skills, uri, tier)
+    }
+
+    /// Runs best-first hierarchical cross-store retrieval across `zenko://` with trajectory receipts.
+    pub fn retrieve_context_hierarchical(
+        &self,
+        query: &str,
+        scope_uri: &str,
+        mode: zenko_core::ContextRetrieveMode,
+        limit: usize,
+    ) -> Result<zenko_core::HierarchicalRetrievalResult> {
+        let cfg = self.config();
+        zenko_memory::hierarchical_retrieve(
+            &self.store,
+            &self.snapshots,
+            &cfg.skills,
+            query,
+            scope_uri,
+            mode,
+            limit,
+        )
+    }
+
+    /// Lists cross-store typed context relations (either touching `uri` or most recent).
+    pub fn list_context_relations(
+        &self,
+        uri: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<zenko_core::ContextRelation>> {
+        match uri.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(u) => self.store.list_context_relations_for_uri(u, limit),
+            None => self.store.list_recent_context_relations(limit),
+        }
+    }
+
+    /// Runs deterministic in-place memory consolidation (Union-Find over SimHash64 + Jaccard).
+    pub fn consolidate_memories(
+        &self,
+        scope_filter: Option<&str>,
+        dry_run: bool,
+    ) -> Result<zenko_core::MemoryConsolidationReport> {
+        let cfg = self.config();
+        let proj_scope = project_scope_for_workspace(&cfg.resolved_workspace_dir());
+        let (scope_opt, include_global) = match scope_filter
+            .unwrap_or("current")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "global" => (None, false),
+            "project" => (Some(proj_scope.as_str()), false),
+            "all" => (None, true),
+            _ => (Some(proj_scope.as_str()), true),
+        };
+        self.store
+            .consolidate_memories_in_place(scope_opt, include_global, dry_run)
     }
 
     /// Operator-approved application of a staged `SkillPatchProposal` (writes `.history/` backup,

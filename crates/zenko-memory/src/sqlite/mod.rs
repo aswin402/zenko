@@ -557,6 +557,21 @@ impl SqliteStore {
                 CREATE INDEX IF NOT EXISTS idx_skill_patch_proposals_status
                     ON skill_patch_proposals(status, updated_at DESC);
 
+                CREATE TABLE IF NOT EXISTS context_relations (
+                    id TEXT PRIMARY KEY,
+                    from_uri TEXT NOT NULL,
+                    to_uri TEXT NOT NULL,
+                    relation_kind TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    weight REAL NOT NULL DEFAULT 1.0,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(from_uri, to_uri, relation_kind)
+                );
+                CREATE INDEX IF NOT EXISTS idx_context_relations_from
+                    ON context_relations(from_uri, weight DESC);
+                CREATE INDEX IF NOT EXISTS idx_context_relations_to
+                    ON context_relations(to_uri, weight DESC);
+
                 CREATE TABLE IF NOT EXISTS repo_tool_usage (
                     repo_scope TEXT NOT NULL,
                     tool_name TEXT NOT NULL,
@@ -1213,6 +1228,7 @@ fn row_to_ui_profile(r: &rusqlite::Row<'_>) -> rusqlite::Result<UiProfile> {
 
 
 mod approvals_gateways;
+mod context_graph;
 mod cron_ui_logs;
 mod economy;
 mod jobs_agents;

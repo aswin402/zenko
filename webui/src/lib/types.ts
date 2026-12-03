@@ -1672,6 +1672,90 @@ export interface SessionSearchHit {
   created_at: string
 }
 
+export type ContextTier = 'l0' | 'l1' | 'l2'
+export type ContextRetrieveMode = 'quick' | 'deep'
+
+export interface ContextRelation {
+  id: string
+  from_uri: string
+  to_uri: string
+  kind: string
+  reason: string
+  weight: number
+  created_at: string
+}
+
+export interface ContextChildEntry {
+  uri: string
+  title: string
+  is_dir: boolean
+  summary_l0: string
+}
+
+export interface ContextNodeView {
+  uri: string
+  title: string
+  root?: string | null
+  is_dir: boolean
+  tier: ContextTier
+  summary_l0: string
+  body: string
+  children: ContextChildEntry[]
+  relations: ContextRelation[]
+  token_estimate: number
+}
+
+export interface RetrievalTrajectoryStep {
+  scope_uri: string
+  local_score: number
+  propagated_score: number
+  expanded: boolean
+  children_scored: number
+}
+
+export interface RetrievedContextHit {
+  uri: string
+  title: string
+  root: string
+  local_score: number
+  parent_score: number
+  relation_boost: number
+  final_score: number
+  tier: ContextTier
+  snippet: string
+  matched_via: string
+}
+
+export interface HierarchicalRetrievalResult {
+  query: string
+  scope_uri: string
+  mode: ContextRetrieveMode
+  alpha: number
+  hits: RetrievedContextHit[]
+  trajectory: RetrievalTrajectoryStep[]
+  pruned_scopes: string[]
+  elapsed_ms: number
+}
+
+export interface MemoryConsolidationCluster {
+  keep_id: string
+  keep_title: string
+  kind: string
+  scope: string
+  merged_ids: string[]
+  lines_added: number
+}
+
+export interface MemoryConsolidationReport {
+  scope: string
+  dry_run: boolean
+  scanned: number
+  clusters_found: number
+  entries_merged: number
+  entries_archived: number
+  clusters: MemoryConsolidationCluster[]
+}
+
 export interface CronJob {
   id: string
   name: string

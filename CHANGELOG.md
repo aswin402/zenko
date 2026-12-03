@@ -4,6 +4,28 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.99] - 2026-12-03
+
+Introduced Zenko's native Pure-Rust Unified Context Filesystem (`zenko://`), zero-LLM L0/L1/L2 progressive context tiers, best-first hierarchical scoped retrieval with observable trajectories, a cross-store typed relation graph, troubleshooting `case` memories, and deterministic in-place memory consolidation — automatically invoked by the orchestrator and Dream with zero `/commands`, zero regex, and zero extra servers.
+
+### Added
+- **Unified Virtual Context Filesystem (`zenko://`) & Progressive L0/L1/L2 Tiers (`crates/zenko-memory/src/{context_tiers,context_fs}.rs`, `crates/zenko-core/src/{constants,types}.rs`):**
+  - Projects all 7 existing stores (`zenko://memories`, `zenko://skills`, `zenko://brain`, `zenko://wiki`, `zenko://research`, `zenko://knowledge`, `zenko://sessions`) through one canonical URI namespace with zero data duplication and strict path-traversal rejection.
+  - Pure-Rust zero-LLM, zero-regex line-FSM synthesizer (`context_tiers.rs`) projects any `zenko://` node or local Markdown file into **L0 Abstract** (~60-100 tokens), **L1 Overview** (~400-800 tokens: headings, lead points, `[[wikilinks]]`/`zenko://` references, child entries & cross-store relations), or **L2 Full Detail**.
+- **Best-First Hierarchical Scoped Retriever (`crates/zenko-memory/src/context_fs.rs`):**
+  - `BinaryHeap`-driven directory-first retrieval scoring store L0 indexes with hybrid lexical + 4-bit TurboQuant cosine, propagating parent-to-child scores via $(1 - \alpha)\cdot\text{local} + \alpha\cdot\text{parent}$ (`CONTEXT_RETRIEVE_ALPHA`), boosting 1-hop cross-store relation neighbors (`CONTEXT_RETRIEVE_RELATION_BOOST`), and returning an observable `RetrievalTrajectoryStep` & `pruned_scopes` receipt.
+- **Cross-Store Relation Graph, Troubleshooting `Case` Kind & In-Place Consolidation (`crates/zenko-memory/src/sqlite/context_graph.rs`):**
+  - Added SQLite `context_relations` table (`DerivedFrom`, `Implements`, `Cites`, `Supersedes`, `Contradicts`, `AppliesTo`, `RelatedTo`) linking URIs across memories, skills, project brain, hub wiki, research dossiers, OKF concepts, and sessions.
+  - Added `MemoryKind::Case` (`Symptom -> Root Cause -> Verified Fix`, 90-day half-life) and deterministic Union-Find in-place memory consolidation (`consolidate_memories_in_place`) merging near-duplicate entries within `(scope, kind)` buckets via SimHash64 Hamming + shingle Jaccard while syncing FTS5/TurboQuant vectors and recording `Supersedes` edges.
+- **Native Tool, Orchestrator & Dream Wiring (`crates/zenko-tools/src/{fs_tools,memory_cron}.rs`, `crates/zenko-runtime/src/{orchestrator/recon,runtime/turn,dream,policy}.rs`, `crates/zenko-memory/src/snapshot.rs`):**
+  - `read_file` and `list_dir` natively resolve `zenko://...` URIs and `mode="l0"|"l1"|"l2"` (including local workspace Markdown files).
+  - `memory_tool` adds `browse`, `retrieve` (`quick`/`deep`), `relations`, `link`, `unlink`, `consolidate` (dry-run permitted in Plan Mode), `kind="case"`, and automatic `DerivedFrom` session edges on `add_entry`.
+  - Orchestrator `run_parallel_recon` and root-turn Tier-3 `<recalled_context>` automatically run zero-LLM hierarchical retrieval whenever relevant (zero `/commands`, protected by `MEMORY_INJECTION_BLOCKED_TAGS`); Tier-1 `<environment>` publishes `CONTEXT_FS_ENVIRONMENT_POLICY`.
+  - Dream Stage-0 runs deterministic in-place memory consolidation, prompts for `case` extraction, and auto-links `DerivedFrom` session provenance edges for memories, proposed skills, and consolidated research dossiers.
+- **WebUI Context Explorer & Consolidation Controls (`crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`, `webui/src/components/views/MemoryView.tsx`, `webui/src/lib/types.ts`):**
+  - Added `GET /api/context/browse`, `GET /api/context/retrieve`, `GET /api/context/relations`, and `POST /api/memory/consolidate`.
+  - Added a strict 60/30/10 **Consolidate** action and interactive **Unified Context (`zenko://`)** explorer in `MemoryView` with scope pills, `quick`/`deep` toggle, L0/L1/L2 tier switcher, relation chips, and observable retrieval trajectory display.
+
 ## [0.0.98] - 2026-12-03
 
 Closed the self-improvement feedback loop across Zenko's Skills Engine, Dream Consolidation, and Token Economy Micro-Skills — adding zero-LLM skill telemetry, deterministic quality & trigger-collision linting, reviewable Dream skill-patch proposals, broadened flag/tool micro-skill mining, and WebUI visibility.

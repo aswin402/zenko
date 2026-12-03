@@ -2,6 +2,8 @@ pub mod algorithms;
 pub mod brain;
 pub mod builtin_skills;
 pub mod compress;
+pub mod context_fs;
+pub mod context_tiers;
 pub mod okf;
 pub mod research_dossier;
 pub mod skill_lint;
@@ -19,6 +21,13 @@ pub use algorithms::{
 };
 pub use builtin_skills::builtin_skills;
 pub use compress::{MarkdownCompressionOutcome, compress_markdown_doc};
+pub use context_fs::{
+    format_context_uri, hierarchical_retrieve, is_context_uri, parse_context_uri,
+    resolve_context_uri,
+};
+pub use context_tiers::{
+    extract_context_links, render_context_tier, synthesize_l0_abstract, synthesize_l1_overview,
+};
 pub use skill_lint::{lint_all_skills, lint_skill};
 pub use snapshot::{SkillDoc, SnapshotManager, WorkspaceSnapshot, estimate_tokens};
 pub use sqlite::{SqliteDashboardMetrics, SqliteStore};

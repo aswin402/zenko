@@ -10,19 +10,24 @@ use sha2::{Digest, Sha256};
 use similar::TextDiff;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    APPLY_PATCH_AMBIGUITY_MAX_LOCS, APPLY_PATCH_MAX_EDITS, APPLY_PATCH_MAX_FILES,
+    APPLY_PATCH_AMBIGUITY_MAX_LOCS, APPLY_PATCH_MAX_EDITS, APPLY_PATCH_MAX_FILES, ContextTier,
     DEFAULT_READ_FILE_LINE_WINDOW, DEFAULT_READ_FILE_MAX_BYTES, FILE_FRESHNESS_PREVIEW_LINES,
     FS_MAX_EDIT_FILE_BYTES, FS_MAX_SINGLE_READ_LINE_BYTES, FileFreshnessCheck, HASH_EDIT_MAX_HUNKS,
     HASH_EDIT_OPS, HASH_EDIT_RECOVERY_RADIUS, HashEditOp, OUTLINE_MAX_ENTRIES,
     OUTLINE_MAX_FILE_BYTES, PATCH_FILE_ACTIONS, PatchFileAction,
     READ_FILE_CONTEXT_DIET_HINT_MIN_LINES, READ_FILE_MAX_RANGES, READ_FILE_MAX_SYMBOL_QUERIES,
-    READ_FILE_MODE_LINES, READ_FILE_MODE_OUTLINE, READ_FILE_MODES,
-    READ_FILE_SYMBOL_NOT_FOUND_PREVIEW, ResourceLockKey, Result, RiskLevel, TOOL_APPLY_PATCH,
-    TOOL_HASH_EDIT, TOOL_LIST_DIR, TOOL_READ_FILE, TOOL_WRITE_FILE, Tool, ToolConcurrency,
-    ToolContext, ToolOutput, ToolSet, ToolSpec, ZenkoError,
+    READ_FILE_MODE_L0, READ_FILE_MODE_L1, READ_FILE_MODE_L2, READ_FILE_MODE_LINES,
+    READ_FILE_MODE_OUTLINE, READ_FILE_MODES, READ_FILE_SYMBOL_NOT_FOUND_PREVIEW, ResourceLockKey,
+    Result, RiskLevel, SkillsConfig, TOOL_APPLY_PATCH, TOOL_HASH_EDIT, TOOL_LIST_DIR,
+    TOOL_READ_FILE, TOOL_WRITE_FILE, Tool, ToolConcurrency, ToolContext, ToolOutput, ToolSet,
+    ToolSpec, ZenkoError,
+};
+use zenko_memory::{
+    SnapshotManager, SqliteStore, is_context_uri, render_context_tier, resolve_context_uri,
 };
 
 async fn open_jailed_async(ctx: &ToolContext, abs_path: &Path) -> Result<tokio::fs::File> {
@@ -272,9 +277,49 @@ fn format_hash_recovery_window(lines: &[String], target_line: usize) -> String {
     out
 }
 
-// ─── read_file (Hash-Anchored Lines, Multi-Range Slices & Structural Outline) ──
+// ─── read_file (Hash-Anchored Lines, Multi-Range Slices, Structural Outline & zenko://) ──
 
-pub struct ReadFileTool;
+#[derive(Clone, Default)]
+pub struct ContextFsHandle {
+    store: Option<SqliteStore>,
+    skills_cfg: Option<Arc<RwLock<SkillsConfig>>>,
+}
+
+impl ContextFsHandle {
+    pub fn new(store: SqliteStore, skills_cfg: Option<Arc<RwLock<SkillsConfig>>>) -> Self {
+        Self {
+            store: Some(store),
+            skills_cfg,
+        }
+    }
+
+    fn skills_config_snapshot(&self) -> SkillsConfig {
+        self.skills_cfg
+            .as_ref()
+            .and_then(|lock| lock.read().ok().map(|g| g.clone()))
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Default)]
+pub struct ReadFileTool {
+    context: ContextFsHandle,
+}
+
+impl ReadFileTool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_context_fs(
+        store: SqliteStore,
+        skills_cfg: Option<Arc<RwLock<SkillsConfig>>>,
+    ) -> Self {
+        Self {
+            context: ContextFsHandle::new(store, skills_cfg),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct LineRange {
@@ -363,6 +408,7 @@ fn parse_requested_symbols(args: &Value) -> Vec<String> {
 enum ReadFileRequestMode {
     Outline,
     Symbols(Vec<String>),
+    ContextTier(ContextTier),
     Lines,
 }
 
@@ -375,6 +421,9 @@ fn classify_read_file_mode(args: &Value) -> ReadFileRequestMode {
         .to_ascii_lowercase();
     match raw_mode.as_str() {
         READ_FILE_MODE_OUTLINE => ReadFileRequestMode::Outline,
+        READ_FILE_MODE_L0 => ReadFileRequestMode::ContextTier(ContextTier::L0),
+        READ_FILE_MODE_L1 => ReadFileRequestMode::ContextTier(ContextTier::L1),
+        READ_FILE_MODE_L2 => ReadFileRequestMode::Lines,
         _ => {
             let symbols = parse_requested_symbols(args);
             match symbols.is_empty() {
@@ -398,12 +447,12 @@ impl Tool for ReadFileTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_READ_FILE.into(),
-            description: "Read a workspace, `hub:`, or `artifact:` file through kernel-confined `O_NOFOLLOW` handles. Returns hash-anchored lines (`line:hash| text`) for exact `hash_edit` mutations. Supports single window (`start_line`/`end_line`), multiple non-contiguous `ranges`, one-shot targeted `symbol`/`symbols` spans, or `mode=\"outline\"` for a zero-dependency structural symbol map.".into(),
+            description: "Read a workspace, `hub:`, `artifact:`, or unified virtual `zenko://` context URI (`zenko://memories`, `zenko://skills/<slug>`, `zenko://brain/<id>`, `zenko://wiki/<id>`, `zenko://research/<slug>`, `zenko://knowledge/<id>`, `zenko://sessions/<id>`). Supports hash-anchored `lines`, multi-range slices, targeted `symbol`/`symbols`, `mode=\"outline\"`, and zero-LLM progressive `mode=\"l0\"` (abstract) / `mode=\"l1\"` (overview) / `mode=\"l2\"` (full).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Relative workspace, `hub:`, or `artifact:` path to file" },
-                    "mode": { "type": "string", "enum": READ_FILE_MODES, "description": "`lines` (default) for hash-anchored line content, or `outline` for a compact structural symbol map with line spans & hashes" },
+                    "path": { "type": "string", "description": "Relative workspace, `hub:`, `artifact:`, or `zenko://...` virtual context URI" },
+                    "mode": { "type": "string", "enum": READ_FILE_MODES, "description": "`lines` (default) for hash-anchored line content, `outline` for structural symbol map, or `l0`/`l1`/`l2` for progressive context tiers" },
                     "symbol": { "type": "string", "description": "One-shot targeted structural symbol name (function, struct, class, section) returning ONLY that symbol's hash-anchored lines" },
                     "symbols": {
                         "type": "array",
@@ -443,6 +492,36 @@ impl Tool for ReadFileTool {
             .get("path")
             .and_then(Value::as_str)
             .ok_or_else(|| ZenkoError::Tool("missing `path`".into()))?;
+
+        if is_context_uri(req_path) {
+            let Some(ref store) = self.context.store else {
+                return Err(ZenkoError::Tool(
+                    "`zenko://` context URIs require an active memory store".into(),
+                ));
+            };
+            let explicit_tier = args
+                .get("mode")
+                .and_then(Value::as_str)
+                .and_then(ContextTier::parse);
+            let mgr = SnapshotManager::new(&ctx.data_dir, &ctx.workspace_dir).with_hub_dir(&ctx.hub_dir);
+            let cfg = self.context.skills_config_snapshot();
+            let initial_tier = explicit_tier.unwrap_or(ContextTier::L2);
+            let mut node = resolve_context_uri(store, &mgr, &cfg, req_path, initial_tier)?;
+            if explicit_tier.is_none() && node.is_dir {
+                node = resolve_context_uri(store, &mgr, &cfg, req_path, ContextTier::L1)?;
+            }
+            let rendered = format!(
+                "URI: {}\nTier: {} (~{} tok)\n\n{}",
+                node.uri,
+                node.tier.as_str(),
+                node.token_estimate,
+                node.body
+            );
+            let mut out = ToolOutput::ok(rendered);
+            out.metadata = serde_json::to_value(&node).ok();
+            return Ok(out);
+        }
+
         let path = resolve_readable_path(
             &ctx.workspace_dir,
             &ctx.hub_dir,
@@ -452,6 +531,25 @@ impl Tool for ReadFileTool {
         )?;
 
         match classify_read_file_mode(&args) {
+            ReadFileRequestMode::ContextTier(tier) => {
+                let raw = read_jailed_string_async(ctx, &path, OUTLINE_MAX_FILE_BYTES, req_path)
+                    .await?;
+                let title = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(req_path);
+                let rendered = render_context_tier(title, &raw, tier, &[], &[]);
+                let mut out = ToolOutput::ok(format!(
+                    "File: {req_path} [tier={}]\n\n{rendered}",
+                    tier.as_str()
+                ));
+                out.metadata = Some(json!({
+                    "mode": tier.as_str(),
+                    "path": req_path,
+                    "bytes": raw.len(),
+                }));
+                return Ok(out);
+            }
             ReadFileRequestMode::Outline => {
                 let max_symbols = args
                     .get("max_symbols")
@@ -2000,7 +2098,25 @@ impl Tool for WriteFileTool {
     }
 }
 
-pub struct ListDirTool;
+#[derive(Default)]
+pub struct ListDirTool {
+    context: ContextFsHandle,
+}
+
+impl ListDirTool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_context_fs(
+        store: SqliteStore,
+        skills_cfg: Option<Arc<RwLock<SkillsConfig>>>,
+    ) -> Self {
+        Self {
+            context: ContextFsHandle::new(store, skills_cfg),
+        }
+    }
+}
 
 #[async_trait]
 impl Tool for ListDirTool {
@@ -2019,11 +2135,11 @@ impl Tool for ListDirTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_LIST_DIR.into(),
-            description: "List files and directories inside a workspace path.".into(),
+            description: "List files and directories inside a workspace path OR browse unified virtual `zenko://` context directories (`zenko://`, `zenko://memories`, `zenko://skills`, `zenko://brain`, `zenko://wiki`, `zenko://research`, `zenko://knowledge`, `zenko://sessions`).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Directory path (default '.')" }
+                    "path": { "type": "string", "description": "Directory path (default '.') or `zenko://...` virtual context URI" }
                 }
             }),
             risk: RiskLevel::Safe,
@@ -2037,6 +2153,34 @@ impl Tool for ListDirTool {
         _cancel: CancellationToken,
     ) -> Result<ToolOutput> {
         let req_path = args.get("path").and_then(Value::as_str).unwrap_or(".");
+        if is_context_uri(req_path) {
+            let Some(ref store) = self.context.store else {
+                return Err(ZenkoError::Tool(
+                    "`zenko://` context URIs require an active memory store".into(),
+                ));
+            };
+            let mgr = SnapshotManager::new(&ctx.data_dir, &ctx.workspace_dir).with_hub_dir(&ctx.hub_dir);
+            let cfg = self.context.skills_config_snapshot();
+            let node = resolve_context_uri(store, &mgr, &cfg, req_path, ContextTier::L1)?;
+            let rendered = match node.children.is_empty() {
+                true => node.body.clone(),
+                false => node
+                    .children
+                    .iter()
+                    .map(|c| {
+                        let kind = match c.is_dir {
+                            true => "dir ",
+                            false => "item",
+                        };
+                        format!("{kind}  {}  —  {}", c.uri, c.summary_l0)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            };
+            let mut out = ToolOutput::ok(rendered);
+            out.metadata = serde_json::to_value(&node).ok();
+            return Ok(out);
+        }
         let path = resolve_readable_path(
             &ctx.workspace_dir,
             &ctx.hub_dir,
@@ -2138,7 +2282,7 @@ mod tests {
         assert!(after.contains("let a = 10;\nlet a2 = 11;\nfn two() {}\nlet b = 20;\n"));
 
         // 3. Read file supports multi-range slices & outline mode.
-        let outline = ReadFileTool
+        let outline = ReadFileTool::new()
             .execute(
                 &ctx,
                 json!({ "path": "demo.rs", "mode": "outline" }),
@@ -2150,7 +2294,7 @@ mod tests {
         assert!(outline.content.contains("[fn] fn one()"));
         assert!(outline.content.contains("[fn] fn three()"));
 
-        let ranges = ReadFileTool
+        let ranges = ReadFileTool::new()
             .execute(
                 &ctx,
                 json!({
@@ -2363,7 +2507,7 @@ mod tests {
         assert!(!forced.is_error, "forced err={}", forced.content);
 
         // 3. Reading records fingerprint; external disk edit causes stale-read block!
-        let _ = ReadFileTool
+        let _ = ReadFileTool::new()
             .execute(&ctx, json!({ "path": "config.toml" }), cancel.clone())
             .await
             .expect("read");
@@ -2400,7 +2544,7 @@ mod tests {
         let cancel = CancellationToken::new();
 
         // 1. Unwindowed read of >= 300-line file emits Context Diet footer; explicit window does NOT
-        let unwindowed = ReadFileTool
+        let unwindowed = ReadFileTool::new()
             .execute(&ctx, json!({ "path": "src/billing.rs" }), cancel.clone())
             .await
             .expect("unwindowed");
@@ -2410,7 +2554,7 @@ mod tests {
             "expected context-diet footer on large unwindowed read: {}",
             unwindowed.content
         );
-        let windowed = ReadFileTool
+        let windowed = ReadFileTool::new()
             .execute(
                 &ctx,
                 json!({ "path": "src/billing.rs", "start_line": 1, "end_line": 5 }),
@@ -2421,7 +2565,7 @@ mod tests {
         assert!(!windowed.content.contains("[context-diet:"));
 
         // 2. One-shot `read_file(symbol=...)` returns ONLY that symbol with hash anchors
-        let sym = ReadFileTool
+        let sym = ReadFileTool::new()
             .execute(
                 &ctx,
                 json!({ "path": "src/billing.rs", "symbol": "compute_tax" }),

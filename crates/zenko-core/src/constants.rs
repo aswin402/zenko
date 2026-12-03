@@ -2003,6 +2003,9 @@ pub const MEMORY_MUTATING_ACTIONS: &[&str] = &[
     "append_memory",
     "compress_doc",
     "rollback_doc",
+    "link",
+    "unlink",
+    "consolidate",
 ];
 
 pub fn is_memory_mutating_action(action: &str) -> bool {
@@ -2041,6 +2044,7 @@ pub const MEMORY_INJECTION_BLOCKED_TAGS: &[&str] = &[
     "project_memory_snapshot",
     "memory_delta",
     "recalled_memories",
+    "recalled_context",
     "project_memory_invariants",
     "orchestrator_plan",
     "orchestrator_hint",
@@ -2261,7 +2265,7 @@ pub const CODE_SEARCH_MAX_RESULTS_CAP: usize = 200;
 pub const CODE_SEARCH_MAX_CONTEXT_LINES: usize = 5;
 pub const TOOL_SEARCH_FUZZY_MAX_SUGGESTIONS: usize = 3;
 pub const TOOL_SCHEMA_HINT_MAX_PROPS: usize = 10;
-pub const TOOL_SCHEMA_HINT_MAX_ENUM_REQUIRED: usize = 20;
+pub const TOOL_SCHEMA_HINT_MAX_ENUM_REQUIRED: usize = 24;
 pub const TOOL_SCHEMA_HINT_MAX_ENUM_OPTIONAL: usize = 8;
 pub const MEMORY_TOOL_ACTIONS: &[&str] = &[
     "search",
@@ -2280,6 +2284,12 @@ pub const MEMORY_TOOL_ACTIONS: &[&str] = &[
     "get_var",
     "list_vars",
     "delete_var",
+    "retrieve",
+    "browse",
+    "relations",
+    "link",
+    "unlink",
+    "consolidate",
 ];
 pub const TOOL_COERCE_MAX_DEPTH: usize = 8;
 pub const TOOL_COERCE_MAX_JSON_REPAIR_BYTES: usize = 256 * 1024;
@@ -3631,7 +3641,37 @@ pub const JAIL_NEW_FILE_MODE: u32 = 0o644;
 pub const JAIL_TMP_FILE_PREFIX: &str = ".zenko-tmp-";
 pub const READ_FILE_MODE_LINES: &str = "lines";
 pub const READ_FILE_MODE_OUTLINE: &str = "outline";
-pub const READ_FILE_MODES: &[&str] = &[READ_FILE_MODE_LINES, READ_FILE_MODE_OUTLINE];
+pub const READ_FILE_MODE_L0: &str = "l0";
+pub const READ_FILE_MODE_L1: &str = "l1";
+pub const READ_FILE_MODE_L2: &str = "l2";
+pub const READ_FILE_MODES: &[&str] = &[
+    READ_FILE_MODE_LINES,
+    READ_FILE_MODE_OUTLINE,
+    READ_FILE_MODE_L0,
+    READ_FILE_MODE_L1,
+    READ_FILE_MODE_L2,
+];
+
+// Unified Virtual Context FS (`zenko://`), L0/L1/L2 Progressive Tiers, Hierarchical Scoped Retrieval,
+// Cross-Store Relation Graph & In-Place Memory Consolidation (OpenViking-inspired, 100% pure Rust)
+pub const CONTEXT_URI_SCHEME: &str = "zenko://";
+pub const CONTEXT_TIER_L0_MAX_CHARS: usize = 360;
+pub const CONTEXT_TIER_L1_MAX_CHARS: usize = 2_400;
+pub const CONTEXT_TIER_L1_MAX_SECTIONS: usize = 24;
+pub const CONTEXT_TIER_L1_MAX_LINKS: usize = 16;
+pub const CONTEXT_RETRIEVE_ALPHA: f64 = 0.30;
+pub const CONTEXT_RETRIEVE_RELATION_BOOST: f64 = 0.22;
+pub const CONTEXT_RETRIEVE_DEFAULT_LIMIT: usize = 8;
+pub const CONTEXT_RETRIEVE_MAX_LIMIT: usize = 24;
+pub const CONTEXT_RETRIEVE_MAX_VISITED_SCOPES: usize = 16;
+pub const CONTEXT_RETRIEVE_MIN_SCORE: f64 = 0.05;
+pub const CONTEXT_RELATION_MAX_PER_URI: usize = 32;
+pub const CONTEXT_RECON_MAX_HITS: usize = 4;
+pub const MEMORY_CONSOLIDATE_JACCARD_THRESHOLD: f64 = 0.55;
+pub const MEMORY_CONSOLIDATE_SIMHASH_MAX_HAMMING: u32 = 14;
+pub const MEMORY_CONSOLIDATE_MAX_SCAN: usize = 200;
+pub const MEMORY_CONSOLIDATE_MAX_CLUSTERS: usize = 16;
+pub const CONTEXT_FS_ENVIRONMENT_POLICY: &str = "context_fs_policy: All Zenko knowledge stores are navigable as one virtual filesystem under `zenko://` (`memories/`, `skills/`, `brain/`, `wiki/`, `research/`, `knowledge/`, `sessions/`) with zero-LLM L0/L1/L2 tiered loading. Use `read_file(path=\"zenko://...\", mode=\"l0\"|\"l1\"|\"l2\")` or `list_dir(path=\"zenko://...\")` to browse progressively before loading full L2 content, and `memory_tool(action=\"retrieve\", query=\"...\", scope=\"zenko://...\", mode=\"quick\"|\"deep\")` for cross-store hierarchical search with parent-to-child score propagation, 1-hop relation boosts, and an observable retrieval trajectory.";
 pub const READ_FILE_CONTEXT_DIET_HINT_MIN_LINES: usize = 300;
 pub const READ_FILE_MAX_SYMBOL_QUERIES: usize = 8;
 pub const READ_FILE_SYMBOL_NOT_FOUND_PREVIEW: usize = 20;

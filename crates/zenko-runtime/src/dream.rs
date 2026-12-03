@@ -386,6 +386,14 @@ async fn execute_dream_stages(
     let hygiene = runtime.store.run_memory_hygiene(Some(&ws))?;
     rec.memories_merged += hygiene.duplicates_merged;
     rec.memories_archived += hygiene.entries_archived;
+    let stage0_proj_scope = project_scope_for_workspace(&ws);
+    if let Ok(cons) = runtime
+        .store
+        .consolidate_memories_in_place(Some(&stage0_proj_scope), true, false)
+    {
+        rec.memories_merged += cons.entries_merged;
+        rec.memories_archived += cons.entries_archived;
+    }
 
     let stage0_mgr = SnapshotManager::new(cfg.resolved_data_dir(), &ws).with_hub_dir(&hub);
     let (stage0_compressed, stage0_bytes_saved) = match cfg.memory.dream_auto_patch_docs {
@@ -636,6 +644,7 @@ async fn execute_dream_stages(
          - `user`: stable developer habits, communication style, toolchain preferences (scope=`global`).\n\
          - `feedback`: explicit user corrections, banned patterns, testing standards (scope=`global` or `project`).\n\
          - `project`: architectural decisions, subtle invariants, bug root causes (scope=`project`).\n\
+         - `case`: reusable troubleshooting cases formatted as `Symptom -> Root Cause -> Verified Fix` (scope=`project`).\n\
          - `reference`: external URLs, dashboards, deployment pointers.\n\
          STRICT RULES:\n\
          1. Never repeat facts already captured accurately in `<existing_memories>` or obvious repo layouts.\n\
@@ -827,6 +836,20 @@ async fn execute_dream_stages(
             cfg.memory.dedup_enabled,
             &known_secrets,
         ) {
+            if let Some(sid) = mem
+                .source_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let _ = runtime.store.upsert_context_relation(
+                    &format!("{}memories/{}", zenko_core::CONTEXT_URI_SCHEME, up.entry.id),
+                    &format!("{}sessions/{sid}", zenko_core::CONTEXT_URI_SCHEME),
+                    zenko_core::ContextRelationKind::DerivedFrom,
+                    "Dream consolidated memory from session",
+                    None,
+                );
+            }
             match up.merged {
                 true => rec.memories_merged += 1,
                 false => rec.memories_added += 1,
@@ -928,6 +951,15 @@ async fn execute_dream_stages(
                     continue;
                 }
                 rec.skills_proposed += 1;
+                if let Some(first_sess) = sessions.first() {
+                    let _ = runtime.store.upsert_context_relation(
+                        &format!("{}skills/{}", zenko_core::CONTEXT_URI_SCHEME, saved.slug),
+                        &format!("{}sessions/{}", zenko_core::CONTEXT_URI_SCHEME, first_sess.id),
+                        zenko_core::ContextRelationKind::DerivedFrom,
+                        "Dream extracted reusable skill draft from session",
+                        None,
+                    );
+                }
                 runtime.notify_skill_updated(&saved.slug, "proposed", saved.status.as_str());
             }
         }
@@ -1039,6 +1071,19 @@ async fn execute_dream_stages(
                     &detail,
                     &known_secrets,
                 );
+                if let Some(first_sess) = sessions.first() {
+                    let _ = runtime.store.upsert_context_relation(
+                        &format!(
+                            "{}research/{}",
+                            zenko_core::CONTEXT_URI_SCHEME,
+                            detail.topic.slug
+                        ),
+                        &format!("{}sessions/{}", zenko_core::CONTEXT_URI_SCHEME, first_sess.id),
+                        zenko_core::ContextRelationKind::DerivedFrom,
+                        "Dream synthesized research dossier from session",
+                        None,
+                    );
+                }
                 research_consolidated += 1;
             }
         }

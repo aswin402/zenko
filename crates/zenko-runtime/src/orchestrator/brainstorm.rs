@@ -1180,6 +1180,8 @@ impl OrchestratorBridge for ClarificationHub {
             let recon = run_parallel_recon(
                 workspace_dir.to_path_buf(),
                 cfg.resolved_hub_dir(),
+                cfg.resolved_data_dir(),
+                cfg.skills.clone(),
                 session_id.to_string(),
                 query,
                 rt.store.clone(),
