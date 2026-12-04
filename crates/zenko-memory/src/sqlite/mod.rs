@@ -614,6 +614,20 @@ impl SqliteStore {
                 CREATE INDEX IF NOT EXISTS idx_workflow_runs_slug_time
                     ON workflow_runs(workflow_slug, created_at DESC);
 
+                CREATE TABLE IF NOT EXISTS workflow_trajectories (
+                    signature TEXT PRIMARY KEY,
+                    repo_scope TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    verify_argv_json TEXT NOT NULL DEFAULT '[]',
+                    tool_subset_json TEXT NOT NULL DEFAULT '[]',
+                    sample_sessions_json TEXT NOT NULL DEFAULT '[]',
+                    occurrences INTEGER NOT NULL DEFAULT 1,
+                    promoted_slug TEXT,
+                    last_seen_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_workflow_trajectories_scope
+                    ON workflow_trajectories(repo_scope, occurrences DESC);
+
                 CREATE TABLE IF NOT EXISTS repo_tool_usage (
                     repo_scope TEXT NOT NULL,
                     tool_name TEXT NOT NULL,

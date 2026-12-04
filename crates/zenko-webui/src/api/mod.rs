@@ -15,7 +15,7 @@ use tokio::sync::broadcast::error::RecvError;
 use zeroize::Zeroizing;
 use axum::body::Bytes;
 use zenko_core::{
-    AgentEvent, AgentMessageOptions, ApprovalDecision, CHECKPOINT_LIST_DEFAULT_LIMIT,
+    AgentMessageOptions, ApprovalDecision, CHECKPOINT_LIST_DEFAULT_LIMIT,
     CODE_MINIMALISM_REGISTRY, CONCISE_MODE_REGISTRY, CodeMinimalismMode, ConciseMode, CronJob,
     CronKind, DEFAULT_PAIRING_TTL_MINS,
     DEFAULT_SSE_KEEPALIVE_SECS, DashboardAnalytics,

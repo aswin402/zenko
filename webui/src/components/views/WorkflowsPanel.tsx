@@ -1,0 +1,344 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Activity, Check, GitBranch, PlayIcon, RefreshCw, Trash2 } from 'lucide-react'
+import { api } from '@/lib/api'
+import type {
+  ContextOutcomeRecord,
+  WorkflowRunRecord,
+  WorkflowSpec,
+  WorkflowTelemetry,
+} from '@/lib/types'
+import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
+
+type WorkflowEntry = [WorkflowSpec, WorkflowTelemetry]
+
+export function WorkflowsPanel({
+  toast,
+}: {
+  toast: (msg: string, kind?: 'info' | 'success' | 'error') => void
+}) {
+  const [items, setItems] = useState<WorkflowEntry[]>([])
+  const [runs, setRuns] = useState<WorkflowRunRecord[]>([])
+  const [outcomes, setOutcomes] = useState<ContextOutcomeRecord[]>([])
+  const [loading, setLoading] = useState(false)
+  const [goalInput, setGoalInput] = useState('')
+  const [runningSlug, setRunningSlug] = useState<string | null>(null)
+  const [lastRun, setLastRun] = useState<WorkflowRunRecord | null>(null)
+
+  const refresh = useCallback(async () => {
+    setLoading(true)
+    try {
+      const [wfRes, runRes, outRes] = await Promise.all([
+        api<{ workflows: WorkflowEntry[] }>('/api/workflows'),
+        api<{ runs: WorkflowRunRecord[] }>('/api/workflows/runs?limit=8'),
+        api<{ outcomes: ContextOutcomeRecord[] }>('/api/context/outcomes?limit=12'),
+      ])
+      setItems(wfRes.workflows ?? [])
+      setRuns(runRes.runs ?? [])
+      setOutcomes(outRes.outcomes ?? [])
+    } catch (e: any) {
+      toast(e?.message || 'Failed to load workflows & outcomes', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }, [toast])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const handleApprove = async (slug: string) => {
+    try {
+      await api(`/api/workflows/${encodeURIComponent(slug)}/approve`, { method: 'POST' })
+      toast(`Approved workflow ${slug}`, 'success')
+      await refresh()
+    } catch (e: any) {
+      toast(e?.message || 'Failed to approve workflow', 'error')
+    }
+  }
+
+  const handleDelete = async (slug: string) => {
+    try {
+      await api(`/api/workflows/${encodeURIComponent(slug)}`, { method: 'DELETE' })
+      toast(`Deleted workflow ${slug}`, 'info')
+      await refresh()
+    } catch (e: any) {
+      toast(e?.message || 'Failed to delete workflow', 'error')
+    }
+  }
+
+  const handleRun = async (slug: string) => {
+    setRunningSlug(slug)
+    try {
+      const res = await api<{ run: WorkflowRunRecord }>(
+        `/api/workflows/${encodeURIComponent(slug)}/run`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            goal: goalInput.trim() || undefined,
+          }),
+        },
+      )
+      setLastRun(res.run)
+      toast(
+        `Workflow ${slug} ${res.run.status} (${res.run.duration_ms}ms)`,
+        res.run.status === 'succeeded' ? 'success' : 'error',
+      )
+      await refresh()
+    } catch (e: any) {
+      toast(e?.message || 'Workflow execution failed', 'error')
+    } finally {
+      setRunningSlug(null)
+    }
+  }
+
+  const draftCount = items.filter(([wf]) => wf.status === 'draft').length
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="z-surface-card flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <GitBranch size={14} className="text-[var(--accent)]" />
+            <strong className="text-[13.5px]">Declarative DAG Workflows (`zenko://workflows/`)</strong>
+            <span className="rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--muted)] tabular-nums">
+              {items.length} total
+            </span>
+            {draftCount > 0 && (
+              <span className="rounded border border-[var(--accent)]/40 px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--accent)] tabular-nums">
+                {draftCount} draft awaiting approval
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="w-[220px]">
+              <SmoothCaretInput
+                value={goalInput}
+                onChange={(e) => setGoalInput(e.target.value)}
+                placeholder="Optional goal override for run..."
+                className="w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11.5px] text-[var(--fg)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void refresh()}
+              className="z-btn z-btn-ghost z-btn-sm"
+            >
+              <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          {items.map(([wf, tel]) => {
+            const isDraft = wf.status === 'draft'
+            const isRunning = runningSlug === wf.slug
+            return (
+              <div
+                key={wf.slug}
+                className="flex flex-col gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <strong className="text-[12.5px] text-[var(--fg)]">{wf.name}</strong>
+                    <code className="font-mono text-[10.5px] text-[var(--muted)]">
+                      zenko://workflows/{wf.slug}
+                    </code>
+                    <span className="rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)]">
+                      {wf.source}
+                    </span>
+                    <span
+                      className="rounded border px-1.5 py-0.5 font-mono text-[10px]"
+                      style={{
+                        borderColor: isDraft ? 'var(--accent)' : 'var(--border)',
+                        color: isDraft ? 'var(--accent)' : 'var(--muted)',
+                      }}
+                    >
+                      {wf.status}
+                    </span>
+                    {wf.stable_id && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(`zenko://id/${wf.stable_id}`)
+                          toast(`Copied zenko://id/${wf.stable_id}`, 'info')
+                        }}
+                        className="cursor-pointer rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
+                        title="Copy rename-proof stable URI"
+                      >
+                        id:{wf.stable_id}
+                      </button>
+                    )}
+                    {tel.total_runs > 0 && (
+                      <span className="font-mono text-[10.5px] text-[var(--muted)] tabular-nums">
+                        · {Math.round(tel.pass_rate * 100)}% pass ({tel.total_runs} runs · {tel.avg_duration_ms}ms)
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1">
+                    {isDraft && (
+                      <button
+                        type="button"
+                        onClick={() => void handleApprove(wf.slug)}
+                        className="z-btn z-btn-vermilion-soft z-btn-sm font-mono text-[11px]"
+                      >
+                        <Check size={12} />
+                        Approve
+                      </button>
+                    )}
+                    {!isDraft && (
+                      <button
+                        type="button"
+                        disabled={runningSlug !== null}
+                        onClick={() => void handleRun(wf.slug)}
+                        className="z-btn z-btn-ghost z-btn-sm font-mono text-[11px]"
+                      >
+                        <PlayIcon size={11.5} />
+                        {isRunning ? 'Running...' : 'Run'}
+                      </button>
+                    )}
+                    {wf.source !== 'builtin' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDelete(wf.slug)}
+                        className="z-btn z-btn-danger z-btn-sm"
+                        title="Delete custom workflow"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <p className="text-[11.5px] leading-snug text-[var(--muted)]">{wf.description}</p>
+
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  {wf.stages.map((st, idx) => (
+                    <span
+                      key={st.id}
+                      className="inline-flex items-center gap-1 font-mono text-[10px] text-[var(--muted)]"
+                    >
+                      {idx > 0 && <span className="opacity-50">→</span>}
+                      <span className="rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[var(--fg)]">
+                        {st.id}
+                        <span className="ml-1 text-[var(--muted)]">({st.kind})</span>
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+
+        {lastRun && (
+          <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-2.5">
+            <div className="flex items-center justify-between gap-2 pb-1.5">
+              <span className="font-mono text-[11px] text-[var(--fg)]">
+                Latest Run: <code>{lastRun.workflow_slug}</code> [{lastRun.status} · {lastRun.duration_ms}ms · {lastRun.total_retries} retries]
+              </span>
+              <button
+                type="button"
+                onClick={() => setLastRun(null)}
+                className="font-mono text-[10.5px] text-[var(--muted)] hover:text-[var(--fg)]"
+              >
+                dismiss
+              </button>
+            </div>
+            <div className="flex flex-col gap-1 font-mono text-[10.5px]">
+              {lastRun.stage_outcomes.map((st, i) => (
+                <div key={`${st.stage_id}-${i}`} className="flex items-start gap-2 text-[var(--muted)]">
+                  <span style={{ color: st.succeeded ? 'var(--fg)' : 'var(--accent)' }}>
+                    [{st.succeeded ? 'PASS' : 'FAIL'}]
+                  </span>
+                  <span className="text-[var(--fg)]">{st.stage_id}</span>
+                  <span>({st.duration_ms}ms)</span>
+                  <span className="truncate">{st.output_excerpt}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Closed-Loop Context Outcome Graph Utility + Recent Runs */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <div className="z-surface-card flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Activity size={13.5} className="text-[var(--accent)]" />
+              <strong className="text-[12.5px]">Closed-Loop Context Outcome Utility</strong>
+            </div>
+            <span className="font-mono text-[10.5px] text-[var(--muted)] tabular-nums">
+              {outcomes.length} tracked URI(s)
+            </span>
+          </div>
+          {outcomes.length === 0 ? (
+            <p className="text-[11.5px] text-[var(--muted)]">
+              Utility scores automatically populate as turns recall `zenko://` memories, skills, cases, and workflows.
+            </p>
+          ) : (
+            <div className="flex flex-col gap-1">
+              {outcomes.map((o) => {
+                const isLow = o.utility_score < 0.9
+                return (
+                  <div
+                    key={o.uri}
+                    className="flex items-center justify-between gap-2 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-[10.5px]"
+                  >
+                    <span className="min-w-0 flex-1 truncate text-[var(--fg)]">{o.uri}</span>
+                    <span className="shrink-0 text-[var(--muted)] tabular-nums">
+                      {o.recalls}x · {o.turns_succeeded} ok · {o.turns_with_friction} fric
+                    </span>
+                    <span
+                      className="shrink-0 tabular-nums"
+                      style={{ color: isLow ? 'var(--accent)' : 'var(--fg)' }}
+                    >
+                      {o.utility_score.toFixed(2)}x
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="z-surface-card flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <strong className="text-[12.5px]">Recent Workflow Executions</strong>
+            <span className="font-mono text-[10.5px] text-[var(--muted)] tabular-nums">
+              {runs.length} recent
+            </span>
+          </div>
+          {runs.length === 0 ? (
+            <p className="text-[11.5px] text-[var(--muted)]">
+              No workflow runs recorded yet. Trigger a workflow above or via `workflow_tool`.
+            </p>
+          ) : (
+            <div className="flex flex-col gap-1">
+              {runs.map((r) => (
+                <div
+                  key={r.id}
+                  className="flex items-center justify-between gap-2 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-[10.5px]"
+                >
+                  <span className="min-w-0 flex-1 truncate text-[var(--fg)]">{r.workflow_slug}</span>
+                  <span
+                    className="shrink-0"
+                    style={{ color: r.status === 'succeeded' ? 'var(--muted)' : 'var(--accent)' }}
+                  >
+                    {r.status}
+                  </span>
+                  <span className="shrink-0 text-[var(--muted)] tabular-nums">
+                    {r.duration_ms}ms · {r.stage_outcomes.length} stg
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

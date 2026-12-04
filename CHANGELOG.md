@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.105] - 2026-12-04
+
+Completed **Phase 3 of Zenko's 4-Pillar Self-Improving Architecture**: Zero-LLM Agent Workflow Memory (AWM) Trajectory Miner, 4-Target Dream Evolver (Memories/Cases + Skills + Declarative Workflows + Outcome Graph Hygiene), and the WebUI Workflows & Outcome Utility panel.
+
+### Added
+- **Zero-LLM AWM Workflow Miner (`crates/zenko-runtime/src/workflow_miner.rs`, `crates/zenko-memory/src/sqlite/{mod,workflows}.rs`, `crates/zenko-runtime/src/runtime/turn.rs`):**
+  - Added SQLite `workflow_trajectories` table tracking recurring verified multi-stage tool trajectories (`recon -> edit -> passing safe argv verification command`) across distinct sessions using deterministic quote-aware argv tokenization (rejecting shell metacharacters, zero regex, zero LLM cost).
+  - Once the same safe verification trajectory recurs across `WORKFLOW_MINER_MIN_SESSIONS` distinct sessions, automatically stages a Kahn-validated `WorkflowStatus::Draft` DAG workflow (`recon` fan-out → scoped `implement` agent loop → `verify_gate` repair loop) in `.zenko/workflows/`, links `DerivedFrom` session provenance edges, and emits an `ORCH_STAGE_WORKFLOW` event.
+- **4-Target Dream Evolver & Graph Hygiene (`crates/zenko-runtime/src/dream.rs`, `crates/zenko-memory/src/sqlite/context_graph.rs`):**
+  - Added Stage-0 zero-token decayed relation edge pruning (`prune_decayed_context_relations`, preserving permanent `Supersedes` audit edges).
+  - Fed `<existing_workflows>` telemetry and `<context_outcomes_summary>` into Dream orientation prompts, and added ExecPolicy-checked `proposed_workflows` staging strictly as `WorkflowStatus::Draft` (max `DREAM_MAX_PROPOSED_WORKFLOWS`) with `DerivedFrom` provenance edges.
+- **WebUI Workflows & Outcome Graph Panel (`webui/src/components/views/{WorkflowsPanel,MemoryView}.tsx`, `webui/src/lib/types.ts`):**
+  - Added a dedicated `Workflows` tab inside Memory & Knowledge following strict 60/30/10 theme tokens, with DAG stage flow badges, copyable `id:<stable_id>` badges, one-click `Approve` (for AWM/Dream drafts), live `Run` with optional goal override & per-stage `[PASS]`/`[FAIL]` outcomes, `Delete`, recent executions log, and the Closed-Loop Context Outcome Utility telemetry panel.
+
 ## [0.1.104] - 2026-12-04
 
 Shipped **Phase 2 of Zenko's 4-Pillar Self-Improving Architecture**: First-class Declarative DAG Workflow Engine (`zenko://workflows/<slug>`), typed stage executor (`Deterministic`, `ParallelFanOut`, `AgentLoop`, `VerifyGate`), automatic Turn-0 orchestrator workflow routing, and full Tool/IPC/REST/MCP/WebUI parity.

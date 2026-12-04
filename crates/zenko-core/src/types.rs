@@ -8253,6 +8253,21 @@ pub struct WorkflowTelemetry {
     pub last_run_at: Option<DateTime<Utc>>,
 }
 
+/// Persisted cross-session recurring trajectory observed by Zenko's zero-LLM AWM Workflow Miner.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowTrajectoryRecord {
+    pub signature: String,
+    pub repo_scope: String,
+    pub label: String,
+    pub verify_argv: Vec<String>,
+    pub tool_subset: Vec<String>,
+    pub sample_sessions: Vec<String>,
+    pub occurrences: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promoted_slug: Option<String>,
+    pub last_seen_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowAction {

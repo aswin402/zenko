@@ -530,6 +530,7 @@ impl AgentRuntime {
         let mut turn_tool_errors: u32 = 0;
         let mut turn_failed_tools: BTreeSet<String> = BTreeSet::new();
         let mut case_trace = crate::case_miner::TurnCaseTrace::new();
+        let mut workflow_trace = crate::workflow_miner::TurnWorkflowTrace::new();
         let mut adaptive_loop = crate::adaptive_loop::AdaptiveLoopState::new();
         let unpruned_eager_specs = self.tools.specs_for_session_filtered(
             cfg.context.deferred_tool_loading,
@@ -2425,6 +2426,11 @@ impl AgentRuntime {
                         done.output.is_error,
                         &done.output.content,
                     );
+                    workflow_trace.record_tool_outcome(
+                        eff_tool_name,
+                        eff_tool_args,
+                        done.output.is_error,
+                    );
                     if cfg.economy.enabled
                         && cfg.economy.auto_bloat_hint
                         && !(orch.short_trivial_turn && iter_idx == 0)
@@ -3173,6 +3179,28 @@ impl AgentRuntime {
                     &case_trace,
                     &known_secrets,
                 );
+                if turn_tool_errors <= 1
+                    && let Some(draft_wf) = crate::workflow_miner::mine_turn_workflow_trajectory(
+                        &self.store,
+                        &cfg.policy,
+                        &tool_ctx.data_dir,
+                        &tool_ctx.workspace_dir,
+                        &session_id,
+                        &workflow_trace,
+                        &known_secrets,
+                    )
+                {
+                    self.emit(AgentEvent::OrchestratorUpdated {
+                        session_id: session_id.clone(),
+                        stage: zenko_core::ORCH_STAGE_WORKFLOW.into(),
+                        tier: orch.triage.tier,
+                        detail: format!(
+                            "AWM auto-mined draft workflow `zenko://workflows/{}` (approve to activate)",
+                            draft_wf.slug
+                        ),
+                        model: None,
+                    });
+                }
             }
             if ended_with_final_text
                 && turn_tool_errors >= zenko_core::SKILL_HIGH_FRICTION_ERROR_THRESHOLD

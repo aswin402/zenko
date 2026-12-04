@@ -5,6 +5,7 @@ import {
   Check,
   Download,
   FileText,
+  GitBranch,
   Globe,
   History,
   Layers,
@@ -40,6 +41,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs'
 import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
 import { ResearchVaultPanel } from './ResearchVaultPanel'
+import { WorkflowsPanel } from './WorkflowsPanel'
 import { ScrollPage, type SecondaryTabsVariant } from './shared'
 
 // ─── Memory & Skills View ─────────────────────────────────────────────────────
@@ -164,7 +166,7 @@ export function MemoryView({
   const [sessionWs, setSessionWs] = useState<'current' | 'all'>('current')
   const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([])
   const [sessionSearching, setSessionSearching] = useState(false)
-  const [vaultSection, setVaultSection] = useState<'all' | 'memory' | 'research' | 'skills'>('all')
+  const [vaultSection, setVaultSection] = useState<'all' | 'memory' | 'research' | 'skills' | 'workflows'>('all')
   const docDirtyRef = useRef<boolean>(false)
   const loadSeqRef = useRef<number>(0)
   const loadAbortRef = useRef<AbortController | null>(null)
@@ -329,7 +331,7 @@ export function MemoryView({
         <Tabs
           variant={tabsVariant}
           value={vaultSection}
-          onValueChange={(v) => setVaultSection(v as 'all' | 'memory' | 'research' | 'skills')}
+          onValueChange={(v) => setVaultSection(v as 'all' | 'memory' | 'research' | 'skills' | 'workflows')}
           className="w-fit max-w-full"
         >
           <TabsList>
@@ -337,8 +339,13 @@ export function MemoryView({
             <TabsTrigger value="research" icon={<Globe size={12.5} />}>Research Vault</TabsTrigger>
             <TabsTrigger value="memory" icon={<BrainIcon size={12.5} />}>Memory &amp; Docs</TabsTrigger>
             <TabsTrigger value="skills" icon={<Sparkles size={12.5} />}>Skills ({snap?.skills.length ?? 0})</TabsTrigger>
+            <TabsTrigger value="workflows" icon={<GitBranch size={12.5} />}>Workflows</TabsTrigger>
           </TabsList>
         </Tabs>
+
+        {(vaultSection === 'all' || vaultSection === 'workflows') && (
+          <WorkflowsPanel toast={toast} />
+        )}
 
         {(vaultSection === 'all' || vaultSection === 'research') && (
           <ResearchVaultPanel toast={toast} />

@@ -19,13 +19,13 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use zenko_core::{
-    AgentEvent, ChatMessage, ChatRequest, ConciseMode, DREAM_AUTO_COMPRESS_DOCS,
-    DREAM_AUTO_COMPRESS_MIN_SAVED_BYTES, DREAM_AUTO_COMPRESS_THRESHOLD_DEN,
-    DREAM_AUTO_COMPRESS_THRESHOLD_NUM, DREAM_KV_LAST_RUN_KEY, DREAM_KV_WATERMARK_KEY,
-    DREAM_LEASE_SECS, DREAM_MAX_ORIENTATION_MEMORIES, DREAM_MAX_OUTPUT_TOKENS,
-    DREAM_MAX_PROPOSED_SKILL_PATCHES, DREAM_MAX_PROPOSED_SKILLS, DREAM_MAX_SESSIONS_PER_RUN,
-    DREAM_MAX_SKILL_HEALTH_ROWS, DREAM_MAX_TRANSCRIPT_CHARS,
-    DREAM_MAX_UNDERPERFORMING_SKILL_EXCERPTS, DREAM_MIN_SESSION_EVENTS,
+    AgentEvent, CONTEXT_RELATION_PRUNE_MIN_WEIGHT, ChatMessage, ChatRequest, ConciseMode,
+    DREAM_AUTO_COMPRESS_DOCS, DREAM_AUTO_COMPRESS_MIN_SAVED_BYTES,
+    DREAM_AUTO_COMPRESS_THRESHOLD_DEN, DREAM_AUTO_COMPRESS_THRESHOLD_NUM, DREAM_KV_LAST_RUN_KEY,
+    DREAM_KV_WATERMARK_KEY, DREAM_LEASE_SECS, DREAM_MAX_ORIENTATION_MEMORIES,
+    DREAM_MAX_OUTPUT_TOKENS, DREAM_MAX_PROPOSED_SKILL_PATCHES, DREAM_MAX_PROPOSED_SKILLS,
+    DREAM_MAX_PROPOSED_WORKFLOWS, DREAM_MAX_SESSIONS_PER_RUN, DREAM_MAX_SKILL_HEALTH_ROWS,
+    DREAM_MAX_TRANSCRIPT_CHARS, DREAM_MAX_UNDERPERFORMING_SKILL_EXCERPTS, DREAM_MIN_SESSION_EVENTS,
     DREAM_UNDERPERFORMING_SKILL_EXCERPT_CHARS, DreamRunRecord, DreamStatus, EventKind, EventRole,
     ExecutionTier, LlmDelta, LlmProvider, LogChannel, LogDirection, LogStatusTone,
     MEMORY_SCOPE_GLOBAL, MemoryKind, NOTE_KIND_BRAINSTORM_SPEC, NOTE_KIND_CLARIFICATION_DECISION,
@@ -34,7 +34,8 @@ use zenko_core::{
     RESEARCH_VAULT_LIST_MAX_LIMIT, ResearchClaim, ResearchClaimStatus, ResearchSourceInput,
     ResearchSourceRole, ResearchTopicUpsertInput, ResearchVolatility, Result, Session,
     SessionEvent, SessionRolloutSummary, SkillAuthor, SkillHealthStatus, SkillLintSeverity,
-    SkillStatus, UsageStats, compact_preview, format_hono_entry, new_id, scrub_secrets,
+    SkillStatus, UsageStats, WorkflowSource, WorkflowSpec, WorkflowStage, WorkflowStageKind,
+    WorkflowStatus, compact_preview, format_hono_entry, new_id, scrub_secrets,
 };
 use zenko_memory::{
     SnapshotManager, estimate_tokens, find_missing_workspace_paths, project_scope_for_workspace,
@@ -53,7 +54,23 @@ struct DreamExtractionPayload {
     #[serde(default)]
     proposed_skill_patches: Vec<ProposedSkillPatch>,
     #[serde(default)]
+    proposed_workflows: Vec<ProposedWorkflow>,
+    #[serde(default)]
     research_topics: Vec<ExtractedResearchTopic>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProposedWorkflow {
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    triggers: Vec<String>,
+    #[serde(default)]
+    stages: Vec<WorkflowStage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -461,10 +478,15 @@ async fn execute_dream_stages(
         }
     }
 
+    let pruned_edges = runtime
+        .store
+        .prune_decayed_context_relations(CONTEXT_RELATION_PRUNE_MIN_WEIGHT)
+        .unwrap_or(0);
+
     if sessions.is_empty() {
         rec.status = "hygiene_only".into();
         rec.detail = Some(format!(
-            "Stage-0 hygiene complete (dedup={}, archived={}, stale_paths={}, docs_compressed={}, bytes_saved={}, wiki_lint_issues={}, research_pruned={}, research_refreshed={})",
+            "Stage-0 hygiene complete (dedup={}, archived={}, stale_paths={}, docs_compressed={}, bytes_saved={}, wiki_lint_issues={}, research_pruned={}, research_refreshed={}, edges_pruned={})",
             hygiene.duplicates_merged,
             hygiene.entries_archived,
             hygiene.stale_flagged,
@@ -473,6 +495,7 @@ async fn execute_dream_stages(
             wiki_lint_issues,
             rv_pruned_sources,
             rv_refreshed_pinned,
+            pruned_edges,
         ));
         return Ok(None);
     }
@@ -653,10 +676,38 @@ async fn execute_dream_stages(
         .collect();
     let (_, existing_research_lines) =
         zenko_memory::research_dossier::build_research_vault_index_lines(&runtime.store);
+    let existing_workflow_lines: Vec<String> = runtime
+        .list_workflows(Some(&ws))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(wf, tel)| {
+            format!(
+                "- `{}` [{}|{} stages|runs={}, pass={:.0}%]: {}",
+                wf.slug,
+                wf.status.as_str(),
+                wf.stages.len(),
+                tel.total_runs,
+                tel.pass_rate * 100.0,
+                compact_preview(&wf.description, 100)
+            )
+        })
+        .collect();
+    let outcome_lines: Vec<String> = runtime
+        .store
+        .list_context_outcomes(12)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|o| {
+            format!(
+                "- `{}` utility={:.2}x (recalls={}, succeeded={}, friction={})",
+                o.uri, o.utility_score, o.recalls, o.turns_succeeded, o.turns_with_friction
+            )
+        })
+        .collect();
     let today_iso = Utc::now().format("%Y-%m-%d").to_string();
     let sys_prompt = format!(
-        "You are Zenko's autonomous memory & research consolidation engine (today={today_iso}).\n\
-         Orient against `<existing_memories>`, `<existing_skills>`, `<skill_health_telemetry>`, `<underperforming_skill_excerpts>`, `<existing_research_topics>`, `<current_user_md>`, `<current_memory_md>`, and `<current_project_memory_md>`, then analyze `<recent_sessions>`.\n\
+        "You are Zenko's autonomous 4-target self-improvement & consolidation engine (today={today_iso}).\n\
+         Orient against `<existing_memories>`, `<existing_skills>`, `<skill_health_telemetry>`, `<underperforming_skill_excerpts>`, `<existing_workflows>`, `<context_outcomes_summary>`, `<existing_research_topics>`, `<current_user_md>`, `<current_memory_md>`, and `<current_project_memory_md>`, then analyze `<recent_sessions>`.\n\
          Extract ONLY durable, non-obvious, high-signal facts worth remembering across future sessions:\n\
          - `user`: stable developer habits, communication style, toolchain preferences (scope=`global`).\n\
          - `feedback`: explicit user corrections, banned patterns, testing standards (scope=`global` or `project`).\n\
@@ -668,11 +719,12 @@ async fn execute_dream_stages(
          2. Never include secrets, tokens, or relative dates like 'yesterday' — convert dates to absolute ISO `{today_iso}`.\n\
          3. For contradicted or dead `[stale-path]` entries visible in `<existing_memories>`, list their exact IDs in `archive_ids` (and/or populate `supersedes_query`).\n\
          4. Only propose `doc_patches` for high-value curated updates: global habits -> `USER.md`, cross-repo notes -> `MEMORY.md`, repo-specific architecture -> `PROJECT_MEMORY.md`.\n\
-         5. Only populate `proposed_skills` (max {DREAM_MAX_PROPOSED_SKILLS}) when a session resolved a genuinely reusable multi-step debugging/engineering workflow not already in `<existing_skills>` (saved safely as `draft` for human review).\n\
-         6. Only populate `proposed_skill_patches` (max {DREAM_MAX_PROPOSED_SKILL_PATCHES}) when `<skill_health_telemetry>` or `[FRICTION]` session signals show an EXISTING skill in `<underperforming_skill_excerpts>` caused retries or missed a key nuance; `old_text` MUST be an exact verbatim substring of that skill (staged safely as reviewable diffs, never auto-applied).\n\
-         7. Populate `research_topics` (max {RESEARCH_VAULT_DREAM_MAX_TOPICS_PER_RUN}) ONLY when recent sessions researched external topics/tools/repos/papers via web tools and gathered verified URLs & high-value findings that should be created or updated in the persistent Research Vault (ONLY cite URLs literally observed in `<recent_sessions>`).\n\
+         5. Only populate `proposed_skills` (max {DREAM_MAX_PROPOSED_SKILLS}) when a session resolved a genuinely reusable multi-step debugging/engineering recipe not already in `<existing_skills>` (saved safely as `draft` for human review).\n\
+         6. Only populate `proposed_skill_patches` (max {DREAM_MAX_PROPOSED_SKILL_PATCHES}) when `<skill_health_telemetry>` shows a `regressed`, `high_friction`, or `low_adoption` skill in `<underperforming_skill_excerpts>`; `old_text` MUST be an exact verbatim substring of that skill (staged safely as reviewable diffs, never auto-applied).\n\
+         7. Only populate `proposed_workflows` (max {DREAM_MAX_PROPOSED_WORKFLOWS}) when recent sessions demonstrated a repeatable multi-stage DAG pipeline (mixing deterministic/verify_gate argv checks with scoped `agent_loop` stages) not already in `<existing_workflows>` (saved safely as `draft`).\n\
+         8. Populate `research_topics` (max {RESEARCH_VAULT_DREAM_MAX_TOPICS_PER_RUN}) ONLY when recent sessions researched external topics/tools/repos/papers via web tools and gathered verified URLs & high-value findings that should be created or updated in the persistent Research Vault (ONLY cite URLs literally observed in `<recent_sessions>`).\n\
          Return STRICT JSON ONLY (no prose outside JSON):\n\
-         {{\"memories\":[{{\"kind\":\"project\",\"scope\":\"project\",\"title\":\"...\",\"content\":\"...\",\"salience\":1.2,\"supersedes_query\":null,\"source_session_id\":\"...\"}}],\"archive_ids\":[],\"doc_patches\":[{{\"doc\":\"PROJECT_MEMORY.md\",\"action\":\"append\",\"old_text\":null,\"new_text\":\"...\"}}],\"proposed_skills\":[{{\"slug\":\"my-workflow\",\"name\":\"My Workflow\",\"description\":\"When to use this recipe\",\"content\":\"1. Step one...\",\"triggers\":[\"keyword\"],\"allowed_tools\":[\"read_file\"]}}],\"proposed_skill_patches\":[{{\"slug\":\"existing-skill\",\"old_text\":\"exact line\",\"new_text\":\"improved line\",\"reason\":\"Why this fixes observed friction\"}}],\"research_topics\":[{{\"slug\":\"hermes-agent\",\"title\":\"Hermes Agent\",\"category\":\"ai\",\"volatility\":\"fast_moving\",\"summary\":\"...\",\"claims\":[\"...\"],\"urls\":[\"https://...\"],\"tags\":[\"agents\"],\"delta_summary\":\"...\"}}]}}"
+         {{\"memories\":[{{\"kind\":\"project\",\"scope\":\"project\",\"title\":\"...\",\"content\":\"...\",\"salience\":1.2,\"supersedes_query\":null,\"source_session_id\":\"...\"}}],\"archive_ids\":[],\"doc_patches\":[{{\"doc\":\"PROJECT_MEMORY.md\",\"action\":\"append\",\"old_text\":null,\"new_text\":\"...\"}}],\"proposed_skills\":[{{\"slug\":\"my-skill\",\"name\":\"My Skill\",\"description\":\"When to use this recipe\",\"content\":\"1. Step one...\",\"triggers\":[\"keyword\"],\"allowed_tools\":[\"read_file\"]}}],\"proposed_skill_patches\":[{{\"slug\":\"existing-skill\",\"old_text\":\"exact line\",\"new_text\":\"improved line\",\"reason\":\"Why this fixes observed friction\"}}],\"proposed_workflows\":[{{\"slug\":\"repo-test-gate\",\"name\":\"Repo Test Gate\",\"description\":\"When to run this DAG\",\"triggers\":[\"keyword\"],\"stages\":[{{\"id\":\"fix\",\"title\":\"Fix\",\"kind\":\"agent_loop\",\"prompt\":\"...\",\"allowed_tools\":[\"read_file\",\"hash_edit\"]}},{{\"id\":\"verify\",\"title\":\"Verify\",\"kind\":\"verify_gate\",\"depends_on\":[\"fix\"],\"command\":[\"cargo\",\"test\"],\"on_fail_stage\":\"fix\",\"max_retries\":2}}]}}],\"research_topics\":[{{\"slug\":\"hermes-agent\",\"title\":\"Hermes Agent\",\"category\":\"ai\",\"volatility\":\"fast_moving\",\"summary\":\"...\",\"claims\":[\"...\"],\"urls\":[\"https://...\"],\"tags\":[\"agents\"],\"delta_summary\":\"...\"}}]}}"
     );
 
     let user_prompt = format!(
@@ -680,6 +732,8 @@ async fn execute_dream_stages(
          <existing_skills>\n{}\n</existing_skills>\n\n\
          <skill_health_telemetry>\n{}\n</skill_health_telemetry>\n\n\
          <underperforming_skill_excerpts>\n{}\n</underperforming_skill_excerpts>\n\n\
+         <existing_workflows>\n{}\n</existing_workflows>\n\n\
+         <context_outcomes_summary>\n{}\n</context_outcomes_summary>\n\n\
          <existing_research_topics>\n{}\n</existing_research_topics>\n\n\
          <current_user_md>\n{}\n</current_user_md>\n\n\
          <current_memory_md>\n{}\n</current_memory_md>\n\n\
@@ -700,6 +754,14 @@ async fn execute_dream_stages(
         match underperforming_excerpts.is_empty() {
             true => "(none)".to_string(),
             false => underperforming_excerpts.join("\n\n"),
+        },
+        match existing_workflow_lines.is_empty() {
+            true => "(none)".to_string(),
+            false => existing_workflow_lines.join("\n"),
+        },
+        match outcome_lines.is_empty() {
+            true => "(none)".to_string(),
+            false => outcome_lines.join("\n"),
         },
         match existing_research_lines.is_empty() {
             true => "(none)".to_string(),
@@ -1029,6 +1091,69 @@ async fn execute_dream_stages(
         }
     }
 
+    // Target 3 (Declarative Workflows): validate DAG + ExecPolicy safety on commands and save
+    // strictly as `Draft` for operator approval.
+    let mut workflows_proposed = 0usize;
+    for pw in parsed
+        .proposed_workflows
+        .into_iter()
+        .take(DREAM_MAX_PROPOSED_WORKFLOWS)
+    {
+        if pw.slug.trim().is_empty() || pw.stages.is_empty() {
+            continue;
+        }
+        let commands_safe = pw.stages.iter().all(|st| match st.kind {
+            WorkflowStageKind::Deterministic | WorkflowStageKind::VerifyGate => {
+                crate::policy::evaluate_verify_command_safety(&cfg.policy, &st.command).is_ok()
+            }
+            WorkflowStageKind::ParallelFanOut => st
+                .parallel_commands
+                .iter()
+                .all(|argv| crate::policy::evaluate_verify_command_safety(&cfg.policy, argv).is_ok()),
+            WorkflowStageKind::AgentLoop => true,
+        });
+        if !commands_safe {
+            continue;
+        }
+        let candidate = WorkflowSpec {
+            slug: pw.slug,
+            stable_id: None,
+            name: match pw.name.trim().is_empty() {
+                true => "Dream Proposed Workflow".into(),
+                false => pw.name,
+            },
+            description: match pw.description.trim().is_empty() {
+                true => "Proposed by Dream consolidation from recent sessions".into(),
+                false => pw.description,
+            },
+            triggers: pw.triggers,
+            status: WorkflowStatus::Draft,
+            source: WorkflowSource::Global,
+            author: SkillAuthor::Dream,
+            stages: pw.stages,
+            updated_at: None,
+        };
+        if let Ok(clean_slug) = zenko_memory::sanitize_workflow_slug(&candidate.slug)
+            && runtime
+                .get_workflow(Some(&ws), &clean_slug)
+                .ok()
+                .flatten()
+                .is_none()
+            && let Ok(saved) = runtime.save_workflow(Some(&ws), candidate, false)
+        {
+            workflows_proposed += 1;
+            if let Some(first_sess) = sessions.first() {
+                let _ = runtime.store.upsert_context_relation(
+                    &format!("{}workflows/{}", zenko_core::CONTEXT_URI_SCHEME, saved.slug),
+                    &format!("{}sessions/{}", zenko_core::CONTEXT_URI_SCHEME, first_sess.id),
+                    zenko_core::ContextRelationKind::DerivedFrom,
+                    "Dream proposed declarative DAG workflow draft from session",
+                    None,
+                );
+            }
+        }
+    }
+
     let mut research_consolidated = 0usize;
     if cfg.research_vault.enabled && cfg.research_vault.dream_consolidation {
         for rt_item in parsed
@@ -1127,15 +1252,17 @@ async fn execute_dream_stages(
     }
 
     rec.detail = Some(format!(
-        "Consolidated {} session(s): +{} added, {} merged, {} archived, {} doc patch(es), {} skill draft(s), {} research dossier(s), {} pinned refreshed",
+        "Consolidated {} session(s): +{} added, {} merged, {} archived, {} doc patch(es), {} skill draft(s), {} workflow draft(s), {} research dossier(s), {} pinned refreshed, {} stale edge(s) pruned",
         rec.sessions_scanned,
         rec.memories_added,
         rec.memories_merged,
         rec.memories_archived,
         rec.docs_patched,
         rec.skills_proposed,
+        workflows_proposed,
         research_consolidated,
-        rv_refreshed_pinned
+        rv_refreshed_pinned,
+        pruned_edges
     ));
     Ok(processed_latest_ts.map(|dt| dt.to_rfc3339()))
 }

@@ -793,6 +793,20 @@ impl SqliteStore {
             Ok(rows)
         })
     }
+
+    /// Prunes decayed low-weight cross-store relation edges below `min_weight` (excluding
+    /// permanent `Supersedes` audit edges) to keep the Context Graph crisp and high-signal.
+    pub fn prune_decayed_context_relations(&self, min_weight: f64) -> Result<usize> {
+        let cutoff = min_weight.clamp(0.10, 0.80);
+        self.with_conn(|conn| {
+            let deleted = conn.execute(
+                "DELETE FROM context_relations
+                 WHERE weight < ?1 AND relation_kind != ?2",
+                params![cutoff, ContextRelationKind::Supersedes.as_str()],
+            )?;
+            Ok(deleted)
+        })
+    }
 }
 
 #[cfg(test)]

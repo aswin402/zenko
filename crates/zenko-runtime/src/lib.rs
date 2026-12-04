@@ -23,6 +23,7 @@ pub mod shunt;
 pub mod telemetry;
 pub mod tool_router;
 pub mod watchers;
+pub mod workflow_miner;
 pub mod workflows;
 pub mod worktree;
 pub mod zpowers;

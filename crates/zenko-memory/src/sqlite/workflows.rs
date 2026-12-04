@@ -2,11 +2,12 @@
 //! closed-loop aggregated per-workflow telemetry (`WorkflowTelemetry`).
 
 use super::{SqliteStore, parse_dt};
-use rusqlite::params;
-use std::collections::HashMap;
+use chrono::Utc;
+use rusqlite::{OptionalExtension, params};
+use std::collections::{BTreeSet, HashMap};
 use zenko_core::{
     Result, WORKFLOW_RUN_DEFAULT_LIMIT, WorkflowRunRecord, WorkflowRunStatus, WorkflowStageOutcome,
-    WorkflowTelemetry,
+    WorkflowTelemetry, WorkflowTrajectoryRecord,
 };
 
 fn row_to_workflow_run(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkflowRunRecord> {
@@ -155,6 +156,177 @@ impl SqliteStore {
                 slug: slug.to_string(),
                 ..WorkflowTelemetry::default()
             })
+    }
+
+    /// Upserts one observed successful multi-stage trajectory for cross-session AWM workflow mining.
+    pub fn record_workflow_trajectory(
+        &self,
+        signature: &str,
+        repo_scope: &str,
+        label: &str,
+        verify_argv: &[String],
+        tool_subset: &[String],
+        session_id: &str,
+    ) -> Result<WorkflowTrajectoryRecord> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let clean_sig = signature.trim();
+        let clean_scope = repo_scope.trim();
+        let clean_label = label.trim();
+        let clean_sid = session_id.trim();
+
+        self.with_conn(|conn| {
+            let existing: Option<(String, String, i64, Option<String>)> = conn
+                .query_row(
+                    "SELECT tool_subset_json, sample_sessions_json, occurrences, promoted_slug
+                     FROM workflow_trajectories WHERE signature = ?1",
+                    params![clean_sig],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+
+            let (merged_tools, merged_sessions, next_occ, promoted_slug) = match existing {
+                Some((tools_raw, sess_raw, occ, promoted)) => {
+                    let mut tools: BTreeSet<String> =
+                        serde_json::from_str::<Vec<String>>(&tools_raw)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .collect();
+                    for t in tool_subset {
+                        tools.insert(t.clone());
+                    }
+                    let mut sessions: Vec<String> =
+                        serde_json::from_str(&sess_raw).unwrap_or_default();
+                    if !clean_sid.is_empty() && !sessions.iter().any(|s| s == clean_sid) {
+                        sessions.push(clean_sid.to_string());
+                        if sessions.len() > 16 {
+                            let drop = sessions.len() - 16;
+                            sessions.drain(0..drop);
+                        }
+                    }
+                    (
+                        tools.into_iter().collect::<Vec<_>>(),
+                        sessions,
+                        (occ + 1).max(1) as u64,
+                        promoted,
+                    )
+                }
+                None => {
+                    let sessions = match clean_sid.is_empty() {
+                        true => Vec::new(),
+                        false => vec![clean_sid.to_string()],
+                    };
+                    (tool_subset.to_vec(), sessions, 1u64, None)
+                }
+            };
+
+            let verify_json = serde_json::to_string(verify_argv).unwrap_or_else(|_| "[]".into());
+            let tools_json = serde_json::to_string(&merged_tools).unwrap_or_else(|_| "[]".into());
+            let sess_json =
+                serde_json::to_string(&merged_sessions).unwrap_or_else(|_| "[]".into());
+
+            conn.execute(
+                "INSERT INTO workflow_trajectories
+                 (signature, repo_scope, label, verify_argv_json, tool_subset_json,
+                  sample_sessions_json, occurrences, promoted_slug, last_seen_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(signature) DO UPDATE SET
+                    label = excluded.label,
+                    tool_subset_json = excluded.tool_subset_json,
+                    sample_sessions_json = excluded.sample_sessions_json,
+                    occurrences = excluded.occurrences,
+                    last_seen_at = excluded.last_seen_at",
+                params![
+                    clean_sig,
+                    clean_scope,
+                    clean_label,
+                    verify_json,
+                    tools_json,
+                    sess_json,
+                    next_occ as i64,
+                    promoted_slug,
+                    now_str,
+                ],
+            )?;
+
+            Ok(WorkflowTrajectoryRecord {
+                signature: clean_sig.to_string(),
+                repo_scope: clean_scope.to_string(),
+                label: clean_label.to_string(),
+                verify_argv: verify_argv.to_vec(),
+                tool_subset: merged_tools,
+                sample_sessions: merged_sessions,
+                occurrences: next_occ,
+                promoted_slug,
+                last_seen_at: now,
+            })
+        })
+    }
+
+    pub fn mark_workflow_trajectory_promoted(&self, signature: &str, slug: &str) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE workflow_trajectories SET promoted_slug = ?1 WHERE signature = ?2",
+                params![slug.trim(), signature.trim()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn list_workflow_trajectories(
+        &self,
+        repo_scope: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<WorkflowTrajectoryRecord>> {
+        let cap = limit.clamp(1, 100) as i64;
+        let filter = repo_scope.map(str::trim).filter(|s| !s.is_empty());
+        self.with_conn(|conn| {
+            let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<WorkflowTrajectoryRecord> {
+                let verify_raw: String = r.get(3)?;
+                let tools_raw: String = r.get(4)?;
+                let sess_raw: String = r.get(5)?;
+                Ok(WorkflowTrajectoryRecord {
+                    signature: r.get(0)?,
+                    repo_scope: r.get(1)?,
+                    label: r.get(2)?,
+                    verify_argv: serde_json::from_str(&verify_raw).unwrap_or_default(),
+                    tool_subset: serde_json::from_str(&tools_raw).unwrap_or_default(),
+                    sample_sessions: serde_json::from_str(&sess_raw).unwrap_or_default(),
+                    occurrences: r.get::<_, i64>(6)?.max(0) as u64,
+                    promoted_slug: r.get(7)?,
+                    last_seen_at: parse_dt(&r.get::<_, String>(8)?),
+                })
+            };
+            match filter {
+                Some(scope) => {
+                    let mut stmt = conn.prepare(
+                        "SELECT signature, repo_scope, label, verify_argv_json, tool_subset_json,
+                                sample_sessions_json, occurrences, promoted_slug, last_seen_at
+                         FROM workflow_trajectories
+                         WHERE repo_scope = ?1
+                         ORDER BY occurrences DESC, last_seen_at DESC
+                         LIMIT ?2",
+                    )?;
+                    Ok(stmt
+                        .query_map(params![scope, cap], map_row)?
+                        .filter_map(std::result::Result::ok)
+                        .collect())
+                }
+                None => {
+                    let mut stmt = conn.prepare(
+                        "SELECT signature, repo_scope, label, verify_argv_json, tool_subset_json,
+                                sample_sessions_json, occurrences, promoted_slug, last_seen_at
+                         FROM workflow_trajectories
+                         ORDER BY occurrences DESC, last_seen_at DESC
+                         LIMIT ?1",
+                    )?;
+                    Ok(stmt
+                        .query_map(params![cap], map_row)?
+                        .filter_map(std::result::Result::ok)
+                        .collect())
+                }
+            }
+        })
     }
 }
 

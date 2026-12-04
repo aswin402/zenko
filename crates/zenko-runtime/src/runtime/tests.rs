@@ -2844,6 +2844,62 @@
             Some(1)
         );
 
+        // Verify Phase 3 AWM Workflow Miner + Dream decayed-edge pruning E2E
+        let mut awm_trace = crate::workflow_miner::TurnWorkflowTrace::new();
+        awm_trace.record_tool_outcome(zenko_core::TOOL_HASH_EDIT, &json!({ "path": "src/lib.rs" }), false);
+        awm_trace.record_tool_outcome(
+            TOOL_SHELL_EXEC,
+            &json!({ "command": "cargo check --workspace" }),
+            false,
+        );
+        assert!(
+            crate::workflow_miner::mine_turn_workflow_trajectory(
+                &rt.store,
+                &rt.config().policy,
+                &rt.config().resolved_data_dir(),
+                &dir,
+                "sess_awm_1",
+                &awm_trace,
+                &[],
+            )
+            .is_none()
+        );
+        let mined_draft = crate::workflow_miner::mine_turn_workflow_trajectory(
+            &rt.store,
+            &rt.config().policy,
+            &rt.config().resolved_data_dir(),
+            &dir,
+            "sess_awm_2",
+            &awm_trace,
+            &[],
+        )
+        .expect("2nd distinct verified session should auto-mine draft workflow");
+        assert_eq!(mined_draft.status, zenko_core::WorkflowStatus::Draft);
+
+        let approve_out = wf_tool
+            .execute(
+                &tool_ctx,
+                json!({ "action": "approve", "slug": mined_draft.slug }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("approve mined draft");
+        assert!(!approve_out.is_error);
+        assert!(approve_out.content.contains("status=active"));
+
+        let _ = rt.store.upsert_context_relation(
+            "zenko://memories/decayed_a",
+            "zenko://memories/decayed_b",
+            zenko_core::ContextRelationKind::RelatedTo,
+            "stale weak edge",
+            Some(0.20),
+        );
+        let pruned_cnt = rt
+            .store
+            .prune_decayed_context_relations(zenko_core::CONTEXT_RELATION_PRUNE_MIN_WEIGHT)
+            .expect("prune decayed edges");
+        assert!(pruned_cnt >= 1);
+
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);
     }

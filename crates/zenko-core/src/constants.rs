@@ -1885,6 +1885,10 @@ pub const WORKFLOW_MAX_STAGE_RETRIES: u32 = 4;
 pub const WORKFLOW_STAGE_TIMEOUT_SECS: u64 = 120;
 pub const WORKFLOW_RUN_DEFAULT_LIMIT: usize = 32;
 pub const WORKFLOW_RECON_MAX_MATCHES: usize = 2;
+pub const WORKFLOW_MINER_MIN_SESSIONS: usize = 2;
+pub const WORKFLOW_MINER_MAX_TOOL_SUBSET: usize = 8;
+pub const DREAM_MAX_PROPOSED_WORKFLOWS: usize = 2;
+pub const CONTEXT_RELATION_PRUNE_MIN_WEIGHT: f64 = 0.30;
 
 pub const SKILL_HISTORY_DIR_NAME: &str = ".history";
 pub const SKILL_OVERRIDES_FILE_NAME: &str = ".overrides.json";

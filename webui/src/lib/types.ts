@@ -1740,6 +1740,84 @@ export interface ContextManifest {
   rendered: string
 }
 
+export interface ContextOutcomeRecord {
+  uri: string
+  recalls: number
+  turns_succeeded: number
+  turns_with_friction: number
+  total_tool_errors: number
+  utility_score: number
+  last_recalled_at?: string | null
+  updated_at: string
+}
+
+export type WorkflowStageKind = 'deterministic' | 'agent_loop' | 'parallel_fan_out' | 'verify_gate'
+export type WorkflowStatus = 'active' | 'draft' | 'archived'
+export type WorkflowSource = 'builtin' | 'global' | 'workspace'
+
+export interface WorkflowStage {
+  id: string
+  title: string
+  kind: WorkflowStageKind
+  depends_on?: string[]
+  command?: string[]
+  parallel_commands?: string[][]
+  prompt?: string | null
+  skill_slug?: string | null
+  allowed_tools?: string[]
+  max_iterations?: number | null
+  on_fail_stage?: string | null
+  max_retries?: number
+}
+
+export interface WorkflowSpec {
+  slug: string
+  stable_id?: string | null
+  name: string
+  description: string
+  triggers?: string[]
+  status: WorkflowStatus
+  source: WorkflowSource
+  author?: string
+  stages: WorkflowStage[]
+  updated_at?: string | null
+}
+
+export interface WorkflowTelemetry {
+  slug: string
+  total_runs: number
+  passed_runs: number
+  failed_runs: number
+  total_retries: number
+  avg_duration_ms: number
+  pass_rate: number
+  last_run_at?: string | null
+}
+
+export interface WorkflowStageOutcome {
+  stage_id: string
+  kind: WorkflowStageKind
+  succeeded: boolean
+  attempts: number
+  exit_code?: number | null
+  duration_ms: number
+  output_excerpt: string
+}
+
+export interface WorkflowRunRecord {
+  id: string
+  workflow_slug: string
+  session_id?: string | null
+  workspace_dir: string
+  goal_override?: string | null
+  status: 'succeeded' | 'failed' | 'cancelled'
+  total_retries: number
+  duration_ms: number
+  stage_outcomes: WorkflowStageOutcome[]
+  summary?: string | null
+  created_at: string
+}
+
 export interface RetrievalTrajectoryStep {
   scope_uri: string
   local_score: number
