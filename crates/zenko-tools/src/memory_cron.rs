@@ -6,17 +6,17 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    CONCISE_MODES, CONTEXT_RELATION_MAX_PER_URI, CONTEXT_RETRIEVE_DEFAULT_LIMIT,
-    CONTEXT_URI_SCHEME, ConciseMode, ContextRelationKind, ContextRetrieveMode, ContextTier,
-    CronJob, CronKind, MEMORY_DEFAULT_SEARCH_LIMIT, MEMORY_KINDS, MEMORY_SCOPE_GLOBAL,
-    MEMORY_TOOL_ACTIONS, MemoryKind, PROJECT_MEMORY_DOC_NAME, Result, RiskLevel,
-    SESSION_CONTEXT_DEFAULT_WINDOW, SESSION_CONTEXT_MAX_WINDOW, SESSION_SEARCH_DEFAULT_LIMIT,
-    SESSION_SEARCH_MAX_LIMIT, SecretVault, SessionSearchFilter, SkillsConfig, TOOL_CRON,
-    TOOL_MEMORY, TOOL_SESSION_SEARCH, Tool, ToolConcurrency, ToolContext, ToolExposure, ToolOutput,
-    ToolSpec, ZenkoError, new_id,
+    CONCISE_MODES, CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS, CONTEXT_RELATION_MAX_PER_URI,
+    CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_URI_SCHEME, ConciseMode, ContextRelationKind,
+    ContextRetrieveMode, ContextTier, CronJob, CronKind, MEMORY_DEFAULT_SEARCH_LIMIT, MEMORY_KINDS,
+    MEMORY_SCOPE_GLOBAL, MEMORY_TOOL_ACTIONS, MemoryKind, PROJECT_MEMORY_DOC_NAME, Result,
+    RiskLevel, SESSION_CONTEXT_DEFAULT_WINDOW, SESSION_CONTEXT_MAX_WINDOW,
+    SESSION_SEARCH_DEFAULT_LIMIT, SESSION_SEARCH_MAX_LIMIT, SecretVault, SessionSearchFilter,
+    SkillsConfig, TOOL_CRON, TOOL_MEMORY, TOOL_SESSION_SEARCH, Tool, ToolConcurrency, ToolContext,
+    ToolExposure, ToolOutput, ToolSpec, ZenkoError, new_id,
 };
 use zenko_memory::{
-    SnapshotManager, SqliteStore, hierarchical_retrieve, parse_since_window,
+    SnapshotManager, SqliteStore, build_context_manifest, hierarchical_retrieve, parse_since_window,
     project_scope_for_workspace, resolve_context_uri, resolve_git_root,
 };
 
@@ -111,7 +111,7 @@ impl Tool for MemoryTool {
         match args.get("action").and_then(Value::as_str) {
             Some(
                 "search" | "list" | "list_entries" | "read_snapshot" | "history" | "get_var"
-                | "list_vars" | "browse" | "retrieve" | "relations",
+                | "list_vars" | "browse" | "manifest" | "retrieve" | "relations",
             ) => ToolConcurrency::Shared,
             _ => ToolConcurrency::Global,
         }
@@ -121,7 +121,7 @@ impl Tool for MemoryTool {
         let kinds: Vec<&str> = MEMORY_KINDS.iter().map(|k| k.id).collect();
         ToolSpec {
             name: TOOL_MEMORY.into(),
-            description: "Manage Zenko's unified `zenko://` context graph & scoped persistent memory: best-first hierarchical cross-store `retrieve` (with trajectory + 1-hop relation boosts), progressive L0/L1/L2 `browse`, typed cross-store `relations`/`link`/`unlink`, deterministic in-place `consolidate` deduplication, troubleshooting `case` memories, session scratchpad (`set_var`/`get_var`/`list_vars`/`delete_var`), and doc patching/compression.".into(),
+            description: "Manage Zenko's unified `zenko://` context graph & scoped persistent memory: token-budgeted broad orientation `manifest`, best-first hierarchical cross-store `retrieve` (with trajectory + 1-hop relation boosts), progressive L0/L1/L2 `browse`, typed cross-store `relations`/`link`/`unlink`, deterministic in-place `consolidate` deduplication, troubleshooting `case` memories, session scratchpad (`set_var`/`get_var`/`list_vars`/`delete_var`), and doc patching/compression.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -130,8 +130,9 @@ impl Tool for MemoryTool {
                         "enum": MEMORY_TOOL_ACTIONS
                     },
                     "id": { "type": "string", "description": "Memory entry ID (for update_entry / delete_entry)" },
-                    "uri": { "type": "string", "description": "Unified `zenko://...` context URI (for `browse` or `relations`, default `zenko://`)" },
+                    "uri": { "type": "string", "description": "Unified `zenko://...` (or `zenko://id/<stable_id>`) context URI (for `browse`, `manifest`, or `relations`, default `zenko://`)" },
                     "tier": { "type": "string", "enum": ["l0", "l1", "l2"], "description": "Progressive tier for `browse` (`l0` abstract, `l1` overview default, `l2` full)" },
+                    "max_tokens": { "type": "integer", "description": format!("Token budget for `manifest` packing (default {CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS})") },
                     "from_uri": { "type": "string", "description": "Source `zenko://...` URI (for `link` / `unlink`)" },
                     "to_uri": { "type": "string", "description": "Target `zenko://...` URI (for `link` / `unlink`)" },
                     "relation_kind": { "type": "string", "enum": ["derived_from", "implements", "cites", "supersedes", "contradicts", "applies_to", "related_to"], "description": "Typed cross-store relation kind (for `link` / `unlink`)" },
@@ -141,8 +142,8 @@ impl Tool for MemoryTool {
                     "key": { "type": "string", "description": "Session scratchpad variable name (for set_var / get_var / delete_var)" },
                     "value": { "type": "string", "description": "Session scratchpad payload surviving Stage-B compaction (for set_var)" },
                     "summary": { "type": "string", "description": "Optional 1-line description shown in post-compaction `<session_vars>` index (for set_var)" },
-                    "query": { "type": "string", "description": "Search query (for `search` or hierarchical `retrieve`)" },
-                    "scope": { "type": "string", "description": "For `search`/`consolidate`: project | global | all; for `retrieve`: optional `zenko://...` scope URI (default `zenko://`)" },
+                    "query": { "type": "string", "description": "Search query (for `search` / `retrieve`) or optional focus topic (for `manifest`)" },
+                    "scope": { "type": "string", "description": "For `search`/`consolidate`: project | global | all; for `retrieve`/`manifest`: optional `zenko://...` scope URI (default `zenko://`)" },
                     "kind": { "type": "string", "enum": kinds },
                     "title": { "type": "string" },
                     "content": { "type": "string" },
@@ -271,11 +272,13 @@ impl Tool for MemoryTool {
                     true,
                     &secrets,
                 )?;
+                let mem_uri = format!("{CONTEXT_URI_SCHEME}memories/{}", res.entry.id);
+                let _ = self.store.ensure_stable_id_for_uri(&mem_uri);
                 if !ctx.session_id.trim().is_empty()
                     && self.store.get_session(&ctx.session_id).ok().flatten().is_some()
                 {
                     let _ = self.store.upsert_context_relation(
-                        &format!("{CONTEXT_URI_SCHEME}memories/{}", res.entry.id),
+                        &mem_uri,
                         &format!("{CONTEXT_URI_SCHEME}sessions/{}", ctx.session_id),
                         ContextRelationKind::DerivedFrom,
                         "Recorded during active session",
@@ -555,6 +558,38 @@ impl Tool for MemoryTool {
                     true => format!("Deleted session var `{key}`."),
                     false => format!("Session var `{key}` not found."),
                 }))
+            }
+            "manifest" => {
+                let scope_uri = args
+                    .get("scope")
+                    .or_else(|| args.get("uri"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(CONTEXT_URI_SCHEME);
+                let focus = args
+                    .get("query")
+                    .or_else(|| args.get("focus"))
+                    .and_then(Value::as_str);
+                let max_tokens = args
+                    .get("max_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS as u64)
+                    as usize;
+                let mgr = self.scoped_snapshots(ctx);
+                let cfg = self.skills_config_snapshot();
+                let manifest = build_context_manifest(
+                    &self.store,
+                    &mgr,
+                    &cfg,
+                    scope_uri,
+                    focus,
+                    max_tokens,
+                )?;
+                Ok(ToolOutput {
+                    content: manifest.rendered.clone(),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&manifest).ok(),
+                })
             }
             "browse" => {
                 let uri = args

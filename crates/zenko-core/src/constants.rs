@@ -2045,6 +2045,7 @@ pub const MEMORY_INJECTION_BLOCKED_TAGS: &[&str] = &[
     "memory_delta",
     "recalled_memories",
     "recalled_context",
+    "context_manifest",
     "project_memory_invariants",
     "orchestrator_plan",
     "orchestrator_hint",
@@ -2172,9 +2173,12 @@ pub const IPC_METHOD_SKILL_PATCH_APPLY: &str = "skill_patch_apply";
 pub const IPC_METHOD_SKILL_PATCH_DISMISS: &str = "skill_patch_dismiss";
 pub const IPC_METHOD_CONTEXT_BROWSE: &str = "context_browse";
 pub const IPC_METHOD_CONTEXT_RETRIEVE: &str = "context_retrieve";
+pub const IPC_METHOD_CONTEXT_MANIFEST: &str = "context_manifest";
 pub const IPC_METHOD_CONTEXT_RELATIONS: &str = "context_relations";
 pub const IPC_METHOD_CONTEXT_LINK: &str = "context_link";
 pub const IPC_METHOD_CONTEXT_UNLINK: &str = "context_unlink";
+pub const IPC_METHOD_CONTEXT_ALIASES: &str = "context_aliases";
+pub const IPC_METHOD_CONTEXT_ALIAS_UPSERT: &str = "context_alias_upsert";
 pub const IPC_METHOD_MEMORY_CONSOLIDATE: &str = "memory_consolidate";
 pub const IPC_METHOD_GOALS_LIST: &str = "goals_list";
 pub const IPC_METHOD_GOAL_GET: &str = "goal_get";
@@ -2292,6 +2296,7 @@ pub const MEMORY_TOOL_ACTIONS: &[&str] = &[
     "delete_var",
     "retrieve",
     "browse",
+    "manifest",
     "relations",
     "link",
     "unlink",
@@ -3677,7 +3682,34 @@ pub const MEMORY_CONSOLIDATE_JACCARD_THRESHOLD: f64 = 0.55;
 pub const MEMORY_CONSOLIDATE_SIMHASH_MAX_HAMMING: u32 = 14;
 pub const MEMORY_CONSOLIDATE_MAX_SCAN: usize = 200;
 pub const MEMORY_CONSOLIDATE_MAX_CLUSTERS: usize = 16;
-pub const CONTEXT_FS_ENVIRONMENT_POLICY: &str = "context_fs_policy: All Zenko knowledge stores are navigable as one virtual filesystem under `zenko://` (`memories/`, `skills/`, `brain/`, `wiki/`, `research/`, `knowledge/`, `sessions/`) with zero-LLM L0/L1/L2 tiered loading. Use `read_file(path=\"zenko://...\", mode=\"l0\"|\"l1\"|\"l2\")` or `list_dir(path=\"zenko://...\")` to browse progressively before loading full L2 content, and `memory_tool(action=\"retrieve\", query=\"...\", scope=\"zenko://...\", mode=\"quick\"|\"deep\")` for cross-store hierarchical search with parent-to-child score propagation, 1-hop relation boosts, and an observable retrieval trajectory.";
+pub const CONTEXT_ID_PREFIX: &str = "zenko://id/";
+pub const CONTEXT_ALIAS_MAX_HOPS: usize = 8;
+pub const CONTEXT_ALIAS_DEFAULT_LIMIT: usize = 64;
+pub const CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS: usize = 1_200;
+pub const CONTEXT_MANIFEST_MAX_TOKENS_CAP: usize = 6_000;
+pub const CONTEXT_MANIFEST_MAX_ENTRIES: usize = 64;
+pub const CONTEXT_MANIFEST_RECON_MAX_TOKENS: usize = 420;
+pub const CONTEXT_BROAD_ORIENTATION_SIGNALS: &[&str] = &[
+    "overview",
+    "orient",
+    "onboard",
+    "architecture",
+    "inventory",
+    "summarize",
+    "summary",
+    "everything",
+    "knowledge",
+    "context",
+    "decisions",
+    "roadmap",
+    "recap",
+    "briefing",
+];
+pub const CASE_MINER_MIN_SYMPTOM_CHARS: usize = 16;
+pub const CASE_MINER_MAX_SYMPTOM_CHARS: usize = 280;
+pub const CASE_MINER_MAX_FILES: usize = 6;
+pub const CASE_MINER_SALIENCE: f64 = 1.25;
+pub const CONTEXT_FS_ENVIRONMENT_POLICY: &str = "context_fs_policy: All Zenko knowledge stores are navigable as one virtual filesystem under `zenko://` (`memories/`, `skills/`, `brain/`, `wiki/`, `research/`, `knowledge/`, `sessions/`, plus rename-proof `zenko://id/<stable_id>` aliases) with zero-LLM L0/L1/L2 tiered loading. Use `read_file(path=\"zenko://...\", mode=\"l0\"|\"l1\"|\"l2\")` or `list_dir(path=\"zenko://...\")` to browse progressively, `memory_tool(action=\"manifest\", scope=\"zenko://...\", max_tokens=1200)` for a token-budgeted broad orientation briefing, and `memory_tool(action=\"retrieve\", query=\"...\", scope=\"zenko://...\", mode=\"quick\"|\"deep\")` for targeted hierarchical search with parent-to-child score propagation, 1-hop relation boosts, and an observable retrieval trajectory.";
 pub const READ_FILE_CONTEXT_DIET_HINT_MIN_LINES: usize = 300;
 pub const READ_FILE_MAX_SYMBOL_QUERIES: usize = 8;
 pub const READ_FILE_SYMBOL_NOT_FOUND_PREVIEW: usize = 20;

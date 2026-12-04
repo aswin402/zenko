@@ -334,6 +334,11 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/memory/consolidate", post(api::api_consolidate_memories))
         .route("/api/context/browse", get(api::api_context_browse))
         .route("/api/context/retrieve", get(api::api_context_retrieve))
+        .route("/api/context/manifest", get(api::api_context_manifest))
+        .route(
+            "/api/context/aliases",
+            get(api::api_context_aliases).post(api::api_upsert_context_alias),
+        )
         .route(
             "/api/context/relations",
             get(api::api_context_relations)

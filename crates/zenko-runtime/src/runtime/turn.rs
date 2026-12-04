@@ -529,6 +529,7 @@ impl AgentRuntime {
         let mut turn_loaded_skills: BTreeSet<String> = BTreeSet::new();
         let mut turn_tool_errors: u32 = 0;
         let mut turn_failed_tools: BTreeSet<String> = BTreeSet::new();
+        let mut case_trace = crate::case_miner::TurnCaseTrace::new();
         let unpruned_eager_specs = self.tools.specs_for_session_filtered(
             cfg.context.deferred_tool_loading,
             &BTreeSet::new(),
@@ -1091,6 +1092,26 @@ impl AgentRuntime {
                                 "recalled_context",
                                 false,
                                 ctx_block,
+                            );
+                        } else if is_broad_orientation_prompt(user_text)
+                            && let Ok(manifest) = zenko_memory::build_context_manifest(
+                                &self.store,
+                                &turn_mgr,
+                                &cfg.skills,
+                                zenko_core::CONTEXT_URI_SCHEME,
+                                Some(user_text),
+                                zenko_core::CONTEXT_MANIFEST_RECON_MAX_TOKENS,
+                            )
+                            && manifest.included_count > 0
+                        {
+                            tail_builder.push(
+                                zenko_core::InstructionPrecedence::ScopedMemory,
+                                "context_manifest",
+                                false,
+                                format!(
+                                    "<context_manifest>\n{}\n</context_manifest>",
+                                    manifest.rendered.trim()
+                                ),
                             );
                         }
                     }
@@ -2312,6 +2333,12 @@ impl AgentRuntime {
                         eff_tool_args,
                         &done.output,
                     );
+                    case_trace.record_tool_outcome(
+                        eff_tool_name,
+                        eff_tool_args,
+                        done.output.is_error,
+                        &done.output.content,
+                    );
                     if cfg.economy.enabled
                         && cfg.economy.auto_bloat_hint
                         && !(orch.short_trivial_turn && iter_idx == 0)
@@ -3046,6 +3073,16 @@ impl AgentRuntime {
                 ended_with_final_text,
                 turn_tool_errors,
             );
+            if ended_with_final_text {
+                let known_secrets = self.vault.all_values();
+                let _ = crate::case_miner::persist_mined_case(
+                    &self.store,
+                    &tool_ctx.workspace_dir,
+                    &session_id,
+                    &case_trace,
+                    &known_secrets,
+                );
+            }
             if ended_with_final_text
                 && turn_tool_errors >= zenko_core::SKILL_HIGH_FRICTION_ERROR_THRESHOLD
                 && tool_calls_count >= zenko_core::SKILL_HIGH_FRICTION_MIN_TOOLS
@@ -3226,6 +3263,17 @@ pub(crate) fn strip_leaked_tool_markup(text: &str) -> String {
         Some(idx) => text[..idx].trim_end().to_string(),
         None => text.to_string(),
     }
+}
+
+/// Returns `true` when the user prompt requests a broad orientation / overview / inventory
+/// (checked deterministically against `CONTEXT_BROAD_ORIENTATION_SIGNALS`, zero regex).
+pub(crate) fn is_broad_orientation_prompt(prompt: &str) -> bool {
+    let tokens = zenko_memory::tokenize_terms(prompt);
+    tokens.iter().any(|tok| {
+        zenko_core::CONTEXT_BROAD_ORIENTATION_SIGNALS
+            .iter()
+            .any(|sig| tok.eq_ignore_ascii_case(sig))
+    })
 }
 
 /// Extracts the canonical lowercase skill slug when either `skill_view` or

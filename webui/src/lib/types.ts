@@ -1694,6 +1694,7 @@ export interface ContextChildEntry {
 
 export interface ContextNodeView {
   uri: string
+  stable_id?: string | null
   title: string
   root?: string | null
   is_dir: boolean
@@ -1703,6 +1704,36 @@ export interface ContextNodeView {
   children: ContextChildEntry[]
   relations: ContextRelation[]
   token_estimate: number
+}
+
+export interface ContextAlias {
+  alias_uri: string
+  canonical_uri: string
+  reason: string
+  created_at: string
+}
+
+export interface ContextManifestEntry {
+  uri: string
+  stable_id?: string | null
+  root: string
+  title: string
+  summary_l0: string
+  est_tokens: number
+  relation_degree: number
+  density_score: number
+}
+
+export interface ContextManifest {
+  scope_uri: string
+  focus?: string | null
+  max_tokens: number
+  used_tokens: number
+  total_candidates: number
+  included_count: number
+  omitted_count: number
+  entries: ContextManifestEntry[]
+  rendered: string
 }
 
 export interface RetrievalTrajectoryStep {

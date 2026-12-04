@@ -2574,6 +2574,87 @@
             .await;
         assert_eq!(ipc_cons.get("ok"), Some(&json!(true)));
 
+        // 8. Token-budgeted `memory_tool(action="manifest")`, stable-ID `zenko://id/<id>` alias resolution,
+        //    and zero-LLM `case_miner` causal distillation + IPC manifest/alias parity
+        let manifest_out = mem_tool
+            .execute(
+                &tool_ctx,
+                json!({
+                    "action": "manifest",
+                    "scope": "zenko://",
+                    "query": "SQLite lock error",
+                    "max_tokens": 500
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("manifest");
+        assert!(!manifest_out.is_error, "manifest err: {}", manifest_out.content);
+        assert!(manifest_out.content.contains("# Context Manifest"));
+
+        let ipc_manifest = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_CONTEXT_MANIFEST,
+                    "params": { "scope": "zenko://", "max_tokens": 400 }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_manifest.get("ok"), Some(&json!(true)));
+
+        let alias_up = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_CONTEXT_ALIAS_UPSERT,
+                    "params": {
+                        "alias_uri": "zenko://id/perm_wal_case",
+                        "canonical_uri": format!("zenko://memories/{mem_id}"),
+                        "reason": "Stable ID E2E check"
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(alias_up.get("ok"), Some(&json!(true)));
+
+        let via_stable = read_file
+            .execute(
+                &tool_ctx,
+                json!({ "path": "zenko://id/perm_wal_case", "mode": "l1" }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("read via stable id");
+        assert!(!via_stable.is_error, "stable read err: {}", via_stable.content);
+        assert!(via_stable.content.contains(&format!("zenko://memories/{mem_id}")));
+
+        let mut trace = crate::case_miner::TurnCaseTrace::new();
+        trace.record_tool_outcome(
+            TOOL_SHELL_EXEC,
+            &json!({ "command": "cargo check --workspace" }),
+            true,
+            "error[E0425]: cannot find value `foo` in crates/zenko-core/src/lib.rs",
+        );
+        trace.record_tool_outcome(
+            zenko_core::TOOL_HASH_EDIT,
+            &json!({ "path": "crates/zenko-core/src/lib.rs" }),
+            false,
+            "edited",
+        );
+        trace.record_tool_outcome(
+            TOOL_SHELL_EXEC,
+            &json!({ "command": "cargo check --workspace" }),
+            false,
+            "Finished dev profile",
+        );
+        let mined = crate::case_miner::persist_mined_case(&rt.store, &dir, &sess.id, &trace, &[])
+            .expect("mined verified case");
+        assert_eq!(mined.kind, "case");
+        assert!(crate::runtime::turn::is_broad_orientation_prompt(
+            "Give me an architecture overview of everything we know"
+        ));
+
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);
     }

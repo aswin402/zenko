@@ -82,7 +82,8 @@ use zenko_core::{
     IPC_METHOD_JOBS_STOP, IPC_METHOD_JOBS_UPDATE, IPC_METHOD_JOBS_WAIT, IPC_METHOD_LOGS_FOLLOW,
     IPC_METHOD_LOGS_QUERY, IPC_METHOD_LOGS_RECENT, IPC_METHOD_LOGS_STATS, IPC_METHOD_LSP_STATUS,
     IPC_METHOD_LSP_STOP, IPC_METHOD_MCP_SERVER_DELETE, IPC_METHOD_MCP_SERVER_SYNC,
-    IPC_METHOD_CONTEXT_BROWSE, IPC_METHOD_CONTEXT_LINK, IPC_METHOD_CONTEXT_RELATIONS,
+    IPC_METHOD_CONTEXT_ALIAS_UPSERT, IPC_METHOD_CONTEXT_ALIASES, IPC_METHOD_CONTEXT_BROWSE,
+    IPC_METHOD_CONTEXT_LINK, IPC_METHOD_CONTEXT_MANIFEST, IPC_METHOD_CONTEXT_RELATIONS,
     IPC_METHOD_CONTEXT_RETRIEVE, IPC_METHOD_CONTEXT_UNLINK, IPC_METHOD_MCP_SERVER_UPSERT,
     IPC_METHOD_MCP_SERVERS_LIST, IPC_METHOD_MEMORY_ADD, IPC_METHOD_MEMORY_CONSOLIDATE,
     IPC_METHOD_MEMORY_DELETE, IPC_METHOD_MEMORY_DREAM, IPC_METHOD_MEMORY_HISTORY,
@@ -1749,6 +1750,44 @@ impl AgentRuntime {
             mode,
             limit,
         )
+    }
+
+    /// Builds a token-budgeted greedy value-per-token context manifest for `scope_uri`.
+    pub fn build_context_manifest(
+        &self,
+        scope_uri: &str,
+        focus: Option<&str>,
+        max_tokens: usize,
+    ) -> Result<zenko_core::ContextManifest> {
+        let cfg = self.config();
+        zenko_memory::build_context_manifest(
+            &self.store,
+            &self.snapshots,
+            &cfg.skills,
+            scope_uri,
+            focus,
+            max_tokens,
+        )
+    }
+
+    /// Upserts a rename-proof URI alias (`alias_uri -> canonical_uri`).
+    pub fn upsert_context_alias(
+        &self,
+        alias_uri: &str,
+        canonical_uri: &str,
+        reason: &str,
+    ) -> Result<zenko_core::ContextAlias> {
+        self.store
+            .upsert_context_alias(alias_uri, canonical_uri, reason)
+    }
+
+    /// Lists recorded URI aliases (optionally filtered to one canonical target).
+    pub fn list_context_aliases(
+        &self,
+        canonical_uri: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<zenko_core::ContextAlias>> {
+        self.store.list_context_aliases(canonical_uri, limit)
     }
 
     /// Lists cross-store typed context relations (either touching `uri` or most recent).

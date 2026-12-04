@@ -1272,6 +1272,88 @@ pub async fn api_context_retrieve(
 }
 
 #[derive(Deserialize, Default)]
+pub struct ContextManifestQuery {
+    scope: Option<String>,
+    focus: Option<String>,
+    max_tokens: Option<usize>,
+}
+
+pub async fn api_context_manifest(
+    State(state): State<WebState>,
+    Query(q): Query<ContextManifestQuery>,
+) -> Response {
+    let scope = q
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(zenko_core::CONTEXT_URI_SCHEME);
+    let max_tokens = q
+        .max_tokens
+        .unwrap_or(zenko_core::CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS);
+    match state
+        .runtime
+        .build_context_manifest(scope, q.focus.as_deref(), max_tokens)
+    {
+        Ok(manifest) => Json(manifest).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct ContextAliasesQuery {
+    uri: Option<String>,
+    limit: Option<usize>,
+}
+
+pub async fn api_context_aliases(
+    State(state): State<WebState>,
+    Query(q): Query<ContextAliasesQuery>,
+) -> Response {
+    let limit = q
+        .limit
+        .unwrap_or(zenko_core::CONTEXT_ALIAS_DEFAULT_LIMIT);
+    match state.runtime.list_context_aliases(q.uri.as_deref(), limit) {
+        Ok(aliases) => Json(json!({ "aliases": aliases })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpsertContextAliasReq {
+    alias_uri: String,
+    canonical_uri: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+pub async fn api_upsert_context_alias(
+    State(state): State<WebState>,
+    Json(req): Json<UpsertContextAliasReq>,
+) -> Response {
+    let reason = req.reason.as_deref().unwrap_or("");
+    match state
+        .runtime
+        .upsert_context_alias(&req.alias_uri, &req.canonical_uri, reason)
+    {
+        Ok(alias) => Json(json!({ "alias": alias })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
 pub struct ContextRelationsQuery {
     uri: Option<String>,
     limit: Option<usize>,

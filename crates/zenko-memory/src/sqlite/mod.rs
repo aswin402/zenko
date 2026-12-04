@@ -572,6 +572,15 @@ impl SqliteStore {
                 CREATE INDEX IF NOT EXISTS idx_context_relations_to
                     ON context_relations(to_uri, weight DESC);
 
+                CREATE TABLE IF NOT EXISTS context_aliases (
+                    alias_uri TEXT PRIMARY KEY,
+                    canonical_uri TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_context_aliases_canonical
+                    ON context_aliases(canonical_uri);
+
                 CREATE TABLE IF NOT EXISTS repo_tool_usage (
                     repo_scope TEXT NOT NULL,
                     tool_name TEXT NOT NULL,

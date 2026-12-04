@@ -5023,6 +5023,8 @@ pub struct ContextChildEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextNodeView {
     pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_id: Option<String>,
     pub title: String,
     pub root: Option<ContextRoot>,
     pub is_dir: bool,
@@ -5034,6 +5036,41 @@ pub struct ContextNodeView {
     #[serde(default)]
     pub relations: Vec<ContextRelation>,
     pub token_estimate: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextAlias {
+    pub alias_uri: String,
+    pub canonical_uri: String,
+    pub reason: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextManifestEntry {
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_id: Option<String>,
+    pub root: ContextRoot,
+    pub title: String,
+    pub summary_l0: String,
+    pub est_tokens: usize,
+    pub relation_degree: usize,
+    pub density_score: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextManifest {
+    pub scope_uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    pub max_tokens: usize,
+    pub used_tokens: usize,
+    pub total_candidates: usize,
+    pub included_count: usize,
+    pub omitted_count: usize,
+    pub entries: Vec<ContextManifestEntry>,
+    pub rendered: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

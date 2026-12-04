@@ -22,8 +22,8 @@ pub use algorithms::{
 pub use builtin_skills::builtin_skills;
 pub use compress::{MarkdownCompressionOutcome, compress_markdown_doc};
 pub use context_fs::{
-    format_context_uri, hierarchical_retrieve, is_context_uri, parse_context_uri,
-    resolve_context_uri,
+    build_context_manifest, format_context_uri, hierarchical_retrieve, is_context_uri,
+    parse_context_uri, resolve_context_uri,
 };
 pub use context_tiers::{
     extract_context_links, render_context_tier, synthesize_l0_abstract, synthesize_l1_overview,

@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.101] - 2026-12-04
+
+Added OpenContext-inspired rename-proof `stable_id` URI aliases (`zenko://id/<id>`), a token-budgeted greedy value-per-token Context Manifest packer, a zero-LLM causal Turn-End Troubleshooting Case Miner, and upgraded `zenko mcp` into a full MCP `resources` + `tools` Context Server usable by any external AI agent.
+
+### Added
+- **Rename-Proof `stable_id` & Cycle-Safe URI Alias Resolution (`crates/zenko-memory/src/sqlite/{mod,context_graph}.rs`, `crates/zenko-memory/src/context_fs.rs`):**
+  - Added SQLite `context_aliases` table (`alias_uri -> canonical_uri`) with bounded cycle-safe hop resolution (`CONTEXT_ALIAS_MAX_HOPS`), automatic `zenko://id/<ctx_...>` stable ID minting on linked/created/consolidated nodes, and automatic alias repointing when in-place memory consolidation supersedes duplicates.
+  - `resolve_context_uri` and `list_context_relations_for_uri` transparently follow aliases so citations and cross-store relations never break across renames or merges.
+- **Token-Budgeted Greedy Value-Per-Token Context Manifest Packer (`crates/zenko-memory/src/context_fs.rs`, `crates/zenko-tools/src/memory_cron.rs`, `crates/zenko-runtime/src/runtime/turn.rs`):**
+  - Added `build_context_manifest` packing highest-density L0 entries across `zenko://` scopes (`salience * freshness * (1 + ln(1 + relation_degree)) * focus_boost / est_tokens`) strictly within a `max_tokens` budget.
+  - Exposed via `memory_tool(action="manifest")` (read-only / Plan-Mode safe), daemon IPC (`context_manifest`), REST (`GET /api/context/manifest`), and automatic Tier-3 `<context_manifest>` injection in `turn.rs` when broad orientation prompts match `CONTEXT_BROAD_ORIENTATION_SIGNALS` (protected by `MEMORY_INJECTION_BLOCKED_TAGS`, zero `/commands`).
+- **Zero-LLM Turn-End Troubleshooting Case Miner (`crates/zenko-runtime/src/case_miner.rs`, `crates/zenko-runtime/src/runtime/turn.rs`):**
+  - Added deterministic causal state machine (`Idle -> ObservedFailure -> EditedAfterFailure -> VerifiedRecovery`) distilling verified bug fixes into deduplicated, secret-scrubbed `MemoryKind::Case` entries (`Symptom -> Touched Files -> Verified Fix`) with automatic `DerivedFrom` session provenance edges and stable IDs — zero LLM cost, zero noise on clean turns.
+- **Full `zenko://` Outbound MCP Server (`crates/zenko-cli/src/mcp.rs`):**
+  - Upgraded `zenko mcp` `initialize` capabilities to advertise both `tools` and `resources`, adding `resources/list`, `resources/templates/list` (`zenko://{root}/{path}`, `zenko://id/{stable_id}`), and `resources/read` (supporting `?tier=l0|l1|l2`).
+  - Added `zenko_context_browse`, `zenko_context_retrieve`, `zenko_context_manifest`, `zenko_context_link`, `zenko_context_unlink`, and `zenko_memory_consolidate` MCP tools (daemon IPC + standalone fallback) and dynamic `MEMORY_KINDS` in `zenko_memory_add`.
+- **WebUI Manifest Panel & Stable-ID Badge (`crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`, `webui/src/components/views/MemoryView.tsx`, `webui/src/lib/types.ts`):**
+  - Added `GET /api/context/manifest`, `GET/POST /api/context/aliases`, an inline **Manifest** packer button & token-budget list view, and click-to-copy `id:<stable_id>` badges inside the `zenko://` Context Explorer (strict 60/30/10 styling).
+
 ## [0.0.100] - 2026-12-03
 
 Closed all remaining runtime, provenance, IPC, and WebUI edges on Zenko's unified `zenko://` context engine so skill loading, cross-store graph edges, daemon IPC, and WebUI controls have 100% end-to-end parity.

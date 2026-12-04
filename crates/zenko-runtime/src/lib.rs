@@ -1,6 +1,7 @@
 pub mod activity_logger;
 pub mod agents;
 pub mod artifacts;
+pub mod case_miner;
 pub mod checkpoint;
 pub mod compaction;
 pub mod context_engine;

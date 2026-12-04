@@ -11,24 +11,31 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zenko_core::{
+    CONTEXT_ID_PREFIX, CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS, CONTEXT_RETRIEVE_DEFAULT_LIMIT,
+    CONTEXT_URI_SCHEME, ContextRelationKind, ContextRetrieveMode, ContextRoot, ContextTier,
     CronJob, CronKind, ExportFormat, ExportOptions, GOAL_LOOP_LIST_DEFAULT_LIMIT,
     GoalLoopCreateRequest, HUB_CATEGORIES, IPC_METHOD_ASK, IPC_METHOD_CHECKPOINTS_LIST,
     IPC_METHOD_CHECKPOINTS_REWIND, IPC_METHOD_CLARIFICATION_RESOLVE,
-    IPC_METHOD_CLARIFICATIONS_LIST, IPC_METHOD_CRON_CREATE, IPC_METHOD_CRON_DELETE,
-    IPC_METHOD_CRON_LIST, IPC_METHOD_CRON_RUN_NOW, IPC_METHOD_CRON_UPDATE,
-    IPC_METHOD_EXPORT_SESSION, IPC_METHOD_GOAL_CREATE, IPC_METHOD_GOALS_LIST, IPC_METHOD_HUB_LIST,
-    IPC_METHOD_JOBS_DELETE, IPC_METHOD_JOBS_INPUT, IPC_METHOD_JOBS_LIST, IPC_METHOD_JOBS_PRUNE,
-    IPC_METHOD_JOBS_READ, IPC_METHOD_JOBS_RESTART, IPC_METHOD_JOBS_START, IPC_METHOD_JOBS_STOP,
-    IPC_METHOD_JOBS_UPDATE, IPC_METHOD_JOBS_WAIT, IPC_METHOD_LOGS_QUERY, IPC_METHOD_LSP_STATUS,
-    IPC_METHOD_MCP_SERVERS_LIST, IPC_METHOD_MEMORY_ADD, IPC_METHOD_MEMORY_SEARCH,
+    IPC_METHOD_CLARIFICATIONS_LIST, IPC_METHOD_CONTEXT_BROWSE, IPC_METHOD_CONTEXT_LINK,
+    IPC_METHOD_CONTEXT_MANIFEST, IPC_METHOD_CONTEXT_RETRIEVE, IPC_METHOD_CONTEXT_UNLINK,
+    IPC_METHOD_CRON_CREATE, IPC_METHOD_CRON_DELETE, IPC_METHOD_CRON_LIST, IPC_METHOD_CRON_RUN_NOW,
+    IPC_METHOD_CRON_UPDATE, IPC_METHOD_EXPORT_SESSION, IPC_METHOD_GOAL_CREATE,
+    IPC_METHOD_GOALS_LIST, IPC_METHOD_HUB_LIST, IPC_METHOD_JOBS_DELETE, IPC_METHOD_JOBS_INPUT,
+    IPC_METHOD_JOBS_LIST, IPC_METHOD_JOBS_PRUNE, IPC_METHOD_JOBS_READ, IPC_METHOD_JOBS_RESTART,
+    IPC_METHOD_JOBS_START, IPC_METHOD_JOBS_STOP, IPC_METHOD_JOBS_UPDATE, IPC_METHOD_JOBS_WAIT,
+    IPC_METHOD_LOGS_QUERY, IPC_METHOD_LSP_STATUS, IPC_METHOD_MCP_SERVERS_LIST,
+    IPC_METHOD_MEMORY_ADD, IPC_METHOD_MEMORY_CONSOLIDATE, IPC_METHOD_MEMORY_SEARCH,
     IPC_METHOD_ORCHESTRATOR_TRIAGE, IPC_METHOD_SESSION_APPROVE_PLAN, IPC_METHOD_SESSION_BACKGROUND,
     IPC_METHOD_SESSION_STEER, IPC_METHOD_SESSIONS_LIST, IPC_METHOD_SKILL_APPROVE,
     IPC_METHOD_SKILLS_LIST, IPC_METHOD_STATUS, IPC_METHOD_TASKS_DAG_LIST, JOB_DEFAULT_LIST_LIMIT,
     JOB_DEFAULT_READ_BYTES, JOB_DEFAULT_WAIT_SECS, LSP_SERVER_REGISTRY, LogFilter,
-    MCP_PROTOCOL_VERSION, MCP_SERVER_NAME, MCP_SERVER_VERSION, PermissionMode, RewindMode,
-    RewindRequest, SecretVault, TaskKind, ZenkoConfig, new_id,
+    MCP_PROTOCOL_VERSION, MCP_SERVER_NAME, MCP_SERVER_VERSION, MEMORY_KINDS, PermissionMode,
+    RewindMode, RewindRequest, SecretVault, TaskKind, ZenkoConfig, new_id,
 };
-use zenko_memory::{SnapshotManager, SqliteStore};
+use zenko_memory::{
+    SnapshotManager, SqliteStore, build_context_manifest, hierarchical_retrieve,
+    project_scope_for_workspace, resolve_context_uri,
+};
 use zenko_runtime::{AgentRuntime, TurnOptions};
 
 struct McpToolSpec {
@@ -87,14 +94,15 @@ const MCP_TOOLS: &[McpToolSpec] = &[
     },
     McpToolSpec {
         name: "zenko_memory_add",
-        description: "Persist a fact, lesson, or preference into Zenko's long-term SQLite FTS5 memory.",
+        description: "Persist a durable fact, project decision, troubleshooting case, lesson, or preference into Zenko's long-term SQLite FTS5 + TurboQuant memory.",
         schema_fn: || {
+            let kinds: Vec<&str> = MEMORY_KINDS.iter().map(|k| k.id).collect();
             json!({
                 "type": "object",
                 "properties": {
                     "title": { "type": "string" },
                     "content": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["fact", "preference", "lesson", "episode"] }
+                    "kind": { "type": "string", "enum": kinds }
                 },
                 "required": ["title", "content"]
             })
@@ -519,6 +527,94 @@ const MCP_TOOLS: &[McpToolSpec] = &[
             })
         },
     },
+    McpToolSpec {
+        name: "zenko_context_browse",
+        description: "Browse or read any unified `zenko://` context URI (including rename-proof `zenko://id/<stable_id>` aliases) at progressive zero-LLM L0/L1/L2 tiers.",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "uri": { "type": "string", "description": "Context URI (default `zenko://`)" },
+                    "tier": { "type": "string", "enum": ["l0", "l1", "l2"], "description": "Progressive tier (`l0` abstract, `l1` overview default, `l2` full)" }
+                }
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_context_retrieve",
+        description: "Run best-first hierarchical cross-store retrieval across `zenko://` (memories, skills, brain, wiki, research, OKF, sessions) with parent-to-child score propagation, 1-hop relation boosts, and an observable trajectory.",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "scope": { "type": "string", "description": "Optional `zenko://...` starting scope (default `zenko://`)" },
+                    "mode": { "type": "string", "enum": ["quick", "deep"] },
+                    "limit": { "type": "integer" }
+                },
+                "required": ["query"]
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_context_manifest",
+        description: "Build a token-budgeted broad orientation manifest across `zenko://` packed greedily by value-per-token (salience, freshness, relation centrality, optional focus).",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string", "description": "Optional `zenko://...` scope (default `zenko://`)" },
+                    "focus": { "type": "string", "description": "Optional topic focus to prioritize matching items" },
+                    "max_tokens": { "type": "integer", "description": format!("Token budget (default {CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS})") }
+                }
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_context_link",
+        description: "Create or update a typed cross-store relation edge between two `zenko://` URIs (automatically mints permanent `zenko://id/<id>` stable IDs).",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "from_uri": { "type": "string" },
+                    "to_uri": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["derived_from", "implements", "cites", "supersedes", "contradicts", "applies_to", "related_to"] },
+                    "reason": { "type": "string" },
+                    "weight": { "type": "number" }
+                },
+                "required": ["from_uri", "to_uri"]
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_context_unlink",
+        description: "Remove a cross-store relation edge between two `zenko://` URIs.",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "from_uri": { "type": "string" },
+                    "to_uri": { "type": "string" },
+                    "kind": { "type": "string" }
+                },
+                "required": ["from_uri", "to_uri"]
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_memory_consolidate",
+        description: "Run deterministic zero-LLM in-place memory consolidation (Union-Find over SimHash64 + shingle Jaccard), archiving duplicates, repointing aliases, and linking Supersedes edges.",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string", "enum": ["current", "project", "global", "all"] },
+                    "dry_run": { "type": "boolean" }
+                }
+            })
+        },
+    },
 ];
 
 pub async fn run_mcp_stdio(config_path: PathBuf) -> Result<()> {
@@ -608,6 +704,101 @@ fn mcp_tools_list_payload() -> Value {
     json!({ "tools": tools })
 }
 
+fn mcp_resources_list_payload() -> Value {
+    let mut resources: Vec<Value> = ContextRoot::ALL
+        .iter()
+        .map(|root| {
+            json!({
+                "uri": format!("{CONTEXT_URI_SCHEME}{}", root.as_str()),
+                "name": format!("zenko://{}", root.as_str()),
+                "description": root.description(),
+                "mimeType": "text/markdown",
+            })
+        })
+        .collect();
+    for doc in ["USER.md", "MEMORY.md", zenko_core::PROJECT_MEMORY_DOC_NAME] {
+        resources.push(json!({
+            "uri": format!("{CONTEXT_URI_SCHEME}memories/docs/{doc}"),
+            "name": doc,
+            "description": format!("Curated Zenko memory document `{doc}`"),
+            "mimeType": "text/markdown",
+        }));
+    }
+    json!({ "resources": resources })
+}
+
+fn mcp_resource_templates_payload() -> Value {
+    json!({
+        "resourceTemplates": [
+            {
+                "uriTemplate": format!("{CONTEXT_URI_SCHEME}{{root}}/{{path}}"),
+                "name": "Zenko Unified Context Node",
+                "description": "Read any node across memories, skills, brain, wiki, research, knowledge, or sessions (append `?tier=l0|l1|l2` for progressive tier).",
+                "mimeType": "text/markdown",
+            },
+            {
+                "uriTemplate": format!("{CONTEXT_ID_PREFIX}{{stable_id}}"),
+                "name": "Zenko Permanent Stable Context ID",
+                "description": "Resolve a rename-proof stable context identifier (append `?tier=l0|l1|l2` for progressive tier).",
+                "mimeType": "text/markdown",
+            }
+        ]
+    })
+}
+
+fn split_resource_uri_and_tier(raw_uri: &str) -> (&str, ContextTier) {
+    match raw_uri.trim().split_once('?') {
+        Some((base, qs)) => {
+            let tier = qs
+                .split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .find(|(k, _)| k.trim().eq_ignore_ascii_case("tier"))
+                .and_then(|(_, v)| ContextTier::parse(v))
+                .unwrap_or(ContextTier::L1);
+            (base.trim(), tier)
+        }
+        None => (raw_uri.trim(), ContextTier::L1),
+    }
+}
+
+async fn read_mcp_context_resource(
+    cfg: &ZenkoConfig,
+    raw_uri: &str,
+) -> Result<Value> {
+    let (base_uri, tier) = split_resource_uri_and_tier(raw_uri);
+    let node_val = match ipc_call(
+        cfg,
+        IPC_METHOD_CONTEXT_BROWSE,
+        json!({ "uri": base_uri, "tier": tier.as_str() }),
+    )
+    .await
+    {
+        Ok(resp) => unwrap_ipc_result(resp)?,
+        Err(_) => {
+            let store = SqliteStore::open(&cfg.db_path())?;
+            let snaps = SnapshotManager::new(cfg.resolved_data_dir(), cfg.resolved_workspace_dir())
+                .with_hub_dir(cfg.resolved_hub_dir());
+            let node = resolve_context_uri(&store, &snaps, &cfg.skills, base_uri, tier)?;
+            serde_json::to_value(node)?
+        }
+    };
+    let uri = node_val
+        .get("uri")
+        .and_then(Value::as_str)
+        .unwrap_or(base_uri);
+    let text = node_val
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    Ok(json!({
+        "contents": [{
+            "uri": uri,
+            "mimeType": "text/markdown",
+            "text": text,
+        }]
+    }))
+}
+
 async fn dispatch_mcp_request(
     config_path: &Path,
     cfg: &ZenkoConfig,
@@ -621,7 +812,10 @@ async fn dispatch_mcp_request(
             id,
             json!({
                 "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": { "tools": {} },
+                "capabilities": {
+                    "tools": {},
+                    "resources": {}
+                },
                 "serverInfo": {
                     "name": MCP_SERVER_NAME,
                     "version": MCP_SERVER_VERSION,
@@ -629,6 +823,15 @@ async fn dispatch_mcp_request(
             }),
         ),
         "ping" => jsonrpc_ok(id, json!({})),
+        "resources/list" => jsonrpc_ok(id, mcp_resources_list_payload()),
+        "resources/templates/list" => jsonrpc_ok(id, mcp_resource_templates_payload()),
+        "resources/read" => {
+            let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+            match read_mcp_context_resource(cfg, uri).await {
+                Ok(payload) => jsonrpc_ok(id, payload),
+                Err(e) => jsonrpc_error(id, -32002, &e.to_string()),
+            }
+        }
         "tools/list" => jsonrpc_ok(id, mcp_tools_list_payload()),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -1317,6 +1520,226 @@ async fn execute_mcp_tool(
             )?;
             Ok(serde_json::to_value(rep)?)
         }
+        "zenko_context_browse" => {
+            let uri = args
+                .get("uri")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(CONTEXT_URI_SCHEME);
+            let tier = args
+                .get("tier")
+                .and_then(Value::as_str)
+                .and_then(ContextTier::parse)
+                .unwrap_or(ContextTier::L1);
+            match ipc_call(
+                cfg,
+                IPC_METHOD_CONTEXT_BROWSE,
+                json!({ "uri": uri, "tier": tier.as_str() }),
+            )
+            .await
+            {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(&cfg.db_path())?;
+                    let snaps = SnapshotManager::new(
+                        cfg.resolved_data_dir(),
+                        cfg.resolved_workspace_dir(),
+                    )
+                    .with_hub_dir(cfg.resolved_hub_dir());
+                    let node = resolve_context_uri(&store, &snaps, &cfg.skills, uri, tier)?;
+                    Ok(serde_json::to_value(node)?)
+                }
+            }
+        }
+        "zenko_context_retrieve" => {
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("missing `query`"))?;
+            let scope = args
+                .get("scope")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(CONTEXT_URI_SCHEME);
+            let mode = args
+                .get("mode")
+                .and_then(Value::as_str)
+                .map(ContextRetrieveMode::parse)
+                .unwrap_or(ContextRetrieveMode::Quick);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(CONTEXT_RETRIEVE_DEFAULT_LIMIT as u64) as usize;
+            match ipc_call(
+                cfg,
+                IPC_METHOD_CONTEXT_RETRIEVE,
+                json!({ "query": query, "scope": scope, "mode": mode.as_str(), "limit": limit }),
+            )
+            .await
+            {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(&cfg.db_path())?;
+                    let snaps = SnapshotManager::new(
+                        cfg.resolved_data_dir(),
+                        cfg.resolved_workspace_dir(),
+                    )
+                    .with_hub_dir(cfg.resolved_hub_dir());
+                    let res = hierarchical_retrieve(
+                        &store,
+                        &snaps,
+                        &cfg.skills,
+                        query,
+                        scope,
+                        mode,
+                        limit,
+                    )?;
+                    Ok(serde_json::to_value(res)?)
+                }
+            }
+        }
+        "zenko_context_manifest" => {
+            let scope = args
+                .get("scope")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(CONTEXT_URI_SCHEME);
+            let focus = args.get("focus").and_then(Value::as_str);
+            let max_tokens = args
+                .get("max_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS as u64)
+                as usize;
+            match ipc_call(
+                cfg,
+                IPC_METHOD_CONTEXT_MANIFEST,
+                json!({ "scope": scope, "focus": focus, "max_tokens": max_tokens }),
+            )
+            .await
+            {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(&cfg.db_path())?;
+                    let snaps = SnapshotManager::new(
+                        cfg.resolved_data_dir(),
+                        cfg.resolved_workspace_dir(),
+                    )
+                    .with_hub_dir(cfg.resolved_hub_dir());
+                    let manifest = build_context_manifest(
+                        &store,
+                        &snaps,
+                        &cfg.skills,
+                        scope,
+                        focus,
+                        max_tokens,
+                    )?;
+                    Ok(serde_json::to_value(manifest)?)
+                }
+            }
+        }
+        "zenko_context_link" => {
+            let from_uri = args
+                .get("from_uri")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("missing `from_uri`"))?;
+            let to_uri = args
+                .get("to_uri")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("missing `to_uri`"))?;
+            let kind = args
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(ContextRelationKind::parse)
+                .unwrap_or(ContextRelationKind::RelatedTo);
+            let reason = args.get("reason").and_then(Value::as_str).unwrap_or("");
+            let weight = args.get("weight").and_then(Value::as_f64);
+            match ipc_call(
+                cfg,
+                IPC_METHOD_CONTEXT_LINK,
+                json!({
+                    "from_uri": from_uri,
+                    "to_uri": to_uri,
+                    "kind": kind.as_str(),
+                    "reason": reason,
+                    "weight": weight,
+                }),
+            )
+            .await
+            {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(&cfg.db_path())?;
+                    let rel = store.upsert_context_relation(from_uri, to_uri, kind, reason, weight)?;
+                    Ok(serde_json::to_value(rel)?)
+                }
+            }
+        }
+        "zenko_context_unlink" => {
+            let from_uri = args
+                .get("from_uri")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("missing `from_uri`"))?;
+            let to_uri = args
+                .get("to_uri")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("missing `to_uri`"))?;
+            let kind = args
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(ContextRelationKind::parse);
+            match ipc_call(
+                cfg,
+                IPC_METHOD_CONTEXT_UNLINK,
+                json!({
+                    "from_uri": from_uri,
+                    "to_uri": to_uri,
+                    "kind": kind.map(|k| k.as_str()),
+                }),
+            )
+            .await
+            {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(&cfg.db_path())?;
+                    let removed = store.delete_context_relation(from_uri, to_uri, kind)?;
+                    Ok(json!({ "removed": removed }))
+                }
+            }
+        }
+        "zenko_memory_consolidate" => {
+            let scope = args.get("scope").and_then(Value::as_str);
+            let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+            match ipc_call(
+                cfg,
+                IPC_METHOD_MEMORY_CONSOLIDATE,
+                json!({ "scope": scope, "dry_run": dry_run }),
+            )
+            .await
+            {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(&cfg.db_path())?;
+                    let proj = project_scope_for_workspace(&cfg.resolved_workspace_dir());
+                    let (scope_opt, include_global) = match scope
+                        .unwrap_or("current")
+                        .trim()
+                        .to_ascii_lowercase()
+                        .as_str()
+                    {
+                        "global" => (None, false),
+                        "project" => (Some(proj.as_str()), false),
+                        "all" => (None, true),
+                        _ => (Some(proj.as_str()), true),
+                    };
+                    let report =
+                        store.consolidate_memories_in_place(scope_opt, include_global, dry_run)?;
+                    Ok(serde_json::to_value(report)?)
+                }
+            }
+        }
         other => anyhow::bail!("unknown MCP tool: {other}"),
     }
 }
@@ -1366,9 +1789,83 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "zenko_goals_list"));
         assert!(tools.iter().any(|t| t["name"] == "zenko_goal_create"));
         assert!(tools.iter().any(|t| t["name"] == "zenko_export_session"));
+        assert!(tools.iter().any(|t| t["name"] == "zenko_context_browse"));
+        assert!(tools.iter().any(|t| t["name"] == "zenko_context_retrieve"));
+        assert!(tools.iter().any(|t| t["name"] == "zenko_context_manifest"));
+        assert!(tools.iter().any(|t| t["name"] == "zenko_context_link"));
+        assert!(tools.iter().any(|t| t["name"] == "zenko_context_unlink"));
+        assert!(tools.iter().any(|t| t["name"] == "zenko_memory_consolidate"));
+        assert!(init["result"]["capabilities"]["resources"].is_object());
+
+        let res_list =
+            dispatch_mcp_request(&cfg_path, &cfg, &mut rt, json!(4), "resources/list", json!({}))
+                .await;
+        let res_items = res_list["result"]["resources"]
+            .as_array()
+            .expect("resources array");
+        assert!(res_items.iter().any(|r| r["uri"] == "zenko://skills"));
+        assert!(res_items.iter().any(|r| r["uri"] == "zenko://memories"));
+
+        let res_tpl = dispatch_mcp_request(
+            &cfg_path,
+            &cfg,
+            &mut rt,
+            json!(5),
+            "resources/templates/list",
+            json!({}),
+        )
+        .await;
+        let templates = res_tpl["result"]["resourceTemplates"]
+            .as_array()
+            .expect("templates array");
+        assert!(templates
+            .iter()
+            .any(|t| t["uriTemplate"] == "zenko://id/{stable_id}"));
+
+        let mut isolated_cfg = ZenkoConfig::default();
+        isolated_cfg.general.data_dir = dir.join("data").display().to_string();
+        isolated_cfg.general.hub_dir = dir.join("hub").display().to_string();
+        isolated_cfg.general.workspace_dir = dir.join("ws").display().to_string();
+        std::fs::create_dir_all(dir.join("data")).expect("mkdir data");
+        std::fs::create_dir_all(dir.join("ws")).expect("mkdir ws");
+        let read_res = dispatch_mcp_request(
+            &cfg_path,
+            &isolated_cfg,
+            &mut rt,
+            json!(6),
+            "resources/read",
+            json!({ "uri": "zenko://skills/frontend-taste?tier=l0" }),
+        )
+        .await;
+        assert!(read_res.get("error").is_none(), "read_res={read_res}");
+        assert_eq!(
+            read_res["result"]["contents"][0]["uri"],
+            json!("zenko://skills/frontend-taste")
+        );
+
+        let manifest_call = dispatch_mcp_request(
+            &cfg_path,
+            &isolated_cfg,
+            &mut rt,
+            json!(7),
+            "tools/call",
+            json!({
+                "name": "zenko_context_manifest",
+                "arguments": { "scope": "zenko://skills", "max_tokens": 400 }
+            }),
+        )
+        .await;
+        assert_eq!(manifest_call["result"]["isError"], json!(false));
+        assert!(
+            manifest_call["result"]["structuredContent"]["included_count"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        );
 
         let ping = dispatch_mcp_request(&cfg_path, &cfg, &mut rt, json!(3), "ping", json!({})).await;
         assert_eq!(ping["id"], json!(3));
         assert!(ping.get("error").is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

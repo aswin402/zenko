@@ -19,6 +19,7 @@ import {
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import type {
+  ContextManifest,
   ContextNodeView,
   ContextRetrieveMode,
   ContextTier,
@@ -139,6 +140,7 @@ export function MemoryView({
   const [ctxMode, setCtxMode] = useState<ContextRetrieveMode>('quick')
   const [ctxLoading, setCtxLoading] = useState(false)
   const [ctxResult, setCtxResult] = useState<HierarchicalRetrievalResult | null>(null)
+  const [ctxManifest, setCtxManifest] = useState<ContextManifest | null>(null)
   const [ctxNode, setCtxNode] = useState<ContextNodeView | null>(null)
   const [ctxTier, setCtxTier] = useState<ContextTier>('l1')
   const [showLinkForm, setShowLinkForm] = useState(false)
@@ -224,12 +226,29 @@ export function MemoryView({
     }
   }
 
+  const loadContextManifest = async (scope = ctxScope, focus = ctxQuery) => {
+    setCtxLoading(true)
+    try {
+      const params = new URLSearchParams({ scope, max_tokens: '1200' })
+      if (focus.trim()) params.set('focus', focus.trim())
+      const manifest = await api<ContextManifest>(`/api/context/manifest?${params.toString()}`)
+      setCtxManifest(manifest)
+      setCtxResult(null)
+      setCtxNode(null)
+    } catch (e: any) {
+      toast(e?.message || 'Failed to build context manifest', 'error')
+    } finally {
+      setCtxLoading(false)
+    }
+  }
+
   const browseContextUri = async (uri = ctxScope, tier: ContextTier = ctxTier) => {
     setCtxLoading(true)
     try {
       const params = new URLSearchParams({ uri, tier })
       const node = await api<ContextNodeView>(`/api/context/browse?${params.toString()}`)
       setCtxNode(node)
+      setCtxManifest(null)
       setCtxTier(tier)
     } catch (e: any) {
       toast(e?.message || `Failed to browse ${uri}`, 'error')
@@ -249,6 +268,7 @@ export function MemoryView({
       const params = new URLSearchParams({ q: q.trim(), scope, mode, limit: '8' })
       const res = await api<HierarchicalRetrievalResult>(`/api/context/retrieve?${params.toString()}`)
       setCtxResult(res)
+      setCtxManifest(null)
       setCtxNode(null)
     } catch (e: any) {
       toast(e?.message || 'Hierarchical retrieval failed', 'error')
@@ -482,7 +502,62 @@ export function MemoryView({
             >
               Browse
             </button>
+            <button
+              type="button"
+              disabled={ctxLoading}
+              className="z-btn z-btn-ghost z-btn-sm"
+              title="Pack highest value-density entries within a 1,200-token orientation budget"
+              onClick={() => void loadContextManifest(ctxScope, ctxQuery)}
+            >
+              Manifest
+            </button>
           </div>
+
+          {ctxManifest && (
+            <div className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
+                <span>
+                  Manifest · {ctxManifest.scope_uri} · {ctxManifest.included_count}/{ctxManifest.total_candidates} packed · ~{ctxManifest.used_tokens}/{ctxManifest.max_tokens} tok
+                </span>
+                <button
+                  type="button"
+                  className="text-[var(--muted)] hover:text-[var(--fg)]"
+                  onClick={() => setCtxManifest(null)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+              {ctxManifest.entries.length === 0 ? (
+                <p className="text-[12px] text-[var(--muted)]">No entries available in this scope.</p>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {ctxManifest.entries.map((e) => (
+                    <button
+                      key={e.uri}
+                      type="button"
+                      onClick={() => void browseContextUri(e.uri, 'l1')}
+                      className="flex flex-col gap-0.5 rounded border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 text-left transition-colors hover:border-[var(--accent)]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                        <span className="text-[var(--fg)]">
+                          {e.uri}
+                          {e.stable_id && (
+                            <span className="ml-1.5 text-[10px] text-[var(--muted)]">
+                              id:{e.stable_id}
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-[10.5px] text-[var(--muted)]">
+                          ~{e.est_tokens} tok{e.relation_degree > 0 ? ` · ${e.relation_degree} links` : ''}
+                        </span>
+                      </div>
+                      <p className="line-clamp-1 text-[12px] text-[var(--muted)]">{e.summary_l0}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {ctxResult && (
             <div className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-2.5">
@@ -544,8 +619,21 @@ export function MemoryView({
           {ctxNode && (
             <div className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2 font-mono text-[11.5px]">
+                <div className="flex min-w-0 flex-wrap items-center gap-2 font-mono text-[11.5px]">
                   <span className="truncate text-[var(--fg)]">{ctxNode.uri}</span>
+                  {ctxNode.stable_id && (
+                    <button
+                      type="button"
+                      title={`Permanent rename-proof URI: zenko://id/${ctxNode.stable_id} (click to copy)`}
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(`zenko://id/${ctxNode.stable_id}`)
+                        toast(`Copied zenko://id/${ctxNode.stable_id}`, 'info')
+                      }}
+                      className="rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] text-[var(--muted)] hover:border-[var(--accent)] hover:text-[var(--fg)]"
+                    >
+                      id:{ctxNode.stable_id}
+                    </button>
+                  )}
                   <span className="text-[var(--muted)]">~{ctxNode.token_estimate} tok</span>
                 </div>
                 <div className="flex items-center gap-1">

@@ -26,14 +26,15 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::time::Instant;
 use zenko_core::{
-    BrainScope, CONTEXT_RELATION_MAX_PER_URI, CONTEXT_RETRIEVE_ALPHA,
-    CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_RETRIEVE_MAX_LIMIT,
+    BrainScope, CONTEXT_ID_PREFIX, CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS,
+    CONTEXT_MANIFEST_MAX_ENTRIES, CONTEXT_MANIFEST_MAX_TOKENS_CAP, CONTEXT_RELATION_MAX_PER_URI,
+    CONTEXT_RETRIEVE_ALPHA, CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_RETRIEVE_MAX_LIMIT,
     CONTEXT_RETRIEVE_MAX_VISITED_SCOPES, CONTEXT_RETRIEVE_MIN_SCORE,
-    CONTEXT_RETRIEVE_RELATION_BOOST, CONTEXT_URI_SCHEME, ContextChildEntry, ContextNodeView,
-    ContextRelation, ContextRetrieveMode, ContextRoot, ContextTier, HierarchicalRetrievalResult,
-    MemoryEntry, MemoryKind, PROJECT_MEMORY_DOC_NAME, Result, RetrievalTrajectoryStep,
-    RetrievedContextHit, SessionSearchFilter, SkillStatus, SkillsConfig, TURBOQUANT_MIN_COSINE,
-    ZenkoError, compact_preview,
+    CONTEXT_RETRIEVE_RELATION_BOOST, CONTEXT_URI_SCHEME, ContextChildEntry, ContextManifest,
+    ContextManifestEntry, ContextNodeView, ContextRelation, ContextRetrieveMode, ContextRoot,
+    ContextTier, HierarchicalRetrievalResult, MemoryEntry, MemoryKind, PROJECT_MEMORY_DOC_NAME,
+    Result, RetrievalTrajectoryStep, RetrievedContextHit, SessionSearchFilter, SkillStatus,
+    SkillsConfig, TURBOQUANT_MIN_COSINE, ZenkoError, compact_preview,
 };
 
 const CURATED_MEMORY_DOCS: &[&str] = &[
@@ -314,11 +315,13 @@ fn build_node_view(
     let relations = store
         .list_context_relations_for_uri(&uri, CONTEXT_RELATION_MAX_PER_URI)
         .unwrap_or_default();
+    let stable_id = store.find_stable_id_for_uri(&uri).ok().flatten();
     let summary_l0 = synthesize_l0_abstract(&title, raw_markdown, children.len());
     let body = render_context_tier(&title, raw_markdown, tier, &children, &relations);
     let token_estimate = estimate_tokens(&body);
     ContextNodeView {
         uri,
+        stable_id,
         title,
         root,
         is_dir,
@@ -422,7 +425,8 @@ fn count_root_entries(
     }
 }
 
-/// Resolves any `zenko://` URI (root, store directory, or leaf item) at the requested L0/L1/L2 tier.
+/// Resolves any `zenko://` URI (root, store directory, leaf item, `zenko://id/<stable_id>`,
+/// or renamed/superseded alias) at the requested L0/L1/L2 tier.
 pub fn resolve_context_uri(
     store: &SqliteStore,
     snapshots: &SnapshotManager,
@@ -430,7 +434,19 @@ pub fn resolve_context_uri(
     raw_uri: &str,
     tier: ContextTier,
 ) -> Result<ContextNodeView> {
-    let (root_opt, subpath) = parse_context_uri(raw_uri)?;
+    let resolved_raw = store
+        .resolve_context_alias(raw_uri)
+        .unwrap_or_else(|_| raw_uri.trim().to_string());
+    if resolved_raw
+        .get(..CONTEXT_ID_PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(CONTEXT_ID_PREFIX))
+    {
+        return Err(ZenkoError::NotFound(format!(
+            "stable context id `{}` is not registered in context_aliases",
+            raw_uri.trim()
+        )));
+    }
+    let (root_opt, subpath) = parse_context_uri(&resolved_raw)?;
     let ws = snapshots.workspace_dir();
     let hub = snapshots.hub_dir();
 
@@ -1607,6 +1623,346 @@ pub fn hierarchical_retrieve(
     })
 }
 
+// ─── Token-Budgeted Greedy Value-Per-Token Context Manifest Packer ──────────────
+
+struct RawManifestCandidate {
+    uri: String,
+    root: ContextRoot,
+    title: String,
+    summary_l0: String,
+    base_value: f64,
+    focus_haystack: String,
+}
+
+/// Builds a token-budgeted structural briefing manifest across `scope_uri` (`zenko://` or any
+/// store subtree) using deterministic greedy value-per-token knapsack packing:
+/// `value = base_salience * freshness * (1 + ln(1 + relation_degree)) * focus_boost`,
+/// ranked descending by `value / est_tokens`. Zero LLM calls, zero regex.
+pub fn build_context_manifest(
+    store: &SqliteStore,
+    snapshots: &SnapshotManager,
+    skills_cfg: &SkillsConfig,
+    scope_uri: &str,
+    focus: Option<&str>,
+    max_tokens: usize,
+) -> Result<ContextManifest> {
+    let normalized_scope = match scope_uri.trim().is_empty() {
+        true => CONTEXT_URI_SCHEME.to_string(),
+        false => store
+            .resolve_context_alias(scope_uri)
+            .unwrap_or_else(|_| scope_uri.trim().to_string()),
+    };
+    let (start_root, start_subpath) = parse_context_uri(&normalized_scope)?;
+    let budget = match max_tokens {
+        0 => CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS,
+        n => n.clamp(120, CONTEXT_MANIFEST_MAX_TOKENS_CAP),
+    };
+    let focus_clean = focus
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let q_terms: BTreeSet<String> = focus_clean
+        .as_deref()
+        .map(|f| {
+            tokenize_terms(f)
+                .into_iter()
+                .filter(|t| !is_stopword(t))
+                .collect()
+        })
+        .unwrap_or_default();
+    let tq_codec = TurboQuantCodec::default_memory_codec();
+    let tq_query = focus_clean
+        .as_deref()
+        .map(|f| tq_codec.prepare_text_query(f));
+
+    let ws = snapshots.workspace_dir();
+    let hub = snapshots.hub_dir();
+    let proj_scope = project_scope_for_workspace(&ws);
+    let now = chrono::Utc::now();
+    let sub_lower = start_subpath.to_ascii_lowercase();
+
+    let roots: Vec<ContextRoot> = match start_root {
+        Some(r) => vec![r],
+        None => ContextRoot::ALL.to_vec(),
+    };
+
+    let mut raw_candidates: Vec<RawManifestCandidate> = Vec::new();
+
+    for root in roots {
+        match root {
+            ContextRoot::Memories => {
+                let (proj_opt, include_global) = match sub_lower.as_str() {
+                    "project" => (Some(proj_scope.as_str()), false),
+                    "global" => (None, false),
+                    _ => (Some(proj_scope.as_str()), true),
+                };
+                for m in store
+                    .list_memories_scoped(proj_opt, include_global, false, 64)
+                    .unwrap_or_default()
+                {
+                    if sub_lower == "cases"
+                        && MemoryKind::from_str_loose(&m.kind) != MemoryKind::Case
+                    {
+                        continue;
+                    }
+                    let age_days = (now - m.updated_at.unwrap_or(m.created_at))
+                        .num_hours()
+                        .max(0) as f64
+                        / 24.0;
+                    let kind = MemoryKind::from_str_loose(&m.kind);
+                    let decay = (-age_days / kind.half_life_days().max(7.0)).exp().clamp(0.25, 1.0);
+                    let case_bonus = match kind {
+                        MemoryKind::Case | MemoryKind::Feedback => 1.25,
+                        _ => 1.0,
+                    };
+                    let summary = synthesize_l0_abstract(&m.title, &m.content, 0);
+                    raw_candidates.push(RawManifestCandidate {
+                        uri: memory_uri(&m.id),
+                        root: ContextRoot::Memories,
+                        title: format!("[{}] {}", m.kind, m.title),
+                        focus_haystack: format!("{} {} {}", m.kind, m.title, summary),
+                        summary_l0: summary,
+                        base_value: m.salience.clamp(0.3, 3.0) * decay * case_bonus,
+                    });
+                }
+            }
+            ContextRoot::Skills => {
+                for sk in snapshots
+                    .list_skills_with_config(skills_cfg)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|s| s.enabled && s.status == SkillStatus::Active)
+                {
+                    if !sub_lower.is_empty() && !sk.slug.to_ascii_lowercase().starts_with(&sub_lower)
+                    {
+                        continue;
+                    }
+                    let summary = match sk.description.trim().is_empty() {
+                        true => synthesize_l0_abstract(&sk.name, &sk.content, sk.subfiles.len()),
+                        false => synthesize_l0_abstract(&sk.name, &sk.description, sk.subfiles.len()),
+                    };
+                    raw_candidates.push(RawManifestCandidate {
+                        uri: skill_uri(&sk.slug, None),
+                        root: ContextRoot::Skills,
+                        title: sk.name.clone(),
+                        focus_haystack: format!(
+                            "{} {} {} {}",
+                            sk.slug,
+                            sk.name,
+                            summary,
+                            sk.triggers.join(" ")
+                        ),
+                        summary_l0: summary,
+                        base_value: 1.05,
+                    });
+                }
+            }
+            ContextRoot::Brain | ContextRoot::Wiki => {
+                let bscope = match root {
+                    ContextRoot::Brain => BrainScope::Workspace,
+                    _ => BrainScope::Hub,
+                };
+                let enabled = match bscope {
+                    BrainScope::Workspace => has_project_brain(&ws),
+                    BrainScope::Hub => has_hub_wiki(&hub),
+                };
+                if enabled {
+                    for p in list_brain_pages_scoped(&ws, &hub, bscope, None, None) {
+                        if !sub_lower.is_empty()
+                            && !p.id.to_ascii_lowercase().starts_with(&sub_lower)
+                        {
+                            continue;
+                        }
+                        let summary = synthesize_l0_abstract(&p.title, &p.truth_preview, 0);
+                        let trust_w = p.trust_tier.rank_weight() * p.freshness.rank_weight();
+                        raw_candidates.push(RawManifestCandidate {
+                            uri: brain_uri(bscope, &p.id),
+                            root,
+                            title: format!("{} [{}]", p.title, p.category.as_str()),
+                            focus_haystack: format!(
+                                "{} {} {} {}",
+                                p.id,
+                                p.title,
+                                p.tags.join(" "),
+                                summary
+                            ),
+                            summary_l0: summary,
+                            base_value: (1.30 * trust_w).clamp(0.4, 2.2),
+                        });
+                    }
+                }
+            }
+            ContextRoot::Research => {
+                for t in store
+                    .list_research_topics(false, false, None, None, 40)
+                    .unwrap_or_default()
+                {
+                    if !sub_lower.is_empty() && !t.slug.to_ascii_lowercase().starts_with(&sub_lower)
+                    {
+                        continue;
+                    }
+                    let summary = synthesize_l0_abstract(&t.title, &t.summary, t.source_count);
+                    let pin_w = match t.pinned {
+                        true => 1.35,
+                        false => 1.0,
+                    };
+                    raw_candidates.push(RawManifestCandidate {
+                        uri: research_uri(&t.slug),
+                        root: ContextRoot::Research,
+                        title: format!("{} [{}]", t.title, t.freshness_state.as_str()),
+                        focus_haystack: format!(
+                            "{} {} {} {}",
+                            t.slug,
+                            t.title,
+                            t.tags.join(" "),
+                            summary
+                        ),
+                        summary_l0: summary,
+                        base_value: (t.value_score.max(0.5) * t.freshness_score.max(0.35) * pin_w)
+                            .clamp(0.4, 2.5),
+                    });
+                }
+            }
+            ContextRoot::Knowledge => {
+                for c in scan_okf_catalog(&ws) {
+                    if !sub_lower.is_empty() && !c.id.to_ascii_lowercase().starts_with(&sub_lower) {
+                        continue;
+                    }
+                    let preview = match c.summary.trim().is_empty() {
+                        true => c.body.as_str(),
+                        false => c.summary.as_str(),
+                    };
+                    let summary = synthesize_l0_abstract(&c.title, preview, c.outbound_links.len());
+                    raw_candidates.push(RawManifestCandidate {
+                        uri: knowledge_uri(&c.id),
+                        root: ContextRoot::Knowledge,
+                        title: format!("{} [{}]", c.title, c.doc_type),
+                        focus_haystack: format!("{} {} {}", c.id, c.title, summary),
+                        summary_l0: summary,
+                        base_value: (1.20 * c.trust_tier.rank_weight() * c.freshness.rank_weight())
+                            .clamp(0.4, 2.2),
+                    });
+                }
+            }
+            ContextRoot::Sessions => {
+                for s in store.list_root_sessions(12).unwrap_or_default() {
+                    if !sub_lower.is_empty() && !s.id.eq_ignore_ascii_case(&sub_lower) {
+                        continue;
+                    }
+                    let summary = format!(
+                        "{} session ({} tok, updated {})",
+                        s.channel,
+                        s.total_tokens,
+                        s.updated_at.format("%Y-%m-%d")
+                    );
+                    raw_candidates.push(RawManifestCandidate {
+                        uri: session_uri(&s.id),
+                        root: ContextRoot::Sessions,
+                        title: s.title.clone(),
+                        focus_haystack: format!("{} {}", s.title, summary),
+                        summary_l0: summary,
+                        base_value: 0.70,
+                    });
+                }
+            }
+        }
+    }
+
+    let degrees = store.context_relation_degrees().unwrap_or_default();
+    let total_candidates = raw_candidates.len();
+    let mut scored: Vec<(ContextManifestEntry, String)> = Vec::with_capacity(total_candidates);
+
+    for cand in raw_candidates {
+        let deg = degrees
+            .get(&cand.uri.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0);
+        let centrality = 1.0 + (1.0 + deg as f64).ln();
+        let focus_boost = match (&tq_query, q_terms.is_empty()) {
+            (Some(tqq), false) => {
+                let sim = score_text_hybrid(&q_terms, &tq_codec, tqq, &cand.focus_haystack);
+                0.35 + 1.65 * sim
+            }
+            _ => 1.0,
+        };
+        let stable_id = store.find_stable_id_for_uri(&cand.uri).ok().flatten();
+        let id_tag = stable_id
+            .as_deref()
+            .map(|id| format!(" [id:{id}]"))
+            .unwrap_or_default();
+        let line = format!(
+            "- `{}`{id_tag} ({}): {}\n",
+            cand.uri,
+            compact_preview(&cand.title, 64),
+            compact_preview(&cand.summary_l0, 150)
+        );
+        let est_tokens = estimate_tokens(&line).max(1);
+        let density_score = (cand.base_value * centrality * focus_boost) / (est_tokens as f64);
+        scored.push((
+            ContextManifestEntry {
+                uri: cand.uri,
+                stable_id,
+                root: cand.root,
+                title: cand.title,
+                summary_l0: cand.summary_l0,
+                est_tokens,
+                relation_degree: deg,
+                density_score,
+            },
+            line,
+        ));
+    }
+
+    scored.sort_by(|a, b| {
+        b.0.density_score
+            .total_cmp(&a.0.density_score)
+            .then_with(|| a.0.uri.cmp(&b.0.uri))
+    });
+
+    let canonical_scope = format_context_uri(start_root, &start_subpath);
+    let focus_hdr = focus_clean
+        .as_deref()
+        .map(|f| format!(" | focus=\"{}\"", compact_preview(f, 48)))
+        .unwrap_or_default();
+    let mut rendered = format!(
+        "# Context Manifest (`{canonical_scope}`{focus_hdr} | budget={budget} tok)\n"
+    );
+    let mut used_tokens = estimate_tokens(&rendered);
+    let mut packed: Vec<ContextManifestEntry> = Vec::new();
+
+    for (entry, line) in scored {
+        if packed.len() >= CONTEXT_MANIFEST_MAX_ENTRIES {
+            break;
+        }
+        if used_tokens.saturating_add(entry.est_tokens) > budget && !packed.is_empty() {
+            continue;
+        }
+        used_tokens = used_tokens.saturating_add(entry.est_tokens);
+        rendered.push_str(&line);
+        packed.push(entry);
+    }
+
+    let included_count = packed.len();
+    let omitted_count = total_candidates.saturating_sub(included_count);
+    if omitted_count > 0 {
+        rendered.push_str(&format!(
+            "\n(+{omitted_count} lower-density item(s) omitted for token budget; narrow `scope` or raise `max_tokens`)\n"
+        ));
+    }
+
+    Ok(ContextManifest {
+        scope_uri: canonical_scope,
+        focus: focus_clean,
+        max_tokens: budget,
+        used_tokens,
+        total_candidates,
+        included_count,
+        omitted_count,
+        entries: packed,
+        rendered,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1749,6 +2105,86 @@ mod tests {
                 .any(|h| h.uri == research_uri(&topic.topic.slug) && h.relation_boost > 0.0),
             "1-hop cross-store relation should surface linked research dossier: {:?}",
             res.hits
+        );
+    }
+
+    #[test]
+    fn context_aliases_stable_ids_and_manifest_knapsack_work_deterministically() {
+        let (_dir, store, snapshots, cfg) = test_env();
+        let scope = project_scope_for_workspace(&snapshots.workspace_dir());
+
+        let m1 = store
+            .upsert_memory_dedup_with_secrets(
+                &scope,
+                "case",
+                "Rustls TLS cert fix",
+                "Symptom: missing root CA.\nVerified Fix: enable webpki-roots.",
+                1.6,
+                None,
+                None,
+                false,
+                &[],
+            )
+            .expect("m1");
+        let m2 = store
+            .upsert_memory_dedup_with_secrets(
+                &scope,
+                "case",
+                "Rustls TLS cert fix dup",
+                "Symptom: missing root CA.\nVerified Fix: enable webpki-roots.\nAlso skip OpenSSL.",
+                1.0,
+                None,
+                None,
+                false,
+                &[],
+            )
+            .expect("m2");
+
+        let old_uri = memory_uri(&m2.entry.id);
+        let old_sid = store
+            .ensure_stable_id_for_uri(&old_uri)
+            .expect("mint old stable id");
+
+        // Consolidate merges m2 into m1 AND repoints both old_uri and zenko://id/<old_sid> -> m1!
+        let cons = store
+            .consolidate_memories_in_place(Some(&scope), true, false)
+            .expect("consolidate");
+        assert_eq!(cons.clusters_found, 1);
+
+        let via_old_uri = resolve_context_uri(&store, &snapshots, &cfg, &old_uri, ContextTier::L1)
+            .expect("resolve superseded URI");
+        assert_eq!(via_old_uri.uri, memory_uri(&m1.entry.id));
+
+        let via_stable_id = resolve_context_uri(
+            &store,
+            &snapshots,
+            &cfg,
+            &format!("{CONTEXT_ID_PREFIX}{old_sid}"),
+            ContextTier::L1,
+        )
+        .expect("resolve stable id after consolidation");
+        assert_eq!(via_stable_id.uri, memory_uri(&m1.entry.id));
+        assert!(via_stable_id.stable_id.is_some());
+
+        // Manifest packs highest value-density entries strictly within token budget
+        let manifest = build_context_manifest(
+            &store,
+            &snapshots,
+            &cfg,
+            "zenko://",
+            Some("Rustls TLS webpki"),
+            160,
+        )
+        .expect("manifest");
+        assert!(manifest.included_count >= 1);
+        assert!(manifest.used_tokens <= 180);
+        assert!(
+            manifest
+                .entries
+                .iter()
+                .any(|e| e.uri == memory_uri(&m1.entry.id)),
+            "manifest should prioritize focused high-salience case: {:?}",
+            manifest.entries
         );
     }
 }

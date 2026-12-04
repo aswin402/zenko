@@ -1819,6 +1819,58 @@ impl AgentRuntime {
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
             }
+            IPC_METHOD_CONTEXT_MANIFEST => {
+                let scope = params
+                    .and_then(|p| p.get("scope").or_else(|| p.get("uri")))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(zenko_core::CONTEXT_URI_SCHEME);
+                let focus = params
+                    .and_then(|p| p.get("focus").or_else(|| p.get("query")))
+                    .and_then(Value::as_str);
+                let max_tokens = params
+                    .and_then(|p| p.get("max_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(zenko_core::CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS as u64)
+                    as usize;
+                match self.build_context_manifest(scope, focus, max_tokens) {
+                    Ok(manifest) => json!({"ok": true, "result": manifest}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_CONTEXT_ALIASES => {
+                let canonical = params
+                    .and_then(|p| p.get("canonical_uri").or_else(|| p.get("uri")))
+                    .and_then(Value::as_str);
+                let limit = params
+                    .and_then(|p| p.get("limit"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(zenko_core::CONTEXT_ALIAS_DEFAULT_LIMIT as u64)
+                    as usize;
+                match self.list_context_aliases(canonical, limit) {
+                    Ok(aliases) => json!({"ok": true, "result": {"aliases": aliases}}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_CONTEXT_ALIAS_UPSERT => {
+                let alias_uri = params
+                    .and_then(|p| p.get("alias_uri"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let canonical_uri = params
+                    .and_then(|p| p.get("canonical_uri"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let reason = params
+                    .and_then(|p| p.get("reason"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match self.upsert_context_alias(alias_uri, canonical_uri, reason) {
+                    Ok(alias) => json!({"ok": true, "result": alias}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
             IPC_METHOD_CONTEXT_RELATIONS => {
                 let uri = params.and_then(|p| p.get("uri")).and_then(Value::as_str);
                 let limit = params
