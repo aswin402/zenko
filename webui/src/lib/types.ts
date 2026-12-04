@@ -1766,6 +1766,7 @@ export interface WorkflowStage {
   skill_slug?: string | null
   allowed_tools?: string[]
   max_iterations?: number | null
+  model_tier?: 'fast' | 'lead' | 'plan' | 'advisor' | null
   on_fail_stage?: string | null
   max_retries?: number
 }
@@ -1779,6 +1780,8 @@ export interface WorkflowSpec {
   status: WorkflowStatus
   source: WorkflowSource
   author?: string
+  auto_checkpoint?: boolean
+  rollback_on_failure?: boolean
   stages: WorkflowStage[]
   updated_at?: string | null
 }
@@ -1814,6 +1817,8 @@ export interface WorkflowRunRecord {
   total_retries: number
   duration_ms: number
   stage_outcomes: WorkflowStageOutcome[]
+  checkpoint_id?: string | null
+  resumed_from_run_id?: string | null
   summary?: string | null
   created_at: string
 }

@@ -11,7 +11,7 @@ use zenko_core::{
     WORKFLOW_RUN_DEFAULT_LIMIT, WorkflowAction, WorkflowBridge, WorkflowSource, WorkflowSpec,
     WorkflowStage, WorkflowStatus, ZenkoError, compact_preview,
 };
-use zenko_memory::{render_workflow_markdown, validate_and_order_workflow};
+use zenko_memory::{render_workflow_markdown, validate_and_partition_workflow_waves};
 
 pub struct WorkflowTool {
     bridge: Arc<dyn WorkflowBridge>,
@@ -77,6 +77,8 @@ impl Tool for WorkflowTool {
                     "description": { "type": "string", "description": "Concise purpose & when to use this workflow (for `create`)" },
                     "triggers": { "type": "array", "items": { "type": "string" }, "description": "Trigger phrases for automatic orchestrator matching" },
                     "workspace_scope": { "type": "boolean", "description": "Save into repo `.zenko/workflows/` (true) vs global `~/.zenko/workflows/` (false, default)" },
+                    "auto_checkpoint": { "type": "boolean", "description": "Capture a Shadow-Git / ContentBlobs workspace checkpoint before executing mutating stages" },
+                    "rollback_on_failure": { "type": "boolean", "description": "Automatically restore the pre-run checkpoint if the workflow terminates with `failed`" },
                     "stages": {
                         "type": "array",
                         "description": "Typed DAG stage definitions (`deterministic`, `parallel_fan_out`, `agent_loop`, `verify_gate`)",
@@ -93,6 +95,7 @@ impl Tool for WorkflowTool {
                                 "skill_slug": { "type": "string" },
                                 "allowed_tools": { "type": "array", "items": { "type": "string" } },
                                 "max_iterations": { "type": "integer" },
+                                "model_tier": { "type": "string", "enum": ["fast", "lead", "plan", "advisor"] },
                                 "on_fail_stage": { "type": "string" },
                                 "max_retries": { "type": "integer" }
                             },
@@ -100,6 +103,7 @@ impl Tool for WorkflowTool {
                         }
                     },
                     "goal": { "type": "string", "description": "Task-specific objective passed into `agent_loop` stages (for `run`)" },
+                    "resume_run_id": { "type": "string", "description": "Optional prior failed run ID (`wfr_...`) to skip already-succeeded stages and resume from failure (for `run`)" },
                     "limit": { "type": "integer", "description": "Max run records to return (for `history`)" }
                 },
                 "required": ["action"]
@@ -171,19 +175,28 @@ impl Tool for WorkflowTool {
             }
             WorkflowAction::Validate => {
                 let spec = parse_workflow_spec_arg(&args, WorkflowStatus::Active)?;
-                let order = validate_and_order_workflow(&spec)?;
-                let ordered_ids: Vec<&str> =
-                    order.iter().map(|&i| spec.stages[i].id.as_str()).collect();
+                let waves = validate_and_partition_workflow_waves(&spec)?;
+                let wave_ids: Vec<Vec<&str>> = waves
+                    .iter()
+                    .map(|w| w.iter().map(|&i| spec.stages[i].id.as_str()).collect())
+                    .collect();
+                let ordered_ids: Vec<&str> = wave_ids.iter().flatten().copied().collect();
+                let wave_desc: Vec<String> = wave_ids
+                    .iter()
+                    .enumerate()
+                    .map(|(i, w)| format!("W{}: [{}]", i + 1, w.join(" || ")))
+                    .collect();
                 Ok(ToolOutput {
                     content: format!(
-                        "Workflow `{}` DAG is valid ({} stages). Topological order: {}",
+                        "Workflow `{}` DAG is valid ({} stages across {} wave(s)): {}",
                         spec.slug,
                         spec.stages.len(),
-                        ordered_ids.join(" -> ")
+                        waves.len(),
+                        wave_desc.join(" -> ")
                     ),
                     is_error: false,
                     diff: None,
-                    metadata: Some(json!({ "valid": true, "order": ordered_ids })),
+                    metadata: Some(json!({ "valid": true, "order": ordered_ids, "waves": wave_ids })),
                 })
             }
             WorkflowAction::Create => {
@@ -277,6 +290,11 @@ impl Tool for WorkflowTool {
                     .get("goal")
                     .or_else(|| args.get("prompt"))
                     .and_then(Value::as_str);
+                let resume_run_id = args
+                    .get("resume_run_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let run = self
                     .bridge
                     .run_workflow(
@@ -284,12 +302,24 @@ impl Tool for WorkflowTool {
                         goal,
                         Some(&ctx.session_id),
                         &ctx.workspace_dir,
+                        resume_run_id,
                         cancel,
                     )
                     .await?;
+                let cp_tag = run
+                    .checkpoint_id
+                    .as_deref()
+                    .map(|id| format!(" | cp={id}"))
+                    .unwrap_or_default();
+                let res_tag = run
+                    .resumed_from_run_id
+                    .as_deref()
+                    .map(|id| format!(" | resumed={id}"))
+                    .unwrap_or_default();
                 let mut out = format!(
-                    "Workflow `zenko://workflows/{}` finished [status={} | {}ms | retries={}]:\n",
+                    "Workflow `zenko://workflows/{}` finished [id={} | status={} | {}ms | retries={}{cp_tag}{res_tag}]:\n",
                     run.workflow_slug,
+                    run.id,
                     run.status.as_str(),
                     run.duration_ms,
                     run.total_retries
@@ -371,6 +401,14 @@ fn parse_workflow_spec_arg(args: &Value, default_status: WorkflowStatus) -> Resu
         status,
         source: WorkflowSource::Global,
         author: SkillAuthor::Agent,
+        auto_checkpoint: args
+            .get("auto_checkpoint")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        rollback_on_failure: args
+            .get("rollback_on_failure")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         stages,
         updated_at: None,
     })

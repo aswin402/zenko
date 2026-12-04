@@ -468,6 +468,40 @@ async fn dispatch_watcher_action(
                     .await;
             }
         }
+        WatcherActionKind::Workflow => {
+            if let Some(slug) = watcher
+                .workflow_slug
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let goal = match watcher.prompt.trim().is_empty() {
+                    true => format!(
+                        "Workspace watcher `{}` detected file changes: {}",
+                        watcher.id, preview_files
+                    ),
+                    false => watcher
+                        .prompt
+                        .replace("{files}", &preview_files)
+                        .replace("{watcher_id}", &watcher.id),
+                };
+                let rt = runtime.clone();
+                let slug_owned = slug.to_string();
+                let ws = scan_root.to_path_buf();
+                tokio::spawn(async move {
+                    let _ = rt
+                        .run_workflow(
+                            &slug_owned,
+                            Some(&goal),
+                            None,
+                            Some(&ws),
+                            None,
+                            CancellationToken::new(),
+                        )
+                        .await;
+                });
+            }
+        }
         WatcherActionKind::Prompt => {
             let cfg = runtime.config();
             let prompt = match watcher.prompt.trim().is_empty() {
@@ -664,6 +698,7 @@ mod tests {
             action: WatcherActionKind::Prompt,
             prompt: "check".into(),
             goal_loop_id: None,
+            workflow_slug: None,
             script_path: None,
             model: None,
             poll_interval_secs: 30,

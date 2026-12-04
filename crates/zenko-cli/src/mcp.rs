@@ -665,13 +665,14 @@ const MCP_TOOLS: &[McpToolSpec] = &[
     },
     McpToolSpec {
         name: "zenko_workflow_run",
-        description: "Execute a declarative multi-stage DAG Workflow (`zenko://workflows/<slug>`), running zero-token deterministic/fan-out stages, scoped `agent_loop` stages, and `verify_gate` repair loops.",
+        description: "Execute a declarative multi-stage DAG Workflow (`zenko://workflows/<slug>`) in wave-parallel topological order with optional Shadow-Git checkpointing and failed-stage resume.",
         schema_fn: || {
             json!({
                 "type": "object",
                 "properties": {
                     "slug": { "type": "string", "description": "Workflow slug to execute" },
-                    "goal": { "type": "string", "description": "Optional task objective passed to agent stages" }
+                    "goal": { "type": "string", "description": "Optional task objective passed to agent stages" },
+                    "resume_run_id": { "type": "string", "description": "Optional prior failed run ID (`wfr_...`) to skip already-succeeded stages" }
                 },
                 "required": ["slug"]
             })
@@ -1068,6 +1069,12 @@ async fn execute_mcp_tool(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(String::from);
+            let workflow_slug = args
+                .get("workflow_slug")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
             let kind = args.get("kind").and_then(Value::as_str).unwrap_or("cron");
             match ipc_call(
                 cfg,
@@ -1077,6 +1084,7 @@ async fn execute_mcp_tool(
                     "cron_expr": expr,
                     "prompt": prompt,
                     "script_path": script_path,
+                    "workflow_slug": workflow_slug,
                     "kind": kind
                 }),
             )
@@ -1095,6 +1103,7 @@ async fn execute_mcp_tool(
                         kind: CronKind::from_str_loose(kind),
                         prompt: prompt.to_string(),
                         script_path,
+                        workflow_slug,
                         target_channel: "mcp".into(),
                         target_chat_id: None,
                         target_thread_id: None,
@@ -1929,10 +1938,11 @@ async fn execute_mcp_tool(
                 .get("goal")
                 .or_else(|| args.get("prompt"))
                 .and_then(Value::as_str);
+            let resume_run_id = args.get("resume_run_id").and_then(Value::as_str);
             match ipc_call(
                 cfg,
                 IPC_METHOD_WORKFLOW_RUN,
-                json!({ "slug": slug, "goal": goal }),
+                json!({ "slug": slug, "goal": goal, "resume_run_id": resume_run_id }),
             )
             .await
             {
@@ -1945,6 +1955,7 @@ async fn execute_mcp_tool(
                             goal,
                             None,
                             None,
+                            resume_run_id,
                             tokio_util::sync::CancellationToken::new(),
                         )
                         .await?;

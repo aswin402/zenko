@@ -38,5 +38,5 @@ pub use turboquant::{
 pub use workflows::{
     approve_workflow, builtin_workflows, delete_workflow, get_workflow, list_workflows,
     match_relevant_workflows, render_workflow_markdown, sanitize_workflow_slug, save_workflow,
-    validate_and_order_workflow,
+    validate_and_order_workflow, validate_and_partition_workflow_waves,
 };

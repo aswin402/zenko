@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.106] - 2026-12-04
+
+Upgraded Zenko's **Declarative DAG Workflow Engine** with true wave-parallel execution, per-stage cognitive model tier routing, Shadow-Git checkpoints with optional auto-rollback, failed-stage resume, 24/7 automation triggers (Cron, Watchers, Webhooks), and Telegram draft workflow approvals.
+
+### Added
+- **Wave-Parallel Topological DAG Execution & Per-Stage Model Tiers (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-memory/src/workflows.rs`, `crates/zenko-runtime/src/workflows.rs`):**
+  - Added level-by-level Kahn wave partitioning (`validate_and_partition_workflow_waves`) so independent branches inside a DAG execute concurrently in bounded waves (`WORKFLOW_MAX_PARALLEL_WAVE_STAGES`) via `join_all`.
+  - Added per-stage `model_tier` (`fast` | `lead` | `plan` | `advisor`) resolved dynamically through `select_turn_model` (zero hardcoded model IDs), with tuned defaults on built-in & AWM-mined workflows.
+- **Shadow-Git Workspace Checkpoints, Auto-Rollback & Failed-Stage Resume (`crates/zenko-memory/src/sqlite/{mod,workflows}.rs`, `crates/zenko-runtime/src/workflows.rs`, `crates/zenko-tools/src/workflow_tool.rs`, `webui/src/components/views/WorkflowsPanel.tsx`):**
+  - Added `auto_checkpoint` and `rollback_on_failure` on `WorkflowSpec`, capturing a pre-run Shadow-Git/`ContentBlobs` checkpoint (`checkpoint_id`) and optionally rewinding mutated workspace files on failure.
+  - Added `resume_run_id` across `execute_workflow`, `workflow_tool`, IPC, REST (`/api/workflows/:slug/run`), MCP (`zenko_workflow_run`), and one-click WebUI **Resume** buttons on failed runs — skipping already-succeeded stages while preserving their upstream outputs.
+- **24/7 Automation Triggers & Telegram Draft Workflow Approvals (`crates/zenko-runtime/src/{runtime/loops,watchers}.rs`, `crates/zenko-webui/src/api/openai_webhooks.rs`, `crates/zenko-gateways/src/telegram.rs`):**
+  - Wired `CronKind::Workflow` (`workflow_slug` on `CronJob` + SQLite migration), `WatcherActionKind::Workflow` (`WorkspaceWatcherConfig`), and `WebhookRuleConfig::workflow_slug` so scheduled jobs, file changes, and signed webhooks can directly execute `zenko://workflows/<slug>`.
+  - Added `AgentEvent::WorkflowUpdated` and Telegram inline approval alerts (`TELEGRAM_CB_WORKFLOW_PREFIX`, owner-only callback verification, 64-byte ceiling guard) for AWM-mined and Dream-proposed draft workflows.
+
+### Fixed
+- **Nested `data_dir` Checkpoint Safety (`crates/zenko-runtime/src/checkpoint.rs`):** Excluded Zenko's canonical `data_dir` during workspace snapshot walks and checkpoint rewinds so shadow-git snapshots and rollbacks never disturb Zenko's own SQLite database or shadow-git objects when `data_dir` resides inside the active workspace.
+
 ## [0.1.105] - 2026-12-04
 
 Completed **Phase 3 of Zenko's 4-Pillar Self-Improving Architecture**: Zero-LLM Agent Workflow Memory (AWM) Trajectory Miner, 4-Target Dream Evolver (Memories/Cases + Skills + Declarative Workflows + Outcome Graph Hygiene), and the WebUI Workflows & Outcome Utility panel.

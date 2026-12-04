@@ -26,6 +26,8 @@ fn row_to_workflow_run(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkflowRunRec
         stage_outcomes,
         summary: r.get(9)?,
         created_at: parse_dt(&r.get::<_, String>(10)?),
+        checkpoint_id: r.get(11)?,
+        resumed_from_run_id: r.get(12)?,
     })
 }
 
@@ -39,8 +41,9 @@ impl SqliteStore {
             conn.execute(
                 "INSERT OR REPLACE INTO workflow_runs
                  (id, workflow_slug, session_id, workspace_dir, goal_override, status,
-                  total_retries, duration_ms, stage_outcomes_json, summary, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                  total_retries, duration_ms, stage_outcomes_json, summary, created_at,
+                  checkpoint_id, resumed_from_run_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     run.id,
                     run.workflow_slug,
@@ -53,9 +56,31 @@ impl SqliteStore {
                     stages_json,
                     run.summary,
                     created_str,
+                    run.checkpoint_id,
+                    run.resumed_from_run_id,
                 ],
             )?;
             Ok(())
+        })
+    }
+
+    /// Loads one persisted workflow run by ID (used for failed-stage resume).
+    pub fn get_workflow_run(&self, id: &str) -> Result<Option<WorkflowRunRecord>> {
+        let clean = id.trim();
+        if clean.is_empty() {
+            return Ok(None);
+        }
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT id, workflow_slug, session_id, workspace_dir, goal_override, status,
+                        total_retries, duration_ms, stage_outcomes_json, summary, created_at,
+                        checkpoint_id, resumed_from_run_id
+                 FROM workflow_runs
+                 WHERE id = ?1",
+                params![clean],
+                row_to_workflow_run,
+            )
+            .optional()
         })
     }
 
@@ -74,7 +99,8 @@ impl SqliteStore {
             Some(s) => {
                 let mut stmt = conn.prepare(
                     "SELECT id, workflow_slug, session_id, workspace_dir, goal_override, status,
-                            total_retries, duration_ms, stage_outcomes_json, summary, created_at
+                            total_retries, duration_ms, stage_outcomes_json, summary, created_at,
+                            checkpoint_id, resumed_from_run_id
                      FROM workflow_runs
                      WHERE workflow_slug = ?1
                      ORDER BY created_at DESC
@@ -89,7 +115,8 @@ impl SqliteStore {
             None => {
                 let mut stmt = conn.prepare(
                     "SELECT id, workflow_slug, session_id, workspace_dir, goal_override, status,
-                            total_retries, duration_ms, stage_outcomes_json, summary, created_at
+                            total_retries, duration_ms, stage_outcomes_json, summary, created_at,
+                            checkpoint_id, resumed_from_run_id
                      FROM workflow_runs
                      ORDER BY created_at DESC
                      LIMIT ?1",
@@ -359,6 +386,8 @@ mod tests {
                 duration_ms: 40,
                 output_excerpt: "clean".into(),
             }],
+            checkpoint_id: Some("cp_test_1".into()),
+            resumed_from_run_id: None,
             summary: Some("ok".into()),
             created_at: Utc::now(),
         };
@@ -367,10 +396,14 @@ mod tests {
             status: WorkflowRunStatus::Failed,
             total_retries: 2,
             duration_ms: 800,
+            resumed_from_run_id: Some(r1.id.clone()),
             ..r1.clone()
         };
         store.record_workflow_run(&r1).expect("r1");
         store.record_workflow_run(&r2).expect("r2");
+        let fetched = store.get_workflow_run(&r2.id).expect("get").expect("some");
+        assert_eq!(fetched.checkpoint_id.as_deref(), Some("cp_test_1"));
+        assert_eq!(fetched.resumed_from_run_id.as_deref(), Some(r1.id.as_str()));
 
         let listed = store
             .list_workflow_runs(Some("bugfix-verify-loop"), 10)

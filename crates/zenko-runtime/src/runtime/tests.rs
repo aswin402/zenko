@@ -2900,6 +2900,139 @@
             .expect("prune decayed edges");
         assert!(pruned_cnt >= 1);
 
+        // Verify v0.1.106 Next-Gen Workflow Engine: wave-parallel diamond DAG, failed-stage resume,
+        // Shadow-Git/ContentBlobs auto-checkpoint + rollback_on_failure, and CronKind::Workflow dispatch.
+        let diamond_create = wf_tool
+            .execute(
+                &tool_ctx,
+                json!({
+                    "action": "create",
+                    "slug": "diamond-resume-e2e",
+                    "name": "Diamond Resume E2E",
+                    "description": "Parallel wave diamond DAG with resume gate",
+                    "workspace_scope": true,
+                    "stages": [
+                        { "id": "root", "title": "Root", "kind": "deterministic", "command": ["echo", "root-ok"] },
+                        { "id": "branch_a", "title": "Branch A", "kind": "deterministic", "depends_on": ["root"], "command": ["echo", "branch-a-ok"] },
+                        { "id": "branch_b", "title": "Branch B", "kind": "deterministic", "depends_on": ["root"], "command": ["echo", "branch-b-ok"] },
+                        { "id": "gate", "title": "Ready Gate", "kind": "verify_gate", "depends_on": ["branch_a", "branch_b"], "command": ["test", "-f", "gate_ready.flag"] }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("create diamond workflow");
+        assert!(!diamond_create.is_error, "diamond_create err: {}", diamond_create.content);
+
+        let failed_run = rt
+            .run_workflow(
+                "diamond-resume-e2e",
+                Some("first attempt"),
+                Some(&sess.id),
+                Some(&dir),
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("failed run");
+        assert_eq!(failed_run.status, zenko_core::WorkflowRunStatus::Failed);
+        assert_eq!(failed_run.stage_outcomes.len(), 4);
+        assert!(failed_run.stage_outcomes[0].succeeded);
+        assert!(failed_run.stage_outcomes[1].succeeded);
+        assert!(failed_run.stage_outcomes[2].succeeded);
+        assert!(!failed_run.stage_outcomes[3].succeeded);
+
+        std::fs::write(dir.join("gate_ready.flag"), "ready\n").expect("write gate_ready");
+        let resumed_run = rt
+            .run_workflow(
+                "diamond-resume-e2e",
+                None,
+                Some(&sess.id),
+                Some(&dir),
+                Some(&failed_run.id),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("resumed run");
+        assert_eq!(resumed_run.status, zenko_core::WorkflowRunStatus::Succeeded);
+        assert_eq!(
+            resumed_run.resumed_from_run_id.as_deref(),
+            Some(failed_run.id.as_str())
+        );
+        assert_eq!(resumed_run.goal_override.as_deref(), Some("first attempt"));
+        assert_eq!(resumed_run.stage_outcomes[0].attempts, 0);
+        assert_eq!(resumed_run.stage_outcomes[1].attempts, 0);
+        assert_eq!(resumed_run.stage_outcomes[2].attempts, 0);
+        assert_eq!(resumed_run.stage_outcomes[3].attempts, 1);
+        assert!(resumed_run.stage_outcomes[3].succeeded);
+
+        // Verify auto_checkpoint + rollback_on_failure restores mutated workspace file
+        let guard_file = dir.join("rollback_guard.txt");
+        std::fs::write(&guard_file, "clean-v1\n").expect("write guard file");
+        let rb_create = wf_tool
+            .execute(
+                &tool_ctx,
+                json!({
+                    "action": "create",
+                    "slug": "rollback-e2e",
+                    "name": "Rollback E2E",
+                    "description": "Verifies pre-run checkpoint and auto-rollback on failure",
+                    "workspace_scope": true,
+                    "auto_checkpoint": true,
+                    "rollback_on_failure": true,
+                    "stages": [
+                        { "id": "mutate", "title": "Mutate File", "kind": "deterministic", "command": ["sh", "-c", "printf 'corrupted' > rollback_guard.txt"] },
+                        { "id": "fail_gate", "title": "Failing Gate", "kind": "verify_gate", "depends_on": ["mutate"], "command": ["test", "-f", "never_created.flag"] }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("create rollback workflow");
+        assert!(!rb_create.is_error, "rb_create err: {}", rb_create.content);
+
+        let rb_run = rt
+            .run_workflow(
+                "rollback-e2e",
+                None,
+                Some(&sess.id),
+                Some(&dir),
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("rollback run");
+        assert_eq!(rb_run.status, zenko_core::WorkflowRunStatus::Failed);
+        assert!(rb_run.checkpoint_id.is_some(), "expected checkpoint_id on auto_checkpoint run");
+        assert_eq!(
+            std::fs::read_to_string(&guard_file).expect("read guard after rollback"),
+            "clean-v1\n",
+            "rollback_on_failure must restore workspace file to pre-run checkpoint (summary={:?}, outcomes={:?})",
+            rb_run.summary,
+            rb_run.stage_outcomes
+        );
+
+        // Verify CronKind::Workflow dispatch
+        let wf_cron = CronJob {
+            id: new_id(),
+            name: "Nightly Echo DAG".into(),
+            cron_expr: "0 3 * * *".into(),
+            kind: CronKind::Workflow,
+            prompt: "nightly run".into(),
+            script_path: None,
+            workflow_slug: Some("e2e-echo-dag".into()),
+            target_channel: "webui".into(),
+            target_chat_id: None,
+            target_thread_id: None,
+            enabled: true,
+            next_run_at: None,
+            last_run_at: None,
+            last_status: None,
+        };
+        let cron_dispatch = rt.dispatch_cron_job(&wf_cron).await.expect("dispatch workflow cron");
+        assert_eq!(cron_dispatch["mode"], json!("workflow"));
+        assert_eq!(cron_dispatch["workflow_slug"], json!("e2e-echo-dag"));
+
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -158,6 +158,72 @@ impl AgentRuntime {
                     "task": task,
                 }))
             }
+            CronKind::Workflow => {
+                let slug = job
+                    .workflow_slug
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool(format!(
+                            "workflow cron job `{}` is missing `workflow_slug`",
+                            job.name
+                        ))
+                    })?
+                    .to_string();
+                let goal = (!job.prompt.trim().is_empty()).then(|| job.prompt.clone());
+                let cron_entry = zenko_core::emit_hono_line(
+                    zenko_core::LogDirection::Work,
+                    zenko_core::LogChannel::Cron,
+                    &format!("{} ({}) -> zenko://workflows/{slug}", job.name, job.cron_expr),
+                    Some(("workflow", zenko_core::LogStatusTone::Info)),
+                    Some("firing"),
+                )
+                .with_payload(json!({
+                    "job_id": job.id,
+                    "job_name": job.name,
+                    "cron_expr": job.cron_expr,
+                    "workflow_slug": slug,
+                }));
+                self.logs.push(cron_entry);
+
+                let rt = self.clone();
+                let slug_bg = slug.clone();
+                let job_id = job.id.clone();
+                let job_name = job.name.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = rt
+                        .run_workflow(
+                            &slug_bg,
+                            goal.as_deref(),
+                            None,
+                            None,
+                            None,
+                            CancellationToken::new(),
+                        )
+                        .await
+                    {
+                        warn!(workflow = %slug_bg, error = %e, "scheduled workflow cron run failed");
+                        let err_entry = zenko_core::emit_hono_line(
+                            zenko_core::LogDirection::Err,
+                            zenko_core::LogChannel::Cron,
+                            &format!("{job_name} -> {slug_bg} · {e}"),
+                            Some(("err", zenko_core::LogStatusTone::Err)),
+                            None,
+                        )
+                        .with_payload(json!({
+                            "job_id": job_id,
+                            "workflow_slug": slug_bg,
+                            "error": e.to_string(),
+                        }));
+                        rt.logs.push(err_entry);
+                    }
+                });
+                Ok(json!({
+                    "mode": "workflow",
+                    "workflow_slug": slug,
+                }))
+            }
             CronKind::Cron | CronKind::Heartbeat => {
                 let session = self.store.find_or_create_channel_session(
                     &job.target_channel,
@@ -463,9 +529,15 @@ impl AgentRuntime {
         let mut out = Vec::new();
         for rule in &cfg.webhooks.rules {
             let snap = self.trigger_limiter.snapshot(&format!("webhook:{}", rule.id));
-            let target = match rule.goal_loop_id.as_deref().filter(|s| !s.trim().is_empty()) {
-                Some(gid) => format!("goal:{gid}"),
-                None => format!(
+            let target = match (
+                rule.workflow_slug
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty()),
+                rule.goal_loop_id.as_deref().filter(|s| !s.trim().is_empty()),
+            ) {
+                (Some(slug), _) => format!("workflow:{slug}"),
+                (None, Some(gid)) => format!("goal:{gid}"),
+                (None, None) => format!(
                     "session:{}",
                     rule.session_key.as_deref().unwrap_or(rule.source.as_str())
                 ),
@@ -499,6 +571,9 @@ impl AgentRuntime {
                 }
                 zenko_core::WatcherActionKind::Script => {
                     format!("script:{}", w.script_path.as_deref().unwrap_or("-"))
+                }
+                zenko_core::WatcherActionKind::Workflow => {
+                    format!("workflow:{}", w.workflow_slug.as_deref().unwrap_or("-"))
                 }
                 zenko_core::WatcherActionKind::Prompt => format!("watcher:{}", w.id),
             };

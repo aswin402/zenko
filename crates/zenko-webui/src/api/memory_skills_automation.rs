@@ -869,6 +869,7 @@ pub struct CreateCronReq {
     #[serde(default)]
     prompt: String,
     script_path: Option<String>,
+    workflow_slug: Option<String>,
     target_channel: Option<String>,
 }
 
@@ -893,10 +894,23 @@ pub async fn api_create_cron(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from);
+    let workflow_slug = req
+        .workflow_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
     if kind == CronKind::Script && script_path.is_none() {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"error": "script_path is required for script cron jobs"})),
+        )
+            .into_response();
+    }
+    if kind == CronKind::Workflow && workflow_slug.is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "workflow_slug is required for workflow cron jobs"})),
         )
             .into_response();
     }
@@ -908,6 +922,7 @@ pub async fn api_create_cron(
         kind,
         prompt: req.prompt,
         script_path,
+        workflow_slug,
         target_channel: req.target_channel.unwrap_or_else(|| "webui".into()),
         target_chat_id: None,
         target_thread_id: None,
@@ -936,6 +951,7 @@ pub struct UpdateCronReq {
     kind: Option<String>,
     prompt: Option<String>,
     script_path: Option<String>,
+    workflow_slug: Option<String>,
     enabled: Option<bool>,
 }
 
@@ -978,6 +994,13 @@ pub async fn api_update_cron(
     if let Some(sp) = req.script_path {
         let trimmed = sp.trim();
         job.script_path = match trimmed.is_empty() {
+            true => None,
+            false => Some(trimmed.to_string()),
+        };
+    }
+    if let Some(wf) = req.workflow_slug {
+        let trimmed = wf.trim();
+        job.workflow_slug = match trimmed.is_empty() {
             true => None,
             false => Some(trimmed.to_string()),
         };
@@ -1463,6 +1486,7 @@ pub async fn api_delete_workflow(
 pub struct RunWorkflowReq {
     goal: Option<String>,
     session_id: Option<String>,
+    resume_run_id: Option<String>,
 }
 
 pub async fn api_run_workflow(
@@ -1477,6 +1501,7 @@ pub async fn api_run_workflow(
             req.goal.as_deref(),
             req.session_id.as_deref(),
             None,
+            req.resume_run_id.as_deref(),
             tokio_util::sync::CancellationToken::new(),
         )
         .await

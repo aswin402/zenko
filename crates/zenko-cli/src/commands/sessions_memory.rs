@@ -624,6 +624,7 @@ pub async fn run_cron_add(
                 kind: kind_enum,
                 prompt: prompt_str.to_string(),
                 script_path: script_path.map(String::from),
+                workflow_slug: None,
                 target_channel: "cli".into(),
                 target_chat_id: None,
                 target_thread_id: None,

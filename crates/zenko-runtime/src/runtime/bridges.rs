@@ -894,11 +894,19 @@ impl zenko_core::WorkflowBridge for RuntimeWorkflowBridge {
         goal_override: Option<&str>,
         session_id: Option<&str>,
         workspace_dir: &Path,
+        resume_run_id: Option<&str>,
         cancel: CancellationToken,
     ) -> Result<zenko_core::WorkflowRunRecord> {
         let rt = self.upgrade()?;
-        rt.run_workflow(slug, goal_override, session_id, Some(workspace_dir), cancel)
-            .await
+        rt.run_workflow(
+            slug,
+            goal_override,
+            session_id,
+            Some(workspace_dir),
+            resume_run_id,
+            cancel,
+        )
+        .await
     }
 }
 

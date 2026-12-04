@@ -11,13 +11,13 @@
 
 use crate::algorithms::{filter_query_terms, sanitize_memory_text_with_secrets};
 use chrono::Utc;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use zenko_core::{
-    Result, SKILL_SLUG_MAX_CHARS, SkillAuthor, WORKFLOW_MAX_STAGE_RETRIES, WORKFLOW_MAX_STAGES,
-    WORKFLOWS_DIR_NAME, WorkflowSource, WorkflowSpec, WorkflowStage, WorkflowStageKind,
-    WorkflowStatus, WorkflowTelemetry, ZenkoError, compact_preview, new_stable_context_id,
-    write_owner_only_atomic,
+    ModelRoutingRole, Result, SKILL_SLUG_MAX_CHARS, SkillAuthor, WORKFLOW_MAX_STAGE_RETRIES,
+    WORKFLOW_MAX_STAGES, WORKFLOWS_DIR_NAME, WorkflowSource, WorkflowSpec, WorkflowStage,
+    WorkflowStageKind, WorkflowStatus, WorkflowTelemetry, ZenkoError, compact_preview,
+    new_stable_context_id, write_owner_only_atomic,
 };
 
 /// Sanitizes a workflow slug into strict kebab-case (`[a-z0-9_-]`, zero path traversal).
@@ -55,10 +55,11 @@ pub fn sanitize_workflow_slug(raw: &str) -> Result<String> {
     Ok(clean)
 }
 
-/// Validates a `WorkflowSpec` and computes a deterministic Kahn topological execution order
-/// (indices into `spec.stages`). Rejects empty DAGs, duplicate stage IDs, unknown dependencies,
-/// invalid `on_fail_stage` targets, missing stage payloads, and dependency cycles.
-pub fn validate_and_order_workflow(spec: &WorkflowSpec) -> Result<Vec<usize>> {
+/// Validates a `WorkflowSpec` and partitions its DAG into deterministic topological execution waves
+/// (`Vec<Vec<usize>>` where every stage inside a wave has zero mutual dependencies and can execute
+/// concurrently). Rejects empty DAGs, duplicate stage IDs, unknown dependencies, invalid
+/// `on_fail_stage` targets, missing stage payloads, and dependency cycles.
+pub fn validate_and_partition_workflow_waves(spec: &WorkflowSpec) -> Result<Vec<Vec<usize>>> {
     let _ = sanitize_workflow_slug(&spec.slug)?;
     if spec.name.trim().is_empty() {
         return Err(ZenkoError::Tool("workflow requires a non-empty `name`".into()));
@@ -160,29 +161,43 @@ pub fn validate_and_order_workflow(spec: &WorkflowSpec) -> Result<Vec<usize>> {
         }
     }
 
-    let mut queue: VecDeque<usize> = VecDeque::new();
-    for (idx, &deg) in in_degree.iter().enumerate() {
-        if deg == 0 {
-            queue.push_back(idx);
-        }
-    }
-    let mut order: Vec<usize> = Vec::with_capacity(n);
-    while let Some(u) = queue.pop_front() {
-        order.push(u);
-        for &v in &adj[u] {
-            in_degree[v] = in_degree[v].saturating_sub(1);
-            if in_degree[v] == 0 {
-                queue.push_back(v);
+    let mut frontier: Vec<usize> = in_degree
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &deg)| (deg == 0).then_some(idx))
+        .collect();
+    let mut waves: Vec<Vec<usize>> = Vec::new();
+    let mut visited: usize = 0;
+
+    while !frontier.is_empty() {
+        frontier.sort_unstable();
+        visited += frontier.len();
+        let mut next_frontier: Vec<usize> = Vec::new();
+        for &u in &frontier {
+            for &v in &adj[u] {
+                in_degree[v] = in_degree[v].saturating_sub(1);
+                if in_degree[v] == 0 {
+                    next_frontier.push(v);
+                }
             }
         }
+        waves.push(frontier);
+        frontier = next_frontier;
     }
-    if order.len() != n {
+
+    if visited != n {
         return Err(ZenkoError::Tool(format!(
             "workflow `{}` stage dependency graph contains a cycle",
             spec.slug
         )));
     }
-    Ok(order)
+    Ok(waves)
+}
+
+/// Validates a `WorkflowSpec` and returns a flattened deterministic Kahn topological execution order.
+pub fn validate_and_order_workflow(spec: &WorkflowSpec) -> Result<Vec<usize>> {
+    validate_and_partition_workflow_waves(spec)
+        .map(|waves| waves.into_iter().flatten().collect())
 }
 
 /// Compiled-in native Zenko starter workflows (0ms startup, overridable in `~/.zenko/workflows/`
@@ -205,6 +220,8 @@ pub fn builtin_workflows() -> Vec<WorkflowSpec> {
             status: WorkflowStatus::Active,
             source: WorkflowSource::Builtin,
             author: SkillAuthor::Builtin,
+            auto_checkpoint: true,
+            rollback_on_failure: false,
             stages: vec![
                 WorkflowStage {
                     id: "recon".into(),
@@ -220,6 +237,7 @@ pub fn builtin_workflows() -> Vec<WorkflowSpec> {
                     skill_slug: None,
                     allowed_tools: Vec::new(),
                     max_iterations: None,
+                    model_tier: None,
                     on_fail_stage: None,
                     max_retries: 0,
                 },
@@ -240,6 +258,7 @@ pub fn builtin_workflows() -> Vec<WorkflowSpec> {
                         "shell_exec".into(),
                     ],
                     max_iterations: Some(10),
+                    model_tier: Some(ModelRoutingRole::Lead),
                     on_fail_stage: None,
                     max_retries: 0,
                 },
@@ -254,6 +273,7 @@ pub fn builtin_workflows() -> Vec<WorkflowSpec> {
                     skill_slug: None,
                     allowed_tools: Vec::new(),
                     max_iterations: None,
+                    model_tier: None,
                     on_fail_stage: Some("fix".into()),
                     max_retries: 2,
                 },
@@ -275,6 +295,8 @@ pub fn builtin_workflows() -> Vec<WorkflowSpec> {
             status: WorkflowStatus::Active,
             source: WorkflowSource::Builtin,
             author: SkillAuthor::Builtin,
+            auto_checkpoint: false,
+            rollback_on_failure: false,
             stages: vec![
                 WorkflowStage {
                     id: "snapshot".into(),
@@ -290,6 +312,7 @@ pub fn builtin_workflows() -> Vec<WorkflowSpec> {
                     skill_slug: None,
                     allowed_tools: Vec::new(),
                     max_iterations: None,
+                    model_tier: None,
                     on_fail_stage: None,
                     max_retries: 0,
                 },
@@ -308,6 +331,7 @@ pub fn builtin_workflows() -> Vec<WorkflowSpec> {
                         "git_tool".into(),
                     ],
                     max_iterations: Some(6),
+                    model_tier: Some(ModelRoutingRole::Advisor),
                     on_fail_stage: None,
                     max_retries: 0,
                 },
@@ -329,6 +353,8 @@ pub fn builtin_workflows() -> Vec<WorkflowSpec> {
             status: WorkflowStatus::Active,
             source: WorkflowSource::Builtin,
             author: SkillAuthor::Builtin,
+            auto_checkpoint: false,
+            rollback_on_failure: false,
             stages: vec![
                 WorkflowStage {
                     id: "gather".into(),
@@ -346,6 +372,7 @@ pub fn builtin_workflows() -> Vec<WorkflowSpec> {
                         "research_vault".into(),
                     ],
                     max_iterations: Some(8),
+                    model_tier: Some(ModelRoutingRole::Fast),
                     on_fail_stage: None,
                     max_retries: 0,
                 },
@@ -360,6 +387,7 @@ pub fn builtin_workflows() -> Vec<WorkflowSpec> {
                     skill_slug: None,
                     allowed_tools: vec!["research_vault".into(), "memory_tool".into()],
                     max_iterations: Some(4),
+                    model_tier: Some(ModelRoutingRole::Lead),
                     on_fail_stage: None,
                     max_retries: 0,
                 },
@@ -380,6 +408,8 @@ pub fn builtin_workflows() -> Vec<WorkflowSpec> {
             status: WorkflowStatus::Active,
             source: WorkflowSource::Builtin,
             author: SkillAuthor::Builtin,
+            auto_checkpoint: false,
+            rollback_on_failure: false,
             stages: vec![
                 WorkflowStage {
                     id: "git_preflight".into(),
@@ -395,6 +425,7 @@ pub fn builtin_workflows() -> Vec<WorkflowSpec> {
                     skill_slug: None,
                     allowed_tools: Vec::new(),
                     max_iterations: None,
+                    model_tier: None,
                     on_fail_stage: None,
                     max_retries: 0,
                 },
@@ -409,6 +440,7 @@ pub fn builtin_workflows() -> Vec<WorkflowSpec> {
                     skill_slug: None,
                     allowed_tools: Vec::new(),
                     max_iterations: None,
+                    model_tier: None,
                     on_fail_stage: None,
                     max_retries: 0,
                 },
@@ -598,6 +630,12 @@ pub fn render_workflow_markdown(
     if !spec.triggers.is_empty() {
         out.push_str(&format!("- **Triggers:** {}\n", spec.triggers.join(", ")));
     }
+    if spec.auto_checkpoint || spec.rollback_on_failure {
+        out.push_str(&format!(
+            "- **Safety:** auto_checkpoint={} | rollback_on_failure={}\n",
+            spec.auto_checkpoint, spec.rollback_on_failure
+        ));
+    }
     if let Some(tel) = telemetry
         && tel.total_runs > 0
     {
@@ -610,45 +648,56 @@ pub fn render_workflow_markdown(
         ));
     }
     out.push_str("\n## Stage DAG\n");
-    let order = validate_and_order_workflow(spec)
-        .unwrap_or_else(|_| (0..spec.stages.len()).collect());
-    for (step_num, idx) in order.into_iter().enumerate() {
-        let st = &spec.stages[idx];
-        let deps = match st.depends_on.is_empty() {
-            true => "root".to_string(),
-            false => format!("after {}", st.depends_on.join(", ")),
+    let waves = validate_and_partition_workflow_waves(spec)
+        .unwrap_or_else(|_| vec![(0..spec.stages.len()).collect()]);
+    let mut step_num = 0usize;
+    for (wave_idx, wave) in waves.into_iter().enumerate() {
+        let wave_tag = match wave.len() > 1 {
+            true => format!("Wave {} (parallel x{})", wave_idx + 1, wave.len()),
+            false => format!("Wave {}", wave_idx + 1),
         };
-        out.push_str(&format!(
-            "{}. **{}** (`{}` · `{}` · {deps})\n",
-            step_num + 1,
-            st.title,
-            st.id,
-            st.kind.as_str()
-        ));
-        match st.kind {
-            WorkflowStageKind::Deterministic | WorkflowStageKind::VerifyGate => {
-                out.push_str(&format!("   - Command: `{}`\n", st.command.join(" ")));
-                if let Some(ref repair) = st.on_fail_stage {
-                    out.push_str(&format!(
-                        "   - On Failure: route back to `{repair}` (max {} retries)\n",
-                        st.max_retries
-                    ));
+        for idx in wave {
+            step_num += 1;
+            let st = &spec.stages[idx];
+            let deps = match st.depends_on.is_empty() {
+                true => "root".to_string(),
+                false => format!("after {}", st.depends_on.join(", ")),
+            };
+            let tier_tag = st
+                .model_tier
+                .map(|t| format!(" · tier={}", t.as_str()))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "{step_num}. **{}** (`{}` · `{}`{tier_tag} · {wave_tag} · {deps})\n",
+                st.title,
+                st.id,
+                st.kind.as_str()
+            ));
+            match st.kind {
+                WorkflowStageKind::Deterministic | WorkflowStageKind::VerifyGate => {
+                    out.push_str(&format!("   - Command: `{}`\n", st.command.join(" ")));
+                    if let Some(ref repair) = st.on_fail_stage {
+                        out.push_str(&format!(
+                            "   - On Failure: route back to `{repair}` (max {} retries)\n",
+                            st.max_retries
+                        ));
+                    }
                 }
-            }
-            WorkflowStageKind::ParallelFanOut => {
-                for cmd in &st.parallel_commands {
-                    out.push_str(&format!("   - Parallel: `{}`\n", cmd.join(" ")));
+                WorkflowStageKind::ParallelFanOut => {
+                    for cmd in &st.parallel_commands {
+                        out.push_str(&format!("   - Parallel: `{}`\n", cmd.join(" ")));
+                    }
                 }
-            }
-            WorkflowStageKind::AgentLoop => {
-                if let Some(ref sk) = st.skill_slug {
-                    out.push_str(&format!("   - Skill: `zenko://skills/{sk}`\n"));
-                }
-                if !st.allowed_tools.is_empty() {
-                    out.push_str(&format!("   - Scoped Tools: {}\n", st.allowed_tools.join(", ")));
-                }
-                if let Some(ref p) = st.prompt {
-                    out.push_str(&format!("   - Goal: {}\n", compact_preview(p, 220)));
+                WorkflowStageKind::AgentLoop => {
+                    if let Some(ref sk) = st.skill_slug {
+                        out.push_str(&format!("   - Skill: `zenko://skills/{sk}`\n"));
+                    }
+                    if !st.allowed_tools.is_empty() {
+                        out.push_str(&format!("   - Scoped Tools: {}\n", st.allowed_tools.join(", ")));
+                    }
+                    if let Some(ref p) = st.prompt {
+                        out.push_str(&format!("   - Goal: {}\n", compact_preview(p, 220)));
+                    }
                 }
             }
         }
@@ -738,6 +787,8 @@ mod tests {
             status: WorkflowStatus::Active,
             source: WorkflowSource::Workspace,
             author: SkillAuthor::User,
+            auto_checkpoint: false,
+            rollback_on_failure: false,
             stages: vec![
                 WorkflowStage {
                     id: "a".into(),
@@ -750,6 +801,7 @@ mod tests {
                     skill_slug: None,
                     allowed_tools: Vec::new(),
                     max_iterations: None,
+                    model_tier: None,
                     on_fail_stage: None,
                     max_retries: 0,
                 },
@@ -764,6 +816,7 @@ mod tests {
                     skill_slug: None,
                     allowed_tools: Vec::new(),
                     max_iterations: None,
+                    model_tier: None,
                     on_fail_stage: None,
                     max_retries: 0,
                 },
@@ -771,6 +824,85 @@ mod tests {
             updated_at: None,
         };
         assert!(validate_and_order_workflow(&cyclic).is_err());
+
+        // Diamond DAG partitions into parallel Wave 2 `[branch_a, branch_b]`
+        let diamond = WorkflowSpec {
+            slug: "diamond-waves".into(),
+            stable_id: None,
+            name: "Diamond".into(),
+            description: "Parallel branches".into(),
+            triggers: Vec::new(),
+            status: WorkflowStatus::Active,
+            source: WorkflowSource::Workspace,
+            author: SkillAuthor::User,
+            auto_checkpoint: false,
+            rollback_on_failure: false,
+            stages: vec![
+                WorkflowStage {
+                    id: "root".into(),
+                    title: "Root".into(),
+                    kind: WorkflowStageKind::Deterministic,
+                    depends_on: Vec::new(),
+                    command: vec!["git".into(), "status".into()],
+                    parallel_commands: Vec::new(),
+                    prompt: None,
+                    skill_slug: None,
+                    allowed_tools: Vec::new(),
+                    max_iterations: None,
+                    model_tier: None,
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+                WorkflowStage {
+                    id: "branch_a".into(),
+                    title: "Branch A".into(),
+                    kind: WorkflowStageKind::Deterministic,
+                    depends_on: vec!["root".into()],
+                    command: vec!["git".into(), "status".into()],
+                    parallel_commands: Vec::new(),
+                    prompt: None,
+                    skill_slug: None,
+                    allowed_tools: Vec::new(),
+                    max_iterations: None,
+                    model_tier: None,
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+                WorkflowStage {
+                    id: "branch_b".into(),
+                    title: "Branch B".into(),
+                    kind: WorkflowStageKind::Deterministic,
+                    depends_on: vec!["root".into()],
+                    command: vec!["git".into(), "diff".into(), "--stat".into()],
+                    parallel_commands: Vec::new(),
+                    prompt: None,
+                    skill_slug: None,
+                    allowed_tools: Vec::new(),
+                    max_iterations: None,
+                    model_tier: None,
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+                WorkflowStage {
+                    id: "join".into(),
+                    title: "Join".into(),
+                    kind: WorkflowStageKind::Deterministic,
+                    depends_on: vec!["branch_a".into(), "branch_b".into()],
+                    command: vec!["git".into(), "diff".into(), "--check".into()],
+                    parallel_commands: Vec::new(),
+                    prompt: None,
+                    skill_slug: None,
+                    allowed_tools: Vec::new(),
+                    max_iterations: None,
+                    model_tier: None,
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+            ],
+            updated_at: None,
+        };
+        let waves = validate_and_partition_workflow_waves(&diamond).expect("diamond waves");
+        assert_eq!(waves, vec![vec![0], vec![1, 2], vec![3]]);
     }
 
     #[test]
@@ -790,6 +922,8 @@ mod tests {
             status: WorkflowStatus::Draft,
             source: WorkflowSource::Workspace,
             author: SkillAuthor::Dream,
+            auto_checkpoint: true,
+            rollback_on_failure: false,
             stages: vec![WorkflowStage {
                 id: "check".into(),
                 title: "Check".into(),
@@ -801,6 +935,7 @@ mod tests {
                 skill_slug: None,
                 allowed_tools: Vec::new(),
                 max_iterations: None,
+                model_tier: None,
                 on_fail_stage: None,
                 max_retries: 0,
             }],

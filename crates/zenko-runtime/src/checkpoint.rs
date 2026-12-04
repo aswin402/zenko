@@ -355,6 +355,8 @@ impl CheckpointManager {
             };
 
             // 3. Apply exact byte-for-byte restore while blocking symlink leaf & ancestor escapes
+            //    and never modifying Zenko's own `data_dir` if nested inside `ws_dir`.
+            let excluded_data_dir = canonical_workspace_key(&self.data_dir);
             for rel in target_paths {
                 if manual_set.contains(&rel) {
                     preserved_manual_edits.push(rel);
@@ -363,6 +365,9 @@ impl CheckpointManager {
                 let Some(abs_path) = join_safe_rel_path(&ws_dir, &rel) else {
                     continue;
                 };
+                if abs_path == excluded_data_dir || abs_path.starts_with(&excluded_data_dir) {
+                    continue;
+                }
                 if has_symlink_component(&ws_dir, &rel).await {
                     skipped_symlinks += 1;
                     continue;
@@ -664,7 +669,9 @@ impl CheckpointManager {
 
     async fn capture_shadow_git_tree(&self, ws_dir: &Path, max_file_bytes: u64) -> Result<String> {
         let repo = self.ensure_shadow_repo(ws_dir).await?;
-        let rel_files = walk_workspace_safe_files(ws_dir, max_file_bytes).await;
+        let excluded_data_dir = canonical_workspace_key(&self.data_dir);
+        let rel_files =
+            walk_workspace_safe_files(ws_dir, max_file_bytes, Some(&excluded_data_dir)).await;
         if rel_files.is_empty() {
             return Ok(GIT_EMPTY_TREE_SHA.to_string());
         }
@@ -725,7 +732,9 @@ impl CheckpointManager {
         tokio::fs::create_dir_all(&obj_dir).await?;
         tokio::fs::create_dir_all(&man_dir).await?;
 
-        let rel_files = walk_workspace_safe_files(ws_dir, max_file_bytes).await;
+        let excluded_data_dir = canonical_workspace_key(&self.data_dir);
+        let rel_files =
+            walk_workspace_safe_files(ws_dir, max_file_bytes, Some(&excluded_data_dir)).await;
         let mut manifest = BlobManifest::default();
         for rel in rel_files {
             let Some(abs) = join_safe_rel_path(ws_dir, &rel) else {
@@ -953,8 +962,13 @@ impl CheckpointManager {
 }
 
 /// Pure deterministic lexicographical workspace walker using an explicit stack (zero recursion,
-/// zero symlinks, skips build/VCS artifacts and files above `max_file_bytes`).
-async fn walk_workspace_safe_files(ws_dir: &Path, max_file_bytes: u64) -> Vec<String> {
+/// zero symlinks, skips build/VCS artifacts, Zenko's own `data_dir` if nested inside the
+/// workspace, and files above `max_file_bytes`).
+async fn walk_workspace_safe_files(
+    ws_dir: &Path,
+    max_file_bytes: u64,
+    exclude_dir: Option<&Path>,
+) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack: Vec<(PathBuf, String)> = vec![(ws_dir.to_path_buf(), String::new())];
 
@@ -973,6 +987,11 @@ async fn walk_workspace_safe_files(ws_dir: &Path, max_file_bytes: u64) -> Vec<St
         let mut subdirs: Vec<(PathBuf, String)> = Vec::new();
 
         for (name, path) in children {
+            if let Some(excl) = exclude_dir
+                && (path == excl || path.starts_with(excl))
+            {
+                continue;
+            }
             let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
                 continue;
             };

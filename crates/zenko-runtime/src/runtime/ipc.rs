@@ -555,6 +555,12 @@ impl AgentRuntime {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(String::from);
+                let workflow_slug = params
+                    .and_then(|p| p.get("workflow_slug"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
                 let kind = CronKind::from_str_loose(
                     params
                         .and_then(|p| p.get("kind"))
@@ -576,6 +582,7 @@ impl AgentRuntime {
                     kind,
                     prompt: prompt.to_string(),
                     script_path,
+                    workflow_slug,
                     target_channel: target_channel.to_string(),
                     target_chat_id: None,
                     target_thread_id: None,
@@ -623,6 +630,13 @@ impl AgentRuntime {
                 if let Some(sp) = params.and_then(|p| p.get("script_path")).and_then(Value::as_str) {
                     let trimmed = sp.trim();
                     job.script_path = match trimmed.is_empty() {
+                        true => None,
+                        false => Some(trimmed.to_string()),
+                    };
+                }
+                if let Some(wf) = params.and_then(|p| p.get("workflow_slug")).and_then(Value::as_str) {
+                    let trimmed = wf.trim();
+                    job.workflow_slug = match trimmed.is_empty() {
                         true => None,
                         false => Some(trimmed.to_string()),
                     };
@@ -2005,8 +2019,18 @@ impl AgentRuntime {
                     .and_then(|p| p.get("workspace"))
                     .and_then(Value::as_str)
                     .map(PathBuf::from);
+                let resume_run_id = params
+                    .and_then(|p| p.get("resume_run_id"))
+                    .and_then(Value::as_str);
                 match self
-                    .run_workflow(slug, goal, session_id, ws.as_deref(), CancellationToken::new())
+                    .run_workflow(
+                        slug,
+                        goal,
+                        session_id,
+                        ws.as_deref(),
+                        resume_run_id,
+                        CancellationToken::new(),
+                    )
                     .await
                 {
                     Ok(run) => json!({"ok": true, "result": run}),

@@ -365,6 +365,9 @@ pub struct WebhookRuleConfig {
     /// Optional Goal Loop ID to wake/resume immediately when this webhook matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_loop_id: Option<String>,
+    /// Optional declarative workflow slug (`zenko://workflows/<slug>`) to trigger when this webhook matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_slug: Option<String>,
     #[serde(default = "default_webhook_cooldown")]
     pub cooldown_secs: u64,
     #[serde(default = "default_webhook_max_per_hour")]
@@ -436,6 +439,7 @@ pub enum WatcherActionKind {
     Prompt,
     Script,
     GoalLoop,
+    Workflow,
 }
 
 impl WatcherActionKind {
@@ -444,6 +448,7 @@ impl WatcherActionKind {
             Self::Prompt => "prompt",
             Self::Script => "script",
             Self::GoalLoop => "goal_loop",
+            Self::Workflow => "workflow",
         }
     }
 }
@@ -477,6 +482,8 @@ pub struct WorkspaceWatcherConfig {
     pub script_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_loop_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_slug: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 }

@@ -122,6 +122,7 @@ mod tests {
             workspace_dir: None,
             model: None,
             goal_loop_id: None,
+            workflow_slug: None,
             cooldown_secs: 60,
             max_per_hour: 2,
         };

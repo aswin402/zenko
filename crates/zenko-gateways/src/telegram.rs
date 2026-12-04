@@ -11,8 +11,8 @@ use zeroize::Zeroizing;
 use zenko_core::{
     AgentEvent, ApprovalDecision, DEFAULT_RATE_LIMITER_MAX_ENTRIES, DEFAULT_RATE_LIMITER_TTL_SECS,
     GoalLoopRecord, PeerRole, PermissionMode, Result, SkillStatus, TELEGRAM_CB_APPROVAL_PREFIX,
-    TELEGRAM_CB_CLARIFY_PREFIX, TELEGRAM_CB_SKILL_PREFIX, VAULT_KEY_TELEGRAM, ZenkoError,
-    compact_preview,
+    TELEGRAM_CB_CLARIFY_PREFIX, TELEGRAM_CB_SKILL_PREFIX, TELEGRAM_CB_WORKFLOW_PREFIX,
+    VAULT_KEY_TELEGRAM, WorkflowStatus, ZenkoError, compact_preview,
 };
 use zenko_runtime::AgentRuntime;
 
@@ -779,6 +779,69 @@ impl TelegramGateway {
                     }
                 }
             }
+            [prefix, action, slug] if *prefix == TELEGRAM_CB_WORKFLOW_PREFIX => {
+                let is_owner = caller_peer
+                    .as_ref()
+                    .is_some_and(|p| p.role == PeerRole::Owner);
+                if !is_owner {
+                    let _ = self
+                        .answer_callback_query(
+                            token,
+                            cb_id,
+                            "Owner role required to approve workflows.",
+                        )
+                        .await;
+                    return;
+                }
+                match *action {
+                    "approve" => match self.runtime.approve_workflow(None, slug) {
+                        Ok(wf) => {
+                            let _ = self
+                                .answer_callback_query(
+                                    token,
+                                    cb_id,
+                                    &format!("Approved workflow `{}`.", wf.slug),
+                                )
+                                .await;
+                            self.append_callback_decision(
+                                token,
+                                cb,
+                                "Draft workflow approval",
+                                &format!("Approved `{}` by @{username}", wf.slug),
+                            )
+                            .await;
+                        }
+                        Err(e) => {
+                            let _ = self
+                                .answer_callback_query(
+                                    token,
+                                    cb_id,
+                                    &format!(
+                                        "Approve failed: {}",
+                                        compact_preview(&e.to_string(), 120)
+                                    ),
+                                )
+                                .await;
+                        }
+                    },
+                    _ => {
+                        let _ = self
+                            .answer_callback_query(
+                                token,
+                                cb_id,
+                                &format!("Left workflow `{slug}` as draft."),
+                            )
+                            .await;
+                        self.append_callback_decision(
+                            token,
+                            cb,
+                            "Draft workflow approval",
+                            &format!("Left `{slug}` as draft by @{username}"),
+                        )
+                        .await;
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -997,6 +1060,18 @@ impl TelegramGateway {
                 {
                     let targets = self.resolve_telegram_owner_targets();
                     let (text, markup) = format_draft_skill_telegram_alert(&slug, &action);
+                    for (chat_id, thread_id) in targets {
+                        let _ = self
+                            .send_message(token.as_str(), chat_id, thread_id, &text, markup.clone())
+                            .await;
+                    }
+                }
+                AgentEvent::WorkflowUpdated { slug, action, status }
+                    if status == WorkflowStatus::Draft.as_str()
+                        && matches!(action.as_str(), "create" | "awm_mined" | "dream_propose") =>
+                {
+                    let targets = self.resolve_telegram_owner_targets();
+                    let (text, markup) = format_draft_workflow_telegram_alert(&slug, &action);
                     for (chat_id, thread_id) in targets {
                         let _ = self
                             .send_message(token.as_str(), chat_id, thread_id, &text, markup.clone())
@@ -1253,6 +1328,31 @@ fn format_draft_skill_telegram_alert(slug: &str, action: &str) -> (String, Optio
     }
 }
 
+fn format_draft_workflow_telegram_alert(slug: &str, action: &str) -> (String, Option<Value>) {
+    let approve_cb = format!("{TELEGRAM_CB_WORKFLOW_PREFIX}:approve:{slug}");
+    let dismiss_cb = format!("{TELEGRAM_CB_WORKFLOW_PREFIX}:dismiss:{slug}");
+    // Telegram enforces a strict 64-byte callback_data ceiling.
+    match approve_cb.len() <= 64 && dismiss_cb.len() <= 64 {
+        true => (
+            format!(
+                "Draft Workflow Awaiting Approval\nSlug: `zenko://workflows/{slug}` (source: {action})\nTap Approve to activate this DAG workflow or Leave Draft."
+            ),
+            Some(json!({
+                "inline_keyboard": [[
+                    {"text": "Approve Workflow", "callback_data": approve_cb},
+                    {"text": "Leave Draft", "callback_data": dismiss_cb}
+                ]]
+            })),
+        ),
+        false => (
+            format!(
+                "Draft Workflow Awaiting Approval\nSlug: `zenko://workflows/{slug}` (source: {action})\nApprove via WebUI Memory -> Workflows or `workflow_tool(action=\"approve\", slug=\"{slug}\")`."
+            ),
+            None,
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1314,5 +1414,17 @@ mod tests {
         let long_slug = "a".repeat(60);
         let (_, long_markup) = format_draft_skill_telegram_alert(&long_slug, "create");
         assert!(long_markup.is_none());
+
+        // Draft workflow alerts follow the same inline keyboard + 64-byte guard
+        let (wf_text, wf_markup) =
+            format_draft_workflow_telegram_alert("auto-cargo-test", "awm_mined");
+        assert!(wf_text.contains("zenko://workflows/auto-cargo-test"));
+        let wf_cb = wf_markup.expect("wf markup")["inline_keyboard"][0][0]["callback_data"]
+            .as_str()
+            .expect("wf cb")
+            .to_string();
+        assert_eq!(wf_cb, "wfa:approve:auto-cargo-test");
+        let (_, long_wf_markup) = format_draft_workflow_telegram_alert(&long_slug, "dream_propose");
+        assert!(long_wf_markup.is_none());
     }
 }

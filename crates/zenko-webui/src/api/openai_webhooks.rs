@@ -66,6 +66,61 @@ pub async fn api_webhook_ingest(
             )
                 .into_response();
         }
+        if let Some(slug) = rule
+            .workflow_slug
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let goal = render_webhook_prompt(&rule.prompt_template, &source, &rule.id, &payload_text);
+            let ws_override = rule
+                .workspace_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(zenko_core::expand_tilde);
+            let rt = state.runtime.clone();
+            let slug_owned = slug.to_string();
+            let gw_log = zenko_core::emit_hono_line(
+                zenko_core::LogDirection::In,
+                zenko_core::LogChannel::Gateway,
+                &format!(
+                    "webhook/{source} -> rule/{} -> zenko://workflows/{slug_owned} ({}B)",
+                    rule.id,
+                    body.len()
+                ),
+                Some(("202", zenko_core::LogStatusTone::Ok)),
+                Some("workflow"),
+            )
+            .with_payload(json!({
+                "source": source,
+                "rule_id": rule.id,
+                "workflow_slug": slug_owned,
+                "bytes": body.len(),
+            }));
+            rt.logs.push(gw_log);
+            tokio::spawn(async move {
+                let _ = rt
+                    .run_workflow(
+                        &slug_owned,
+                        Some(&goal),
+                        None,
+                        ws_override.as_deref(),
+                        None,
+                        tokio_util::sync::CancellationToken::new(),
+                    )
+                    .await;
+            });
+            return (
+                StatusCode::ACCEPTED,
+                Json(json!({
+                    "accepted": true,
+                    "rule_id": rule.id,
+                    "workflow_slug": slug,
+                })),
+            )
+                .into_response();
+        }
         if let Some(ref gid) = rule
             .goal_loop_id
             .as_deref()

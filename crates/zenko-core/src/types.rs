@@ -1273,6 +1273,8 @@ pub enum CronKind {
     Heartbeat,
     /// Hermes-inspired zero-LLM scheduled script running directly from `~/zenko_hub/scripts/`.
     Script,
+    /// Executes a declarative multi-stage DAG workflow (`zenko://workflows/<slug>`) on schedule.
+    Workflow,
 }
 
 impl CronKind {
@@ -1281,6 +1283,7 @@ impl CronKind {
             Self::Cron => "cron",
             Self::Heartbeat => "heartbeat",
             Self::Script => "script",
+            Self::Workflow => "workflow",
         }
     }
 
@@ -1288,6 +1291,7 @@ impl CronKind {
         match s.trim().to_ascii_lowercase().as_str() {
             "heartbeat" => Self::Heartbeat,
             "script" | "no_agent" => Self::Script,
+            "workflow" | "dag" => Self::Workflow,
             _ => Self::Cron,
         }
     }
@@ -1303,6 +1307,9 @@ pub struct CronJob {
     /// Relative script filename/subpath inside `~/zenko_hub/scripts/` when `kind == CronKind::Script`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script_path: Option<String>,
+    /// Declarative workflow slug under `zenko://workflows/<slug>` when `kind == CronKind::Workflow`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_slug: Option<String>,
     pub target_channel: String,
     pub target_chat_id: Option<String>,
     pub target_thread_id: Option<String>,
@@ -3299,6 +3306,11 @@ pub enum AgentEvent {
         servers: Vec<McpServerStatus>,
     },
     SkillUpdated {
+        slug: String,
+        action: String,
+        status: String,
+    },
+    WorkflowUpdated {
         slug: String,
         action: String,
         status: String,
@@ -8153,6 +8165,9 @@ pub struct WorkflowStage {
     pub allowed_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_iterations: Option<u32>,
+    /// Optional cognitive model tier (`fast` | `lead` | `plan` | `advisor`) routed dynamically to configured slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_tier: Option<ModelRoutingRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_fail_stage: Option<String>,
     #[serde(default)]
@@ -8175,6 +8190,12 @@ pub struct WorkflowSpec {
     pub source: WorkflowSource,
     #[serde(default)]
     pub author: SkillAuthor,
+    /// Capture a Shadow-Git / ContentBlobs workspace checkpoint before executing mutating `agent_loop` stages.
+    #[serde(default)]
+    pub auto_checkpoint: bool,
+    /// Automatically restore the captured checkpoint if a workflow terminates with `Failed`.
+    #[serde(default)]
+    pub rollback_on_failure: bool,
     pub stages: Vec<WorkflowStage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
@@ -8234,6 +8255,10 @@ pub struct WorkflowRunRecord {
     pub total_retries: u32,
     pub duration_ms: u64,
     pub stage_outcomes: Vec<WorkflowStageOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from_run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     pub created_at: DateTime<Utc>,

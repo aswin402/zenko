@@ -1115,6 +1115,10 @@ async fn execute_dream_stages(
         if !commands_safe {
             continue;
         }
+        let has_agent_stage = pw
+            .stages
+            .iter()
+            .any(|s| s.kind == WorkflowStageKind::AgentLoop);
         let candidate = WorkflowSpec {
             slug: pw.slug,
             stable_id: None,
@@ -1130,6 +1134,8 @@ async fn execute_dream_stages(
             status: WorkflowStatus::Draft,
             source: WorkflowSource::Global,
             author: SkillAuthor::Dream,
+            auto_checkpoint: has_agent_stage,
+            rollback_on_failure: false,
             stages: pw.stages,
             updated_at: None,
         };

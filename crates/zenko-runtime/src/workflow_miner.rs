@@ -178,6 +178,8 @@ pub fn mine_turn_workflow_trajectory(
         status: WorkflowStatus::Draft,
         source: WorkflowSource::Workspace,
         author: SkillAuthor::Dream,
+        auto_checkpoint: true,
+        rollback_on_failure: false,
         stages: vec![
             WorkflowStage {
                 id: "recon".into(),
@@ -193,6 +195,7 @@ pub fn mine_turn_workflow_trajectory(
                 skill_slug: None,
                 allowed_tools: Vec::new(),
                 max_iterations: None,
+                model_tier: None,
                 on_fail_stage: None,
                 max_retries: 0,
             },
@@ -209,6 +212,7 @@ pub fn mine_turn_workflow_trajectory(
                 skill_slug: None,
                 allowed_tools: rec.tool_subset.clone(),
                 max_iterations: Some(10),
+                model_tier: Some(zenko_core::ModelRoutingRole::Lead),
                 on_fail_stage: None,
                 max_retries: 0,
             },
@@ -223,6 +227,7 @@ pub fn mine_turn_workflow_trajectory(
                 skill_slug: None,
                 allowed_tools: Vec::new(),
                 max_iterations: None,
+                model_tier: None,
                 on_fail_stage: Some("implement".into()),
                 max_retries: 2,
             },

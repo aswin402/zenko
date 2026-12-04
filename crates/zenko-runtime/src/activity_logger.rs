@@ -809,6 +809,26 @@ impl ActivityTracker {
                 })
             }
 
+            AgentEvent::WorkflowUpdated {
+                slug,
+                action,
+                status,
+            } => Some(RenderedActivity {
+                dir: LogDirection::Work,
+                channel: LogChannel::System,
+                subject: format!("workflow/{slug} ({action})"),
+                status: Some((status.clone(), LogStatusTone::Info)),
+                meta: None,
+                session_id: None,
+                turn_id: None,
+                call_id: None,
+                payload: Some(json!({
+                    "slug": slug,
+                    "action": action,
+                    "status": status,
+                })),
+            }),
+
             AgentEvent::SessionUpdated {
                 session_id,
                 status: SessionStatus::Idle | SessionStatus::Error,

@@ -1848,6 +1848,19 @@ impl AgentRuntime {
         }))
     }
 
+    /// Emits `AgentEvent::WorkflowUpdated` and broadcasts a non-cache-breaking Tier-3 `<memory_delta>`
+    /// so active sessions, WebUI SSE, and Telegram owners immediately learn about workflow lifecycle updates.
+    pub fn notify_workflow_updated(&self, slug: &str, action: &str, status: &str) {
+        self.emit(AgentEvent::WorkflowUpdated {
+            slug: slug.to_string(),
+            action: action.to_string(),
+            status: status.to_string(),
+        });
+        self.broadcast_memory_delta(format!(
+            "Workflow `zenko://workflows/{slug}` {action} (status={status})."
+        ));
+    }
+
     pub fn save_workflow(
         &self,
         workspace_override: Option<&Path>,
@@ -1868,6 +1881,11 @@ impl AgentRuntime {
                 "Workflow stable context ID",
             );
         }
+        let action = match saved.author {
+            SkillAuthor::Dream => "dream_propose",
+            _ => "create",
+        };
+        self.notify_workflow_updated(&saved.slug, action, saved.status.as_str());
         Ok(saved)
     }
 
@@ -1881,7 +1899,9 @@ impl AgentRuntime {
         let ws = workspace_override
             .map(PathBuf::from)
             .unwrap_or_else(|| cfg.resolved_workspace_dir());
-        zenko_memory::approve_workflow(&data_dir, &ws, slug)
+        let approved = zenko_memory::approve_workflow(&data_dir, &ws, slug)?;
+        self.notify_workflow_updated(&approved.slug, "approve", approved.status.as_str());
+        Ok(approved)
     }
 
     pub fn delete_workflow(
@@ -1894,7 +1914,11 @@ impl AgentRuntime {
         let ws = workspace_override
             .map(PathBuf::from)
             .unwrap_or_else(|| cfg.resolved_workspace_dir());
-        zenko_memory::delete_workflow(&data_dir, &ws, slug)
+        let deleted = zenko_memory::delete_workflow(&data_dir, &ws, slug)?;
+        if deleted {
+            self.notify_workflow_updated(slug, "delete", "deleted");
+        }
+        Ok(deleted)
     }
 
     pub fn list_workflow_runs(
@@ -1911,13 +1935,23 @@ impl AgentRuntime {
         goal_override: Option<&str>,
         session_id: Option<&str>,
         workspace_override: Option<&Path>,
+        resume_run_id: Option<&str>,
         cancel: CancellationToken,
     ) -> Result<zenko_core::WorkflowRunRecord> {
         let cfg = self.config();
         let ws = workspace_override
             .map(PathBuf::from)
             .unwrap_or_else(|| cfg.resolved_workspace_dir());
-        crate::workflows::execute_workflow(self, slug, goal_override, session_id, &ws, cancel).await
+        crate::workflows::execute_workflow(
+            self,
+            slug,
+            goal_override,
+            session_id,
+            &ws,
+            resume_run_id,
+            cancel,
+        )
+        .await
     }
 
     /// Lists cross-store typed context relations (either touching `uri` or most recent).
@@ -4154,6 +4188,7 @@ fn agent_event_session_id(ev: &AgentEvent) -> Option<&str> {
         AgentEvent::GatewayPaired { .. }
         | AgentEvent::McpServersUpdated { .. }
         | AgentEvent::SkillUpdated { .. }
+        | AgentEvent::WorkflowUpdated { .. }
         | AgentEvent::Telemetry(_)
         | AgentEvent::Log(_) => None,
     }

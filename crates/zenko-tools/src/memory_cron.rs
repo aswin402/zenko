@@ -1084,9 +1084,10 @@ impl Tool for CronTool {
                     "id": { "type": "string", "description": "Cron job ID (for update, toggle, delete)" },
                     "name": { "type": "string" },
                     "cron_expr": { "type": "string", "description": "Standard 5-field cron expression e.g. '0 8 * * *'" },
-                    "kind": { "type": "string", "enum": ["cron", "heartbeat", "script"], "description": "`script` runs a file in ~/zenko_hub/scripts/ directly with zero LLM tokens" },
-                    "prompt": { "type": "string", "description": "Task prompt (for cron/heartbeat) or description (for script)" },
+                    "kind": { "type": "string", "enum": ["cron", "heartbeat", "script", "workflow"], "description": "`script` runs a file in ~/zenko_hub/scripts/ (0 tokens); `workflow` triggers `zenko://workflows/<workflow_slug>`" },
+                    "prompt": { "type": "string", "description": "Task prompt (for cron/heartbeat), goal override (for workflow), or description (for script)" },
                     "script_path": { "type": "string", "description": "Script filename/subpath inside ~/zenko_hub/scripts/ (required when kind=script)" },
+                    "workflow_slug": { "type": "string", "description": "Workflow slug under `zenko://workflows/` (required when kind=workflow)" },
                     "enabled": { "type": "boolean", "description": "Enable/pause toggle for update or toggle" },
                     "target_channel": { "type": "string", "description": "webui | telegram | cli" }
                 },
@@ -1151,6 +1152,12 @@ impl Tool for CronTool {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(String::from);
+                let workflow_slug = args
+                    .get("workflow_slug")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
                 let prompt = args
                     .get("prompt")
                     .and_then(Value::as_str)
@@ -1161,7 +1168,12 @@ impl Tool for CronTool {
                         "kind=`script` requires `script_path` pointing to a script inside ~/zenko_hub/scripts/",
                     ));
                 }
-                if kind != CronKind::Script && prompt.trim().is_empty() {
+                if kind == CronKind::Workflow && workflow_slug.is_none() {
+                    return Ok(ToolOutput::err(
+                        "kind=`workflow` requires `workflow_slug` pointing to a `zenko://workflows/<slug>`",
+                    ));
+                }
+                if matches!(kind, CronKind::Cron | CronKind::Heartbeat) && prompt.trim().is_empty() {
                     return Ok(ToolOutput::err("missing `prompt`"));
                 }
                 let target_channel = args
@@ -1181,6 +1193,7 @@ impl Tool for CronTool {
                     kind,
                     prompt,
                     script_path,
+                    workflow_slug,
                     target_channel: target_channel.to_string(),
                     target_chat_id: None,
                     target_thread_id: None,
@@ -1227,6 +1240,13 @@ impl Tool for CronTool {
                 if let Some(sp) = args.get("script_path").and_then(Value::as_str) {
                     let trimmed = sp.trim();
                     job.script_path = match trimmed.is_empty() {
+                        true => None,
+                        false => Some(trimmed.to_string()),
+                    };
+                }
+                if let Some(wf) = args.get("workflow_slug").and_then(Value::as_str) {
+                    let trimmed = wf.trim();
+                    job.workflow_slug = match trimmed.is_empty() {
                         true => None,
                         false => Some(trimmed.to_string()),
                     };

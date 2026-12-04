@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Activity, Check, GitBranch, PlayIcon, RefreshCw, Trash2 } from 'lucide-react'
+import { Activity, Check, GitBranch, PlayIcon, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import type {
   ContextOutcomeRecord,
@@ -66,7 +66,7 @@ export function WorkflowsPanel({
     }
   }
 
-  const handleRun = async (slug: string) => {
+  const handleRun = async (slug: string, resumeRunId?: string) => {
     setRunningSlug(slug)
     try {
       const res = await api<{ run: WorkflowRunRecord }>(
@@ -75,12 +75,13 @@ export function WorkflowsPanel({
           method: 'POST',
           body: JSON.stringify({
             goal: goalInput.trim() || undefined,
+            resume_run_id: resumeRunId || undefined,
           }),
         },
       )
       setLastRun(res.run)
       toast(
-        `Workflow ${slug} ${res.run.status} (${res.run.duration_ms}ms)`,
+        `${resumeRunId ? 'Resumed' : 'Workflow'} ${slug} ${res.run.status} (${res.run.duration_ms}ms)`,
         res.run.status === 'succeeded' ? 'success' : 'error',
       )
       await refresh()
@@ -157,6 +158,11 @@ export function WorkflowsPanel({
                     >
                       {wf.status}
                     </span>
+                    {wf.auto_checkpoint && (
+                      <span className="rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)]">
+                        {wf.rollback_on_failure ? 'checkpoint+rollback' : 'checkpoint'}
+                      </span>
+                    )}
                     {wf.stable_id && (
                       <button
                         type="button"
@@ -223,7 +229,9 @@ export function WorkflowsPanel({
                       {idx > 0 && <span className="opacity-50">→</span>}
                       <span className="rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[var(--fg)]">
                         {st.id}
-                        <span className="ml-1 text-[var(--muted)]">({st.kind})</span>
+                        <span className="ml-1 text-[var(--muted)]">
+                          ({st.kind}{st.model_tier ? `·${st.model_tier}` : ''})
+                        </span>
                       </span>
                     </span>
                   ))}
@@ -332,7 +340,20 @@ export function WorkflowsPanel({
                   </span>
                   <span className="shrink-0 text-[var(--muted)] tabular-nums">
                     {r.duration_ms}ms · {r.stage_outcomes.length} stg
+                    {r.resumed_from_run_id ? ' · resumed' : ''}
                   </span>
+                  {r.status === 'failed' && (
+                    <button
+                      type="button"
+                      disabled={runningSlug !== null}
+                      onClick={() => void handleRun(r.workflow_slug, r.id)}
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-[var(--accent)]/40 px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent)] transition-colors hover:border-[var(--accent)] disabled:opacity-40"
+                      title="Skip succeeded stages and resume from failure"
+                    >
+                      <RotateCcw size={10} />
+                      Resume
+                    </button>
+                  )}
                 </div>
               ))}
             </div>

@@ -7,8 +7,8 @@ impl SqliteStore {
         self.with_conn(|conn| {
             conn.execute(
                 "INSERT OR REPLACE INTO cron_jobs
-                 (id, name, cron_expr, kind, prompt, script_path, target_channel, target_chat_id, target_thread_id, enabled, next_run_at, last_run_at, last_status)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 (id, name, cron_expr, kind, prompt, script_path, workflow_slug, target_channel, target_chat_id, target_thread_id, enabled, next_run_at, last_run_at, last_status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     job.id,
                     job.name,
@@ -16,6 +16,7 @@ impl SqliteStore {
                     job.kind.as_str(),
                     job.prompt,
                     job.script_path,
+                    job.workflow_slug,
                     job.target_channel,
                     job.target_chat_id,
                     job.target_thread_id,
@@ -32,7 +33,7 @@ impl SqliteStore {
     pub fn get_cron_job(&self, id: &str) -> Result<Option<CronJob>> {
         self.with_conn(|conn| {
             conn.query_row(
-                "SELECT id, name, cron_expr, kind, prompt, script_path, target_channel, target_chat_id, target_thread_id, enabled, next_run_at, last_run_at, last_status
+                "SELECT id, name, cron_expr, kind, prompt, script_path, workflow_slug, target_channel, target_chat_id, target_thread_id, enabled, next_run_at, last_run_at, last_status
                  FROM cron_jobs WHERE id = ?1",
                 params![id],
                 row_to_cron,
@@ -44,7 +45,7 @@ impl SqliteStore {
     pub fn list_cron_jobs(&self) -> Result<Vec<CronJob>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, name, cron_expr, kind, prompt, script_path, target_channel, target_chat_id, target_thread_id, enabled, next_run_at, last_run_at, last_status
+                "SELECT id, name, cron_expr, kind, prompt, script_path, workflow_slug, target_channel, target_chat_id, target_thread_id, enabled, next_run_at, last_run_at, last_status
                  FROM cron_jobs ORDER BY name ASC",
             )?;
             let rows = stmt.query_map([], row_to_cron)?;

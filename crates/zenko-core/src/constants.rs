@@ -1887,6 +1887,8 @@ pub const WORKFLOW_RUN_DEFAULT_LIMIT: usize = 32;
 pub const WORKFLOW_RECON_MAX_MATCHES: usize = 2;
 pub const WORKFLOW_MINER_MIN_SESSIONS: usize = 2;
 pub const WORKFLOW_MINER_MAX_TOOL_SUBSET: usize = 8;
+pub const WORKFLOW_MAX_PARALLEL_WAVE_STAGES: usize = 6;
+pub const TELEGRAM_CB_WORKFLOW_PREFIX: &str = "wfa";
 pub const DREAM_MAX_PROPOSED_WORKFLOWS: usize = 2;
 pub const CONTEXT_RELATION_PRUNE_MIN_WEIGHT: f64 = 0.30;
 

@@ -506,6 +506,7 @@ pub trait WorkflowBridge: Send + Sync {
         goal_override: Option<&str>,
         session_id: Option<&str>,
         workspace_dir: &Path,
+        resume_run_id: Option<&str>,
         cancel: CancellationToken,
     ) -> Result<WorkflowRunRecord>;
 }

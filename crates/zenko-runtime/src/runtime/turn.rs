@@ -3190,6 +3190,11 @@ impl AgentRuntime {
                         &known_secrets,
                     )
                 {
+                    self.notify_workflow_updated(
+                        &draft_wf.slug,
+                        "awm_mined",
+                        draft_wf.status.as_str(),
+                    );
                     self.emit(AgentEvent::OrchestratorUpdated {
                         session_id: session_id.clone(),
                         stage: zenko_core::ORCH_STAGE_WORKFLOW.into(),
