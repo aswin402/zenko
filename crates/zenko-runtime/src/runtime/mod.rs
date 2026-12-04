@@ -82,6 +82,7 @@ use zenko_core::{
     IPC_METHOD_JOBS_STOP, IPC_METHOD_JOBS_UPDATE, IPC_METHOD_JOBS_WAIT, IPC_METHOD_LOGS_FOLLOW,
     IPC_METHOD_LOGS_QUERY, IPC_METHOD_LOGS_RECENT, IPC_METHOD_LOGS_STATS, IPC_METHOD_LSP_STATUS,
     IPC_METHOD_LSP_STOP, IPC_METHOD_MCP_SERVER_DELETE, IPC_METHOD_MCP_SERVER_SYNC,
+    IPC_METHOD_MODEL_RELIABILITY,
     IPC_METHOD_CONTEXT_ALIAS_UPSERT, IPC_METHOD_CONTEXT_ALIASES, IPC_METHOD_CONTEXT_BROWSE,
     IPC_METHOD_CONTEXT_LINK, IPC_METHOD_CONTEXT_MANIFEST, IPC_METHOD_CONTEXT_OUTCOMES,
     IPC_METHOD_CONTEXT_RELATIONS, IPC_METHOD_CONTEXT_RETRIEVE, IPC_METHOD_CONTEXT_UNLINK, IPC_METHOD_MCP_SERVER_UPSERT,
@@ -105,9 +106,10 @@ use zenko_core::{
     JOB_NOTICE_CMD_PREVIEW_CHARS, JOB_WAKE_COALESCE_MS, JobSupervisor, LEAKED_TOOL_MARKUP_MARKERS,
     LOG_CATEGORIES, LlmDelta,
     LlmProvider, LogFilter, LspConfig, MAX_PARALLEL_TOOLS, MEMORY_SCOPE_GLOBAL,
-    MODEL_CACHE_TTL_SECS, MODEL_KV_COMPACT_REGISTRY_KEY, MODEL_KV_LEGACY_COMPACT_THRESHOLD_BYTES,
-    MODEL_KV_PROVIDER_PREFIX, MODEL_KV_REGISTRY_KEY, MUTATING_FILE_TOOLS, McpServerConfig,
-    McpServerStatus, ModelInfo, ModelRoutingRole, NOTE_KIND_BRAINSTORM_SPEC,
+    MODEL_BOOSTER_ESCALATE_STRIKE_THRESHOLD, MODEL_CACHE_TTL_SECS, MODEL_KV_COMPACT_REGISTRY_KEY,
+    MODEL_KV_LEGACY_COMPACT_THRESHOLD_BYTES, MODEL_KV_PROVIDER_PREFIX, MODEL_KV_REGISTRY_KEY,
+    MODEL_RELIABILITY_DEFAULT_LIMIT, MUTATING_FILE_TOOLS, McpServerConfig, McpServerStatus,
+    ModelInfo, ModelReliabilityRecord, ModelRoutingRole, ModelTurnObservation, NOTE_KIND_BRAINSTORM_SPEC,
     NOTE_KIND_CLARIFICATION_DECISION, NOTE_KIND_CONCISE_MODE, NOTE_KIND_DEFERRED_TOOLS,
     NOTE_KIND_EXECUTION_PLAN, NOTE_KIND_FRICTION_SIGNAL, NOTE_KIND_MINIMALISM_MODE,
     NOTE_KIND_ORCHESTRATE_CONTROL, NOTE_KIND_PLAN_APPROVED, NOTE_KIND_REWIND_SUMMARY,
@@ -117,6 +119,7 @@ use zenko_core::{
     ORCH_STAGE_CIRCUIT_BREAKER,
     ORCH_STAGE_COMPACTION, ORCH_STAGE_CONCISE, ORCH_STAGE_ECONOMY, ORCH_STAGE_ESCALATED,
     ORCH_STAGE_GEAR_SHIFT, ORCH_STAGE_INTENT_GATE, ORCH_STAGE_MICROCOMPACT, ORCH_STAGE_MINIMALISM,
+    ORCH_STAGE_MODEL_BOOSTER,
     ORCH_STAGE_PACING, ORCH_STAGE_PHASE_GATE, ORCH_STAGE_PLAN_MODE, ORCH_STAGE_POSTURE,
     ORCH_STAGE_SYNTHESIS, ORCH_STAGE_TODO_SYNC, ORCH_STAGE_TOOL_ACTIVATED, ORCH_STAGE_TRIAGED,
     ORCH_STAGE_TRUNCATION_RECOVERY, ORCH_STAGE_VERIFICATION_GATE, OrchestrateControlReceipt,
@@ -152,7 +155,7 @@ use zenko_providers::{CompactModelRegistry, UnifiedLlmProvider};
 use zenko_tools::{
     ToolRegistry,
     blocks::ScriptBlockTool,
-    coerce::coerce_and_repair_args,
+    coerce::coerce_and_repair_args_tracked,
     lsp::LspPoolManager,
     mcp_client::McpClientManager,
     memory_cron::MemoryTool,
@@ -399,6 +402,7 @@ pub(crate) struct ExecutedToolCall {
     pub(crate) arguments: Value,
     pub(crate) output: ToolOutput,
     pub(crate) duration_ms: u64,
+    pub(crate) was_coerced: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3936,9 +3940,17 @@ impl AgentRuntime {
     }
 
     pub(crate) fn coerce_tool_call_args(&self, tool_name: &str, args: Value) -> Value {
-        let mut coerced = match self.tools.get(tool_name) {
-            Some(tool) => coerce_and_repair_args(args, &tool.spec().parameters),
-            None => args,
+        self.coerce_tool_call_args_tracked(tool_name, args).0
+    }
+
+    pub(crate) fn coerce_tool_call_args_tracked(
+        &self,
+        tool_name: &str,
+        args: Value,
+    ) -> (Value, bool) {
+        let (mut coerced, mut was_coerced) = match self.tools.get(tool_name) {
+            Some(tool) => coerce_and_repair_args_tracked(args, &tool.spec().parameters),
+            None => (args, false),
         };
         if tool_name == TOOL_INVOKE_TOOL
             && let Some(inner_name) = coerced
@@ -3958,7 +3970,9 @@ impl AgentRuntime {
             if let Some(obj) = coerced.as_object_mut()
                 && let Some(raw_inner) = obj.remove(arg_key)
             {
-                obj.insert("args".into(), coerce_and_repair_args(raw_inner, &schema));
+                let (repaired, inner_changed) = coerce_and_repair_args_tracked(raw_inner, &schema);
+                was_coerced |= inner_changed;
+                obj.insert("args".into(), repaired);
             }
         }
         // Also coerce inner `batch_tools` step payloads upfront so pre-mutation checkpoint
@@ -3986,15 +4000,19 @@ impl AgentRuntime {
                     if let Some(obj) = item.as_object_mut()
                         && let Some(raw_inner) = obj.remove(arg_key)
                     {
-                        obj.insert(
-                            "args".to_string(),
-                            coerce_and_repair_args(raw_inner, &schema),
-                        );
+                        let (repaired, inner_changed) =
+                            coerce_and_repair_args_tracked(raw_inner, &schema);
+                        was_coerced |= inner_changed;
+                        obj.insert("args".to_string(), repaired);
                     }
                 }
             }
         }
-        coerced
+        (coerced, was_coerced)
+    }
+
+    pub fn list_model_reliability(&self, limit: usize) -> Result<Vec<ModelReliabilityRecord>> {
+        self.store.list_model_reliability(limit)
     }
 
     pub fn cancel_all_sessions(&self) {

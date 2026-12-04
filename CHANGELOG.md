@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.107] - 2026-12-04
+
+Added Zenko's **Universal Model Booster**: empirical per-`(provider, model, task_kind)` reliability telemetry, JSON coercion tracking, Adaptive Tool-Schema Diet, empirical Compact Scaffolding Rails, and automatic Strike-2/3 upward model escalation so any LLM (small, local, open-weight, or frontier) becomes measurably more reliable over time with zero hardcoded vendor tables.
+
+### Added
+- **Empirical Model Reliability Ledger (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-memory/src/sqlite/{mod,model_reliability}.rs`):**
+  - Added SQLite `model_reliability` table accumulating per-`(provider_kind, model_id, task_kind)` turns, verified passes, tool calls, tool errors, JSON argument coercions, adaptive retries, and escalations with Laplace-smoothed reliability scoring and automatic `high_friction` detection.
+- **Tracked JSON Coercion, Adaptive Tool-Schema Diet & Strike-2/3 Escalation (`crates/zenko-tools/src/coerce.rs`, `crates/zenko-runtime/src/{adaptive_loop,tool_router,runtime/mod,runtime/turn}.rs`):**
+  - Added `coerce_and_repair_args_tracked` and `coerce_tool_call_args_tracked` so recovered malformed JSON payloads, key-casing repairs, and unrecovered `_raw` payloads feed real coercion telemetry per model.
+  - Added `evaluate_model_booster_profile` and `compute_schema_diet_demotions` (`MODEL_BOOSTER_DIET_CORE_TOOLS`) to automatically demote non-core eager tool schemas into the compact deferred catalog and enable Compact Scaffolding Rails for empirically high-friction or small-context models.
+  - Wired monotonic upward model escalation (`escalate_on_pivot`) on Adaptive Loop Strike >= `MODEL_BOOSTER_ESCALATE_STRIKE_THRESHOLD` (`2`) for hard repair steps when a higher-tier configured slot exists.
+- **IPC, REST, MCP & WebUI Parity (`crates/zenko-runtime/src/runtime/ipc.rs`, `crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`, `crates/zenko-cli/src/mcp.rs`, `webui/src/components/views/WorkflowsPanel.tsx`):**
+  - Exposed empirical model reliability via `IPC_METHOD_MODEL_RELIABILITY` (`models.reliability`), `GET /api/models/reliability`, MCP `zenko_model_reliability`, and the compact **Universal Model Booster Reliability** panel in WebUI (strict 60/30/10 theme tokens).
+
 ## [0.1.106] - 2026-12-04
 
 Upgraded Zenko's **Declarative DAG Workflow Engine** with true wave-parallel execution, per-stage cognitive model tier routing, Shadow-Git checkpoints with optional auto-rollback, failed-stage resume, 24/7 automation triggers (Cron, Watchers, Webhooks), and Telegram draft workflow approvals.

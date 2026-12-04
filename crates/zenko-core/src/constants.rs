@@ -3769,6 +3769,30 @@ pub const ADAPTIVE_LOOP_MAX_FAILURE_CASES: usize = 2;
 pub const ADAPTIVE_LOOP_CASE_MIN_SCORE: f64 = 0.025;
 pub const ADAPTIVE_LOOP_WIDEN_STRIKE_THRESHOLD: u32 = 2;
 pub const ADAPTIVE_LOOP_DECOMPOSE_STRIKE_THRESHOLD: u32 = 3;
+// Universal Model Booster — empirical per-(provider, model, task_kind) reliability & adaptive diet
+pub const MODEL_RELIABILITY_MIN_TURNS: u64 = 3;
+pub const MODEL_RELIABILITY_HIGH_FRICTION_ERROR_RATE: f64 = 0.25;
+pub const MODEL_RELIABILITY_HIGH_COERCION_RATE: f64 = 0.20;
+pub const MODEL_RELIABILITY_LOW_PASS_RATE: f64 = 0.72;
+pub const MODEL_RELIABILITY_DEFAULT_LIMIT: usize = 32;
+pub const MODEL_BOOSTER_ESCALATE_STRIKE_THRESHOLD: u32 = 2;
+pub const MODEL_BOOSTER_DIET_CORE_TOOLS: &[&str] = &[
+    "read_file",
+    "write_file",
+    "hash_edit",
+    "apply_patch",
+    "list_dir",
+    "code_search",
+    "glob_find",
+    "shell_exec",
+    "tool_search",
+    "invoke_tool",
+    "ask_user",
+    "session_task",
+    "plan_update",
+];
+pub const ORCH_STAGE_MODEL_BOOSTER: &str = "model_booster";
+pub const IPC_METHOD_MODEL_RELIABILITY: &str = "models.reliability";
 pub const CONTEXT_FS_ENVIRONMENT_POLICY: &str = "context_fs_policy: All Zenko knowledge stores are navigable as one virtual filesystem under `zenko://` (`memories/`, `skills/`, `brain/`, `wiki/`, `research/`, `knowledge/`, `sessions/`, plus rename-proof `zenko://id/<stable_id>` aliases) with zero-LLM L0/L1/L2 tiered loading. Use `read_file(path=\"zenko://...\", mode=\"l0\"|\"l1\"|\"l2\")` or `list_dir(path=\"zenko://...\")` to browse progressively, `memory_tool(action=\"manifest\", scope=\"zenko://...\", max_tokens=1200)` for a token-budgeted broad orientation briefing, and `memory_tool(action=\"retrieve\", query=\"...\", scope=\"zenko://...\", mode=\"quick\"|\"deep\")` for targeted hierarchical search with parent-to-child score propagation, 1-hop relation boosts, and an observable retrieval trajectory.";
 pub const READ_FILE_CONTEXT_DIET_HINT_MIN_LINES: usize = 300;
 pub const READ_FILE_MAX_SYMBOL_QUERIES: usize = 8;

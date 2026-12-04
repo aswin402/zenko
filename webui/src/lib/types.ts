@@ -2302,6 +2302,25 @@ export interface ResearchRefreshReport {
   failed_sources: number
 }
 
+export interface ModelReliabilityRecord {
+  provider_kind: string
+  model_id: string
+  task_kind: string
+  turns_total: number
+  turns_passed: number
+  tool_calls: number
+  tool_errors: number
+  json_coercions: number
+  adaptive_retries: number
+  escalations: number
+  pass_rate: number
+  tool_error_rate: number
+  coercion_rate: number
+  reliability_score: number
+  high_friction: boolean
+  updated_at: string
+}
+
 export type ActiveView =
   | 'chat'
   | 'telemetry'

@@ -17,8 +17,9 @@ use zenko_core::{
     ADAPTIVE_LOOP_CASE_MIN_SCORE, ADAPTIVE_LOOP_DECOMPOSE_STRIKE_THRESHOLD,
     ADAPTIVE_LOOP_MAX_FAILURE_CASES, ADAPTIVE_LOOP_WIDEN_STRIKE_THRESHOLD,
     CASE_MINER_MAX_SYMPTOM_CHARS, CASE_MINER_MIN_SYMPTOM_CHARS, CONTEXT_URI_SCHEME,
-    FAILURE_DIAGNOSTIC_PRIORITY_MARKERS, FNV1A_OFFSET_BASIS, FNV1A_PRIME, MemoryEntry, MemoryKind,
-    RecoveryStrategy, compact_preview,
+    FAILURE_DIAGNOSTIC_PRIORITY_MARKERS, FNV1A_OFFSET_BASIS, FNV1A_PRIME,
+    MODEL_BOOSTER_DIET_CORE_TOOLS, MemoryEntry, MemoryKind, RecoveryStrategy, ToolSpec,
+    compact_preview,
 };
 use zenko_memory::{SqliteStore, filter_query_terms, project_scope_for_workspace};
 
@@ -171,6 +172,67 @@ pub fn should_use_compact_model_rails(model_id: &str, context_window: u64) -> bo
         "12b", "4b", "3b", "qwen2.5", "llama3", "mistral", "phi", "gemma",
     ];
     COMPACT_SIGNALS.iter().any(|sig| lower.contains(sig))
+}
+
+/// Active Universal Model Booster profile resolved from both model traits and empirical SQLite
+/// `model_reliability` history (zero hardcoded vendor lists).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelBoosterProfile {
+    pub compact_rails: bool,
+    pub schema_diet: bool,
+    pub empirical_high_friction: bool,
+    pub detail: Option<String>,
+}
+
+/// Evaluates whether the active `(provider, model, task_kind)` should receive Compact Scaffolding
+/// Rails and Adaptive Tool-Schema Diet based on empirical reliability telemetry + context size.
+pub fn evaluate_model_booster_profile(
+    store: &SqliteStore,
+    provider_kind: &str,
+    model_id: &str,
+    task_kind: &str,
+    context_window: u64,
+) -> ModelBoosterProfile {
+    let empirical_high_friction = store.is_model_high_friction(provider_kind, model_id, task_kind);
+    let compact_rails =
+        should_use_compact_model_rails(model_id, context_window) || empirical_high_friction;
+    let small_context = context_window <= 32_768;
+    let schema_diet = small_context || empirical_high_friction;
+    let detail = match (empirical_high_friction, small_context) {
+        (true, true) => Some(
+            "Universal Model Booster: Adaptive Tool-Schema Diet + Compact Rails active (empirical high-friction & <=32k context)".into(),
+        ),
+        (true, false) => Some(
+            "Universal Model Booster: Adaptive Tool-Schema Diet + Compact Rails active (empirical high-friction)".into(),
+        ),
+        (false, true) => Some(
+            "Universal Model Booster: Adaptive Tool-Schema Diet + Compact Rails active (<=32k context)".into(),
+        ),
+        (false, false) => None,
+    };
+    ModelBoosterProfile {
+        compact_rails,
+        schema_diet,
+        empirical_high_friction,
+        detail,
+    }
+}
+
+/// Computes non-core eager tool names to demote into the compact deferred catalog when Adaptive
+/// Tool-Schema Diet is active — keeping essential core tools (`MODEL_BOOSTER_DIET_CORE_TOOLS`)
+/// and explicitly activated tools eager while all other tools stay callable via `invoke_tool`.
+pub fn compute_schema_diet_demotions(
+    eager_specs: &[ToolSpec],
+    activated_deferred: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    eager_specs
+        .iter()
+        .filter(|spec| {
+            !MODEL_BOOSTER_DIET_CORE_TOOLS.contains(&spec.name.as_str())
+                && !activated_deferred.contains(&spec.name)
+        })
+        .map(|spec| spec.name.clone())
+        .collect()
 }
 
 impl AdaptiveLoopState {
@@ -386,6 +448,79 @@ mod tests {
         assert_eq!(a3.strategy, RecoveryStrategy::DecomposeAndVerify);
         assert_eq!(a3.strikes, 3);
         assert!(a3.hint_xml.contains("scaffolding_rail:"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn model_booster_profile_triggers_schema_diet_on_empirical_friction_or_small_context() {
+        let dir = std::env::temp_dir().join(format!("zenko_booster_prof_{}", zenko_core::new_id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let store = SqliteStore::open(dir.join("test.db")).expect("open");
+
+        let clean = evaluate_model_booster_profile(
+            &store,
+            "openrouter",
+            "acme/frontier-coder",
+            "orchestrated",
+            128_000,
+        );
+        assert!(!clean.compact_rails);
+        assert!(!clean.schema_diet);
+        assert!(!clean.empirical_high_friction);
+
+        // Seed empirical high coercion + error friction for an arbitrary large-context model
+        for _ in 0..3 {
+            let _ = store.record_model_turn_reliability(&zenko_core::ModelTurnObservation {
+                provider_kind: "openrouter".into(),
+                model_id: "acme/frontier-coder".into(),
+                task_kind: "orchestrated".into(),
+                passed: false,
+                tool_calls: 4,
+                tool_errors: 2,
+                json_coercions: 2,
+                adaptive_retries: 1,
+                escalations: 0,
+            });
+        }
+        let boosted = evaluate_model_booster_profile(
+            &store,
+            "openrouter",
+            "acme/frontier-coder",
+            "orchestrated",
+            128_000,
+        );
+        assert!(boosted.empirical_high_friction);
+        assert!(boosted.compact_rails);
+        assert!(boosted.schema_diet);
+        assert!(boosted.detail.is_some());
+
+        let specs = vec![
+            ToolSpec {
+                name: "read_file".into(),
+                description: String::new(),
+                parameters: json!({}),
+                risk: zenko_core::RiskLevel::Safe,
+            },
+            ToolSpec {
+                name: "web_search".into(),
+                description: String::new(),
+                parameters: json!({}),
+                risk: zenko_core::RiskLevel::Safe,
+            },
+            ToolSpec {
+                name: "zbrowser".into(),
+                description: String::new(),
+                parameters: json!({}),
+                risk: zenko_core::RiskLevel::Moderate,
+            },
+        ];
+        let mut activated = BTreeSet::new();
+        activated.insert("web_search".to_string());
+        let demoted = compute_schema_diet_demotions(&specs, &activated);
+        assert!(!demoted.contains("read_file"));
+        assert!(!demoted.contains("web_search"));
+        assert!(demoted.contains("zbrowser"));
 
         let _ = std::fs::remove_dir_all(dir);
     }

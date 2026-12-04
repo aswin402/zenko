@@ -3,6 +3,7 @@ import { Activity, Check, GitBranch, PlayIcon, RefreshCw, RotateCcw, Trash2 } fr
 import { api } from '@/lib/api'
 import type {
   ContextOutcomeRecord,
+  ModelReliabilityRecord,
   WorkflowRunRecord,
   WorkflowSpec,
   WorkflowTelemetry,
@@ -19,6 +20,7 @@ export function WorkflowsPanel({
   const [items, setItems] = useState<WorkflowEntry[]>([])
   const [runs, setRuns] = useState<WorkflowRunRecord[]>([])
   const [outcomes, setOutcomes] = useState<ContextOutcomeRecord[]>([])
+  const [modelRel, setModelRel] = useState<ModelReliabilityRecord[]>([])
   const [loading, setLoading] = useState(false)
   const [goalInput, setGoalInput] = useState('')
   const [runningSlug, setRunningSlug] = useState<string | null>(null)
@@ -27,14 +29,16 @@ export function WorkflowsPanel({
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
-      const [wfRes, runRes, outRes] = await Promise.all([
+      const [wfRes, runRes, outRes, relRes] = await Promise.all([
         api<{ workflows: WorkflowEntry[] }>('/api/workflows'),
         api<{ runs: WorkflowRunRecord[] }>('/api/workflows/runs?limit=8'),
         api<{ outcomes: ContextOutcomeRecord[] }>('/api/context/outcomes?limit=12'),
+        api<{ models: ModelReliabilityRecord[] }>('/api/models/reliability?limit=16'),
       ])
       setItems(wfRes.workflows ?? [])
       setRuns(runRes.runs ?? [])
       setOutcomes(outRes.outcomes ?? [])
+      setModelRel(relRes.models ?? [])
     } catch (e: any) {
       toast(e?.message || 'Failed to load workflows & outcomes', 'error')
     } finally {
@@ -359,6 +363,54 @@ export function WorkflowsPanel({
             </div>
           )}
         </div>
+      </div>
+
+      {/* Universal Model Booster — Empirical Model Reliability & Adaptive Diet Ledger */}
+      <div className="z-surface-card flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Activity size={13.5} className="text-[var(--accent)]" />
+            <strong className="text-[12.5px]">Universal Model Booster Reliability</strong>
+          </div>
+          <span className="font-mono text-[10.5px] text-[var(--muted)] tabular-nums">
+            {modelRel.length} model profile(s)
+          </span>
+        </div>
+        {modelRel.length === 0 ? (
+          <p className="text-[11.5px] text-[var(--muted)]">
+            Empirical per-(provider, model, task tier) pass rate, tool-error rate, JSON coercion rate, and automatic schema-diet triggers accumulate automatically across turns.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-1">
+            {modelRel.map((m) => (
+              <div
+                key={`${m.provider_kind}:${m.model_id}:${m.task_kind}`}
+                className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-[10.5px]"
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate text-[var(--fg)]">{m.model_id}</span>
+                  <span className="rounded border border-[var(--border)] px-1 py-0.5 text-[9.5px] text-[var(--muted)]">
+                    {m.provider_kind} · {m.task_kind}
+                  </span>
+                  {m.high_friction && (
+                    <span className="rounded border border-[var(--accent)]/50 px-1 py-0.5 text-[9.5px] text-[var(--accent)]">
+                      schema-diet + rails
+                    </span>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2 text-[var(--muted)] tabular-nums">
+                  <span>{m.turns_passed}/{m.turns_total} pass</span>
+                  <span>err {(m.tool_error_rate * 100).toFixed(0)}%</span>
+                  <span>coerce {(m.coercion_rate * 100).toFixed(0)}%</span>
+                  {m.escalations > 0 && <span>esc {m.escalations}</span>}
+                  <span style={{ color: m.high_friction ? 'var(--accent)' : 'var(--fg)' }}>
+                    {(m.reliability_score * 100).toFixed(0)}%
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )

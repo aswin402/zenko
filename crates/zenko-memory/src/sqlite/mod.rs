@@ -851,6 +851,23 @@ impl SqliteStore {
                 );
                 CREATE INDEX IF NOT EXISTS idx_research_revisions_topic
                     ON research_revisions(topic_id, revision_num DESC);
+
+                CREATE TABLE IF NOT EXISTS model_reliability (
+                    provider_kind TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    task_kind TEXT NOT NULL,
+                    turns_total INTEGER NOT NULL DEFAULT 0,
+                    turns_passed INTEGER NOT NULL DEFAULT 0,
+                    tool_calls INTEGER NOT NULL DEFAULT 0,
+                    tool_errors INTEGER NOT NULL DEFAULT 0,
+                    json_coercions INTEGER NOT NULL DEFAULT 0,
+                    adaptive_retries INTEGER NOT NULL DEFAULT 0,
+                    escalations INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (provider_kind, model_id, task_kind)
+                );
+                CREATE INDEX IF NOT EXISTS idx_model_reliability_updated
+                    ON model_reliability(updated_at DESC);
                 "#,
             )?;
 
@@ -1297,6 +1314,7 @@ mod cron_ui_logs;
 mod economy;
 mod jobs_agents;
 mod memories;
+mod model_reliability;
 mod research_vault;
 mod sessions;
 mod skills;

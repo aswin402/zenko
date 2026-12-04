@@ -1926,6 +1926,16 @@ impl AgentRuntime {
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
             }
+            IPC_METHOD_MODEL_RELIABILITY => {
+                let limit = params
+                    .and_then(|p| p.get("limit"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(MODEL_RELIABILITY_DEFAULT_LIMIT as u64) as usize;
+                match self.list_model_reliability(limit) {
+                    Ok(records) => json!({"ok": true, "result": {"models": records}}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
             IPC_METHOD_WORKFLOW_GET => {
                 let slug = params
                     .and_then(|p| p.get("slug"))

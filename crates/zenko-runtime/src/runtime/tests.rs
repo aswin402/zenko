@@ -3033,6 +3033,64 @@
         assert_eq!(cron_dispatch["mode"], json!("workflow"));
         assert_eq!(cron_dispatch["workflow_slug"], json!("e2e-echo-dag"));
 
+        // Verify Universal Model Booster: coercion tracking -> SQLite reliability ledger -> empirical schema-diet -> IPC
+        let (_clean, clean_changed) = rt.coerce_tool_call_args_tracked(
+            zenko_core::TOOL_READ_FILE,
+            json!({ "path": "Cargo.toml", "start_line": 1 }),
+        );
+        assert!(!clean_changed);
+        let (fixed, fixed_changed) = rt.coerce_tool_call_args_tracked(
+            zenko_core::TOOL_READ_FILE,
+            json!({ "path": "Cargo.toml", "startLine": "1" }),
+        );
+        assert!(fixed_changed);
+        assert_eq!(fixed["start_line"], json!(1));
+
+        for _ in 0..3 {
+            let _ = rt
+                .store
+                .record_model_turn_reliability(&zenko_core::ModelTurnObservation {
+                    provider_kind: "ollama".into(),
+                    model_id: "local/noisy-model".into(),
+                    task_kind: "standard".into(),
+                    passed: false,
+                    tool_calls: 4,
+                    tool_errors: 2,
+                    json_coercions: 2,
+                    adaptive_retries: 1,
+                    escalations: 1,
+                })
+                .expect("record model reliability");
+        }
+        let booster_prof = crate::adaptive_loop::evaluate_model_booster_profile(
+            &rt.store,
+            "ollama",
+            "local/noisy-model",
+            "standard",
+            128_000,
+        );
+        assert!(booster_prof.empirical_high_friction);
+        assert!(booster_prof.schema_diet);
+        assert!(booster_prof.compact_rails);
+
+        let ipc_mrel = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_MODEL_RELIABILITY,
+                    "params": { "limit": 10 }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_mrel.get("ok"), Some(&json!(true)));
+        assert!(
+            ipc_mrel["result"]["models"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|m| m["model_id"] == json!("local/noisy-model")
+                    && m["high_friction"] == json!(true))),
+            "ipc_mrel={ipc_mrel}"
+        );
+
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);
     }

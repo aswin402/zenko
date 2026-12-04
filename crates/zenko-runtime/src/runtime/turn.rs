@@ -528,16 +528,50 @@ impl AgentRuntime {
         let mut turn_recommended_skills: BTreeSet<String> = BTreeSet::new();
         let mut turn_loaded_skills: BTreeSet<String> = BTreeSet::new();
         let mut turn_tool_errors: u32 = 0;
+        let mut turn_json_coercions: u32 = 0;
+        let mut turn_booster_escalations: u32 = 0;
         let mut turn_failed_tools: BTreeSet<String> = BTreeSet::new();
         let mut case_trace = crate::case_miner::TurnCaseTrace::new();
         let mut workflow_trace = crate::workflow_miner::TurnWorkflowTrace::new();
         let mut adaptive_loop = crate::adaptive_loop::AdaptiveLoopState::new();
+        let task_kind = orch.triage.tier.as_str().to_string();
+        let mut booster_profile = crate::adaptive_loop::evaluate_model_booster_profile(
+            &self.store,
+            &cfg.provider.kind,
+            &model,
+            &task_kind,
+            context_window,
+        );
         let unpruned_eager_specs = self.tools.specs_for_session_filtered(
             cfg.context.deferred_tool_loading,
             &BTreeSet::new(),
             &session_scope.availability,
             |spec| session_scope.permits_spec(spec),
         );
+        let mut effective_demoted_tools = economy_pruned_tools.clone();
+        if booster_profile.schema_diet && cfg.context.deferred_tool_loading {
+            let diet_demotions = crate::adaptive_loop::compute_schema_diet_demotions(
+                &unpruned_eager_specs,
+                &BTreeSet::new(),
+            );
+            let diet_count = diet_demotions.len();
+            if diet_count > 0 {
+                effective_demoted_tools.extend(diet_demotions);
+                self.emit(AgentEvent::OrchestratorUpdated {
+                    session_id: session_id.clone(),
+                    stage: ORCH_STAGE_MODEL_BOOSTER.into(),
+                    tier: orch.triage.tier,
+                    detail: format!(
+                        "{} (demoted {diet_count} non-core eager tool schema(s) into compact catalog)",
+                        booster_profile
+                            .detail
+                            .as_deref()
+                            .unwrap_or("Adaptive Tool-Schema Diet active")
+                    ),
+                    model: Some(model.clone()),
+                });
+            }
+        }
         let eager_tool_costs: Vec<(String, u32)> = unpruned_eager_specs
             .iter()
             .map(|s| {
@@ -551,7 +585,7 @@ impl AgentRuntime {
 
         let deferred_catalog = match cfg.context.deferred_tool_loading {
             true => self.tools.deferred_catalog_text_with_demotions(
-                &economy_pruned_tools,
+                &effective_demoted_tools,
                 &session_scope.availability,
                 |spec| session_scope.permits_spec(spec),
             ),
@@ -766,7 +800,7 @@ impl AgentRuntime {
             let active_tool_specs = self.tools.specs_for_session_with_demotions(
                 cfg.context.deferred_tool_loading,
                 &active_deferred,
-                &economy_pruned_tools,
+                &effective_demoted_tools,
                 &session_scope.availability,
                 |spec| session_scope.permits_spec(spec),
             );
@@ -1858,7 +1892,12 @@ impl AgentRuntime {
             for (idx, mut tc) in tool_calls.into_iter().enumerate() {
                 // Schema-guided argument coercion & `_raw` JSON repair runs BEFORE role/policy
                 // inspection and wave lock classification so every downstream check sees clean args.
-                tc.arguments = self.coerce_tool_call_args(&tc.name, tc.arguments);
+                let (coerced_args, was_coerced) =
+                    self.coerce_tool_call_args_tracked(&tc.name, tc.arguments);
+                tc.arguments = coerced_args;
+                if was_coerced {
+                    turn_json_coercions = turn_json_coercions.saturating_add(1);
+                }
 
                 if let Err(denied) = session_scope.permits_invocation(&tc.name, &tc.arguments) {
                     redirected_indexed.push((
@@ -1869,6 +1908,7 @@ impl AgentRuntime {
                             arguments: tc.arguments,
                             output: ToolOutput::err(denied),
                             duration_ms: 0,
+                            was_coerced,
                         },
                     ));
                     continue;
@@ -2025,6 +2065,7 @@ impl AgentRuntime {
                                     arguments: tc.arguments,
                                     output: ToolOutput::err(tool_err),
                                     duration_ms: 0,
+                                    was_coerced: false,
                                 },
                             ));
                         }
@@ -2361,21 +2402,20 @@ impl AgentRuntime {
                 }
 
                 if !was_phase_redirect {
+                    if done.was_coerced {
+                        turn_json_coercions = turn_json_coercions.saturating_add(1);
+                    }
                     match done.output.is_error {
                         true => {
                             turn_tool_errors = turn_tool_errors.saturating_add(1);
                             turn_failed_tools.insert(eff_tool_name.to_string());
-                            let compact_rails = crate::adaptive_loop::should_use_compact_model_rails(
-                                &model,
-                                context_window,
-                            );
                             if let Some(action) = adaptive_loop.on_tool_failure(
                                 &self.store,
                                 &tool_ctx.workspace_dir,
                                 eff_tool_name,
                                 eff_tool_args,
                                 &done.output.content,
-                                compact_rails,
+                                booster_profile.compact_rails,
                             ) {
                                 self.emit(AgentEvent::OrchestratorUpdated {
                                     session_id: session_id.clone(),
@@ -2385,6 +2425,57 @@ impl AgentRuntime {
                                     model: None,
                                 });
                                 pending_orch_hints.push(action.hint_xml);
+                                // Automatic Strike-2/3 upward model escalation for hard repair steps
+                                // (strictly monotonic rank via `escalate_on_pivot`; never downgrades).
+                                if action.strikes >= MODEL_BOOSTER_ESCALATE_STRIKE_THRESHOLD
+                                    && !orch.has_explicit_model_override
+                                    && cfg.orchestrator.enabled
+                                    && cfg.orchestrator.adaptive_model_routing
+                                {
+                                    let (next_model, next_effort, src) = escalate_on_pivot(
+                                        cfg,
+                                        &model,
+                                        reasoning_effort,
+                                        false,
+                                    );
+                                    if next_model != model {
+                                        let prev_model = model.clone();
+                                        model = next_model.clone();
+                                        self.update_active_scope_model(&session_id, &model);
+                                        context_window = self.resolve_context_window(&model);
+                                        reasoning_effort = next_effort;
+                                        active_max_tokens = self.effective_output_budget_for_effort(
+                                            cfg.provider.max_tokens,
+                                            &model,
+                                            true,
+                                            reasoning_effort,
+                                        );
+                                        booster_profile =
+                                            crate::adaptive_loop::evaluate_model_booster_profile(
+                                                &self.store,
+                                                &cfg.provider.kind,
+                                                &model,
+                                                &task_kind,
+                                                context_window,
+                                            );
+                                        turn_booster_escalations =
+                                            turn_booster_escalations.saturating_add(1);
+                                        self.emit(AgentEvent::OrchestratorUpdated {
+                                            session_id: session_id.clone(),
+                                            stage: ORCH_STAGE_MODEL_BOOSTER.into(),
+                                            tier: orch.triage.tier,
+                                            detail: format!(
+                                                "Strike #{} upward escalation: `{prev_model}` -> `{model}` ({src})",
+                                                action.strikes
+                                            ),
+                                            model: Some(model.clone()),
+                                        });
+                                        pending_orch_hints.push(format!(
+                                            "<model_booster_escalation from=\"{prev_model}\" to=\"{model}\" strikes=\"{}\" source=\"{src}\">\nEscalated mid-turn after repeated failure on `{eff_tool_name}`. Inspect root cause cleanly and apply a verified fix.\n</model_booster_escalation>",
+                                            action.strikes
+                                        ));
+                                    }
+                                }
                             }
                         }
                         false => {
@@ -3170,6 +3261,19 @@ impl AgentRuntime {
                 ended_with_final_text,
                 turn_tool_errors,
             );
+            let _ = self
+                .store
+                .record_model_turn_reliability(&ModelTurnObservation {
+                    provider_kind: cfg.provider.kind.clone(),
+                    model_id: model.clone(),
+                    task_kind: task_kind.clone(),
+                    passed: ended_with_final_text,
+                    tool_calls: tool_calls_count as u64,
+                    tool_errors: u64::from(turn_tool_errors),
+                    json_coercions: u64::from(turn_json_coercions),
+                    adaptive_retries: u64::from(adaptive_loop.interventions),
+                    escalations: u64::from(turn_booster_escalations),
+                });
             if ended_with_final_text {
                 let known_secrets = self.vault.all_values();
                 let _ = crate::case_miner::persist_mined_case(

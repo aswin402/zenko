@@ -18,8 +18,17 @@ use zenko_core::{
 /// argument types, key casing (`camelCase` -> schema `snake_case`), and case-insensitive enums
 /// strictly against `schema`.
 pub fn coerce_and_repair_args(args: Value, schema: &Value) -> Value {
+    coerce_and_repair_args_tracked(args, schema).0
+}
+
+/// Same as `coerce_and_repair_args`, additionally returning `true` if malformed JSON repair,
+/// key-casing normalization, or schema type/enum coercion actually modified the payload.
+pub fn coerce_and_repair_args_tracked(args: Value, schema: &Value) -> (Value, bool) {
+    let original = args.clone();
     let repaired = recover_raw_json_object(args);
-    coerce_value_to_schema(repaired, schema, 0)
+    let coerced = coerce_value_to_schema(repaired, schema, 0);
+    let changed = coerced != original;
+    (coerced, changed)
 }
 
 /// Detects `{"_raw": "..."}` SSE fallback wrappers (or bare JSON strings) and runs a
@@ -675,5 +684,36 @@ mod tests {
             mem_hint.contains("action*: string[search|add_entry|update_entry|"),
             "mem_hint={mem_hint}"
         );
+    }
+
+    #[test]
+    fn coerce_and_repair_args_tracked_flags_modifications_accurately() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "start_line": { "type": "integer" },
+                "path": { "type": "string" }
+            }
+        });
+        let (clean, changed_clean) = coerce_and_repair_args_tracked(
+            json!({ "path": "src/main.rs", "start_line": 12 }),
+            &schema,
+        );
+        assert!(!changed_clean);
+        assert_eq!(clean["start_line"], json!(12));
+
+        let (repaired, changed_repaired) = coerce_and_repair_args_tracked(
+            json!({ "path": "src/main.rs", "startLine": "42" }),
+            &schema,
+        );
+        assert!(changed_repaired);
+        assert_eq!(repaired["start_line"], json!(42));
+
+        let (from_raw, changed_raw) = coerce_and_repair_args_tracked(
+            json!({ "_raw": "{\"path\": \"lib.rs\", \"start_line\": 7,}" }),
+            &schema,
+        );
+        assert!(changed_raw);
+        assert_eq!(from_raw["path"], json!("lib.rs"));
     }
 }

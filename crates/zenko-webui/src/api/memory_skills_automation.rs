@@ -1539,6 +1539,28 @@ pub async fn api_list_workflow_runs(
 }
 
 #[derive(Deserialize, Default)]
+pub struct ModelReliabilityQuery {
+    limit: Option<usize>,
+}
+
+pub async fn api_model_reliability(
+    State(state): State<WebState>,
+    Query(q): Query<ModelReliabilityQuery>,
+) -> Response {
+    let limit = q
+        .limit
+        .unwrap_or(zenko_core::MODEL_RELIABILITY_DEFAULT_LIMIT);
+    match state.runtime.list_model_reliability(limit) {
+        Ok(models) => Json(json!({ "models": models })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
 pub struct ContextRelationsQuery {
     uri: Option<String>,
     limit: Option<usize>,

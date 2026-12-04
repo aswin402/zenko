@@ -8337,3 +8337,38 @@ pub fn is_workflow_tool_args_mutating(args: &serde_json::Value) -> bool {
         .map(WorkflowAction::is_mutating)
         .unwrap_or(true)
 }
+
+/// Single turn empirical telemetry sample fed into Zenko's Universal Model Booster ledger.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelTurnObservation {
+    pub provider_kind: String,
+    pub model_id: String,
+    pub task_kind: String,
+    pub passed: bool,
+    pub tool_calls: u64,
+    pub tool_errors: u64,
+    pub json_coercions: u64,
+    pub adaptive_retries: u64,
+    pub escalations: u64,
+}
+
+/// Aggregated empirical reliability metrics per `(provider_kind, model_id, task_kind)`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelReliabilityRecord {
+    pub provider_kind: String,
+    pub model_id: String,
+    pub task_kind: String,
+    pub turns_total: u64,
+    pub turns_passed: u64,
+    pub tool_calls: u64,
+    pub tool_errors: u64,
+    pub json_coercions: u64,
+    pub adaptive_retries: u64,
+    pub escalations: u64,
+    pub pass_rate: f64,
+    pub tool_error_rate: f64,
+    pub coercion_rate: f64,
+    pub reliability_score: f64,
+    pub high_friction: bool,
+    pub updated_at: DateTime<Utc>,
+}

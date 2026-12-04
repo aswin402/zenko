@@ -27,7 +27,7 @@ use zenko_core::{
     ToolSpec, ZenkoConfig, ZenkoError, is_brain_tool_args_mutating, is_git_tool_args_mutating,
     is_lsp_tool_args_mutating, resolve_tool_name_alias,
 };
-use zenko_tools::coerce::{coerce_and_repair_args, format_compact_schema_hint};
+use zenko_tools::coerce::{coerce_and_repair_args_tracked, format_compact_schema_hint};
 
 /// Classifies the wave-scheduler concurrency lock for a tool invocation, escalating any
 /// call requiring HITL approval or policy denial to `ToolConcurrency::Global`.
@@ -615,13 +615,15 @@ pub(crate) async fn dispatch_tool_call(
                 arguments: tc.arguments,
                 output,
                 duration_ms: 0,
+                was_coerced: false,
             });
         }
     };
 
     // Stage 2: Schema-guided zero-regex argument coercion & priority-ordered preview.
     let spec = tool.spec();
-    tc.arguments = coerce_and_repair_args(tc.arguments, &spec.parameters);
+    let (coerced_args, was_coerced) = coerce_and_repair_args_tracked(tc.arguments, &spec.parameters);
+    tc.arguments = coerced_args;
     let args_preview = format_prioritized_args_preview(&tc.arguments, 320);
 
     // Reject unrecovered malformed/truncated JSON payloads (`{"_raw": "..."}`) cleanly BEFORE
@@ -651,6 +653,7 @@ pub(crate) async fn dispatch_tool_call(
             arguments: tc.arguments,
             output,
             duration_ms: start_ts.elapsed().as_millis() as u64,
+            was_coerced: true,
         });
     }
 
@@ -1177,6 +1180,7 @@ pub(crate) async fn dispatch_tool_call(
         arguments: tc.arguments,
         output: tool_output,
         duration_ms,
+        was_coerced,
     })
 }
 

@@ -26,12 +26,13 @@ use zenko_core::{
     IPC_METHOD_JOBS_READ, IPC_METHOD_JOBS_RESTART, IPC_METHOD_JOBS_START, IPC_METHOD_JOBS_STOP,
     IPC_METHOD_JOBS_UPDATE, IPC_METHOD_JOBS_WAIT, IPC_METHOD_LOGS_QUERY, IPC_METHOD_LSP_STATUS,
     IPC_METHOD_MCP_SERVERS_LIST, IPC_METHOD_MEMORY_ADD, IPC_METHOD_MEMORY_CONSOLIDATE,
-    IPC_METHOD_MEMORY_SEARCH, IPC_METHOD_ORCHESTRATOR_TRIAGE, IPC_METHOD_SESSION_APPROVE_PLAN,
+    IPC_METHOD_MEMORY_SEARCH, IPC_METHOD_MODEL_RELIABILITY, IPC_METHOD_ORCHESTRATOR_TRIAGE, IPC_METHOD_SESSION_APPROVE_PLAN,
     IPC_METHOD_SESSION_BACKGROUND, IPC_METHOD_SESSION_STEER, IPC_METHOD_SESSIONS_LIST,
     IPC_METHOD_SKILL_APPROVE, IPC_METHOD_SKILLS_LIST, IPC_METHOD_STATUS, IPC_METHOD_TASKS_DAG_LIST,
     IPC_METHOD_WORKFLOW_RUN, IPC_METHOD_WORKFLOW_SAVE, IPC_METHOD_WORKFLOWS_LIST,
     JOB_DEFAULT_LIST_LIMIT, JOB_DEFAULT_READ_BYTES, JOB_DEFAULT_WAIT_SECS, LSP_SERVER_REGISTRY,
     LogFilter, MCP_PROTOCOL_VERSION, MCP_SERVER_NAME, MCP_SERVER_VERSION, MEMORY_KINDS,
+    MODEL_RELIABILITY_DEFAULT_LIMIT,
     PermissionMode, RewindMode, RewindRequest, SecretVault, TaskKind, ZenkoConfig, new_id,
 };
 use zenko_memory::{
@@ -640,6 +641,18 @@ const MCP_TOOLS: &[McpToolSpec] = &[
                 "type": "object",
                 "properties": {
                     "limit": { "type": "integer", "description": format!("Max outcome records to return (default {CONTEXT_OUTCOME_DEFAULT_LIMIT})") }
+                }
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_model_reliability",
+        description: "List Universal Model Booster empirical per-(provider, model, task_kind) reliability metrics (pass rate, tool error rate, JSON coercion rate, adaptive retries, escalations, and active high-friction diet flags).",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "description": format!("Max model reliability rows to return (default {MODEL_RELIABILITY_DEFAULT_LIMIT})") }
                 }
             })
         },
@@ -1870,6 +1883,20 @@ async fn execute_mcp_tool(
                     let store = SqliteStore::open(&cfg.db_path())?;
                     let outcomes = store.list_context_outcomes(limit)?;
                     Ok(json!({ "outcomes": outcomes }))
+                }
+            }
+        }
+        "zenko_model_reliability" => {
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(MODEL_RELIABILITY_DEFAULT_LIMIT as u64) as usize;
+            match ipc_call(cfg, IPC_METHOD_MODEL_RELIABILITY, json!({ "limit": limit })).await {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(&cfg.db_path())?;
+                    let models = store.list_model_reliability(limit)?;
+                    Ok(json!({ "models": models }))
                 }
             }
         }
