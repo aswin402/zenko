@@ -536,6 +536,10 @@ impl SqliteStore {
                     turns_succeeded INTEGER NOT NULL DEFAULT 0,
                     turns_with_retries INTEGER NOT NULL DEFAULT 0,
                     total_tool_errors INTEGER NOT NULL DEFAULT 0,
+                    baseline_friction_rate REAL,
+                    post_patch_loads INTEGER NOT NULL DEFAULT 0,
+                    post_patch_retries INTEGER NOT NULL DEFAULT 0,
+                    patched_at TEXT,
                     last_recommended_at TEXT,
                     last_loaded_at TEXT,
                     updated_at TEXT NOT NULL
@@ -580,6 +584,19 @@ impl SqliteStore {
                 );
                 CREATE INDEX IF NOT EXISTS idx_context_aliases_canonical
                     ON context_aliases(canonical_uri);
+
+                CREATE TABLE IF NOT EXISTS context_outcomes (
+                    uri TEXT PRIMARY KEY,
+                    recalls INTEGER NOT NULL DEFAULT 0,
+                    turns_succeeded INTEGER NOT NULL DEFAULT 0,
+                    turns_with_friction INTEGER NOT NULL DEFAULT 0,
+                    total_tool_errors INTEGER NOT NULL DEFAULT 0,
+                    utility_score REAL NOT NULL DEFAULT 1.0,
+                    last_recalled_at TEXT,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_context_outcomes_utility
+                    ON context_outcomes(utility_score DESC, recalls DESC);
 
                 CREATE TABLE IF NOT EXISTS repo_tool_usage (
                     repo_scope TEXT NOT NULL,
@@ -831,6 +848,10 @@ impl SqliteStore {
                 ("subagents", "worktree_dirty_baseline", "INTEGER NOT NULL DEFAULT 0"),
                 ("dream_runs", "skills_proposed", "INTEGER NOT NULL DEFAULT 0"),
                 ("economy_ledger", "command_family", "TEXT NOT NULL DEFAULT ''"),
+                ("skill_telemetry", "baseline_friction_rate", "REAL"),
+                ("skill_telemetry", "post_patch_loads", "INTEGER NOT NULL DEFAULT 0"),
+                ("skill_telemetry", "post_patch_retries", "INTEGER NOT NULL DEFAULT 0"),
+                ("skill_telemetry", "patched_at", "TEXT"),
             ] {
                 ensure_column(conn, table, col, def)?;
             }

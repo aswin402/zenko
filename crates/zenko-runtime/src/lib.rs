@@ -1,4 +1,5 @@
 pub mod activity_logger;
+pub mod adaptive_loop;
 pub mod agents;
 pub mod artifacts;
 pub mod case_miner;

@@ -16,6 +16,11 @@ pub fn new_random_suffix(len: usize) -> String {
     id[id.len().saturating_sub(take)..].to_string()
 }
 
+/// Mints a collision-free permanent `stable_id` (`ctx_<12-char random ULID tail>`) for `zenko://id/` aliases.
+pub fn new_stable_context_id() -> String {
+    format!("ctx_{}", new_random_suffix(12).to_ascii_lowercase())
+}
+
 /// UTF-8 safe byte-bounded prefix slice (never panics on multi-byte character boundaries).
 pub fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
     &s[..s.floor_char_boundary(max_bytes.min(s.len()))]
@@ -4698,6 +4703,7 @@ pub enum SkillHealthStatus {
     Healthy,
     LowAdoption,
     HighFriction,
+    Regressed,
     Unused,
 }
 
@@ -4707,6 +4713,7 @@ impl SkillHealthStatus {
             Self::Healthy => "healthy",
             Self::LowAdoption => "low_adoption",
             Self::HighFriction => "high_friction",
+            Self::Regressed => "regressed",
             Self::Unused => "unused",
         }
     }
@@ -4724,6 +4731,14 @@ pub struct SkillTelemetryRecord {
     pub adoption_rate: f64,
     pub friction_rate: f64,
     pub health: SkillHealthStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_friction_rate: Option<f64>,
+    #[serde(default)]
+    pub post_patch_loads: u64,
+    #[serde(default)]
+    pub post_patch_retries: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patched_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_recommended_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7983,6 +7998,48 @@ impl ResearchVaultAction {
             "diff" | "page_diff" | "changes" => Some(Self::Diff),
             "watch" | "watches" | "monitor" => Some(Self::Watch),
             _ => None,
+        }
+    }
+}
+
+/// Closed-loop outcome utility telemetry for any unified `zenko://` context URI.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextOutcomeRecord {
+    pub uri: String,
+    pub recalls: u64,
+    pub turns_succeeded: u64,
+    pub turns_with_friction: u64,
+    pub total_tool_errors: u64,
+    pub utility_score: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_recalled_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Deterministic recovery strategy escalation for Zenko's Adaptive Loop Engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryStrategy {
+    #[default]
+    DirectFix,
+    WidenContext,
+    DecomposeAndVerify,
+}
+
+impl RecoveryStrategy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DirectFix => "direct_fix",
+            Self::WidenContext => "widen_context",
+            Self::DecomposeAndVerify => "decompose_and_verify",
+        }
+    }
+
+    pub fn guidance(self) -> &'static str {
+        match self {
+            Self::DirectFix => "Address the exact diagnostic error directly and re-run the failing check.",
+            Self::WidenContext => "Same error signature repeated. Stop repeating the same patch; inspect surrounding definitions/callers (`read_file` / `lsp_tool`) or linked `zenko://` context before editing again.",
+            Self::DecomposeAndVerify => "Repeated failures on this target. Decompose into one minimal isolated edit, verify with a focused check, or consider rewinding to the last clean checkpoint.",
         }
     }
 }

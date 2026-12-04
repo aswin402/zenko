@@ -28,7 +28,8 @@ use std::time::Instant;
 use zenko_core::{
     BrainScope, CONTEXT_ID_PREFIX, CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS,
     CONTEXT_MANIFEST_MAX_ENTRIES, CONTEXT_MANIFEST_MAX_TOKENS_CAP, CONTEXT_RELATION_MAX_PER_URI,
-    CONTEXT_RETRIEVE_ALPHA, CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_RETRIEVE_MAX_LIMIT,
+    CONTEXT_RETRIEVE_ALPHA, CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_RETRIEVE_HOP2_DECAY,
+    CONTEXT_RETRIEVE_MAX_HOP2_DISCOVERED, CONTEXT_RETRIEVE_MAX_LIMIT,
     CONTEXT_RETRIEVE_MAX_VISITED_SCOPES, CONTEXT_RETRIEVE_MIN_SCORE,
     CONTEXT_RETRIEVE_RELATION_BOOST, CONTEXT_URI_SCHEME, ContextChildEntry, ContextManifest,
     ContextManifestEntry, ContextNodeView, ContextRelation, ContextRetrieveMode, ContextRoot,
@@ -1611,6 +1612,7 @@ pub fn hierarchical_retrieve(
     let mut discovered_neighbors = 0usize;
     let max_discovered = cap.clamp(2, 8);
     let mut boosts: Vec<(String, f64, String, f64, ContextRelation)> = Vec::new();
+    let mut hop1_discovered: Vec<(String, f64)> = Vec::new();
 
     for (seed_uri, seed_score) in &seed_hits {
         let Ok(rels) = store.list_context_relations_for_uri(seed_uri, CONTEXT_RELATION_MAX_PER_URI)
@@ -1653,6 +1655,7 @@ pub fn hierarchical_retrieve(
             discovered_neighbors += 1;
             let local = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &node.summary_l0);
             let final_score = propagate_score(local, seed_score, alpha) + delta;
+            hop1_discovered.push((node.uri.clone(), final_score));
             candidates.insert(
                 key,
                 RetrievedContextHit {
@@ -1671,7 +1674,93 @@ pub fn hierarchical_retrieve(
         }
     }
 
-    let mut ranked: Vec<RetrievedContextHit> = candidates.into_values().collect();
+    // ─── Bounded 2-Hop Relation Expansion (Deep mode) ─────────────────────────
+    if mode == ContextRetrieveMode::Deep && !hop1_discovered.is_empty() {
+        let mut hop2_discovered = 0usize;
+        for (h1_uri, h1_score) in &hop1_discovered {
+            if hop2_discovered >= CONTEXT_RETRIEVE_MAX_HOP2_DISCOVERED {
+                break;
+            }
+            let Ok(rels) = store.list_context_relations_for_uri(h1_uri, CONTEXT_RELATION_MAX_PER_URI)
+            else {
+                continue;
+            };
+            for rel in rels {
+                if hop2_discovered >= CONTEXT_RETRIEVE_MAX_HOP2_DISCOVERED {
+                    break;
+                }
+                let neighbor = match rel.from_uri.eq_ignore_ascii_case(h1_uri) {
+                    true => rel.to_uri.clone(),
+                    false => rel.from_uri.clone(),
+                };
+                let key = neighbor.to_ascii_lowercase();
+                let delta = (CONTEXT_RETRIEVE_RELATION_BOOST
+                    * CONTEXT_RETRIEVE_HOP2_DECAY
+                    * rel.weight
+                    * *h1_score)
+                    .clamp(0.0, 0.22);
+                if delta <= 0.01 {
+                    continue;
+                }
+                if let Some(existing) = candidates.get_mut(&key) {
+                    let added =
+                        (existing.relation_boost + delta).min(0.45) - existing.relation_boost;
+                    if added > 0.0 {
+                        existing.relation_boost += added;
+                        existing.final_score += added;
+                        existing
+                            .matched_via
+                            .push_str(&format!("+hop2:{}", rel.kind.as_str()));
+                    }
+                    continue;
+                }
+                if let Ok((Some(n_root), _)) = parse_context_uri(&neighbor)
+                    && let Ok(node) =
+                        resolve_context_uri(store, snapshots, skills_cfg, &neighbor, ContextTier::L0)
+                {
+                    hop2_discovered += 1;
+                    let local = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &node.summary_l0);
+                    let final_score =
+                        propagate_score(local, *h1_score * CONTEXT_RETRIEVE_HOP2_DECAY, alpha)
+                            + delta;
+                    candidates.insert(
+                        key,
+                        RetrievedContextHit {
+                            uri: node.uri,
+                            title: node.title,
+                            root: n_root,
+                            local_score: local,
+                            parent_score: *h1_score,
+                            relation_boost: delta,
+                            final_score,
+                            tier: ContextTier::L0,
+                            snippet: node.summary_l0,
+                            matched_via: format!("relation_hop2:{}<-{h1_uri}", rel.kind.as_str()),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    // ─── Closed-Loop Outcome Utility Weighting (single SQLite read) ───────────
+    let utility_map: HashMap<String, f64> = store
+        .list_context_outcomes(256)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|o| (o.uri.to_ascii_lowercase(), o.utility_score))
+        .collect();
+    let mut ranked: Vec<RetrievedContextHit> = candidates
+        .into_values()
+        .map(|mut h| {
+            let mult = utility_map
+                .get(&h.uri.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(1.0);
+            h.final_score *= mult;
+            h
+        })
+        .collect();
     ranked.sort_by(|a, b| {
         b.final_score
             .total_cmp(&a.final_score)
@@ -1949,15 +2038,20 @@ pub fn build_context_manifest(
     }
 
     let degrees = store.context_relation_degrees().unwrap_or_default();
+    let utility_map: HashMap<String, f64> = store
+        .list_context_outcomes(256)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|o| (o.uri.to_ascii_lowercase(), o.utility_score))
+        .collect();
     let total_candidates = raw_candidates.len();
     let mut scored: Vec<(ContextManifestEntry, String)> = Vec::with_capacity(total_candidates);
 
     for cand in raw_candidates {
-        let deg = degrees
-            .get(&cand.uri.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(0);
+        let key_lower = cand.uri.to_ascii_lowercase();
+        let deg = degrees.get(&key_lower).copied().unwrap_or(0);
         let centrality = 1.0 + (1.0 + deg as f64).ln();
+        let utility = utility_map.get(&key_lower).copied().unwrap_or(1.0);
         let focus_boost = match (&tq_query, q_terms.is_empty()) {
             (Some(tqq), false) => {
                 let sim = score_text_hybrid(&q_terms, &tq_codec, tqq, &cand.focus_haystack);
@@ -1977,7 +2071,8 @@ pub fn build_context_manifest(
             compact_preview(&cand.summary_l0, 150)
         );
         let est_tokens = estimate_tokens(&line).max(1);
-        let density_score = (cand.base_value * centrality * focus_boost) / (est_tokens as f64);
+        let density_score =
+            (cand.base_value * centrality * focus_boost * utility) / (est_tokens as f64);
         scored.push((
             ContextManifestEntry {
                 uri: cand.uri,
@@ -2417,5 +2512,130 @@ mod tests {
         .expect("cold clone must resolve OKF stable_id from Markdown frontmatter");
         assert_eq!(okf_node.uri, knowledge_uri(&okf_doc.id));
         assert_eq!(okf_node.stable_id.as_deref(), Some(okf_sid.as_str()));
+    }
+
+    #[test]
+    fn deep_retrieve_expands_two_hops_and_ranks_by_outcome_utility() {
+        let (_dir, store, snapshots, cfg) = test_env();
+        let ws = snapshots.workspace_dir();
+        let hub = snapshots.hub_dir();
+        let scope = project_scope_for_workspace(&ws);
+
+        // Create two nearly identical memories; give one clean positive outcomes and one friction
+        let m_good = store
+            .upsert_memory_dedup_with_secrets(
+                &scope,
+                "case",
+                "Tokio runtime shutdown fix A",
+                "Symptom: hung worker on ctrl-c. Verified Fix: cancel token before dropping handle.",
+                1.0,
+                None,
+                None,
+                false,
+                &[],
+            )
+            .expect("m_good");
+        let m_bad = store
+            .upsert_memory_dedup_with_secrets(
+                &scope,
+                "case",
+                "Tokio runtime shutdown fix B",
+                "Symptom: hung worker on ctrl-c. Verified Fix: sleep 10 seconds before exit.",
+                1.0,
+                None,
+                None,
+                false,
+                &[],
+            )
+            .expect("m_bad");
+        let good_uri = memory_uri(&m_good.entry.id);
+        let bad_uri = memory_uri(&m_bad.entry.id);
+        let good_set: BTreeSet<String> = [good_uri.clone()].into_iter().collect();
+        let bad_set: BTreeSet<String> = [bad_uri.clone()].into_iter().collect();
+        for _ in 0..4 {
+            store.record_turn_context_outcomes(&good_set, true, 0).expect("good");
+            store.record_turn_context_outcomes(&bad_set, false, 3).expect("bad");
+        }
+
+        // Chain 2 hops from m_good -> BrainPage -> ResearchTopic (unrelated keywords so only 2-hop reaches it)
+        let bp = crate::brain::create_brain_page_scoped(
+            &ws,
+            &hub,
+            BrainScope::Workspace,
+            "graceful-drain",
+            "Graceful Drain Protocol",
+            zenko_core::BrainPageCategory::Decision,
+            zenko_core::BrainPageStatus::Active,
+            &["lifecycle".into()],
+            "Drain loops flush buffers cleanly first.",
+            "Recorded drain invariant",
+            "test",
+            &[],
+            &[],
+        )
+        .expect("brain page");
+        let topic = store
+            .upsert_research_topic(
+                &ResearchTopicUpsertInput {
+                    slug: Some("ephemeral-port-reaping".into()),
+                    title: "Ephemeral Port Reaping".into(),
+                    category: Some("networking".into()),
+                    volatility: Some(ResearchVolatility::Evergreen),
+                    summary: "SO_REUSEADDR semantics on fast daemon restarts.".into(),
+                    claims: Vec::new(),
+                    tags: vec!["sockets".into()],
+                    sources: Vec::new(),
+                    pinned: Some(false),
+                    trigger: Some("test".into()),
+                    delta_summary: None,
+                    supersede_claim_ids: Vec::new(),
+                },
+                &[],
+            )
+            .expect("research topic");
+        let bp_uri = brain_uri(BrainScope::Workspace, &bp.id);
+        let topic_uri = research_uri(&topic.topic.slug);
+        store
+            .upsert_context_relation(&good_uri, &bp_uri, ContextRelationKind::DerivedFrom, "hop1", Some(1.0))
+            .expect("hop1");
+        store
+            .upsert_context_relation(&bp_uri, &topic_uri, ContextRelationKind::Cites, "hop2", Some(1.0))
+            .expect("hop2");
+
+        let res = hierarchical_retrieve(
+            &store,
+            &snapshots,
+            &cfg,
+            "hung worker ctrl-c tokio shutdown",
+            "zenko://",
+            ContextRetrieveMode::Deep,
+            10,
+        )
+        .expect("deep retrieve");
+        let good_pos = res.hits.iter().position(|h| h.uri == good_uri).expect("good hit");
+        let bad_pos = res.hits.iter().position(|h| h.uri == bad_uri).expect("bad hit");
+        assert!(
+            good_pos < bad_pos,
+            "proven memory must outrank friction memory via outcome utility: {:?}",
+            res.hits
+        );
+        assert!(
+            res.hits.iter().any(|h| h.uri == topic_uri && h.matched_via.contains("hop2")),
+            "Deep mode must expand bounded 2-hop neighbors: {:?}",
+            res.hits
+        );
+
+        let manifest = build_context_manifest(
+            &store,
+            &snapshots,
+            &cfg,
+            "zenko://memories",
+            Some("tokio shutdown"),
+            600,
+        )
+        .expect("manifest");
+        let mg = manifest.entries.iter().position(|e| e.uri == good_uri).expect("manifest good");
+        let mb = manifest.entries.iter().position(|e| e.uri == bad_uri).expect("manifest bad");
+        assert!(mg < mb, "manifest must rank proven high-utility memory ahead of friction memory");
     }
 }

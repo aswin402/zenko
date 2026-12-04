@@ -1891,6 +1891,17 @@ impl AgentRuntime {
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
             }
+            IPC_METHOD_CONTEXT_OUTCOMES => {
+                let limit = params
+                    .and_then(|p| p.get("limit"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(zenko_core::CONTEXT_OUTCOME_DEFAULT_LIMIT as u64)
+                    as usize;
+                match self.list_context_outcomes(limit) {
+                    Ok(outcomes) => json!({"ok": true, "result": {"outcomes": outcomes}}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
             IPC_METHOD_CONTEXT_RELATIONS => {
                 let uri = params.and_then(|p| p.get("uri")).and_then(Value::as_str);
                 let limit = params

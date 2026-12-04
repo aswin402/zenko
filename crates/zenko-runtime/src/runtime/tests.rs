@@ -2696,6 +2696,54 @@
         let formatted_recon = crate::orchestrator::recon::format_recon_context(&recon);
         assert!(formatted_recon.contains("context_manifest"));
 
+        // Verify Adaptive Loop auto-recall -> turn context outcome reinforcement -> memory_tool(outcomes) + IPC
+        let mut adaptive = crate::adaptive_loop::AdaptiveLoopState::new();
+        let rec_action = adaptive
+            .on_tool_failure(
+                &rt.store,
+                &dir,
+                TOOL_SHELL_EXEC,
+                &json!({ "command": "cargo check --workspace" }),
+                "error[E0425]: cannot find value `foo` in crates/zenko-core/src/lib.rs",
+                false,
+            )
+            .expect("adaptive loop should auto-recall mined case");
+        assert!(!rec_action.matched_cases.is_empty());
+        assert!(rec_action.hint_xml.contains(&mined.id));
+        for _ in 0..3 {
+            let _ = rt
+                .store
+                .record_turn_context_outcomes(adaptive.recalled_uris(), true, 0);
+        }
+
+        let outcomes_tool = mem_tool
+            .execute(
+                &tool_ctx,
+                json!({ "action": "outcomes", "limit": 10 }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("outcomes tool");
+        assert!(!outcomes_tool.is_error);
+        assert!(outcomes_tool.content.contains(&mined.id));
+
+        let ipc_outcomes = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_CONTEXT_OUTCOMES,
+                    "params": { "limit": 10 }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_outcomes.get("ok"), Some(&json!(true)));
+        assert!(
+            ipc_outcomes["result"]["outcomes"]
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty()),
+            "ipc_outcomes={ipc_outcomes}"
+        );
+
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);
     }

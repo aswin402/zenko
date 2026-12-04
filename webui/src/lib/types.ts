@@ -1105,7 +1105,7 @@ export interface SkillCrudOperation {
   timestamp?: string
 }
 
-export type SkillHealthStatus = 'healthy' | 'low_adoption' | 'high_friction' | 'unused'
+export type SkillHealthStatus = 'healthy' | 'low_adoption' | 'high_friction' | 'regressed' | 'unused'
 
 export interface SkillTelemetryRecord {
   slug: string
@@ -1117,6 +1117,10 @@ export interface SkillTelemetryRecord {
   adoption_rate: number
   friction_rate: number
   health: SkillHealthStatus
+  baseline_friction_rate?: number | null
+  post_patch_loads?: number
+  post_patch_retries?: number
+  patched_at?: string | null
   last_recommended_at?: string | null
   last_loaded_at?: string | null
   updated_at: string

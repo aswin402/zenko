@@ -1150,17 +1150,7 @@ pub fn upsert_okf_concept(
             parse_okf_document(workspace_dir, &rel_existing, &raw, Utc::now())
         })
         .and_then(|c| c.stable_id)
-        .unwrap_or_else(|| {
-            format!(
-                "ctx_{}",
-                new_id()
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric())
-                    .take(10)
-                    .collect::<String>()
-                    .to_ascii_lowercase()
-            )
-        });
+        .unwrap_or_else(zenko_core::new_stable_context_id);
 
     let mut out = String::with_capacity(512 + body.len());
     out.push_str(OKF_FRONTMATTER_DELIM);

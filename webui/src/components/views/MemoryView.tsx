@@ -1455,15 +1455,19 @@ export function MemoryView({
                           className="font-mono text-[10px] tabular-nums"
                           style={{
                             color:
-                              tel.health === 'high_friction' ? 'var(--accent)' : 'var(--muted)',
+                              tel.health === 'regressed' || tel.health === 'high_friction'
+                                ? 'var(--accent)'
+                                : 'var(--muted)',
                           }}
                         >
                           {tel.loaded_count}x loaded
-                          {tel.health === 'high_friction'
-                            ? ` · ${Math.round(tel.friction_rate * 100)}% friction`
-                            : tel.health === 'low_adoption'
-                              ? ` · ${Math.round(tel.adoption_rate * 100)}% adopt`
-                              : ''}
+                          {tel.health === 'regressed'
+                            ? ` · regressed (${Math.round(tel.friction_rate * 100)}% friction)`
+                            : tel.health === 'high_friction'
+                              ? ` · ${Math.round(tel.friction_rate * 100)}% friction`
+                              : tel.health === 'low_adoption'
+                                ? ` · ${Math.round(tel.adoption_rate * 100)}% adopt`
+                                : ''}
                         </span>
                       )}
                       {skLint.length > 0 && (

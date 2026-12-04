@@ -530,6 +530,7 @@ impl AgentRuntime {
         let mut turn_tool_errors: u32 = 0;
         let mut turn_failed_tools: BTreeSet<String> = BTreeSet::new();
         let mut case_trace = crate::case_miner::TurnCaseTrace::new();
+        let mut adaptive_loop = crate::adaptive_loop::AdaptiveLoopState::new();
         let unpruned_eager_specs = self.tools.specs_for_session_filtered(
             cfg.context.deferred_tool_loading,
             &BTreeSet::new(),
@@ -1075,6 +1076,7 @@ impl AgentRuntime {
                                 traj_line.join(" -> ")
                             );
                             for hit in filtered_hits {
+                                adaptive_loop.track_recalled_uri(hit.uri.clone());
                                 let rel_tag = match hit.relation_boost > 0.0 {
                                     true => format!(" +rel:{:.2}", hit.relation_boost),
                                     false => String::new(),
@@ -2309,6 +2311,27 @@ impl AgentRuntime {
                         true => {
                             turn_tool_errors = turn_tool_errors.saturating_add(1);
                             turn_failed_tools.insert(eff_tool_name.to_string());
+                            let compact_rails = crate::adaptive_loop::should_use_compact_model_rails(
+                                &model,
+                                context_window,
+                            );
+                            if let Some(action) = adaptive_loop.on_tool_failure(
+                                &self.store,
+                                &tool_ctx.workspace_dir,
+                                eff_tool_name,
+                                eff_tool_args,
+                                &done.output.content,
+                                compact_rails,
+                            ) {
+                                self.emit(AgentEvent::OrchestratorUpdated {
+                                    session_id: session_id.clone(),
+                                    stage: ORCH_STAGE_ADAPTIVE_LOOP.into(),
+                                    tier: orch.triage.tier,
+                                    detail: action.detail,
+                                    model: None,
+                                });
+                                pending_orch_hints.push(action.hint_xml);
+                            }
                         }
                         false => {
                             if let Some(loaded_slug) = extract_loaded_skill_slug(
@@ -2316,7 +2339,17 @@ impl AgentRuntime {
                                 eff_tool_args,
                                 done.output.metadata.as_ref(),
                             ) {
+                                adaptive_loop.track_recalled_uri(format!(
+                                    "{}skills/{loaded_slug}",
+                                    zenko_core::CONTEXT_URI_SCHEME
+                                ));
                                 turn_loaded_skills.insert(loaded_slug);
+                            }
+                            if eff_tool_name == zenko_core::TOOL_READ_FILE
+                                && let Some(path) =
+                                    eff_tool_args.get("path").and_then(Value::as_str)
+                            {
+                                adaptive_loop.track_recalled_uri(path);
                             }
                             record_tool_provenance_relations(
                                 &self.store,
@@ -3073,6 +3106,11 @@ impl AgentRuntime {
                 ended_with_final_text,
                 turn_tool_errors,
             );
+            let _ = self.store.record_turn_context_outcomes(
+                adaptive_loop.recalled_uris(),
+                ended_with_final_text,
+                turn_tool_errors,
+            );
             if ended_with_final_text {
                 let known_secrets = self.vault.all_values();
                 let _ = crate::case_miner::persist_mined_case(
@@ -3357,6 +3395,9 @@ pub(crate) fn record_tool_provenance_relations(
                         &format!("Skill {action} during session"),
                         None,
                     );
+                    if matches!(action.as_str(), "patch" | "edit" | "save" | "upsert") {
+                        let _ = store.record_skill_patch_baseline(slug);
+                    }
                 }
             }
             _ => {}

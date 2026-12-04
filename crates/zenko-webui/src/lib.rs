@@ -339,6 +339,7 @@ pub fn build_router(state: WebState) -> Router {
             "/api/context/aliases",
             get(api::api_context_aliases).post(api::api_upsert_context_alias),
         )
+        .route("/api/context/outcomes", get(api::api_context_outcomes))
         .route(
             "/api/context/relations",
             get(api::api_context_relations)

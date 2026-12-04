@@ -1354,6 +1354,28 @@ pub async fn api_upsert_context_alias(
 }
 
 #[derive(Deserialize, Default)]
+pub struct ContextOutcomesQuery {
+    limit: Option<usize>,
+}
+
+pub async fn api_context_outcomes(
+    State(state): State<WebState>,
+    Query(q): Query<ContextOutcomesQuery>,
+) -> Response {
+    let limit = q
+        .limit
+        .unwrap_or(zenko_core::CONTEXT_OUTCOME_DEFAULT_LIMIT);
+    match state.runtime.list_context_outcomes(limit) {
+        Ok(outcomes) => Json(json!({ "outcomes": outcomes })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
 pub struct ContextRelationsQuery {
     uri: Option<String>,
     limit: Option<usize>,

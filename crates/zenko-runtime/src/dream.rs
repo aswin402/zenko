@@ -596,8 +596,23 @@ async fn execute_dream_stages(
         .take(DREAM_MAX_SKILL_HEALTH_ROWS)
         .map(|t| {
             let lw = lint_counts.get(&t.slug.to_ascii_lowercase()).copied().unwrap_or(0);
+            let reg_note = match t.health == SkillHealthStatus::Regressed {
+                true => {
+                    let post_rate = match t.post_patch_loads > 0 {
+                        true => (t.post_patch_retries as f64) / (t.post_patch_loads as f64) * 100.0,
+                        false => 0.0,
+                    };
+                    format!(
+                        ", REGRESSED_AFTER_PATCH(baseline={:.0}% -> post_patch={:.0}% over {} loads; prefer corrective/revert patch)",
+                        t.baseline_friction_rate.unwrap_or(0.0) * 100.0,
+                        post_rate,
+                        t.post_patch_loads
+                    )
+                }
+                false => String::new(),
+            };
             format!(
-                "- `{}` [health={}]: loaded={}, recommended={} (adoption={:.0}%), retries={} (friction={:.0}%), errors={}, lint_warnings={}",
+                "- `{}` [health={}]: loaded={}, recommended={} (adoption={:.0}%), retries={} (friction={:.0}%), errors={}, lint_warnings={}{reg_note}",
                 t.slug,
                 t.health.as_str(),
                 t.loaded_count,
@@ -615,7 +630,9 @@ async fn execute_dream_stages(
         .filter(|t| {
             matches!(
                 t.health,
-                SkillHealthStatus::HighFriction | SkillHealthStatus::LowAdoption
+                SkillHealthStatus::Regressed
+                    | SkillHealthStatus::HighFriction
+                    | SkillHealthStatus::LowAdoption
             )
         })
         .take(DREAM_MAX_UNDERPERFORMING_SKILL_EXCERPTS)

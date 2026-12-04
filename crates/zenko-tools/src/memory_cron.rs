@@ -111,7 +111,7 @@ impl Tool for MemoryTool {
         match args.get("action").and_then(Value::as_str) {
             Some(
                 "search" | "list" | "list_entries" | "read_snapshot" | "history" | "get_var"
-                | "list_vars" | "browse" | "manifest" | "retrieve" | "relations",
+                | "list_vars" | "browse" | "manifest" | "outcomes" | "retrieve" | "relations",
             ) => ToolConcurrency::Shared,
             _ => ToolConcurrency::Global,
         }
@@ -589,6 +589,32 @@ impl Tool for MemoryTool {
                     is_error: false,
                     diff: None,
                     metadata: serde_json::to_value(&manifest).ok(),
+                })
+            }
+            "outcomes" => {
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(zenko_core::CONTEXT_OUTCOME_DEFAULT_LIMIT as u64)
+                    as usize;
+                let outcomes = self.store.list_context_outcomes(limit)?;
+                let mut out = format!("Recorded context outcomes ({}):\n", outcomes.len());
+                for o in &outcomes {
+                    out.push_str(&format!(
+                        "- `{}` utility={:.2}x (recalls={}, succeeded={}, friction={}, errors={})\n",
+                        o.uri,
+                        o.utility_score,
+                        o.recalls,
+                        o.turns_succeeded,
+                        o.turns_with_friction,
+                        o.total_tool_errors
+                    ));
+                }
+                Ok(ToolOutput {
+                    content: out,
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "outcomes": outcomes })),
                 })
             }
             "browse" => {

@@ -4,6 +4,28 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.103] - 2026-12-04
+
+Shipped **Phase 1 of Zenko's 4-Pillar Self-Improving Architecture**: zero-LLM Adaptive Loop with verified failure `Case` auto-recall and strategy-shift escalation, Closed-Loop Context Outcome Graph with 2-hop Deep expansion and edge-weight reinforcement, and Capability-Preserving Skill Regression Guard.
+
+### Added
+- **Zero-LLM Adaptive Self-Correcting Loop Engine (`crates/zenko-runtime/src/adaptive_loop.rs`, `crates/zenko-runtime/src/runtime/turn.rs`):**
+  - Added deterministic Actionable Side Information (ASI) extraction (`FAILURE_DIAGNOSTIC_PRIORITY_MARKERS` centralized in `zenko-core/src/constants.rs`, shared with `case_miner.rs`) and digit-normalized FNV-1a failure fingerprinting (zero regex).
+  - On tool failure, automatically searches `zenko://memories/` for matching verified `MemoryKind::Case` / `Feedback` fixes and injects `<adaptive_recovery_hint>` (protected by `MEMORY_INJECTION_BLOCKED_TAGS`) directly into the next turn iteration without spamming duplicates.
+  - Added deterministic `RecoveryStrategy` progression (`DirectFix -> WidenContext -> DecomposeAndVerify`) plus model-tier compact scaffolding rails (`should_use_compact_model_rails`) so smaller/local and frontier LLMs alike recover cleanly without doom-looping.
+- **Closed-Loop Context Outcome Graph & 2-Hop Retrieval (`crates/zenko-memory/src/sqlite/{mod,context_graph}.rs`, `crates/zenko-memory/src/context_fs.rs`):**
+  - Added SQLite `context_outcomes` table tracking per-URI recalls, turn successes, friction turns, and Laplace-smoothed bounded utility (`[0.55, 1.35]`), automatically updated at turn end from every recalled `zenko://` URI (Tier-3 context, loaded skills, `read_file("zenko://...")`, and auto-recalled failure cases) while gently reinforcing/decaying incident `context_relations.weight` edges (`[0.25, 1.80]`).
+  - Upgraded `hierarchical_retrieve` (Deep mode) with bounded 2-hop relation expansion (`CONTEXT_RETRIEVE_HOP2_DECAY`) and applied single-query outcome utility weighting across both `hierarchical_retrieve` and `build_context_manifest`.
+- **Capability-Preserving Skill Regression Guard (`crates/zenko-core/src/types.rs`, `crates/zenko-memory/src/sqlite/{mod,skills}.rs`, `crates/zenko-runtime/src/{dream,runtime/mod,runtime/turn}.rs`, `webui/`):**
+  - Snapshots `baseline_friction_rate` and tracks post-patch loads/retries whenever a Dream patch or `skill_manage` edit lands, automatically flagging `SkillHealthStatus::Regressed` if post-patch friction degrades beyond `SKILL_REGRESSION_FRICTION_DELTA`.
+  - Surfaces regressed skills first in `list_skill_telemetry`, Dream consolidation prompts (directing corrective/revert patches), and the WebUI Skills view (strict 60/30/10 styling).
+- **Full Observability Across Tools, IPC, REST & MCP (`crates/zenko-tools/src/memory_cron.rs`, `crates/zenko-runtime/src/runtime/ipc.rs`, `crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`, `crates/zenko-cli/src/mcp.rs`):**
+  - Exposed `memory_tool(action="outcomes")` (Plan-Mode safe / shared concurrency), daemon IPC `context_outcomes`, REST `GET /api/context/outcomes`, and MCP tool `zenko_context_outcomes`.
+
+### Fixed
+- **Same-Millisecond `stable_id` Collision Fix (`crates/zenko-core/src/types.rs`, `crates/zenko-memory/src/{brain,okf,sqlite/context_graph}.rs`):**
+  - Centralized `new_stable_context_id()` drawing 12 characters exclusively from the 80-bit random tail of a ULID (`new_random_suffix(12)`) instead of the 10-character timestamp prefix, preventing collisions when multiple Brain pages, OKF docs, or memories are minted within the same millisecond.
+
 ## [0.1.102] - 2026-12-04
 
 Polished the remaining OpenContext parity edges: Research Vault merge alias repointing, git-portable Markdown frontmatter `stable_id:` sync across cold clones, broad-orientation manifest fallback in `run_parallel_recon`, and MCP alias management + `memory_add` stable-ID parity.

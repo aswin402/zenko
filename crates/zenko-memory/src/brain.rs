@@ -908,15 +908,7 @@ pub fn create_brain_page_scoped(
         _ => BrainTimelineKind::Evidence,
     };
 
-    let fresh_sid = format!(
-        "ctx_{}",
-        zenko_core::new_id()
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .take(10)
-            .collect::<String>()
-            .to_ascii_lowercase()
-    );
+    let fresh_sid = zenko_core::new_stable_context_id();
     let page = BrainPage {
         id: id.clone(),
         stable_id: Some(fresh_sid),

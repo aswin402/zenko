@@ -1932,6 +1932,8 @@ pub const SKILL_TELEMETRY_MIN_RECOMMENDED_FOR_ADOPTION: u64 = 6;
 pub const SKILL_TELEMETRY_LOW_ADOPTION_RATE: f64 = 0.20;
 pub const SKILL_TELEMETRY_MIN_LOADED_FOR_FRICTION: u64 = 3;
 pub const SKILL_TELEMETRY_HIGH_FRICTION_RATE: f64 = 0.45;
+pub const SKILL_REGRESSION_MIN_POST_PATCH_TURNS: u64 = 3;
+pub const SKILL_REGRESSION_FRICTION_DELTA: f64 = 0.15;
 pub const SKILL_HIGH_FRICTION_ERROR_THRESHOLD: u32 = 3;
 pub const SKILL_HIGH_FRICTION_MIN_TOOLS: usize = 5;
 pub const SKILL_LINT_MAX_TOKENS_WARN: usize = 1_500;
@@ -2049,6 +2051,7 @@ pub const MEMORY_INJECTION_BLOCKED_TAGS: &[&str] = &[
     "project_memory_invariants",
     "orchestrator_plan",
     "orchestrator_hint",
+    "adaptive_recovery_hint",
     "compacted_checkpoint",
     "compacted_history",
     "original_goal",
@@ -2179,6 +2182,7 @@ pub const IPC_METHOD_CONTEXT_LINK: &str = "context_link";
 pub const IPC_METHOD_CONTEXT_UNLINK: &str = "context_unlink";
 pub const IPC_METHOD_CONTEXT_ALIASES: &str = "context_aliases";
 pub const IPC_METHOD_CONTEXT_ALIAS_UPSERT: &str = "context_alias_upsert";
+pub const IPC_METHOD_CONTEXT_OUTCOMES: &str = "context_outcomes";
 pub const IPC_METHOD_MEMORY_CONSOLIDATE: &str = "memory_consolidate";
 pub const IPC_METHOD_GOALS_LIST: &str = "goals_list";
 pub const IPC_METHOD_GOAL_GET: &str = "goal_get";
@@ -2297,6 +2301,7 @@ pub const MEMORY_TOOL_ACTIONS: &[&str] = &[
     "retrieve",
     "browse",
     "manifest",
+    "outcomes",
     "relations",
     "link",
     "unlink",
@@ -2642,6 +2647,7 @@ pub const ORCH_STAGE_INTENT_GATE: &str = "intent_gate";
 pub const ORCH_STAGE_PHASE_GATE: &str = "phase_gate";
 pub const ORCH_STAGE_PLAN_UPDATED: &str = "plan_updated";
 pub const ORCH_STAGE_CIRCUIT_BREAKER: &str = "circuit_breaker";
+pub const ORCH_STAGE_ADAPTIVE_LOOP: &str = "adaptive_loop";
 pub const ORCH_STAGE_ESCALATED: &str = "escalated";
 pub const ORCH_STAGE_VERIFICATION_GATE: &str = "verification_gate";
 pub const ORCH_STAGE_BUDGET_GUARD: &str = "budget_guard";
@@ -3710,6 +3716,35 @@ pub const CASE_MINER_MIN_SYMPTOM_CHARS: usize = 16;
 pub const CASE_MINER_MAX_SYMPTOM_CHARS: usize = 280;
 pub const CASE_MINER_MAX_FILES: usize = 6;
 pub const CASE_MINER_SALIENCE: f64 = 1.25;
+pub const FAILURE_DIAGNOSTIC_PRIORITY_MARKERS: &[&str] = &[
+    "error[",
+    "error:",
+    "failed",
+    "panicked at",
+    "assertion",
+    "exception",
+    "cannot find",
+    "mismatch",
+    "undefined",
+    "syntaxerror",
+    "typeerror",
+    "traceback",
+    "exit code",
+    "status:",
+];
+pub const CONTEXT_OUTCOME_MIN_SAMPLES: u64 = 2;
+pub const CONTEXT_OUTCOME_MIN_UTILITY: f64 = 0.55;
+pub const CONTEXT_OUTCOME_MAX_UTILITY: f64 = 1.35;
+pub const CONTEXT_OUTCOME_DEFAULT_LIMIT: usize = 48;
+pub const CONTEXT_RELATION_EDGE_REINFORCE_STEP: f64 = 0.04;
+pub const CONTEXT_RELATION_EDGE_MIN_WEIGHT: f64 = 0.25;
+pub const CONTEXT_RELATION_EDGE_MAX_WEIGHT: f64 = 1.80;
+pub const CONTEXT_RETRIEVE_HOP2_DECAY: f64 = 0.45;
+pub const CONTEXT_RETRIEVE_MAX_HOP2_DISCOVERED: usize = 4;
+pub const ADAPTIVE_LOOP_MAX_FAILURE_CASES: usize = 2;
+pub const ADAPTIVE_LOOP_CASE_MIN_SCORE: f64 = 0.025;
+pub const ADAPTIVE_LOOP_WIDEN_STRIKE_THRESHOLD: u32 = 2;
+pub const ADAPTIVE_LOOP_DECOMPOSE_STRIKE_THRESHOLD: u32 = 3;
 pub const CONTEXT_FS_ENVIRONMENT_POLICY: &str = "context_fs_policy: All Zenko knowledge stores are navigable as one virtual filesystem under `zenko://` (`memories/`, `skills/`, `brain/`, `wiki/`, `research/`, `knowledge/`, `sessions/`, plus rename-proof `zenko://id/<stable_id>` aliases) with zero-LLM L0/L1/L2 tiered loading. Use `read_file(path=\"zenko://...\", mode=\"l0\"|\"l1\"|\"l2\")` or `list_dir(path=\"zenko://...\")` to browse progressively, `memory_tool(action=\"manifest\", scope=\"zenko://...\", max_tokens=1200)` for a token-budgeted broad orientation briefing, and `memory_tool(action=\"retrieve\", query=\"...\", scope=\"zenko://...\", mode=\"quick\"|\"deep\")` for targeted hierarchical search with parent-to-child score propagation, 1-hop relation boosts, and an observable retrieval trajectory.";
 pub const READ_FILE_CONTEXT_DIET_HINT_MIN_LINES: usize = 300;
 pub const READ_FILE_MAX_SYMBOL_QUERIES: usize = 8;

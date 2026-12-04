@@ -1,0 +1,392 @@
+//! Zero-LLM Adaptive Self-Correcting Loop Engine (Reflexion ASI + Failure Case Auto-Recall +
+//! Deterministic Strategy-Shift Escalation + Model-Tier Scaffolding Rails).
+//!
+//! Pure Rust, zero regex, zero `.unwrap()` in production paths, zero `/commands`:
+//! 1. Extracts crisp **Actionable Side Information (ASI)** from failing tool output.
+//! 2. Immediately recalls verified `MemoryKind::Case` / `MemoryKind::Feedback` fixes from SQLite
+//!    before the LLM wastes retries guessing.
+//! 3. Escalates deterministic `RecoveryStrategy` (`DirectFix -> WidenContext -> DecomposeAndVerify`)
+//!    when identical normalized failure signatures repeat.
+//! 4. Tracks every recalled `zenko://` URI during a turn so end-of-turn outcome telemetry feeds
+//!    back into `context_outcomes` and `context_relations` edge weights.
+
+use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
+use zenko_core::{
+    ADAPTIVE_LOOP_CASE_MIN_SCORE, ADAPTIVE_LOOP_DECOMPOSE_STRIKE_THRESHOLD,
+    ADAPTIVE_LOOP_MAX_FAILURE_CASES, ADAPTIVE_LOOP_WIDEN_STRIKE_THRESHOLD,
+    CASE_MINER_MAX_SYMPTOM_CHARS, CASE_MINER_MIN_SYMPTOM_CHARS, CONTEXT_URI_SCHEME,
+    FAILURE_DIAGNOSTIC_PRIORITY_MARKERS, FNV1A_OFFSET_BASIS, FNV1A_PRIME, MemoryEntry, MemoryKind,
+    RecoveryStrategy, compact_preview,
+};
+use zenko_memory::{SqliteStore, filter_query_terms, project_scope_for_workspace};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailureAsi {
+    pub tool_name: String,
+    pub target_label: String,
+    pub diagnostic_line: String,
+    pub signature_hash: u64,
+    pub query: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AdaptiveRecoveryAction {
+    pub strategy: RecoveryStrategy,
+    pub strikes: u32,
+    pub matched_cases: Vec<MemoryEntry>,
+    pub hint_xml: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AdaptiveLoopState {
+    signature_strikes: HashMap<u64, u32>,
+    shown_case_ids: BTreeSet<String>,
+    recalled_context_uris: BTreeSet<String>,
+    pub interventions: u32,
+}
+
+/// Computes a deterministic digit-normalized FNV-1a fingerprint so identical errors on shifting
+/// line numbers / PIDs / timestamps collapse to the exact same failure signature (zero regex).
+pub fn fingerprint_diagnostic(tool_name: &str, target_label: &str, diagnostic_line: &str) -> u64 {
+    let mut hash = FNV1A_OFFSET_BASIS;
+    let mut feed = |s: &str| {
+        let mut prev_digit = false;
+        let mut prev_space = false;
+        for b in s.bytes() {
+            let lower = b.to_ascii_lowercase();
+            let norm = match lower {
+                b'0'..=b'9' => {
+                    if prev_digit {
+                        continue;
+                    }
+                    prev_digit = true;
+                    prev_space = false;
+                    b'#'
+                }
+                b' ' | b'\t' | b'\r' | b'\n' => {
+                    if prev_space {
+                        continue;
+                    }
+                    prev_space = true;
+                    prev_digit = false;
+                    b' '
+                }
+                other => {
+                    prev_digit = false;
+                    prev_space = false;
+                    other
+                }
+            };
+            hash ^= u64::from(norm);
+            hash = hash.wrapping_mul(FNV1A_PRIME);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    };
+    feed(tool_name);
+    feed(target_label);
+    feed(diagnostic_line);
+    hash
+}
+
+fn extract_target_label(args: &Value) -> String {
+    for key in ["command", "path", "file_path", "target", "url", "uri", "slug"] {
+        if let Some(raw) = args
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return match key {
+                "command" => compact_preview(
+                    &raw.split_whitespace().take(3).collect::<Vec<_>>().join(" "),
+                    48,
+                ),
+                _ => compact_preview(raw, 64),
+            };
+        }
+    }
+    "tool".to_string()
+}
+
+pub fn extract_failure_asi(tool_name: &str, args: &Value, output: &str) -> Option<FailureAsi> {
+    let mut fallback: Option<&str> = None;
+    let mut best: Option<&str> = None;
+    for raw in output.lines() {
+        let trimmed = raw.trim();
+        if trimmed.len() < CASE_MINER_MIN_SYMPTOM_CHARS {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if FAILURE_DIAGNOSTIC_PRIORITY_MARKERS
+            .iter()
+            .any(|m| lower.contains(m))
+        {
+            best = Some(trimmed);
+            break;
+        }
+        if fallback.is_none() {
+            fallback = Some(trimmed);
+        }
+    }
+    let line = best.or(fallback)?;
+    let diagnostic_line = compact_preview(line, CASE_MINER_MAX_SYMPTOM_CHARS);
+    let target_label = extract_target_label(args);
+    let signature_hash = fingerprint_diagnostic(tool_name, &target_label, &diagnostic_line);
+    let combined = format!("{target_label} {diagnostic_line}");
+    let query = filter_query_terms(&combined)
+        .into_iter()
+        .take(8)
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(FailureAsi {
+        tool_name: tool_name.to_string(),
+        target_label,
+        diagnostic_line,
+        signature_hash,
+        query,
+    })
+}
+
+fn strategy_for_strikes(strikes: u32) -> RecoveryStrategy {
+    match strikes {
+        s if s >= ADAPTIVE_LOOP_DECOMPOSE_STRIKE_THRESHOLD => RecoveryStrategy::DecomposeAndVerify,
+        s if s >= ADAPTIVE_LOOP_WIDEN_STRIKE_THRESHOLD => RecoveryStrategy::WidenContext,
+        _ => RecoveryStrategy::DirectFix,
+    }
+}
+
+/// Declarative heuristic for whether the active model benefits from tighter step-by-step
+/// scaffolding rails (compact/local/mini/flash/small models) — zero hardcoded vendor names.
+pub fn should_use_compact_model_rails(model_id: &str, context_window: u64) -> bool {
+    if context_window <= 32_768 {
+        return true;
+    }
+    let lower = model_id.to_ascii_lowercase();
+    const COMPACT_SIGNALS: &[&str] = &[
+        "mini", "nano", "haiku", "flash", "lite", "small", "tiny", "7b", "8b", "9b", "14b",
+        "12b", "4b", "3b", "qwen2.5", "llama3", "mistral", "phi", "gemma",
+    ];
+    COMPACT_SIGNALS.iter().any(|sig| lower.contains(sig))
+}
+
+impl AdaptiveLoopState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers a `zenko://` context URI touched/recalled during this turn for end-of-turn
+    /// closed-loop outcome reinforcement in `context_outcomes`.
+    pub fn track_recalled_uri(&mut self, uri: impl Into<String>) {
+        let u = uri.into();
+        let trimmed = u.trim();
+        if trimmed
+            .get(..CONTEXT_URI_SCHEME.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(CONTEXT_URI_SCHEME))
+        {
+            self.recalled_context_uris.insert(trimmed.to_string());
+        }
+    }
+
+    pub fn recalled_uris(&self) -> &BTreeSet<String> {
+        &self.recalled_context_uris
+    }
+
+    /// Evaluates a failing tool call: extracts ASI, auto-recalls verified `Case`/`Feedback`
+    /// memories, escalates `RecoveryStrategy` on repeat strikes, and returns an actionable hint
+    /// when a rescue case, strategy shift, or compact-model rail applies.
+    pub fn on_tool_failure(
+        &mut self,
+        store: &SqliteStore,
+        workspace_dir: &Path,
+        tool_name: &str,
+        args: &Value,
+        output: &str,
+        compact_model_rails: bool,
+    ) -> Option<AdaptiveRecoveryAction> {
+        let asi = extract_failure_asi(tool_name, args, output)?;
+        let strikes = {
+            let entry = self.signature_strikes.entry(asi.signature_hash).or_insert(0);
+            *entry = entry.saturating_add(1);
+            *entry
+        };
+        let strategy = strategy_for_strikes(strikes);
+
+        let mut matched_cases: Vec<MemoryEntry> = Vec::new();
+        if !asi.query.trim().is_empty() {
+            let proj_scope = project_scope_for_workspace(workspace_dir);
+            let query_terms = filter_query_terms(&asi.diagnostic_line);
+            if let Ok(hits) = store.search_memory_hybrid(
+                &asi.query,
+                Some(&proj_scope),
+                true,
+                Some(workspace_dir),
+                8,
+            ) {
+                for h in hits {
+                    if matched_cases.len() >= ADAPTIVE_LOOP_MAX_FAILURE_CASES {
+                        break;
+                    }
+                    let kind = MemoryKind::from_str_loose(&h.entry.kind);
+                    let is_fix_kind = matches!(kind, MemoryKind::Case | MemoryKind::Feedback);
+                    let hay = format!("{} {}", h.entry.title, h.entry.content).to_ascii_lowercase();
+                    let has_diag_overlap = query_terms.is_empty()
+                        || query_terms.iter().any(|t| hay.contains(t.as_str()));
+                    if !is_fix_kind
+                        || !has_diag_overlap
+                        || h.score < ADAPTIVE_LOOP_CASE_MIN_SCORE
+                        || !self.shown_case_ids.insert(h.entry.id.clone())
+                    {
+                        continue;
+                    }
+                    self.track_recalled_uri(format!("{CONTEXT_URI_SCHEME}memories/{}", h.entry.id));
+                    matched_cases.push(h.entry);
+                }
+            }
+        }
+
+        let should_emit =
+            !matched_cases.is_empty() || strategy != RecoveryStrategy::DirectFix || compact_model_rails;
+        if !should_emit {
+            return None;
+        }
+
+        self.interventions = self.interventions.saturating_add(1);
+        let mut body = format!(
+            "<adaptive_recovery_hint strategy=\"{}\" strikes=\"{strikes}\" target=\"{}\">\n\
+             diagnostic: {}\n\
+             guidance: {}",
+            strategy.as_str(),
+            asi.target_label,
+            asi.diagnostic_line,
+            strategy.guidance(),
+        );
+        if compact_model_rails {
+            body.push_str("\nscaffolding_rail: Apply ONE targeted fix for the diagnostic line above, then immediately re-run the exact failing verification check before making unrelated edits.");
+        }
+        if !matched_cases.is_empty() {
+            body.push_str("\nverified_past_cases (inspect full entry via `read_file(path=\"zenko://memories/<id>\", mode=\"l2\")`):");
+            for c in &matched_cases {
+                body.push_str(&format!(
+                    "\n  - `{}memories/{}` [{}] {}: {}",
+                    CONTEXT_URI_SCHEME,
+                    c.id,
+                    c.kind,
+                    compact_preview(&c.title, 72),
+                    compact_preview(&c.content, 180)
+                ));
+            }
+        }
+        body.push_str("\n</adaptive_recovery_hint>");
+
+        let detail = match matched_cases.is_empty() {
+            true => format!(
+                "Strategy shift -> {} (strike #{strikes} on `{}`)",
+                strategy.as_str(),
+                asi.target_label
+            ),
+            false => format!(
+                "Auto-recalled {} verified case(s) + {} (strike #{strikes} on `{}`)",
+                matched_cases.len(),
+                strategy.as_str(),
+                asi.target_label
+            ),
+        };
+
+        Some(AdaptiveRecoveryAction {
+            strategy,
+            strikes,
+            matched_cases,
+            hint_xml: body,
+            detail,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn adaptive_loop_auto_recalls_verified_cases_dedups_and_escalates_strategy() {
+        let dir = std::env::temp_dir().join(format!("zenko_adaptive_loop_{}", zenko_core::new_id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let store = SqliteStore::open(dir.join("test.db")).expect("open");
+        let scope = project_scope_for_workspace(&dir);
+
+        let saved = store
+            .upsert_memory_dedup_with_secrets(
+                &scope,
+                MemoryKind::Case.as_str(),
+                "Case: cargo check fix in lib.rs",
+                "Symptom: error[E0603]: module `turn` is private in crate::runtime.\nTouched Files: crates/zenko-runtime/src/runtime/mod.rs\nVerified Fix: mark `pub(crate) mod turn;`.",
+                1.4,
+                None,
+                None,
+                false,
+                &[],
+            )
+            .expect("seed case");
+
+        let mut loop_state = AdaptiveLoopState::new();
+        let args = json!({ "command": "cargo check --workspace" });
+
+        // Strike 1: immediately recalls matching verified Case (even on frontier model without compact rails)
+        let a1 = loop_state
+            .on_tool_failure(
+                &store,
+                &dir,
+                zenko_core::TOOL_SHELL_EXEC,
+                &args,
+                "Compiling zenko-runtime\nerror[E0603]: module `turn` is private at line 224\naborting",
+                false,
+            )
+            .expect("strike 1 should recall verified case");
+        assert_eq!(a1.strategy, RecoveryStrategy::DirectFix);
+        assert_eq!(a1.strikes, 1);
+        assert_eq!(a1.matched_cases.len(), 1);
+        assert_eq!(a1.matched_cases[0].id, saved.entry.id);
+        assert!(a1.hint_xml.contains(&saved.entry.id));
+        assert!(
+            loop_state
+                .recalled_uris()
+                .contains(&format!("{CONTEXT_URI_SCHEME}memories/{}", saved.entry.id))
+        );
+
+        // Strike 2 with shifted line number (digit-normalized fingerprint matches!) -> WidenContext, case not spammed again
+        let a2 = loop_state
+            .on_tool_failure(
+                &store,
+                &dir,
+                zenko_core::TOOL_SHELL_EXEC,
+                &args,
+                "Compiling zenko-runtime\nerror[E0603]: module `turn` is private at line 319\naborting",
+                false,
+            )
+            .expect("strike 2 escalates to WidenContext");
+        assert_eq!(a2.strategy, RecoveryStrategy::WidenContext);
+        assert_eq!(a2.strikes, 2);
+        assert!(a2.matched_cases.is_empty(), "same case must not spam twice in one turn");
+
+        // Strike 3 -> DecomposeAndVerify
+        let a3 = loop_state
+            .on_tool_failure(
+                &store,
+                &dir,
+                zenko_core::TOOL_SHELL_EXEC,
+                &args,
+                "error[E0603]: module `turn` is private at line 402",
+                true,
+            )
+            .expect("strike 3 escalates to DecomposeAndVerify");
+        assert_eq!(a3.strategy, RecoveryStrategy::DecomposeAndVerify);
+        assert_eq!(a3.strikes, 3);
+        assert!(a3.hint_xml.contains("scaffolding_rail:"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

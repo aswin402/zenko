@@ -6,7 +6,8 @@ use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 use zenko_core::{
-    Result, SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD, SKILL_TELEMETRY_HIGH_FRICTION_RATE,
+    Result, SKILL_REGRESSION_FRICTION_DELTA, SKILL_REGRESSION_MIN_POST_PATCH_TURNS,
+    SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD, SKILL_TELEMETRY_HIGH_FRICTION_RATE,
     SKILL_TELEMETRY_LOW_ADOPTION_RATE, SKILL_TELEMETRY_MIN_LOADED_FOR_FRICTION,
     SKILL_TELEMETRY_MIN_RECOMMENDED_FOR_ADOPTION, SkillAuthor, SkillHealthStatus,
     SkillPatchProposal, SkillPatchProposalStatus, SkillTelemetryRecord, new_id,
@@ -16,6 +17,9 @@ fn compute_skill_health(
     recommended_count: u64,
     loaded_count: u64,
     turns_with_retries: u64,
+    baseline_friction_rate: Option<f64>,
+    post_patch_loads: u64,
+    post_patch_retries: u64,
 ) -> (f64, f64, SkillHealthStatus) {
     let adoption_rate = match recommended_count > 0 {
         true => (loaded_count as f64) / (recommended_count as f64),
@@ -28,7 +32,14 @@ fn compute_skill_health(
         true => (turns_with_retries as f64) / (loaded_count as f64),
         false => 0.0,
     };
+    let regressed = baseline_friction_rate.is_some_and(|base| {
+        post_patch_loads >= SKILL_REGRESSION_MIN_POST_PATCH_TURNS && {
+            let post_rate = (post_patch_retries as f64) / (post_patch_loads as f64);
+            post_rate >= base + SKILL_REGRESSION_FRICTION_DELTA
+        }
+    });
     let health = match () {
+        _ if regressed => SkillHealthStatus::Regressed,
         _ if recommended_count == 0 && loaded_count == 0 => SkillHealthStatus::Unused,
         _ if loaded_count >= SKILL_TELEMETRY_MIN_LOADED_FOR_FRICTION
             && friction_rate >= SKILL_TELEMETRY_HIGH_FRICTION_RATE =>
@@ -51,8 +62,18 @@ fn row_to_skill_telemetry(r: &rusqlite::Row<'_>) -> rusqlite::Result<SkillTeleme
     let turns_succeeded = r.get::<_, i64>(3)?.max(0) as u64;
     let turns_with_retries = r.get::<_, i64>(4)?.max(0) as u64;
     let total_tool_errors = r.get::<_, i64>(5)?.max(0) as u64;
-    let (adoption_rate, friction_rate, health) =
-        compute_skill_health(recommended_count, loaded_count, turns_with_retries);
+    let baseline_friction_rate: Option<f64> = r.get(6)?;
+    let post_patch_loads = r.get::<_, Option<i64>>(7)?.unwrap_or(0).max(0) as u64;
+    let post_patch_retries = r.get::<_, Option<i64>>(8)?.unwrap_or(0).max(0) as u64;
+    let patched_at = r.get::<_, Option<String>>(9)?.map(|s| parse_dt(&s));
+    let (adoption_rate, friction_rate, health) = compute_skill_health(
+        recommended_count,
+        loaded_count,
+        turns_with_retries,
+        baseline_friction_rate,
+        post_patch_loads,
+        post_patch_retries,
+    );
     Ok(SkillTelemetryRecord {
         slug: r.get(0)?,
         recommended_count,
@@ -63,9 +84,13 @@ fn row_to_skill_telemetry(r: &rusqlite::Row<'_>) -> rusqlite::Result<SkillTeleme
         adoption_rate,
         friction_rate,
         health,
-        last_recommended_at: r.get::<_, Option<String>>(6)?.map(|s| parse_dt(&s)),
-        last_loaded_at: r.get::<_, Option<String>>(7)?.map(|s| parse_dt(&s)),
-        updated_at: parse_dt(&r.get::<_, String>(8)?),
+        baseline_friction_rate,
+        post_patch_loads,
+        post_patch_retries,
+        patched_at,
+        last_recommended_at: r.get::<_, Option<String>>(10)?.map(|s| parse_dt(&s)),
+        last_loaded_at: r.get::<_, Option<String>>(11)?.map(|s| parse_dt(&s)),
+        updated_at: parse_dt(&r.get::<_, String>(12)?),
     })
 }
 
@@ -146,6 +171,8 @@ impl SqliteStore {
                         turns_succeeded = turns_succeeded + excluded.turns_succeeded,
                         turns_with_retries = turns_with_retries + excluded.turns_with_retries,
                         total_tool_errors = total_tool_errors + excluded.total_tool_errors,
+                        post_patch_loads = CASE WHEN patched_at IS NOT NULL THEN post_patch_loads + 1 ELSE post_patch_loads END,
+                        post_patch_retries = CASE WHEN patched_at IS NOT NULL THEN post_patch_retries + excluded.turns_with_retries ELSE post_patch_retries END,
                         last_loaded_at = excluded.last_loaded_at,
                         updated_at = excluded.updated_at",
                     params![slug, succ_inc, had_friction, err_inc, now_str],
@@ -155,14 +182,55 @@ impl SqliteStore {
         })
     }
 
-    /// Lists per-skill telemetry ordered with high-friction and low-adoption skills first,
-    /// followed by most frequently loaded skills.
+    /// Snapshots a skill's current friction rate as its capability-preserving baseline when a
+    /// patch or manual edit lands, enabling automatic post-patch regression detection.
+    pub fn record_skill_patch_baseline(&self, slug: &str) -> Result<()> {
+        let norm_slug = slug.trim().to_ascii_lowercase();
+        if norm_slug.is_empty() {
+            return Ok(());
+        }
+        let now_str = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            let prev: Option<(i64, i64)> = conn
+                .query_row(
+                    "SELECT loaded_count, turns_with_retries FROM skill_telemetry WHERE slug = ?1",
+                    params![norm_slug],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let baseline = match prev {
+                Some((loads, retries)) if loads > 0 => {
+                    (retries.max(0) as f64) / (loads.max(1) as f64)
+                }
+                _ => 0.0,
+            };
+            conn.execute(
+                "INSERT INTO skill_telemetry
+                 (slug, recommended_count, loaded_count, turns_succeeded, turns_with_retries,
+                  total_tool_errors, baseline_friction_rate, post_patch_loads, post_patch_retries,
+                  patched_at, last_recommended_at, last_loaded_at, updated_at)
+                 VALUES (?1, 0, 0, 0, 0, 0, ?2, 0, 0, ?3, NULL, NULL, ?3)
+                 ON CONFLICT(slug) DO UPDATE SET
+                    baseline_friction_rate = excluded.baseline_friction_rate,
+                    post_patch_loads = 0,
+                    post_patch_retries = 0,
+                    patched_at = excluded.patched_at,
+                    updated_at = excluded.updated_at",
+                params![norm_slug, baseline, now_str],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Lists per-skill telemetry ordered with regressed, high-friction, and low-adoption skills
+    /// first, followed by most frequently loaded skills.
     pub fn list_skill_telemetry(&self) -> Result<Vec<SkillTelemetryRecord>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT slug, recommended_count, loaded_count, turns_succeeded,
-                        turns_with_retries, total_tool_errors, last_recommended_at,
-                        last_loaded_at, updated_at
+                        turns_with_retries, total_tool_errors, baseline_friction_rate,
+                        post_patch_loads, post_patch_retries, patched_at,
+                        last_recommended_at, last_loaded_at, updated_at
                  FROM skill_telemetry
                  ORDER BY loaded_count DESC, recommended_count DESC, slug ASC
                  LIMIT 256",
@@ -173,10 +241,11 @@ impl SqliteStore {
                 .collect();
             rows.sort_by(|a, b| {
                 let rank = |h: SkillHealthStatus| match h {
-                    SkillHealthStatus::HighFriction => 0u8,
-                    SkillHealthStatus::LowAdoption => 1u8,
-                    SkillHealthStatus::Healthy => 2u8,
-                    SkillHealthStatus::Unused => 3u8,
+                    SkillHealthStatus::Regressed => 0u8,
+                    SkillHealthStatus::HighFriction => 1u8,
+                    SkillHealthStatus::LowAdoption => 2u8,
+                    SkillHealthStatus::Healthy => 3u8,
+                    SkillHealthStatus::Unused => 4u8,
                 };
                 rank(a.health)
                     .cmp(&rank(b.health))
@@ -403,6 +472,29 @@ mod tests {
                 .expect("list empty")
                 .is_empty()
         );
+
+        // Capability-preserving regression guard: healthy skill patched -> elevated post-patch friction flags Regressed
+        let healthy_set: BTreeSet<String> = ["rust-clean".into()].into_iter().collect();
+        for _ in 0..4 {
+            store
+                .record_turn_skill_telemetry(&healthy_set, &healthy_set, true, 0)
+                .expect("clean baseline");
+        }
+        store
+            .record_skill_patch_baseline("rust-clean")
+            .expect("snapshot baseline");
+        for _ in 0..3 {
+            store
+                .record_turn_skill_telemetry(&healthy_set, &healthy_set, true, 2)
+                .expect("post-patch friction");
+        }
+        let rows_after = store.list_skill_telemetry().expect("list after patch");
+        let reg = rows_after
+            .iter()
+            .find(|r| r.slug == "rust-clean")
+            .expect("rust-clean row");
+        assert_eq!(reg.health, SkillHealthStatus::Regressed);
+        assert_eq!(rows_after[0].slug, "rust-clean", "regressed skill sorts first");
 
         let _ = std::fs::remove_file(path);
     }

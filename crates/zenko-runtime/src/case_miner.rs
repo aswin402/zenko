@@ -12,30 +12,13 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use zenko_core::{
     CASE_MINER_MAX_FILES, CASE_MINER_MAX_SYMPTOM_CHARS, CASE_MINER_MIN_SYMPTOM_CHARS,
-    CASE_MINER_SALIENCE, CONTEXT_URI_SCHEME, ContextRelationKind, MUTATING_FILE_TOOLS,
-    MemoryEntry, MemoryKind, TOOL_CODE_REFACTOR, TOOL_MEMORY, TOOL_SCRIPT_BLOCK, TOOL_SHELL_EXEC,
-    compact_preview,
+    CASE_MINER_SALIENCE, CONTEXT_URI_SCHEME, ContextRelationKind,
+    FAILURE_DIAGNOSTIC_PRIORITY_MARKERS, MUTATING_FILE_TOOLS, MemoryEntry, MemoryKind,
+    TOOL_CODE_REFACTOR, TOOL_MEMORY, TOOL_SCRIPT_BLOCK, TOOL_SHELL_EXEC, compact_preview,
 };
 use zenko_memory::{
     SqliteStore, project_scope_for_workspace, sanitize_memory_text_with_secrets,
 };
-
-const SYMPTOM_PRIORITY_MARKERS: &[&str] = &[
-    "error[",
-    "error:",
-    "failed",
-    "panicked at",
-    "assertion",
-    "exception",
-    "cannot find",
-    "mismatch",
-    "undefined",
-    "syntaxerror",
-    "typeerror",
-    "traceback",
-    "exit code",
-    "status:",
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum CaseMinerPhase {
@@ -70,7 +53,10 @@ fn extract_diagnostic_line(output: &str) -> Option<String> {
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
-        if SYMPTOM_PRIORITY_MARKERS.iter().any(|m| lower.contains(m)) {
+        if FAILURE_DIAGNOSTIC_PRIORITY_MARKERS
+            .iter()
+            .any(|m| lower.contains(m))
+        {
             return Some(compact_preview(trimmed, CASE_MINER_MAX_SYMPTOM_CHARS));
         }
         if fallback.is_none() {

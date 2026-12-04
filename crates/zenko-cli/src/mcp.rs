@@ -12,12 +12,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zenko_core::{
     CONTEXT_ALIAS_DEFAULT_LIMIT, CONTEXT_ID_PREFIX, CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS,
-    CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_URI_SCHEME, ContextRelationKind, ContextRetrieveMode,
-    ContextRoot, ContextTier, CronJob, CronKind, ExportFormat, ExportOptions,
-    GOAL_LOOP_LIST_DEFAULT_LIMIT, GoalLoopCreateRequest, HUB_CATEGORIES, IPC_METHOD_ASK,
-    IPC_METHOD_CHECKPOINTS_LIST, IPC_METHOD_CHECKPOINTS_REWIND, IPC_METHOD_CLARIFICATION_RESOLVE,
-    IPC_METHOD_CLARIFICATIONS_LIST, IPC_METHOD_CONTEXT_ALIAS_UPSERT, IPC_METHOD_CONTEXT_ALIASES,
-    IPC_METHOD_CONTEXT_BROWSE, IPC_METHOD_CONTEXT_LINK, IPC_METHOD_CONTEXT_MANIFEST,
+    CONTEXT_OUTCOME_DEFAULT_LIMIT, CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_URI_SCHEME,
+    ContextRelationKind, ContextRetrieveMode, ContextRoot, ContextTier, CronJob, CronKind,
+    ExportFormat, ExportOptions, GOAL_LOOP_LIST_DEFAULT_LIMIT, GoalLoopCreateRequest,
+    HUB_CATEGORIES, IPC_METHOD_ASK, IPC_METHOD_CHECKPOINTS_LIST, IPC_METHOD_CHECKPOINTS_REWIND,
+    IPC_METHOD_CLARIFICATION_RESOLVE, IPC_METHOD_CLARIFICATIONS_LIST,
+    IPC_METHOD_CONTEXT_ALIAS_UPSERT, IPC_METHOD_CONTEXT_ALIASES, IPC_METHOD_CONTEXT_BROWSE,
+    IPC_METHOD_CONTEXT_LINK, IPC_METHOD_CONTEXT_MANIFEST, IPC_METHOD_CONTEXT_OUTCOMES,
     IPC_METHOD_CONTEXT_RETRIEVE, IPC_METHOD_CONTEXT_UNLINK, IPC_METHOD_CRON_CREATE,
     IPC_METHOD_CRON_DELETE, IPC_METHOD_CRON_LIST, IPC_METHOD_CRON_RUN_NOW, IPC_METHOD_CRON_UPDATE,
     IPC_METHOD_EXPORT_SESSION, IPC_METHOD_GOAL_CREATE, IPC_METHOD_GOALS_LIST, IPC_METHOD_HUB_LIST,
@@ -627,6 +628,18 @@ const MCP_TOOLS: &[McpToolSpec] = &[
                     "reason": { "type": "string", "description": "Optional reason for alias or redirect" }
                 },
                 "required": ["alias_uri", "canonical_uri"]
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_context_outcomes",
+        description: "List closed-loop outcome utility scores (`context_outcomes`) learned across `zenko://` context URIs from verified turns and friction signals.",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "description": format!("Max outcome records to return (default {CONTEXT_OUTCOME_DEFAULT_LIMIT})") }
+                }
             })
         },
     },
@@ -1803,6 +1816,20 @@ async fn execute_mcp_tool(
                 }
             }
         }
+        "zenko_context_outcomes" => {
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(CONTEXT_OUTCOME_DEFAULT_LIMIT as u64) as usize;
+            match ipc_call(cfg, IPC_METHOD_CONTEXT_OUTCOMES, json!({ "limit": limit })).await {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(&cfg.db_path())?;
+                    let outcomes = store.list_context_outcomes(limit)?;
+                    Ok(json!({ "outcomes": outcomes }))
+                }
+            }
+        }
         "zenko_memory_consolidate" => {
             let scope = args.get("scope").and_then(Value::as_str);
             let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
@@ -1890,6 +1917,7 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "zenko_context_unlink"));
         assert!(tools.iter().any(|t| t["name"] == "zenko_context_aliases"));
         assert!(tools.iter().any(|t| t["name"] == "zenko_context_alias_upsert"));
+        assert!(tools.iter().any(|t| t["name"] == "zenko_context_outcomes"));
         assert!(tools.iter().any(|t| t["name"] == "zenko_memory_consolidate"));
         assert!(init["result"]["capabilities"]["resources"].is_object());
 
@@ -2033,6 +2061,25 @@ mod tests {
                 .any(|a| a["alias_uri"] == format!("{CONTEXT_ID_PREFIX}{minted_sid}")),
             "auto-minted stable_id missing from aliases={aliases:?}"
         );
+
+        let outcomes_call = dispatch_mcp_request(
+            &cfg_path,
+            &isolated_cfg,
+            &mut rt,
+            json!(11),
+            "tools/call",
+            json!({
+                "name": "zenko_context_outcomes",
+                "arguments": { "limit": 10 }
+            }),
+        )
+        .await;
+        assert_eq!(
+            outcomes_call["result"]["isError"],
+            json!(false),
+            "outcomes_call={outcomes_call}"
+        );
+        assert!(outcomes_call["result"]["structuredContent"]["outcomes"].is_array());
 
         let ping = dispatch_mcp_request(&cfg_path, &cfg, &mut rt, json!(3), "ping", json!({})).await;
         assert_eq!(ping["id"], json!(3));
