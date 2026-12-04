@@ -1950,6 +1950,50 @@ impl AgentRuntime {
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
             }
+            IPC_METHOD_PACK_EXPORT => {
+                let ws = params
+                    .and_then(|p| p.get("workspace"))
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                let req: zenko_core::CapabilityPackExportRequest = params
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                match self.export_capability_pack(ws.as_deref(), &req) {
+                    Ok(pack) => json!({"ok": true, "result": pack}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_PACK_IMPORT => {
+                let ws = params
+                    .and_then(|p| p.get("workspace"))
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                let workspace_scope = params
+                    .and_then(|p| p.get("workspace_scope"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let activate = params
+                    .and_then(|p| p.get("activate"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let pack_val = params
+                    .and_then(|p| p.get("pack").or(Some(p)))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                match serde_json::from_value::<zenko_core::CapabilityPack>(pack_val) {
+                    Ok(pack) => match self.import_capability_pack(
+                        ws.as_deref(),
+                        &pack,
+                        workspace_scope,
+                        activate,
+                    ) {
+                        Ok(report) => json!({"ok": true, "result": report}),
+                        Err(e) => json!({"ok": false, "error": e.to_string()}),
+                    },
+                    Err(e) => json!({"ok": false, "error": format!("invalid capability pack: {e}")}),
+                }
+            }
             IPC_METHOD_WORKFLOW_GET => {
                 let slug = params
                     .and_then(|p| p.get("slug"))

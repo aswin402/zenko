@@ -4,6 +4,17 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.110] - 2026-12-04
+
+Added **Cross-Workspace Portable Capability Packs (`.zenko-pack.json`)** for secret-scrubbed export and security-audited import of declarative DAG workflows, procedural skills, vetted OKF concepts, Research Vault topics, `stable_id` aliases, and cross-store `zenko://` context relations.
+
+### Added
+- **Versioned Capability Pack Engine (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-memory/src/packs.rs`):**
+  - Added `CapabilityPack`, `export_capability_pack`, and `import_capability_pack` with mandatory vault & prefix secret scrubbing on export (`[REDACTED]`).
+  - Added triple-gate security auditing on import: Kahn DAG validation, ExecPolicy verification (`evaluate_verify_command_safety`) blocking unsafe shell commands, static `lint_skill` screening, and safe `Draft` staging by default (opt-in `--activate`) while preserving rename-proof `zenko://id/<stable_id>` aliases and bundled context relations.
+- **Full CLI, IPC, REST, MCP & WebUI Parity (`crates/zenko-runtime/src/runtime/{mod,ipc}.rs`, `crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`, `crates/zenko-cli/src/{cli,main,mcp,commands/packs}.rs`, `webui/src/components/views/WorkflowsPanel.tsx`):**
+  - Added `zenko pack export` and `zenko pack import <file> [--workspace-scope] [--activate]`, IPC (`pack.export` / `pack.import`), REST (`POST /api/packs/export`, `POST /api/packs/import`), MCP (`zenko_pack_export` / `zenko_pack_import`), and one-click **Export Pack** / **Import Pack** controls in the WebUI `WorkflowsPanel`.
+
 ## [0.1.109] - 2026-12-04
 
 Added Zenko's **Zero-LLM Self-Improvement Benchmark & Regression Eval Harness** (`zenko eval`, IPC, REST, MCP, and WebUI Scorecard) to deterministically measure case retrieval precision, context utility, skill friction regressions, workflow pass-rate deltas, and model reliability.

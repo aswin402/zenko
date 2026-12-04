@@ -8440,3 +8440,120 @@ pub struct SelfImprovementEvalReport {
     pub case_replays: Vec<EvalCaseReplayItem>,
     pub recommendations: Vec<String>,
 }
+
+/// Portable, secret-scrubbed procedural skill inside a `.zenko-pack.json` bundle.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapabilityPackSkill {
+    pub slug: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_id: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_tools: Vec<String>,
+}
+
+/// Portable, secret-scrubbed OKF concept inside a `.zenko-pack.json` bundle.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapabilityPackOkfConcept {
+    pub slug: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_id: Option<String>,
+    pub doc_type: String,
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub status: OkfDocStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_after: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    pub body: String,
+}
+
+/// Portable cross-store `zenko://` context graph edge bundled inside a Capability Pack.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapabilityPackRelation {
+    pub from_uri: String,
+    pub to_uri: String,
+    pub kind: ContextRelationKind,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default = "default_pack_rel_weight")]
+    pub weight: f64,
+}
+
+fn default_pack_rel_weight() -> f64 {
+    1.0
+}
+
+/// Versioned, secret-scrubbed Cross-Workspace Portable Capability Pack (`.zenko-pack.json`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapabilityPack {
+    pub schema_version: u32,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub exported_at: DateTime<Utc>,
+    pub zenko_version: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflows: Vec<WorkflowSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<CapabilityPackSkill>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub okf_concepts: Vec<CapabilityPackOkfConcept>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub research_bundle: Option<ResearchVaultBundle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<CapabilityPackRelation>,
+}
+
+/// Optional filters controlling which items are included when exporting a Capability Pack.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CapabilityPackExportRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub workflow_slugs: Vec<String>,
+    #[serde(default)]
+    pub skill_slugs: Vec<String>,
+    #[serde(default)]
+    pub okf_slugs: Vec<String>,
+    #[serde(default)]
+    pub research_slugs: Vec<String>,
+    #[serde(default)]
+    pub include_builtins: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapabilityPackRejectedItem {
+    pub kind: String,
+    pub slug: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CapabilityPackImportReport {
+    pub pack_name: String,
+    pub imported_workflows: usize,
+    pub imported_skills: usize,
+    pub imported_okf: usize,
+    pub imported_research_topics: usize,
+    pub imported_relations: usize,
+    pub staged_as_draft: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected: Vec<CapabilityPackRejectedItem>,
+}

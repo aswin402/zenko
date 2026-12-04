@@ -26,7 +26,8 @@ use zenko_core::{
     IPC_METHOD_JOBS_READ, IPC_METHOD_JOBS_RESTART, IPC_METHOD_JOBS_START, IPC_METHOD_JOBS_STOP,
     IPC_METHOD_JOBS_UPDATE, IPC_METHOD_JOBS_WAIT, IPC_METHOD_LOGS_QUERY, IPC_METHOD_LSP_STATUS,
     IPC_METHOD_MCP_SERVERS_LIST, IPC_METHOD_MEMORY_ADD, IPC_METHOD_MEMORY_CONSOLIDATE,
-    IPC_METHOD_MEMORY_SEARCH, IPC_METHOD_MODEL_RELIABILITY, IPC_METHOD_ORCHESTRATOR_TRIAGE, IPC_METHOD_SESSION_APPROVE_PLAN,
+    IPC_METHOD_MEMORY_SEARCH, IPC_METHOD_MODEL_RELIABILITY, IPC_METHOD_ORCHESTRATOR_TRIAGE,
+    IPC_METHOD_PACK_EXPORT, IPC_METHOD_PACK_IMPORT, IPC_METHOD_SESSION_APPROVE_PLAN,
     IPC_METHOD_SESSION_BACKGROUND, IPC_METHOD_SESSION_STEER, IPC_METHOD_SESSIONS_LIST,
     IPC_METHOD_SKILL_APPROVE, IPC_METHOD_SKILLS_LIST, IPC_METHOD_STATUS, IPC_METHOD_TASKS_DAG_LIST,
     IPC_METHOD_WORKFLOW_RUN, IPC_METHOD_WORKFLOW_SAVE, IPC_METHOD_WORKFLOWS_LIST,
@@ -666,6 +667,39 @@ const MCP_TOOLS: &[McpToolSpec] = &[
                 "properties": {
                     "limit": { "type": "integer", "description": format!("Max Case/Feedback entries to replay (default {EVAL_DEFAULT_CASE_LIMIT})") }
                 }
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_pack_export",
+        description: "Export a secret-scrubbed Cross-Workspace Portable Capability Pack (`.zenko-pack.json`) containing workflows, skills, OKF concepts, research topics, and cross-store relations.",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "workflow_slugs": { "type": "array", "items": { "type": "string" } },
+                    "skill_slugs": { "type": "array", "items": { "type": "string" } },
+                    "okf_slugs": { "type": "array", "items": { "type": "string" } },
+                    "research_slugs": { "type": "array", "items": { "type": "string" } },
+                    "include_builtins": { "type": "boolean" }
+                }
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_pack_import",
+        description: "Safely import a `.zenko-pack.json` Capability Pack with Kahn DAG validation, ExecPolicy command auditing, skill lint checks, and Draft staging by default.",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "pack": { "type": "object", "description": "Parsed CapabilityPack JSON object" },
+                    "workspace_scope": { "type": "boolean" },
+                    "activate": { "type": "boolean", "description": "Default false (stages workflows/skills safely as Draft)" }
+                },
+                "required": ["pack"]
             })
         },
     },
@@ -1930,6 +1964,85 @@ async fn execute_mcp_tool(
                         &cfg.skills,
                         &ws,
                         limit,
+                    )?;
+                    Ok(serde_json::to_value(report)?)
+                }
+            }
+        }
+        "zenko_pack_export" => {
+            let req: zenko_core::CapabilityPackExportRequest =
+                serde_json::from_value(args.clone()).unwrap_or_default();
+            match ipc_call(cfg, IPC_METHOD_PACK_EXPORT, serde_json::to_value(&req)?).await {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(&cfg.db_path())?;
+                    let data_dir = cfg.resolved_data_dir();
+                    let ws = cfg.resolved_workspace_dir();
+                    let snaps = SnapshotManager::new(&data_dir, &ws)
+                        .with_hub_dir(cfg.resolved_hub_dir());
+                    let vault = SecretVault::open(cfg.vault_path(), cfg.vault_key_path());
+                    let secrets = vault.all_values();
+                    let pack = zenko_memory::export_capability_pack(
+                        &store,
+                        &snaps,
+                        &cfg.skills,
+                        &data_dir,
+                        &ws,
+                        &req,
+                        &secrets,
+                    )?;
+                    Ok(serde_json::to_value(pack)?)
+                }
+            }
+        }
+        "zenko_pack_import" => {
+            let pack_val = args
+                .get("pack")
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("missing `pack` object"))?;
+            let pack: zenko_core::CapabilityPack = serde_json::from_value(pack_val)?;
+            let workspace_scope = args
+                .get("workspace_scope")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let activate = args
+                .get("activate")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match ipc_call(
+                cfg,
+                IPC_METHOD_PACK_IMPORT,
+                json!({
+                    "pack": pack,
+                    "workspace_scope": workspace_scope,
+                    "activate": activate,
+                }),
+            )
+            .await
+            {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(&cfg.db_path())?;
+                    let data_dir = cfg.resolved_data_dir();
+                    let ws = cfg.resolved_workspace_dir();
+                    let snaps = SnapshotManager::new(&data_dir, &ws)
+                        .with_hub_dir(cfg.resolved_hub_dir());
+                    let vault = SecretVault::open(cfg.vault_path(), cfg.vault_key_path());
+                    let secrets = vault.all_values();
+                    let report = zenko_memory::import_capability_pack(
+                        &store,
+                        &snaps,
+                        &cfg.skills,
+                        &data_dir,
+                        &ws,
+                        &pack,
+                        workspace_scope,
+                        activate,
+                        &secrets,
+                        |argv| {
+                            zenko_runtime::policy::evaluate_verify_command_safety(&cfg.policy, argv)
+                                .map_err(zenko_core::ZenkoError::PolicyDenied)
+                        },
                     )?;
                     Ok(serde_json::to_value(report)?)
                 }

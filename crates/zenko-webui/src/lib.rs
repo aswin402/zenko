@@ -135,6 +135,8 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/models", get(api::api_models))
         .route("/api/models/reliability", get(api::api_model_reliability))
         .route("/api/eval/run", get(api::api_eval_run).post(api::api_eval_run))
+        .route("/api/packs/export", post(api::api_export_pack))
+        .route("/api/packs/import", post(api::api_import_pack))
         // Sessions & Approvals
         .route(
             "/api/sessions",

@@ -90,7 +90,8 @@ use zenko_core::{
     IPC_METHOD_MCP_SERVERS_LIST, IPC_METHOD_MEMORY_ADD, IPC_METHOD_MEMORY_CONSOLIDATE,
     IPC_METHOD_MEMORY_DELETE, IPC_METHOD_MEMORY_DREAM, IPC_METHOD_MEMORY_HISTORY,
     IPC_METHOD_MEMORY_ROLLBACK, IPC_METHOD_MEMORY_SEARCH, IPC_METHOD_MEMORY_UPDATE,
-    IPC_METHOD_ORCHESTRATOR_TRIAGE, IPC_METHOD_PAIR, IPC_METHOD_SESSION_APPROVE_PLAN,
+    IPC_METHOD_ORCHESTRATOR_TRIAGE, IPC_METHOD_PACK_EXPORT, IPC_METHOD_PACK_IMPORT,
+    IPC_METHOD_PAIR, IPC_METHOD_SESSION_APPROVE_PLAN,
     IPC_METHOD_SESSION_ATTACH, IPC_METHOD_SESSION_BACKGROUND, IPC_METHOD_SESSION_CLEAR,
     IPC_METHOD_SESSION_CONTEXT, IPC_METHOD_SESSION_DELETE, IPC_METHOD_SESSION_GET,
     IPC_METHOD_SESSION_QUEUE_CANCEL, IPC_METHOD_SESSION_QUEUE_LIST, IPC_METHOD_SESSION_STEER,
@@ -4028,6 +4029,68 @@ impl AgentRuntime {
         let snaps = SnapshotManager::new(cfg.resolved_data_dir(), &ws)
             .with_hub_dir(cfg.resolved_hub_dir());
         crate::eval::run_self_improvement_eval(&self.store, &snaps, &cfg.skills, &ws, case_limit)
+    }
+
+    pub fn export_capability_pack(
+        &self,
+        workspace_override: Option<&Path>,
+        req: &zenko_core::CapabilityPackExportRequest,
+    ) -> Result<zenko_core::CapabilityPack> {
+        let cfg = self.config();
+        let data_dir = cfg.resolved_data_dir();
+        let ws = workspace_override
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        let snaps = SnapshotManager::new(&data_dir, &ws).with_hub_dir(cfg.resolved_hub_dir());
+        let known_secrets = self.vault.all_values();
+        zenko_memory::export_capability_pack(
+            &self.store,
+            &snaps,
+            &cfg.skills,
+            &data_dir,
+            &ws,
+            req,
+            &known_secrets,
+        )
+    }
+
+    pub fn import_capability_pack(
+        &self,
+        workspace_override: Option<&Path>,
+        pack: &zenko_core::CapabilityPack,
+        workspace_scope: bool,
+        activate: bool,
+    ) -> Result<zenko_core::CapabilityPackImportReport> {
+        let cfg = self.config();
+        let data_dir = cfg.resolved_data_dir();
+        let ws = workspace_override
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        let snaps = SnapshotManager::new(&data_dir, &ws).with_hub_dir(cfg.resolved_hub_dir());
+        let known_secrets = self.vault.all_values();
+        let report = zenko_memory::import_capability_pack(
+            &self.store,
+            &snaps,
+            &cfg.skills,
+            &data_dir,
+            &ws,
+            pack,
+            workspace_scope,
+            activate,
+            &known_secrets,
+            |argv| {
+                crate::policy::evaluate_verify_command_safety(&cfg.policy, argv)
+                    .map_err(ZenkoError::PolicyDenied)
+            },
+        )?;
+        if report.imported_workflows > 0 {
+            let status_str = match activate {
+                true => "active",
+                false => "draft",
+            };
+            self.notify_workflow_updated(&report.pack_name, "pack_import", status_str);
+        }
+        Ok(report)
     }
 
     pub fn cancel_all_sessions(&self) {

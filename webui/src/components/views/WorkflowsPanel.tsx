@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
   Check,
   Copy,
+  Download,
   GitBranch,
   Pencil,
   PlayIcon,
@@ -11,6 +12,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Trash2,
+  Upload,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import type {
@@ -45,22 +47,8 @@ export function WorkflowsPanel({
   } | null>(null)
   const [evalReport, setEvalReport] = useState<SelfImprovementEvalReport | null>(null)
   const [evalRunning, setEvalRunning] = useState(false)
-
-  const handleRunEval = useCallback(async () => {
-    setEvalRunning(true)
-    try {
-      const res = await api<SelfImprovementEvalReport>('/api/eval/run?limit=32')
-      setEvalReport(res)
-      toast(
-        `Self-improvement eval: ${res.grade.toUpperCase()} (${Math.round(res.composite_score * 100)}%, ${res.elapsed_ms}ms)`,
-        res.grade === 'healthy' ? 'success' : 'info',
-      )
-    } catch (e: any) {
-      toast(e?.message || 'Failed to run eval harness', 'error')
-    } finally {
-      setEvalRunning(false)
-    }
-  }, [toast])
+  const [packBusy, setPackBusy] = useState(false)
+  const packInputRef = useRef<HTMLInputElement | null>(null)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -79,6 +67,79 @@ export function WorkflowsPanel({
       toast(e?.message || 'Failed to load workflows & outcomes', 'error')
     } finally {
       setLoading(false)
+    }
+  }, [toast])
+
+  const handleExportPack = useCallback(async () => {
+    setPackBusy(true)
+    try {
+      const pack = await api<Record<string, unknown>>('/api/packs/export', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+      const packName = typeof pack.name === 'string' && pack.name.trim() ? pack.name.trim() : 'zenko-pack'
+      const blob = new Blob([JSON.stringify(pack, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${packName}.zenko-pack.json`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      toast(`Exported secret-scrubbed pack ${packName}.zenko-pack.json`, 'success')
+    } catch (e: any) {
+      toast(e?.message || 'Failed to export capability pack', 'error')
+    } finally {
+      setPackBusy(false)
+    }
+  }, [toast])
+
+  const handleImportPackFile = useCallback(
+    async (file: File) => {
+      setPackBusy(true)
+      try {
+        const text = await file.text()
+        const pack = JSON.parse(text)
+        const report = await api<{
+          pack_name: string
+          imported_workflows: number
+          imported_skills: number
+          imported_okf: number
+          imported_research_topics: number
+          rejected?: Array<{ kind: string; slug: string; reason: string }>
+        }>('/api/packs/import', {
+          method: 'POST',
+          body: JSON.stringify({ pack, workspace_scope: true, activate: false }),
+        })
+        const rejectedCount = report.rejected?.length ?? 0
+        toast(
+          `Imported ${report.pack_name} as Draft (${report.imported_workflows} wf, ${report.imported_skills} skill, ${report.imported_okf} OKF, ${report.imported_research_topics} research${rejectedCount > 0 ? `, ${rejectedCount} blocked by audit` : ''})`,
+          rejectedCount > 0 ? 'info' : 'success',
+        )
+        await refresh()
+      } catch (e: any) {
+        toast(e?.message || 'Failed to import capability pack', 'error')
+      } finally {
+        setPackBusy(false)
+      }
+    },
+    [refresh, toast],
+  )
+
+  const handleRunEval = useCallback(async () => {
+    setEvalRunning(true)
+    try {
+      const res = await api<SelfImprovementEvalReport>('/api/eval/run?limit=32')
+      setEvalReport(res)
+      toast(
+        `Self-improvement eval: ${res.grade.toUpperCase()} (${Math.round(res.composite_score * 100)}%, ${res.elapsed_ms}ms)`,
+        res.grade === 'healthy' ? 'success' : 'info',
+      )
+    } catch (e: any) {
+      toast(e?.message || 'Failed to run eval harness', 'error')
+    } finally {
+      setEvalRunning(false)
     }
   }, [toast])
 
@@ -167,6 +228,39 @@ export function WorkflowsPanel({
               <Plus size={12} />
               New Workflow
             </button>
+            <button
+              type="button"
+              disabled={packBusy}
+              onClick={() => void handleExportPack()}
+              className="z-btn z-btn-ghost z-btn-sm"
+              title="Export secret-scrubbed .zenko-pack.json bundle (workflows, skills, OKF, research)"
+            >
+              <Download size={12} />
+              Export Pack
+            </button>
+            <button
+              type="button"
+              disabled={packBusy}
+              onClick={() => packInputRef.current?.click()}
+              className="z-btn z-btn-ghost z-btn-sm"
+              title="Import .zenko-pack.json safely as Draft (audited by Kahn DAG + ExecPolicy)"
+            >
+              <Upload size={12} />
+              Import Pack
+            </button>
+            <input
+              ref={packInputRef}
+              type="file"
+              accept=".json,.zenko-pack.json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                if (file) {
+                  void handleImportPackFile(file)
+                }
+                e.target.value = ''
+              }}
+            />
             <button
               type="button"
               disabled={loading}

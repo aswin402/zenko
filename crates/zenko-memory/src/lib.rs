@@ -5,6 +5,7 @@ pub mod compress;
 pub mod context_fs;
 pub mod context_tiers;
 pub mod okf;
+pub mod packs;
 pub mod research_dossier;
 pub mod skill_lint;
 pub mod snapshot;
@@ -29,6 +30,7 @@ pub use context_fs::{
 pub use context_tiers::{
     extract_context_links, render_context_tier, synthesize_l0_abstract, synthesize_l1_overview,
 };
+pub use packs::{export_capability_pack, import_capability_pack};
 pub use skill_lint::{lint_all_skills, lint_skill};
 pub use snapshot::{SkillDoc, SnapshotManager, WorkspaceSnapshot, estimate_tokens};
 pub use sqlite::{SqliteDashboardMetrics, SqliteStore};

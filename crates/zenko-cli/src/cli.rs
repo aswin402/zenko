@@ -350,6 +350,59 @@ pub(crate) enum Commands {
         #[arg(short = 'n', long, default_value_t = zenko_core::EVAL_DEFAULT_CASE_LIMIT)]
         limit: usize,
     },
+    /// Export or safely import versioned Cross-Workspace Portable Capability Packs (`.zenko-pack.json`)
+    Pack {
+        #[command(subcommand)]
+        action: PackCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum PackCmd {
+    /// Export secret-scrubbed workflows, skills, OKF concepts, research topics, and relations
+    Export {
+        /// Pack name (defaults to `<workspace>-pack`)
+        #[arg(long)]
+        name: Option<String>,
+        /// Pack description
+        #[arg(long)]
+        description: Option<String>,
+        /// Filter specific workflow slugs (comma-separated or repeatable)
+        #[arg(long, value_delimiter = ',')]
+        workflows: Vec<String>,
+        /// Filter specific skill slugs (comma-separated or repeatable)
+        #[arg(long, value_delimiter = ',')]
+        skills: Vec<String>,
+        /// Filter specific OKF concept IDs (comma-separated or repeatable)
+        #[arg(long, value_delimiter = ',')]
+        okf: Vec<String>,
+        /// Filter specific Research Vault topic slugs (comma-separated or repeatable)
+        #[arg(long, value_delimiter = ',')]
+        research: Vec<String>,
+        /// Include built-in workflows & skills in unfiltered exports
+        #[arg(long)]
+        include_builtins: bool,
+        /// Optional workspace path override
+        #[arg(short, long)]
+        workspace: Option<PathBuf>,
+        /// Destination file path (defaults to `<name>.zenko-pack.json`)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Import a `.zenko-pack.json` bundle with ExecPolicy, Kahn DAG, and skill lint auditing
+    Import {
+        /// Path to the `.zenko-pack.json` file
+        file: PathBuf,
+        /// Save imported workflows into repo `.zenko/workflows/` instead of global `~/.zenko/workflows/`
+        #[arg(long)]
+        workspace_scope: bool,
+        /// Immediately activate imported workflows & skills (default stages safely as Draft)
+        #[arg(long)]
+        activate: bool,
+        /// Optional workspace path override
+        #[arg(short, long)]
+        workspace: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]

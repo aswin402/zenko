@@ -3800,6 +3800,12 @@ pub const EVAL_DEFAULT_RUN_LIMIT: usize = 64;
 pub const EVAL_HEALTHY_MIN_COMPOSITE: f64 = 0.72;
 pub const EVAL_WARN_MIN_COMPOSITE: f64 = 0.50;
 pub const IPC_METHOD_EVAL_RUN: &str = "eval.run";
+// Cross-Workspace Portable Capability Packs (.zenko-pack.json)
+pub const CAPABILITY_PACK_SCHEMA_VERSION: u32 = 1;
+pub const CAPABILITY_PACK_FILE_EXT: &str = ".zenko-pack.json";
+pub const CAPABILITY_PACK_MAX_BYTES: usize = 4 * 1024 * 1024;
+pub const IPC_METHOD_PACK_EXPORT: &str = "pack.export";
+pub const IPC_METHOD_PACK_IMPORT: &str = "pack.import";
 pub const CONTEXT_FS_ENVIRONMENT_POLICY: &str = "context_fs_policy: All Zenko knowledge stores are navigable as one virtual filesystem under `zenko://` (`memories/`, `skills/`, `brain/`, `wiki/`, `research/`, `knowledge/`, `sessions/`, plus rename-proof `zenko://id/<stable_id>` aliases) with zero-LLM L0/L1/L2 tiered loading. Use `read_file(path=\"zenko://...\", mode=\"l0\"|\"l1\"|\"l2\")` or `list_dir(path=\"zenko://...\")` to browse progressively, `memory_tool(action=\"manifest\", scope=\"zenko://...\", max_tokens=1200)` for a token-budgeted broad orientation briefing, and `memory_tool(action=\"retrieve\", query=\"...\", scope=\"zenko://...\", mode=\"quick\"|\"deep\")` for targeted hierarchical search with parent-to-child score propagation, 1-hop relation boosts, and an observable retrieval trajectory.";
 pub const READ_FILE_CONTEXT_DIET_HINT_MIN_LINES: usize = 300;
 pub const READ_FILE_MAX_SYMBOL_QUERIES: usize = 8;

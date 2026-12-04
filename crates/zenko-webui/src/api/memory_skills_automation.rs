@@ -1580,6 +1580,47 @@ pub async fn api_eval_run(
     }
 }
 
+pub async fn api_export_pack(
+    State(state): State<WebState>,
+    body: Option<Json<zenko_core::CapabilityPackExportRequest>>,
+) -> Response {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    match state.runtime.export_capability_pack(None, &req) {
+        Ok(pack) => Json(pack).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ImportPackReq {
+    pack: zenko_core::CapabilityPack,
+    #[serde(default)]
+    workspace_scope: bool,
+    #[serde(default)]
+    activate: bool,
+}
+
+pub async fn api_import_pack(
+    State(state): State<WebState>,
+    Json(req): Json<ImportPackReq>,
+) -> Response {
+    match state
+        .runtime
+        .import_capability_pack(None, &req.pack, req.workspace_scope, req.activate)
+    {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct ContextRelationsQuery {
     uri: Option<String>,

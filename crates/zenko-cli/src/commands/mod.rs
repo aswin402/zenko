@@ -69,6 +69,7 @@ mod economy;
 mod eval;
 mod jobs_hub_queue;
 mod mcp_lsp;
+mod packs;
 mod sessions_memory;
 mod skills_goals_export;
 
@@ -79,6 +80,7 @@ pub use economy::*;
 pub use eval::*;
 pub use jobs_hub_queue::*;
 pub use mcp_lsp::*;
+pub use packs::*;
 pub use sessions_memory::*;
 pub use skills_goals_export::*;
 use sessions_memory::print_log_entry_line;

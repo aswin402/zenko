@@ -986,6 +986,54 @@ fn main() -> Result<()> {
                 commands::run_eval(&config_path, workspace, limit, json_out).await?;
                 Ok(EXIT_OK)
             }
+            Commands::Pack { action } => match action {
+                PackCmd::Export {
+                    name,
+                    description,
+                    workflows,
+                    skills,
+                    okf,
+                    research,
+                    include_builtins,
+                    workspace,
+                    output,
+                } => {
+                    commands::run_pack_export(
+                        &config_path,
+                        commands::PackExportCliParams {
+                            name,
+                            description,
+                            workflows,
+                            skills,
+                            okf,
+                            research,
+                            include_builtins,
+                            workspace,
+                            output,
+                        },
+                        json_out,
+                    )
+                    .await?;
+                    Ok(EXIT_OK)
+                }
+                PackCmd::Import {
+                    file,
+                    workspace_scope,
+                    activate,
+                    workspace,
+                } => {
+                    commands::run_pack_import(
+                        &config_path,
+                        &file,
+                        workspace,
+                        workspace_scope,
+                        activate,
+                        json_out,
+                    )
+                    .await?;
+                    Ok(EXIT_OK)
+                }
+            },
         }
     });
 

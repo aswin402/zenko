@@ -3110,6 +3110,87 @@
         assert_eq!(ipc_eval.get("ok"), Some(&json!(true)), "ipc_eval={ipc_eval}");
         assert!(ipc_eval["result"]["cases_evaluated"].as_u64().unwrap_or(0) >= 1);
 
+        // Verify Cross-Workspace Portable Capability Pack export -> ExecPolicy-audited import via IPC
+        let ipc_pack_export = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_PACK_EXPORT,
+                    "params": {
+                        "workspace": dir.display().to_string(),
+                        "name": "e2e-portable-kit",
+                        "workflow_slugs": ["e2e-echo-dag"]
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(
+            ipc_pack_export.get("ok"),
+            Some(&json!(true)),
+            "ipc_pack_export={ipc_pack_export}"
+        );
+        let mut exported_pack: zenko_core::CapabilityPack =
+            serde_json::from_value(ipc_pack_export["result"].clone()).expect("parse pack");
+        assert_eq!(exported_pack.name, "e2e-portable-kit");
+        assert_eq!(exported_pack.workflows.len(), 1);
+        // Append an unsafe command workflow to prove real ExecPolicy blocks it during IPC import
+        exported_pack.workflows.push(zenko_core::WorkflowSpec {
+            slug: "unsafe-shell-pack".into(),
+            stable_id: None,
+            name: "Unsafe Shell".into(),
+            description: "Blocked by ExecPolicy".into(),
+            triggers: Vec::new(),
+            status: zenko_core::WorkflowStatus::Active,
+            source: zenko_core::WorkflowSource::Workspace,
+            author: zenko_core::SkillAuthor::User,
+            auto_checkpoint: false,
+            rollback_on_failure: false,
+            stages: vec![zenko_core::WorkflowStage {
+                id: "bad".into(),
+                title: "Bad".into(),
+                kind: zenko_core::WorkflowStageKind::Deterministic,
+                depends_on: Vec::new(),
+                command: vec!["rm".into(), "-rf".into(), "/".into()],
+                parallel_commands: Vec::new(),
+                prompt: None,
+                skill_slug: None,
+                allowed_tools: Vec::new(),
+                max_iterations: None,
+                model_tier: None,
+                on_fail_stage: None,
+                max_retries: 0,
+            }],
+            updated_at: None,
+        });
+        let import_ws = dir.join("imported_ws");
+        std::fs::create_dir_all(&import_ws).expect("import_ws");
+        let ipc_pack_import = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_PACK_IMPORT,
+                    "params": {
+                        "workspace": import_ws.display().to_string(),
+                        "pack": exported_pack,
+                        "workspace_scope": true,
+                        "activate": false
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(
+            ipc_pack_import.get("ok"),
+            Some(&json!(true)),
+            "ipc_pack_import={ipc_pack_import}"
+        );
+        assert_eq!(ipc_pack_import["result"]["staged_as_draft"], json!(true));
+        assert!(
+            ipc_pack_import["result"]["rejected"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|r| r["slug"] == json!("unsafe-shell-pack"))),
+            "expected ExecPolicy to reject unsafe-shell-pack: {ipc_pack_import}"
+        );
+
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);
     }
