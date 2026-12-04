@@ -3091,6 +3091,25 @@
             "ipc_mrel={ipc_mrel}"
         );
 
+        // Verify Self-Improvement Benchmark & Regression Eval Harness via runtime + IPC
+        let eval_rep = rt
+            .run_self_improvement_eval(Some(&dir), 16)
+            .expect("run self-improvement eval");
+        assert!(eval_rep.cases_evaluated >= 1);
+        assert!(eval_rep.workflows_evaluated >= 1);
+        assert!(eval_rep.high_friction_models >= 1);
+        let ipc_eval = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_EVAL_RUN,
+                    "params": { "workspace": dir.display().to_string(), "limit": 16 }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_eval.get("ok"), Some(&json!(true)), "ipc_eval={ipc_eval}");
+        assert!(ipc_eval["result"]["cases_evaluated"].as_u64().unwrap_or(0) >= 1);
+
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);
     }

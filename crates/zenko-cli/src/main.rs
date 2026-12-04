@@ -982,6 +982,10 @@ fn main() -> Result<()> {
                     commands::run_economy_verify_filters(&config_path, workspace, json_out).await
                 }
             },
+            Commands::Eval { workspace, limit } => {
+                commands::run_eval(&config_path, workspace, limit, json_out).await?;
+                Ok(EXIT_OK)
+            }
         }
     });
 

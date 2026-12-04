@@ -1561,6 +1561,26 @@ pub async fn api_model_reliability(
 }
 
 #[derive(Deserialize, Default)]
+pub struct EvalRunQuery {
+    limit: Option<usize>,
+}
+
+pub async fn api_eval_run(
+    State(state): State<WebState>,
+    Query(q): Query<EvalRunQuery>,
+) -> Response {
+    let limit = q.limit.unwrap_or(zenko_core::EVAL_DEFAULT_CASE_LIMIT);
+    match state.runtime.run_self_improvement_eval(None, limit) {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
 pub struct ContextRelationsQuery {
     uri: Option<String>,
     limit: Option<usize>,

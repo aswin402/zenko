@@ -9,12 +9,14 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import type {
   ContextOutcomeRecord,
   ModelReliabilityRecord,
+  SelfImprovementEvalReport,
   WorkflowRunRecord,
   WorkflowSpec,
   WorkflowTelemetry,
@@ -41,6 +43,24 @@ export function WorkflowsPanel({
     mode: 'create' | 'edit' | 'fork'
     workflow?: WorkflowSpec
   } | null>(null)
+  const [evalReport, setEvalReport] = useState<SelfImprovementEvalReport | null>(null)
+  const [evalRunning, setEvalRunning] = useState(false)
+
+  const handleRunEval = useCallback(async () => {
+    setEvalRunning(true)
+    try {
+      const res = await api<SelfImprovementEvalReport>('/api/eval/run?limit=32')
+      setEvalReport(res)
+      toast(
+        `Self-improvement eval: ${res.grade.toUpperCase()} (${Math.round(res.composite_score * 100)}%, ${res.elapsed_ms}ms)`,
+        res.grade === 'healthy' ? 'success' : 'info',
+      )
+    } catch (e: any) {
+      toast(e?.message || 'Failed to run eval harness', 'error')
+    } finally {
+      setEvalRunning(false)
+    }
+  }, [toast])
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -461,6 +481,92 @@ export function WorkflowsPanel({
                 </div>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      {/* Deterministic Self-Improvement Benchmark & Regression Eval Scorecard */}
+      <div className="z-surface-card flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck size={13.5} className="text-[var(--accent)]" />
+            <strong className="text-[12.5px]">Self-Improvement Benchmark &amp; Regression Eval</strong>
+            {evalReport && (
+              <span
+                className="rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase tabular-nums"
+                style={{
+                  borderColor: evalReport.grade === 'healthy' ? 'var(--border)' : 'var(--accent)',
+                  color: evalReport.grade === 'healthy' ? 'var(--fg)' : 'var(--accent)',
+                }}
+              >
+                {evalReport.grade} · {Math.round(evalReport.composite_score * 100)}%
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={evalRunning}
+            onClick={() => void handleRunEval()}
+            className="z-btn z-btn-ghost z-btn-sm font-mono text-[11px]"
+          >
+            <RefreshCw size={11.5} className={evalRunning ? 'animate-spin' : ''} />
+            {evalRunning ? 'Evaluating...' : 'Run Offline Eval'}
+          </button>
+        </div>
+
+        {!evalReport ? (
+          <p className="text-[11.5px] text-[var(--muted)]">
+            Zero-LLM deterministic replay harness: tests recorded troubleshooting Case recall (`Recall@5` / `MRR`), skill friction regressions, chronological workflow pass-rate deltas, context utility, and model reliability.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-2">
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 font-mono text-[10.5px]">
+              <div className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5">
+                <div className="text-[9.5px] text-[var(--muted)]">Case Recall@{evalReport.retrieval_top_k}</div>
+                <div className="text-[12px] text-[var(--fg)] tabular-nums">
+                  {Math.round(evalReport.retrieval_recall_at_k * 100)}% · MRR {evalReport.retrieval_mrr.toFixed(2)}
+                </div>
+              </div>
+              <div className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5">
+                <div className="text-[9.5px] text-[var(--muted)]">Context Utility</div>
+                <div className="text-[12px] text-[var(--fg)] tabular-nums">
+                  {evalReport.avg_context_utility.toFixed(2)}x ({evalReport.tracked_outcome_uris} URIs)
+                </div>
+              </div>
+              <div className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5">
+                <div className="text-[9.5px] text-[var(--muted)]">Workflow Pass / Delta</div>
+                <div
+                  className="text-[12px] tabular-nums"
+                  style={{
+                    color: evalReport.workflow_pass_rate_delta < -0.15 ? 'var(--accent)' : 'var(--fg)',
+                  }}
+                >
+                  {Math.round(evalReport.workflow_overall_pass_rate * 100)}% ({evalReport.workflow_pass_rate_delta >= 0 ? '+' : ''}
+                  {Math.round(evalReport.workflow_pass_rate_delta * 100)}%)
+                </div>
+              </div>
+              <div className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5">
+                <div className="text-[9.5px] text-[var(--muted)]">Regressed Skills / Models</div>
+                <div
+                  className="text-[12px] tabular-nums"
+                  style={{
+                    color:
+                      evalReport.regressed_skills.length > 0 || evalReport.high_friction_models > 0
+                        ? 'var(--accent)'
+                        : 'var(--fg)',
+                  }}
+                >
+                  {evalReport.regressed_skills.length} skill · {evalReport.high_friction_models} diet
+                </div>
+              </div>
+            </div>
+            {evalReport.recommendations.length > 0 && (
+              <div className="flex flex-col gap-1 rounded border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-[10.5px] text-[var(--muted)]">
+                {evalReport.recommendations.map((rec, idx) => (
+                  <div key={idx}>· {rec}</div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

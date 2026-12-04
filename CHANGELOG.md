@@ -4,6 +4,17 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.109] - 2026-12-04
+
+Added Zenko's **Zero-LLM Self-Improvement Benchmark & Regression Eval Harness** (`zenko eval`, IPC, REST, MCP, and WebUI Scorecard) to deterministically measure case retrieval precision, context utility, skill friction regressions, workflow pass-rate deltas, and model reliability.
+
+### Added
+- **Deterministic Offline Eval Engine (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-runtime/src/eval.rs`):**
+  - Replays recorded `MemoryKind::Case` & `Feedback` symptoms against live hierarchical `zenko://` retrieval to score `Recall@5` and `MRR` with zero LLM calls.
+  - Audits closed-loop `context_outcomes` utility, flags `Regressed` / `HighFriction` skills with post-patch vs baseline friction deltas, computes chronological earlier-vs-recent workflow pass-rate deltas, summarizes Universal Model Booster diet profiles, and emits a weighted composite health grade (`healthy` | `watch` | `degraded`) plus actionable deterministic recommendations.
+- **Full CLI, IPC, REST, MCP & WebUI Scorecard Parity (`crates/zenko-cli/src/{cli,main,mcp,commands/eval}.rs`, `crates/zenko-runtime/src/runtime/{mod,ipc}.rs`, `crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`, `webui/src/components/views/WorkflowsPanel.tsx`):**
+  - Added `zenko eval [--workspace <path>] [--limit <n>] [--json]` (daemon IPC with standalone SQLite fallback), `IPC_METHOD_EVAL_RUN` (`eval.run`), `GET/POST /api/eval/run`, MCP `zenko_eval_run`, and the compact **Self-Improvement Benchmark & Regression Eval** WebUI scorecard (strict 60/30/10 theme tokens).
+
 ## [0.1.108] - 2026-12-04
 
 Added Zenko's **Interactive Knowledge Graph Canvas & Visual Workflow Studio** inside the embedded WebUI (strict 60/30/10 theme tokens, zero Node.js at runtime).

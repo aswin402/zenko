@@ -58,7 +58,8 @@ use zenko_core::{
     CompactionCheckpointPayload, ConciseMode, ContextBreakdown, ContextBridge, CronJob,
     CronKind, DEFAULT_APPROVAL_TIMEOUT_SECS, DEFAULT_CONTEXT_WINDOW_FALLBACK,
     DEFAULT_EVENT_BROADCAST_CAPACITY, DEFAULT_LOG_BUFFER_CAPACITY, DEFAULT_PAIRING_TTL_MINS,
-    DaemonTelemetry, DreamRunRecord, DreamStatus, ESCALATION_OPT_PIVOT, ESCALATION_OPT_STOP,
+    DaemonTelemetry, DreamRunRecord, DreamStatus, EVAL_DEFAULT_CASE_LIMIT, ESCALATION_OPT_PIVOT,
+    ESCALATION_OPT_STOP,
     EXTERNAL_TOOL_REAPER_INTERVAL_SECS, EventKind, EventRole, ExecutionPlan, ExportOptions,
     ExportReport, FILE_MODE_OWNER_ONLY, FileStateBridge, GOAL_LOOP_DEFAULT_INTERVAL_SECS,
     GOAL_LOOP_DEFAULT_MAX_BUDGET_USD, GOAL_LOOP_DEFAULT_MAX_ITERATIONS,
@@ -74,7 +75,7 @@ use zenko_core::{
     IPC_METHOD_CHECKPOINTS_DIFF, IPC_METHOD_CHECKPOINTS_LIST, IPC_METHOD_CHECKPOINTS_PRUNE,
     IPC_METHOD_CHECKPOINTS_REWIND, IPC_METHOD_CLARIFICATION_RESOLVE,
     IPC_METHOD_CLARIFICATIONS_LIST, IPC_METHOD_CRON_CREATE, IPC_METHOD_CRON_DELETE,
-    IPC_METHOD_CRON_LIST, IPC_METHOD_CRON_RUN_NOW, IPC_METHOD_CRON_UPDATE,
+    IPC_METHOD_CRON_LIST, IPC_METHOD_CRON_RUN_NOW, IPC_METHOD_CRON_UPDATE, IPC_METHOD_EVAL_RUN,
     IPC_METHOD_EXPORT_SESSION, IPC_METHOD_GOAL_CREATE, IPC_METHOD_GOAL_DELETE, IPC_METHOD_GOAL_GET,
     IPC_METHOD_GOAL_RUN_NOW, IPC_METHOD_GOAL_UPDATE, IPC_METHOD_GOALS_LIST, IPC_METHOD_HUB_LIST,
     IPC_METHOD_JOBS_DELETE, IPC_METHOD_JOBS_FOLLOW, IPC_METHOD_JOBS_INPUT, IPC_METHOD_JOBS_LIST,
@@ -4013,6 +4014,20 @@ impl AgentRuntime {
 
     pub fn list_model_reliability(&self, limit: usize) -> Result<Vec<ModelReliabilityRecord>> {
         self.store.list_model_reliability(limit)
+    }
+
+    pub fn run_self_improvement_eval(
+        &self,
+        workspace_override: Option<&Path>,
+        case_limit: usize,
+    ) -> Result<zenko_core::SelfImprovementEvalReport> {
+        let cfg = self.config();
+        let ws = workspace_override
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        let snaps = SnapshotManager::new(cfg.resolved_data_dir(), &ws)
+            .with_hub_dir(cfg.resolved_hub_dir());
+        crate::eval::run_self_improvement_eval(&self.store, &snaps, &cfg.skills, &ws, case_limit)
     }
 
     pub fn cancel_all_sessions(&self) {

@@ -8372,3 +8372,71 @@ pub struct ModelReliabilityRecord {
     pub high_friction: bool,
     pub updated_at: DateTime<Utc>,
 }
+
+/// One replayed `Case` / `Feedback` retrieval benchmark result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvalCaseReplayItem {
+    pub case_id: String,
+    pub title: String,
+    pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_rank: Option<usize>,
+    pub recall_at_k: bool,
+    pub reciprocal_rank: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_hit_uri: Option<String>,
+    pub elapsed_ms: u64,
+}
+
+/// Skill health regression or high-friction entry surfaced by the offline eval harness.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvalSkillRegressionItem {
+    pub slug: String,
+    pub health: SkillHealthStatus,
+    pub friction_rate: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_friction_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<f64>,
+    pub loaded_count: u64,
+}
+
+/// Per-workflow pass-rate trend comparing earlier vs recent recorded executions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvalWorkflowDeltaItem {
+    pub slug: String,
+    pub total_runs: u64,
+    pub pass_rate: f64,
+    pub recent_pass_rate: f64,
+    pub delta: f64,
+    pub avg_duration_ms: u64,
+    pub total_retries: u64,
+}
+
+/// Comprehensive zero-LLM deterministic Self-Improvement Benchmark & Regression Scorecard.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelfImprovementEvalReport {
+    pub generated_at: DateTime<Utc>,
+    pub workspace_dir: String,
+    pub elapsed_ms: u64,
+    pub grade: String,
+    pub composite_score: f64,
+    pub retrieval_top_k: usize,
+    pub cases_evaluated: usize,
+    pub retrieval_recall_at_k: f64,
+    pub retrieval_mrr: f64,
+    pub tracked_outcome_uris: usize,
+    pub avg_context_utility: f64,
+    pub low_utility_uris: usize,
+    pub skills_evaluated: usize,
+    pub regressed_skills: Vec<EvalSkillRegressionItem>,
+    pub workflows_evaluated: usize,
+    pub workflow_overall_pass_rate: f64,
+    pub workflow_pass_rate_delta: f64,
+    pub workflow_deltas: Vec<EvalWorkflowDeltaItem>,
+    pub models_tracked: usize,
+    pub high_friction_models: usize,
+    pub avg_model_reliability: f64,
+    pub case_replays: Vec<EvalCaseReplayItem>,
+    pub recommendations: Vec<String>,
+}

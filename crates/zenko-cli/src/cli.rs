@@ -341,6 +341,15 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: EconomyCmd,
     },
+    /// Run deterministic offline Self-Improvement Benchmark & Regression Eval Harness (zero LLM)
+    Eval {
+        /// Optional workspace path (defaults to configured workspace)
+        #[arg(short, long)]
+        workspace: Option<PathBuf>,
+        /// Maximum recorded Case/Feedback entries to replay against live retrieval
+        #[arg(short = 'n', long, default_value_t = zenko_core::EVAL_DEFAULT_CASE_LIMIT)]
+        limit: usize,
+    },
 }
 
 #[derive(Subcommand)]

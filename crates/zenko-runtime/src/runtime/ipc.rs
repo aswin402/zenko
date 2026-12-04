@@ -1936,6 +1936,20 @@ impl AgentRuntime {
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
             }
+            IPC_METHOD_EVAL_RUN => {
+                let ws = params
+                    .and_then(|p| p.get("workspace"))
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                let limit = params
+                    .and_then(|p| p.get("limit"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(EVAL_DEFAULT_CASE_LIMIT as u64) as usize;
+                match self.run_self_improvement_eval(ws.as_deref(), limit) {
+                    Ok(report) => json!({"ok": true, "result": report}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
             IPC_METHOD_WORKFLOW_GET => {
                 let slug = params
                     .and_then(|p| p.get("slug"))

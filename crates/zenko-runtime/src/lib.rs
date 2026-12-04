@@ -8,6 +8,7 @@ pub mod compaction;
 pub mod context_engine;
 pub mod dream;
 pub mod economy;
+pub mod eval;
 pub mod export;
 pub mod file_state;
 pub mod goals;
@@ -57,6 +58,7 @@ pub use context_engine::{
     match_relevant_skills, retrieve_ranked_context,
 };
 pub use dream::{dream_status, run_dream_cycle, run_dream_worker};
+pub use eval::run_self_improvement_eval;
 pub use export::{export_batch, export_session};
 pub use file_state::SessionFileTracker;
 pub use goals::{apply_verify_transition, execute_goal_iteration, run_goal_loop_scheduler, run_verify_argv};

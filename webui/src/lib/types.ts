@@ -2321,6 +2321,50 @@ export interface ModelReliabilityRecord {
   updated_at: string
 }
 
+export interface EvalSkillRegressionItem {
+  slug: string
+  health: string
+  friction_rate: number
+  baseline_friction_rate?: number | null
+  delta?: number | null
+  loaded_count: number
+}
+
+export interface EvalWorkflowDeltaItem {
+  slug: string
+  total_runs: number
+  pass_rate: number
+  recent_pass_rate: number
+  delta: number
+  avg_duration_ms: number
+  total_retries: number
+}
+
+export interface SelfImprovementEvalReport {
+  generated_at: string
+  workspace_dir: string
+  elapsed_ms: number
+  grade: 'healthy' | 'watch' | 'degraded' | string
+  composite_score: number
+  retrieval_top_k: number
+  cases_evaluated: number
+  retrieval_recall_at_k: number
+  retrieval_mrr: number
+  tracked_outcome_uris: number
+  avg_context_utility: number
+  low_utility_uris: number
+  skills_evaluated: number
+  regressed_skills: EvalSkillRegressionItem[]
+  workflows_evaluated: number
+  workflow_overall_pass_rate: number
+  workflow_pass_rate_delta: number
+  workflow_deltas: EvalWorkflowDeltaItem[]
+  models_tracked: number
+  high_friction_models: number
+  avg_model_reliability: number
+  recommendations: string[]
+}
+
 export type ActiveView =
   | 'chat'
   | 'telemetry'

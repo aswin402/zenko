@@ -3793,6 +3793,13 @@ pub const MODEL_BOOSTER_DIET_CORE_TOOLS: &[&str] = &[
 ];
 pub const ORCH_STAGE_MODEL_BOOSTER: &str = "model_booster";
 pub const IPC_METHOD_MODEL_RELIABILITY: &str = "models.reliability";
+// Deterministic Self-Improvement Benchmark & Regression Eval Harness
+pub const EVAL_DEFAULT_CASE_LIMIT: usize = 32;
+pub const EVAL_RETRIEVAL_TOP_K: usize = 5;
+pub const EVAL_DEFAULT_RUN_LIMIT: usize = 64;
+pub const EVAL_HEALTHY_MIN_COMPOSITE: f64 = 0.72;
+pub const EVAL_WARN_MIN_COMPOSITE: f64 = 0.50;
+pub const IPC_METHOD_EVAL_RUN: &str = "eval.run";
 pub const CONTEXT_FS_ENVIRONMENT_POLICY: &str = "context_fs_policy: All Zenko knowledge stores are navigable as one virtual filesystem under `zenko://` (`memories/`, `skills/`, `brain/`, `wiki/`, `research/`, `knowledge/`, `sessions/`, plus rename-proof `zenko://id/<stable_id>` aliases) with zero-LLM L0/L1/L2 tiered loading. Use `read_file(path=\"zenko://...\", mode=\"l0\"|\"l1\"|\"l2\")` or `list_dir(path=\"zenko://...\")` to browse progressively, `memory_tool(action=\"manifest\", scope=\"zenko://...\", max_tokens=1200)` for a token-budgeted broad orientation briefing, and `memory_tool(action=\"retrieve\", query=\"...\", scope=\"zenko://...\", mode=\"quick\"|\"deep\")` for targeted hierarchical search with parent-to-child score propagation, 1-hop relation boosts, and an observable retrieval trajectory.";
 pub const READ_FILE_CONTEXT_DIET_HINT_MIN_LINES: usize = 300;
 pub const READ_FILE_MAX_SYMBOL_QUERIES: usize = 8;

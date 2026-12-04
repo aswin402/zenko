@@ -14,14 +14,14 @@ use zenko_core::{
     CONTEXT_ALIAS_DEFAULT_LIMIT, CONTEXT_ID_PREFIX, CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS,
     CONTEXT_OUTCOME_DEFAULT_LIMIT, CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_URI_SCHEME,
     ContextRelationKind, ContextRetrieveMode, ContextRoot, ContextTier, CronJob, CronKind,
-    ExportFormat, ExportOptions, GOAL_LOOP_LIST_DEFAULT_LIMIT, GoalLoopCreateRequest,
-    HUB_CATEGORIES, IPC_METHOD_ASK, IPC_METHOD_CHECKPOINTS_LIST, IPC_METHOD_CHECKPOINTS_REWIND,
-    IPC_METHOD_CLARIFICATION_RESOLVE, IPC_METHOD_CLARIFICATIONS_LIST,
-    IPC_METHOD_CONTEXT_ALIAS_UPSERT, IPC_METHOD_CONTEXT_ALIASES, IPC_METHOD_CONTEXT_BROWSE,
-    IPC_METHOD_CONTEXT_LINK, IPC_METHOD_CONTEXT_MANIFEST, IPC_METHOD_CONTEXT_OUTCOMES,
-    IPC_METHOD_CONTEXT_RETRIEVE, IPC_METHOD_CONTEXT_UNLINK, IPC_METHOD_CRON_CREATE,
-    IPC_METHOD_CRON_DELETE, IPC_METHOD_CRON_LIST, IPC_METHOD_CRON_RUN_NOW, IPC_METHOD_CRON_UPDATE,
-    IPC_METHOD_EXPORT_SESSION, IPC_METHOD_GOAL_CREATE, IPC_METHOD_GOALS_LIST, IPC_METHOD_HUB_LIST,
+    EVAL_DEFAULT_CASE_LIMIT, ExportFormat, ExportOptions, GOAL_LOOP_LIST_DEFAULT_LIMIT,
+    GoalLoopCreateRequest, HUB_CATEGORIES, IPC_METHOD_ASK, IPC_METHOD_CHECKPOINTS_LIST,
+    IPC_METHOD_CHECKPOINTS_REWIND, IPC_METHOD_CLARIFICATION_RESOLVE,
+    IPC_METHOD_CLARIFICATIONS_LIST, IPC_METHOD_CONTEXT_ALIAS_UPSERT, IPC_METHOD_CONTEXT_ALIASES,
+    IPC_METHOD_CONTEXT_BROWSE, IPC_METHOD_CONTEXT_LINK, IPC_METHOD_CONTEXT_MANIFEST,
+    IPC_METHOD_CONTEXT_OUTCOMES, IPC_METHOD_CONTEXT_RETRIEVE, IPC_METHOD_CONTEXT_UNLINK,
+    IPC_METHOD_CRON_CREATE, IPC_METHOD_CRON_DELETE, IPC_METHOD_CRON_LIST, IPC_METHOD_CRON_RUN_NOW,
+    IPC_METHOD_CRON_UPDATE, IPC_METHOD_EVAL_RUN, IPC_METHOD_EXPORT_SESSION, IPC_METHOD_GOAL_CREATE, IPC_METHOD_GOALS_LIST, IPC_METHOD_HUB_LIST,
     IPC_METHOD_JOBS_DELETE, IPC_METHOD_JOBS_INPUT, IPC_METHOD_JOBS_LIST, IPC_METHOD_JOBS_PRUNE,
     IPC_METHOD_JOBS_READ, IPC_METHOD_JOBS_RESTART, IPC_METHOD_JOBS_START, IPC_METHOD_JOBS_STOP,
     IPC_METHOD_JOBS_UPDATE, IPC_METHOD_JOBS_WAIT, IPC_METHOD_LOGS_QUERY, IPC_METHOD_LSP_STATUS,
@@ -653,6 +653,18 @@ const MCP_TOOLS: &[McpToolSpec] = &[
                 "type": "object",
                 "properties": {
                     "limit": { "type": "integer", "description": format!("Max model reliability rows to return (default {MODEL_RELIABILITY_DEFAULT_LIMIT})") }
+                }
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_eval_run",
+        description: "Run Zenko's zero-LLM deterministic Self-Improvement Benchmark & Regression Eval Harness (replays Case symptoms for Recall@K/MRR, flags skill regressions, workflow pass-rate deltas, context utility, and model reliability).",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "description": format!("Max Case/Feedback entries to replay (default {EVAL_DEFAULT_CASE_LIMIT})") }
                 }
             })
         },
@@ -1897,6 +1909,29 @@ async fn execute_mcp_tool(
                     let store = SqliteStore::open(&cfg.db_path())?;
                     let models = store.list_model_reliability(limit)?;
                     Ok(json!({ "models": models }))
+                }
+            }
+        }
+        "zenko_eval_run" => {
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(EVAL_DEFAULT_CASE_LIMIT as u64) as usize;
+            match ipc_call(cfg, IPC_METHOD_EVAL_RUN, json!({ "limit": limit })).await {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(&cfg.db_path())?;
+                    let ws = cfg.resolved_workspace_dir();
+                    let snaps = SnapshotManager::new(cfg.resolved_data_dir(), &ws)
+                        .with_hub_dir(cfg.resolved_hub_dir());
+                    let report = zenko_runtime::run_self_improvement_eval(
+                        &store,
+                        &snaps,
+                        &cfg.skills,
+                        &ws,
+                        limit,
+                    )?;
+                    Ok(serde_json::to_value(report)?)
                 }
             }
         }
