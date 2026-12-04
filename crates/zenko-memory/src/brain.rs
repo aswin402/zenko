@@ -26,9 +26,10 @@ use zenko_core::{
     BRAIN_PREFS_ROOT_KEY, BRAIN_PROTOCOL_FILE, BRAIN_RAW_DIR_NAME, BRAIN_ROOT_SLOTS,
     BRAIN_TIMELINE_HEADING, BrainImpactGraph, BrainLintIssue, BrainLintIssueKind, BrainLintReport,
     BrainPage, BrainPageCategory, BrainPageStatus, BrainPageSummary, BrainRootSlot, BrainScope,
-    BrainSearchHit, BrainTimelineEntry, BrainTimelineKind, OKF_KEY_SOURCES, OKF_KEY_STALE_AFTER,
-    OKF_KEY_VERIFIED_AT, OKF_KEY_VERIFIED_BY, OkfDocStatus, OkfFreshnessState, OkfTrustTier,
-    Result, TURBOQUANT_MIN_COSINE, ZenkoError, compact_preview, find_brain_root_slot,
+    BrainSearchHit, BrainTimelineEntry, BrainTimelineKind, CONTEXT_FRONTMATTER_STABLE_ID_KEY,
+    OKF_KEY_SOURCES, OKF_KEY_STALE_AFTER, OKF_KEY_VERIFIED_AT, OKF_KEY_VERIFIED_BY, OkfDocStatus,
+    OkfFreshnessState, OkfTrustTier, Result, TURBOQUANT_MIN_COSINE, ZenkoError, compact_preview,
+    find_brain_root_slot,
 };
 
 /// Resolves the workspace's Project Brain root directory, honoring `.mindmux/preferences.json`
@@ -439,6 +440,14 @@ pub fn serialize_brain_page(page: &BrainPage) -> String {
             escape_yaml_inline(vb)
         ));
     }
+    if let Some(ref sid) = page.stable_id
+        && !sid.trim().is_empty()
+    {
+        out.push_str(&format!(
+            "{CONTEXT_FRONTMATTER_STABLE_ID_KEY}: \"{}\"\n",
+            escape_yaml_inline(sid)
+        ));
+    }
     if let Some(ref va) = page.verified_at
         && !va.trim().is_empty()
     {
@@ -512,6 +521,7 @@ fn strip_quotes(raw: &str) -> String {
 /// Deterministic zero-regex state-machine parser for `brain/pages/<id>.md`.
 pub fn parse_brain_page(fallback_id: &str, raw: &str) -> BrainPage {
     let mut id = fallback_id.to_string();
+    let mut stable_id: Option<String> = None;
     let mut title = fallback_id.to_string();
     let mut category = BrainPageCategory::Decision;
     let mut status = BrainPageStatus::Active;
@@ -538,6 +548,12 @@ pub fn parse_brain_page(fallback_id: &str, raw: &str) -> BrainPage {
                     let s = strip_quotes(v);
                     if !s.is_empty() {
                         id = s;
+                    }
+                }
+                k if k == CONTEXT_FRONTMATTER_STABLE_ID_KEY => {
+                    let s = strip_quotes(v);
+                    if !s.is_empty() {
+                        stable_id = Some(s);
                     }
                 }
                 "title" => {
@@ -634,6 +650,7 @@ pub fn parse_brain_page(fallback_id: &str, raw: &str) -> BrainPage {
 
     BrainPage {
         id,
+        stable_id,
         title,
         category,
         status,
@@ -891,8 +908,18 @@ pub fn create_brain_page_scoped(
         _ => BrainTimelineKind::Evidence,
     };
 
+    let fresh_sid = format!(
+        "ctx_{}",
+        zenko_core::new_id()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(10)
+            .collect::<String>()
+            .to_ascii_lowercase()
+    );
     let page = BrainPage {
         id: id.clone(),
+        stable_id: Some(fresh_sid),
         title: clean_title,
         category,
         status,

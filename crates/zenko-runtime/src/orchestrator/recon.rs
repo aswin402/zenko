@@ -17,16 +17,17 @@ use std::time::{Duration, Instant};
 use tokio::process::Command;
 use zenko_core::{
     BRAIN_RECON_MAX_HITS, BrainstormSpec, CODE_STATS_RECON_MAX_FILES, CODE_STATS_RECON_TOP_LANGS,
-    CONTEXT_RECON_MAX_HITS, CONTEXT_URI_SCHEME, ContextRetrieveMode, EventRole, ExecutionPlan,
-    HUB_PATH_PREFIX, JobSupervisor, NOTE_KIND_BRAINSTORM_SPEC, NOTE_KIND_EXECUTION_PLAN,
-    ORCH_RECON_GIT_TIMEOUT_MS, ORCH_RECON_MAX_FILES, ORCH_RECON_MAX_GIT_FILES,
-    ORCH_RECON_MAX_MEMORIES, ORCH_RECON_MAX_MENTIONED_FILES, ORCH_RECON_MAX_PROBE_BYTES,
-    ORCH_RECON_MAX_SESSION_HITS, ORCH_RECON_MAX_TASKS, REPO_MARKER_FILES, ReconSummary,
-    SessionSearchFilter, SkillsConfig, compact_preview,
+    CONTEXT_MANIFEST_RECON_MAX_TOKENS, CONTEXT_RECON_MAX_HITS, CONTEXT_URI_SCHEME,
+    ContextRetrieveMode, EventRole, ExecutionPlan, HUB_PATH_PREFIX, JobSupervisor,
+    NOTE_KIND_BRAINSTORM_SPEC, NOTE_KIND_EXECUTION_PLAN, ORCH_RECON_GIT_TIMEOUT_MS,
+    ORCH_RECON_MAX_FILES, ORCH_RECON_MAX_GIT_FILES, ORCH_RECON_MAX_MEMORIES,
+    ORCH_RECON_MAX_MENTIONED_FILES, ORCH_RECON_MAX_PROBE_BYTES, ORCH_RECON_MAX_SESSION_HITS,
+    ORCH_RECON_MAX_TASKS, REPO_MARKER_FILES, ReconSummary, SessionSearchFilter, SkillsConfig,
+    compact_preview,
 };
 use zenko_memory::{
-    SnapshotManager, SqliteStore, filter_query_terms, hierarchical_retrieve,
-    project_scope_for_workspace, resolve_git_root,
+    SnapshotManager, SqliteStore, build_context_manifest, filter_query_terms,
+    hierarchical_retrieve, project_scope_for_workspace, resolve_git_root,
 };
 
 fn extract_recon_query(prompt: &str) -> String {
@@ -220,6 +221,7 @@ pub async fn run_parallel_recon(
 ) -> ReconSummary {
     let started = Instant::now();
     let query = extract_recon_query(prompt);
+    let is_broad_orientation = crate::runtime::turn::is_broad_orientation_prompt(prompt);
     let prompt_owned = prompt.to_string();
 
     let ws_dir_scan = workspace_dir.clone();
@@ -302,48 +304,63 @@ pub async fn run_parallel_recon(
             false => Vec::new(),
         };
         let (okf_summary, okf_hits) = zenko_memory::okf::format_okf_recon(&mem_ws, &query);
+        let recon_mgr = SnapshotManager::new(&data_dir, &mem_ws).with_hub_dir(&mem_hub);
         let (context_hits, context_trajectory) = match query.trim().is_empty() {
             true => (Vec::new(), Vec::new()),
-            false => {
-                let recon_mgr = SnapshotManager::new(&data_dir, &mem_ws).with_hub_dir(&mem_hub);
-                match hierarchical_retrieve(
+            false => match hierarchical_retrieve(
+                &mem_store,
+                &recon_mgr,
+                &skills_cfg,
+                &query,
+                CONTEXT_URI_SCHEME,
+                ContextRetrieveMode::Quick,
+                CONTEXT_RECON_MAX_HITS,
+            ) {
+                Ok(res) => {
+                    let ch = res
+                        .hits
+                        .into_iter()
+                        .filter(|h| h.final_score >= 0.22)
+                        .map(|h| {
+                            let rel_tag = match h.relation_boost > 0.0 {
+                                true => format!(" +rel:{:.2}", h.relation_boost),
+                                false => String::new(),
+                            };
+                            format!(
+                                "`{}` ({:.2}{rel_tag}): {}",
+                                h.uri,
+                                h.final_score,
+                                compact_preview(&h.snippet, 110)
+                            )
+                        })
+                        .collect();
+                    let traj = res
+                        .trajectory
+                        .into_iter()
+                        .filter(|t| t.expanded && t.children_scored > 0)
+                        .map(|t| format!("{}({})", t.scope_uri, t.children_scored))
+                        .collect();
+                    (ch, traj)
+                }
+                Err(_) => (Vec::new(), Vec::new()),
+            },
+        };
+        let context_manifest = match context_hits.is_empty() && is_broad_orientation {
+            true => {
+                let focus = (!query.trim().is_empty()).then_some(query.as_str());
+                build_context_manifest(
                     &mem_store,
                     &recon_mgr,
                     &skills_cfg,
-                    &query,
                     CONTEXT_URI_SCHEME,
-                    ContextRetrieveMode::Quick,
-                    CONTEXT_RECON_MAX_HITS,
-                ) {
-                    Ok(res) => {
-                        let ch = res
-                            .hits
-                            .into_iter()
-                            .filter(|h| h.final_score >= 0.22)
-                            .map(|h| {
-                                let rel_tag = match h.relation_boost > 0.0 {
-                                    true => format!(" +rel:{:.2}", h.relation_boost),
-                                    false => String::new(),
-                                };
-                                format!(
-                                    "`{}` ({:.2}{rel_tag}): {}",
-                                    h.uri,
-                                    h.final_score,
-                                    compact_preview(&h.snippet, 110)
-                                )
-                            })
-                            .collect();
-                        let traj = res
-                            .trajectory
-                            .into_iter()
-                            .filter(|t| t.expanded && t.children_scored > 0)
-                            .map(|t| format!("{}({})", t.scope_uri, t.children_scored))
-                            .collect();
-                        (ch, traj)
-                    }
-                    Err(_) => (Vec::new(), Vec::new()),
-                }
+                    focus,
+                    CONTEXT_MANIFEST_RECON_MAX_TOKENS,
+                )
+                .ok()
+                .filter(|m| m.included_count > 0)
+                .map(|m| m.rendered)
             }
+            false => None,
         };
         (
             hits,
@@ -354,6 +371,7 @@ pub async fn run_parallel_recon(
             okf_hits,
             context_hits,
             context_trajectory,
+            context_manifest,
         )
     });
 
@@ -388,6 +406,7 @@ pub async fn run_parallel_recon(
         okf_hits,
         context_hits,
         context_trajectory,
+        context_manifest,
     ) = mem_res.unwrap_or_default();
     let active_tasks = tasks_res.unwrap_or_default();
 
@@ -403,6 +422,7 @@ pub async fn run_parallel_recon(
         brain_hits,
         context_hits,
         context_trajectory,
+        context_manifest,
         active_tasks,
         git_branch,
         git_dirty_files,
@@ -480,6 +500,11 @@ pub fn format_recon_context(summary: &ReconSummary) -> String {
         lines.push(format!(
             "unified_context_zenko_uri (inspect deeper via `read_file(path=\"zenko://...\", mode=\"l1\"|\"l2\")`){traj}:\n  - {}",
             summary.context_hits.join("\n  - ")
+        ));
+    }
+    if let Some(ref manifest) = summary.context_manifest {
+        lines.push(format!(
+            "context_manifest (token-budgeted orientation across `zenko://`; inspect any URI deeper via `read_file(path=\"zenko://...\", mode=\"l1\"|\"l2\")`):\n{manifest}"
         ));
     }
     if !summary.session_hits.is_empty() {

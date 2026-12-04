@@ -411,7 +411,7 @@ pub struct TurnResult {
 mod bridges;
 mod ipc;
 mod loops;
-mod turn;
+pub(crate) mod turn;
 #[cfg(test)]
 mod tests;
 use bridges::*;

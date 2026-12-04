@@ -17,7 +17,8 @@ use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use zenko_core::{
-    MEMORY_RRF_K, OKF_DEFAULT_WRITE_DIR, OKF_DISCOVERY_DIRS, OKF_EXPIRING_SOON_DAYS,
+    CONTEXT_FRONTMATTER_STABLE_ID_KEY, MEMORY_RRF_K, OKF_DEFAULT_WRITE_DIR, OKF_DISCOVERY_DIRS,
+    OKF_EXPIRING_SOON_DAYS,
     OKF_FRONTMATTER_DELIM, OKF_KEY_AT, OKF_KEY_BY, OKF_KEY_DESCRIPTION, OKF_KEY_OWNER,
     OKF_KEY_RESOURCE, OKF_KEY_SOURCES, OKF_KEY_STALE_AFTER, OKF_KEY_STATUS, OKF_KEY_SUMMARY,
     OKF_KEY_TAGS, OKF_KEY_TITLE, OKF_KEY_TYPE, OKF_KEY_VERIFIED, OKF_KEY_VERIFIED_AT,
@@ -365,6 +366,7 @@ pub fn parse_okf_document(
     lines.next();
 
     let mut doc_type: Option<String> = None;
+    let mut stable_id: Option<String> = None;
     let mut title: Option<String> = None;
     let mut summary = String::new();
     let mut status = OkfDocStatus::Active;
@@ -471,6 +473,11 @@ pub fn parse_okf_document(
                             title = Some(val);
                         }
                     }
+                    k if k == CONTEXT_FRONTMATTER_STABLE_ID_KEY => {
+                        if !val.is_empty() {
+                            stable_id = Some(val);
+                        }
+                    }
                     k if k == OKF_KEY_SUMMARY || k == OKF_KEY_DESCRIPTION => {
                         if summary.is_empty() && !val.is_empty() {
                             summary = val;
@@ -569,6 +576,7 @@ pub fn parse_okf_document(
 
     Some(OkfConcept {
         id,
+        stable_id,
         rel_path: rel_path.replace('\\', "/"),
         doc_type,
         title: resolved_title,
@@ -1135,10 +1143,32 @@ pub fn upsert_okf_concept(
         ));
     }
 
+    let existing_stable_id = std::fs::read_to_string(&target)
+        .ok()
+        .and_then(|raw| {
+            let rel_existing = format!("{OKF_DEFAULT_WRITE_DIR}/{slug}.md");
+            parse_okf_document(workspace_dir, &rel_existing, &raw, Utc::now())
+        })
+        .and_then(|c| c.stable_id)
+        .unwrap_or_else(|| {
+            format!(
+                "ctx_{}",
+                new_id()
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .take(10)
+                    .collect::<String>()
+                    .to_ascii_lowercase()
+            )
+        });
+
     let mut out = String::with_capacity(512 + body.len());
     out.push_str(OKF_FRONTMATTER_DELIM);
     out.push('\n');
     out.push_str(&format!("{OKF_KEY_TYPE}: {doc_type}\n"));
+    out.push_str(&format!(
+        "{CONTEXT_FRONTMATTER_STABLE_ID_KEY}: \"{existing_stable_id}\"\n"
+    ));
     if !title.is_empty() {
         out.push_str(&format!("{OKF_KEY_TITLE}: \"{title}\"\n"));
     }

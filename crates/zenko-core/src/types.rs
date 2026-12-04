@@ -2190,6 +2190,8 @@ pub struct ReconSummary {
     pub context_hits: Vec<String>,
     #[serde(default)]
     pub context_trajectory: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_manifest: Option<String>,
     pub active_tasks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
@@ -6452,6 +6454,8 @@ pub struct BrainTimelineEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrainPage {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_id: Option<String>,
     pub title: String,
     pub category: BrainPageCategory,
     pub status: BrainPageStatus,
@@ -6876,6 +6880,8 @@ pub fn is_okf_tool_args_mutating(args: &serde_json::Value) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OkfConcept {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_id: Option<String>,
     pub rel_path: String,
     pub doc_type: String,
     pub title: String,

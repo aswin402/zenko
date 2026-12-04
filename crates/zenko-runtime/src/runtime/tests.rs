@@ -2655,6 +2655,47 @@
             "Give me an architecture overview of everything we know"
         ));
 
+        // Verify IPC_METHOD_MEMORY_ADD mints stable_id + uri on result
+        let ipc_added = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_MEMORY_ADD,
+                    "params": {
+                        "title": "IPC Stable ID Memory",
+                        "content": "Minted automatically via IPC memory_add.",
+                        "kind": "fact"
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_added.get("ok"), Some(&json!(true)));
+        assert!(
+            ipc_added["result"]["stable_id"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("ctx_")),
+            "ipc_added={ipc_added}"
+        );
+
+        // Verify run_parallel_recon automatically falls back to context_manifest on broad orientation prompts
+        let recon = crate::orchestrator::recon::run_parallel_recon(
+            dir.clone(),
+            rt.config().resolved_hub_dir(),
+            rt.config().resolved_data_dir(),
+            rt.config().skills.clone(),
+            sess.id.clone(),
+            "What do we know about everything?",
+            rt.store.clone(),
+            rt.jobs.clone(),
+        )
+        .await;
+        assert!(
+            recon.context_manifest.as_deref().is_some_and(|m| m.contains("# Context Manifest")),
+            "broad orientation recon should populate context_manifest: {recon:?}"
+        );
+        let formatted_recon = crate::orchestrator::recon::format_recon_context(&recon);
+        assert!(formatted_recon.contains("context_manifest"));
+
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);
     }

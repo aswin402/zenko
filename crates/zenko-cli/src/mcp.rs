@@ -11,26 +11,26 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zenko_core::{
-    CONTEXT_ID_PREFIX, CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS, CONTEXT_RETRIEVE_DEFAULT_LIMIT,
-    CONTEXT_URI_SCHEME, ContextRelationKind, ContextRetrieveMode, ContextRoot, ContextTier,
-    CronJob, CronKind, ExportFormat, ExportOptions, GOAL_LOOP_LIST_DEFAULT_LIMIT,
-    GoalLoopCreateRequest, HUB_CATEGORIES, IPC_METHOD_ASK, IPC_METHOD_CHECKPOINTS_LIST,
-    IPC_METHOD_CHECKPOINTS_REWIND, IPC_METHOD_CLARIFICATION_RESOLVE,
-    IPC_METHOD_CLARIFICATIONS_LIST, IPC_METHOD_CONTEXT_BROWSE, IPC_METHOD_CONTEXT_LINK,
-    IPC_METHOD_CONTEXT_MANIFEST, IPC_METHOD_CONTEXT_RETRIEVE, IPC_METHOD_CONTEXT_UNLINK,
-    IPC_METHOD_CRON_CREATE, IPC_METHOD_CRON_DELETE, IPC_METHOD_CRON_LIST, IPC_METHOD_CRON_RUN_NOW,
-    IPC_METHOD_CRON_UPDATE, IPC_METHOD_EXPORT_SESSION, IPC_METHOD_GOAL_CREATE,
-    IPC_METHOD_GOALS_LIST, IPC_METHOD_HUB_LIST, IPC_METHOD_JOBS_DELETE, IPC_METHOD_JOBS_INPUT,
-    IPC_METHOD_JOBS_LIST, IPC_METHOD_JOBS_PRUNE, IPC_METHOD_JOBS_READ, IPC_METHOD_JOBS_RESTART,
-    IPC_METHOD_JOBS_START, IPC_METHOD_JOBS_STOP, IPC_METHOD_JOBS_UPDATE, IPC_METHOD_JOBS_WAIT,
-    IPC_METHOD_LOGS_QUERY, IPC_METHOD_LSP_STATUS, IPC_METHOD_MCP_SERVERS_LIST,
-    IPC_METHOD_MEMORY_ADD, IPC_METHOD_MEMORY_CONSOLIDATE, IPC_METHOD_MEMORY_SEARCH,
-    IPC_METHOD_ORCHESTRATOR_TRIAGE, IPC_METHOD_SESSION_APPROVE_PLAN, IPC_METHOD_SESSION_BACKGROUND,
-    IPC_METHOD_SESSION_STEER, IPC_METHOD_SESSIONS_LIST, IPC_METHOD_SKILL_APPROVE,
-    IPC_METHOD_SKILLS_LIST, IPC_METHOD_STATUS, IPC_METHOD_TASKS_DAG_LIST, JOB_DEFAULT_LIST_LIMIT,
-    JOB_DEFAULT_READ_BYTES, JOB_DEFAULT_WAIT_SECS, LSP_SERVER_REGISTRY, LogFilter,
-    MCP_PROTOCOL_VERSION, MCP_SERVER_NAME, MCP_SERVER_VERSION, MEMORY_KINDS, PermissionMode,
-    RewindMode, RewindRequest, SecretVault, TaskKind, ZenkoConfig, new_id,
+    CONTEXT_ALIAS_DEFAULT_LIMIT, CONTEXT_ID_PREFIX, CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS,
+    CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_URI_SCHEME, ContextRelationKind, ContextRetrieveMode,
+    ContextRoot, ContextTier, CronJob, CronKind, ExportFormat, ExportOptions,
+    GOAL_LOOP_LIST_DEFAULT_LIMIT, GoalLoopCreateRequest, HUB_CATEGORIES, IPC_METHOD_ASK,
+    IPC_METHOD_CHECKPOINTS_LIST, IPC_METHOD_CHECKPOINTS_REWIND, IPC_METHOD_CLARIFICATION_RESOLVE,
+    IPC_METHOD_CLARIFICATIONS_LIST, IPC_METHOD_CONTEXT_ALIAS_UPSERT, IPC_METHOD_CONTEXT_ALIASES,
+    IPC_METHOD_CONTEXT_BROWSE, IPC_METHOD_CONTEXT_LINK, IPC_METHOD_CONTEXT_MANIFEST,
+    IPC_METHOD_CONTEXT_RETRIEVE, IPC_METHOD_CONTEXT_UNLINK, IPC_METHOD_CRON_CREATE,
+    IPC_METHOD_CRON_DELETE, IPC_METHOD_CRON_LIST, IPC_METHOD_CRON_RUN_NOW, IPC_METHOD_CRON_UPDATE,
+    IPC_METHOD_EXPORT_SESSION, IPC_METHOD_GOAL_CREATE, IPC_METHOD_GOALS_LIST, IPC_METHOD_HUB_LIST,
+    IPC_METHOD_JOBS_DELETE, IPC_METHOD_JOBS_INPUT, IPC_METHOD_JOBS_LIST, IPC_METHOD_JOBS_PRUNE,
+    IPC_METHOD_JOBS_READ, IPC_METHOD_JOBS_RESTART, IPC_METHOD_JOBS_START, IPC_METHOD_JOBS_STOP,
+    IPC_METHOD_JOBS_UPDATE, IPC_METHOD_JOBS_WAIT, IPC_METHOD_LOGS_QUERY, IPC_METHOD_LSP_STATUS,
+    IPC_METHOD_MCP_SERVERS_LIST, IPC_METHOD_MEMORY_ADD, IPC_METHOD_MEMORY_CONSOLIDATE,
+    IPC_METHOD_MEMORY_SEARCH, IPC_METHOD_ORCHESTRATOR_TRIAGE, IPC_METHOD_SESSION_APPROVE_PLAN,
+    IPC_METHOD_SESSION_BACKGROUND, IPC_METHOD_SESSION_STEER, IPC_METHOD_SESSIONS_LIST,
+    IPC_METHOD_SKILL_APPROVE, IPC_METHOD_SKILLS_LIST, IPC_METHOD_STATUS, IPC_METHOD_TASKS_DAG_LIST,
+    JOB_DEFAULT_LIST_LIMIT, JOB_DEFAULT_READ_BYTES, JOB_DEFAULT_WAIT_SECS, LSP_SERVER_REGISTRY,
+    LogFilter, MCP_PROTOCOL_VERSION, MCP_SERVER_NAME, MCP_SERVER_VERSION, MEMORY_KINDS,
+    PermissionMode, RewindMode, RewindRequest, SecretVault, TaskKind, ZenkoConfig, new_id,
 };
 use zenko_memory::{
     SnapshotManager, SqliteStore, build_context_manifest, hierarchical_retrieve,
@@ -603,6 +603,34 @@ const MCP_TOOLS: &[McpToolSpec] = &[
         },
     },
     McpToolSpec {
+        name: "zenko_context_aliases",
+        description: "List rename-proof context URI aliases and permanent `zenko://id/<stable_id>` mappings (optionally filtered by canonical_uri).",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "canonical_uri": { "type": "string", "description": "Optional canonical `zenko://...` URI filter" },
+                    "limit": { "type": "integer", "description": format!("Max aliases to return (default {CONTEXT_ALIAS_DEFAULT_LIMIT})") }
+                }
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_context_alias_upsert",
+        description: "Register or repoint a rename-proof context alias (e.g. legacy URI or `zenko://id/<id>` -> canonical `zenko://...` URI).",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "alias_uri": { "type": "string", "description": "Alias or `zenko://id/<id>` URI to redirect" },
+                    "canonical_uri": { "type": "string", "description": "Target canonical `zenko://...` URI" },
+                    "reason": { "type": "string", "description": "Optional reason for alias or redirect" }
+                },
+                "required": ["alias_uri", "canonical_uri"]
+            })
+        },
+    },
+    McpToolSpec {
         name: "zenko_memory_consolidate",
         description: "Run deterministic zero-LLM in-place memory consolidation (Union-Find over SimHash64 + shingle Jaccard), archiving duplicates, repointing aliases, and linking Supersedes edges.",
         schema_fn: || {
@@ -955,7 +983,20 @@ async fn execute_mcp_tool(
                         cfg.memory.dedup_enabled,
                         &vault_secrets,
                     )?;
-                    Ok(serde_json::to_value(res.entry)?)
+                    let uri = format!("{CONTEXT_URI_SCHEME}memories/{}", res.entry.id);
+                    let stable_id = store.ensure_stable_id_for_uri(&uri).ok();
+                    let mut val = serde_json::to_value(&res.entry)?;
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("uri".to_string(), json!(uri));
+                        if let Some(ref sid) = stable_id {
+                            obj.insert("stable_id".to_string(), json!(sid));
+                            obj.insert(
+                                "stable_uri".to_string(),
+                                json!(format!("{CONTEXT_ID_PREFIX}{sid}")),
+                            );
+                        }
+                    }
+                    Ok(val)
                 }
                 Err(e) => Err(e),
             }
@@ -1709,6 +1750,59 @@ async fn execute_mcp_tool(
                 }
             }
         }
+        "zenko_context_aliases" => {
+            let canonical_uri = args
+                .get("canonical_uri")
+                .or_else(|| args.get("uri"))
+                .and_then(Value::as_str);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(CONTEXT_ALIAS_DEFAULT_LIMIT as u64) as usize;
+            match ipc_call(
+                cfg,
+                IPC_METHOD_CONTEXT_ALIASES,
+                json!({ "canonical_uri": canonical_uri, "limit": limit }),
+            )
+            .await
+            {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(&cfg.db_path())?;
+                    let aliases = store.list_context_aliases(canonical_uri, limit)?;
+                    Ok(json!({ "aliases": aliases }))
+                }
+            }
+        }
+        "zenko_context_alias_upsert" => {
+            let alias_uri = args
+                .get("alias_uri")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("missing `alias_uri`"))?;
+            let canonical_uri = args
+                .get("canonical_uri")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("missing `canonical_uri`"))?;
+            let reason = args.get("reason").and_then(Value::as_str).unwrap_or("");
+            match ipc_call(
+                cfg,
+                IPC_METHOD_CONTEXT_ALIAS_UPSERT,
+                json!({
+                    "alias_uri": alias_uri,
+                    "canonical_uri": canonical_uri,
+                    "reason": reason,
+                }),
+            )
+            .await
+            {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(&cfg.db_path())?;
+                    let alias = store.upsert_context_alias(alias_uri, canonical_uri, reason)?;
+                    Ok(serde_json::to_value(alias)?)
+                }
+            }
+        }
         "zenko_memory_consolidate" => {
             let scope = args.get("scope").and_then(Value::as_str);
             let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
@@ -1794,6 +1888,8 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "zenko_context_manifest"));
         assert!(tools.iter().any(|t| t["name"] == "zenko_context_link"));
         assert!(tools.iter().any(|t| t["name"] == "zenko_context_unlink"));
+        assert!(tools.iter().any(|t| t["name"] == "zenko_context_aliases"));
+        assert!(tools.iter().any(|t| t["name"] == "zenko_context_alias_upsert"));
         assert!(tools.iter().any(|t| t["name"] == "zenko_memory_consolidate"));
         assert!(init["result"]["capabilities"]["resources"].is_object());
 
@@ -1861,6 +1957,81 @@ mod tests {
                 .as_u64()
                 .unwrap_or(0)
                 >= 1
+        );
+
+        // Verify zenko_memory_add mints stable_id + zenko_context_alias_upsert & zenko_context_aliases work
+        let add_call = dispatch_mcp_request(
+            &cfg_path,
+            &isolated_cfg,
+            &mut rt,
+            json!(8),
+            "tools/call",
+            json!({
+                "name": "zenko_memory_add",
+                "arguments": {
+                    "title": "MCP Stable ID Note",
+                    "content": "Every memory created over MCP gets a permanent zenko://id/<id>.",
+                    "kind": "fact"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(add_call["result"]["isError"], json!(false), "add_call={add_call}");
+        let mem_uri = add_call["result"]["structuredContent"]["uri"]
+            .as_str()
+            .expect("uri present")
+            .to_string();
+        let minted_sid = add_call["result"]["structuredContent"]["stable_id"]
+            .as_str()
+            .expect("stable_id minted")
+            .to_string();
+        assert!(minted_sid.starts_with("ctx_"), "sid={minted_sid}");
+
+        let alias_up = dispatch_mcp_request(
+            &cfg_path,
+            &isolated_cfg,
+            &mut rt,
+            json!(9),
+            "tools/call",
+            json!({
+                "name": "zenko_context_alias_upsert",
+                "arguments": {
+                    "alias_uri": "zenko://id/mcp_custom_alias",
+                    "canonical_uri": mem_uri,
+                    "reason": "MCP alias test"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(alias_up["result"]["isError"], json!(false), "alias_up={alias_up}");
+
+        let alias_list = dispatch_mcp_request(
+            &cfg_path,
+            &isolated_cfg,
+            &mut rt,
+            json!(10),
+            "tools/call",
+            json!({
+                "name": "zenko_context_aliases",
+                "arguments": { "canonical_uri": mem_uri }
+            }),
+        )
+        .await;
+        assert_eq!(alias_list["result"]["isError"], json!(false), "alias_list={alias_list}");
+        let aliases = alias_list["result"]["structuredContent"]["aliases"]
+            .as_array()
+            .expect("aliases array");
+        assert!(
+            aliases
+                .iter()
+                .any(|a| a["alias_uri"] == "zenko://id/mcp_custom_alias"),
+            "aliases={aliases:?}"
+        );
+        assert!(
+            aliases
+                .iter()
+                .any(|a| a["alias_uri"] == format!("{CONTEXT_ID_PREFIX}{minted_sid}")),
+            "auto-minted stable_id missing from aliases={aliases:?}"
         );
 
         let ping = dispatch_mcp_request(&cfg_path, &cfg, &mut rt, json!(3), "ping", json!({})).await;

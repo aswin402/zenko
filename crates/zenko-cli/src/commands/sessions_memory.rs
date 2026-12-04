@@ -328,7 +328,24 @@ pub async fn run_memory_add(
                 cfg.memory.dedup_enabled,
                 &vault_secrets,
             )?;
-            serde_json::to_value(res.entry)?
+            let uri = format!(
+                "{}memories/{}",
+                zenko_core::CONTEXT_URI_SCHEME,
+                res.entry.id
+            );
+            let stable_id = store.ensure_stable_id_for_uri(&uri).ok();
+            let mut val = serde_json::to_value(&res.entry)?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("uri".to_string(), json!(uri));
+                if let Some(ref sid) = stable_id {
+                    obj.insert("stable_id".to_string(), json!(sid));
+                    obj.insert(
+                        "stable_uri".to_string(),
+                        json!(format!("{}{sid}", zenko_core::CONTEXT_ID_PREFIX)),
+                    );
+                }
+            }
+            val
         }
         Err(e) => return Err(e),
     };

@@ -3683,6 +3683,7 @@ pub const MEMORY_CONSOLIDATE_SIMHASH_MAX_HAMMING: u32 = 14;
 pub const MEMORY_CONSOLIDATE_MAX_SCAN: usize = 200;
 pub const MEMORY_CONSOLIDATE_MAX_CLUSTERS: usize = 16;
 pub const CONTEXT_ID_PREFIX: &str = "zenko://id/";
+pub const CONTEXT_FRONTMATTER_STABLE_ID_KEY: &str = "stable_id";
 pub const CONTEXT_ALIAS_MAX_HOPS: usize = 8;
 pub const CONTEXT_ALIAS_DEFAULT_LIMIT: usize = 64;
 pub const CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS: usize = 1_200;

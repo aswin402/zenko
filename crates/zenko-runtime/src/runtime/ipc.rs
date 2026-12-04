@@ -394,7 +394,27 @@ impl AgentRuntime {
                     .store
                     .upsert_memory_dedup(&scope, kind, title, content, 1.0, None, None, true)
                 {
-                    Ok(res) => json!({"ok": true, "result": res.entry, "merged": res.merged}),
+                    Ok(res) => {
+                        let uri = format!(
+                            "{}memories/{}",
+                            zenko_core::CONTEXT_URI_SCHEME,
+                            res.entry.id
+                        );
+                        let stable_id = self.store.ensure_stable_id_for_uri(&uri).ok();
+                        let mut result_val =
+                            serde_json::to_value(&res.entry).unwrap_or(Value::Null);
+                        if let Some(obj) = result_val.as_object_mut() {
+                            obj.insert("uri".to_string(), json!(uri));
+                            if let Some(ref sid) = stable_id {
+                                obj.insert("stable_id".to_string(), json!(sid));
+                                obj.insert(
+                                    "stable_uri".to_string(),
+                                    json!(format!("{}{sid}", zenko_core::CONTEXT_ID_PREFIX)),
+                                );
+                            }
+                        }
+                        json!({"ok": true, "result": result_val, "merged": res.merged, "stable_id": stable_id})
+                    }
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
             }

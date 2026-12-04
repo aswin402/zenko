@@ -425,6 +425,70 @@ fn count_root_entries(
     }
 }
 
+fn sync_frontmatter_stable_id(
+    store: &SqliteStore,
+    stable_id: Option<&str>,
+    canonical_uri: &str,
+    reason: &str,
+) -> bool {
+    let Some(sid) = stable_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let alias_uri = format!("{CONTEXT_ID_PREFIX}{sid}");
+    store
+        .upsert_context_alias(&alias_uri, canonical_uri, reason)
+        .is_ok()
+}
+
+fn is_unresolved_stable_id(uri: &str) -> bool {
+    uri.get(..CONTEXT_ID_PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(CONTEXT_ID_PREFIX))
+}
+
+/// Indexes git-portable Markdown frontmatter `stable_id:` fields from Project Brain, Hub Wiki,
+/// and OKF Knowledge Catalog into SQLite `context_aliases` so `zenko://id/<id>` resolves even
+/// on a fresh machine or cold git clone with an empty local database.
+pub fn sync_frontmatter_stable_ids(
+    store: &SqliteStore,
+    ws: &std::path::Path,
+    hub: &std::path::Path,
+) -> usize {
+    let mut synced = 0usize;
+    for (scope, present) in [
+        (BrainScope::Workspace, has_project_brain(ws)),
+        (BrainScope::Hub, has_hub_wiki(hub)),
+    ] {
+        if !present {
+            continue;
+        }
+        for summary in list_brain_pages_scoped(ws, hub, scope, None, None) {
+            if let Ok(page) = read_brain_page_scoped(ws, hub, scope, &summary.id) {
+                let uri = brain_uri(scope, &page.id);
+                if sync_frontmatter_stable_id(
+                    store,
+                    page.stable_id.as_deref(),
+                    &uri,
+                    "Synced from Markdown frontmatter stable_id",
+                ) {
+                    synced += 1;
+                }
+            }
+        }
+    }
+    for concept in scan_okf_catalog(ws) {
+        let uri = knowledge_uri(&concept.id);
+        if sync_frontmatter_stable_id(
+            store,
+            concept.stable_id.as_deref(),
+            &uri,
+            "Synced from OKF frontmatter stable_id",
+        ) {
+            synced += 1;
+        }
+    }
+    synced
+}
+
 /// Resolves any `zenko://` URI (root, store directory, leaf item, `zenko://id/<stable_id>`,
 /// or renamed/superseded alias) at the requested L0/L1/L2 tier.
 pub fn resolve_context_uri(
@@ -434,21 +498,23 @@ pub fn resolve_context_uri(
     raw_uri: &str,
     tier: ContextTier,
 ) -> Result<ContextNodeView> {
-    let resolved_raw = store
+    let ws = snapshots.workspace_dir();
+    let hub = snapshots.hub_dir();
+    let mut resolved_raw = store
         .resolve_context_alias(raw_uri)
         .unwrap_or_else(|_| raw_uri.trim().to_string());
-    if resolved_raw
-        .get(..CONTEXT_ID_PREFIX.len())
-        .is_some_and(|p| p.eq_ignore_ascii_case(CONTEXT_ID_PREFIX))
-    {
+    if is_unresolved_stable_id(&resolved_raw) && sync_frontmatter_stable_ids(store, &ws, &hub) > 0 {
+        resolved_raw = store
+            .resolve_context_alias(raw_uri)
+            .unwrap_or(resolved_raw);
+    }
+    if is_unresolved_stable_id(&resolved_raw) {
         return Err(ZenkoError::NotFound(format!(
             "stable context id `{}` is not registered in context_aliases",
             raw_uri.trim()
         )));
     }
     let (root_opt, subpath) = parse_context_uri(&resolved_raw)?;
-    let ws = snapshots.workspace_dir();
-    let hub = snapshots.hub_dir();
 
     match root_opt {
         None => {
@@ -784,10 +850,17 @@ fn resolve_brain_or_wiki_node(
     }
 
     let page = read_brain_page_scoped(ws, hub, scope, subpath)?;
+    let uri = brain_uri(scope, &page.id);
+    let _ = sync_frontmatter_stable_id(
+        store,
+        page.stable_id.as_deref(),
+        &uri,
+        "Synced from Markdown frontmatter stable_id",
+    );
     let raw = render_brain_page_markdown(&page);
     Ok(build_node_view(
         store,
-        brain_uri(scope, &page.id),
+        uri,
         page.title,
         Some(root),
         false,
@@ -892,10 +965,17 @@ fn resolve_knowledge_node(
             "OKF concept `{subpath}` not found under zenko://knowledge/"
         )));
     };
+    let uri = knowledge_uri(&concept.id);
+    let _ = sync_frontmatter_stable_id(
+        store,
+        concept.stable_id.as_deref(),
+        &uri,
+        "Synced from OKF frontmatter stable_id",
+    );
     let raw = render_okf_concept_markdown(&concept);
     Ok(build_node_view(
         store,
-        knowledge_uri(&concept.id),
+        uri,
         concept.title,
         Some(ContextRoot::Knowledge),
         false,
@@ -2186,5 +2266,156 @@ mod tests {
             "manifest should prioritize focused high-salience case: {:?}",
             manifest.entries
         );
+    }
+
+    #[test]
+    fn research_merge_repoints_aliases_and_frontmatter_stable_id_survives_cold_clone() {
+        let (dir, store, snapshots, cfg) = test_env();
+        let ws = snapshots.workspace_dir();
+        let hub = snapshots.hub_dir();
+
+        // 1. Research Vault merge repoints old slug URI & old stable_id -> merged target + Supersedes edge
+        let src = store
+            .upsert_research_topic(
+                &ResearchTopicUpsertInput {
+                    slug: Some("sqlite-wal-old".into()),
+                    title: "SQLite WAL Old".into(),
+                    category: Some("database".into()),
+                    volatility: Some(ResearchVolatility::Evergreen),
+                    summary: "Legacy WAL notes".into(),
+                    claims: Vec::new(),
+                    tags: vec!["sqlite".into()],
+                    sources: Vec::new(),
+                    pinned: Some(false),
+                    trigger: Some("test".into()),
+                    delta_summary: None,
+                    supersede_claim_ids: Vec::new(),
+                },
+                &[],
+            )
+            .expect("src topic");
+        let dst = store
+            .upsert_research_topic(
+                &ResearchTopicUpsertInput {
+                    slug: Some("sqlite-wal-main".into()),
+                    title: "SQLite WAL Main".into(),
+                    category: Some("database".into()),
+                    volatility: Some(ResearchVolatility::Evergreen),
+                    summary: "Canonical WAL notes".into(),
+                    claims: Vec::new(),
+                    tags: vec!["sqlite".into()],
+                    sources: Vec::new(),
+                    pinned: Some(false),
+                    trigger: Some("test".into()),
+                    delta_summary: None,
+                    supersede_claim_ids: Vec::new(),
+                },
+                &[],
+            )
+            .expect("dst topic");
+        let src_uri = research_uri(&src.topic.slug);
+        let dst_uri = research_uri(&dst.topic.slug);
+        let src_sid = store
+            .ensure_stable_id_for_uri(&src_uri)
+            .expect("mint src research sid");
+
+        let merged = store
+            .merge_research_topics(&src.topic.slug, &dst.topic.slug, &[])
+            .expect("merge research topics");
+        assert_eq!(merged.topic.slug, dst.topic.slug);
+
+        let via_old_slug =
+            resolve_context_uri(&store, &snapshots, &cfg, &src_uri, ContextTier::L1)
+                .expect("resolve merged research slug");
+        assert_eq!(via_old_slug.uri, dst_uri);
+
+        let via_old_sid = resolve_context_uri(
+            &store,
+            &snapshots,
+            &cfg,
+            &format!("{CONTEXT_ID_PREFIX}{src_sid}"),
+            ContextTier::L1,
+        )
+        .expect("resolve merged research stable_id");
+        assert_eq!(via_old_sid.uri, dst_uri);
+        assert!(
+            via_old_sid
+                .relations
+                .iter()
+                .any(|r| r.kind == ContextRelationKind::Supersedes && r.to_uri == src_uri),
+            "merge should link Supersedes relation: {:?}",
+            via_old_sid.relations
+        );
+
+        // 2. Git-portable frontmatter stable_id resolves on a brand-new SQLite DB (cold clone)
+        let page = crate::brain::create_brain_page_scoped(
+            &ws,
+            &hub,
+            BrainScope::Workspace,
+            "wal-architecture",
+            "WAL Architecture",
+            zenko_core::BrainPageCategory::Decision,
+            zenko_core::BrainPageStatus::Active,
+            &["sqlite".into()],
+            "All writes use WAL with 5s busy_timeout.",
+            "Initial architecture truth",
+            "test",
+            &[],
+            &[],
+        )
+        .expect("create brain page");
+        let brain_sid = page
+            .stable_id
+            .clone()
+            .expect("brain page must auto-mint frontmatter stable_id");
+
+        let okf_tags = vec!["context".to_string()];
+        let okf_doc = crate::okf::upsert_okf_concept(
+            &ws,
+            crate::okf::OkfUpsertRequest {
+                slug: "context-layer-okf",
+                doc_type: "Architecture",
+                title: "Context Layer OKF",
+                summary: "Unified context FS design",
+                status: zenko_core::OkfDocStatus::Active,
+                owner: None,
+                tags: &okf_tags,
+                verified_by: Some("test"),
+                verified_at: Some("2026-12-04"),
+                stale_after: Some("2099-12-31"),
+                sources: &[],
+                body: "Pure Rust L0/L1/L2 context layer.",
+            },
+            &[],
+        )
+        .expect("upsert okf concept");
+        let okf_sid = okf_doc
+            .stable_id
+            .clone()
+            .expect("okf concept must auto-mint frontmatter stable_id");
+
+        // Brand-new empty SQLite DB simulating a fresh developer machine after `git clone`
+        let cold_store = SqliteStore::open(dir.0.join("cold_clone.db")).expect("cold sqlite");
+        let brain_node = resolve_context_uri(
+            &cold_store,
+            &snapshots,
+            &cfg,
+            &format!("{CONTEXT_ID_PREFIX}{brain_sid}"),
+            ContextTier::L1,
+        )
+        .expect("cold clone must resolve brain stable_id from Markdown frontmatter");
+        assert_eq!(brain_node.uri, "zenko://brain/wal-architecture");
+        assert_eq!(brain_node.stable_id.as_deref(), Some(brain_sid.as_str()));
+
+        let okf_node = resolve_context_uri(
+            &cold_store,
+            &snapshots,
+            &cfg,
+            &format!("{CONTEXT_ID_PREFIX}{okf_sid}"),
+            ContextTier::L1,
+        )
+        .expect("cold clone must resolve OKF stable_id from Markdown frontmatter");
+        assert_eq!(okf_node.uri, knowledge_uri(&okf_doc.id));
+        assert_eq!(okf_node.stable_id.as_deref(), Some(okf_sid.as_str()));
     }
 }

@@ -1616,6 +1616,29 @@ impl SqliteStore {
             secrets,
         )?;
         let _ = self.delete_research_topic(&src.topic.slug);
+        let src_uri = format!(
+            "{}research/{}",
+            zenko_core::CONTEXT_URI_SCHEME,
+            src.topic.slug
+        );
+        let dst_uri = format!(
+            "{}research/{}",
+            zenko_core::CONTEXT_URI_SCHEME,
+            updated.topic.slug
+        );
+        let _ = self.ensure_stable_id_for_uri(&dst_uri);
+        let _ = self.upsert_context_relation(
+            &dst_uri,
+            &src_uri,
+            zenko_core::ContextRelationKind::Supersedes,
+            "Merged Research Vault dossier into canonical topic",
+            None,
+        );
+        let _ = self.repoint_context_aliases(
+            &src_uri,
+            &dst_uri,
+            "Merged Research Vault dossier",
+        );
         Ok(updated)
     }
 

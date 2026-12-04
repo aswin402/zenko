@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.102] - 2026-12-04
+
+Polished the remaining OpenContext parity edges: Research Vault merge alias repointing, git-portable Markdown frontmatter `stable_id:` sync across cold clones, broad-orientation manifest fallback in `run_parallel_recon`, and MCP alias management + `memory_add` stable-ID parity.
+
+### Added
+- **Research Vault Merge Alias Repointing (`crates/zenko-memory/src/sqlite/research_vault.rs`):**
+  - `merge_research_topics` now mints the target topic's permanent `stable_id`, records a `ContextRelationKind::Supersedes` edge (`zenko://research/<target>` -> `zenko://research/<source>`), and repoints all existing aliases and `zenko://id/<id>` citations from the retired source slug to the canonical merged dossier.
+- **Git-Portable Markdown Frontmatter `stable_id:` (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-memory/src/{brain,okf,context_fs,lib}.rs`):**
+  - Project Brain, Hub Wiki, and OKF Markdown docs now auto-mint, serialize, and preserve `stable_id: "ctx_..."` directly in YAML frontmatter.
+  - Added `sync_frontmatter_stable_ids` invoked lazily on `zenko://id/<id>` resolution misses (and synced on direct leaf reads) so `zenko://id/<id>` citations resolve even on a brand-new machine or cold git clone with an empty local SQLite DB.
+- **Broad-Orientation Manifest Fallback in Parallel Recon (`crates/zenko-core/src/types.rs`, `crates/zenko-runtime/src/orchestrator/recon.rs`):**
+  - When `run_parallel_recon` gets empty keyword hits on a broad orientation prompt, it automatically packs a token-budgeted `CONTEXT_MANIFEST_RECON_MAX_TOKENS` manifest and injects it cleanly through `format_recon_context`.
+- **MCP Context Alias Tools & `memory_add` Stable-ID Parity (`crates/zenko-cli/src/{mcp,commands/sessions_memory}.rs`, `crates/zenko-runtime/src/runtime/ipc.rs`):**
+  - Added `zenko_context_aliases` and `zenko_context_alias_upsert` MCP tools (daemon IPC + standalone SQLite fallback).
+  - `IPC_METHOD_MEMORY_ADD`, standalone `zenko_memory_add`, and standalone `zenko memory add` now mint permanent `stable_id`s and include `uri`, `stable_id`, and `stable_uri` in returned JSON objects.
+
 ## [0.1.101] - 2026-12-04
 
 Added OpenContext-inspired rename-proof `stable_id` URI aliases (`zenko://id/<id>`), a token-budgeted greedy value-per-token Context Manifest packer, a zero-LLM causal Turn-End Troubleshooting Case Miner, and upgraded `zenko mcp` into a full MCP `resources` + `tools` Context Server usable by any external AI agent.
