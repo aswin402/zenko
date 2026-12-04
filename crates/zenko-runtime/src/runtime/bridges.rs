@@ -811,3 +811,94 @@ impl zenko_core::ZPowersBridge for RuntimeZPowersBridge {
     }
 }
 
+/// Leak-free `Weak<AgentRuntime>` bridge connecting the deferred `workflow_tool` in
+/// `zenko-tools` to `AgentRuntime`'s declarative `zenko://workflows/` DAG store & executor.
+pub(super) struct RuntimeWorkflowBridge {
+    runtime: OnceLock<Weak<AgentRuntime>>,
+}
+
+impl RuntimeWorkflowBridge {
+    pub(super) fn new() -> Self {
+        Self {
+            runtime: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn bind(&self, weak: Weak<AgentRuntime>) {
+        let _ = self.runtime.set(weak);
+    }
+
+    fn upgrade(&self) -> Result<Arc<AgentRuntime>> {
+        self.runtime
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| ZenkoError::Config("runtime workflow bridge unavailable".into()))
+    }
+}
+
+#[async_trait]
+impl zenko_core::WorkflowBridge for RuntimeWorkflowBridge {
+    fn list_workflows(
+        &self,
+        workspace_dir: &Path,
+    ) -> Result<Vec<(zenko_core::WorkflowSpec, zenko_core::WorkflowTelemetry)>> {
+        let rt = self.upgrade()?;
+        rt.list_workflows(Some(workspace_dir))
+    }
+
+    fn get_workflow(
+        &self,
+        workspace_dir: &Path,
+        slug: &str,
+    ) -> Result<Option<(zenko_core::WorkflowSpec, zenko_core::WorkflowTelemetry)>> {
+        let rt = self.upgrade()?;
+        rt.get_workflow(Some(workspace_dir), slug)
+    }
+
+    fn save_workflow(
+        &self,
+        workspace_dir: &Path,
+        spec: zenko_core::WorkflowSpec,
+        workspace_scope: bool,
+    ) -> Result<zenko_core::WorkflowSpec> {
+        let rt = self.upgrade()?;
+        rt.save_workflow(Some(workspace_dir), spec, workspace_scope)
+    }
+
+    fn approve_workflow(
+        &self,
+        workspace_dir: &Path,
+        slug: &str,
+    ) -> Result<zenko_core::WorkflowSpec> {
+        let rt = self.upgrade()?;
+        rt.approve_workflow(Some(workspace_dir), slug)
+    }
+
+    fn delete_workflow(&self, workspace_dir: &Path, slug: &str) -> Result<bool> {
+        let rt = self.upgrade()?;
+        rt.delete_workflow(Some(workspace_dir), slug)
+    }
+
+    fn list_workflow_runs(
+        &self,
+        slug: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<zenko_core::WorkflowRunRecord>> {
+        let rt = self.upgrade()?;
+        rt.list_workflow_runs(slug, limit)
+    }
+
+    async fn run_workflow(
+        &self,
+        slug: &str,
+        goal_override: Option<&str>,
+        session_id: Option<&str>,
+        workspace_dir: &Path,
+        cancel: CancellationToken,
+    ) -> Result<zenko_core::WorkflowRunRecord> {
+        let rt = self.upgrade()?;
+        rt.run_workflow(slug, goal_override, session_id, Some(workspace_dir), cancel)
+            .await
+    }
+}
+

@@ -1375,6 +1375,144 @@ pub async fn api_context_outcomes(
     }
 }
 
+pub async fn api_list_workflows(State(state): State<WebState>) -> Response {
+    match state.runtime.list_workflows(None) {
+        Ok(workflows) => Json(json!({ "workflows": workflows })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_get_workflow(
+    State(state): State<WebState>,
+    Path(slug): Path<String>,
+) -> Response {
+    match state.runtime.get_workflow(None, &slug) {
+        Ok(Some((workflow, telemetry))) => {
+            Json(json!({ "workflow": workflow, "telemetry": telemetry })).into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("workflow `{slug}` not found") })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SaveWorkflowReq {
+    workflow: zenko_core::WorkflowSpec,
+    #[serde(default)]
+    workspace_scope: bool,
+}
+
+pub async fn api_save_workflow(
+    State(state): State<WebState>,
+    Json(req): Json<SaveWorkflowReq>,
+) -> Response {
+    match state
+        .runtime
+        .save_workflow(None, req.workflow, req.workspace_scope)
+    {
+        Ok(saved) => Json(json!({ "workflow": saved })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_approve_workflow(
+    State(state): State<WebState>,
+    Path(slug): Path<String>,
+) -> Response {
+    match state.runtime.approve_workflow(None, &slug) {
+        Ok(wf) => Json(json!({ "workflow": wf })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_delete_workflow(
+    State(state): State<WebState>,
+    Path(slug): Path<String>,
+) -> Response {
+    match state.runtime.delete_workflow(None, &slug) {
+        Ok(deleted) => Json(json!({ "deleted": deleted })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct RunWorkflowReq {
+    goal: Option<String>,
+    session_id: Option<String>,
+}
+
+pub async fn api_run_workflow(
+    State(state): State<WebState>,
+    Path(slug): Path<String>,
+    Json(req): Json<RunWorkflowReq>,
+) -> Response {
+    match state
+        .runtime
+        .run_workflow(
+            &slug,
+            req.goal.as_deref(),
+            req.session_id.as_deref(),
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+    {
+        Ok(run) => Json(json!({ "run": run })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct WorkflowRunsQuery {
+    slug: Option<String>,
+    limit: Option<usize>,
+}
+
+pub async fn api_list_workflow_runs(
+    State(state): State<WebState>,
+    Query(q): Query<WorkflowRunsQuery>,
+) -> Response {
+    let limit = q
+        .limit
+        .unwrap_or(zenko_core::WORKFLOW_RUN_DEFAULT_LIMIT);
+    match state.runtime.list_workflow_runs(q.slug.as_deref(), limit) {
+        Ok(runs) => Json(json!({ "runs": runs })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct ContextRelationsQuery {
     uri: Option<String>,

@@ -29,6 +29,7 @@ use zenko_core::{
     IPC_METHOD_MEMORY_SEARCH, IPC_METHOD_ORCHESTRATOR_TRIAGE, IPC_METHOD_SESSION_APPROVE_PLAN,
     IPC_METHOD_SESSION_BACKGROUND, IPC_METHOD_SESSION_STEER, IPC_METHOD_SESSIONS_LIST,
     IPC_METHOD_SKILL_APPROVE, IPC_METHOD_SKILLS_LIST, IPC_METHOD_STATUS, IPC_METHOD_TASKS_DAG_LIST,
+    IPC_METHOD_WORKFLOW_RUN, IPC_METHOD_WORKFLOW_SAVE, IPC_METHOD_WORKFLOWS_LIST,
     JOB_DEFAULT_LIST_LIMIT, JOB_DEFAULT_READ_BYTES, JOB_DEFAULT_WAIT_SECS, LSP_SERVER_REGISTRY,
     LogFilter, MCP_PROTOCOL_VERSION, MCP_SERVER_NAME, MCP_SERVER_VERSION, MEMORY_KINDS,
     PermissionMode, RewindMode, RewindRequest, SecretVault, TaskKind, ZenkoConfig, new_id,
@@ -640,6 +641,39 @@ const MCP_TOOLS: &[McpToolSpec] = &[
                 "properties": {
                     "limit": { "type": "integer", "description": format!("Max outcome records to return (default {CONTEXT_OUTCOME_DEFAULT_LIMIT})") }
                 }
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_workflows_list",
+        description: "List Zenko's declarative multi-stage DAG Workflows (`zenko://workflows/<slug>`) with stage topology and aggregated pass-rate telemetry.",
+        schema_fn: || json!({ "type": "object", "properties": {} }),
+    },
+    McpToolSpec {
+        name: "zenko_workflow_save",
+        description: "Validate (Kahn DAG topological check) and persist a reusable declarative multi-stage DAG Workflow under `zenko://workflows/<slug>`.",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "workflow": { "type": "object", "description": "Full WorkflowSpec JSON object (`slug`, `name`, `description`, `triggers`, `stages`)" },
+                    "workspace_scope": { "type": "boolean", "description": "Save into repo `.zenko/workflows/` (true) vs global `~/.zenko/workflows/` (false)" }
+                },
+                "required": ["workflow"]
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_workflow_run",
+        description: "Execute a declarative multi-stage DAG Workflow (`zenko://workflows/<slug>`), running zero-token deterministic/fan-out stages, scoped `agent_loop` stages, and `verify_gate` repair loops.",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "slug": { "type": "string", "description": "Workflow slug to execute" },
+                    "goal": { "type": "string", "description": "Optional task objective passed to agent stages" }
+                },
+                "required": ["slug"]
             })
         },
     },
@@ -1830,6 +1864,95 @@ async fn execute_mcp_tool(
                 }
             }
         }
+        "zenko_workflows_list" => {
+            match ipc_call(cfg, IPC_METHOD_WORKFLOWS_LIST, json!({})).await {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(&cfg.db_path())?;
+                    let tel_map = store.workflow_telemetry_map().unwrap_or_default();
+                    let items: Vec<_> = zenko_memory::list_workflows(
+                        &cfg.resolved_data_dir(),
+                        &cfg.resolved_workspace_dir(),
+                    )
+                    .into_iter()
+                    .map(|wf| {
+                        let tel = tel_map.get(&wf.slug).cloned().unwrap_or_else(|| {
+                            zenko_core::WorkflowTelemetry {
+                                slug: wf.slug.clone(),
+                                ..Default::default()
+                            }
+                        });
+                        (wf, tel)
+                    })
+                    .collect();
+                    Ok(json!({ "workflows": items }))
+                }
+            }
+        }
+        "zenko_workflow_save" => {
+            let wf_val = args
+                .get("workflow")
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("missing `workflow`"))?;
+            let ws_scope = args
+                .get("workspace_scope")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match ipc_call(
+                cfg,
+                IPC_METHOD_WORKFLOW_SAVE,
+                json!({ "workflow": wf_val, "workspace_scope": ws_scope }),
+            )
+            .await
+            {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let spec: zenko_core::WorkflowSpec = serde_json::from_value(wf_val)?;
+                    let vault = SecretVault::open(cfg.vault_path(), cfg.vault_key_path());
+                    let saved = zenko_memory::save_workflow(
+                        &cfg.resolved_data_dir(),
+                        &cfg.resolved_workspace_dir(),
+                        spec,
+                        ws_scope,
+                        &vault.all_values(),
+                    )?;
+                    Ok(serde_json::to_value(saved)?)
+                }
+            }
+        }
+        "zenko_workflow_run" => {
+            let slug = args
+                .get("slug")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("missing `slug`"))?;
+            let goal = args
+                .get("goal")
+                .or_else(|| args.get("prompt"))
+                .and_then(Value::as_str);
+            match ipc_call(
+                cfg,
+                IPC_METHOD_WORKFLOW_RUN,
+                json!({ "slug": slug, "goal": goal }),
+            )
+            .await
+            {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(e) if is_daemon_offline(&e) => {
+                    let rt = get_or_build_runtime(lazy_runtime, config_path, cfg)?;
+                    let run = rt
+                        .run_workflow(
+                            slug,
+                            goal,
+                            None,
+                            None,
+                            tokio_util::sync::CancellationToken::new(),
+                        )
+                        .await?;
+                    Ok(serde_json::to_value(run)?)
+                }
+                Err(e) => Err(e),
+            }
+        }
         "zenko_memory_consolidate" => {
             let scope = args.get("scope").and_then(Value::as_str);
             let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
@@ -1918,6 +2041,9 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "zenko_context_aliases"));
         assert!(tools.iter().any(|t| t["name"] == "zenko_context_alias_upsert"));
         assert!(tools.iter().any(|t| t["name"] == "zenko_context_outcomes"));
+        assert!(tools.iter().any(|t| t["name"] == "zenko_workflows_list"));
+        assert!(tools.iter().any(|t| t["name"] == "zenko_workflow_save"));
+        assert!(tools.iter().any(|t| t["name"] == "zenko_workflow_run"));
         assert!(tools.iter().any(|t| t["name"] == "zenko_memory_consolidate"));
         assert!(init["result"]["capabilities"]["resources"].is_object());
 
@@ -1928,6 +2054,7 @@ mod tests {
             .as_array()
             .expect("resources array");
         assert!(res_items.iter().any(|r| r["uri"] == "zenko://skills"));
+        assert!(res_items.iter().any(|r| r["uri"] == "zenko://workflows"));
         assert!(res_items.iter().any(|r| r["uri"] == "zenko://memories"));
 
         let res_tpl = dispatch_mcp_request(
@@ -2080,6 +2207,21 @@ mod tests {
             "outcomes_call={outcomes_call}"
         );
         assert!(outcomes_call["result"]["structuredContent"]["outcomes"].is_array());
+
+        let wf_list = dispatch_mcp_request(
+            &cfg_path,
+            &isolated_cfg,
+            &mut rt,
+            json!(12),
+            "tools/call",
+            json!({ "name": "zenko_workflows_list", "arguments": {} }),
+        )
+        .await;
+        assert_eq!(wf_list["result"]["isError"], json!(false), "wf_list={wf_list}");
+        let wfs = wf_list["result"]["structuredContent"]["workflows"]
+            .as_array()
+            .expect("workflows array");
+        assert!(wfs.len() >= 4, "builtin workflows missing: {wfs:?}");
 
         let ping = dispatch_mcp_request(&cfg_path, &cfg, &mut rt, json!(3), "ping", json!({})).await;
         assert_eq!(ping["id"], json!(3));

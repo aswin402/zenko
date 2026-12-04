@@ -97,7 +97,10 @@ use zenko_core::{
     IPC_METHOD_SKILL_MANAGE, IPC_METHOD_SKILL_PATCH_APPLY, IPC_METHOD_SKILL_PATCH_DISMISS,
     IPC_METHOD_SKILL_ROLLBACK, IPC_METHOD_SKILLS_LIST, IPC_METHOD_STATUS, IPC_METHOD_STOP,
     IPC_METHOD_TASKS_DAG_CREATE, IPC_METHOD_TASKS_DAG_DELETE, IPC_METHOD_TASKS_DAG_LIST,
-    IPC_METHOD_TASKS_DAG_UPDATE, IPC_METHOD_TRIGGERS_LIST, JOB_DEFAULT_LIST_LIMIT,
+    IPC_METHOD_TASKS_DAG_UPDATE, IPC_METHOD_TRIGGERS_LIST, IPC_METHOD_WORKFLOW_APPROVE,
+    IPC_METHOD_WORKFLOW_DELETE, IPC_METHOD_WORKFLOW_GET, IPC_METHOD_WORKFLOW_RUN,
+    IPC_METHOD_WORKFLOW_RUNS, IPC_METHOD_WORKFLOW_SAVE, IPC_METHOD_WORKFLOWS_LIST,
+    JOB_DEFAULT_LIST_LIMIT,
     JOB_DEFAULT_READ_BYTES, JOB_DEFAULT_WAIT_SECS, JOB_MAX_WAIT_SECS,
     JOB_NOTICE_CMD_PREVIEW_CHARS, JOB_WAKE_COALESCE_MS, JobSupervisor, LEAKED_TOOL_MARKUP_MARKERS,
     LOG_CATEGORIES, LlmDelta,
@@ -571,6 +574,7 @@ impl AgentRuntime {
         let goal_bridge = Arc::new(RuntimeGoalLoopBridge::new());
         let economy_bridge = Arc::new(RuntimeEconomyBridge::new());
         let zpowers_bridge = Arc::new(RuntimeZPowersBridge::new());
+        let workflow_bridge = Arc::new(RuntimeWorkflowBridge::new());
         let web_search_cfg = Arc::new(RwLock::new(config.web_search.clone()));
         let research_vault_cfg = Arc::new(RwLock::new(config.research_vault.clone()));
         let browser_cfg = Arc::new(RwLock::new(config.browser.clone()));
@@ -620,6 +624,9 @@ impl AgentRuntime {
         );
         tool_reg.register_context_tools(ctx_bridge.clone() as Arc<dyn ContextBridge>);
         tool_reg.register_zpowers_tool(zpowers_bridge.clone() as Arc<dyn zenko_core::ZPowersBridge>);
+        tool_reg.register_workflow_tool(
+            workflow_bridge.clone() as Arc<dyn zenko_core::WorkflowBridge>,
+        );
         tool_reg.register_economy_tool(economy_bridge.clone() as Arc<dyn EconomyBridge>);
         tool_reg.register_batch_tool(batch_bridge.clone() as Arc<dyn ToolBatchBridge>);
         tool_reg.register_subagent_tools(subagent_bridge.clone() as Arc<dyn SubagentBridge>);
@@ -713,6 +720,7 @@ impl AgentRuntime {
         goal_bridge.bind(Arc::downgrade(&rt));
         economy_bridge.bind(Arc::downgrade(&rt));
         zpowers_bridge.bind(Arc::downgrade(&rt));
+        workflow_bridge.bind(Arc::downgrade(&rt));
         rt.clarifications.bind_runtime(Arc::downgrade(&rt));
 
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -1797,6 +1805,119 @@ impl AgentRuntime {
         limit: usize,
     ) -> Result<Vec<zenko_core::ContextOutcomeRecord>> {
         self.store.list_context_outcomes(limit)
+    }
+
+    /// Lists all declarative workflows (Workspace > Global > Builtin) paired with live telemetry.
+    pub fn list_workflows(
+        &self,
+        workspace_override: Option<&Path>,
+    ) -> Result<Vec<(zenko_core::WorkflowSpec, zenko_core::WorkflowTelemetry)>> {
+        let cfg = self.config();
+        let data_dir = cfg.resolved_data_dir();
+        let ws = workspace_override
+            .map(PathBuf::from)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        let tel_map = self.store.workflow_telemetry_map().unwrap_or_default();
+        Ok(zenko_memory::list_workflows(&data_dir, &ws)
+            .into_iter()
+            .map(|wf| {
+                let tel = tel_map.get(&wf.slug).cloned().unwrap_or_else(|| {
+                    zenko_core::WorkflowTelemetry {
+                        slug: wf.slug.clone(),
+                        ..Default::default()
+                    }
+                });
+                (wf, tel)
+            })
+            .collect())
+    }
+
+    pub fn get_workflow(
+        &self,
+        workspace_override: Option<&Path>,
+        slug: &str,
+    ) -> Result<Option<(zenko_core::WorkflowSpec, zenko_core::WorkflowTelemetry)>> {
+        let cfg = self.config();
+        let data_dir = cfg.resolved_data_dir();
+        let ws = workspace_override
+            .map(PathBuf::from)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        Ok(zenko_memory::get_workflow(&data_dir, &ws, slug).map(|wf| {
+            let tel = self.store.workflow_telemetry_for(&wf.slug);
+            (wf, tel)
+        }))
+    }
+
+    pub fn save_workflow(
+        &self,
+        workspace_override: Option<&Path>,
+        spec: zenko_core::WorkflowSpec,
+        workspace_scope: bool,
+    ) -> Result<zenko_core::WorkflowSpec> {
+        let cfg = self.config();
+        let data_dir = cfg.resolved_data_dir();
+        let ws = workspace_override
+            .map(PathBuf::from)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        let secrets = self.vault.all_values();
+        let saved = zenko_memory::save_workflow(&data_dir, &ws, spec, workspace_scope, &secrets)?;
+        if let Some(ref sid) = saved.stable_id {
+            let _ = self.store.upsert_context_alias(
+                &format!("{}{sid}", zenko_core::CONTEXT_ID_PREFIX),
+                &format!("{}workflows/{}", zenko_core::CONTEXT_URI_SCHEME, saved.slug),
+                "Workflow stable context ID",
+            );
+        }
+        Ok(saved)
+    }
+
+    pub fn approve_workflow(
+        &self,
+        workspace_override: Option<&Path>,
+        slug: &str,
+    ) -> Result<zenko_core::WorkflowSpec> {
+        let cfg = self.config();
+        let data_dir = cfg.resolved_data_dir();
+        let ws = workspace_override
+            .map(PathBuf::from)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        zenko_memory::approve_workflow(&data_dir, &ws, slug)
+    }
+
+    pub fn delete_workflow(
+        &self,
+        workspace_override: Option<&Path>,
+        slug: &str,
+    ) -> Result<bool> {
+        let cfg = self.config();
+        let data_dir = cfg.resolved_data_dir();
+        let ws = workspace_override
+            .map(PathBuf::from)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        zenko_memory::delete_workflow(&data_dir, &ws, slug)
+    }
+
+    pub fn list_workflow_runs(
+        &self,
+        slug: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<zenko_core::WorkflowRunRecord>> {
+        self.store.list_workflow_runs(slug, limit)
+    }
+
+    pub async fn run_workflow(
+        self: &Arc<Self>,
+        slug: &str,
+        goal_override: Option<&str>,
+        session_id: Option<&str>,
+        workspace_override: Option<&Path>,
+        cancel: CancellationToken,
+    ) -> Result<zenko_core::WorkflowRunRecord> {
+        let cfg = self.config();
+        let ws = workspace_override
+            .map(PathBuf::from)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        crate::workflows::execute_workflow(self, slug, goal_override, session_id, &ws, cancel).await
     }
 
     /// Lists cross-store typed context relations (either touching `uri` or most recent).

@@ -76,6 +76,7 @@ const CONTEXT_ROOT_SCOPES = [
   { uri: 'zenko://', label: 'All' },
   { uri: 'zenko://memories', label: 'Memories' },
   { uri: 'zenko://skills', label: 'Skills' },
+  { uri: 'zenko://workflows', label: 'Workflows' },
   { uri: 'zenko://brain', label: 'Brain' },
   { uri: 'zenko://wiki', label: 'Wiki' },
   { uri: 'zenko://research', label: 'Research' },

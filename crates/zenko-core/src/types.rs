@@ -1541,6 +1541,7 @@ pub enum ResourceLockKey {
     Mcp(String),
     Skill(String),
     Goal(String),
+    Workflow(String),
     Browser,
 }
 
@@ -4886,6 +4887,7 @@ impl ContextTier {
 pub enum ContextRoot {
     Memories,
     Skills,
+    Workflows,
     Brain,
     Wiki,
     Research,
@@ -4897,6 +4899,7 @@ impl ContextRoot {
     pub const ALL: &'static [Self] = &[
         Self::Memories,
         Self::Skills,
+        Self::Workflows,
         Self::Brain,
         Self::Wiki,
         Self::Research,
@@ -4908,6 +4911,7 @@ impl ContextRoot {
         match raw.trim().to_ascii_lowercase().as_str() {
             "memories" | "memory" => Some(Self::Memories),
             "skills" | "skill" => Some(Self::Skills),
+            "workflows" | "workflow" => Some(Self::Workflows),
             "brain" | "project_brain" => Some(Self::Brain),
             "wiki" | "hub_wiki" => Some(Self::Wiki),
             "research" | "research_vault" => Some(Self::Research),
@@ -4921,6 +4925,7 @@ impl ContextRoot {
         match self {
             Self::Memories => "memories",
             Self::Skills => "skills",
+            Self::Workflows => "workflows",
             Self::Brain => "brain",
             Self::Wiki => "wiki",
             Self::Research => "research",
@@ -4933,6 +4938,7 @@ impl ContextRoot {
         match self {
             Self::Memories => "Persistent user/project memories, troubleshooting cases & curated docs (USER.md, MEMORY.md, PROJECT_MEMORY.md)",
             Self::Skills => "Procedural skills (builtin, global, workspace) and Level-2 reference subfiles",
+            Self::Workflows => "Declarative executable multi-stage DAG workflows (deterministic checks, fan-out, bounded agent loops & verify gates)",
             Self::Brain => "Git-tracked repository Project Brain architecture decisions, truth & timeline",
             Self::Wiki => "Personal compounding Hub Wiki pages and raw ingested sources",
             Self::Research => "Persistent Research Vault dossiers, verified claims & tracked URL diffs",
@@ -8042,4 +8048,252 @@ impl RecoveryStrategy {
             Self::DecomposeAndVerify => "Repeated failures on this target. Decompose into one minimal isolated edit, verify with a focused check, or consider rewinding to the last clean checkpoint.",
         }
     }
+}
+
+/// Typed stage kind inside a declarative Zenko DAG Workflow (`zenko://workflows/<slug>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowStageKind {
+    /// Runs a safe argv-only command directly (zero LLM tokens).
+    #[default]
+    Deterministic,
+    /// Executes a bounded LLM loop scoped to this stage's prompt, optional skill & allowed tools.
+    AgentLoop,
+    /// Executes independent argv-only commands concurrently and merges bounded outputs (zero LLM tokens).
+    ParallelFanOut,
+    /// Runs a deterministic argv check; on failure, feeds ASI back into `on_fail_stage` up to `max_retries`.
+    VerifyGate,
+}
+
+impl WorkflowStageKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Deterministic => "deterministic",
+            Self::AgentLoop => "agent_loop",
+            Self::ParallelFanOut => "parallel_fan_out",
+            Self::VerifyGate => "verify_gate",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "deterministic" | "command" | "cmd" => Some(Self::Deterministic),
+            "agent_loop" | "agent" | "llm" => Some(Self::AgentLoop),
+            "parallel_fan_out" | "fan_out" | "parallel" => Some(Self::ParallelFanOut),
+            "verify_gate" | "verify" | "gate" => Some(Self::VerifyGate),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowStatus {
+    #[default]
+    Active,
+    Draft,
+    Archived,
+}
+
+impl WorkflowStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Draft => "draft",
+            Self::Archived => "archived",
+        }
+    }
+
+    pub fn from_str_loose(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "draft" | "proposed" => Self::Draft,
+            "archived" | "retired" => Self::Archived,
+            _ => Self::Active,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowSource {
+    #[default]
+    Builtin,
+    Global,
+    Workspace,
+}
+
+impl WorkflowSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::Global => "global",
+            Self::Workspace => "workspace",
+        }
+    }
+}
+
+/// One typed node inside a declarative Zenko Workflow DAG.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowStage {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub kind: WorkflowStageKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parallel_commands: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_iterations: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_fail_stage: Option<String>,
+    #[serde(default)]
+    pub max_retries: u32,
+}
+
+/// Declarative, reusable, git-portable multi-stage DAG Workflow (`zenko://workflows/<slug>`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowSpec {
+    pub slug: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_id: Option<String>,
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<String>,
+    #[serde(default)]
+    pub status: WorkflowStatus,
+    #[serde(default)]
+    pub source: WorkflowSource,
+    #[serde(default)]
+    pub author: SkillAuthor,
+    pub stages: Vec<WorkflowStage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowRunStatus {
+    #[default]
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl WorkflowRunStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_str_loose(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "failed" | "error" => Self::Failed,
+            "cancelled" | "canceled" => Self::Cancelled,
+            _ => Self::Succeeded,
+        }
+    }
+}
+
+/// Execution telemetry for a single stage inside a `WorkflowRunRecord`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowStageOutcome {
+    pub stage_id: String,
+    pub kind: WorkflowStageKind,
+    pub succeeded: bool,
+    pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+    pub output_excerpt: String,
+}
+
+/// Persisted execution record for one declarative workflow run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowRunRecord {
+    pub id: String,
+    pub workflow_slug: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub workspace_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_override: Option<String>,
+    pub status: WorkflowRunStatus,
+    pub total_retries: u32,
+    pub duration_ms: u64,
+    pub stage_outcomes: Vec<WorkflowStageOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Aggregated closed-loop telemetry per workflow slug.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkflowTelemetry {
+    pub slug: String,
+    pub total_runs: u64,
+    pub passed_runs: u64,
+    pub failed_runs: u64,
+    pub total_retries: u64,
+    pub avg_duration_ms: u64,
+    pub pass_rate: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowAction {
+    List,
+    Get,
+    Create,
+    Approve,
+    Delete,
+    Run,
+    History,
+    Validate,
+}
+
+impl WorkflowAction {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "list" | "ls" => Some(Self::List),
+            "get" | "show" | "inspect" | "view" => Some(Self::Get),
+            "create" | "save" | "upsert" => Some(Self::Create),
+            "approve" | "activate" => Some(Self::Approve),
+            "delete" | "remove" => Some(Self::Delete),
+            "run" | "execute" | "trigger" => Some(Self::Run),
+            "history" | "runs" => Some(Self::History),
+            "validate" | "check" => Some(Self::Validate),
+            _ => None,
+        }
+    }
+
+    pub fn is_mutating(self) -> bool {
+        matches!(
+            self,
+            Self::Create | Self::Approve | Self::Delete | Self::Run
+        )
+    }
+}
+
+/// Returns `true` when `workflow_tool` arguments request a mutating or execution action.
+pub fn is_workflow_tool_args_mutating(args: &serde_json::Value) -> bool {
+    args.get("action")
+        .and_then(serde_json::Value::as_str)
+        .and_then(WorkflowAction::parse)
+        .map(WorkflowAction::is_mutating)
+        .unwrap_or(true)
 }

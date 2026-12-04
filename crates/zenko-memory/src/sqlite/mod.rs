@@ -598,6 +598,22 @@ impl SqliteStore {
                 CREATE INDEX IF NOT EXISTS idx_context_outcomes_utility
                     ON context_outcomes(utility_score DESC, recalls DESC);
 
+                CREATE TABLE IF NOT EXISTS workflow_runs (
+                    id TEXT PRIMARY KEY,
+                    workflow_slug TEXT NOT NULL,
+                    session_id TEXT,
+                    workspace_dir TEXT NOT NULL,
+                    goal_override TEXT,
+                    status TEXT NOT NULL,
+                    total_retries INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    stage_outcomes_json TEXT NOT NULL DEFAULT '[]',
+                    summary TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_workflow_runs_slug_time
+                    ON workflow_runs(workflow_slug, created_at DESC);
+
                 CREATE TABLE IF NOT EXISTS repo_tool_usage (
                     repo_scope TEXT NOT NULL,
                     tool_name TEXT NOT NULL,
@@ -1268,5 +1284,6 @@ mod sessions;
 mod skills;
 mod tasks_checkpoints_goals;
 mod web_research;
+mod workflows;
 #[cfg(test)]
 mod tests;

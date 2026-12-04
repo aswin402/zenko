@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.104] - 2026-12-04
+
+Shipped **Phase 2 of Zenko's 4-Pillar Self-Improving Architecture**: First-class Declarative DAG Workflow Engine (`zenko://workflows/<slug>`), typed stage executor (`Deterministic`, `ParallelFanOut`, `AgentLoop`, `VerifyGate`), automatic Turn-0 orchestrator workflow routing, and full Tool/IPC/REST/MCP/WebUI parity.
+
+### Added
+- **Declarative Workflow Registry & Kahn DAG Validator (`crates/zenko-core/src/{constants,types,traits}.rs`, `crates/zenko-memory/src/{workflows,sqlite/workflows}.rs`):**
+  - Added `ContextRoot::Workflows` (`zenko://workflows/<slug>`), typed `WorkflowSpec` / `WorkflowStage` / `WorkflowStageKind` (`deterministic`, `parallel_fan_out`, `agent_loop`, `verify_gate`), and pure-Rust Kahn topological sort DAG validation rejecting cycles, unknown dependencies, and malformed stages before save or execution.
+  - Added 4 compiled-in starter workflows (`bugfix-verify-loop`, `code-review-hardening`, `research-synthesize-vault`, `release-preflight-ship`) overridable by global (`~/.zenko/workflows/`) and git-tracked workspace (`.zenko/workflows/`) JSON definitions with permanent `zenko://id/<stable_id>` identifiers.
+  - Added SQLite `workflow_runs` execution history and aggregated `WorkflowTelemetry` (`total_runs`, `pass_rate`, `total_retries`, `avg_duration_ms`).
+- **Unified `zenko://workflows/` Context FS Integration (`crates/zenko-memory/src/{context_fs,snapshot}.rs`, `webui/src/components/views/MemoryView.tsx`):**
+  - Workflows browse at L0/L1/L2 tiers, rank inside `hierarchical_retrieve` and `build_context_manifest` (weighted by live pass-rate reliability and `context_outcomes`), resolve via cold-clone `zenko://id/<stable_id>`, and appear as a first-class scope tab in the WebUI Context Explorer.
+- **Typed DAG Workflow Executor & Automatic Orchestrator Routing (`crates/zenko-runtime/src/{workflows,runtime/turn,runtime/bridges,runtime/mod,policy,orchestrator/guard}.rs`, `crates/zenko-tools/src/workflow_tool.rs`):**
+  - Added `execute_workflow`: runs `Deterministic` & `ParallelFanOut` stages with zero LLM tokens via `evaluate_verify_command_safety` + `run_verify_argv`, runs `AgentLoop` stages in isolated child sessions with scoped `allowed_tools` & `max_iterations`, and runs `VerifyGate` stages with bounded repair loops (`on_fail_stage`) enriched by `AdaptiveLoopState` ASI + verified `Case` auto-recall.
+  - Automatically surfaces matching proven `<recommended_workflows>` at Turn-0 (protected in `MEMORY_INJECTION_BLOCKED_TAGS`, zero `/commands`), feeds run outcomes back into `context_outcomes`, and exposes the deferred Plan-Mode-safe `workflow_tool`.
+- **Full IPC, REST & MCP Parity (`crates/zenko-runtime/src/runtime/ipc.rs`, `crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`, `crates/zenko-cli/src/mcp.rs`):**
+  - Added 7 daemon IPC methods (`workflows_list`, `workflow_get`, `workflow_save`, `workflow_approve`, `workflow_delete`, `workflow_run`, `workflow_runs`), 6 WebUI REST routes (`/api/workflows*`), and 3 outbound MCP tools (`zenko_workflows_list`, `zenko_workflow_save`, `zenko_workflow_run`) plus automatic `zenko://workflows` MCP resources.
+
 ## [0.1.103] - 2026-12-04
 
 Shipped **Phase 1 of Zenko's 4-Pillar Self-Improving Architecture**: zero-LLM Adaptive Loop with verified failure `Case` auto-recall and strategy-shift escalation, Closed-Loop Context Outcome Graph with 2-hop Deep expansion and edge-weight reinforcement, and Capability-Preserving Skill Regression Guard.

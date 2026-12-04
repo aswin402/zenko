@@ -1,0 +1,382 @@
+//! Pure-Rust Typed DAG Workflow Stage Executor (`zenko://workflows/<slug>`).
+//!
+//! Executes declarative multi-stage DAG workflows in Kahn topological order:
+//! - `Deterministic`: safe argv-only command via `evaluate_verify_command_safety` + `run_verify_argv` (0 LLM tokens).
+//! - `ParallelFanOut`: concurrent safe argv-only commands via `futures_util::future::join_all` (0 LLM tokens).
+//! - `AgentLoop`: bounded isolated execution turn with scoped `custom_tool_subset`, `max_iterations_override`,
+//!   optional `skill_slug`, and upstream stage outputs injected cleanly.
+//! - `VerifyGate`: deterministic argv pass/fail gate; on failure, extracts Actionable Side Information (ASI)
+//!   + auto-recalled verified `MemoryKind::Case` via `AdaptiveLoopState` and loops back to `on_fail_stage`
+//!   up to `max_retries` times.
+
+use crate::adaptive_loop::AdaptiveLoopState;
+use crate::goals::run_verify_argv;
+use crate::policy::evaluate_verify_command_safety;
+use crate::runtime::{AgentRuntime, TurnOptions};
+use chrono::Utc;
+use futures_util::future::join_all;
+use serde_json::json;
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
+use zenko_core::{
+    AgentEvent, CONTEXT_URI_SCHEME, ContextRelationKind, ExecutionTier, ORCH_STAGE_WORKFLOW,
+    Result, TOOL_SHELL_EXEC, WORKFLOW_MAX_STAGE_RETRIES, WORKFLOW_STAGE_TIMEOUT_SECS,
+    WorkflowRunRecord, WorkflowRunStatus, WorkflowSpec, WorkflowStage, WorkflowStageKind,
+    WorkflowStageOutcome, WorkflowStatus, ZenkoError, compact_preview, new_id,
+};
+use zenko_memory::{get_workflow, validate_and_order_workflow};
+
+fn format_upstream_context(
+    stage: &WorkflowStage,
+    outputs: &HashMap<String, String>,
+    goal_override: Option<&str>,
+    repair_feedback: Option<&str>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    parts.push(format!(
+        "Workflow Stage `{}` ({}): {}",
+        stage.id,
+        stage.title,
+        stage.prompt.as_deref().unwrap_or(&stage.title)
+    ));
+    if let Some(goal) = goal_override.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("Task Objective:\n{goal}"));
+    }
+    if let Some(ref sk) = stage.skill_slug {
+        parts.push(format!(
+            "Attached Skill: read `{}skills/{sk}` before acting.",
+            CONTEXT_URI_SCHEME
+        ));
+    }
+    if !stage.depends_on.is_empty() {
+        let mut upstream = String::from("Upstream Stage Outputs:");
+        for dep in &stage.depends_on {
+            if let Some(out) = outputs.get(&dep.to_ascii_lowercase()) {
+                upstream.push_str(&format!("\n### [{dep}]\n{}", compact_preview(out, 1_200)));
+            }
+        }
+        parts.push(upstream);
+    }
+    if let Some(fb) = repair_feedback.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("Verification Gate Failure Feedback (fix this before finishing):\n{fb}"));
+    }
+    parts.join("\n\n")
+}
+
+async fn run_single_stage(
+    runtime: &Arc<AgentRuntime>,
+    workflow_slug: &str,
+    stage: &WorkflowStage,
+    workspace_dir: &Path,
+    goal_override: Option<&str>,
+    upstream_outputs: &HashMap<String, String>,
+    repair_feedback: Option<&str>,
+    known_secrets: &[String],
+    cancel: &CancellationToken,
+) -> Result<(bool, Option<i32>, String, u64)> {
+    let started = Instant::now();
+    let cfg = runtime.config();
+    let timeout = Duration::from_secs(WORKFLOW_STAGE_TIMEOUT_SECS);
+
+    match stage.kind {
+        WorkflowStageKind::Deterministic | WorkflowStageKind::VerifyGate => {
+            evaluate_verify_command_safety(&cfg.policy, &stage.command)
+                .map_err(ZenkoError::PolicyDenied)?;
+            let outcome = run_verify_argv(&stage.command, workspace_dir, timeout, known_secrets).await;
+            let ok = outcome.exit_code == 0 && !outcome.timed_out;
+            let excerpt = match outcome.output_excerpt.trim().is_empty() {
+                true => format!("exit {}", outcome.exit_code),
+                false => compact_preview(&outcome.output_excerpt, 1_500),
+            };
+            Ok((
+                ok,
+                Some(outcome.exit_code),
+                excerpt,
+                started.elapsed().as_millis() as u64,
+            ))
+        }
+        WorkflowStageKind::ParallelFanOut => {
+            for argv in &stage.parallel_commands {
+                evaluate_verify_command_safety(&cfg.policy, argv).map_err(ZenkoError::PolicyDenied)?;
+            }
+            let futs = stage.parallel_commands.iter().map(|argv| {
+                let cmd_label = argv.join(" ");
+                async move {
+                    let res = run_verify_argv(argv, workspace_dir, timeout, known_secrets).await;
+                    (cmd_label, res)
+                }
+            });
+            let results = join_all(futs).await;
+            let mut all_ok = true;
+            let mut first_err_code: Option<i32> = Some(0);
+            let mut merged = String::new();
+            for (label, res) in results {
+                let ok = res.exit_code == 0 && !res.timed_out;
+                if !ok {
+                    all_ok = false;
+                    if first_err_code == Some(0) {
+                        first_err_code = Some(res.exit_code);
+                    }
+                }
+                merged.push_str(&format!(
+                    "$ {label} (exit {})\n{}\n",
+                    res.exit_code,
+                    compact_preview(&res.output_excerpt, 600)
+                ));
+            }
+            Ok((
+                all_ok,
+                first_err_code,
+                compact_preview(merged.trim(), 2_000),
+                started.elapsed().as_millis() as u64,
+            ))
+        }
+        WorkflowStageKind::AgentLoop => {
+            let prompt = format_upstream_context(
+                stage,
+                upstream_outputs,
+                goal_override,
+                repair_feedback,
+            );
+            let stage_session = runtime.store.create_session(
+                &format!("Workflow `{workflow_slug}` · {}", stage.id),
+                "workflow",
+                None,
+                None,
+                cfg.policy.mode,
+            )?;
+            let _ = runtime
+                .store
+                .set_session_workspace(&stage_session.id, &workspace_dir.display().to_string());
+            let directive = stage.skill_slug.as_deref().map(|sk| {
+                format!(
+                    "Workflow stage `{}` contract: follow `{}skills/{sk}` and stay strictly within this stage objective.",
+                    stage.id, CONTEXT_URI_SCHEME
+                )
+            });
+            let turn_res = runtime
+                .run_turn_with_options(
+                    &stage_session.id,
+                    &prompt,
+                    TurnOptions {
+                        workspace_override: Some(workspace_dir.to_path_buf()),
+                        headless_no_wait: true,
+                        max_iterations_override: stage.max_iterations.map(|n| n as usize),
+                        external_cancel: Some(cancel.clone()),
+                        custom_directive: directive,
+                        custom_tool_subset: stage.allowed_tools.clone(),
+                        ..TurnOptions::default()
+                    },
+                )
+                .await;
+            match turn_res {
+                Ok(res) => Ok((
+                    true,
+                    Some(0),
+                    compact_preview(&res.reply, 1_500),
+                    started.elapsed().as_millis() as u64,
+                )),
+                Err(e) => Ok((
+                    false,
+                    Some(1),
+                    compact_preview(&format!("agent_loop error: {e}"), 600),
+                    started.elapsed().as_millis() as u64,
+                )),
+            }
+        }
+    }
+}
+
+/// Executes a declarative workflow DAG end-to-end, persisting telemetry (`workflow_runs`),
+/// reinforcing `context_outcomes` on `zenko://workflows/<slug>`, and linking provenance edges.
+pub async fn execute_workflow(
+    runtime: &Arc<AgentRuntime>,
+    slug: &str,
+    goal_override: Option<&str>,
+    caller_session_id: Option<&str>,
+    workspace_dir: &Path,
+    cancel: CancellationToken,
+) -> Result<WorkflowRunRecord> {
+    let started = Instant::now();
+    let cfg = runtime.config();
+    let data_dir = cfg.resolved_data_dir();
+    let spec: WorkflowSpec = get_workflow(&data_dir, workspace_dir, slug).ok_or_else(|| {
+        ZenkoError::NotFound(format!("workflow `{slug}` not found under zenko://workflows/"))
+    })?;
+    if spec.status == WorkflowStatus::Draft {
+        return Err(ZenkoError::Tool(format!(
+            "workflow `{}` is still a `draft` — approve it first via `workflow_tool(action=\"approve\", slug=\"{}\")` before execution",
+            spec.slug, spec.slug
+        )));
+    }
+    if spec.status == WorkflowStatus::Archived {
+        return Err(ZenkoError::Tool(format!(
+            "workflow `{}` is archived",
+            spec.slug
+        )));
+    }
+
+    let order = validate_and_order_workflow(&spec)?;
+    let stage_by_id: HashMap<String, &WorkflowStage> = spec
+        .stages
+        .iter()
+        .map(|s| (s.id.to_ascii_lowercase(), s))
+        .collect();
+    let known_secrets = runtime.vault.all_values();
+
+    let mut stage_outcomes: Vec<WorkflowStageOutcome> = Vec::with_capacity(order.len());
+    let mut outputs_by_id: HashMap<String, String> = HashMap::new();
+    let mut adaptive = AdaptiveLoopState::new();
+    let mut total_retries: u32 = 0;
+    let mut run_status = WorkflowRunStatus::Succeeded;
+    let mut last_summary: Option<String> = None;
+
+    for idx in order {
+        if cancel.is_cancelled() {
+            run_status = WorkflowRunStatus::Cancelled;
+            last_summary = Some("Workflow cancelled before completing all stages.".into());
+            break;
+        }
+        let stage = &spec.stages[idx];
+        if let Some(sid) = caller_session_id {
+            runtime.emit(AgentEvent::OrchestratorUpdated {
+                session_id: sid.to_string(),
+                stage: ORCH_STAGE_WORKFLOW.into(),
+                tier: ExecutionTier::Orchestrated,
+                detail: format!(
+                    "Workflow `{}` -> stage `{}` ({})",
+                    spec.slug,
+                    stage.id,
+                    stage.kind.as_str()
+                ),
+                model: None,
+            });
+        }
+
+        let max_retries = match stage.kind {
+            WorkflowStageKind::VerifyGate => stage.max_retries.min(WORKFLOW_MAX_STAGE_RETRIES),
+            _ => 0,
+        };
+        let mut attempts: u32 = 0;
+        let mut stage_elapsed_ms: u64 = 0;
+
+        let (stage_ok, last_exit, last_output) = loop {
+            attempts = attempts.saturating_add(1);
+            let (ok, exit_code, out, ms) = run_single_stage(
+                runtime,
+                &spec.slug,
+                stage,
+                workspace_dir,
+                goal_override,
+                &outputs_by_id,
+                None,
+                &known_secrets,
+                &cancel,
+            )
+            .await?;
+            stage_elapsed_ms = stage_elapsed_ms.saturating_add(ms);
+
+            if ok || attempts > max_retries {
+                break (ok, exit_code, out);
+            }
+            let Some(ref repair_id) = stage.on_fail_stage else {
+                break (ok, exit_code, out);
+            };
+            let Some(repair_stage) = stage_by_id.get(&repair_id.to_ascii_lowercase()) else {
+                break (ok, exit_code, out);
+            };
+            total_retries = total_retries.saturating_add(1);
+            let mut feedback = out.clone();
+            if let Some(asi_action) = adaptive.on_tool_failure(
+                &runtime.store,
+                workspace_dir,
+                TOOL_SHELL_EXEC,
+                &json!({ "command": stage.command.join(" ") }),
+                &out,
+                false,
+            ) {
+                feedback.push_str("\n\n");
+                feedback.push_str(&asi_action.hint_xml);
+            }
+            let (rep_ok, rep_exit, rep_out, rep_ms) = run_single_stage(
+                runtime,
+                &spec.slug,
+                repair_stage,
+                workspace_dir,
+                goal_override,
+                &outputs_by_id,
+                Some(&feedback),
+                &known_secrets,
+                &cancel,
+            )
+            .await?;
+            outputs_by_id.insert(repair_stage.id.to_ascii_lowercase(), rep_out.clone());
+            stage_outcomes.push(WorkflowStageOutcome {
+                stage_id: format!("{}#repair{attempts}", repair_stage.id),
+                kind: repair_stage.kind,
+                succeeded: rep_ok,
+                attempts,
+                exit_code: rep_exit,
+                duration_ms: rep_ms,
+                output_excerpt: rep_out,
+            });
+            if !rep_ok {
+                break (ok, exit_code, out);
+            }
+        };
+
+        outputs_by_id.insert(stage.id.to_ascii_lowercase(), last_output.clone());
+        stage_outcomes.push(WorkflowStageOutcome {
+            stage_id: stage.id.clone(),
+            kind: stage.kind,
+            succeeded: stage_ok,
+            attempts,
+            exit_code: last_exit,
+            duration_ms: stage_elapsed_ms,
+            output_excerpt: last_output.clone(),
+        });
+        last_summary = Some(compact_preview(&last_output, 320));
+        if !stage_ok {
+            run_status = WorkflowRunStatus::Failed;
+            break;
+        }
+    }
+
+    let record = WorkflowRunRecord {
+        id: format!("wfr_{}", new_id()),
+        workflow_slug: spec.slug.clone(),
+        session_id: caller_session_id.map(str::to_string),
+        workspace_dir: workspace_dir.display().to_string(),
+        goal_override: goal_override.map(str::to_string),
+        status: run_status,
+        total_retries,
+        duration_ms: started.elapsed().as_millis() as u64,
+        stage_outcomes,
+        summary: last_summary,
+        created_at: Utc::now(),
+    };
+
+    let _ = runtime.store.record_workflow_run(&record);
+    let wf_uri = format!("{CONTEXT_URI_SCHEME}workflows/{}", spec.slug);
+    let mut uris: BTreeSet<String> = adaptive.recalled_uris().clone();
+    uris.insert(wf_uri.clone());
+    let _ = runtime.store.record_turn_context_outcomes(
+        &uris,
+        run_status == WorkflowRunStatus::Succeeded,
+        total_retries,
+    );
+    if let Some(sid) = caller_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let _ = runtime.store.upsert_context_relation(
+            &wf_uri,
+            &format!("{CONTEXT_URI_SCHEME}sessions/{sid}"),
+            ContextRelationKind::AppliesTo,
+            &format!("Executed workflow `{}` ({})", spec.slug, run_status.as_str()),
+            None,
+        );
+    }
+
+    Ok(record)
+}

@@ -341,6 +341,20 @@ pub fn build_router(state: WebState) -> Router {
         )
         .route("/api/context/outcomes", get(api::api_context_outcomes))
         .route(
+            "/api/workflows",
+            get(api::api_list_workflows).post(api::api_save_workflow),
+        )
+        .route("/api/workflows/runs", get(api::api_list_workflow_runs))
+        .route(
+            "/api/workflows/{slug}",
+            get(api::api_get_workflow).delete(api::api_delete_workflow),
+        )
+        .route(
+            "/api/workflows/{slug}/approve",
+            post(api::api_approve_workflow),
+        )
+        .route("/api/workflows/{slug}/run", post(api::api_run_workflow))
+        .route(
             "/api/context/relations",
             get(api::api_context_relations)
                 .post(api::api_link_context_relation)

@@ -1902,6 +1902,117 @@ impl AgentRuntime {
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
             }
+            IPC_METHOD_WORKFLOWS_LIST => {
+                let ws = params
+                    .and_then(|p| p.get("workspace"))
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                match self.list_workflows(ws.as_deref()) {
+                    Ok(items) => json!({"ok": true, "result": {"workflows": items}}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_WORKFLOW_GET => {
+                let slug = params
+                    .and_then(|p| p.get("slug"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let ws = params
+                    .and_then(|p| p.get("workspace"))
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                match self.get_workflow(ws.as_deref(), slug) {
+                    Ok(Some((workflow, telemetry))) => {
+                        json!({"ok": true, "result": {"workflow": workflow, "telemetry": telemetry}})
+                    }
+                    Ok(None) => json!({"ok": false, "error": format!("workflow `{slug}` not found")}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_WORKFLOW_SAVE => {
+                let ws = params
+                    .and_then(|p| p.get("workspace"))
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                let workspace_scope = params
+                    .and_then(|p| p.get("workspace_scope"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let spec_val = params
+                    .and_then(|p| p.get("workflow").or(Some(p)))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                match serde_json::from_value::<zenko_core::WorkflowSpec>(spec_val) {
+                    Ok(spec) => match self.save_workflow(ws.as_deref(), spec, workspace_scope) {
+                        Ok(saved) => json!({"ok": true, "result": saved}),
+                        Err(e) => json!({"ok": false, "error": e.to_string()}),
+                    },
+                    Err(e) => json!({"ok": false, "error": format!("invalid workflow spec: {e}")}),
+                }
+            }
+            IPC_METHOD_WORKFLOW_APPROVE => {
+                let slug = params
+                    .and_then(|p| p.get("slug"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let ws = params
+                    .and_then(|p| p.get("workspace"))
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                match self.approve_workflow(ws.as_deref(), slug) {
+                    Ok(wf) => json!({"ok": true, "result": wf}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_WORKFLOW_DELETE => {
+                let slug = params
+                    .and_then(|p| p.get("slug"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let ws = params
+                    .and_then(|p| p.get("workspace"))
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                match self.delete_workflow(ws.as_deref(), slug) {
+                    Ok(deleted) => json!({"ok": true, "result": {"deleted": deleted}}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_WORKFLOW_RUNS => {
+                let slug = params.and_then(|p| p.get("slug")).and_then(Value::as_str);
+                let limit = params
+                    .and_then(|p| p.get("limit"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(zenko_core::WORKFLOW_RUN_DEFAULT_LIMIT as u64)
+                    as usize;
+                match self.list_workflow_runs(slug, limit) {
+                    Ok(runs) => json!({"ok": true, "result": {"runs": runs}}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_WORKFLOW_RUN => {
+                let slug = params
+                    .and_then(|p| p.get("slug"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let goal = params
+                    .and_then(|p| p.get("goal").or_else(|| p.get("prompt")))
+                    .and_then(Value::as_str);
+                let session_id = params
+                    .and_then(|p| p.get("session_id"))
+                    .and_then(Value::as_str);
+                let ws = params
+                    .and_then(|p| p.get("workspace"))
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                match self
+                    .run_workflow(slug, goal, session_id, ws.as_deref(), CancellationToken::new())
+                    .await
+                {
+                    Ok(run) => json!({"ok": true, "result": run}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
             IPC_METHOD_CONTEXT_RELATIONS => {
                 let uri = params.and_then(|p| p.get("uri")).and_then(Value::as_str);
                 let limit = params

@@ -1,0 +1,839 @@
+//! Declarative Executable Multi-Stage DAG Workflows (`zenko://workflows/<slug>`).
+//!
+//! Pure Rust, zero regex, zero `.unwrap()` in production paths:
+//! - Compiled-in built-in workflows (`builtin_workflows`) overridable by global
+//!   (`<data_dir>/workflows/<slug>.json`) and git-tracked workspace
+//!   (`<workspace>/.zenko/workflows/<slug>.json`) definitions.
+//! - Kahn's Topological Sort DAG validation rejecting cycles, unknown dependencies,
+//!   or invalid stage configurations before save or execution.
+//! - Automatic zero-LLM prompt matcher (`match_relevant_workflows`) so Zenko's orchestrator
+//!   surfaces proven multi-stage pipelines automatically without `/commands`.
+
+use crate::algorithms::{filter_query_terms, sanitize_memory_text_with_secrets};
+use chrono::Utc;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use zenko_core::{
+    Result, SKILL_SLUG_MAX_CHARS, SkillAuthor, WORKFLOW_MAX_STAGE_RETRIES, WORKFLOW_MAX_STAGES,
+    WORKFLOWS_DIR_NAME, WorkflowSource, WorkflowSpec, WorkflowStage, WorkflowStageKind,
+    WorkflowStatus, WorkflowTelemetry, ZenkoError, compact_preview, new_stable_context_id,
+    write_owner_only_atomic,
+};
+
+/// Sanitizes a workflow slug into strict kebab-case (`[a-z0-9_-]`, zero path traversal).
+pub fn sanitize_workflow_slug(raw: &str) -> Result<String> {
+    let mut out = String::with_capacity(raw.len().min(SKILL_SLUG_MAX_CHARS));
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        match ch {
+            'a'..='z' | '0'..='9' => {
+                out.push(ch);
+                prev_dash = false;
+            }
+            'A'..='Z' => {
+                out.push(ch.to_ascii_lowercase());
+                prev_dash = false;
+            }
+            '-' | '_' | ' ' => {
+                if !out.is_empty() && !prev_dash {
+                    out.push('-');
+                    prev_dash = true;
+                }
+            }
+            _ => {}
+        }
+        if out.len() >= SKILL_SLUG_MAX_CHARS {
+            break;
+        }
+    }
+    let clean = out.trim_matches('-').to_string();
+    if clean.is_empty() {
+        return Err(ZenkoError::Tool(
+            "workflow slug must contain at least one ASCII alphanumeric character".into(),
+        ));
+    }
+    Ok(clean)
+}
+
+/// Validates a `WorkflowSpec` and computes a deterministic Kahn topological execution order
+/// (indices into `spec.stages`). Rejects empty DAGs, duplicate stage IDs, unknown dependencies,
+/// invalid `on_fail_stage` targets, missing stage payloads, and dependency cycles.
+pub fn validate_and_order_workflow(spec: &WorkflowSpec) -> Result<Vec<usize>> {
+    let _ = sanitize_workflow_slug(&spec.slug)?;
+    if spec.name.trim().is_empty() {
+        return Err(ZenkoError::Tool("workflow requires a non-empty `name`".into()));
+    }
+    if spec.stages.is_empty() || spec.stages.len() > WORKFLOW_MAX_STAGES {
+        return Err(ZenkoError::Tool(format!(
+            "workflow `{}` must define between 1 and {WORKFLOW_MAX_STAGES} stages",
+            spec.slug
+        )));
+    }
+
+    let mut id_to_idx: HashMap<String, usize> = HashMap::with_capacity(spec.stages.len());
+    for (idx, st) in spec.stages.iter().enumerate() {
+        let sid = st.id.trim().to_ascii_lowercase();
+        if sid.is_empty() {
+            return Err(ZenkoError::Tool(format!(
+                "workflow `{}` stage #{idx} has empty `id`",
+                spec.slug
+            )));
+        }
+        if id_to_idx.insert(sid.clone(), idx).is_some() {
+            return Err(ZenkoError::Tool(format!(
+                "workflow `{}` has duplicate stage id `{sid}`",
+                spec.slug
+            )));
+        }
+        match st.kind {
+            WorkflowStageKind::Deterministic | WorkflowStageKind::VerifyGate => {
+                if st.command.is_empty() || st.command[0].trim().is_empty() {
+                    return Err(ZenkoError::Tool(format!(
+                        "workflow `{}` stage `{}` ({}) requires a non-empty argv `command`",
+                        spec.slug,
+                        st.id,
+                        st.kind.as_str()
+                    )));
+                }
+            }
+            WorkflowStageKind::ParallelFanOut => {
+                if st.parallel_commands.is_empty()
+                    || st
+                        .parallel_commands
+                        .iter()
+                        .any(|c| c.is_empty() || c[0].trim().is_empty())
+                {
+                    return Err(ZenkoError::Tool(format!(
+                        "workflow `{}` stage `{}` (parallel_fan_out) requires non-empty `parallel_commands` argv entries",
+                        spec.slug, st.id
+                    )));
+                }
+            }
+            WorkflowStageKind::AgentLoop => {
+                let has_prompt = st
+                    .prompt
+                    .as_deref()
+                    .is_some_and(|p| !p.trim().is_empty());
+                if !has_prompt && st.title.trim().is_empty() {
+                    return Err(ZenkoError::Tool(format!(
+                        "workflow `{}` stage `{}` (agent_loop) requires a prompt or title",
+                        spec.slug, st.id
+                    )));
+                }
+            }
+        }
+    }
+
+    let n = spec.stages.len();
+    let mut in_degree = vec![0usize; n];
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+
+    for (idx, st) in spec.stages.iter().enumerate() {
+        let mut seen_deps: BTreeSet<usize> = BTreeSet::new();
+        for dep in &st.depends_on {
+            let dep_key = dep.trim().to_ascii_lowercase();
+            let Some(&dep_idx) = id_to_idx.get(&dep_key) else {
+                return Err(ZenkoError::Tool(format!(
+                    "workflow `{}` stage `{}` depends on unknown stage `{dep}`",
+                    spec.slug, st.id
+                )));
+            };
+            if dep_idx == idx {
+                return Err(ZenkoError::Tool(format!(
+                    "workflow `{}` stage `{}` cannot depend on itself",
+                    spec.slug, st.id
+                )));
+            }
+            if seen_deps.insert(dep_idx) {
+                adj[dep_idx].push(idx);
+                in_degree[idx] += 1;
+            }
+        }
+        if let Some(ref repair_target) = st.on_fail_stage {
+            let key = repair_target.trim().to_ascii_lowercase();
+            if !key.is_empty() && !id_to_idx.contains_key(&key) {
+                return Err(ZenkoError::Tool(format!(
+                    "workflow `{}` stage `{}` references unknown `on_fail_stage` `{repair_target}`",
+                    spec.slug, st.id
+                )));
+            }
+        }
+    }
+
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    for (idx, &deg) in in_degree.iter().enumerate() {
+        if deg == 0 {
+            queue.push_back(idx);
+        }
+    }
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    while let Some(u) = queue.pop_front() {
+        order.push(u);
+        for &v in &adj[u] {
+            in_degree[v] = in_degree[v].saturating_sub(1);
+            if in_degree[v] == 0 {
+                queue.push_back(v);
+            }
+        }
+    }
+    if order.len() != n {
+        return Err(ZenkoError::Tool(format!(
+            "workflow `{}` stage dependency graph contains a cycle",
+            spec.slug
+        )));
+    }
+    Ok(order)
+}
+
+/// Compiled-in native Zenko starter workflows (0ms startup, overridable in `~/.zenko/workflows/`
+/// or `<workspace>/.zenko/workflows/`).
+pub fn builtin_workflows() -> Vec<WorkflowSpec> {
+    vec![
+        WorkflowSpec {
+            slug: "bugfix-verify-loop".into(),
+            stable_id: Some("ctx_wf_bugfix01".into()),
+            name: "Bugfix & Verify-Until-Green Loop".into(),
+            description: "Deterministic git recon fan-out -> focused root-cause fix loop -> deterministic verification gate with bounded auto-repair retries.".into(),
+            triggers: vec![
+                "fix bug".into(),
+                "bugfix".into(),
+                "failing test".into(),
+                "regression".into(),
+                "broken build".into(),
+                "debug and fix".into(),
+            ],
+            status: WorkflowStatus::Active,
+            source: WorkflowSource::Builtin,
+            author: SkillAuthor::Builtin,
+            stages: vec![
+                WorkflowStage {
+                    id: "recon".into(),
+                    title: "Git Status & Diff Fan-Out".into(),
+                    kind: WorkflowStageKind::ParallelFanOut,
+                    depends_on: Vec::new(),
+                    command: Vec::new(),
+                    parallel_commands: vec![
+                        vec!["git".into(), "status".into(), "--short".into()],
+                        vec!["git".into(), "diff".into(), "--stat".into()],
+                    ],
+                    prompt: None,
+                    skill_slug: None,
+                    allowed_tools: Vec::new(),
+                    max_iterations: None,
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+                WorkflowStage {
+                    id: "fix".into(),
+                    title: "Diagnose & Apply Minimal Fix".into(),
+                    kind: WorkflowStageKind::AgentLoop,
+                    depends_on: vec!["recon".into()],
+                    command: Vec::new(),
+                    parallel_commands: Vec::new(),
+                    prompt: Some("Inspect the failing symptom and repository state from upstream stages, identify root cause without speculative changes, apply the smallest clean fix, and run targeted project tests.".into()),
+                    skill_slug: None,
+                    allowed_tools: vec![
+                        "read_file".into(),
+                        "code_search".into(),
+                        "hash_edit".into(),
+                        "apply_patch".into(),
+                        "shell_exec".into(),
+                    ],
+                    max_iterations: Some(10),
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+                WorkflowStage {
+                    id: "verify".into(),
+                    title: "Whitespace & Diff Integrity Gate".into(),
+                    kind: WorkflowStageKind::VerifyGate,
+                    depends_on: vec!["fix".into()],
+                    command: vec!["git".into(), "diff".into(), "--check".into()],
+                    parallel_commands: Vec::new(),
+                    prompt: None,
+                    skill_slug: None,
+                    allowed_tools: Vec::new(),
+                    max_iterations: None,
+                    on_fail_stage: Some("fix".into()),
+                    max_retries: 2,
+                },
+            ],
+            updated_at: None,
+        },
+        WorkflowSpec {
+            slug: "code-review-hardening".into(),
+            stable_id: Some("ctx_wf_review01".into()),
+            name: "Diff Review & Security Hardening".into(),
+            description: "Captures current workspace diff deterministically, then runs a focused read-only code & security audit for correctness, edge cases, and bloat.".into(),
+            triggers: vec![
+                "code review".into(),
+                "review diff".into(),
+                "audit changes".into(),
+                "harden code".into(),
+                "pre-ship review".into(),
+            ],
+            status: WorkflowStatus::Active,
+            source: WorkflowSource::Builtin,
+            author: SkillAuthor::Builtin,
+            stages: vec![
+                WorkflowStage {
+                    id: "snapshot".into(),
+                    title: "Capture Git Status & Diff Stat".into(),
+                    kind: WorkflowStageKind::ParallelFanOut,
+                    depends_on: Vec::new(),
+                    command: Vec::new(),
+                    parallel_commands: vec![
+                        vec!["git".into(), "status".into(), "--short".into()],
+                        vec!["git".into(), "diff".into(), "--stat".into()],
+                    ],
+                    prompt: None,
+                    skill_slug: None,
+                    allowed_tools: Vec::new(),
+                    max_iterations: None,
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+                WorkflowStage {
+                    id: "review".into(),
+                    title: "Focused Correctness & Security Audit".into(),
+                    kind: WorkflowStageKind::AgentLoop,
+                    depends_on: vec!["snapshot".into()],
+                    command: Vec::new(),
+                    parallel_commands: Vec::new(),
+                    prompt: Some("Audit the modified files for logic bugs, panics/unwraps, secret leaks, race conditions, and unnecessary complexity. Report concrete file:line findings and prioritized fixes.".into()),
+                    skill_slug: Some("minimal-review".into()),
+                    allowed_tools: vec![
+                        "read_file".into(),
+                        "code_search".into(),
+                        "git_tool".into(),
+                    ],
+                    max_iterations: Some(6),
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+            ],
+            updated_at: None,
+        },
+        WorkflowSpec {
+            slug: "research-synthesize-vault".into(),
+            stable_id: Some("ctx_wf_resrch01".into()),
+            name: "Deep Research & Vault Synthesis".into(),
+            description: "Two-stage grounded research pipeline: scoped evidence gathering followed by structured Research Vault dossier synthesis & cross-store linking.".into(),
+            triggers: vec![
+                "deep research".into(),
+                "research and save".into(),
+                "investigate topic".into(),
+                "compare frameworks".into(),
+                "build dossier".into(),
+            ],
+            status: WorkflowStatus::Active,
+            source: WorkflowSource::Builtin,
+            author: SkillAuthor::Builtin,
+            stages: vec![
+                WorkflowStage {
+                    id: "gather".into(),
+                    title: "Gather Grounded Primary Sources".into(),
+                    kind: WorkflowStageKind::AgentLoop,
+                    depends_on: Vec::new(),
+                    command: Vec::new(),
+                    parallel_commands: Vec::new(),
+                    prompt: Some("Research the requested topic across authoritative primary sources (docs, papers, repositories) and extract concrete verified claims with source URLs.".into()),
+                    skill_slug: None,
+                    allowed_tools: vec![
+                        "zsearch".into(),
+                        "zcrawl".into(),
+                        "web_fetch".into(),
+                        "research_vault".into(),
+                    ],
+                    max_iterations: Some(8),
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+                WorkflowStage {
+                    id: "synthesize".into(),
+                    title: "Persist Structured Dossier & Links".into(),
+                    kind: WorkflowStageKind::AgentLoop,
+                    depends_on: vec!["gather".into()],
+                    command: Vec::new(),
+                    parallel_commands: Vec::new(),
+                    prompt: Some("Synthesize the gathered findings into a durable Research Vault topic dossier with explicit claims and source URLs, then link it to relevant project context if applicable.".into()),
+                    skill_slug: None,
+                    allowed_tools: vec!["research_vault".into(), "memory_tool".into()],
+                    max_iterations: Some(4),
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+            ],
+            updated_at: None,
+        },
+        WorkflowSpec {
+            slug: "release-preflight-ship".into(),
+            stable_id: Some("ctx_wf_ship0001".into()),
+            name: "Release Preflight & Hygiene Gate".into(),
+            description: "Parallel git status + recent commit log check followed by a deterministic diff hygiene gate before version bump & release tagging.".into(),
+            triggers: vec![
+                "release preflight".into(),
+                "prepare release".into(),
+                "pre-release check".into(),
+                "ship checklist".into(),
+            ],
+            status: WorkflowStatus::Active,
+            source: WorkflowSource::Builtin,
+            author: SkillAuthor::Builtin,
+            stages: vec![
+                WorkflowStage {
+                    id: "git_preflight".into(),
+                    title: "Git Status & Recent Commits Fan-Out".into(),
+                    kind: WorkflowStageKind::ParallelFanOut,
+                    depends_on: Vec::new(),
+                    command: Vec::new(),
+                    parallel_commands: vec![
+                        vec!["git".into(), "status".into(), "--short".into()],
+                        vec!["git".into(), "log".into(), "-n".into(), "5".into(), "--oneline".into()],
+                    ],
+                    prompt: None,
+                    skill_slug: None,
+                    allowed_tools: Vec::new(),
+                    max_iterations: None,
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+                WorkflowStage {
+                    id: "hygiene_gate".into(),
+                    title: "Diff Conflict & Whitespace Gate".into(),
+                    kind: WorkflowStageKind::VerifyGate,
+                    depends_on: vec!["git_preflight".into()],
+                    command: vec!["git".into(), "diff".into(), "--check".into()],
+                    parallel_commands: Vec::new(),
+                    prompt: None,
+                    skill_slug: None,
+                    allowed_tools: Vec::new(),
+                    max_iterations: None,
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+            ],
+            updated_at: None,
+        },
+    ]
+}
+
+pub fn global_workflows_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(WORKFLOWS_DIR_NAME)
+}
+
+pub fn workspace_workflows_dir(workspace_dir: &Path) -> PathBuf {
+    workspace_dir.join(".zenko").join(WORKFLOWS_DIR_NAME)
+}
+
+fn load_workflows_from_dir(dir: &Path, source: WorkflowSource) -> Vec<WorkflowSpec> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Ok(mut spec) = serde_json::from_str::<WorkflowSpec>(&raw) {
+            spec.source = source;
+            if let Ok(clean_slug) = sanitize_workflow_slug(&spec.slug) {
+                spec.slug = clean_slug;
+                if validate_and_order_workflow(&spec).is_ok() {
+                    out.push(spec);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Lists all workflows merged with precedence: Workspace > Global > Builtin, sorted by slug.
+pub fn list_workflows(data_dir: &Path, workspace_dir: &Path) -> Vec<WorkflowSpec> {
+    let mut by_slug: BTreeMap<String, WorkflowSpec> = BTreeMap::new();
+    for wf in builtin_workflows() {
+        by_slug.insert(wf.slug.clone(), wf);
+    }
+    for wf in load_workflows_from_dir(&global_workflows_dir(data_dir), WorkflowSource::Global) {
+        by_slug.insert(wf.slug.clone(), wf);
+    }
+    for wf in load_workflows_from_dir(
+        &workspace_workflows_dir(workspace_dir),
+        WorkflowSource::Workspace,
+    ) {
+        by_slug.insert(wf.slug.clone(), wf);
+    }
+    by_slug.into_values().collect()
+}
+
+pub fn get_workflow(data_dir: &Path, workspace_dir: &Path, raw_slug: &str) -> Option<WorkflowSpec> {
+    let slug = sanitize_workflow_slug(raw_slug).ok()?;
+    list_workflows(data_dir, workspace_dir)
+        .into_iter()
+        .find(|w| w.slug == slug)
+}
+
+/// Validates, sanitizes secrets, mints/preserves a git-portable `stable_id`, and atomically
+/// persists a workflow JSON file in Global (`<data_dir>/workflows/`) or Workspace (`.zenko/workflows/`).
+pub fn save_workflow(
+    data_dir: &Path,
+    workspace_dir: &Path,
+    mut spec: WorkflowSpec,
+    workspace_scope: bool,
+    known_secrets: &[String],
+) -> Result<WorkflowSpec> {
+    spec.slug = sanitize_workflow_slug(&spec.slug)?;
+    spec.name = compact_preview(
+        &sanitize_memory_text_with_secrets(spec.name.trim(), known_secrets),
+        96,
+    );
+    spec.description = compact_preview(
+        &sanitize_memory_text_with_secrets(spec.description.trim(), known_secrets),
+        320,
+    );
+    for st in &mut spec.stages {
+        st.title = compact_preview(
+            &sanitize_memory_text_with_secrets(st.title.trim(), known_secrets),
+            96,
+        );
+        if let Some(ref p) = st.prompt {
+            st.prompt = Some(sanitize_memory_text_with_secrets(p.trim(), known_secrets));
+        }
+        st.max_retries = st.max_retries.min(WORKFLOW_MAX_STAGE_RETRIES);
+    }
+    let _ = validate_and_order_workflow(&spec)?;
+
+    let (dir, src) = match workspace_scope {
+        true => (workspace_workflows_dir(workspace_dir), WorkflowSource::Workspace),
+        false => (global_workflows_dir(data_dir), WorkflowSource::Global),
+    };
+    let target = dir.join(format!("{}.json", spec.slug));
+    let preserved_sid = std::fs::read_to_string(&target)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<WorkflowSpec>(&raw).ok())
+        .and_then(|old| old.stable_id)
+        .filter(|s| !s.trim().is_empty());
+    spec.stable_id = spec
+        .stable_id
+        .filter(|s| !s.trim().is_empty())
+        .or(preserved_sid)
+        .or_else(|| Some(new_stable_context_id()));
+    spec.source = src;
+    spec.updated_at = Some(Utc::now().to_rfc3339());
+
+    std::fs::create_dir_all(&dir)?;
+    let bytes = serde_json::to_vec_pretty(&spec)
+        .map_err(|e| ZenkoError::Tool(format!("failed to serialize workflow: {e}")))?;
+    write_owner_only_atomic(&target, &bytes)?;
+    Ok(spec)
+}
+
+/// Activates a `Draft` workflow into `Active` status in its stored directory.
+pub fn approve_workflow(
+    data_dir: &Path,
+    workspace_dir: &Path,
+    raw_slug: &str,
+) -> Result<WorkflowSpec> {
+    let slug = sanitize_workflow_slug(raw_slug)?;
+    let ws_path = workspace_workflows_dir(workspace_dir).join(format!("{slug}.json"));
+    let gl_path = global_workflows_dir(data_dir).join(format!("{slug}.json"));
+    let (target, src) = match (ws_path.is_file(), gl_path.is_file()) {
+        (true, _) => (ws_path, WorkflowSource::Workspace),
+        (false, true) => (gl_path, WorkflowSource::Global),
+        (false, false) => {
+            return Err(ZenkoError::NotFound(format!(
+                "workflow `{slug}` not found on disk"
+            )));
+        }
+    };
+    let raw = std::fs::read_to_string(&target)?;
+    let mut spec: WorkflowSpec = serde_json::from_str(&raw)
+        .map_err(|e| ZenkoError::Tool(format!("corrupt workflow `{slug}`: {e}")))?;
+    spec.status = WorkflowStatus::Active;
+    spec.source = src;
+    spec.updated_at = Some(Utc::now().to_rfc3339());
+    let bytes = serde_json::to_vec_pretty(&spec)
+        .map_err(|e| ZenkoError::Tool(format!("failed to serialize workflow: {e}")))?;
+    write_owner_only_atomic(&target, &bytes)?;
+    Ok(spec)
+}
+
+/// Removes a custom workflow JSON file from Workspace or Global directory (built-ins cannot be deleted).
+pub fn delete_workflow(data_dir: &Path, workspace_dir: &Path, raw_slug: &str) -> Result<bool> {
+    let slug = sanitize_workflow_slug(raw_slug)?;
+    let ws_path = workspace_workflows_dir(workspace_dir).join(format!("{slug}.json"));
+    if ws_path.is_file() {
+        std::fs::remove_file(&ws_path)?;
+        return Ok(true);
+    }
+    let gl_path = global_workflows_dir(data_dir).join(format!("{slug}.json"));
+    if gl_path.is_file() {
+        std::fs::remove_file(&gl_path)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Renders a workflow into crisp structured Markdown for unified `zenko://workflows/<slug>` L0/L1/L2 viewing.
+pub fn render_workflow_markdown(
+    spec: &WorkflowSpec,
+    telemetry: Option<&WorkflowTelemetry>,
+) -> String {
+    let mut out = format!(
+        "# {} (`{}`)\n\n{}\n\n- **Source:** {} | **Status:** {} | **Stages:** {}\n",
+        spec.name,
+        spec.slug,
+        spec.description,
+        spec.source.as_str(),
+        spec.status.as_str(),
+        spec.stages.len()
+    );
+    if let Some(ref sid) = spec.stable_id {
+        out.push_str(&format!("- **Stable ID:** `{sid}`\n"));
+    }
+    if !spec.triggers.is_empty() {
+        out.push_str(&format!("- **Triggers:** {}\n", spec.triggers.join(", ")));
+    }
+    if let Some(tel) = telemetry
+        && tel.total_runs > 0
+    {
+        out.push_str(&format!(
+            "- **Telemetry:** {} runs, {:.0}% pass rate, {} total retries, avg {}ms\n",
+            tel.total_runs,
+            tel.pass_rate * 100.0,
+            tel.total_retries,
+            tel.avg_duration_ms
+        ));
+    }
+    out.push_str("\n## Stage DAG\n");
+    let order = validate_and_order_workflow(spec)
+        .unwrap_or_else(|_| (0..spec.stages.len()).collect());
+    for (step_num, idx) in order.into_iter().enumerate() {
+        let st = &spec.stages[idx];
+        let deps = match st.depends_on.is_empty() {
+            true => "root".to_string(),
+            false => format!("after {}", st.depends_on.join(", ")),
+        };
+        out.push_str(&format!(
+            "{}. **{}** (`{}` · `{}` · {deps})\n",
+            step_num + 1,
+            st.title,
+            st.id,
+            st.kind.as_str()
+        ));
+        match st.kind {
+            WorkflowStageKind::Deterministic | WorkflowStageKind::VerifyGate => {
+                out.push_str(&format!("   - Command: `{}`\n", st.command.join(" ")));
+                if let Some(ref repair) = st.on_fail_stage {
+                    out.push_str(&format!(
+                        "   - On Failure: route back to `{repair}` (max {} retries)\n",
+                        st.max_retries
+                    ));
+                }
+            }
+            WorkflowStageKind::ParallelFanOut => {
+                for cmd in &st.parallel_commands {
+                    out.push_str(&format!("   - Parallel: `{}`\n", cmd.join(" ")));
+                }
+            }
+            WorkflowStageKind::AgentLoop => {
+                if let Some(ref sk) = st.skill_slug {
+                    out.push_str(&format!("   - Skill: `zenko://skills/{sk}`\n"));
+                }
+                if !st.allowed_tools.is_empty() {
+                    out.push_str(&format!("   - Scoped Tools: {}\n", st.allowed_tools.join(", ")));
+                }
+                if let Some(ref p) = st.prompt {
+                    out.push_str(&format!("   - Goal: {}\n", compact_preview(p, 220)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Zero-LLM deterministic workflow matcher for Turn-0 automatic orchestrator recommendations.
+/// Combines trigger phrase matches, token overlap, and observed pass-rate reliability.
+pub fn match_relevant_workflows(
+    data_dir: &Path,
+    workspace_dir: &Path,
+    prompt: &str,
+    telemetry: &HashMap<String, WorkflowTelemetry>,
+    limit: usize,
+) -> Vec<(WorkflowSpec, f64)> {
+    let lower_prompt = prompt.trim().to_ascii_lowercase();
+    if lower_prompt.len() < 8 || limit == 0 {
+        return Vec::new();
+    }
+    let q_terms: BTreeSet<String> = filter_query_terms(prompt).into_iter().collect();
+    let mut scored: Vec<(WorkflowSpec, f64)> = Vec::new();
+
+    for wf in list_workflows(data_dir, workspace_dir) {
+        if wf.status != WorkflowStatus::Active {
+            continue;
+        }
+        let trigger_hit = wf
+            .triggers
+            .iter()
+            .any(|t| !t.trim().is_empty() && lower_prompt.contains(&t.trim().to_ascii_lowercase()));
+        let hay = format!(
+            "{} {} {} {}",
+            wf.slug,
+            wf.name,
+            wf.description,
+            wf.triggers.join(" ")
+        );
+        let wf_terms: BTreeSet<String> = filter_query_terms(&hay).into_iter().collect();
+        let overlap = match q_terms.is_empty() || wf_terms.is_empty() {
+            true => 0.0,
+            false => {
+                let hits = q_terms.intersection(&wf_terms).count() as f64;
+                hits / (q_terms.len().min(6) as f64)
+            }
+        };
+        let mut score = match trigger_hit {
+            true => 0.58 + 0.35 * overlap,
+            false => 0.72 * overlap,
+        };
+        if let Some(tel) = telemetry.get(&wf.slug)
+            && tel.total_runs >= 2
+        {
+            let reliability = (0.75 + 0.45 * tel.pass_rate).clamp(0.60, 1.20);
+            score *= reliability;
+        }
+        if score >= 0.45 {
+            scored.push((wf, score));
+        }
+    }
+
+    scored.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| a.0.slug.cmp(&b.0.slug))
+    });
+    scored.truncate(limit);
+    scored
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workflow_dag_validator_orders_acyclic_dags_and_rejects_cycles() {
+        for wf in builtin_workflows() {
+            let order = validate_and_order_workflow(&wf).expect("builtin workflow valid");
+            assert_eq!(order.len(), wf.stages.len());
+        }
+
+        let cyclic = WorkflowSpec {
+            slug: "bad-cycle".into(),
+            stable_id: None,
+            name: "Cyclic".into(),
+            description: "Should fail".into(),
+            triggers: Vec::new(),
+            status: WorkflowStatus::Active,
+            source: WorkflowSource::Workspace,
+            author: SkillAuthor::User,
+            stages: vec![
+                WorkflowStage {
+                    id: "a".into(),
+                    title: "A".into(),
+                    kind: WorkflowStageKind::Deterministic,
+                    depends_on: vec!["b".into()],
+                    command: vec!["git".into(), "status".into()],
+                    parallel_commands: Vec::new(),
+                    prompt: None,
+                    skill_slug: None,
+                    allowed_tools: Vec::new(),
+                    max_iterations: None,
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+                WorkflowStage {
+                    id: "b".into(),
+                    title: "B".into(),
+                    kind: WorkflowStageKind::Deterministic,
+                    depends_on: vec!["a".into()],
+                    command: vec!["git".into(), "status".into()],
+                    parallel_commands: Vec::new(),
+                    prompt: None,
+                    skill_slug: None,
+                    allowed_tools: Vec::new(),
+                    max_iterations: None,
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+            ],
+            updated_at: None,
+        };
+        assert!(validate_and_order_workflow(&cyclic).is_err());
+    }
+
+    #[test]
+    fn workflow_storage_roundtrips_precedence_approval_and_matching() {
+        let root = std::env::temp_dir().join(format!("zenko_wf_store_{}", zenko_core::new_id()));
+        let data_dir = root.join("data");
+        let ws_dir = root.join("ws");
+        std::fs::create_dir_all(&data_dir).expect("mkdir data");
+        std::fs::create_dir_all(&ws_dir).expect("mkdir ws");
+
+        let draft = WorkflowSpec {
+            slug: "Custom Lint Gate".into(),
+            stable_id: None,
+            name: "Custom Lint Gate".into(),
+            description: "Runs clippy and verifies clean workspace diff.".into(),
+            triggers: vec!["clippy lint".into(), "lint gate".into()],
+            status: WorkflowStatus::Draft,
+            source: WorkflowSource::Workspace,
+            author: SkillAuthor::Dream,
+            stages: vec![WorkflowStage {
+                id: "check".into(),
+                title: "Check".into(),
+                kind: WorkflowStageKind::Deterministic,
+                depends_on: Vec::new(),
+                command: vec!["git".into(), "status".into(), "--short".into()],
+                parallel_commands: Vec::new(),
+                prompt: None,
+                skill_slug: None,
+                allowed_tools: Vec::new(),
+                max_iterations: None,
+                on_fail_stage: None,
+                max_retries: 0,
+            }],
+            updated_at: None,
+        };
+
+        let saved = save_workflow(&data_dir, &ws_dir, draft, true, &[]).expect("save draft");
+        assert_eq!(saved.slug, "custom-lint-gate");
+        assert!(saved.stable_id.as_deref().is_some_and(|s| s.starts_with("ctx_")));
+        // Draft workflows are NOT recommended until approved
+        let pre = match_relevant_workflows(
+            &data_dir,
+            &ws_dir,
+            "Please run clippy lint gate on this repo",
+            &HashMap::new(),
+            3,
+        );
+        assert!(pre.iter().all(|(w, _)| w.slug != "custom-lint-gate"));
+
+        let approved = approve_workflow(&data_dir, &ws_dir, "custom-lint-gate").expect("approve");
+        assert_eq!(approved.status, WorkflowStatus::Active);
+        assert_eq!(approved.stable_id, saved.stable_id);
+
+        let post = match_relevant_workflows(
+            &data_dir,
+            &ws_dir,
+            "Please run clippy lint gate on this repo",
+            &HashMap::new(),
+            3,
+        );
+        assert!(post.iter().any(|(w, _)| w.slug == "custom-lint-gate"));
+        assert!(delete_workflow(&data_dir, &ws_dir, "custom-lint-gate").expect("delete"));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

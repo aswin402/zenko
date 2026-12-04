@@ -22,6 +22,9 @@ use crate::research_dossier::render_topic_dossier_markdown;
 use crate::snapshot::{SnapshotManager, estimate_tokens};
 use crate::sqlite::SqliteStore;
 use crate::turboquant::TurboQuantCodec;
+use crate::workflows::{
+    get_workflow, list_workflows, render_workflow_markdown,
+};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::time::Instant;
@@ -69,13 +72,28 @@ const ROOT_INTENT_SIGNALS: &[(ContextRoot, &[&str])] = &[
             "skill",
             "playbook",
             "procedure",
-            "workflow",
             "checklist",
             "guide",
             "template",
             "recipe",
             "design",
             "browser",
+        ],
+    ),
+    (
+        ContextRoot::Workflows,
+        &[
+            "workflow",
+            "pipeline",
+            "dag",
+            "stage",
+            "verify",
+            "bugfix",
+            "review",
+            "release",
+            "preflight",
+            "ship",
+            "automate",
         ],
     ),
     (
@@ -204,6 +222,10 @@ fn skill_uri(slug: &str, subfile: Option<&str>) -> String {
         Some(sub) => format_context_uri(Some(ContextRoot::Skills), &format!("{slug}/{sub}")),
         None => format_context_uri(Some(ContextRoot::Skills), slug),
     }
+}
+
+fn workflow_uri(slug: &str) -> String {
+    format_context_uri(Some(ContextRoot::Workflows), slug)
 }
 
 fn brain_uri(scope: BrainScope, page_id: &str) -> String {
@@ -370,6 +392,19 @@ fn count_root_entries(
             };
             (skills.len(), preview)
         }
+        ContextRoot::Workflows => {
+            let data_dir = snapshots.data_dir();
+            let wfs: Vec<_> = list_workflows(&data_dir, &ws)
+                .into_iter()
+                .filter(|w| w.status == zenko_core::WorkflowStatus::Active)
+                .collect();
+            let sample: Vec<&str> = wfs.iter().take(5).map(|w| w.slug.as_str()).collect();
+            let preview = match sample.is_empty() {
+                true => root.description().to_string(),
+                false => format!("{} — {}", root.description(), sample.join(", ")),
+            };
+            (wfs.len(), preview)
+        }
         ContextRoot::Brain => match has_project_brain(&ws) {
             true => {
                 let pages = list_brain_pages_scoped(&ws, &hub, BrainScope::Workspace, None, None);
@@ -490,6 +525,26 @@ pub fn sync_frontmatter_stable_ids(
     synced
 }
 
+fn sync_workflow_stable_ids(
+    store: &SqliteStore,
+    data_dir: &std::path::Path,
+    ws: &std::path::Path,
+) -> usize {
+    let mut synced = 0usize;
+    for wf in list_workflows(data_dir, ws) {
+        let uri = workflow_uri(&wf.slug);
+        if sync_frontmatter_stable_id(
+            store,
+            wf.stable_id.as_deref(),
+            &uri,
+            "Synced from Workflow stable_id",
+        ) {
+            synced += 1;
+        }
+    }
+    synced
+}
+
 /// Resolves any `zenko://` URI (root, store directory, leaf item, `zenko://id/<stable_id>`,
 /// or renamed/superseded alias) at the requested L0/L1/L2 tier.
 pub fn resolve_context_uri(
@@ -501,13 +556,18 @@ pub fn resolve_context_uri(
 ) -> Result<ContextNodeView> {
     let ws = snapshots.workspace_dir();
     let hub = snapshots.hub_dir();
+    let data_dir = snapshots.data_dir();
     let mut resolved_raw = store
         .resolve_context_alias(raw_uri)
         .unwrap_or_else(|_| raw_uri.trim().to_string());
-    if is_unresolved_stable_id(&resolved_raw) && sync_frontmatter_stable_ids(store, &ws, &hub) > 0 {
-        resolved_raw = store
-            .resolve_context_alias(raw_uri)
-            .unwrap_or(resolved_raw);
+    if is_unresolved_stable_id(&resolved_raw) {
+        let synced = sync_frontmatter_stable_ids(store, &ws, &hub)
+            + sync_workflow_stable_ids(store, &data_dir, &ws);
+        if synced > 0 {
+            resolved_raw = store
+                .resolve_context_alias(raw_uri)
+                .unwrap_or(resolved_raw);
+        }
     }
     if is_unresolved_stable_id(&resolved_raw) {
         return Err(ZenkoError::NotFound(format!(
@@ -546,6 +606,9 @@ pub fn resolve_context_uri(
         }
         Some(ContextRoot::Memories) => resolve_memories_node(store, snapshots, &subpath, tier),
         Some(ContextRoot::Skills) => resolve_skills_node(store, snapshots, skills_cfg, &subpath, tier),
+        Some(ContextRoot::Workflows) => {
+            resolve_workflows_node(store, &data_dir, &ws, &subpath, tier)
+        }
         Some(ContextRoot::Brain) => {
             resolve_brain_or_wiki_node(store, &ws, &hub, BrainScope::Workspace, &subpath, tier)
         }
@@ -805,6 +868,81 @@ fn resolve_skills_node(
             ))
         }
     }
+}
+
+fn resolve_workflows_node(
+    store: &SqliteStore,
+    data_dir: &std::path::Path,
+    ws: &std::path::Path,
+    subpath: &str,
+    tier: ContextTier,
+) -> Result<ContextNodeView> {
+    let tel_map = store.workflow_telemetry_map().unwrap_or_default();
+    if subpath.is_empty() {
+        let workflows = list_workflows(data_dir, ws);
+        let mut children = Vec::with_capacity(workflows.len());
+        let mut raw = String::from("# Declarative DAG Workflows (`zenko://workflows/`)\n\n");
+        for wf in workflows {
+            let uri = workflow_uri(&wf.slug);
+            let _ = sync_frontmatter_stable_id(
+                store,
+                wf.stable_id.as_deref(),
+                &uri,
+                "Synced from Workflow stable_id",
+            );
+            let tel_note = tel_map
+                .get(&wf.slug)
+                .filter(|t| t.total_runs > 0)
+                .map(|t| format!(" · {:.0}% pass ({} runs)", t.pass_rate * 100.0, t.total_runs))
+                .unwrap_or_default();
+            children.push(ContextChildEntry {
+                uri: uri.clone(),
+                title: format!("{} [{}|{} stages]", wf.name, wf.status.as_str(), wf.stages.len()),
+                is_dir: false,
+                summary_l0: synthesize_l0_abstract(&wf.name, &wf.description, wf.stages.len()),
+            });
+            raw.push_str(&format!(
+                "- `{uri}` [{}|{} stages{tel_note}]: {}\n",
+                wf.source.as_str(),
+                wf.stages.len(),
+                compact_preview(&wf.description, 110)
+            ));
+        }
+        return Ok(build_node_view(
+            store,
+            format_context_uri(Some(ContextRoot::Workflows), ""),
+            "Declarative Workflows".to_string(),
+            Some(ContextRoot::Workflows),
+            true,
+            tier,
+            &raw,
+            children,
+        ));
+    }
+
+    let Some(wf) = get_workflow(data_dir, ws, subpath) else {
+        return Err(ZenkoError::NotFound(format!(
+            "workflow `{subpath}` not found under zenko://workflows/"
+        )));
+    };
+    let uri = workflow_uri(&wf.slug);
+    let _ = sync_frontmatter_stable_id(
+        store,
+        wf.stable_id.as_deref(),
+        &uri,
+        "Synced from Workflow stable_id",
+    );
+    let raw = render_workflow_markdown(&wf, tel_map.get(&wf.slug));
+    Ok(build_node_view(
+        store,
+        uri,
+        wf.name,
+        Some(ContextRoot::Workflows),
+        false,
+        tier,
+        &raw,
+        Vec::new(),
+    ))
 }
 
 fn resolve_brain_or_wiki_node(
@@ -1449,6 +1587,42 @@ pub fn hierarchical_retrieve(
                     }
                 }
             }
+            ContextRoot::Workflows => {
+                let data_dir = snapshots.data_dir();
+                let workflows = list_workflows(&data_dir, &ws);
+                for wf in workflows
+                    .into_iter()
+                    .filter(|w| w.status == zenko_core::WorkflowStatus::Active)
+                {
+                    if !scope.subpath.is_empty()
+                        && !wf.slug.eq_ignore_ascii_case(scope.subpath.trim())
+                    {
+                        continue;
+                    }
+                    let haystack = format!(
+                        "{} {} {} {}",
+                        wf.slug,
+                        wf.name,
+                        wf.description,
+                        wf.triggers.join(" ")
+                    );
+                    let sim = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &haystack);
+                    if sim >= 0.14 {
+                        children_scored += 1;
+                        insert_or_merge_hit(
+                            &mut candidates,
+                            workflow_uri(&wf.slug),
+                            wf.name.clone(),
+                            ContextRoot::Workflows,
+                            sim,
+                            scope.propagated_score,
+                            alpha,
+                            synthesize_l0_abstract(&wf.name, &wf.description, wf.stages.len()),
+                            format!("workflows:hybrid({} stages)", wf.stages.len()),
+                        );
+                    }
+                }
+            }
             ContextRoot::Brain | ContextRoot::Wiki => {
                 let bscope = match scope.root {
                     ContextRoot::Brain => BrainScope::Workspace,
@@ -1923,6 +2097,39 @@ pub fn build_context_manifest(
                         ),
                         summary_l0: summary,
                         base_value: 1.05,
+                    });
+                }
+            }
+            ContextRoot::Workflows => {
+                let data_dir = snapshots.data_dir();
+                let tel_map = store.workflow_telemetry_map().unwrap_or_default();
+                for wf in list_workflows(&data_dir, &ws)
+                    .into_iter()
+                    .filter(|w| w.status == zenko_core::WorkflowStatus::Active)
+                {
+                    if !sub_lower.is_empty() && !wf.slug.to_ascii_lowercase().starts_with(&sub_lower)
+                    {
+                        continue;
+                    }
+                    let summary = synthesize_l0_abstract(&wf.name, &wf.description, wf.stages.len());
+                    let rel_boost = tel_map
+                        .get(&wf.slug)
+                        .filter(|t| t.total_runs >= 2)
+                        .map(|t| (0.85 + 0.40 * t.pass_rate).clamp(0.75, 1.25))
+                        .unwrap_or(1.0);
+                    raw_candidates.push(RawManifestCandidate {
+                        uri: workflow_uri(&wf.slug),
+                        root: ContextRoot::Workflows,
+                        title: format!("{} [{} stages]", wf.name, wf.stages.len()),
+                        focus_haystack: format!(
+                            "{} {} {} {}",
+                            wf.slug,
+                            wf.name,
+                            summary,
+                            wf.triggers.join(" ")
+                        ),
+                        summary_l0: summary,
+                        base_value: (1.15 * rel_boost).clamp(0.6, 2.0),
                     });
                 }
             }

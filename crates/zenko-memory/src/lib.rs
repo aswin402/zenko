@@ -10,6 +10,7 @@ pub mod skill_lint;
 pub mod snapshot;
 pub mod sqlite;
 pub mod turboquant;
+pub mod workflows;
 
 pub use algorithms::{
     FtsQueryPlan, build_fts5_queries, build_fts5_query_plan, compute_simhash64,
@@ -33,4 +34,9 @@ pub use snapshot::{SkillDoc, SnapshotManager, WorkspaceSnapshot, estimate_tokens
 pub use sqlite::{SqliteDashboardMetrics, SqliteStore};
 pub use turboquant::{
     PreparedTurboQuery, TurboQuantCodec, TurboQuantVector, fwht_inplace, normalize_turboquant_dim,
+};
+pub use workflows::{
+    approve_workflow, builtin_workflows, delete_workflow, get_workflow, list_workflows,
+    match_relevant_workflows, render_workflow_markdown, sanitize_workflow_slug, save_workflow,
+    validate_and_order_workflow,
 };

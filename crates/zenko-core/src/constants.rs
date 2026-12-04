@@ -1878,6 +1878,13 @@ pub const MCP_MAX_DESCRIPTION_CHARS: usize = 400;
 // Declarative Event Triggers & Scrubbed Trajectory Export (`zenko export`)
 pub const TOOL_SKILL_MANAGE: &str = "skill_manage";
 pub const TOOL_GOAL_LOOP: &str = "goal_loop";
+pub const TOOL_WORKFLOW: &str = "workflow_tool";
+pub const WORKFLOWS_DIR_NAME: &str = "workflows";
+pub const WORKFLOW_MAX_STAGES: usize = 24;
+pub const WORKFLOW_MAX_STAGE_RETRIES: u32 = 4;
+pub const WORKFLOW_STAGE_TIMEOUT_SECS: u64 = 120;
+pub const WORKFLOW_RUN_DEFAULT_LIMIT: usize = 32;
+pub const WORKFLOW_RECON_MAX_MATCHES: usize = 2;
 
 pub const SKILL_HISTORY_DIR_NAME: &str = ".history";
 pub const SKILL_OVERRIDES_FILE_NAME: &str = ".overrides.json";
@@ -2052,6 +2059,7 @@ pub const MEMORY_INJECTION_BLOCKED_TAGS: &[&str] = &[
     "orchestrator_plan",
     "orchestrator_hint",
     "adaptive_recovery_hint",
+    "recommended_workflows",
     "compacted_checkpoint",
     "compacted_history",
     "original_goal",
@@ -2190,6 +2198,13 @@ pub const IPC_METHOD_GOAL_CREATE: &str = "goal_create";
 pub const IPC_METHOD_GOAL_UPDATE: &str = "goal_update";
 pub const IPC_METHOD_GOAL_RUN_NOW: &str = "goal_run_now";
 pub const IPC_METHOD_GOAL_DELETE: &str = "goal_delete";
+pub const IPC_METHOD_WORKFLOWS_LIST: &str = "workflows_list";
+pub const IPC_METHOD_WORKFLOW_GET: &str = "workflow_get";
+pub const IPC_METHOD_WORKFLOW_SAVE: &str = "workflow_save";
+pub const IPC_METHOD_WORKFLOW_APPROVE: &str = "workflow_approve";
+pub const IPC_METHOD_WORKFLOW_DELETE: &str = "workflow_delete";
+pub const IPC_METHOD_WORKFLOW_RUN: &str = "workflow_run";
+pub const IPC_METHOD_WORKFLOW_RUNS: &str = "workflow_runs";
 pub const IPC_METHOD_TRIGGERS_LIST: &str = "triggers_list";
 pub const IPC_METHOD_EXPORT_SESSION: &str = "export_session";
 
@@ -2666,6 +2681,7 @@ pub const ORCH_STAGE_REWIND: &str = "rewind";
 pub const ORCH_STAGE_MCP: &str = "mcp";
 pub const ORCH_STAGE_SKILL: &str = "skill";
 pub const ORCH_STAGE_GOAL_LOOP: &str = "goal_loop";
+pub const ORCH_STAGE_WORKFLOW: &str = "workflow";
 pub const ORCH_STAGE_TRIGGER: &str = "trigger";
 pub const ORCH_STAGE_CONCISE: &str = "concise";
 pub const ORCH_STAGE_READ_LESS: &str = "read_less";
@@ -2845,6 +2861,7 @@ pub const PLAN_MODE_SCOPED_TOOLS: &[&str] = &[
     TOOL_CODE_REFACTOR,
     TOOL_SKILL_MANAGE,
     TOOL_GOAL_LOOP,
+    TOOL_WORKFLOW,
     TOOL_BATCH_TOOLS,
     TOOL_INVOKE_TOOL,
     TOOL_SCRIPT_BLOCK,
@@ -2890,6 +2907,7 @@ pub const COMPACTION_PROTECTED_TOOLS: &[&str] = &[
     TOOL_SKILL_VIEW,
     TOOL_SKILL_MANAGE,
     TOOL_GOAL_LOOP,
+    TOOL_WORKFLOW,
     TOOL_TOOL_SEARCH,
     TOOL_CONTEXT_INSPECT,
     TOOL_SESSION_SEARCH,

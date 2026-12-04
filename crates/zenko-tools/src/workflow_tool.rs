@@ -1,0 +1,377 @@
+//! Deferred `workflow_tool` — list, inspect, validate, create, approve, delete, inspect history,
+//! and execute declarative multi-stage DAG Workflows (`zenko://workflows/<slug>`).
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+use zenko_core::{
+    ResourceLockKey, Result, RiskLevel, SkillAuthor, TOOL_WORKFLOW, Tool, ToolAvailabilityContext,
+    ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec,
+    WORKFLOW_RUN_DEFAULT_LIMIT, WorkflowAction, WorkflowBridge, WorkflowSource, WorkflowSpec,
+    WorkflowStage, WorkflowStatus, ZenkoError, compact_preview,
+};
+use zenko_memory::{render_workflow_markdown, validate_and_order_workflow};
+
+pub struct WorkflowTool {
+    bridge: Arc<dyn WorkflowBridge>,
+}
+
+impl WorkflowTool {
+    pub fn new(bridge: Arc<dyn WorkflowBridge>) -> Self {
+        Self { bridge }
+    }
+}
+
+#[async_trait]
+impl Tool for WorkflowTool {
+    fn toolset(&self) -> ToolSet {
+        ToolSet::Automation
+    }
+
+    fn is_available(&self, ctx: &ToolAvailabilityContext) -> bool {
+        !ctx.is_subagent
+    }
+
+    fn concurrency(&self) -> ToolConcurrency {
+        ToolConcurrency::Shared
+    }
+
+    fn concurrency_for_args(&self, args: &Value) -> ToolConcurrency {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .and_then(WorkflowAction::parse);
+        match action {
+            Some(a) if !a.is_mutating() => ToolConcurrency::Shared,
+            _ => {
+                let slug = args
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .unwrap_or("workflow")
+                    .trim()
+                    .to_ascii_lowercase();
+                ToolConcurrency::Keyed(ResourceLockKey::Workflow(slug))
+            }
+        }
+    }
+
+    fn exposure(&self) -> ToolExposure {
+        ToolExposure::Deferred
+    }
+
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: TOOL_WORKFLOW.into(),
+            description: "Manage and execute declarative multi-stage DAG Workflows (`zenko://workflows/<slug>`): `list`, `get`, `validate`, `create`, `approve`, `delete`, `run`, `history`. Combines zero-token deterministic/fan-out checks, bounded scoped `agent_loop` stages, and deterministic `verify_gate` repair loops.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "get", "validate", "create", "approve", "delete", "run", "history"],
+                        "description": "Workflow operation"
+                    },
+                    "slug": { "type": "string", "description": "Workflow kebab-case slug (e.g. `bugfix-verify-loop`)" },
+                    "name": { "type": "string", "description": "Human-readable workflow title (for `create`)" },
+                    "description": { "type": "string", "description": "Concise purpose & when to use this workflow (for `create`)" },
+                    "triggers": { "type": "array", "items": { "type": "string" }, "description": "Trigger phrases for automatic orchestrator matching" },
+                    "workspace_scope": { "type": "boolean", "description": "Save into repo `.zenko/workflows/` (true) vs global `~/.zenko/workflows/` (false, default)" },
+                    "stages": {
+                        "type": "array",
+                        "description": "Typed DAG stage definitions (`deterministic`, `parallel_fan_out`, `agent_loop`, `verify_gate`)",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "kind": { "type": "string", "enum": ["deterministic", "agent_loop", "parallel_fan_out", "verify_gate"] },
+                                "depends_on": { "type": "array", "items": { "type": "string" } },
+                                "command": { "type": "array", "items": { "type": "string" } },
+                                "parallel_commands": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
+                                "prompt": { "type": "string" },
+                                "skill_slug": { "type": "string" },
+                                "allowed_tools": { "type": "array", "items": { "type": "string" } },
+                                "max_iterations": { "type": "integer" },
+                                "on_fail_stage": { "type": "string" },
+                                "max_retries": { "type": "integer" }
+                            },
+                            "required": ["id", "title", "kind"]
+                        }
+                    },
+                    "goal": { "type": "string", "description": "Task-specific objective passed into `agent_loop` stages (for `run`)" },
+                    "limit": { "type": "integer", "description": "Max run records to return (for `history`)" }
+                },
+                "required": ["action"]
+            }),
+            risk: RiskLevel::Moderate,
+        }
+    }
+
+    async fn execute(
+        &self,
+        ctx: &ToolContext,
+        args: Value,
+        cancel: CancellationToken,
+    ) -> Result<ToolOutput> {
+        let action_raw = args
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ZenkoError::Tool("missing `action` for `workflow_tool`".into()))?;
+        let action = WorkflowAction::parse(action_raw).ok_or_else(|| {
+            ZenkoError::Tool(format!(
+                "unknown `workflow_tool` action `{action_raw}` (use list, get, validate, create, approve, delete, run, history)"
+            ))
+        })?;
+
+        match action {
+            WorkflowAction::List => {
+                let items = self.bridge.list_workflows(&ctx.workspace_dir)?;
+                let mut out = format!("Declarative Workflows ({}):\n", items.len());
+                for (wf, tel) in &items {
+                    let tel_str = match tel.total_runs > 0 {
+                        true => format!(
+                            " · {:.0}% pass ({} runs)",
+                            tel.pass_rate * 100.0,
+                            tel.total_runs
+                        ),
+                        false => String::new(),
+                    };
+                    out.push_str(&format!(
+                        "- `zenko://workflows/{}` [{}|{}|{} stages{tel_str}] — {}\n",
+                        wf.slug,
+                        wf.source.as_str(),
+                        wf.status.as_str(),
+                        wf.stages.len(),
+                        compact_preview(&wf.description, 110)
+                    ));
+                }
+                Ok(ToolOutput {
+                    content: out,
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "workflows": items })),
+                })
+            }
+            WorkflowAction::Get => {
+                let slug = args
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`get` requires `slug`".into()))?;
+                let Some((wf, tel)) = self.bridge.get_workflow(&ctx.workspace_dir, slug)? else {
+                    return Err(ZenkoError::NotFound(format!("workflow `{slug}` not found")));
+                };
+                let md = render_workflow_markdown(&wf, Some(&tel));
+                Ok(ToolOutput {
+                    content: md,
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "workflow": wf, "telemetry": tel })),
+                })
+            }
+            WorkflowAction::Validate => {
+                let spec = parse_workflow_spec_arg(&args, WorkflowStatus::Active)?;
+                let order = validate_and_order_workflow(&spec)?;
+                let ordered_ids: Vec<&str> =
+                    order.iter().map(|&i| spec.stages[i].id.as_str()).collect();
+                Ok(ToolOutput {
+                    content: format!(
+                        "Workflow `{}` DAG is valid ({} stages). Topological order: {}",
+                        spec.slug,
+                        spec.stages.len(),
+                        ordered_ids.join(" -> ")
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "valid": true, "order": ordered_ids })),
+                })
+            }
+            WorkflowAction::Create => {
+                let spec = parse_workflow_spec_arg(&args, WorkflowStatus::Active)?;
+                let ws_scope = args
+                    .get("workspace_scope")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let saved = self
+                    .bridge
+                    .save_workflow(&ctx.workspace_dir, spec, ws_scope)?;
+                Ok(ToolOutput {
+                    content: format!(
+                        "Saved workflow `zenko://workflows/{}` ({} stages, status={}, source={}, stable_id={}).",
+                        saved.slug,
+                        saved.stages.len(),
+                        saved.status.as_str(),
+                        saved.source.as_str(),
+                        saved.stable_id.as_deref().unwrap_or("-")
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&saved).ok(),
+                })
+            }
+            WorkflowAction::Approve => {
+                let slug = args
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`approve` requires `slug`".into()))?;
+                let approved = self.bridge.approve_workflow(&ctx.workspace_dir, slug)?;
+                Ok(ToolOutput {
+                    content: format!(
+                        "Approved workflow `zenko://workflows/{}` (status={}).",
+                        approved.slug,
+                        approved.status.as_str()
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&approved).ok(),
+                })
+            }
+            WorkflowAction::Delete => {
+                let slug = args
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`delete` requires `slug`".into()))?;
+                let removed = self.bridge.delete_workflow(&ctx.workspace_dir, slug)?;
+                Ok(ToolOutput {
+                    content: match removed {
+                        true => format!("Deleted custom workflow `{slug}`."),
+                        false => format!("No custom workflow `{slug}` found on disk (built-ins cannot be deleted)."),
+                    },
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "deleted": removed, "slug": slug })),
+                })
+            }
+            WorkflowAction::History => {
+                let slug = args.get("slug").and_then(Value::as_str);
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(WORKFLOW_RUN_DEFAULT_LIMIT as u64) as usize;
+                let runs = self.bridge.list_workflow_runs(slug, limit)?;
+                let mut out = format!("Workflow runs ({}):\n", runs.len());
+                for r in &runs {
+                    out.push_str(&format!(
+                        "- `{}` [{} | {} | {}ms | retries={}] — {}\n",
+                        r.id,
+                        r.workflow_slug,
+                        r.status.as_str(),
+                        r.duration_ms,
+                        r.total_retries,
+                        compact_preview(r.summary.as_deref().unwrap_or(""), 100)
+                    ));
+                }
+                Ok(ToolOutput {
+                    content: out,
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "runs": runs })),
+                })
+            }
+            WorkflowAction::Run => {
+                let slug = args
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`run` requires `slug`".into()))?;
+                let goal = args
+                    .get("goal")
+                    .or_else(|| args.get("prompt"))
+                    .and_then(Value::as_str);
+                let run = self
+                    .bridge
+                    .run_workflow(
+                        slug,
+                        goal,
+                        Some(&ctx.session_id),
+                        &ctx.workspace_dir,
+                        cancel,
+                    )
+                    .await?;
+                let mut out = format!(
+                    "Workflow `zenko://workflows/{}` finished [status={} | {}ms | retries={}]:\n",
+                    run.workflow_slug,
+                    run.status.as_str(),
+                    run.duration_ms,
+                    run.total_retries
+                );
+                for st in &run.stage_outcomes {
+                    let badge = match st.succeeded {
+                        true => "PASS",
+                        false => "FAIL",
+                    };
+                    out.push_str(&format!(
+                        "- [{}] `{}` ({}, {}ms, attempts={}): {}\n",
+                        badge,
+                        st.stage_id,
+                        st.kind.as_str(),
+                        st.duration_ms,
+                        st.attempts,
+                        compact_preview(&st.output_excerpt, 220)
+                    ));
+                }
+                Ok(ToolOutput {
+                    content: out,
+                    is_error: run.status != zenko_core::WorkflowRunStatus::Succeeded,
+                    diff: None,
+                    metadata: serde_json::to_value(&run).ok(),
+                })
+            }
+        }
+    }
+}
+
+fn parse_workflow_spec_arg(args: &Value, default_status: WorkflowStatus) -> Result<WorkflowSpec> {
+    let slug = args
+        .get("slug")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ZenkoError::Tool("workflow requires `slug`".into()))?
+        .to_string();
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or(&slug)
+        .to_string();
+    let description = args
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("Declarative Zenko DAG workflow")
+        .to_string();
+    let triggers: Vec<String> = args
+        .get("triggers")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let stages_val = args
+        .get("stages")
+        .cloned()
+        .ok_or_else(|| ZenkoError::Tool("workflow requires non-empty `stages` array".into()))?;
+    let stages: Vec<WorkflowStage> = serde_json::from_value(stages_val)
+        .map_err(|e| ZenkoError::Tool(format!("invalid `stages` definition: {e}")))?;
+    let status = args
+        .get("status")
+        .and_then(Value::as_str)
+        .map(WorkflowStatus::from_str_loose)
+        .unwrap_or(default_status);
+    Ok(WorkflowSpec {
+        slug,
+        stable_id: args
+            .get("stable_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        name,
+        description,
+        triggers,
+        status,
+        source: WorkflowSource::Global,
+        author: SkillAuthor::Agent,
+        stages,
+        updated_at: None,
+    })
+}

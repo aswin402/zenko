@@ -14,6 +14,7 @@ use zenko_core::{
     PLAN_MODE_SCOPED_TOOLS, PLANNING_TOOLS, PROTECTED_DATA_SEGMENTS, PermissionMode, PolicyConfig,
     READ_ONLY_TOOLS, RiskLevel, SUBAGENT_ROLE_CUSTOM, ScriptBlockAction, TOOL_AGENT_WORKTREE,
     TOOL_BATCH_TOOLS, TOOL_GIT, TOOL_GOAL_LOOP, TOOL_INVOKE_TOOL, TOOL_KNOWLEDGE_CATALOG, TOOL_LSP,
+    TOOL_WORKFLOW,
     TOOL_MEMORY, TOOL_PROJECT_BRAIN, TOOL_SCRIPT_BLOCK, TOOL_SHELL_EXEC, TOOL_SKILL_MANAGE,
     TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_ZPOWERS, ToolSpec, VERIFY_SHELL_INTERPRETERS,
     WorktreeAction, find_subagent_role, is_brain_tool_args_mutating, is_economy_args_mutating,
@@ -921,6 +922,13 @@ fn evaluate_plan_mode_policy(spec: &ToolSpec, args: &Value) -> PolicyVerdict {
             false => PolicyVerdict::Allow,
             true => PolicyVerdict::Deny(
                 "Read-only Plan Mode only permits read-only `goal_loop` actions (`list`, `status`). Approve the plan before creating or triggering autonomous goal loops."
+                    .into(),
+            ),
+        },
+        TOOL_WORKFLOW => match zenko_core::is_workflow_tool_args_mutating(args) {
+            false => PolicyVerdict::Allow,
+            true => PolicyVerdict::Deny(
+                "Read-only Plan Mode only permits read-only `workflow_tool` actions (`list`, `get`, `validate`, `history`). Approve the plan before creating, approving, deleting, or executing workflows."
                     .into(),
             ),
         },

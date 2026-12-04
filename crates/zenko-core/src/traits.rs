@@ -8,7 +8,8 @@ use crate::types::{
     ModelInfo, OrchestrateControlReceipt, OrchestrateControlRequest, RepoMicroSkill, SessionTask,
     SessionTaskPatch, SubagentRecord, SubagentSpawnRequest, TaskKind, TokenEconomyReport,
     ToolAvailabilityContext, ToolConcurrency, ToolExposure, ToolOutput, ToolSet, ToolSetSummary,
-    ToolSpec, WorktreeDiffReport, WorktreePruneReport,
+    ToolSpec, WorkflowRunRecord, WorkflowSpec, WorkflowTelemetry, WorktreeDiffReport,
+    WorktreePruneReport,
 };
 use async_trait::async_trait;
 use futures_core::Stream;
@@ -474,6 +475,39 @@ pub trait GoalLoopBridge: Send + Sync {
     fn update_goal(&self, id: &str, patch: GoalLoopPatch) -> Result<Option<GoalLoopRecord>>;
     async fn trigger_goal_now(&self, id: &str) -> Result<GoalLoopRecord>;
     fn delete_goal(&self, id: &str) -> Result<bool>;
+}
+
+/// Bridge connecting the deferred `workflow_tool` in `zenko-tools` to `AgentRuntime`'s
+/// declarative `zenko://workflows/` DAG store and stage executor without crate cycles.
+#[async_trait]
+pub trait WorkflowBridge: Send + Sync {
+    fn list_workflows(&self, workspace_dir: &Path) -> Result<Vec<(WorkflowSpec, WorkflowTelemetry)>>;
+    fn get_workflow(
+        &self,
+        workspace_dir: &Path,
+        slug: &str,
+    ) -> Result<Option<(WorkflowSpec, WorkflowTelemetry)>>;
+    fn save_workflow(
+        &self,
+        workspace_dir: &Path,
+        spec: WorkflowSpec,
+        workspace_scope: bool,
+    ) -> Result<WorkflowSpec>;
+    fn approve_workflow(&self, workspace_dir: &Path, slug: &str) -> Result<WorkflowSpec>;
+    fn delete_workflow(&self, workspace_dir: &Path, slug: &str) -> Result<bool>;
+    fn list_workflow_runs(
+        &self,
+        slug: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<WorkflowRunRecord>>;
+    async fn run_workflow(
+        &self,
+        slug: &str,
+        goal_override: Option<&str>,
+        session_id: Option<&str>,
+        workspace_dir: &Path,
+        cancel: CancellationToken,
+    ) -> Result<WorkflowRunRecord>;
 }
 
 /// Bridge connecting the deferred `token_economy` and `code_minimalism` tools in `zenko-tools` to `AgentRuntime`.

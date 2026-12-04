@@ -1038,8 +1038,55 @@ impl AgentRuntime {
                             rec,
                         );
                     }
+                    let wf_tel = self.store.workflow_telemetry_map().unwrap_or_default();
+                    let matched_workflows = zenko_memory::match_relevant_workflows(
+                        &tool_ctx.data_dir,
+                        &tool_ctx.workspace_dir,
+                        user_text,
+                        &wf_tel,
+                        zenko_core::WORKFLOW_RECON_MAX_MATCHES,
+                    );
+                    let mut turn_recommended_workflows: BTreeSet<String> = BTreeSet::new();
+                    if !matched_workflows.is_empty() {
+                        let mut wf_block = String::from(
+                            "<recommended_workflows>\n\
+                             Proven declarative DAG workflows matched this request — inspect via `read_file(path=\"zenko://workflows/<slug>\")` or run directly via `invoke_tool(tool=\"workflow_tool\", args={\"action\":\"run\",\"slug\":\"...\",\"goal\":\"...\"})`:\n",
+                        );
+                        for (wf, _score) in matched_workflows {
+                            turn_recommended_workflows.insert(wf.slug.clone());
+                            let chain: Vec<String> = wf
+                                .stages
+                                .iter()
+                                .map(|s| format!("{}({})", s.id, s.kind.as_str()))
+                                .collect();
+                            let tel_tag = wf_tel
+                                .get(&wf.slug)
+                                .filter(|t| t.total_runs > 0)
+                                .map(|t| {
+                                    format!(
+                                        " · {:.0}% pass ({} runs)",
+                                        t.pass_rate * 100.0,
+                                        t.total_runs
+                                    )
+                                })
+                                .unwrap_or_default();
+                            wf_block.push_str(&format!(
+                                "- `zenko://workflows/{}` [{}]{tel_tag}: {}\n",
+                                wf.slug,
+                                chain.join(" -> "),
+                                compact_preview(&wf.description, 120)
+                            ));
+                        }
+                        wf_block.push_str("</recommended_workflows>");
+                        tail_builder.push(
+                            zenko_core::InstructionPrecedence::ScopedMemory,
+                            "recommended_workflows",
+                            false,
+                            wf_block,
+                        );
+                    }
                     // Automatic zero-LLM cross-store `zenko://` hierarchical recall (research,
-                    // cases, project brain, wiki, OKF, 1-hop linked artifacts) with zero /commands.
+                    // cases, project brain, wiki, OKF, workflows, 2-hop linked artifacts) with zero /commands.
                     let turn_mgr = SnapshotManager::new(&tool_ctx.data_dir, &tool_ctx.workspace_dir)
                         .with_hub_dir(&tool_ctx.hub_dir);
                     if let Ok(ctx_res) = zenko_memory::hierarchical_retrieve(
@@ -1058,6 +1105,12 @@ impl AgentRuntime {
                             .filter(|h| {
                                 !matches!(h.root, zenko_core::ContextRoot::Skills)
                                     || !turn_recommended_skills.iter().any(|slug| {
+                                        h.uri.ends_with(&format!("/{slug}"))
+                                    })
+                            })
+                            .filter(|h| {
+                                !matches!(h.root, zenko_core::ContextRoot::Workflows)
+                                    || !turn_recommended_workflows.iter().any(|slug| {
                                         h.uri.ends_with(&format!("/{slug}"))
                                     })
                             })

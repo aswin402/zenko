@@ -191,6 +191,10 @@ impl SnapshotManager {
         Ok(())
     }
 
+    pub fn data_dir(&self) -> PathBuf {
+        self.data_dir.clone()
+    }
+
     pub fn memories_dir(&self) -> PathBuf {
         self.data_dir.join("memories")
     }

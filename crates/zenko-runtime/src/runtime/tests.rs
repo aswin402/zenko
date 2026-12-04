@@ -2744,6 +2744,106 @@
             "ipc_outcomes={ipc_outcomes}"
         );
 
+        // Verify Phase 2 Declarative DAG Workflow Engine end-to-end (create -> validate -> run -> telemetry -> zenko://workflows/ + IPC)
+        let wf_tool = rt
+            .tools
+            .get(zenko_core::TOOL_WORKFLOW)
+            .expect("workflow_tool registered");
+        let wf_list = wf_tool
+            .execute(
+                &tool_ctx,
+                json!({ "action": "list" }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("workflow list");
+        assert!(!wf_list.is_error);
+        assert!(wf_list.content.contains("zenko://workflows/bugfix-verify-loop"));
+
+        let wf_create = wf_tool
+            .execute(
+                &tool_ctx,
+                json!({
+                    "action": "create",
+                    "slug": "e2e-echo-dag",
+                    "name": "E2E Echo DAG",
+                    "description": "Deterministic fan-out and verify gate test pipeline",
+                    "triggers": ["echo dag pipeline"],
+                    "workspace_scope": true,
+                    "stages": [
+                        {
+                            "id": "fanout",
+                            "title": "Parallel Echo Fan-Out",
+                            "kind": "parallel_fan_out",
+                            "parallel_commands": [
+                                ["echo", "branch-a"],
+                                ["echo", "branch-b"]
+                            ]
+                        },
+                        {
+                            "id": "gate",
+                            "title": "Deterministic Verify Gate",
+                            "kind": "verify_gate",
+                            "depends_on": ["fanout"],
+                            "command": ["echo", "verified-ok"]
+                        }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("workflow create");
+        assert!(!wf_create.is_error, "wf_create err: {}", wf_create.content);
+        let wf_sid = wf_create
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("stable_id"))
+            .and_then(Value::as_str)
+            .expect("workflow stable_id minted")
+            .to_string();
+
+        let wf_run = wf_tool
+            .execute(
+                &tool_ctx,
+                json!({ "action": "run", "slug": "e2e-echo-dag", "goal": "verify echo dag" }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("workflow run");
+        assert!(!wf_run.is_error, "wf_run err: {}", wf_run.content);
+        assert!(wf_run.content.contains("status=succeeded"));
+        assert!(wf_run.content.contains("[PASS] `fanout`"));
+        assert!(wf_run.content.contains("[PASS] `gate`"));
+
+        let wf_read = read_file
+            .execute(
+                &tool_ctx,
+                json!({ "path": format!("{}{wf_sid}", zenko_core::CONTEXT_ID_PREFIX), "mode": "l2" }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("read workflow via stable_id");
+        assert!(!wf_read.is_error, "wf_read err: {}", wf_read.content);
+        assert!(wf_read.content.contains("zenko://workflows/e2e-echo-dag"));
+        assert!(wf_read.content.contains("100% pass rate"));
+
+        let ipc_wf_runs = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_WORKFLOW_RUNS,
+                    "params": { "slug": "e2e-echo-dag", "limit": 5 }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_wf_runs.get("ok"), Some(&json!(true)));
+        assert_eq!(
+            ipc_wf_runs["result"]["runs"]
+                .as_array()
+                .map(|a| a.len()),
+            Some(1)
+        );
+
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);
     }
