@@ -4,6 +4,17 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.108] - 2026-12-04
+
+Added Zenko's **Interactive Knowledge Graph Canvas & Visual Workflow Studio** inside the embedded WebUI (strict 60/30/10 theme tokens, zero Node.js at runtime).
+
+### Added
+- **Interactive `zenko://` Context & Outcome Knowledge Graph (`webui/src/components/charts/ZenkoChart.tsx`, `webui/src/components/views/{ContextGraphCanvas,MemoryView}.tsx`):**
+  - Registered tree-shaken Apache ECharts `GraphChart` with click event forwarding on `ZenkoChart`.
+  - Built `ContextGraphCanvas` rendering live cross-store `context_relations` edges and `context_outcomes` utility scores in a draggable/zoomable force-directed topology with root filters (`All`, `Memories`, `Skills`, `Workflows`, `Brain`, `Research`, `Sessions`), sizing nodes by utility + relation degree, and opening progressive L0/L1/L2 inspection on click.
+- **Visual Declarative Workflow Studio (`webui/src/components/views/{WorkflowEditorModal,WorkflowsPanel}.tsx`):**
+  - Added full Create, Edit (custom workflows), and Fork (any built-in or custom workflow) studio editor inside `WorkflowsPanel` with dynamic stage builder (`deterministic`, `parallel_fan_out`, `agent_loop`, `verify_gate`), stage reordering, per-stage `model_tier`, `auto_checkpoint` / `rollback_on_failure` toggles, quote-aware zero-regex argv splitting, and live client-side Kahn topological wave preview before backend validation & persistence (`POST /api/workflows`).
+
 ## [0.1.107] - 2026-12-04
 
 Added Zenko's **Universal Model Booster**: empirical per-`(provider, model, task_kind)` reliability telemetry, JSON coercion tracking, Adaptive Tool-Schema Diet, empirical Compact Scaffolding Rails, and automatic Strike-2/3 upward model escalation so any LLM (small, local, open-weight, or frontier) becomes measurably more reliable over time with zero hardcoded vendor tables.

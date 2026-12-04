@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Activity, Check, GitBranch, PlayIcon, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
+import {
+  Activity,
+  Check,
+  Copy,
+  GitBranch,
+  Pencil,
+  PlayIcon,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react'
 import { api } from '@/lib/api'
 import type {
   ContextOutcomeRecord,
@@ -9,6 +20,7 @@ import type {
   WorkflowTelemetry,
 } from '@/lib/types'
 import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
+import { WorkflowEditorModal } from './WorkflowEditorModal'
 
 type WorkflowEntry = [WorkflowSpec, WorkflowTelemetry]
 
@@ -25,6 +37,10 @@ export function WorkflowsPanel({
   const [goalInput, setGoalInput] = useState('')
   const [runningSlug, setRunningSlug] = useState<string | null>(null)
   const [lastRun, setLastRun] = useState<WorkflowRunRecord | null>(null)
+  const [editorState, setEditorState] = useState<{
+    mode: 'create' | 'edit' | 'fork'
+    workflow?: WorkflowSpec
+  } | null>(null)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -125,6 +141,14 @@ export function WorkflowsPanel({
             </div>
             <button
               type="button"
+              onClick={() => setEditorState({ mode: 'create' })}
+              className="z-btn z-btn-primary z-btn-sm"
+            >
+              <Plus size={12} />
+              New Workflow
+            </button>
+            <button
+              type="button"
               disabled={loading}
               onClick={() => void refresh()}
               className="z-btn z-btn-ghost z-btn-sm"
@@ -134,6 +158,16 @@ export function WorkflowsPanel({
             </button>
           </div>
         </div>
+
+        {editorState && (
+          <WorkflowEditorModal
+            mode={editorState.mode}
+            initial={editorState.workflow}
+            onClose={() => setEditorState(null)}
+            onSaved={refresh}
+            toast={toast}
+          />
+        )}
 
         <div className="flex flex-col gap-2">
           {items.map(([wf, tel]) => {
@@ -209,15 +243,33 @@ export function WorkflowsPanel({
                         {isRunning ? 'Running...' : 'Run'}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => setEditorState({ mode: 'fork', workflow: wf })}
+                      className="z-btn z-btn-ghost z-btn-sm"
+                      title="Fork workflow into a customizable copy"
+                    >
+                      <Copy size={11.5} />
+                    </button>
                     {wf.source !== 'builtin' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleDelete(wf.slug)}
-                        className="z-btn z-btn-danger z-btn-sm"
-                        title="Delete custom workflow"
-                      >
-                        <Trash2 size={12} />
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setEditorState({ mode: 'edit', workflow: wf })}
+                          className="z-btn z-btn-ghost z-btn-sm"
+                          title="Edit custom workflow"
+                        >
+                          <Pencil size={11.5} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDelete(wf.slug)}
+                          className="z-btn z-btn-danger z-btn-sm"
+                          title="Delete custom workflow"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>

@@ -14,6 +14,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Share2,
   Sparkles,
   Trash2,
   X,
@@ -41,6 +42,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs'
 import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
 import { ResearchVaultPanel } from './ResearchVaultPanel'
+import { ContextGraphCanvas } from './ContextGraphCanvas'
 import { WorkflowsPanel } from './WorkflowsPanel'
 import { ScrollPage, type SecondaryTabsVariant } from './shared'
 
@@ -146,6 +148,7 @@ export function MemoryView({
   const [ctxManifest, setCtxManifest] = useState<ContextManifest | null>(null)
   const [ctxNode, setCtxNode] = useState<ContextNodeView | null>(null)
   const [ctxTier, setCtxTier] = useState<ContextTier>('l1')
+  const [showCtxGraph, setShowCtxGraph] = useState(false)
   const [showLinkForm, setShowLinkForm] = useState(false)
   const [linkTargetUri, setLinkTargetUri] = useState('')
   const [linkKind, setLinkKind] = useState('related_to')
@@ -519,7 +522,24 @@ export function MemoryView({
             >
               Manifest
             </button>
+            <button
+              type="button"
+              className={showCtxGraph ? 'z-btn z-btn-vermilion-soft z-btn-sm' : 'z-btn z-btn-ghost z-btn-sm'}
+              title="Toggle interactive zenko:// Context & Outcome Knowledge Graph"
+              onClick={() => setShowCtxGraph((v) => !v)}
+            >
+              <Share2 size={12} /> Graph
+            </button>
           </div>
+
+          {showCtxGraph && (
+            <ContextGraphCanvas
+              activeUri={ctxNode?.uri ?? null}
+              onSelectUri={(uri) => void browseContextUri(uri, 'l1')}
+              onClose={() => setShowCtxGraph(false)}
+              toast={toast}
+            />
+          )}
 
           {ctxManifest && (
             <div className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-2.5">

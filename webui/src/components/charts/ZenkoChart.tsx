@@ -6,7 +6,7 @@
 import { useEffect, useRef } from 'react'
 import * as echarts from 'echarts/core'
 import type { EChartsCoreOption } from 'echarts/core'
-import { BarChart, HeatmapChart, LineChart, PieChart } from 'echarts/charts'
+import { BarChart, GraphChart, HeatmapChart, LineChart, PieChart } from 'echarts/charts'
 import {
   CalendarComponent,
   GridComponent,
@@ -22,6 +22,7 @@ echarts.use([
   BarChart,
   LineChart,
   PieChart,
+  GraphChart,
   CalendarComponent,
   GridComponent,
   TooltipComponent,
@@ -111,19 +112,29 @@ export function ZenkoChart({
   option,
   height = 200,
   className,
+  onChartClick,
 }: {
   option: EChartsCoreOption
   height?: number
   className?: string
+  onChartClick?: (params: Record<string, unknown>) => void
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const instanceRef = useRef<echarts.ECharts | null>(null)
+  const clickRef = useRef(onChartClick)
+  clickRef.current = onChartClick
 
   useEffect(() => {
     const el = containerRef.current
     if (!el) return
     const chart = echarts.init(el, undefined, { renderer: 'canvas' })
     instanceRef.current = chart
+    const handleClick = (params: unknown) => {
+      if (clickRef.current && params && typeof params === 'object') {
+        clickRef.current(params as Record<string, unknown>)
+      }
+    }
+    chart.on('click', handleClick)
 
     let resizeRaf = 0
     const ro = new ResizeObserver(() => {
@@ -140,6 +151,7 @@ export function ZenkoChart({
     return () => {
       if (resizeRaf) cancelAnimationFrame(resizeRaf)
       ro.disconnect()
+      chart.off('click', handleClick)
       chart.dispose()
       instanceRef.current = null
     }
