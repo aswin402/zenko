@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.112] - 2026-12-05
+
+Hardened Zenko's **Host Environment Registry (`zenko://host/`), Desktop IPC, Shell Output Guard & ZPowers Desktop-Ops Flow** based on real-world session audit (`01M92MG5HYWS5XMJ0GAH4AXKVF`).
+
+### Fixed & Improved
+- **Specificity-Ordered `.desktop` Classification & Companion CLI Discovery (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-memory/src/{host_probe,sqlite/host_env,context_fs}.rs`):**
+  - Reordered `HOST_DESKTOP_CATEGORY_MAP` from specific (`music`, `audio`, `image_viewer`, ...) to broad fallback (`audiovideo`), fixing Linux music players like Zuno (`Categories=AudioVideo;Audio;Player;Music;`) that previously misclassified as `video`.
+  - Parsed and indexed `.desktop` `GenericName=`, `Comment=`, and `Keywords=`, and added automatic `$PATH` companion control CLI discovery (`HOST_COMPANION_CLI_SUFFIXES`: `-mcp`, `-cli`, `ctl`, `-ctl`, e.g. `zuno` → `zuno-mcp`) surfaced in `host_env`, `zenko://host/apps/`, `hierarchical_retrieve` (now scanning all up to `HOST_MAX_APPS` rather than truncating at 48), and WebUI `HostEnvPanel`.
+  - Canonicalized `workspace` directory bookmark paths (eliminating trailing `/.`).
+- **Canonical Slugified Pattern URIs, Auto `dir_alias` Linking & Pattern Notes (`crates/zenko-runtime/src/host_launch.rs`, `crates/zenko-memory/src/sqlite/{mod,host_env}.rs`, `crates/zenko-tools/src/host_tools.rs`):**
+  - Fixed `desktop_open` to emit canonical slugified `saved_pattern.intent_key` URIs in `context_relations` and `context_outcomes` (eliminating un-slugified URIs with spaces) and added idempotent DB cleanup for legacy spaced `zenko://host/patterns/% %` rows.
+  - Linked auto-observed directory bookmarks (`observe_host_dir_visit`) directly onto `HostAppPattern.dir_alias` and `zenko://host/dirs/<alias>` graph relations, and added a persistent `notes` field on `HostAppPattern` for multi-step app recipes (companion CLI flags, IPC socket payloads, playlist mappings).
+- **Linux Desktop IPC Environment Preservation (`crates/zenko-core/src/constants.rs`):**
+  - Added non-secret XDG session paths (`XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`) to `SAFE_SHELL_ENV_KEYS` so desktop IPC CLIs (`zuno-mcp`, `playerctl`, `wpctl`, `wl-copy`, `systemctl --user`) connect to live user sockets on the first try.
+- **ZPowers Desktop-Ops Exemption & Binary Shell Output Guard (`crates/zenko-runtime/src/orchestrator/guard.rs`, `crates/zenko-tools/src/shell.rs`):**
+  - Added `TOOL_HOST_ENV` and `TOOL_DESKTOP_OPEN` to `ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS` and exempted follow-up `shell_exec` probes after `desktop_open` when zero workspace source files have been mutated (preserving full ZPowers code-edit gating on `write_file`/`hash_edit`/`apply_patch`).
+  - Added deterministic zero-regex `sanitize_binary_shell_output` to prevent raw ELF or `cat -v` binary dumps from flooding context while preserving clean leading text lines.
+
 ## [0.1.111] - 2026-12-05
 
 Added Zenko's **Machine-Local Host Environment Registry (`zenko://host/`), Semantic Directory Bookmarks, App-Task Pattern Learner & Safe Detached `desktop_open` Tool** so Zenko natively knows your machine specs, installed GUI/CLI applications, MIME defaults, personal folders, and learned app workflows without polluting prompts or leaking machine paths into portable packs.

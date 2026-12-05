@@ -191,6 +191,54 @@ impl ShellExecTool {
     }
 }
 
+/// Deterministic zero-regex guard that prevents raw binary dumps (ELF headers, NUL bytes,
+/// or `cat -v` caret/meta noise like `^?ELF...M-^@...`) from flooding the LLM context window,
+/// while preserving any clean text lines printed before the binary payload.
+pub fn sanitize_binary_shell_output(raw: &str) -> std::borrow::Cow<'_, str> {
+    if raw.len() < 256 {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let elf_pos = raw.find("\x7fELF").or_else(|| raw.find("^?ELF"));
+    let sample_end = raw.floor_char_boundary(raw.len().min(4096));
+    let sample = &raw[..sample_end];
+
+    let mut binary_markers = 0usize;
+    let bytes = sample.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == 0 || (b < 0x20 && !matches!(b, b'\n' | b'\r' | b'\t' | 0x1b)) {
+            binary_markers += 2;
+            i += 1;
+        } else if b == b'^' && i + 1 < bytes.len() && bytes[i + 1] == b'@' {
+            binary_markers += 2;
+            i += 2;
+        } else if b == b'M' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+            binary_markers += 2;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+
+    let is_binary_dump = elf_pos.is_some() || (binary_markers * 100 / sample.len().max(1)) >= 14;
+    if !is_binary_dump {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+
+    let clean_prefix_end = elf_pos.unwrap_or(0).min(480);
+    let prefix = raw[..raw.floor_char_boundary(clean_prefix_end)].trim_end();
+    let notice = format!(
+        "[binary output omitted ({} bytes) — avoid dumping raw binaries or `cat -v`; use `file`, `readelf -h`, or `--help` instead]",
+        raw.len()
+    );
+    if prefix.is_empty() {
+        std::borrow::Cow::Owned(notice)
+    } else {
+        std::borrow::Cow::Owned(format!("{prefix}\n{notice}"))
+    }
+}
+
 async fn format_completed_job(
     supervisor: &Arc<dyn JobSupervisor>,
     rec: &BackgroundJobRecord,
@@ -202,8 +250,11 @@ async fn format_completed_job(
         .await?;
     let code = rec.exit_code.unwrap_or(-1);
     let header = format_shell_exit_header(code, &rec.command);
-    let body = match head_chunk.total_bytes > head_chunk.next_offset {
-        false => format!("{header}\n{}", head_chunk.content),
+    let sanitized_head = sanitize_binary_shell_output(&head_chunk.content);
+    let body = match head_chunk.total_bytes > head_chunk.next_offset
+        && matches!(sanitized_head, std::borrow::Cow::Borrowed(_))
+    {
+        false => format!("{header}\n{sanitized_head}"),
         true => {
             // Codex-style Head (35%) + Tail (65%) preservation so compiler errors & test summaries
             // at the bottom of long logs are never chopped off!
@@ -608,8 +659,10 @@ impl Tool for ShellExecTool {
         };
         #[cfg(not(unix))]
         let code = output.status.code().unwrap_or(-1);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout_raw = String::from_utf8_lossy(&output.stdout);
+        let stderr_raw = String::from_utf8_lossy(&output.stderr);
+        let stdout = sanitize_binary_shell_output(&stdout_raw);
+        let stderr = sanitize_binary_shell_output(&stderr_raw);
 
         let mut combined = format!("{}\n", format_shell_exit_header(code, cmd_str));
         if !stdout.is_empty() {
@@ -747,5 +800,25 @@ mod tests {
         assert!(head_ok.content.contains("after_head"), "out={}", head_ok.content);
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn binary_shell_output_guard_preserves_text_prefix_and_strips_elf_cat_v_dump() {
+        let normal = "exit_code: 0\n{\"status\":\"ok\",\"state\":\"playing\"}\n".repeat(12);
+        assert!(matches!(
+            sanitize_binary_shell_output(&normal),
+            std::borrow::Cow::Borrowed(_)
+        ));
+
+        let mut binary_dump = String::from(
+            "/home/aswin/.local/bin/zuno: ELF 64-bit LSB pie executable\n---\n^?ELF^B^A^A^@^@^@",
+        );
+        for _ in 0..80 {
+            binary_dump.push_str("M-^@M-^UM-^@^@^@");
+        }
+        let cleaned = sanitize_binary_shell_output(&binary_dump);
+        assert!(cleaned.contains("ELF 64-bit LSB pie executable"));
+        assert!(cleaned.contains("[binary output omitted"));
+        assert!(!cleaned.contains("M-^UM-^@"));
     }
 }

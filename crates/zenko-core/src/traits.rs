@@ -578,6 +578,7 @@ pub trait HostEnvBridge: Send + Sync {
     fn remove_dir_bookmark(&self, alias: &str) -> Result<bool>;
     fn pin_app(&self, app_id: &str, pinned: bool, category_override: Option<crate::types::HostAppCategory>) -> Result<Option<crate::types::HostApp>>;
     fn list_patterns(&self, query: Option<&str>, limit: usize) -> Result<Vec<crate::types::HostAppPattern>>;
+    #[allow(clippy::too_many_arguments)]
     fn record_pattern(
         &self,
         intent_key: &str,
@@ -586,6 +587,7 @@ pub trait HostEnvBridge: Send + Sync {
         app_id: &str,
         dir_alias: Option<&str>,
         command_template: Vec<String>,
+        notes: &str,
         detach_gui: bool,
         succeeded: bool,
     ) -> Result<crate::types::HostAppPattern>;

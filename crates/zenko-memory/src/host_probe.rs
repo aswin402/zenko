@@ -9,10 +9,10 @@ use chrono::Utc;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use zenko_core::{
-    HOST_CURATED_TOOLCHAINS, HOST_DEFAULT_LIST_LIMIT, HOST_DESKTOP_CATEGORY_MAP, HOST_MAX_APPS,
-    HOST_MIME_CATEGORY_MAP, HOST_PROBE_TTL_SECS, HOST_XDG_USER_DIR_MAP, HostApp, HostAppCategory,
-    HostDirBookmark, HostDirSource, HostDirTrustTier, HostProfile, HostSnapshot, HostToolchain,
-    Result,
+    HOST_COMPANION_CLI_SUFFIXES, HOST_CURATED_TOOLCHAINS, HOST_DEFAULT_LIST_LIMIT,
+    HOST_DESKTOP_CATEGORY_MAP, HOST_MAX_APPS, HOST_MIME_CATEGORY_MAP, HOST_PROBE_TTL_SECS,
+    HOST_XDG_USER_DIR_MAP, HostApp, HostAppCategory, HostDirBookmark, HostDirSource,
+    HostDirTrustTier, HostProfile, HostSnapshot, HostToolchain, Result,
 };
 
 const GPU_PCI_VENDORS: &[(&str, &str)] = &[
@@ -402,10 +402,17 @@ pub fn parse_mimeapps_defaults(raw: &str) -> HashMap<String, Vec<String>> {
     map
 }
 
+/// Specificity-ordered category classification:
+/// 1. Check default MIME handlers & declared MIME types via `HOST_MIME_CATEGORY_MAP`.
+/// 2. Iterate `HOST_DESKTOP_CATEGORY_MAP` in SPECIFIC-to-BROAD priority order across
+///    `.desktop` `Categories=`, `Keywords=`, and `GenericName=` so `AudioVideo;Audio;Player;Music;`
+///    ALWAYS resolves to `HostAppCategory::Music` rather than broad `Video`.
 fn classify_desktop_category(
     default_mimes: &[String],
     declared_mimes: &[String],
     categories: &[String],
+    keywords: &[String],
+    generic_name: &str,
 ) -> HostAppCategory {
     for mime in default_mimes.iter().chain(declared_mimes.iter()) {
         let low = mime.to_ascii_lowercase();
@@ -415,15 +422,69 @@ fn classify_desktop_category(
             }
         }
     }
-    for cat in categories {
-        let low = cat.trim().to_ascii_lowercase();
-        for &(kw, mapped) in HOST_DESKTOP_CATEGORY_MAP {
-            if low == kw {
-                return HostAppCategory::parse(mapped);
-            }
+    let cat_tokens: Vec<String> = categories
+        .iter()
+        .map(|c| c.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    for &(kw, mapped) in HOST_DESKTOP_CATEGORY_MAP {
+        if cat_tokens.iter().any(|c| c == kw) {
+            return HostAppCategory::parse(mapped);
+        }
+    }
+    let mut extra_tokens: Vec<String> = keywords
+        .iter()
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let generic_compact: String = generic_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if !generic_compact.is_empty() {
+        extra_tokens.push(generic_compact);
+    }
+    for word in generic_name.split_whitespace() {
+        let w = word.trim().to_ascii_lowercase();
+        if !w.is_empty() {
+            extra_tokens.push(w);
+        }
+    }
+    for &(kw, mapped) in HOST_DESKTOP_CATEGORY_MAP {
+        if extra_tokens.iter().any(|t| t == kw) {
+            return HostAppCategory::parse(mapped);
         }
     }
     HostAppCategory::Other
+}
+
+/// Discovers installed companion control CLIs on `$PATH` (e.g. `zuno` -> `zuno-mcp`,
+/// `hyprland` -> `hyprctl`) using `HOST_COMPANION_CLI_SUFFIXES`.
+fn discover_companion_clis(stem: &str, exec_argv: &[String], path_list: &[PathBuf]) -> Vec<String> {
+    let mut bases: Vec<String> = Vec::new();
+    let clean_stem = stem.trim().to_ascii_lowercase();
+    if !clean_stem.is_empty() && !clean_stem.contains('.') {
+        bases.push(clean_stem);
+    }
+    if let Some(first_bin) = exec_argv.first() {
+        if let Some(bin_name) = Path::new(first_bin).file_name().and_then(|s| s.to_str()) {
+            let low = bin_name.trim().to_ascii_lowercase();
+            if !low.is_empty() && !bases.contains(&low) {
+                bases.push(low);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for base in bases {
+        for suffix in HOST_COMPANION_CLI_SUFFIXES {
+            let cand = format!("{base}{suffix}");
+            if !found.contains(&cand) && find_binary_on_path(&cand, path_list).is_some() {
+                found.push(cand);
+            }
+        }
+    }
+    found
 }
 
 fn parse_desktop_entry_file(
@@ -436,8 +497,11 @@ fn parse_desktop_entry_file(
     let mut in_entry = false;
     let mut entry_type = String::new();
     let mut name = String::new();
+    let mut generic_name = String::new();
+    let mut comment = String::new();
     let mut exec_raw = String::new();
     let mut categories = Vec::new();
+    let mut keywords = Vec::new();
     let mut mime_types = Vec::new();
     let mut no_display = false;
     let mut hidden = false;
@@ -466,6 +530,8 @@ fn parse_desktop_entry_file(
         match key {
             "Type" => entry_type = val.to_string(),
             "Name" if name.is_empty() => name = val.to_string(),
+            "GenericName" if generic_name.is_empty() => generic_name = val.to_string(),
+            "Comment" if comment.is_empty() => comment = val.to_string(),
             "Exec" if exec_raw.is_empty() => exec_raw = val.to_string(),
             "NoDisplay" => no_display = val.eq_ignore_ascii_case("true"),
             "Hidden" => hidden = val.eq_ignore_ascii_case("true"),
@@ -476,6 +542,15 @@ fn parse_desktop_entry_file(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(String::from)
+                    .collect();
+            }
+            "Keywords" => {
+                keywords = val
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .take(16)
+                    .map(|s| s.to_ascii_lowercase())
                     .collect();
             }
             "MimeType" => {
@@ -515,10 +590,18 @@ fn parse_desktop_entry_file(
         }
     }
 
-    let category = classify_desktop_category(&default_mimes, &mime_types, &categories);
+    let category =
+        classify_desktop_category(&default_mimes, &mime_types, &categories, &keywords, &generic_name);
     let stem = desktop_filename
         .strip_suffix(".desktop")
         .unwrap_or(desktop_filename);
+    let description = match (generic_name.is_empty(), comment.is_empty()) {
+        (false, false) => format!("{generic_name} — {comment}"),
+        (false, true) => generic_name,
+        (true, false) => comment,
+        (true, true) => String::new(),
+    };
+    let companion_clis = discover_companion_clis(stem, &exec_argv, path_list);
 
     Some(HostApp {
         id: stem.to_ascii_lowercase(),
@@ -526,6 +609,9 @@ fn parse_desktop_entry_file(
         category,
         exec_argv,
         mime_types,
+        description,
+        keywords,
+        companion_clis,
         is_gui: !terminal,
         is_default,
         pinned: false,
@@ -644,6 +730,9 @@ pub fn probe_host_apps() -> Vec<HostApp> {
                         category: HostAppCategory::Other,
                         exec_argv: vec!["open".into(), "-a".into(), stem.to_string()],
                         mime_types: Vec::new(),
+                        description: String::new(),
+                        keywords: Vec::new(),
+                        companion_clis: Vec::new(),
                         is_gui: true,
                         is_default: false,
                         pinned: false,
@@ -667,12 +756,16 @@ pub fn probe_host_apps() -> Vec<HostApp> {
         }
         if find_binary_on_path(bin, &dirs).is_some() {
             seen_ids.insert(bin.to_string());
+            let companion_clis = discover_companion_clis(bin, &[bin.to_string()], &dirs);
             apps.push(HostApp {
                 id: bin.to_string(),
                 name: label.to_string(),
                 category,
                 exec_argv: vec![bin.to_string()],
                 mime_types: Vec::new(),
+                description: label.to_string(),
+                keywords: Vec::new(),
+                companion_clis,
                 is_gui,
                 is_default: bin == "xdg-open",
                 pinned: false,
@@ -791,9 +884,12 @@ pub fn probe_host_dirs(workspace_dir: &Path) -> Vec<HostDirBookmark> {
     }
 
     if workspace_dir.is_dir() && seen_aliases.insert("workspace".into()) {
+        let canonical_ws = workspace_dir
+            .canonicalize()
+            .unwrap_or_else(|_| workspace_dir.to_path_buf());
         dirs.push(HostDirBookmark {
             alias: "workspace".into(),
-            path: workspace_dir.display().to_string(),
+            path: canonical_ws.display().to_string(),
             category: "workspace".into(),
             tags: vec!["workspace".into(), "project".into()],
             trust_tier: HostDirTrustTier::ReadWrite,
@@ -972,6 +1068,9 @@ XDG_PICTURES_DIR="$HOME/DoesNotExistPictures"
                 category: HostAppCategory::Music,
                 exec_argv: vec!["mpv".into()],
                 mime_types: vec!["audio/mpeg".into()],
+                description: "Media player".into(),
+                keywords: vec!["music".into()],
+                companion_clis: Vec::new(),
                 is_gui: true,
                 is_default: true,
                 pinned: false,
@@ -992,6 +1091,9 @@ XDG_PICTURES_DIR="$HOME/DoesNotExistPictures"
                 category: HostAppCategory::Music,
                 exec_argv: vec!["mpv".into()],
                 mime_types: vec!["audio/mpeg".into()],
+                description: "Media player".into(),
+                keywords: vec!["music".into()],
+                companion_clis: Vec::new(),
                 is_gui: true,
                 is_default: true,
                 pinned: false,
@@ -1012,13 +1114,52 @@ XDG_PICTURES_DIR="$HOME/DoesNotExistPictures"
                 "mpv",
                 Some("music"),
                 &["mpv".into(), "{target}".into()],
+                "Use mpv --shuffle for music",
                 true,
                 true,
             )
             .expect("record pattern");
         assert_eq!(pat.success_count, 1);
         assert_eq!(pat.dir_alias.as_deref(), Some("music"));
+        assert_eq!(pat.notes, "Use mpv --shuffle for music");
 
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn desktop_entry_classifies_audiovideo_music_player_as_music_and_discovers_companion_cli() {
+        let root = std::env::temp_dir().join(format!("zenko_zuno_desktop_{}", zenko_core::new_id()));
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let zuno_bin = bin_dir.join("zuno");
+        let zuno_mcp_bin = bin_dir.join("zuno-mcp");
+        std::fs::write(&zuno_bin, b"#!/bin/sh\n").expect("zuno");
+        std::fs::write(&zuno_mcp_bin, b"#!/bin/sh\n").expect("zuno-mcp");
+
+        let desktop = format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=Zuno\n\
+             GenericName=Music Player\n\
+             Comment=Ultra-lightweight offline music player\n\
+             Exec=\"{}\"\n\
+             Terminal=false\n\
+             Categories=AudioVideo;Audio;Player;Music;\n\
+             Keywords=music;audio;player;playlist;\n",
+            zuno_bin.display()
+        );
+        let app = parse_desktop_entry_file(
+            "zuno.desktop",
+            &desktop,
+            &HashMap::new(),
+            &[bin_dir],
+            "xdg-user",
+        )
+        .expect("parsed zuno desktop entry");
+        assert_eq!(app.category, HostAppCategory::Music);
+        assert!(app.description.contains("Music Player"));
+        assert!(app.keywords.contains(&"playlist".to_string()));
+        assert_eq!(app.companion_clis, vec!["zuno-mcp".to_string()]);
         let _ = std::fs::remove_dir_all(root);
     }
 }

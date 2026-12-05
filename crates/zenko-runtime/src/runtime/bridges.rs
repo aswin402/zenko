@@ -1011,6 +1011,7 @@ impl zenko_core::HostEnvBridge for RuntimeHostEnvBridge {
         app_id: &str,
         dir_alias: Option<&str>,
         command_template: Vec<String>,
+        notes: &str,
         detach_gui: bool,
         succeeded: bool,
     ) -> Result<zenko_core::HostAppPattern> {
@@ -1022,6 +1023,7 @@ impl zenko_core::HostEnvBridge for RuntimeHostEnvBridge {
             app_id,
             dir_alias,
             &command_template,
+            notes,
             detach_gui,
             succeeded,
         )

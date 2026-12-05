@@ -353,6 +353,7 @@ pub struct ExecutionGuard {
     iters_since_task_update: usize,
     mutating_iters_since_task_update: usize,
     todo_drift_nudges: usize,
+    desktop_ops_active: bool,
 }
 
 impl ExecutionGuard {
@@ -533,6 +534,9 @@ impl ExecutionGuard {
         }
         if self.is_mutation_inside_own_session_dir(tool_name, arguments)
             || is_zpowers_knowledge_exempt(tool_name, arguments)
+            || (self.desktop_ops_active
+                && self.mutated_files.is_empty()
+                && tool_name == TOOL_SHELL_EXEC)
         {
             return PhaseGateDecision::Allow;
         }
@@ -671,6 +675,7 @@ impl ExecutionGuard {
 
     fn record_planning_outcome(&mut self, tool_name: &str, arguments: &Value) {
         match tool_name {
+            zenko_core::TOOL_DESKTOP_OPEN => self.desktop_ops_active = true,
             TOOL_RECORD_BRAINSTORM => self.brainstorm_recorded = true,
             TOOL_PLAN_UPDATE => self.plan_recorded = true,
             TOOL_SESSION_TASK => {

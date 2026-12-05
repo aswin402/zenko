@@ -8738,6 +8738,12 @@ pub struct HostApp {
     pub exec_argv: Vec<String>,
     #[serde(default)]
     pub mime_types: Vec<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub companion_clis: Vec<String>,
     pub is_gui: bool,
     pub is_default: bool,
     pub pinned: bool,
@@ -8775,6 +8781,8 @@ pub struct HostAppPattern {
     pub dir_alias: Option<String>,
     #[serde(default)]
     pub command_template: Vec<String>,
+    #[serde(default)]
+    pub notes: String,
     pub detach_gui: bool,
     pub success_count: u64,
     pub fail_count: u64,

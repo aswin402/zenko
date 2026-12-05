@@ -881,6 +881,9 @@ impl SqliteStore {
                     category TEXT NOT NULL DEFAULT 'other',
                     exec_argv_json TEXT NOT NULL DEFAULT '[]',
                     mime_types_json TEXT NOT NULL DEFAULT '[]',
+                    description TEXT NOT NULL DEFAULT '',
+                    keywords_json TEXT NOT NULL DEFAULT '[]',
+                    companion_clis_json TEXT NOT NULL DEFAULT '[]',
                     is_gui INTEGER NOT NULL DEFAULT 1,
                     is_default INTEGER NOT NULL DEFAULT 0,
                     pinned INTEGER NOT NULL DEFAULT 0,
@@ -915,6 +918,7 @@ impl SqliteStore {
                     app_id TEXT NOT NULL,
                     dir_alias TEXT,
                     command_template_json TEXT NOT NULL DEFAULT '[]',
+                    notes TEXT NOT NULL DEFAULT '',
                     detach_gui INTEGER NOT NULL DEFAULT 1,
                     success_count INTEGER NOT NULL DEFAULT 0,
                     fail_count INTEGER NOT NULL DEFAULT 0,
@@ -956,9 +960,22 @@ impl SqliteStore {
                 ("skill_telemetry", "post_patch_loads", "INTEGER NOT NULL DEFAULT 0"),
                 ("skill_telemetry", "post_patch_retries", "INTEGER NOT NULL DEFAULT 0"),
                 ("skill_telemetry", "patched_at", "TEXT"),
+                ("host_apps", "description", "TEXT NOT NULL DEFAULT ''"),
+                ("host_apps", "keywords_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("host_apps", "companion_clis_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("host_app_patterns", "notes", "TEXT NOT NULL DEFAULT ''"),
             ] {
                 ensure_column(conn, table, col, def)?;
             }
+            // Self-heal any legacy un-slugified `zenko://host/patterns/<with spaces>` rows from v0.1.111
+            let _ = conn.execute(
+                "DELETE FROM context_relations WHERE from_uri LIKE 'zenko://host/patterns/% %' OR to_uri LIKE 'zenko://host/patterns/% %'",
+                [],
+            );
+            let _ = conn.execute(
+                "DELETE FROM context_outcomes WHERE uri LIKE 'zenko://host/patterns/% %'",
+                [],
+            );
             conn.execute_batch(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_kind_started
                     ON background_jobs(kind, started_at DESC);

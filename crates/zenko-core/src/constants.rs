@@ -118,6 +118,10 @@ pub const SAFE_SHELL_ENV_KEYS: &[&str] = &[
     "CARGO_HOME",
     "RUSTUP_HOME",
     "TMPDIR",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
 ];
 pub const DEFAULT_WEB_FETCH_TIMEOUT_SECS: u64 = 20;
 pub const DEFAULT_WEB_FETCH_MAX_BYTES: usize = 1_048_576;
@@ -3174,6 +3178,8 @@ pub const ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS: &[&str] = &[
     TOOL_MEMORY,
     TOOL_PROJECT_BRAIN,
     TOOL_KNOWLEDGE_CATALOG,
+    TOOL_HOST_ENV,
+    TOOL_DESKTOP_OPEN,
 ];
 
 // Provider protocol constants
@@ -4407,19 +4413,27 @@ pub const HOST_CURATED_TOOLCHAINS: &[(&str, &str)] = &[
     ("nvim", "editor"),
 ];
 
-/// Declarative Freedesktop `.desktop` Categories keyword -> canonical `HostAppCategory` slug table.
+/// Declarative companion CLI binary suffixes probed alongside discovered desktop apps
+/// (e.g. `zuno` -> `zuno-mcp`, `hyprland` -> `hyprctl`, `spotify` -> `spotify-cli`).
+pub const HOST_COMPANION_CLI_SUFFIXES: &[&str] = &["-mcp", "-cli", "ctl", "-ctl"];
+
+/// Declarative Freedesktop `.desktop` Categories/Keywords -> canonical `HostAppCategory` slug table,
+/// ordered strictly from MOST SPECIFIC to BROAD FALLBACK (so `AudioVideo;Audio;Player;Music;`
+/// ALWAYS classifies as `music`, never broad `video`!).
 pub const HOST_DESKTOP_CATEGORY_MAP: &[(&str, &str)] = &[
     ("music", "music"),
     ("audio", "music"),
-    ("player", "music"),
+    ("musicplayer", "music"),
+    ("audioplayer", "music"),
     ("photography", "image_viewer"),
+    ("imageviewer", "image_viewer"),
     ("viewer", "image_viewer"),
     ("rastergraphics", "image_viewer"),
     ("2dgraphics", "graphics"),
     ("graphics", "graphics"),
     ("video", "video"),
-    ("audiovideo", "video"),
     ("webbrowser", "browser"),
+    ("browser", "browser"),
     ("texteditor", "editor"),
     ("ide", "editor"),
     ("development", "editor"),
@@ -4433,6 +4447,8 @@ pub const HOST_DESKTOP_CATEGORY_MAP: &[(&str, &str)] = &[
     ("network", "communication"),
     ("utility", "utility"),
     ("system", "utility"),
+    ("player", "music"),
+    ("audiovideo", "video"),
 ];
 
 /// Declarative MIME prefix -> canonical `HostAppCategory` slug table.
@@ -4458,7 +4474,7 @@ pub const HOST_XDG_USER_DIR_MAP: &[(&str, &str, &str)] = &[
 ];
 
 /// Compact Tier-1 KV-cache-frozen guidance for `zenko://host/`, `host_env`, and `desktop_open`.
-pub const HOST_ENV_ENVIRONMENT_POLICY: &str = "host_env_policy: Machine-local specs, installed GUI/CLI apps, default MIME handlers, semantic directory bookmarks, and learned app-task patterns live in `zenko://host/` (live-verified against disk, never exported in portable packs). Whenever the user asks to open a GUI app, play music, view an image/PDF/video, or navigate a personal folder (e.g. music, screenshots, downloads, projects), FIRST query `host_env` (or `context_read(\"zenko://host/...\")`) to resolve the verified app/path and learned pattern instead of guessing binaries or scanning `$HOME`. Launch GUI apps or open files/folders via `desktop_open` (ExecPolicy-audited, argv-only, detached stdio so GUI apps never hang the shell) and bookmark recurring user-specified folders via `host_env(action=\"bookmark_dir\")`.";
+pub const HOST_ENV_ENVIRONMENT_POLICY: &str = "host_env_policy: Machine-local specs, installed GUI/CLI apps (including companion `*-mcp`/`*-cli` tools), default MIME handlers, semantic directory bookmarks, and learned app-task patterns live in `zenko://host/` (live-verified against disk, never exported in portable packs). Whenever the user asks to open a GUI app, play music, view an image/PDF/video, or navigate a personal folder (e.g. music, screenshots, downloads, projects), FIRST query `host_env` (or `context_read(\"zenko://host/...\")`) to resolve the verified app, companion CLI, path, and learned pattern instead of guessing binaries or scanning `$HOME`. Launch GUI apps or open files/folders via `desktop_open` (ExecPolicy-audited, argv-only, detached stdio so GUI apps never hang the shell). Whenever you discover a reusable multi-step app recipe (companion CLI flags, IPC socket payload, playlist/folder mapping), persist it via `host_env(action=\"record_pattern\", notes=...)` or `host_env(action=\"bookmark_dir\")` so future requests succeed in 1-2 steps.";
 
 /// Returns `true` when `host_env` tool arguments mutate host bookmarks, pinned defaults, or patterns.
 pub fn is_host_env_args_mutating(args: &serde_json::Value) -> bool {

@@ -1470,11 +1470,26 @@ fn resolve_host_node(
             .get_host_app(app_id)?
             .ok_or_else(|| ZenkoError::NotFound(format!("host app `{app_id}` not found")))?;
         let raw = format!(
-            "# {}\n\n- **ID:** `{}`\n- **Category:** `{}`\n- **Command:** `{}`\n- **GUI:** {}\n- **Default Handler:** {}\n- **Pinned:** {}\n- **Verified:** {}\n- **Use Count:** {}\n- **MIME Types:** {}\n",
+            "# {}\n\n- **ID:** `{}`\n- **Category:** `{}`\n- **Command:** `{}`\n- **Description:** {}\n- **Companion CLIs:** {}\n- **Keywords:** {}\n- **GUI:** {}\n- **Default Handler:** {}\n- **Pinned:** {}\n- **Verified:** {}\n- **Use Count:** {}\n- **MIME Types:** {}\n",
             app.name,
             app.id,
             app.category.as_str(),
             app.exec_argv.join(" "),
+            if app.description.is_empty() {
+                "none".into()
+            } else {
+                app.description.clone()
+            },
+            if app.companion_clis.is_empty() {
+                "none".into()
+            } else {
+                app.companion_clis.join(", ")
+            },
+            if app.keywords.is_empty() {
+                "none".into()
+            } else {
+                app.keywords.join(", ")
+            },
             app.is_gui,
             app.is_default,
             app.pinned,
@@ -1613,13 +1628,18 @@ fn resolve_host_node(
             .get_host_app_pattern(intent)?
             .ok_or_else(|| ZenkoError::NotFound(format!("host pattern `{intent}` not found")))?;
         let raw = format!(
-            "# Pattern: {}\n\n- **Intent Key:** `{}`\n- **Target Kind:** `{}`\n- **Preferred App:** `{}`\n- **Directory Alias:** {}\n- **Command Template:** `{}`\n- **Detach GUI:** {}\n- **Outcome:** {} ok / {} fail\n",
+            "# Pattern: {}\n\n- **Intent Key:** `{}`\n- **Target Kind:** `{}`\n- **Preferred App:** `{}`\n- **Directory Alias:** {}\n- **Command Template:** `{}`\n- **Notes:** {}\n- **Detach GUI:** {}\n- **Outcome:** {} ok / {} fail\n",
             p.label,
             p.intent_key,
             p.target_kind,
             p.app_id,
             p.dir_alias.as_deref().unwrap_or("none"),
             p.command_template.join(" "),
+            if p.notes.is_empty() {
+                "none"
+            } else {
+                &p.notes
+            },
             p.detach_gui,
             p.success_count,
             p.fail_count
@@ -2248,13 +2268,14 @@ pub fn hierarchical_retrieve(
 
                     for p in &snap.patterns {
                         let hay = format!(
-                            "{} {} {} {} {} {}",
+                            "{} {} {} {} {} {} {}",
                             p.intent_key,
                             p.label,
                             p.target_kind,
                             p.app_id,
                             p.dir_alias.as_deref().unwrap_or(""),
-                            p.command_template.join(" ")
+                            p.command_template.join(" "),
+                            p.notes
                         );
                         let base = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &hay);
                         let boost = (p.success_count.min(10) as f64) * 0.025;
@@ -2270,14 +2291,19 @@ pub fn hierarchical_retrieve(
                                 scope.propagated_score,
                                 alpha,
                                 format!(
-                                    "app `{}`{} -> `{}` ({} ok)",
+                                    "app `{}`{} -> `{}` ({} ok){}",
                                     p.app_id,
                                     p.dir_alias
                                         .as_deref()
                                         .map(|a| format!(" dir `{a}`"))
                                         .unwrap_or_default(),
                                     p.command_template.join(" "),
-                                    p.success_count
+                                    p.success_count,
+                                    if p.notes.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" — {}", p.notes)
+                                    }
                                 ),
                                 "host:pattern".into(),
                             );
@@ -2318,21 +2344,32 @@ pub fn hierarchical_retrieve(
                         }
                     }
 
-                    for app in &snap.apps {
+                    let all_apps = store
+                        .list_host_apps(None, None, zenko_core::HOST_MAX_APPS)
+                        .unwrap_or(snap.apps);
+                    for app in &all_apps {
                         let hay = format!(
-                            "app application open launch {} {} {} {} {}",
+                            "app application open launch {} {} {} {} {} {} {} {}",
                             app.id,
                             app.name,
                             app.category.as_str(),
+                            app.description,
+                            app.keywords.join(" "),
+                            app.companion_clis.join(" "),
                             app.exec_argv.join(" "),
                             app.mime_types.join(" ")
                         );
                         let base = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &hay);
                         let pref_boost = (if app.pinned { 0.12 } else { 0.0 })
-                            + (if app.is_default { 0.06 } else { 0.0 });
+                            + (if app.is_default { 0.06 } else { 0.0 })
+                            + (if !app.companion_clis.is_empty() { 0.04 } else { 0.0 });
                         let local = (base + pref_boost).min(1.0);
                         if base > 0.12 {
                             children_scored += 1;
+                            let comp_note = match app.companion_clis.is_empty() {
+                                true => String::new(),
+                                false => format!(" (cli: {})", app.companion_clis.join(", ")),
+                            };
                             insert_or_merge_hit(
                                 &mut candidates,
                                 host_uri(&format!("apps/{}", app.id)),
@@ -2342,10 +2379,11 @@ pub fn hierarchical_retrieve(
                                 scope.propagated_score,
                                 alpha,
                                 format!(
-                                    "[{}]{} `{}`",
+                                    "[{}]{} `{}`{}",
                                     app.category.as_str(),
                                     if app.pinned { " pinned" } else if app.is_default { " default" } else { "" },
-                                    app.exec_argv.join(" ")
+                                    app.exec_argv.join(" "),
+                                    comp_note
                                 ),
                                 "host:app".into(),
                             );

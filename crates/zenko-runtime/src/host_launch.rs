@@ -219,11 +219,14 @@ pub async fn execute_desktop_open(
                     "desktop_open target `{t}` does not exist on disk"
                 )));
             }
-            // Passive directory observation when user navigates an existing folder outside workspace
+            // Passive directory observation when user navigates an existing folder outside workspace;
+            // capture the observed/matched bookmark so learned patterns link directly to `dir_alias`.
             let obs_dir = if p.is_dir() { Some(p) } else { p.parent() };
             if let Some(d) = obs_dir {
                 if !d.starts_with(workspace_dir) && resolved_dir_bookmark.is_none() {
-                    let _ = store.observe_host_dir_visit(d, None);
+                    if let Ok(Some(bm)) = store.observe_host_dir_visit(d, None) {
+                        resolved_dir_bookmark = Some(bm);
+                    }
                 }
             }
         }
@@ -375,27 +378,33 @@ pub async fn execute_desktop_open(
     if launched {
         let _ = store.bump_host_app_use(&resolved_app_id);
     }
-    let intent_key = req.intent.clone().unwrap_or_else(|| {
+    let raw_intent = req.intent.clone().unwrap_or_else(|| {
         let cat_slug = desired_cat
             .map(HostAppCategory::as_str)
             .unwrap_or(target_kind);
         format!("open-{cat_slug}")
     });
     let pattern_label = format!("Open {} with {}", target_kind, resolved_app_id);
-    let recorded = store
+    let saved_pattern = store
         .record_host_app_pattern(
-            &intent_key,
+            &raw_intent,
             &pattern_label,
             target_kind,
             &resolved_app_id,
             resolved_dir_bookmark.as_ref().map(|d| d.alias.as_str()),
             &template_argv,
+            "",
             detach,
             launched,
         )
-        .is_ok();
+        .ok();
+    let recorded = saved_pattern.is_some();
+    let canonical_intent_key = saved_pattern
+        .as_ref()
+        .map(|p| p.intent_key.clone())
+        .unwrap_or_else(|| raw_intent.replace(' ', "-").to_ascii_lowercase());
 
-    let pat_uri = format!("{CONTEXT_URI_SCHEME}host/patterns/{intent_key}");
+    let pat_uri = format!("{CONTEXT_URI_SCHEME}host/patterns/{canonical_intent_key}");
     let app_uri = format!("{CONTEXT_URI_SCHEME}host/apps/{resolved_app_id}");
     let _ = store.upsert_context_relation(
         &pat_uri,
@@ -423,11 +432,11 @@ pub async fn execute_desktop_open(
     let message = match (&err_msg, &resolved_target) {
         (Some(err), _) => format!("Failed to launch `{resolved_app_id}`: {err}"),
         (None, Some(t)) => format!(
-            "Launched `{resolved_app_id}`{} for `{t}` (intent `{intent_key}`, detached={detach}).",
+            "Launched `{resolved_app_id}`{} for `{t}` (intent `{canonical_intent_key}`, detached={detach}).",
             pid.map(|p| format!(" (pid {p})")).unwrap_or_default()
         ),
         (None, None) => format!(
-            "Launched `{resolved_app_id}`{} (intent `{intent_key}`, detached={detach}).",
+            "Launched `{resolved_app_id}`{} (intent `{canonical_intent_key}`, detached={detach}).",
             pid.map(|p| format!(" (pid {p})")).unwrap_or_default()
         ),
     };

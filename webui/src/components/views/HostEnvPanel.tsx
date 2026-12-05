@@ -147,6 +147,9 @@ export function HostEnvPanel({
         a.id.toLowerCase().includes(q) ||
         a.name.toLowerCase().includes(q) ||
         a.category.toLowerCase().includes(q) ||
+        (a.description ?? '').toLowerCase().includes(q) ||
+        (a.keywords ?? []).join(' ').toLowerCase().includes(q) ||
+        (a.companion_clis ?? []).join(' ').toLowerCase().includes(q) ||
         a.exec_argv.join(' ').toLowerCase().includes(q)
       )
     })
@@ -348,6 +351,11 @@ export function HostEnvPanel({
                   <div className="truncate font-mono text-[10.5px] text-[var(--muted)]">
                     {p.command_template.join(' ')}
                   </div>
+                  {p.notes && (
+                    <div className="mt-0.5 text-[11px] text-[var(--fg)]/80">
+                      {p.notes}
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -421,9 +429,18 @@ export function HostEnvPanel({
                   {app.pinned && (
                     <span className="font-mono text-[10px] text-[var(--accent)]">pinned</span>
                   )}
+                  {(app.companion_clis ?? []).map((cli) => (
+                    <span
+                      key={cli}
+                      className="rounded border border-[var(--border)] px-1 font-mono text-[10px] text-[var(--accent)]"
+                    >
+                      cli:{cli}
+                    </span>
+                  ))}
                 </div>
                 <div className="truncate font-mono text-[10.5px] text-[var(--muted)]">
                   {app.exec_argv.join(' ')}
+                  {app.description ? ` · ${app.description}` : ''}
                 </div>
               </div>
               <button

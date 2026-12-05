@@ -38,21 +38,28 @@ fn normalize_slug_key(raw: &str) -> String {
 fn row_to_host_app(r: &rusqlite::Row<'_>) -> rusqlite::Result<HostApp> {
     let exec_raw: String = r.get(3)?;
     let mime_raw: String = r.get(4)?;
+    let keywords_raw: String = r.get(6)?;
+    let companions_raw: String = r.get(7)?;
     let exec_argv: Vec<String> = serde_json::from_str(&exec_raw).unwrap_or_default();
     let mime_types: Vec<String> = serde_json::from_str(&mime_raw).unwrap_or_default();
+    let keywords: Vec<String> = serde_json::from_str(&keywords_raw).unwrap_or_default();
+    let companion_clis: Vec<String> = serde_json::from_str(&companions_raw).unwrap_or_default();
     Ok(HostApp {
         id: r.get(0)?,
         name: r.get(1)?,
         category: HostAppCategory::parse(&r.get::<_, String>(2)?),
         exec_argv,
         mime_types,
-        is_gui: r.get::<_, i64>(5)? != 0,
-        is_default: r.get::<_, i64>(6)? != 0,
-        pinned: r.get::<_, i64>(7)? != 0,
-        source: r.get(8)?,
-        use_count: r.get::<_, i64>(9)?.max(0) as u64,
-        verified: r.get::<_, i64>(10)? != 0,
-        verified_at: parse_dt(&r.get::<_, String>(11)?),
+        description: r.get(5)?,
+        keywords,
+        companion_clis,
+        is_gui: r.get::<_, i64>(8)? != 0,
+        is_default: r.get::<_, i64>(9)? != 0,
+        pinned: r.get::<_, i64>(10)? != 0,
+        source: r.get(11)?,
+        use_count: r.get::<_, i64>(12)?.max(0) as u64,
+        verified: r.get::<_, i64>(13)? != 0,
+        verified_at: parse_dt(&r.get::<_, String>(14)?),
     })
 }
 
@@ -85,10 +92,11 @@ fn row_to_host_pattern(r: &rusqlite::Row<'_>) -> rusqlite::Result<HostAppPattern
         app_id: r.get(3)?,
         dir_alias: r.get(4)?,
         command_template,
-        detach_gui: r.get::<_, i64>(6)? != 0,
-        success_count: r.get::<_, i64>(7)?.max(0) as u64,
-        fail_count: r.get::<_, i64>(8)?.max(0) as u64,
-        last_used_at: parse_dt(&r.get::<_, String>(9)?),
+        notes: r.get(6)?,
+        detach_gui: r.get::<_, i64>(7)? != 0,
+        success_count: r.get::<_, i64>(8)?.max(0) as u64,
+        fail_count: r.get::<_, i64>(9)?.max(0) as u64,
+        last_used_at: parse_dt(&r.get::<_, String>(10)?),
     })
 }
 
@@ -181,16 +189,23 @@ impl SqliteStore {
                 };
                 let exec_json = serde_json::to_string(&app.exec_argv).unwrap_or_else(|_| "[]".into());
                 let mime_json = serde_json::to_string(&app.mime_types).unwrap_or_else(|_| "[]".into());
+                let keywords_json = serde_json::to_string(&app.keywords).unwrap_or_else(|_| "[]".into());
+                let companions_json =
+                    serde_json::to_string(&app.companion_clis).unwrap_or_else(|_| "[]".into());
                 conn.execute(
                     "INSERT INTO host_apps(
                         id, name, category, exec_argv_json, mime_types_json,
+                        description, keywords_json, companion_clis_json,
                         is_gui, is_default, pinned, source, use_count, verified, verified_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                      ON CONFLICT(id) DO UPDATE SET
                         name = excluded.name,
                         category = excluded.category,
                         exec_argv_json = excluded.exec_argv_json,
                         mime_types_json = excluded.mime_types_json,
+                        description = excluded.description,
+                        keywords_json = excluded.keywords_json,
+                        companion_clis_json = excluded.companion_clis_json,
                         is_gui = excluded.is_gui,
                         is_default = excluded.is_default,
                         pinned = excluded.pinned,
@@ -204,6 +219,9 @@ impl SqliteStore {
                         cat_str,
                         exec_json,
                         mime_json,
+                        app.description.trim(),
+                        keywords_json,
+                        companions_json,
                         if app.is_gui { 1i64 } else { 0i64 },
                         if app.is_default { 1i64 } else { 0i64 },
                         if pinned { 1i64 } else { 0i64 },
@@ -247,6 +265,7 @@ impl SqliteStore {
         self.with_conn(|conn| {
             conn.query_row(
                 "SELECT id, name, category, exec_argv_json, mime_types_json,
+                        description, keywords_json, companion_clis_json,
                         is_gui, is_default, pinned, source, use_count, verified, verified_at
                  FROM host_apps WHERE id = ?1",
                 params![key],
@@ -270,6 +289,7 @@ impl SqliteStore {
                 Some(cat) => {
                     let mut stmt = conn.prepare(
                         "SELECT id, name, category, exec_argv_json, mime_types_json,
+                                description, keywords_json, companion_clis_json,
                                 is_gui, is_default, pinned, source, use_count, verified, verified_at
                          FROM host_apps
                          WHERE category = ?1
@@ -285,6 +305,7 @@ impl SqliteStore {
                 None => {
                     let mut stmt = conn.prepare(
                         "SELECT id, name, category, exec_argv_json, mime_types_json,
+                                description, keywords_json, companion_clis_json,
                                 is_gui, is_default, pinned, source, use_count, verified, verified_at
                          FROM host_apps
                          ORDER BY pinned DESC, is_default DESC, use_count DESC, is_gui DESC, name ASC
@@ -304,10 +325,13 @@ impl SqliteStore {
                 .into_iter()
                 .filter(|app| {
                     let hay = format!(
-                        "{} {} {} {} {}",
+                        "{} {} {} {} {} {} {} {}",
                         app.id,
                         app.name,
                         app.category.as_str(),
+                        app.description,
+                        app.keywords.join(" "),
+                        app.companion_clis.join(" "),
                         app.exec_argv.join(" "),
                         app.mime_types.join(" ")
                     );
@@ -347,6 +371,7 @@ impl SqliteStore {
             }
             conn.query_row(
                 "SELECT id, name, category, exec_argv_json, mime_types_json,
+                        description, keywords_json, companion_clis_json,
                         is_gui, is_default, pinned, source, use_count, verified, verified_at
                  FROM host_apps WHERE id = ?1",
                 params![key],
@@ -604,6 +629,7 @@ impl SqliteStore {
         app_id: &str,
         dir_alias: Option<&str>,
         command_template: &[String],
+        notes: &str,
         detach_gui: bool,
         succeeded: bool,
     ) -> Result<HostAppPattern> {
@@ -616,6 +642,7 @@ impl SqliteStore {
             .map(normalize_slug_key)
             .filter(|s| !s.is_empty());
         let cmd_json = serde_json::to_string(command_template).unwrap_or_else(|_| "[]".into());
+        let clean_notes = notes.trim();
         let now = Utc::now().to_rfc3339();
         let succ_inc: i64 = match succeeded {
             true => 1,
@@ -638,8 +665,8 @@ impl SqliteStore {
             conn.execute(
                 "INSERT INTO host_app_patterns(
                     intent_key, label, target_kind, app_id, dir_alias,
-                    command_template_json, detach_gui, success_count, fail_count, last_used_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                    command_template_json, notes, detach_gui, success_count, fail_count, last_used_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(intent_key) DO UPDATE SET
                     label = excluded.label,
                     target_kind = excluded.target_kind,
@@ -648,6 +675,10 @@ impl SqliteStore {
                     command_template_json = CASE
                         WHEN excluded.command_template_json != '[]' THEN excluded.command_template_json
                         ELSE host_app_patterns.command_template_json
+                    END,
+                    notes = CASE
+                        WHEN excluded.notes != '' THEN excluded.notes
+                        ELSE host_app_patterns.notes
                     END,
                     detach_gui = excluded.detach_gui,
                     success_count = host_app_patterns.success_count + excluded.success_count,
@@ -660,6 +691,7 @@ impl SqliteStore {
                     clean_app,
                     clean_dir,
                     cmd_json,
+                    clean_notes,
                     if detach_gui { 1i64 } else { 0i64 },
                     succ_inc,
                     fail_inc,
@@ -669,7 +701,7 @@ impl SqliteStore {
 
             conn.query_row(
                 "SELECT intent_key, label, target_kind, app_id, dir_alias,
-                        command_template_json, detach_gui, success_count, fail_count, last_used_at
+                        command_template_json, notes, detach_gui, success_count, fail_count, last_used_at
                  FROM host_app_patterns WHERE intent_key = ?1",
                 params![key],
                 row_to_host_pattern,
@@ -685,7 +717,7 @@ impl SqliteStore {
         self.with_conn(|conn| {
             conn.query_row(
                 "SELECT intent_key, label, target_kind, app_id, dir_alias,
-                        command_template_json, detach_gui, success_count, fail_count, last_used_at
+                        command_template_json, notes, detach_gui, success_count, fail_count, last_used_at
                  FROM host_app_patterns WHERE intent_key = ?1",
                 params![key],
                 row_to_host_pattern,
@@ -704,7 +736,7 @@ impl SqliteStore {
         let rows = self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT intent_key, label, target_kind, app_id, dir_alias,
-                        command_template_json, detach_gui, success_count, fail_count, last_used_at
+                        command_template_json, notes, detach_gui, success_count, fail_count, last_used_at
                  FROM host_app_patterns
                  ORDER BY success_count DESC, last_used_at DESC
                  LIMIT ?1",
@@ -723,13 +755,14 @@ impl SqliteStore {
                 .into_iter()
                 .filter(|p| {
                     let hay = format!(
-                        "{} {} {} {} {} {}",
+                        "{} {} {} {} {} {} {}",
                         p.intent_key,
                         p.label,
                         p.target_kind,
                         p.app_id,
                         p.dir_alias.as_deref().unwrap_or(""),
-                        p.command_template.join(" ")
+                        p.command_template.join(" "),
+                        p.notes
                     );
                     query_matches_tokens(&hay, qs)
                 })

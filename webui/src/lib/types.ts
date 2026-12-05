@@ -2396,6 +2396,9 @@ export interface HostApp {
   category: string
   exec_argv: string[]
   mime_types: string[]
+  description?: string
+  keywords?: string[]
+  companion_clis?: string[]
   is_gui: boolean
   is_default: boolean
   pinned: boolean
@@ -2425,6 +2428,7 @@ export interface HostAppPattern {
   app_id: string
   dir_alias?: string | null
   command_template: string[]
+  notes?: string
   detach_gui: boolean
   success_count: number
   fail_count: number

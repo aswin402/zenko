@@ -3274,7 +3274,7 @@
                 zenko_core::HostDesktopOpenRequest {
                     dir_alias: Some("lofi-music".into()),
                     app_id: Some("true".into()),
-                    intent: Some("play-lofi".into()),
+                    intent: Some("play my lofi songs".into()),
                     detach: true,
                     ..Default::default()
                 },
@@ -3286,11 +3286,69 @@
         assert!(ok_open.pattern_recorded);
         let pat = rt
             .store
-            .get_host_app_pattern("play-lofi")
+            .get_host_app_pattern("play-my-lofi-songs")
             .expect("get pattern")
             .expect("pattern exists");
         assert_eq!(pat.success_count, 1);
         assert_eq!(pat.dir_alias.as_deref(), Some("lofi-music"));
+
+        // Verify canonical slugified URI was stored in context_relations (never spaces!)
+        let rels = rt
+            .store
+            .list_context_relations_for_uri("zenko://host/patterns/play-my-lofi-songs", 10)
+            .expect("host pattern rels");
+        assert!(
+            !rels.is_empty(),
+            "expected canonical slugified context_relations for play-my-lofi-songs"
+        );
+        assert!(
+            rels.iter()
+                .all(|r| !r.from_uri.contains(' ') && !r.to_uri.contains(' ')),
+            "context_relations URIs must never contain raw spaces: {rels:?}"
+        );
+
+        // Verify SAFE_SHELL_ENV_KEYS preserves XDG_RUNTIME_DIR for desktop IPC CLIs (e.g. zuno-mcp)
+        assert!(zenko_core::SAFE_SHELL_ENV_KEYS.contains(&"XDG_RUNTIME_DIR"));
+
+        // Verify ZPowers code-edit gate exempts follow-up shell_exec after desktop_open (zero repo edits)
+        // while still gating workspace code writes (`write_file`)
+        let mut guard = crate::orchestrator::guard::ExecutionGuard::new(
+            zenko_core::ExecutionTier::Orchestrated,
+            zenko_core::IntentKind::Implement,
+            zenko_core::DeliberationDepth::Standard,
+        );
+        guard.configure_zpowers(
+            zenko_core::ZPowersMode::Guided,
+            false,
+            false,
+            3,
+            dir.clone(),
+            "sess_desktop".into(),
+            &zenko_core::ZPowersState::new("sess_desktop", zenko_core::ZPowersMode::Guided),
+        );
+        guard.record_tool_outcome(
+            zenko_core::TOOL_DESKTOP_OPEN,
+            &json!({"app_id": "zuno"}),
+            false,
+            "Launched zuno",
+            None,
+        );
+        assert!(matches!(
+            guard.check_pre_tool_phase_gate(
+                true,
+                zenko_core::TOOL_SHELL_EXEC,
+                &json!({"command": "for i in 1 2; do curl -s http://127.0.0.1:47620 >/dev/null; done"}),
+            ),
+            crate::orchestrator::PhaseGateDecision::Allow
+        ));
+        assert!(matches!(
+            guard.check_pre_tool_phase_gate(
+                true,
+                zenko_core::TOOL_WRITE_FILE,
+                &json!({"path": "src/main.rs", "content": "fn main() {}"}),
+            ),
+            crate::orchestrator::PhaseGateDecision::Redirect { .. }
+        ));
 
         // Verify host-local relations never leak into portable Capability Pack exports
         let pack_after_host = rt

@@ -103,6 +103,7 @@ impl Tool for HostEnvTool {
                     "target_kind": { "type": "string", "description": "Target type (`audio`, `image`, `video`, `dir`, `url`, `file`)" },
                     "dir_alias": { "type": "string", "description": "Associated directory alias for `record_pattern`" },
                     "command_template": { "type": "array", "items": { "type": "string" }, "description": "Argv template using `{target}` placeholder for `record_pattern`" },
+                    "notes": { "type": "string", "description": "Reusable multi-step control notes (e.g. companion CLI flags, IPC socket payload, playlist alias mapping) saved on `record_pattern`" },
                     "detach_gui": { "type": "boolean", "description": "Whether the app launches as a detached GUI process (default true)" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 128, "description": "Maximum results to return" }
                 }
@@ -177,7 +178,7 @@ impl Tool for HostEnvTool {
                     out.push_str("\nLearned App-Task Patterns:\n");
                     for p in snap.patterns.iter().take(10) {
                         out.push_str(&format!(
-                            "- `{}` -> app `{}`{} | `{}` ({} ok)\n",
+                            "- `{}` -> app `{}`{} | `{}` ({} ok){}\n",
                             p.intent_key,
                             p.app_id,
                             p.dir_alias
@@ -185,7 +186,12 @@ impl Tool for HostEnvTool {
                                 .map(|a| format!(" dir `{a}`"))
                                 .unwrap_or_default(),
                             p.command_template.join(" "),
-                            p.success_count
+                            p.success_count,
+                            if p.notes.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" — {}", p.notes)
+                            }
                         ));
                     }
                 }
@@ -214,14 +220,24 @@ impl Tool for HostEnvTool {
                 let apps = self.bridge.find_apps(query, category, limit)?;
                 let mut out = format!("Found {} matching host app(s):\n", apps.len());
                 for app in &apps {
+                    let companions = match app.companion_clis.is_empty() {
+                        true => String::new(),
+                        false => format!(" | companion CLIs: `{}`", app.companion_clis.join("`, `")),
+                    };
+                    let desc = match app.description.is_empty() {
+                        true => String::new(),
+                        false => format!(" — {}", app.description),
+                    };
                     out.push_str(&format!(
-                        "- `{}` ({}) [{}]{}{} -> `{}`\n",
+                        "- `{}` ({}) [{}]{}{} -> `{}`{}{}\n",
                         app.id,
                         app.name,
                         app.category.as_str(),
                         if app.pinned { " [pinned]" } else { "" },
                         if app.is_default { " [default]" } else { "" },
-                        app.exec_argv.join(" ")
+                        app.exec_argv.join(" "),
+                        companions,
+                        desc
                     ));
                 }
                 Ok(ToolOutput {
@@ -332,7 +348,7 @@ impl Tool for HostEnvTool {
                 let mut out = format!("Found {} learned app-task pattern(s):\n", pats.len());
                 for p in &pats {
                     out.push_str(&format!(
-                        "- `{}` ({}) -> app `{}`{} | `{}` ({} ok / {} fail)\n",
+                        "- `{}` ({}) -> app `{}`{} | `{}` ({} ok / {} fail){}\n",
                         p.intent_key,
                         p.label,
                         p.app_id,
@@ -342,7 +358,12 @@ impl Tool for HostEnvTool {
                             .unwrap_or_default(),
                         p.command_template.join(" "),
                         p.success_count,
-                        p.fail_count
+                        p.fail_count,
+                        if p.notes.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" — {}", p.notes)
+                        }
                     ));
                 }
                 Ok(ToolOutput {
@@ -363,6 +384,7 @@ impl Tool for HostEnvTool {
                 let target_kind = parse_str_opt(&args, "target_kind").unwrap_or("file");
                 let dir_alias = parse_str_opt(&args, "dir_alias");
                 let cmd = parse_string_array(&args, "command_template");
+                let notes = parse_str_opt(&args, "notes").unwrap_or("");
                 let detach_gui = args
                     .get("detach_gui")
                     .and_then(Value::as_bool)
@@ -374,6 +396,7 @@ impl Tool for HostEnvTool {
                     app_id,
                     dir_alias,
                     cmd,
+                    notes,
                     detach_gui,
                     true,
                 )?;
