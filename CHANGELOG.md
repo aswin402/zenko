@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.124] - 2026-12-05
+
+Hardened **Compound Skill Security Enforcement, Symlink-Escape Quarantine, SARIF Subfile Paths, and Tier-2 Paraphrase Overlap Calibration** based on live end-to-end real-world testing of `v0.1.123`.
+
+### Fixed & Hardened
+- **Dedicated Critical Symlink-Escape Rule (`SKSEC-011`) & Auto-Quarantine (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-memory/src/skill_security.rs`):**
+  - Separated symlink directory escapes from benign subfile count/size caps (`SKSEC-009`) into a dedicated `Critical` rule (`SKSEC-011`, `-45` pts → `SecurityVerdict::Block`) so workspace skills containing escaping symlinks (e.g. `scripts/outside.sh -> /etc/passwd`) are automatically quarantined before Turn-0.
+- **Exact Disk Paths for Level-2 Subfile Security Findings & SARIF URIs (`crates/zenko-memory/src/skill_security.rs`):**
+  - Fixed subfile location formatting so directory-backed skills report exact file paths (e.g. `.zenko/skills/<slug>/scripts/leak.sh`) instead of appending relative subpaths onto `SKILL.md` (`.../SKILL.md/scripts/leak.sh`), ensuring clickable file navigation in GitHub Code Scanning and VS Code SARIF Viewer.
+- **Single Authoritative Security Gate Across ALL Skill Write/Patch/Approve Paths (`crates/zenko-memory/src/snapshot.rs`):**
+  - Enforced `scan_skill_security` fail-closed inside `SnapshotManager::save_skill_with_secrets`, `patch_skill_guarded`, and `approve_skill`, closing bypass gaps on WebUI `PUT /api/skills/{slug}`, CLI `zenko skills create`, IPC skill management, and out-of-band draft approvals.
+- **Paraphrase-Resilient Tier-2 Semantic Overlap & Intra-Skill Token Savings (`crates/zenko-core/src/constants.rs`, `crates/zenko-memory/src/skill_overlap.rs`):**
+  - Added centralized `SKILL_OVERLAP_BIGRAM_WEIGHT` (`0.35`) and `SKILL_OVERLAP_PARAPHRASE_COSINE_FACTOR` (`0.92`) so paraphrased duplicate skills with disjoint triggers are reliably detected across full 39+ skill catalogs without false positives on built-in skills.
+  - Included deduplicated intra-skill duplicate section tokens in `SkillOverlapReport.estimated_redundant_tokens`.
+
 ## [0.1.123] - 2026-12-05
 
 Added **Pure-Rust OASIS SARIF v2.1.0 Audit Export** for Zenko Shield (CLI, REST API, and WebUI download) and **WebUI 5D Skill Lift, Tier-2 Semantic Overlap & `evals.json` Trigger Replay Scorecards** strictly adhering to Zenko's 60/30/10 theme system.

@@ -2955,8 +2955,8 @@ pub const SKILL_SECURITY_RULE_REGISTRY: &[SkillSecurityRuleDescriptor] = &[
         category: crate::SkillSecurityCategory::ResourceBound,
         severity: crate::AuditSeverity::Medium,
         penalty: 15,
-        title: "Skill subfile count, byte size, or symlink boundary exceeded",
-        remediation: "Keep skill packages compact and remove symlinks escaping the skill directory.",
+        title: "Skill subfile count or byte size limit exceeded",
+        remediation: "Keep skill packages compact within subfile count and byte caps.",
     },
     SkillSecurityRuleDescriptor {
         id: crate::SKSEC_RULE_SECRET_LITERAL,
@@ -2965,6 +2965,14 @@ pub const SKILL_SECURITY_RULE_REGISTRY: &[SkillSecurityRuleDescriptor] = &[
         penalty: 45,
         title: "Raw credential or private key embedded in skill package",
         remediation: "Remove raw secrets/keys from skill files and rotate any exposed credentials.",
+    },
+    SkillSecurityRuleDescriptor {
+        id: crate::SKSEC_RULE_SYMLINK_ESCAPE,
+        category: crate::SkillSecurityCategory::ResourceBound,
+        severity: crate::AuditSeverity::Critical,
+        penalty: 45,
+        title: "Symlink escapes skill directory boundary (path traversal)",
+        remediation: "Remove symlinks pointing outside the skill root directory; skill subfiles must remain self-contained.",
     },
 ];
 

@@ -4754,6 +4754,7 @@ pub const SKSEC_RULE_LEAST_PRIV_WILDCARD: &str = "SKSEC-007";
 pub const SKSEC_RULE_TRIGGER_ABUSE: &str = "SKSEC-008";
 pub const SKSEC_RULE_RESOURCE_BOUND: &str = "SKSEC-009";
 pub const SKSEC_RULE_SECRET_LITERAL: &str = "SKSEC-010";
+pub const SKSEC_RULE_SYMLINK_ESCAPE: &str = "SKSEC-011";
 
 pub const MCP_RULE_HIDDEN_INSTRUCTION: &str = "MCP-008";
 pub const MCP_RULE_UNICODE_DECEPTION: &str = "MCP-009";
@@ -4919,6 +4920,12 @@ pub const SKILL_OVERLAP_MAX_REPORT_PAIRS: usize = 24;
 pub const SKILL_OVERLAP_COSINE_WEIGHT: f64 = 0.65;
 pub const SKILL_OVERLAP_SHINGLE_WEIGHT: f64 = 0.25;
 pub const SKILL_OVERLAP_SIMHASH_WEIGHT: f64 = 0.10;
+/// Paraphrase-resilient TF-IDF cosine floor multiplier so semantically duplicated skills with
+/// different sentence phrasing are not suppressed by low exact 3-word shingle Jaccard.
+pub const SKILL_OVERLAP_PARAPHRASE_COSINE_FACTOR: f64 = 0.92;
+/// Relative TF-IDF weight for adjacent bigrams vs unigrams so exact phrases reinforce similarity
+/// without letting rare paraphrased bigrams dominate vector norms and suppress semantic duplicates.
+pub const SKILL_OVERLAP_BIGRAM_WEIGHT: f64 = 0.35;
 
 // ─── Tier-3 Autonomous 5-Dimension Observational Skill Lift & Trigger Eval Contracts ──
 

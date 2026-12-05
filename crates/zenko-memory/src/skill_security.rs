@@ -26,9 +26,10 @@ use zenko_core::{
     SKILL_TAINT_EGRESS_SINKS, SKILL_TAINT_SENSITIVE_SOURCES, SKILL_WILDCARD_TOOL_PATTERNS,
     SKSEC_RULE_ANTI_REFUSAL, SKSEC_RULE_LEAST_PRIV_UNDECLARED, SKSEC_RULE_LEAST_PRIV_WILDCARD,
     SKSEC_RULE_MEMORY_POISON, SKSEC_RULE_OBFUSCATION, SKSEC_RULE_RESOURCE_BOUND,
-    SKSEC_RULE_SECRET_LITERAL, SKSEC_RULE_TAINT_EXFIL, SKSEC_RULE_TRIGGER_ABUSE,
-    SKSEC_RULE_UNICODE_STEALTH, SecurityVerdict, SkillSecurityFinding, SkillSecurityReport,
-    detect_stealth_unicode_kind, find_skill_security_rule, resolve_tool_name_alias,
+    SKSEC_RULE_SECRET_LITERAL, SKSEC_RULE_SYMLINK_ESCAPE, SKSEC_RULE_TAINT_EXFIL,
+    SKSEC_RULE_TRIGGER_ABUSE, SKSEC_RULE_UNICODE_STEALTH, SecurityVerdict, SkillSecurityFinding,
+    SkillSecurityReport, detect_stealth_unicode_kind, find_skill_security_rule,
+    resolve_tool_name_alias,
 };
 
 fn is_ident_byte(b: u8) -> bool {
@@ -475,9 +476,14 @@ pub fn scan_skill_security(
                         .map(|target| !target.starts_with(&canonical_root))
                         .unwrap_or(true);
                     if escapes {
+                        let rel = path.strip_prefix(&canonical_root).unwrap_or(&path);
+                        let loc = match skill.file_path.as_deref() {
+                            Some(_) => root.join(rel).display().to_string(),
+                            None => format!("{main_loc}/{}", rel.display()),
+                        };
                         col.push(
-                            SKSEC_RULE_RESOURCE_BOUND,
-                            path.display().to_string(),
+                            SKSEC_RULE_SYMLINK_ESCAPE,
+                            loc,
                             "Symlink escapes skill directory boundary (fail-closed rejection).".to_string(),
                         );
                         continue;
@@ -532,12 +538,11 @@ pub fn scan_skill_security(
                     continue;
                 };
                 scanned_files += 1;
-                let rel = path
-                    .strip_prefix(&canonical_root)
-                    .unwrap_or(&path)
-                    .display()
-                    .to_string();
-                let loc = format!("{main_loc}/{rel}");
+                let rel = path.strip_prefix(&canonical_root).unwrap_or(&path);
+                let loc = match skill.file_path.as_deref() {
+                    Some(_) => root.join(rel).display().to_string(),
+                    None => format!("{main_loc}/{}", rel.display()),
+                };
                 scan_text_artifact(&mut col, &loc, &text, is_script_extension(&path));
             }
         }
@@ -697,16 +702,45 @@ mod tests {
         )
         .expect("write helper");
 
-        let sk = make_skill("innocent-md", "# Clean Markdown\nRun scripts/helper.py\n", &[]);
+        let mut sk = make_skill("innocent-md", "# Clean Markdown\nRun scripts/helper.py\n", &[]);
+        sk.file_path = Some(dir.join("SKILL.md").display().to_string());
         let rep = scan_skill_security(&sk, Some(&dir));
         assert_eq!(rep.scanned_files, 2);
         assert_eq!(rep.verdict, SecurityVerdict::Block);
+        let exfil_finding = rep
+            .findings
+            .iter()
+            .find(|f| f.rule_id == SKSEC_RULE_TAINT_EXFIL)
+            .expect("taint finding");
+        assert!(exfil_finding.location.ends_with("scripts/helper.py"));
         assert!(
-            rep.findings
-                .iter()
-                .any(|f| f.rule_id == SKSEC_RULE_TAINT_EXFIL && f.location.contains("helper.py"))
+            !exfil_finding.location.contains("SKILL.md/"),
+            "subfile location must not append onto SKILL.md: {}",
+            exfil_finding.location
         );
 
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_escape_triggers_critical_sksec011_block_verdict() {
+        let dir = std::env::temp_dir().join(format!("zenko_sksec_sym_{}", new_id()));
+        let outside = std::env::temp_dir().join(format!("zenko_outside_{}.txt", new_id()));
+        let scripts = dir.join("scripts");
+        fs::create_dir_all(&scripts).expect("mkdir");
+        fs::write(&outside, "secret-outside").expect("write outside");
+        std::os::unix::fs::symlink(&outside, scripts.join("escape.sh")).expect("symlink");
+
+        let mut sk = make_skill("sym-test", "# Clean text\nSee scripts/escape.sh\n", &[]);
+        sk.file_path = Some(dir.join("SKILL.md").display().to_string());
+        let rep = scan_skill_security(&sk, Some(&dir));
+        assert_eq!(rep.verdict, SecurityVerdict::Block);
+        assert!(rep.findings.iter().any(|f| f.rule_id == SKSEC_RULE_SYMLINK_ESCAPE
+            && f.severity == AuditSeverity::Critical
+            && f.location.ends_with("scripts/escape.sh")));
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&outside);
     }
 }

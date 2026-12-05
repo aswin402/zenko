@@ -13,11 +13,12 @@ use crate::snapshot::SkillDoc;
 use std::collections::{BTreeMap, BTreeSet};
 use zenko_core::{
     SKILL_INTRA_REDUNDANCY_THRESHOLD, SKILL_INTRA_SECTION_MIN_TOKENS,
-    SKILL_OVERLAP_CATALOG_WARN_THRESHOLD, SKILL_OVERLAP_COSINE_WEIGHT,
-    SKILL_OVERLAP_MAX_REPORT_PAIRS, SKILL_OVERLAP_MERGE_SUGGEST_THRESHOLD,
-    SKILL_OVERLAP_MIN_TOKENS, SKILL_OVERLAP_SHINGLE_WEIGHT, SKILL_OVERLAP_SIMHASH_WEIGHT,
-    SkillCatalogOverlapPair, SkillIntraRedundancyHit, SkillOverlapRecommendation,
-    SkillOverlapReport, SkillStatus,
+    SKILL_OVERLAP_BIGRAM_WEIGHT, SKILL_OVERLAP_CATALOG_WARN_THRESHOLD,
+    SKILL_OVERLAP_COSINE_WEIGHT, SKILL_OVERLAP_MAX_REPORT_PAIRS,
+    SKILL_OVERLAP_MERGE_SUGGEST_THRESHOLD, SKILL_OVERLAP_MIN_TOKENS,
+    SKILL_OVERLAP_PARAPHRASE_COSINE_FACTOR, SKILL_OVERLAP_SHINGLE_WEIGHT,
+    SKILL_OVERLAP_SIMHASH_WEIGHT, SkillCatalogOverlapPair, SkillIntraRedundancyHit,
+    SkillOverlapRecommendation, SkillOverlapReport, SkillStatus,
 };
 
 struct SkillFingerprint {
@@ -93,7 +94,11 @@ fn tfidf_vector(
     let mut norm_sq = 0.0f64;
     for (term, &cnt) in term_counts {
         let tf = 1.0 + (f64::from(cnt)).ln();
-        let w = tf * idf.and_then(|m| m.get(term).copied()).unwrap_or(1.0);
+        let kind_weight = match term.contains('_') {
+            true => SKILL_OVERLAP_BIGRAM_WEIGHT,
+            false => 1.0,
+        };
+        let w = tf * kind_weight * idf.and_then(|m| m.get(term).copied()).unwrap_or(1.0);
         norm_sq += w * w;
         vec_map.insert(term.clone(), w);
     }
@@ -151,10 +156,11 @@ fn hybrid_similarity_metrics(
     let shingle = shingle_jaccard(&a.combined_text, &b.combined_text);
     let ham = hamming_distance(a.simhash, b.simhash);
     let simhash_sim = calibrated_simhash_similarity(ham);
-    let score = (SKILL_OVERLAP_COSINE_WEIGHT * cosine
+    let blended = SKILL_OVERLAP_COSINE_WEIGHT * cosine
         + SKILL_OVERLAP_SHINGLE_WEIGHT * shingle
-        + SKILL_OVERLAP_SIMHASH_WEIGHT * simhash_sim)
-        .clamp(0.0, 1.0);
+        + SKILL_OVERLAP_SIMHASH_WEIGHT * simhash_sim;
+    let paraphrase_floor = cosine * SKILL_OVERLAP_PARAPHRASE_COSINE_FACTOR;
+    let score = blended.max(paraphrase_floor).clamp(0.0, 1.0);
     (round3(score), round3(cosine), round3(shingle), ham, shared)
 }
 
@@ -260,6 +266,7 @@ struct SkillSectionBlock {
     text: String,
     term_counts: BTreeMap<String, u32>,
     unigram_count: usize,
+    token_estimate: usize,
 }
 
 fn split_skill_sections(content: &str) -> Vec<SkillSectionBlock> {
@@ -309,12 +316,14 @@ fn split_skill_sections(content: &str) -> Vec<SkillSectionBlock> {
         .into_iter()
         .filter_map(|(label, text)| {
             let (term_counts, unigram_count) = extract_semantic_terms(&text);
+            let token_estimate = (text.len() / 4).max(1);
             match unigram_count >= SKILL_INTRA_SECTION_MIN_TOKENS {
                 true => Some(SkillSectionBlock {
                     label,
                     text,
                     term_counts,
                     unigram_count,
+                    token_estimate,
                 }),
                 false => None,
             }
@@ -322,11 +331,12 @@ fn split_skill_sections(content: &str) -> Vec<SkillSectionBlock> {
         .collect()
 }
 
-/// Detects near-duplicate sections or paragraphs repeated within a single skill body.
-pub fn detect_intra_skill_redundancy(skill: &SkillDoc) -> Vec<SkillIntraRedundancyHit> {
+fn detect_intra_skill_redundancy_with_tokens(
+    skill: &SkillDoc,
+) -> (Vec<SkillIntraRedundancyHit>, usize) {
     let sections = split_skill_sections(&skill.content);
     if sections.len() < 2 {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
     let vecs: Vec<(BTreeMap<String, f64>, f64)> = sections
         .iter()
@@ -334,6 +344,9 @@ pub fn detect_intra_skill_redundancy(skill: &SkillDoc) -> Vec<SkillIntraRedundan
         .collect();
 
     let mut hits: Vec<SkillIntraRedundancyHit> = Vec::new();
+    let mut counted_sections: BTreeSet<usize> = BTreeSet::new();
+    let mut redundant_tokens: usize = 0;
+
     for i in 0..sections.len() {
         for j in (i + 1)..sections.len() {
             let (cos, shared) = cosine_and_shared_terms(&vecs[i].0, vecs[i].1, &vecs[j].0, vecs[j].1);
@@ -343,6 +356,10 @@ pub fn detect_intra_skill_redundancy(skill: &SkillDoc) -> Vec<SkillIntraRedundan
                 && sections[i].unigram_count >= SKILL_INTRA_SECTION_MIN_TOKENS
                 && sections[j].unigram_count >= SKILL_INTRA_SECTION_MIN_TOKENS
             {
+                if counted_sections.insert(j) {
+                    redundant_tokens = redundant_tokens
+                        .saturating_add(sections[i].token_estimate.min(sections[j].token_estimate));
+                }
                 hits.push(SkillIntraRedundancyHit {
                     slug: skill.slug.clone(),
                     section_a: sections[i].label.clone(),
@@ -355,7 +372,12 @@ pub fn detect_intra_skill_redundancy(skill: &SkillDoc) -> Vec<SkillIntraRedundan
     }
     hits.sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
     hits.truncate(6);
-    hits
+    (hits, redundant_tokens)
+}
+
+/// Detects near-duplicate sections or paragraphs repeated within a single skill body.
+pub fn detect_intra_skill_redundancy(skill: &SkillDoc) -> Vec<SkillIntraRedundancyHit> {
+    detect_intra_skill_redundancy_with_tokens(skill).0
 }
 
 /// Runs full Tier-2 semantic overlap and intra-skill redundancy analysis over `skills`.
@@ -417,7 +439,11 @@ pub fn analyze_skill_catalog_overlap(skills: &[SkillDoc]) -> SkillOverlapReport 
 
     let mut intra_redundancies: Vec<SkillIntraRedundancyHit> = Vec::new();
     for sk in &active {
-        intra_redundancies.extend(detect_intra_skill_redundancy(sk));
+        let (hits, intra_toks) = detect_intra_skill_redundancy_with_tokens(sk);
+        if !redundant_slugs.contains(&sk.slug) {
+            estimated_redundant_tokens = estimated_redundant_tokens.saturating_add(intra_toks);
+        }
+        intra_redundancies.extend(hits);
     }
     intra_redundancies.sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
     intra_redundancies.truncate(SKILL_OVERLAP_MAX_REPORT_PAIRS);
@@ -512,6 +538,45 @@ mod tests {
         assert!(
             merge_fps.is_empty(),
             "built-in skills should not trigger false MergeIntoExisting pairs: {merge_fps:?}"
+        );
+    }
+
+    #[test]
+    fn detects_paraphrased_duplicates_inside_full_catalog_and_counts_intra_tokens() {
+        let mut catalog = builtin_skills();
+        catalog.extend(all_starter_pack_skill_templates());
+        let skill_a = make_doc(
+            "rust-release-guard",
+            "Deterministic Rust workspace release checklist (rust-release-guard)",
+            &["cargo-ship", "release-rust"],
+            "## Release Workflow\nBefore publishing or tagging a Rust workspace release, run cargo check across the workspace, execute cargo test for every crate, synchronize Cargo.lock after incrementing the workspace semver patch version, document all changes in CHANGELOG.md, verify clean git status, create a version git tag, and push both main and the new tag to origin.\n\n## Artifact Hygiene\nAlways prune stale test executables and sweep older cargo target artifacts so disk usage remains compact across repeated release bumps.",
+        );
+        let skill_b = make_doc(
+            "crate-publish-guide",
+            "Deterministic Rust workspace release checklist (crate-publish-guide)",
+            &["semver-tag", "publish-crate"],
+            "## Release Steps\nBefore tagging or publishing a Rust workspace release, run cargo check across all crates, execute cargo test for the workspace, update Cargo.lock after bumping the semver patch version, record release notes in CHANGELOG.md, check clean git status, tag the release commit, and push main plus the release tag to origin.\n\n## Pre-Push Checklist\nBefore tagging or publishing a Rust workspace release, run cargo check across all crates, execute cargo test for the workspace, update Cargo.lock after bumping the semver patch version, record release notes in CHANGELOG.md, check clean git status, tag the release commit, and push main plus the release tag to origin.",
+        );
+        catalog.push(skill_a);
+        catalog.push(skill_b.clone());
+
+        let rep = analyze_skill_catalog_overlap(&catalog);
+        assert!(
+            rep.catalog_overlaps.iter().any(|p| {
+                (p.slug_a == "rust-release-guard" && p.slug_b == "crate-publish-guide")
+                    || (p.slug_a == "crate-publish-guide" && p.slug_b == "rust-release-guard")
+            }),
+            "expected paraphrased pair to be detected in full 39-skill catalog: {:?}",
+            rep.catalog_overlaps
+        );
+        assert!(rep.estimated_redundant_tokens > 0);
+
+        // Standalone intra-skill duplicate also contributes > 0 estimated redundant tokens
+        let intra_only = analyze_skill_catalog_overlap(&[skill_b]);
+        assert_eq!(intra_only.intra_redundancies.len(), 1);
+        assert!(
+            intra_only.estimated_redundant_tokens > 0,
+            "intra-skill redundancy must contribute to estimated_redundant_tokens"
         );
     }
 }
