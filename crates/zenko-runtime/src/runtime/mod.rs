@@ -72,6 +72,7 @@ use zenko_core::{
     IPC_METHOD_AGENTS_GET, IPC_METHOD_AGENTS_KILL, IPC_METHOD_AGENTS_LIST, IPC_METHOD_AGENTS_MERGE,
     IPC_METHOD_AGENTS_MESSAGE, IPC_METHOD_AGENTS_PRUNE, IPC_METHOD_AGENTS_SPAWN,
     IPC_METHOD_AGENTS_WAIT, IPC_METHOD_APPROVAL_RESOLVE, IPC_METHOD_APPROVALS_LIST, IPC_METHOD_ASK,
+    IPC_METHOD_AUDIT_RUN,
     IPC_METHOD_CHECKPOINTS_DIFF, IPC_METHOD_CHECKPOINTS_LIST, IPC_METHOD_CHECKPOINTS_PRUNE,
     IPC_METHOD_CHECKPOINTS_REWIND, IPC_METHOD_CLARIFICATION_RESOLVE,
     IPC_METHOD_CLARIFICATIONS_LIST, IPC_METHOD_CRON_CREATE, IPC_METHOD_CRON_DELETE,
@@ -4036,6 +4037,32 @@ impl AgentRuntime {
         let snaps = SnapshotManager::new(cfg.resolved_data_dir(), &ws)
             .with_hub_dir(cfg.resolved_hub_dir());
         crate::eval::run_self_improvement_eval(&self.store, &snaps, &cfg.skills, &ws, case_limit)
+    }
+
+    pub fn run_harness_audit(
+        &self,
+        workspace_override: Option<&Path>,
+    ) -> Result<zenko_core::HarnessAuditReport> {
+        let cfg = self.config();
+        let ws = workspace_override
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        let snaps = SnapshotManager::new(cfg.resolved_data_dir(), &ws)
+            .with_hub_dir(cfg.resolved_hub_dir());
+        let known_tools: BTreeSet<String> = self
+            .tools
+            .specs()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        crate::audit::run_harness_audit(
+            &cfg,
+            &self.config_path,
+            &self.vault,
+            &snaps,
+            &ws,
+            Some(&known_tools),
+        )
     }
 
     pub fn export_capability_pack(

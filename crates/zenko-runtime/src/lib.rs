@@ -2,6 +2,7 @@ pub mod activity_logger;
 pub mod adaptive_loop;
 pub mod agents;
 pub mod artifacts;
+pub mod audit;
 pub mod case_miner;
 pub mod checkpoint;
 pub mod compaction;
@@ -59,6 +60,7 @@ pub use context_engine::{
     match_relevant_skills, retrieve_ranked_context,
 };
 pub use dream::{dream_status, run_dream_cycle, run_dream_worker};
+pub use audit::run_harness_audit;
 pub use eval::run_self_improvement_eval;
 pub use export::{export_batch, export_session};
 pub use file_state::SessionFileTracker;

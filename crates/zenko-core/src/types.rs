@@ -8836,3 +8836,153 @@ pub struct HostDesktopOpenOutcome {
     pub pattern_recorded: bool,
     pub message: String,
 }
+
+// ─── Zenko Shield — Harness Security & Hygiene Audit Types ────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditSeverity {
+    Critical,
+    High,
+    Medium,
+    Low,
+    Info,
+}
+
+impl AuditSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Critical => "critical",
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
+            Self::Info => "info",
+        }
+    }
+
+    pub fn penalty(self) -> u8 {
+        match self {
+            Self::Critical => crate::constants::AUDIT_PENALTY_CRITICAL,
+            Self::High => crate::constants::AUDIT_PENALTY_HIGH,
+            Self::Medium => crate::constants::AUDIT_PENALTY_MEDIUM,
+            Self::Low => crate::constants::AUDIT_PENALTY_LOW,
+            Self::Info => 0,
+        }
+    }
+
+    /// Numeric severity rank (`4` = Critical .. `0` = Info) for `--fail-on` threshold comparisons.
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Critical => 4,
+            Self::High => 3,
+            Self::Medium => 2,
+            Self::Low => 1,
+            Self::Info => 0,
+        }
+    }
+
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "critical" | "crit" => Some(Self::Critical),
+            "high" => Some(Self::High),
+            "medium" | "med" | "warn" => Some(Self::Medium),
+            "low" => Some(Self::Low),
+            "info" => Some(Self::Info),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditCategory {
+    Policy,
+    Secrets,
+    Network,
+    Mcp,
+    Hooks,
+    Skills,
+    Prompts,
+    Workspace,
+}
+
+impl AuditCategory {
+    pub const ALL: &'static [Self] = &[
+        Self::Policy,
+        Self::Secrets,
+        Self::Network,
+        Self::Mcp,
+        Self::Hooks,
+        Self::Skills,
+        Self::Prompts,
+        Self::Workspace,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Policy => "policy",
+            Self::Secrets => "secrets",
+            Self::Network => "network",
+            Self::Mcp => "mcp",
+            Self::Hooks => "hooks",
+            Self::Skills => "skills",
+            Self::Prompts => "prompts",
+            Self::Workspace => "workspace",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Policy => "ExecPolicy & Sandbox",
+            Self::Secrets => "Vault & Secrets",
+            Self::Network => "Network & Auth",
+            Self::Mcp => "MCP Servers",
+            Self::Hooks => "Lifecycle Hooks",
+            Self::Skills => "Skills Integrity",
+            Self::Prompts => "Prompt Docs",
+            Self::Workspace => "Workspace Hygiene",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditFinding {
+    pub id: String,
+    pub category: AuditCategory,
+    pub severity: AuditSeverity,
+    pub title: String,
+    pub detail: String,
+    pub location: String,
+    pub remediation: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditCategoryScore {
+    pub category: AuditCategory,
+    pub label: String,
+    pub score: u8,
+    pub checks_run: usize,
+    pub findings_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highest_severity: Option<AuditSeverity>,
+}
+
+/// Complete deterministic zero-LLM Zenko Shield security & harness-health scorecard.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HarnessAuditReport {
+    pub generated_at: DateTime<Utc>,
+    pub workspace_dir: String,
+    pub config_path: String,
+    pub elapsed_ms: u64,
+    pub score: u8,
+    pub grade: String,
+    pub checks_run: usize,
+    pub critical_count: usize,
+    pub high_count: usize,
+    pub medium_count: usize,
+    pub low_count: usize,
+    pub info_count: usize,
+    pub categories: Vec<AuditCategoryScore>,
+    pub findings: Vec<AuditFinding>,
+    pub passed_checks: Vec<String>,
+}

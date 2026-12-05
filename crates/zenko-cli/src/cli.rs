@@ -350,6 +350,15 @@ pub(crate) enum Commands {
         #[arg(short = 'n', long, default_value_t = zenko_core::EVAL_DEFAULT_CASE_LIMIT)]
         limit: usize,
     },
+    /// Run Zenko Shield zero-LLM Harness Security & Hygiene Audit (config, Vault, MCP, hooks, skills, prompts, workspace)
+    Audit {
+        /// Optional workspace path (defaults to configured workspace)
+        #[arg(short, long)]
+        workspace: Option<PathBuf>,
+        /// Exit non-zero if any finding meets or exceeds this severity (critical | high | medium | low)
+        #[arg(long)]
+        fail_on: Option<String>,
+    },
     /// Export or safely import versioned Cross-Workspace Portable Capability Packs (`.zenko-pack.json`)
     Pack {
         #[command(subcommand)]

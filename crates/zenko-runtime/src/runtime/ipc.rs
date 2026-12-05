@@ -1950,6 +1950,16 @@ impl AgentRuntime {
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
             }
+            IPC_METHOD_AUDIT_RUN => {
+                let ws = params
+                    .and_then(|p| p.get("workspace"))
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                match self.run_harness_audit(ws.as_deref()) {
+                    Ok(report) => json!({"ok": true, "result": report}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
             IPC_METHOD_PACK_EXPORT => {
                 let ws = params
                     .and_then(|p| p.get("workspace"))

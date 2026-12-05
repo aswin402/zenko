@@ -64,6 +64,7 @@ use zenko_runtime::{AgentRuntime, TurnOptions};
 
 mod agents;
 mod ask_chat;
+mod audit;
 mod dag_checkpoints;
 mod economy;
 mod eval;
@@ -76,6 +77,7 @@ mod skills_goals_export;
 
 pub use agents::*;
 pub use ask_chat::*;
+pub use audit::*;
 pub use dag_checkpoints::*;
 pub use economy::*;
 pub use eval::*;

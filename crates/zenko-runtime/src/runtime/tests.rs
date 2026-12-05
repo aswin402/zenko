@@ -3110,6 +3110,22 @@
         assert_eq!(ipc_eval.get("ok"), Some(&json!(true)), "ipc_eval={ipc_eval}");
         assert!(ipc_eval["result"]["cases_evaluated"].as_u64().unwrap_or(0) >= 1);
 
+        // Verify Zenko Shield Harness Audit via IPC
+        let ipc_audit = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_AUDIT_RUN,
+                    "params": { "workspace": dir.display().to_string() }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_audit.get("ok"), Some(&json!(true)), "ipc_audit={ipc_audit}");
+        assert_eq!(
+            ipc_audit["result"]["categories"].as_array().map(|a| a.len()),
+            Some(zenko_core::AuditCategory::ALL.len())
+        );
+
         // Verify Cross-Workspace Portable Capability Pack export -> ExecPolicy-audited import via IPC
         let ipc_pack_export = rt
             .handle_ipc_line(

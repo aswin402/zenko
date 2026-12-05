@@ -986,6 +986,9 @@ fn main() -> Result<()> {
                 commands::run_eval(&config_path, workspace, limit, json_out).await?;
                 Ok(EXIT_OK)
             }
+            Commands::Audit { workspace, fail_on } => {
+                commands::run_audit(&config_path, workspace, fail_on, json_out).await
+            }
             Commands::Pack { action } => match action {
                 PackCmd::Export {
                     name,

@@ -1580,6 +1580,31 @@ pub async fn api_eval_run(
     }
 }
 
+#[derive(Deserialize, Default)]
+pub struct AuditRunQuery {
+    workspace: Option<String>,
+}
+
+pub async fn api_audit_run(
+    State(state): State<WebState>,
+    Query(q): Query<AuditRunQuery>,
+) -> Response {
+    let ws = q
+        .workspace
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    match state.runtime.run_harness_audit(ws.as_deref()) {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn api_export_pack(
     State(state): State<WebState>,
     body: Option<Json<zenko_core::CapabilityPackExportRequest>>,

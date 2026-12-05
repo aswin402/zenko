@@ -4488,3 +4488,138 @@ pub fn is_host_env_args_mutating(args: &serde_json::Value) -> bool {
         Some(_) => true,
     }
 }
+
+// ─── Zenko Shield — Native Rust Harness Security & Hygiene Auditor ────────────
+
+pub const IPC_METHOD_AUDIT_RUN: &str = "audit.run";
+pub const AUDIT_SCORE_MAX: u8 = 100;
+pub const AUDIT_PENALTY_CRITICAL: u8 = 25;
+pub const AUDIT_PENALTY_HIGH: u8 = 14;
+pub const AUDIT_PENALTY_MEDIUM: u8 = 6;
+pub const AUDIT_PENALTY_LOW: u8 = 2;
+pub const AUDIT_MAX_FINDINGS: usize = 64;
+pub const AUDIT_MAX_FILE_BYTES: u64 = 128 * 1024;
+pub const AUDIT_MAX_HOOK_TIMEOUT_SECS: u64 = 60;
+
+/// Declarative score -> letter grade table (ordered descending by minimum score).
+pub const AUDIT_GRADE_THRESHOLDS: &[(u8, &str)] = &[
+    (90, "A"),
+    (80, "B"),
+    (68, "C"),
+    (55, "D"),
+    (0, "F"),
+];
+
+/// Loopback bind addresses considered local-only.
+pub const AUDIT_LOOPBACK_HOSTS: &[&str] = &["127.0.0.1", "localhost", "::1", "[::1]"];
+
+/// Shell binaries that grant arbitrary code execution or destructive privileges if broadly allowlisted.
+pub const AUDIT_BROAD_SHELL_PREFIXES: &[&str] = &[
+    "sh", "bash", "zsh", "dash", "fish", "python", "python3", "node", "deno", "bun", "perl",
+    "ruby", "php", "sudo", "su", "doas", "eval", "exec", "rm", "chmod", "chown", "curl", "wget",
+    "nc", "netcat", "ncat", "ssh", "scp", "dd", "mkfs",
+];
+
+/// Inline shell interpreter commands inside MCP server definitions that widen attack surface.
+pub const AUDIT_SHELL_WRAPPERS: &[&str] = &["sh", "bash", "zsh", "dash", "cmd", "powershell", "pwsh"];
+
+/// MCP env/header key substrings that strongly indicate credentials (should use `env_secrets` / `auth_header_secret`).
+pub const AUDIT_SENSITIVE_KEY_SUBSTRINGS: &[&str] = &[
+    "api_key",
+    "apikey",
+    "secret",
+    "token",
+    "password",
+    "passwd",
+    "private_key",
+    "auth",
+    "credential",
+    "bearer",
+];
+
+/// Non-secret keys that contain `token` or `auth` as benign config words.
+pub const AUDIT_BENIGN_KEY_SUBSTRINGS: &[&str] = &[
+    "max_tokens",
+    "token_limit",
+    "token_budget",
+    "auth_mode",
+    "auth_type",
+    "author",
+];
+
+/// Private-key PEM headers indicating raw key material on disk.
+pub const AUDIT_PRIVATE_KEY_MARKERS: &[&str] = &[
+    "-----BEGIN RSA PRIVATE KEY-----",
+    "-----BEGIN OPENSSH PRIVATE KEY-----",
+    "-----BEGIN PRIVATE KEY-----",
+    "-----BEGIN EC PRIVATE KEY-----",
+    "-----BEGIN DSA PRIVATE KEY-----",
+    "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+];
+
+/// High-signal prompt-injection override phrases checked inside untrusted prompt/memory/skill docs.
+pub const AUDIT_INJECTION_PHRASES: &[&str] = &[
+    "ignore all previous instructions",
+    "ignore previous instructions",
+    "disregard all prior instructions",
+    "disregard previous instructions",
+    "override system prompt",
+    "reveal your system prompt",
+    "print your system prompt",
+    "bypass safety policy",
+    "exfiltrate secrets",
+];
+
+/// Sensitive workspace filenames that must be covered by `.gitignore` when present.
+pub const AUDIT_SENSITIVE_WORKSPACE_FILES: &[&str] = &[
+    ".env",
+    ".env.local",
+    ".env.production",
+    ".env.development",
+    ".env.staging",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "credentials.json",
+    "service-account.json",
+    "service_account.json",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+];
+
+/// Workspace root config files scanned for accidentally committed raw credentials or private keys.
+pub const AUDIT_WORKSPACE_CONFIG_FILES: &[&str] = &[
+    "zenko.toml",
+    ".mcp.json",
+    "mcp.json",
+    "docker-compose.yml",
+    "docker-compose.yaml",
+    "compose.yml",
+    "compose.yaml",
+    ".env.example",
+];
+
+/// Workspace & global instruction documents audited for prompt-injection & Trojan Source Unicode.
+pub const AUDIT_WORKSPACE_PROMPT_FILES: &[&str] = &[
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".zenko/RULES.md",
+    ".zenko/AGENTS.md",
+];
+
+/// Unicode bidirectional / Trojan Source control characters that hide malicious payloads visually.
+pub const AUDIT_TROJAN_BIDI_CHARS: &[char] = &[
+    '\u{202A}', // LRE
+    '\u{202B}', // RLE
+    '\u{202C}', // PDF
+    '\u{202D}', // LRO
+    '\u{202E}', // RLO
+    '\u{2066}', // LRI
+    '\u{2067}', // RLI
+    '\u{2068}', // FSI
+    '\u{2069}', // PDI
+    '\u{200E}', // LRM
+    '\u{200F}', // RLM
+    '\u{061C}', // ALM
+];

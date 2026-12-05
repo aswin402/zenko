@@ -15,7 +15,8 @@ use zenko_core::{
     CONTEXT_OUTCOME_DEFAULT_LIMIT, CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_URI_SCHEME,
     ContextRelationKind, ContextRetrieveMode, ContextRoot, ContextTier, CronJob, CronKind,
     EVAL_DEFAULT_CASE_LIMIT, ExportFormat, ExportOptions, GOAL_LOOP_LIST_DEFAULT_LIMIT,
-    GoalLoopCreateRequest, HUB_CATEGORIES, IPC_METHOD_ASK, IPC_METHOD_CHECKPOINTS_LIST,
+    GoalLoopCreateRequest, HUB_CATEGORIES, IPC_METHOD_ASK, IPC_METHOD_AUDIT_RUN,
+    IPC_METHOD_CHECKPOINTS_LIST,
     IPC_METHOD_CHECKPOINTS_REWIND, IPC_METHOD_CLARIFICATION_RESOLVE,
     IPC_METHOD_CLARIFICATIONS_LIST, IPC_METHOD_CONTEXT_ALIAS_UPSERT, IPC_METHOD_CONTEXT_ALIASES,
     IPC_METHOD_CONTEXT_BROWSE, IPC_METHOD_CONTEXT_LINK, IPC_METHOD_CONTEXT_MANIFEST,
@@ -668,6 +669,18 @@ const MCP_TOOLS: &[McpToolSpec] = &[
                 "type": "object",
                 "properties": {
                     "limit": { "type": "integer", "description": format!("Max Case/Feedback entries to replay (default {EVAL_DEFAULT_CASE_LIMIT})") }
+                }
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_audit",
+        description: "Run Zenko Shield zero-LLM Harness Security & Hygiene Audit across ExecPolicy, Vault/secrets, network auth, MCP servers, lifecycle hooks, skills, prompt docs, and workspace .gitignore hygiene.",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string", "description": "Optional workspace path override" }
                 }
             })
         },
@@ -1995,6 +2008,33 @@ async fn execute_mcp_tool(
                         &cfg.skills,
                         &ws,
                         limit,
+                    )?;
+                    Ok(serde_json::to_value(report)?)
+                }
+            }
+        }
+        "zenko_audit" => {
+            let ws_arg = args.get("workspace").and_then(Value::as_str);
+            let params = match ws_arg {
+                Some(w) => json!({ "workspace": w }),
+                None => json!({}),
+            };
+            match ipc_call(cfg, IPC_METHOD_AUDIT_RUN, params).await {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let ws = ws_arg
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| cfg.resolved_workspace_dir());
+                    let vault = SecretVault::open(cfg.vault_path(), cfg.vault_key_path());
+                    let snaps = SnapshotManager::new(cfg.resolved_data_dir(), &ws)
+                        .with_hub_dir(cfg.resolved_hub_dir());
+                    let report = zenko_runtime::run_harness_audit(
+                        cfg,
+                        &ZenkoConfig::default_config_path(),
+                        &vault,
+                        &snaps,
+                        &ws,
+                        None,
                     )?;
                     Ok(serde_json::to_value(report)?)
                 }

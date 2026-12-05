@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.114] - 2026-12-05
+
+Added **Zenko Shield (`zenko audit`)** — a 100% native Rust, zero-LLM, zero-regex **Harness Security & Hygiene Auditor** inspecting the entire Zenko agent configuration, Vault, network boundary, MCP servers, lifecycle hooks, skills, prompt documents, and workspace hygiene with an `A–F` security scorecard.
+
+### Added
+- **Pure-Rust 8-Domain Harness Audit Engine (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-runtime/src/audit.rs`):**
+  - Deterministically audits `Policy` (Landlock OS sandbox, broad shell allowlists, empty denylists, daily spend caps, skill approval & workspace override gates), `Secrets` (plaintext credential prefixes/PEM blocks in `zenko.toml`, Unix `0600` permission checks on `vault.enc`/`vault.key`/`zenko.toml`), `Network` (non-loopback WebUI binding, auth enforcement, webhook HMAC Vault secret, browser private-LAN SSRF, cleartext provider HTTP), `Mcp` (plaintext env/header secrets, `RiskLevel::Safe` overrides, cleartext remote HTTP, `allow_private_url`, shell wrappers), `Hooks` (POSIX-lexed pipe-to-shell, destructive bins, secret literals, unbounded timeouts), `Skills` (`lint_all_skills` integration + Trojan Source Unicode Bidi + secret scans + pending draft count), `Prompts` (`SOUL.md`/`USER.md`/`MEMORY.md`/`AGENTS.md`/`CLAUDE.md` injection tags/override phrases, Trojan Source Bidi, and pasted secrets), and `Workspace` (unignored `.env`/key files, committed secrets in root config files, `.zenko/sessions/` git exclusion).
+  - Strictly never leaks raw secret values into findings (emits only rule ID, static marker label, file location, and concrete remediation).
+- **CLI, IPC, MCP & WebUI Scorecard Integration (`crates/zenko-cli/src/{cli,main,mcp,commands/audit}.rs`, `crates/zenko-runtime/src/runtime/{mod,ipc}.rs`, `crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`, `webui/src/components/views/{ShieldAuditPanel,AutomationView}.tsx`):**
+  - Added `zenko audit [--workspace <PATH>] [--fail-on <critical|high|medium|low>] [--json]` for local & CI security gating, Unix IPC method `audit.run`, outbound MCP tool `zenko_audit`, and REST endpoint `GET|POST /api/audit`.
+  - Built the embedded WebUI **Zenko Shield** scorecard panel inside Automation & Policy with interactive 8-domain score tiles, severity filter pills, actionable remediation cards, and collapsible passed-checks proof (strictly honoring Zenko's 60/30/10 theme tokens).
+
 ## [0.1.113] - 2026-12-05
 
 Upgraded WebUI chat turn badges to surface **all Zenko cognitive pillars used and updated** (`skill`, `workflow`, `graph`, `loop`, `host`, `memory`, `vault`, `brain`/`wiki`, `okf`, `sessions`) across both live streaming turns and saved chat history, strictly following Zenko's 60/30/10 theme discipline.

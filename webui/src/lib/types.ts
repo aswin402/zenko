@@ -2445,6 +2445,55 @@ export interface HostSnapshot {
   total_patterns: number
 }
 
+export type AuditSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info'
+
+export type AuditCategory =
+  | 'policy'
+  | 'secrets'
+  | 'network'
+  | 'mcp'
+  | 'hooks'
+  | 'skills'
+  | 'prompts'
+  | 'workspace'
+
+export interface AuditFinding {
+  id: string
+  category: AuditCategory
+  severity: AuditSeverity
+  title: string
+  detail: string
+  location: string
+  remediation: string
+}
+
+export interface AuditCategoryScore {
+  category: AuditCategory
+  label: string
+  score: number
+  checks_run: number
+  findings_count: number
+  highest_severity?: AuditSeverity | null
+}
+
+export interface HarnessAuditReport {
+  generated_at: string
+  workspace_dir: string
+  config_path: string
+  elapsed_ms: number
+  score: number
+  grade: string
+  checks_run: number
+  critical_count: number
+  high_count: number
+  medium_count: number
+  low_count: number
+  info_count: number
+  categories: AuditCategoryScore[]
+  findings: AuditFinding[]
+  passed_checks: string[]
+}
+
 export type ActiveView =
   | 'chat'
   | 'telemetry'
