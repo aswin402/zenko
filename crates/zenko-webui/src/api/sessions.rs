@@ -100,6 +100,8 @@ pub struct CreateSessionReq {
     permission_mode: Option<String>,
     #[serde(default)]
     model_override: Option<String>,
+    #[serde(default)]
+    ephemeral: bool,
 }
 
 pub async fn api_create_session(
@@ -112,9 +114,19 @@ pub async fn api_create_session(
         .as_deref()
         .map(PermissionMode::from_str_loose)
         .unwrap_or(cfg.policy.mode);
+    let channel = if req.ephemeral {
+        zenko_core::SESSION_CHANNEL_EPHEMERAL
+    } else {
+        zenko_core::SESSION_CHANNEL_WEBUI
+    };
+    let default_title = if req.ephemeral {
+        zenko_core::DEFAULT_EPHEMERAL_SESSION_TITLE
+    } else {
+        zenko_core::DEFAULT_SESSION_TITLE
+    };
     match state.runtime.store.create_session(
-        req.title.as_deref().unwrap_or("New Session"),
-        "webui",
+        req.title.as_deref().unwrap_or(default_title),
+        channel,
         None,
         None,
         mode,
@@ -228,6 +240,8 @@ pub struct UpdateSessionReq {
     enable_streaming: Option<bool>,
     #[serde(default)]
     reasoning_effort: Option<String>,
+    #[serde(default)]
+    promote_ephemeral: bool,
 }
 
 pub async fn api_update_session(
@@ -288,6 +302,16 @@ pub async fn api_update_session(
         }
     }
 
+    if req.promote_ephemeral
+        && let Err(e) = state.runtime.store.promote_ephemeral_session(&id)
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+
     let model = req.model_override.as_deref().map(|m| {
         if m.trim().is_empty() { None } else { Some(m.trim()) }
     });
@@ -297,11 +321,15 @@ pub async fn api_update_session(
         .store
         .update_session_meta(&id, req.title.as_deref(), model, perm)
     {
-        Ok(()) => Json(json!({
-            "ok": true,
-            "config": state.runtime.config()
-        }))
-        .into_response(),
+        Ok(()) => {
+            let updated_session = state.runtime.store.get_session(&id).ok().flatten();
+            Json(json!({
+                "ok": true,
+                "session": updated_session,
+                "config": state.runtime.config()
+            }))
+            .into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": e.to_string()})),

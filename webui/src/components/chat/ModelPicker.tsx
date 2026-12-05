@@ -13,6 +13,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { api, formatCompactTokens } from '@/lib/api'
 import { SPRING_PANEL } from '@/lib/ease'
 import type {
+  ComponentSlots,
   ModelInfo,
   ProviderDescriptor,
   ReasoningEffort,
@@ -70,6 +71,7 @@ interface ModelPickerProps {
   thinkingEffort?: ReasoningEffort | null
   onSelectThinkingEffort?: (effort: ReasoningEffort | null) => Promise<void> | void
   showThinkingControl?: boolean
+  thinkingSelectorStyle?: ComponentSlots['composer']['thinking_selector_style']
   inlinePreview?: boolean
 }
 
@@ -95,6 +97,7 @@ export function ModelPicker({
   thinkingEffort = null,
   onSelectThinkingEffort,
   showThinkingControl = true,
+  thinkingSelectorStyle = 'grid_pills',
   inlinePreview = false,
 }: ModelPickerProps) {
   const effectiveTriggerClass =
@@ -520,6 +523,7 @@ export function ModelPicker({
               levels={thinkingLevels}
               value={thinkingEffort}
               onChange={onSelectThinkingEffort}
+              selectorStyle={thinkingSelectorStyle}
             />
           )}
         </div>
@@ -608,6 +612,7 @@ export function ModelPicker({
           levels={thinkingLevels}
           value={thinkingEffort}
           onChange={onSelectThinkingEffort}
+          selectorStyle={thinkingSelectorStyle}
         />
       )}
     </div>

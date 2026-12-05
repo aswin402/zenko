@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.126] - 2026-12-06
+
+Integrated **25 UIStacks-style AI interface components & features** across Zenko's WebUI and **Appearance Studio** — including real **Temporary Chat (ephemeral sessions)**, **Model Thinking Effort Slider & Effort Heat**, **Live Connectors Strip**, **Cron Scheduled Task & Run Schedule boards**, **Visual Model Fallback Chain & MCP Server Cards**, **Autonomous Agent Builder Blueprint**, and a new **Workspace & Operations** Appearance Studio category covering 100% of WebUI elements with zero hardcoding and strict 60/30/10 theme tokens.
+
+### Added & Integrated
+- **Real Temporary Chat (Ephemeral Sessions) (`crates/zenko-core/src/constants.rs`, `crates/zenko-memory/src/sqlite/sessions.rs`, `crates/zenko-webui/src/api/sessions.rs`, `webui/src/App.tsx`, `webui/src/components/uistacks/composer-controls.tsx`):**
+  - Added `SESSION_CHANNEL_EPHEMERAL` (`"ephemeral"`) support to `POST /api/sessions` (`ephemeral: true`) so quick scratch chats stay completely out of sidebar history (`list_root_sessions` excludes ephemeral rows) and auto-clean on exit.
+  - Added `PATCH /api/sessions/{id}` (`promote_ephemeral: true`) backed by `SqliteStore::promote_ephemeral_session` so users can promote any temporary chat into permanent sidebar history with 1 click (**Keep in History**).
+  - Added **Chat Mode Toggle** (`UiStacksChatModeToggle` — spring segmented `Chat | Temp` switch, compact pill switch, minimal icon, or hidden) directly in the Prompt Composer plus a non-overlapping top status banner with **Keep in History** and **Exit Temp** controls.
+- **Modular UIStacks AI Component Pack (`webui/src/components/uistacks/{chat-primitives,composer-controls,agent-ops,index}.tsx`):**
+  - **Composer Controls:** `UiStacksConnectorsStrip` (live MCP, ZSearch, ZBrowser, Telegram, and LSP pills), `UiStacksContextMeter` (segmented capacity pill), `UiStacksEffortSlider` (tactile spring-snapping thinking depth slider), `UiStacksEffortHeat` (5-cell thermal intensity thinking selector), and `UiStacksChatModeToggle`.
+  - **Chat & Stream Primitives:** `UiStacksThinkingState`, `UiStacksTypingIndicator`, `UiStacksGenerationProgress`, `UiStacksCitationRow` (stacked favicon discs + expandable linked sources), `UiStacksApprovalRequest` (risk badge, details grid, drawn SVG resolution), `UiStacksClarifyingQuestion`, `UiStacksWebSearchProgress`, `UiStacksStreamingTable` (wired into both Markdown tables and Dashboard `DataTable`), and `UiStacksMemoryToast`.
+  - **Workspace, Automation & Agent Ops:** `UiStacksPlanCard`, `UiStacksChecksList`, `UiStacksRestorePoints`, `UiStacksScheduledTask` (default Cron Job card), `UiStacksRunSchedule` (7-day cadence board option), `UiStacksAgentRoster`, `UiStacksModelFallback` (visual ordered OpenRouter failover chain editor), `UiStacksMcpServers` (interactive MCP server cards with toggle/sync/tools drawer), `UiStacksAgentBuilder` (visual 3-node Autonomous Goal Loop blueprint), plus `uistacks_ai_column` chat layout and `uistacks_agent_thread` vertical execution rail.
+- **100% WebUI Customization Coverage (`crates/zenko-core/src/{ui,studio_schema}.rs`, `webui/src/components/views/StudioPreviews.tsx`):**
+  - Added declarative `WorkspaceViewsSlotConfig` (`cron_card_style`, `agent_roster_style`, `model_fallback_style`, `mcp_servers_style`, `agent_builder_style`), `restore_points_style`, `thinking_selector_style`, `connectors_strip_style`, and `chat_mode_toggle_style` to Rust `ComponentSlots` with backwards-compatible serde defaults.
+  - Added the new **Workspace & Operations** top-level category in `STUDIO_SCHEMA` alongside live interactive previews for every new and existing WebUI component.
+  - Verified end-to-end with unit tests (`legacy_ui_customization_deserializes_with_beui_defaults`, `ephemeral_sessions_stay_hidden_until_promoted`) and headless Chrome CDP audits (`0` console/page errors, `0px` horizontal overflow across `1440px` desktop and `390px` mobile).
+
 ## [0.1.125] - 2026-12-05
 
 Rebuilt the WebUI **Agent Execution Chain** into a unified chronological hierarchy (with **TUI Agent Stream** mode and full card/border/background customization), reorganized **Appearance Studio** into a deeper hierarchical taxonomy with independent **Component Border & Background** controls, and rebuilt **Settings** into a **Full-Screen 2-Pane Settings Studio** — 100% schema-driven from Rust with zero hardcoding.

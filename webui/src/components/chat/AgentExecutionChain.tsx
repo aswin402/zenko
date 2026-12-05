@@ -915,6 +915,76 @@ export function AgentExecutionChain({
       </div>
     ),
 
+    uistacks_agent_thread: () => (
+      <div className="mt-1.5 flex min-w-0 flex-col">
+        {visibleTimeline.map((entry, idx) => {
+          const isLast = idx === visibleTimeline.length - 1
+          const hasNext = !isLast || (isLive && isRunning)
+          const badgeIcon =
+            entry.kind === 'thinking' ? (
+              <BrainIcon size={11.5} className="text-[var(--accent)]" />
+            ) : entry.kind === 'note' ? (
+              <MessageSquare size={11.5} className="text-[var(--fg)]" />
+            ) : (
+              <Wrench size={11.5} className="text-[var(--accent)]" />
+            )
+          const heading =
+            entry.kind === 'thinking'
+              ? `Thought${entry.durationMs ? ` · ${formatShortMs(entry.durationMs)}` : ''}`
+              : entry.kind === 'note'
+                ? 'Agent Update'
+                : `${entry.tools.length} ${entry.tools.length === 1 ? 'Tool Call' : 'Tool Calls'}`
+          return (
+            <div key={entry.id} className="flex min-w-0 items-stretch gap-3">
+              <div className="flex shrink-0 flex-col items-center">
+                <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] shadow-xs">
+                  {badgeIcon}
+                </span>
+                {hasNext && <span className="my-1 w-[1.5px] flex-1 rounded-full bg-[var(--border)]" />}
+              </div>
+              <div className="min-w-0 flex-1 pb-3">
+                <div className="mb-1 flex items-center gap-2 font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
+                  <span className="font-semibold text-[var(--fg)]/85">{heading}</span>
+                  <span>#{idx + 1}</span>
+                </div>
+                {entry.kind === 'thinking' ? (
+                  <ChainThoughtNode
+                    entry={entry}
+                    chatSlot={chatSlot}
+                    defaultExpanded={Boolean(entry.active || (isLive && isLast))}
+                  />
+                ) : entry.kind === 'note' ? (
+                  <ChainNoteNode entry={entry} />
+                ) : (
+                  <ChainToolsNode
+                    tools={entry.tools}
+                    chatSlot={chatSlot}
+                    isLive={isLive}
+                    onRetryTool={onRetryTool}
+                  />
+                )}
+              </div>
+            </div>
+          )
+        })}
+        {extraSections && <div className="pl-9 pt-1">{extraSections}</div>}
+        {isLive && isRunning && visibleTimeline.length > 0 && (
+          <div className="flex min-w-0 items-center gap-3 pt-0.5">
+            <span className="grid size-6 shrink-0 place-items-center rounded-full border border-[var(--accent)]/50 bg-[color-mix(in_srgb,var(--accent)_12%,var(--surface))]">
+              <span className="size-2 animate-pulse rounded-full bg-[var(--accent)]" />
+            </span>
+            <LoadingStatusBar
+              loadingStyle={chatSlot.loading_style}
+              loaderVariant={loaderVariant}
+              label={liveStatusText}
+              elapsedLabel={elapsedLabel}
+              active={true}
+            />
+          </div>
+        )}
+      </div>
+    ),
+
     tui_stream: () => (
       <TuiStreamBody
         entries={visibleTimeline}

@@ -23,6 +23,10 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     show_policy: true,
     show_streaming_toggle: false,
     show_thinking_control: true,
+    thinking_selector_style: 'grid_pills',
+    connectors_strip_style: 'uistacks_strip',
+    show_chat_mode_toggle: true,
+    chat_mode_toggle_style: 'uistacks_toggle',
     show_concise_toggle: true,
     concise_button_style: 'split_pill',
     concise_button_shape: 'pill',
@@ -79,6 +83,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     skill_badge_placement: 'header_inline',
     task_list_style: 'aui_todo_list',
     question_style: 'aui_question_flow',
+    restore_points_style: 'uistacks_restore_points',
     execution_flow_mode: 'interleaved_chain',
     chain_card_style: 'subtle_surface',
     chain_border_style: 'hairline',
@@ -120,6 +125,13 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     floating_menu_enabled: true,
     floating_menu_position: 'bottom-center',
     page_agent_hud: true,
+  },
+  workspace_views: {
+    cron_card_style: 'uistacks_scheduled_task',
+    agent_roster_style: 'uistacks_agent_roster',
+    model_fallback_style: 'uistacks_model_fallback',
+    mcp_servers_style: 'uistacks_mcp_servers',
+    agent_builder_style: 'uistacks_agent_builder',
   },
 }
 
@@ -163,6 +175,10 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
       chat_page: { ...DEFAULT_COMPONENT_SLOTS.chat_page, ...(c?.chat_page || {}) },
       dashboard: { ...DEFAULT_COMPONENT_SLOTS.dashboard!, ...(c?.dashboard || {}) },
       browser: { ...DEFAULT_COMPONENT_SLOTS.browser!, ...(c?.browser || {}) },
+      workspace_views: {
+        ...DEFAULT_COMPONENT_SLOTS.workspace_views!,
+        ...(c?.workspace_views || {}),
+      },
     },
   }
 }

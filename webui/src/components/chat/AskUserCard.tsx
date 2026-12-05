@@ -7,6 +7,7 @@ import { RecommendationCard } from '@/components/assistant-ui/elements/recommend
 import { field as fieldSurface, inkButton, mono } from '@/components/assistant-ui/elements/surfaces'
 import { BeuiProQuestionnaire } from '@/components/beui-pro'
 import { KobraQuestionCard } from '@/components/kobra'
+import { UiStacksClarifyingQuestion } from '@/components/uistacks'
 import { cn } from '@/lib/utils'
 import type {
   AskUserKind,
@@ -533,7 +534,7 @@ function StyledQuestionFlowPrompt({
   onResolve,
 }: {
   item: ClarificationRecord
-  questionStyle: 'beui_pro_questionnaire' | 'kobra_question_card'
+  questionStyle: 'beui_pro_questionnaire' | 'kobra_question_card' | 'uistacks_clarifying_question'
   onResolve: (id: string, resolution: AskUserResolution) => void | Promise<void>
 }) {
   const steps = item.steps || []
@@ -556,6 +557,21 @@ function StyledQuestionFlowPrompt({
         custom_answer: customNote || null,
       })
     }
+  }
+
+  if (questionStyle === 'uistacks_clarifying_question') {
+    return (
+      <UiStacksClarifyingQuestion
+        key={step.id}
+        overline={`${item.title || 'Clarification'} · ${stepIdx + 1}/${steps.length}`}
+        question={step.question}
+        context={step.description}
+        options={step.options}
+        multi={isMultiSelection(step.selection_mode)}
+        allowCustom={Boolean(item.allow_custom)}
+        onSubmit={handleStepSubmit}
+      />
+    )
   }
 
   if (questionStyle === 'kobra_question_card') {
@@ -606,7 +622,9 @@ export function AskUserCard({
 
   if (
     kind === 'option_list' &&
-    (questionStyle === 'beui_pro_questionnaire' || questionStyle === 'kobra_question_card')
+    (questionStyle === 'uistacks_clarifying_question' ||
+      questionStyle === 'beui_pro_questionnaire' ||
+      questionStyle === 'kobra_question_card')
   ) {
     const handleOptionSubmit = (selectedIds: string[], customNote?: string) => {
       const picked = selectedIds[0] || (customNote ? 'custom' : '')
@@ -615,6 +633,19 @@ export function AskUserCard({
         selected_option_ids: selectedIds,
         custom_answer: customNote || null,
       })
+    }
+    if (questionStyle === 'uistacks_clarifying_question') {
+      return (
+        <UiStacksClarifyingQuestion
+          overline={item.title || KIND_HEADER.option_list.label}
+          question={item.question}
+          context={item.context}
+          options={item.options}
+          multi={isMultiSelection(item.selection_mode)}
+          allowCustom={Boolean(item.allow_custom)}
+          onSubmit={handleOptionSubmit}
+        />
+      )
     }
     return questionStyle === 'kobra_question_card' ? (
       <KobraQuestionCard
@@ -641,7 +672,9 @@ export function AskUserCard({
 
   if (
     kind === 'question_flow' &&
-    (questionStyle === 'beui_pro_questionnaire' || questionStyle === 'kobra_question_card')
+    (questionStyle === 'uistacks_clarifying_question' ||
+      questionStyle === 'beui_pro_questionnaire' ||
+      questionStyle === 'kobra_question_card')
   ) {
     return (
       <StyledQuestionFlowPrompt

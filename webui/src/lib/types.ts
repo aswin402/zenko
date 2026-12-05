@@ -565,6 +565,7 @@ export interface ComponentSlots {
     send_button_icon: 'arrow_up' | 'send' | 'sparkles' | 'corner_up'
     context_meter:
       | 'progress_ring'
+      | 'uistacks_meter'
       | 'smoothui_meter'
       | 'kokonut_meter'
       | 'beui_pro_meter'
@@ -600,6 +601,10 @@ export interface ComponentSlots {
     show_policy: boolean
     show_streaming_toggle: boolean
     show_thinking_control?: boolean
+    thinking_selector_style?: 'grid_pills' | 'uistacks_effort_slider' | 'uistacks_effort_heat'
+    connectors_strip_style?: 'uistacks_strip' | 'compact_dots' | 'minimal_count' | 'hidden'
+    show_chat_mode_toggle?: boolean
+    chat_mode_toggle_style?: 'uistacks_toggle' | 'pill_switch' | 'minimal_icon' | 'hidden'
     show_concise_toggle?: boolean
     concise_button_style?:
       | 'split_pill'
@@ -702,6 +707,7 @@ export interface ComponentSlots {
     message_actions_style?: 'aui_message_actions' | 'beui_inline' | 'minimal'
     approval_style:
       | 'aui_permission_grant'
+      | 'uistacks_approval_request'
       | 'kokonut_approval'
       | 'beui_approval'
       | 'easeui_approval'
@@ -724,6 +730,9 @@ export interface ComponentSlots {
       | 'hidden'
     loading_style?:
       | 'beui_loader'
+      | 'uistacks_thinking_state'
+      | 'uistacks_typing_indicator'
+      | 'uistacks_generation_progress'
       | 'beui_pro_thinking'
       | 'transitions_thinking'
       | 'transitions_matrix'
@@ -757,7 +766,12 @@ export interface ComponentSlots {
       | 'minimal_text'
     stopped_run_style?: 'aui_stopped_run' | 'compact_banner' | 'accent_rail' | 'minimal_notice'
     file_tree_style?: 'aui_file_tree' | 'compact_list' | 'minimal_flat' | 'bordered_panel'
-    web_search_style?: 'aui_web_search' | 'rareui_web_search' | 'compact_cards' | 'minimal_links'
+    web_search_style?:
+      | 'aui_web_search'
+      | 'uistacks_web_search_progress'
+      | 'rareui_web_search'
+      | 'compact_cards'
+      | 'minimal_links'
     show_day_separators?: boolean
     loader_variant:
       | 'dot-matrix'
@@ -778,7 +792,7 @@ export interface ComponentSlots {
       | 'scramble'
       | 'percent'
     show_citations: boolean
-    citations_style?: 'beui_citations' | 'kokonut_citations' | 'minimal_pills'
+    citations_style?: 'beui_citations' | 'uistacks_citation_row' | 'kokonut_citations' | 'minimal_pills'
     token_format?: 'compact_whole' | 'compact_decimal' | 'grouped' | 'raw'
     skill_badge_style?:
       | 'aui_memory_chips'
@@ -791,13 +805,21 @@ export interface ComponentSlots {
     skill_badge_placement?: 'header_inline' | 'below_header' | 'steps_row'
     task_list_style?:
       | 'aui_todo_list'
+      | 'uistacks_plan_card'
+      | 'uistacks_checks_list'
       | 'interior_task_steps'
       | 'dissolve_task_check'
       | 'kobra_task_list'
       | 'kobra_plan_card'
-    question_style?: 'aui_question_flow' | 'beui_pro_questionnaire' | 'kobra_question_card'
+    question_style?:
+      | 'aui_question_flow'
+      | 'uistacks_clarifying_question'
+      | 'beui_pro_questionnaire'
+      | 'kobra_question_card'
+    restore_points_style?: 'uistacks_restore_points' | 'classic_popover' | 'compact_list'
     execution_flow_mode?:
       | 'interleaved_chain'
+      | 'uistacks_agent_thread'
       | 'tui_stream'
       | 'step_cards'
       | 'compact_rail'
@@ -840,6 +862,13 @@ export interface ComponentSlots {
     show_faq?: boolean
   }
   browser?: BrowserOverlayConfig
+  workspace_views?: {
+    cron_card_style: 'uistacks_scheduled_task' | 'uistacks_run_schedule' | 'compact_list'
+    agent_roster_style: 'uistacks_agent_roster' | 'compact_cards' | 'minimal_rows'
+    model_fallback_style: 'uistacks_model_fallback' | 'classic_input'
+    mcp_servers_style: 'uistacks_mcp_servers' | 'compact_rows'
+    agent_builder_style: 'uistacks_agent_builder' | 'compact_form'
+  }
 }
 
 export interface StudioOption {
@@ -975,7 +1004,13 @@ export interface UiCustomization {
     accordion_style?: 'bouncy' | 'compact' | 'rareui_faq'
     alert_style?: 'beui_alert' | 'easeui_alert' | 'compact'
     command_palette_style?: 'default' | 'easeui_palette'
-    toast_style?: 'default' | 'easeui_toast' | 'minimal_pill' | 'accent_bar' | 'glass_toast'
+    toast_style?:
+      | 'default'
+      | 'uistacks_memory_toast'
+      | 'easeui_toast'
+      | 'minimal_pill'
+      | 'accent_bar'
+      | 'glass_toast'
     toast_position?:
       | 'top_center'
       | 'top_right'
@@ -1002,7 +1037,13 @@ export interface UiCustomization {
     modal_style?: 'center_morph' | 'scale'
     popover_style?: 'gooey' | 'crisp'
     element_chrome?: 'borderless' | 'minimal' | 'bordered'
-    table_style?: 'borderless' | 'minimal' | 'striped' | 'bordered' | 'easeui_table'
+    table_style?:
+      | 'borderless'
+      | 'uistacks_streaming_table'
+      | 'minimal'
+      | 'striped'
+      | 'bordered'
+      | 'easeui_table'
     tooltip_style?:
       | 'accent_edge'
       | 'kobra_hover_card'
@@ -1027,7 +1068,7 @@ export interface UiCustomization {
   layout: {
     density: 'compact' | 'balanced' | 'spacious'
     sidebar_mode: 'fixed' | 'icon_rail' | 'floating_dock'
-    chat_layout: 'editorial' | 'bubble_split' | 'terminal_stream'
+    chat_layout: 'editorial' | 'bubble_split' | 'terminal_stream' | 'uistacks_ai_column'
     show_inspector: boolean
   }
   motion: {

@@ -9,10 +9,16 @@ import type {
   HubCategoryMeta,
   HubEntry,
   TriggerStatusEntry,
+  UiCustomization,
 } from '@/lib/types'
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
+import {
+  UiStacksAgentBuilder,
+  UiStacksRunSchedule,
+  UiStacksScheduledTask,
+} from '@/components/uistacks'
 import { ScrollPage, splitShellArgs, type SecondaryTabsVariant } from './shared'
 import { HookProfilePanel } from './HookProfilePanel'
 import { ShieldAuditPanel } from './ShieldAuditPanel'
@@ -33,15 +39,19 @@ export function AutomationView({
   toast,
   hubDir = '',
   hubCategories = [],
+  ui,
   tabsVariant = 'pill',
   smoothScroll = true,
 }: {
   toast: (msg: string, kind?: 'info' | 'success' | 'error') => void
   hubDir?: string
   hubCategories?: HubCategoryMeta[]
+  ui?: UiCustomization
   tabsVariant?: SecondaryTabsVariant
   smoothScroll?: boolean
 }) {
+  const cronCardStyle = ui?.components?.workspace_views?.cron_card_style || 'uistacks_scheduled_task'
+  const agentBuilderStyle = ui?.components?.workspace_views?.agent_builder_style || 'uistacks_agent_builder'
   const [jobs, setJobs] = useState<CronJob[]>([])
   const [goals, setGoals] = useState<GoalLoopRecord[]>([])
   const [triggers, setTriggers] = useState<TriggerStatusEntry[]>([])
@@ -180,10 +190,73 @@ export function AutomationView({
           </button>
         </div>
 
-        <div className="z-surface-card flex flex-col gap-2.5">
-          <strong className="text-[14px]">Scheduled Jobs ({jobs.length})</strong>
+        <div className="z-surface-card flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong className="text-[14px]">Scheduled Jobs ({jobs.length})</strong>
+            <span className="font-mono text-[10.5px] text-[var(--muted)]">
+              view: {cronCardStyle.replace('uistacks_', '').replace('_', ' ')}
+            </span>
+          </div>
           {jobs.length === 0 ? (
             <p className="text-[13px] text-[var(--muted)]">No scheduled jobs yet.</p>
+          ) : cronCardStyle === 'uistacks_scheduled_task' ? (
+            <div className="flex flex-col gap-2.5">
+              {jobs.map((j) => (
+                <UiStacksScheduledTask
+                  key={j.id}
+                  job={j}
+                  onToggle={async (target) => {
+                    await api(`/api/cron/${encodeURIComponent(target.id)}`, {
+                      method: 'PATCH',
+                      body: JSON.stringify({ enabled: !target.enabled }),
+                    })
+                    load()
+                  }}
+                  onRunNow={async (id) => {
+                    try {
+                      await api(`/api/cron/${encodeURIComponent(id)}/run`, { method: 'POST' })
+                      toast(`Dispatched ${j.name}`, 'success')
+                      load()
+                    } catch (e: any) {
+                      toast(e.message, 'error')
+                    }
+                  }}
+                  onDelete={async (id) => {
+                    await api(`/api/cron/${encodeURIComponent(id)}`, { method: 'DELETE' })
+                    load()
+                  }}
+                />
+              ))}
+            </div>
+          ) : cronCardStyle === 'uistacks_run_schedule' ? (
+            <div className="flex flex-col gap-2.5">
+              {jobs.map((j) => (
+                <UiStacksRunSchedule
+                  key={j.id}
+                  job={j}
+                  onToggle={async (target) => {
+                    await api(`/api/cron/${encodeURIComponent(target.id)}`, {
+                      method: 'PATCH',
+                      body: JSON.stringify({ enabled: !target.enabled }),
+                    })
+                    load()
+                  }}
+                  onRunNow={async (id) => {
+                    try {
+                      await api(`/api/cron/${encodeURIComponent(id)}/run`, { method: 'POST' })
+                      toast(`Dispatched ${j.name}`, 'success')
+                      load()
+                    } catch (e: any) {
+                      toast(e.message, 'error')
+                    }
+                  }}
+                  onDelete={async (id) => {
+                    await api(`/api/cron/${encodeURIComponent(id)}`, { method: 'DELETE' })
+                    load()
+                  }}
+                />
+              ))}
+            </div>
           ) : (
             jobs.map((j) => (
               <div
@@ -310,6 +383,58 @@ export function AutomationView({
               Iterate autonomously with Shadow-Git checkpoints until deterministic `verify_cmd` exits 0, or stop cleanly on budget/stall caps.
             </p>
           </div>
+          {agentBuilderStyle === 'uistacks_agent_builder' ? (
+            <UiStacksAgentBuilder
+              name={goalName}
+              onNameChange={setGoalName}
+              goal={goalText}
+              onGoalChange={setGoalText}
+              maxBudgetUsd={goalMaxBudget}
+              onMaxBudgetUsdChange={setGoalMaxBudget}
+              maxIterations={goalMaxIter}
+              onMaxIterationsChange={setGoalMaxIter}
+              verifyCmd={goalVerify}
+              onVerifyCmdChange={setGoalVerify}
+              onCreate={async () => {
+                const argv = splitShellArgs(goalVerify)
+                if (!goalName.trim() || !goalText.trim() || argv.length === 0) {
+                  toast('Provide goal title, objective text, and verify_cmd', 'error')
+                  return
+                }
+                try {
+                  const parsedIter = goalMaxIter.trim() ? Number(goalMaxIter) : undefined
+                  const parsedBudget = goalMaxBudget.trim() ? Number(goalMaxBudget) : undefined
+                  await api('/api/goals', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      name: goalName.trim(),
+                      goal_text: goalText.trim(),
+                      verify_cmd: argv,
+                      notify_channel: goalNotify,
+                      max_iterations:
+                        parsedIter !== undefined && Number.isFinite(parsedIter)
+                          ? Math.max(1, Math.floor(parsedIter))
+                          : undefined,
+                      max_budget_usd:
+                        parsedBudget !== undefined && Number.isFinite(parsedBudget)
+                          ? Math.max(0, parsedBudget)
+                          : undefined,
+                    }),
+                  })
+                  setGoalName('')
+                  setGoalText('')
+                  setGoalVerify('')
+                  setGoalMaxIter('')
+                  setGoalMaxBudget('')
+                  toast('Goal loop created', 'success')
+                  load()
+                } catch (e: any) {
+                  toast(e.message, 'error')
+                }
+              }}
+            />
+          ) : (
+          <>
           <div className="grid gap-2 sm:grid-cols-4">
             <input
               value={goalName}
@@ -402,6 +527,8 @@ export function AutomationView({
           >
             <Plus size={13} /> Start Goal Loop
           </button>
+          </>
+          )}
 
           {goals.length > 0 && (
             <div className="flex flex-col gap-2">

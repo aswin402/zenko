@@ -5,6 +5,7 @@ import { TodoList, type TodoStatus } from '@/components/assistant-ui/elements/to
 import { DissolveTaskList } from '@/components/dissolve/task-check'
 import { InteriorTaskSteps } from '@/components/interior/task-steps'
 import { KobraPlanCard, KobraTaskList } from '@/components/kobra'
+import { UiStacksChecksList, UiStacksPlanCard, UiStacksRestorePoints } from '@/components/uistacks'
 import { Alert, AlertContent, AlertDescription, AlertIcon } from '@/components/motion/alert'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/motion/popover'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
@@ -115,6 +116,7 @@ export function CheckpointMenuButton({
   checkpoints,
   turnCheckpointId = null,
   popoverStyle = 'gooey',
+  restorePointsStyle = 'uistacks_restore_points',
   showCount = false,
   minimalTrigger = false,
   onRewind,
@@ -123,6 +125,7 @@ export function CheckpointMenuButton({
   checkpoints: WorkspaceCheckpoint[]
   turnCheckpointId?: string | null
   popoverStyle?: 'gooey' | 'crisp'
+  restorePointsStyle?: 'uistacks_restore_points' | 'classic_popover' | 'compact_list'
   showCount?: boolean
   minimalTrigger?: boolean
   onRewind: (
@@ -242,6 +245,52 @@ export function CheckpointMenuButton({
           </div>
 
           {/* Recessed Segmented Mode Switcher + Theme-Native Force Toggle */}
+          {restorePointsStyle === 'uistacks_restore_points' ? (
+            <CompactScrollArea autoHeight viewportClassName="max-h-72 pr-2">
+              <UiStacksRestorePoints
+                checkpoints={orderedCheckpoints}
+                turnCheckpointId={turnCheckpointId}
+                rewindMode={rewindMode}
+                onRewindModeChange={setRewindMode}
+                overwriteManual={overwriteManual}
+                onOverwriteManualChange={setOverwriteManual}
+                selectedCpId={selectedCpId}
+                onInspect={inspectCheckpoint}
+                rewinding={rewinding}
+                onRewind={async (cpId) => {
+                  setRewinding(true)
+                  try {
+                    await onRewind(cpId, rewindMode, overwriteManual)
+                    setSelectedCpId(null)
+                    setDiffReport(null)
+                    setOpen(false)
+                  } finally {
+                    setRewinding(false)
+                  }
+                }}
+              />
+              {selectedCpId && (
+                <div className="mt-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-2 font-mono text-[10px]">
+                  {loadingDiff ? (
+                    <div className="text-[var(--muted)]">Computing diff...</div>
+                  ) : diffReport ? (
+                    <>
+                      {diffReport.diff_stat && (
+                        <div className="mb-1 text-[var(--muted)]">{diffReport.diff_stat}</div>
+                      )}
+                      <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap text-[9.5px] leading-relaxed text-[var(--fg)]/85">
+                        {diffReport.patch_preview ||
+                          '(No filesystem changes relative to this checkpoint)'}
+                      </pre>
+                    </>
+                  ) : (
+                    <div className="text-[var(--muted)]">Diff unavailable.</div>
+                  )}
+                </div>
+              )}
+            </CompactScrollArea>
+          ) : (
+          <>
           <div className="mb-2 flex items-center justify-between gap-2">
             <div
               role="radiogroup"
@@ -416,6 +465,8 @@ export function CheckpointMenuButton({
               })}
             </div>
           </CompactScrollArea>
+          </>
+          )}
         </PopoverContent>
       </Popover>
     </ZenkoTooltip>
@@ -443,6 +494,8 @@ export function WorkspaceToolsPopovers({
     | 'dissolve_task_check'
     | 'kobra_task_list'
     | 'kobra_plan_card'
+    | 'uistacks_plan_card'
+    | 'uistacks_checks_list'
 }) {
   const [tasksOpen, setTasksOpen] = useState(false)
   const [zpOpen, setZpOpen] = useState(false)
@@ -680,6 +733,12 @@ export function WorkspaceToolsPopovers({
                       (t.owner_agent ? `owner: ${t.owner_agent.slice(0, 12)}` : t.description || undefined),
                     reason: t.status === 'failed' ? t.notes || t.verification_evidence || undefined : undefined,
                   }))
+                  if (taskListStyle === 'uistacks_plan_card') {
+                    return <UiStacksPlanCard title="Tracked Plan" tasks={tasks} />
+                  }
+                  if (taskListStyle === 'uistacks_checks_list') {
+                    return <UiStacksChecksList title="Tracked Checks" tasks={tasks} />
+                  }
                   if (taskListStyle === 'interior_task_steps') {
                     const activeIdx = mapped.findIndex((m) => m.status === 'active')
                     const currentIdx =

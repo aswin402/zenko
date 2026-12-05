@@ -79,6 +79,15 @@ import { WebSearch as RareWebSearch } from '@/components/rareui/web-search'
 import { BeuiProDiffReviewFiles, BeuiProThinkingLoader } from '@/components/beui-pro'
 import { KobraCodeBlock } from '@/components/kobra'
 import {
+  UiStacksApprovalRequest,
+  UiStacksCitationRow,
+  UiStacksGenerationProgress,
+  UiStacksStreamingTable,
+  UiStacksThinkingState,
+  UiStacksTypingIndicator,
+  UiStacksWebSearchProgress,
+} from '@/components/uistacks'
+import {
   TransitionsMatrixLoader,
   TransitionsThinkingStates,
 } from '@/components/transitions/TransitionsPack'
@@ -213,6 +222,45 @@ export function LoadingStatusBar({
     const id = window.setInterval(() => setTick((t) => t + 1), 110)
     return () => window.clearInterval(id)
   }, [active, genVariant])
+
+  if (loadingStyle === 'uistacks_thinking_state') {
+    return (
+      <UiStacksThinkingState
+        label={label}
+        elapsedLabel={elapsedLabel}
+        active={active}
+      />
+    )
+  }
+
+  if (loadingStyle === 'uistacks_typing_indicator') {
+    return (
+      <UiStacksTypingIndicator
+        label={label}
+        elapsedLabel={elapsedLabel}
+      />
+    )
+  }
+
+  if (loadingStyle === 'uistacks_generation_progress') {
+    const lower = label.toLowerCase()
+    const stageIdx = lower.includes('final') || lower.includes('writ')
+      ? 3
+      : lower.includes('draft') || lower.includes('synth')
+        ? 2
+        : lower.includes('tool') || lower.includes('run') || lower.includes('search')
+          ? 1
+          : 0
+    return (
+      <UiStacksGenerationProgress
+        title={label}
+        status={active ? 'generating' : 'done'}
+        stage={stageIdx}
+        progress={active ? Math.min(0.92, 0.25 + stageIdx * 0.22) : 1}
+        elapsedLabel={elapsedLabel}
+      />
+    )
+  }
 
   if (loadingStyle === 'beui_pro_thinking') {
     return (
@@ -1313,6 +1361,23 @@ export function CitationsDisplay({
 }) {
   if (citations.length === 0) return null
 
+  if (style === 'uistacks_citation_row') {
+    return (
+      <UiStacksCitationRow
+        sources={citations.map((c) => {
+          const domainStr = typeof c.domain === 'string' ? c.domain : ''
+          const titleStr = typeof c.title === 'string' ? c.title : domainStr || c.url || c.id
+          return {
+            id: c.id,
+            title: titleStr,
+            domain: domainStr || c.url || 'source',
+            href: safeHref(c.url),
+          }
+        })}
+      />
+    )
+  }
+
   if (style === 'kokonut_citations') {
     return (
       <KokonutAICitations
@@ -1447,6 +1512,34 @@ export function ApprovalElement({
   const [kokoState, setKokoState] = useState<
     'approval-requested' | 'approval-responded' | 'output-denied'
   >('approval-requested')
+
+  if (style === 'uistacks_approval_request') {
+    const cmdOrArgs =
+      extractJsonField(approval.args_preview, ['command', 'cmd', 'path', 'url']) ||
+      approval.args_preview ||
+      '{}'
+    return (
+      <UiStacksApprovalRequest
+        overline="Zenko policy guard"
+        title={`Allow ${approval.tool_name}?`}
+        description="Review the requested tool action before execution. Decision syncs live with Telegram."
+        warning={
+          approval.risk === 'dangerous'
+            ? 'This action may modify workspace state or run an elevated shell command.'
+            : undefined
+        }
+        risk={approval.risk === 'dangerous' ? 'high' : 'low'}
+        details={[
+          { label: 'Tool', value: approval.tool_name, mono: true },
+          { label: 'Arguments', value: cmdOrArgs, mono: true },
+        ]}
+        onApprove={(chosenScope) =>
+          onResolve(approval.id, chosenScope === 'always' ? 'always_allow' : 'approve')
+        }
+        onDeny={() => onResolve(approval.id, 'deny')}
+      />
+    )
+  }
 
   if (style === 'kokonut_approval') {
     const cmdOrArgs =
@@ -1722,6 +1815,15 @@ export function MarkdownDataTable({
       </div>
     )
   }
+  if (tableStyle === 'uistacks_streaming_table') {
+    return (
+      <UiStacksStreamingTable
+        columns={extracted.columns.map((c) => c.label)}
+        rows={extracted.rows.map((r) => extracted.columns.map((c) => String(r[c.key] ?? '')))}
+      />
+    )
+  }
+
   return (
     <div className="my-3.5">
       <DataTable
@@ -2115,6 +2217,17 @@ export function WebSearchDisplay({
         visibleResults={results.length}
         searching={searching}
         cycle={cycle}
+      />
+    ),
+    uistacks_web_search_progress: () => (
+      <UiStacksWebSearchProgress
+        query={query}
+        isSearching={searching}
+        results={results.map((r) => ({
+          title: r.title,
+          url: r.url || `https://${r.domain}`,
+          domain: r.domain,
+        }))}
       />
     ),
     rareui_web_search: () => (

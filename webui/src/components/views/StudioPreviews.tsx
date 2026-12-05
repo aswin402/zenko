@@ -5,10 +5,16 @@ import { splitIntoStreamingSegments, type ZenkoVaultBadge } from '@/lib/elements
 import { ICON_PACK_META_MAP } from '@/lib/icon-packs'
 import type {
   ActiveView,
+  CronJob,
+  McpServerStatus,
   ModelInfo,
   ProviderDescriptor,
+  RewindMode,
   Session,
+  SessionTask,
+  SubagentRecord,
   UiCustomization,
+  WorkspaceCheckpoint,
   ZMode,
   ZModeDescriptor,
 } from '@/lib/types'
@@ -112,6 +118,23 @@ import {
 import { FALLBACK_THINKING_LEVELS } from '@/components/chat/ThinkingControl'
 import { ZenkoTooltip, ZenkoTooltipBadge } from '@/components/ui/Tooltip'
 import { DashboardMiniPreview } from '@/components/views/DashboardView'
+import {
+  UiStacksAgentBuilder,
+  UiStacksAgentRoster,
+  UiStacksChatModeToggle,
+  UiStacksChecksList,
+  UiStacksClarifyingQuestion,
+  UiStacksConnectorsStrip,
+  UiStacksMcpServers,
+  UiStacksMemoryToast,
+  UiStacksModelFallback,
+  UiStacksPlanCard,
+  UiStacksRestorePoints,
+  UiStacksRunSchedule,
+  UiStacksScheduledTask,
+  UiStacksStreamingTable,
+  type UiStacksConnectorItem,
+} from '@/components/uistacks'
 
 export interface StudioPreviewContext {
   ui: UiCustomization
@@ -354,6 +377,8 @@ const TOAST_STYLE_PREVIEW_CLASS: Record<
 > = {
   default:
     'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-lg',
+  uistacks_memory_toast:
+    'rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-1.5 shadow-lg',
   easeui_toast:
     'rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-[0_12px_30px_rgba(0,0,0,0.28)]',
   minimal_pill:
@@ -403,21 +428,29 @@ function ToastPreview({ ctx }: { ctx: StudioPreviewContext }) {
 
       {/* Static live-style toast sample */}
       <div className="flex justify-center">
-        <div
-          className={cn(
-            'flex max-w-[380px] items-center gap-2.5 text-[12.5px] text-[var(--fg)] transition-all',
-            TOAST_STYLE_PREVIEW_CLASS[toastStyle] || TOAST_STYLE_PREVIEW_CLASS.default,
-          )}
-        >
-          <span
-            className="h-2 w-2 shrink-0 rounded-full"
-            style={{ backgroundColor: 'var(--accent)' }}
-            aria-hidden="true"
+        {toastStyle === 'uistacks_memory_toast' ? (
+          <UiStacksMemoryToast
+            message="Remembered workspace build preference"
+            meta="MEMORY.md · synced"
+            tone="success"
           />
-          <span className="truncate font-medium">
-            Theme preferences synced · {toastStyle}
-          </span>
-        </div>
+        ) : (
+          <div
+            className={cn(
+              'flex max-w-[380px] items-center gap-2.5 text-[12.5px] text-[var(--fg)] transition-all',
+              TOAST_STYLE_PREVIEW_CLASS[toastStyle] || TOAST_STYLE_PREVIEW_CLASS.default,
+            )}
+          >
+            <span
+              className="h-2 w-2 shrink-0 rounded-full"
+              style={{ backgroundColor: 'var(--accent)' }}
+              aria-hidden="true"
+            />
+            <span className="truncate font-medium">
+              Theme preferences synced · {toastStyle}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* 6-slot viewport anchor diagram */}
@@ -1080,6 +1113,370 @@ function MotionSpeedPreview({ ui }: { ui: UiCustomization }) {
   )
 }
 
+const PREVIEW_CONNECTORS: readonly UiStacksConnectorItem[] = [
+  { id: 'mcp', label: 'MCP (2)', detail: 'github, postgres', kind: 'mcp', active: true },
+  { id: 'search', label: 'ZSearch', detail: 'Web', kind: 'search', active: true },
+  { id: 'browser', label: 'ZBrowser', detail: 'native', kind: 'browser', active: true },
+  { id: 'telegram', label: 'Telegram', detail: 'live', kind: 'telegram', active: true },
+  { id: 'lsp', label: 'LSP (1)', detail: 'rust-analyzer', kind: 'lsp', active: true },
+]
+
+const PREVIEW_SUBAGENTS: readonly SubagentRecord[] = [
+  {
+    id: 'sa-1',
+    parent_session_id: 'preview-1',
+    role: 'research',
+    depth: 1,
+    goal: 'Audit workspace crates and summarize UI customization slot coverage',
+    status: 'running',
+    workspace_mode: 'inherit',
+    workspace_dir: '.',
+    model: 'claude-sonnet-4.5',
+    changed_files: [],
+    tokens_used: 14200,
+    cost_usd: 0.0124,
+    started_at: new Date().toISOString(),
+  },
+  {
+    id: 'sa-2',
+    parent_session_id: 'preview-1',
+    role: 'test-engineer',
+    depth: 1,
+    goal: 'Verify ephemeral session isolation and SQLite promotion tests',
+    status: 'completed',
+    workspace_mode: 'worktree',
+    workspace_dir: '.',
+    model: 'gemini-2.5-flash',
+    changed_files: ['crates/zenko-memory/src/sqlite/sessions.rs'],
+    tokens_used: 6850,
+    cost_usd: 0.0021,
+    started_at: new Date().toISOString(),
+  },
+]
+
+const PREVIEW_CHECKPOINTS: readonly WorkspaceCheckpoint[] = [
+  {
+    id: 'cp-1',
+    session_id: 'preview-1',
+    turn_id: 't-2',
+    workspace_dir: '.',
+    backend: 'shadow_git',
+    pre_ref: 'HEAD~1',
+    trigger_tool: 'edit_file',
+    label: 'Before: Refactor composer toolbar & temporary chat toggle',
+    changed_files: ['webui/src/components/chat/PromptComposer.tsx', 'webui/src/App.tsx'],
+    is_safety_backup: false,
+    created_at: new Date().toISOString(),
+  },
+  {
+    id: 'cp-2',
+    session_id: 'preview-1',
+    turn_id: 't-1',
+    workspace_dir: '.',
+    backend: 'shadow_git',
+    pre_ref: 'HEAD~2',
+    trigger_tool: 'write_file',
+    label: 'Before: Add UIStacks component primitives pack',
+    changed_files: ['webui/src/components/uistacks/index.ts'],
+    is_safety_backup: false,
+    created_at: new Date().toISOString(),
+  },
+]
+
+const PREVIEW_CRON_JOBS: readonly CronJob[] = [
+  {
+    id: 'cron-1',
+    name: 'Morning Repo Health & Clippy Sweep',
+    cron_expr: '0 9 * * 1-5',
+    kind: 'cron',
+    prompt: 'Run cargo check --workspace and summarize any new warnings or dependency drifts.',
+    target_channel: 'webui',
+    enabled: true,
+    next_run_at: new Date(Date.now() + 3600_000 * 6).toISOString(),
+    last_status: 'ok · 2.1s',
+  },
+  {
+    id: 'cron-2',
+    name: 'Nightly SQLite Backup Script',
+    cron_expr: '30 2 * * *',
+    kind: 'script',
+    prompt: '',
+    script_path: 'backup.sh',
+    target_channel: 'webui',
+    enabled: true,
+    next_run_at: new Date(Date.now() + 3600_000 * 14).toISOString(),
+    last_status: 'exit 0 · 0 tok',
+  },
+]
+
+const PREVIEW_MCP_SERVERS: readonly McpServerStatus[] = [
+  {
+    name: 'github',
+    transport: 'stdio',
+    enabled: true,
+    connected: true,
+    tool_count: 14,
+    tools: ['list_issues', 'create_pr', 'get_file_contents'],
+  },
+  {
+    name: 'postgres-readonly',
+    transport: 'http',
+    enabled: true,
+    connected: true,
+    tool_count: 5,
+    tools: ['query_sql', 'describe_table'],
+  },
+]
+
+function ChatModeTogglePreview({ ui }: { ui: UiCustomization }) {
+  const [temp, setTemp] = useState(true)
+  const style = ui.components.composer.chat_mode_toggle_style || 'uistacks_toggle'
+  return (
+    <div className="flex w-full max-w-[540px] flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="text-[13px] font-semibold text-[var(--fg)]">
+            {temp ? 'Temporary Chat Active' : 'Saved Session Active'}
+          </div>
+          <div className="font-mono text-[10.5px] text-[var(--muted)]">
+            {temp
+              ? 'Ephemeral turn — stays out of sidebar until you click Keep in History'
+              : 'Persisted normally in your left session sidebar'}
+          </div>
+        </div>
+        {ui.components.composer.show_chat_mode_toggle === false || style === 'hidden' ? (
+          <span className="font-mono text-[11px] text-[var(--muted)]">Hidden</span>
+        ) : (
+          <UiStacksChatModeToggle isTemporary={temp} onToggle={setTemp} style={style} />
+        )}
+      </div>
+    </div>
+  )
+}
+
+function RestorePointsPreview({ ui }: { ui: UiCustomization }) {
+  const [mode, setMode] = useState<RewindMode>('code_and_conversation')
+  const [force, setForce] = useState(false)
+  const [sel, setSel] = useState<string | null>('cp-1')
+  const style = ui.components.chat_page.restore_points_style || 'uistacks_restore_points'
+  return (
+    <div className="w-full max-w-[520px] rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="mb-2.5 flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
+        <span>Workspace Checkpoints</span>
+        <span style={{ color: 'var(--accent)' }}>{style}</span>
+      </div>
+      {style === 'compact_list' ? (
+        <div className="flex flex-col divide-y divide-[var(--border)]/60 font-mono text-[11.5px]">
+          {PREVIEW_CHECKPOINTS.map((cp) => (
+            <div key={cp.id} className="flex items-center justify-between gap-2 py-2">
+              <span className="truncate text-[var(--fg)]">{cp.label.replace(/^Before:\s*/, '')}</span>
+              <span className="shrink-0 text-[var(--accent)]">{cp.changed_files.length}f</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <UiStacksRestorePoints
+          checkpoints={PREVIEW_CHECKPOINTS}
+          turnCheckpointId="cp-1"
+          rewindMode={mode}
+          onRewindModeChange={setMode}
+          overwriteManual={force}
+          onOverwriteManualChange={setForce}
+          selectedCpId={sel}
+          onInspect={(id) => setSel((prev) => (prev === id ? null : id))}
+          onRewind={() => {}}
+        />
+      )}
+    </div>
+  )
+}
+
+function CronCardsPreview({
+  ui,
+  onToast,
+}: {
+  ui: UiCustomization
+  onToast?: (msg: string, kind?: 'info' | 'success' | 'error') => void
+}) {
+  const [jobs, setJobs] = useState<CronJob[]>([...PREVIEW_CRON_JOBS])
+  const style = ui.components.workspace_views?.cron_card_style || 'uistacks_scheduled_task'
+  const toggleJob = (target: CronJob) =>
+    setJobs((prev) => prev.map((j) => (j.id === target.id ? { ...j, enabled: !j.enabled } : j)))
+  return (
+    <div className="flex w-full max-w-[640px] flex-col gap-2.5">
+      {style === 'uistacks_run_schedule' ? (
+        jobs.map((j) => (
+          <UiStacksRunSchedule
+            key={j.id}
+            job={j}
+            onToggle={toggleJob}
+            onRunNow={() => onToast?.(`Dispatched ${j.name}`, 'success')}
+            onDelete={() => {}}
+          />
+        ))
+      ) : style === 'compact_list' ? (
+        jobs.map((j) => (
+          <div
+            key={j.id}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-[12.5px]"
+          >
+            <div className="min-w-0 flex-1">
+              <span className="font-medium text-[var(--fg)]">{j.name}</span>
+              <span className="ml-2 font-mono text-[10.5px] text-[var(--accent)]">{j.cron_expr}</span>
+            </div>
+            <span className="font-mono text-[10.5px] text-[var(--muted)]">
+              {j.enabled ? 'active' : 'paused'}
+            </span>
+          </div>
+        ))
+      ) : (
+        jobs.map((j) => (
+          <UiStacksScheduledTask
+            key={j.id}
+            job={j}
+            onToggle={toggleJob}
+            onRunNow={() => onToast?.(`Dispatched ${j.name}`, 'success')}
+            onDelete={() => {}}
+          />
+        ))
+      )}
+    </div>
+  )
+}
+
+function ModelFallbackPreview({
+  ui,
+  activeModel,
+}: {
+  ui: UiCustomization
+  activeModel: string
+}) {
+  const [chain, setChain] = useState<string[]>([
+    'anthropic/claude-sonnet-4.5',
+    'google/gemini-2.5-flash',
+  ])
+  const style = ui.components.workspace_views?.model_fallback_style || 'uistacks_model_fallback'
+  return (
+    <div className="w-full max-w-[560px]">
+      {style === 'classic_input' ? (
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <div className="mb-1.5 font-mono text-[10.5px] text-[var(--muted)]">
+            Fallback Models (comma-separated)
+          </div>
+          <input
+            value={chain.join(', ')}
+            onChange={(e) =>
+              setChain(
+                e.target.value
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              )
+            }
+            className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono text-[12px] text-[var(--fg)]"
+          />
+        </div>
+      ) : (
+        <UiStacksModelFallback
+          primaryModel={activeModel || 'openai/gpt-5'}
+          fallbacks={chain}
+          onChange={setChain}
+        />
+      )}
+    </div>
+  )
+}
+
+function McpServersPreview({ ui }: { ui: UiCustomization }) {
+  const [servers, setServers] = useState<McpServerStatus[]>([...PREVIEW_MCP_SERVERS])
+  const style = ui.components.workspace_views?.mcp_servers_style || 'uistacks_mcp_servers'
+  return (
+    <div className="w-full max-w-[620px]">
+      {style === 'compact_rows' ? (
+        <div className="flex flex-col gap-2">
+          {servers.map((srv) => (
+            <div
+              key={srv.name}
+              className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 font-mono text-[12px]"
+            >
+              <span className="font-semibold text-[var(--fg)]">{srv.name}</span>
+              <span className="text-[var(--muted)]">
+                {srv.transport} · {srv.tool_count} tools
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <UiStacksMcpServers
+          servers={servers}
+          onToggle={(target) =>
+            setServers((prev) =>
+              prev.map((s) => (s.name === target.name ? { ...s, enabled: !s.enabled } : s)),
+            )
+          }
+          onSync={() => {}}
+          onDelete={() => {}}
+        />
+      )}
+    </div>
+  )
+}
+
+function AgentBuilderPreview({
+  ui,
+  onToast,
+}: {
+  ui: UiCustomization
+  onToast?: (msg: string, kind?: 'info' | 'success' | 'error') => void
+}) {
+  const [name, setName] = useState('Nightly Clippy & Test Guard')
+  const [goal, setGoal] = useState('Fix compiler warnings and ensure cargo test --workspace passes.')
+  const [maxIter, setMaxIter] = useState('6')
+  const [maxBudget, setMaxBudget] = useState('1.50')
+  const [verifyCmd, setVerifyCmd] = useState('cargo test --workspace')
+  const style = ui.components.workspace_views?.agent_builder_style || 'uistacks_agent_builder'
+  return (
+    <div className="w-full max-w-[660px]">
+      {style === 'compact_form' ? (
+        <div className="flex flex-col gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-[12px]"
+            />
+            <input
+              value={verifyCmd}
+              onChange={(e) => setVerifyCmd(e.target.value)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-[12px]"
+            />
+          </div>
+          <textarea
+            rows={2}
+            value={goal}
+            onChange={(e) => setGoal(e.target.value)}
+            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-2 text-[12px]"
+          />
+        </div>
+      ) : (
+        <UiStacksAgentBuilder
+          name={name}
+          onNameChange={setName}
+          goal={goal}
+          onGoalChange={setGoal}
+          maxIterations={maxIter}
+          onMaxIterationsChange={setMaxIter}
+          maxBudgetUsd={maxBudget}
+          onMaxBudgetUsdChange={setMaxBudget}
+          verifyCmd={verifyCmd}
+          onVerifyCmdChange={setVerifyCmd}
+          onCreate={() => onToast?.('Preview Goal Loop blueprint ready', 'success')}
+        />
+      )}
+    </div>
+  )
+}
+
 /**
  * Declarative focused preview dispatcher — each inside component page gets its own clean,
  * focused live preview with zero clutter.
@@ -1115,6 +1512,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
 
     chat_layout: () => {
       const badgeStyle = chatSlot.model_badge_style || 'bordered_chip'
+      const isAiCol = ui.layout.chat_layout === 'uistacks_ai_column'
       return (
         <div
           data-chat-bg={chatSlot.background}
@@ -1124,15 +1522,20 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           )}
         >
           {chatSlot.show_day_separators !== false && <DayDivider label="Today" />}
-          <div className="relative flex flex-col items-end">
-            <div className="relative flex items-start justify-end gap-2.5 sm:block">
+          <div className={cn('relative flex flex-col', isAiCol ? 'items-start' : 'items-end')}>
+            <div className={cn('relative flex items-start gap-2.5 sm:block', isAiCol ? 'w-full' : 'justify-end')}>
               {renderUserBubblePreview(
                 chatSlot.user_bubble,
                 'Audit runtime memory and check tests',
                 'text-[13px]',
               )}
               {chatSlot.show_avatars && chatSlot.user_avatar !== 'hidden' && (
-                <div className="mt-0.5 shrink-0 sm:absolute sm:left-full sm:top-0.5 sm:ml-2.5 sm:mt-0">
+                <div
+                  className={cn(
+                    'mt-0.5 shrink-0 sm:absolute sm:top-0.5 sm:mt-0',
+                    isAiCol ? 'sm:right-full sm:mr-2.5' : 'sm:left-full sm:ml-2.5',
+                  )}
+                >
                   <UserAvatar
                     variant={chatSlot.user_avatar || 'icon_user'}
                     frame={chatSlot.user_avatar_frame || 'circle'}
@@ -1161,6 +1564,8 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
                 'min-w-0 w-full flex-1',
                 ui.layout.chat_layout === 'bubble_split' &&
                   'rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3.5',
+                isAiCol &&
+                  'rounded-[15px] border border-[var(--border)]/80 bg-[var(--surface)]/70 p-3.5',
               )}
             >
               <div className="mb-1 flex items-center gap-2 text-[11.5px]">
@@ -1628,11 +2033,21 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
 
     data_tables: () => (
       <div className="w-full max-w-[620px]">
-        <DataTable
-          columns={PREVIEW_TABLE_COLUMNS}
-          rows={PREVIEW_TABLE_ROWS}
-          tableStyle={ui.surface.table_style}
-        />
+        {ui.surface.table_style === 'uistacks_streaming_table' ? (
+          <UiStacksStreamingTable
+            title="Workspace Crate Metrics"
+            columns={PREVIEW_TABLE_COLUMNS.map((c) => c.label)}
+            rows={PREVIEW_TABLE_ROWS.map((r) =>
+              PREVIEW_TABLE_COLUMNS.map((c) => String((r as Record<string, unknown>)[c.key] ?? '')),
+            )}
+          />
+        ) : (
+          <DataTable
+            columns={PREVIEW_TABLE_COLUMNS}
+            rows={PREVIEW_TABLE_ROWS}
+            tableStyle={ui.surface.table_style}
+          />
+        )}
       </div>
     ),
 
@@ -1672,11 +2087,59 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           totalTokens={10300}
           branchEditBanner={false}
           onCancelBranchEdit={() => {}}
+          connectors={PREVIEW_CONNECTORS}
+          isTemporaryChat={false}
+          onToggleTemporaryChat={() => {}}
           composerStyle={ui.components.composer}
           popoverStyle={ui.surface.popover_style || 'gooey'}
         />
       </div>
     ),
+
+    connectors_strip: () => (
+      <div className="flex w-full max-w-[600px] flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-5">
+        <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+          <span>Active Workspace Connectors</span>
+          <span style={{ color: 'var(--accent)' }}>
+            {ui.components.composer.connectors_strip_style || 'uistacks_strip'}
+          </span>
+        </div>
+        {ui.components.composer.connectors_strip_style === 'hidden' ? (
+          <span className="font-mono text-[11.5px] text-[var(--muted)]">
+            Connectors strip hidden above the composer.
+          </span>
+        ) : (
+          <UiStacksConnectorsStrip
+            connectors={PREVIEW_CONNECTORS}
+            variant={ui.components.composer.connectors_strip_style || 'uistacks_strip'}
+            onSelectConnector={(item) =>
+              ctx.onTestToast?.(`Connector: ${item.label}`, 'info')
+            }
+          />
+        )}
+      </div>
+    ),
+
+    chat_mode_toggle: () => <ChatModeTogglePreview ui={ui} />,
+
+    restore_points: () => <RestorePointsPreview ui={ui} />,
+
+    cron_cards: () => <CronCardsPreview ui={ui} onToast={ctx.onTestToast} />,
+
+    agent_roster: () => (
+      <div className="w-full max-w-[620px]">
+        <UiStacksAgentRoster
+          subagents={PREVIEW_SUBAGENTS}
+          style={ui.components.workspace_views?.agent_roster_style || 'uistacks_agent_roster'}
+        />
+      </div>
+    ),
+
+    model_fallback: () => <ModelFallbackPreview ui={ui} activeModel={activeModel} />,
+
+    mcp_servers: () => <McpServersPreview ui={ui} />,
+
+    agent_builder: () => <AgentBuilderPreview ui={ui} onToast={ctx.onTestToast} />,
 
     concise_button: () => <ZModeButtonPreview ctx={ctx} />,
 
@@ -1739,6 +2202,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         thinkingEffort="medium"
         onSelectThinkingEffort={() => {}}
         showThinkingControl={ui.components.composer.show_thinking_control !== false}
+        thinkingSelectorStyle={ui.components.composer.thinking_selector_style || 'grid_pills'}
         open={true}
         onOpenChange={() => {}}
         onSelectProviderModel={() => {}}
@@ -2243,9 +2707,25 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         { id: 't2', text: 'Wire collapsed sidebar icon capsule rail', status: 'active' as const, description: 'in progress · all 5 sidebar frames' },
         { id: 't3', text: 'Run full workspace build and release tag', status: 'pending' as const, description: 'after: t2 · verify: just verify' },
       ]
+      const previewSessionTasks: SessionTask[] = sampleTasks.map((t, idx) => ({
+        id: t.id,
+        session_id: 'preview',
+        title: t.text,
+        description: t.description,
+        active_label: t.status === 'active' ? t.description : null,
+        status: t.status === 'done' ? 'done' : t.status === 'active' ? 'in_progress' : 'pending',
+        depends_on: [],
+        priority: idx,
+        created_at: '',
+        updated_at: '',
+      }))
       return (
         <div className="w-full max-w-[560px]">
-          {taskStyle === 'interior_task_steps' ? (
+          {taskStyle === 'uistacks_plan_card' ? (
+            <UiStacksPlanCard title="Release Plan" tasks={previewSessionTasks} />
+          ) : taskStyle === 'uistacks_checks_list' ? (
+            <UiStacksChecksList title="Verification Checks" tasks={previewSessionTasks} />
+          ) : taskStyle === 'interior_task_steps' ? (
             <InteriorTaskSteps
               title="Release v0.0.61 Plan"
               current={1}
@@ -2282,7 +2762,16 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       ]
       return (
         <div className="w-full max-w-[560px]">
-          {qStyle === 'beui_pro_questionnaire' ? (
+          {qStyle === 'uistacks_clarifying_question' ? (
+            <UiStacksClarifyingQuestion
+              overline="Clarification needed"
+              question="Which default thinking depth should this workspace use?"
+              context="You can override thinking depth per turn from the composer."
+              options={sampleOpts}
+              allowCustom={true}
+              onSubmit={() => ctx.onTestToast?.('Submitted UIStacks clarification preview', 'success')}
+            />
+          ) : qStyle === 'beui_pro_questionnaire' ? (
             <BeuiProQuestionnaire
               title="Agent Clarification"
               stepLabel="Step 1/2"

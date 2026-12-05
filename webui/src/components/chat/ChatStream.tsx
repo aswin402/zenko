@@ -84,6 +84,7 @@ import {
   KobraStreamingText,
   KobraTaskList,
 } from '@/components/kobra'
+import { UiStacksChecksList, UiStacksPlanCard } from '@/components/uistacks'
 import { TransitionsStreamingText } from '@/components/transitions/TransitionsPack'
 import {
   ApprovalElement,
@@ -884,6 +885,7 @@ const AssistantTurnView = memo(function AssistantTurnView({
         checkpoints={checkpoints}
         turnCheckpointId={turnCheckpointId}
         popoverStyle={ui.surface.popover_style || 'gooey'}
+        restorePointsStyle={chatSlot.restore_points_style || 'uistacks_restore_points'}
         showCount={showCheckpointCount && checkpoints.length > 1}
         minimalTrigger={actionsStyle === 'minimal' && !useBeuiInlineActions}
         onRewind={onRewindCheckpoint}
@@ -974,6 +976,8 @@ const AssistantTurnView = memo(function AssistantTurnView({
           'min-w-0 w-full flex-1',
           ui.layout.chat_layout === 'bubble_split' &&
             'rounded-2xl border border-[var(--border)] bg-[var(--surface)]/80 p-4',
+          ui.layout.chat_layout === 'uistacks_ai_column' &&
+            'rounded-[16px] border border-[var(--border)]/80 bg-[var(--surface)]/60 p-4',
         )}
       >
         {/* Meta row: Zenko + customizable model badge + optional inline skills/vault badges + quiet time */}
@@ -1291,7 +1295,33 @@ function InlinePlanActivity({
   const currentStep = failedIdx >= 0 ? failedIdx : activeIdx >= 0 ? activeIdx : doneCount
 
   const renderPlanBody = () => {
+    const asSessionTasks: SessionTask[] =
+      tasks.length > 0
+        ? tasks
+        : todoItems.map((i, idx) => ({
+            id: i.id,
+            session_id: '',
+            title: i.text,
+            description: i.description || '',
+            status:
+              i.status === 'done'
+                ? 'done'
+                : i.status === 'active'
+                  ? 'in_progress'
+                  : i.status === 'failed'
+                    ? 'failed'
+                    : 'pending',
+            depends_on: [],
+            priority: idx,
+            created_at: '',
+            updated_at: '',
+          }))
+
     switch (taskListStyle) {
+      case 'uistacks_plan_card':
+        return <UiStacksPlanCard title={title} tasks={asSessionTasks} />
+      case 'uistacks_checks_list':
+        return <UiStacksChecksList title={title} tasks={asSessionTasks} />
       case 'interior_task_steps':
         return (
           <InteriorTaskSteps
@@ -2106,23 +2136,30 @@ export function ChatStream({
             prevUserParentId = ev.parent_id ?? null
             const sibs = siblings[ev.id] || []
             const idx = sibs.indexOf(ev.id)
+            const isAiColumn = ui.layout.chat_layout === 'uistacks_ai_column'
             return (
-              <div key={ev.id} className="zenko-turn-item flex flex-col gap-5 sm:-mx-12 sm:px-12">
+              <div
+                key={ev.id}
+                className={cn(
+                  'zenko-turn-item flex flex-col gap-5 sm:-mx-12 sm:px-12',
+                  isAiColumn && 'border-t border-[var(--border)]/55 pt-5 first:border-t-0 first:pt-0',
+                )}
+              >
                 {dayNode}
                 <div
                   data-slot="message"
                   data-from="user"
-                  className="group relative flex flex-col items-end"
+                  className={cn('group relative flex flex-col', isAiColumn ? 'items-start' : 'items-end')}
                 >
-                  <div className="mb-1.5 mr-10 flex items-center gap-2 text-[11.5px] text-[var(--muted)] sm:mr-0">
+                  <div className={cn('mb-1.5 flex items-center gap-2 text-[11.5px] text-[var(--muted)]', !isAiColumn && 'mr-10 sm:mr-0')}>
                     <span className="font-medium text-[var(--fg)]/80">You</span>
                     {ui.widgets.show_timestamps && (
                       <span className="text-[var(--muted)]/75">{formatTimeShort(ev.created_at)}</span>
                     )}
                   </div>
-                  <div className="relative flex max-w-[82%] items-start gap-2.5 sm:block">
+                  <div className={cn('relative flex items-start gap-2.5 sm:block', isAiColumn ? 'w-full max-w-none' : 'max-w-[82%]')}>
                     {chatSlot.user_bubble === 'easeui_bubble' ? (
-                      <EaseMessageBubble align="end" tone="neutral" className="whitespace-pre-wrap">
+                      <EaseMessageBubble align={isAiColumn ? 'start' : 'end'} tone="neutral" className="whitespace-pre-wrap">
                         {text}
                       </EaseMessageBubble>
                     ) : (
@@ -2134,7 +2171,12 @@ export function ChatStream({
                       </div>
                     )}
                     {chatSlot.show_avatars && chatSlot.user_avatar !== 'hidden' && (
-                      <div className="mt-0.5 shrink-0 sm:absolute sm:left-full sm:top-0.5 sm:ml-3 sm:mt-0">
+                      <div
+                        className={cn(
+                          'mt-0.5 shrink-0 sm:absolute sm:top-0.5 sm:mt-0',
+                          isAiColumn ? 'sm:right-full sm:mr-3' : 'sm:left-full sm:ml-3',
+                        )}
+                      >
                         <UserAvatar
                           variant={chatSlot.user_avatar || 'icon_user'}
                           frame={chatSlot.user_avatar_frame || 'circle'}
@@ -2145,7 +2187,7 @@ export function ChatStream({
                       </div>
                     )}
                   </div>
-                  <div className="mt-1 mr-10 flex items-center gap-3 text-[11px] text-[var(--muted)] opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 sm:mr-0">
+                  <div className={cn('mt-1 flex items-center gap-3 text-[11px] text-[var(--muted)] opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100', !isAiColumn && 'mr-10 sm:mr-0')}>
                     <UserMessageCopyButton text={text} />
                     <button
                       type="button"

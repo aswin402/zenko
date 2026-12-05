@@ -66,6 +66,7 @@ import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
 import { TokenEconomyPanel } from './TokenEconomyPanel'
 import { BrowserBeamFrame, BrowserOverlayStudio } from './BrowserOverlayStudio'
 import { InputField, splitShellArgs, type SecondaryTabsVariant } from './shared'
+import { UiStacksMcpServers, UiStacksModelFallback } from '@/components/uistacks'
 
 const PAGE_ICON_MAP: Record<string, LucideIcon> = {
   cpu: Cpu,
@@ -935,15 +936,26 @@ export function SetupView({
             />
           </div>
 
-          {providerKind === 'openrouter' && (
-            <InputField
-              label="OpenRouter Fallback Models (comma-separated)"
-              value={fallbacks}
-              onChange={setFallbacks}
-              placeholder="anthropic/claude-sonnet-4, google/gemini-2.5-flash"
-              mono
-            />
-          )}
+          {providerKind === 'openrouter' &&
+            ((ui?.components.workspace_views?.model_fallback_style || 'uistacks_model_fallback') ===
+            'uistacks_model_fallback' ? (
+              <UiStacksModelFallback
+                primaryModel={leadModel}
+                fallbacks={fallbacks
+                  .split(',')
+                  .map((s: string) => s.trim())
+                  .filter(Boolean)}
+                onChange={(nextList) => setFallbacks(nextList.join(', '))}
+              />
+            ) : (
+              <InputField
+                label="OpenRouter Fallback Models (comma-separated)"
+                value={fallbacks}
+                onChange={setFallbacks}
+                placeholder="anthropic/claude-sonnet-4, google/gemini-2.5-flash"
+                mono
+              />
+            ))}
 
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1619,6 +1631,62 @@ export function SetupView({
               <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border)] px-4 py-6 text-center font-mono text-[11.5px] text-[var(--muted)]">
                 No external MCP servers configured yet. Click &ldquo;Add MCP Server&rdquo; to connect one.
               </div>
+            ) : (ui?.components.workspace_views?.mcp_servers_style || 'uistacks_mcp_servers') ===
+              'uistacks_mcp_servers' ? (
+              <UiStacksMcpServers
+                servers={mcpServers}
+                busyName={mcpBusy}
+                onToggle={async (srv) => {
+                  setMcpBusy(srv.name)
+                  try {
+                    const res = await api<{ servers: McpServerStatus[]; sync_error?: string | null }>(
+                      `/api/mcp/servers/${encodeURIComponent(srv.name)}/toggle`,
+                      { method: 'POST', body: JSON.stringify({ enabled: !srv.enabled }) },
+                    )
+                    onMcpUpdated?.(res.servers || [])
+                    toast(
+                      res.sync_error
+                        ? `Updated ${srv.name} (sync warning: ${res.sync_error})`
+                        : `${srv.name} ${srv.enabled ? 'disabled' : 'enabled'}`,
+                      res.sync_error ? 'info' : 'success',
+                    )
+                  } catch (e: any) {
+                    toast(e.message, 'error')
+                  } finally {
+                    setMcpBusy(null)
+                  }
+                }}
+                onSync={async (srv) => {
+                  setMcpBusy(srv.name)
+                  try {
+                    const res = await api<{ servers: McpServerStatus[] }>(
+                      `/api/mcp/servers/${encodeURIComponent(srv.name)}/sync`,
+                      { method: 'POST' },
+                    )
+                    onMcpUpdated?.(res.servers || [])
+                    toast(`Synced ${srv.name}`, 'success')
+                  } catch (e: any) {
+                    toast(e.message, 'error')
+                  } finally {
+                    setMcpBusy(null)
+                  }
+                }}
+                onDelete={async (name) => {
+                  setMcpBusy(name)
+                  try {
+                    const res = await api<{ servers: McpServerStatus[] }>(
+                      `/api/mcp/servers/${encodeURIComponent(name)}`,
+                      { method: 'DELETE' },
+                    )
+                    onMcpUpdated?.(res.servers || [])
+                    toast(`Removed ${name}`, 'info')
+                  } catch (e: any) {
+                    toast(e.message, 'error')
+                  } finally {
+                    setMcpBusy(null)
+                  }
+                }}
+              />
             ) : (
               mcpServers.map((srv) => (
                 <div key={srv.name} className="z-card-item flex flex-col gap-2 px-3.5 py-2.5">

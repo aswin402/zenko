@@ -514,6 +514,7 @@ pub enum ChatLayout {
     Editorial,
     BubbleSplit,
     TerminalStream,
+    UiStacksAiColumn,
 }
 
 impl ChatLayout {
@@ -522,6 +523,7 @@ impl ChatLayout {
             Self::Editorial => "editorial",
             Self::BubbleSplit => "bubble_split",
             Self::TerminalStream => "terminal_stream",
+            Self::UiStacksAiColumn => "uistacks_ai_column",
         }
     }
 }
@@ -716,6 +718,14 @@ pub struct ComposerSlotConfig {
     pub show_streaming_toggle: bool,
     #[serde(default = "default_true_ui")]
     pub show_thinking_control: bool,
+    #[serde(default = "default_thinking_selector_style")]
+    pub thinking_selector_style: String,
+    #[serde(default = "default_connectors_strip_style")]
+    pub connectors_strip_style: String,
+    #[serde(default = "default_true_ui")]
+    pub show_chat_mode_toggle: bool,
+    #[serde(default = "default_chat_mode_toggle_style")]
+    pub chat_mode_toggle_style: String,
     #[serde(default = "default_true_ui")]
     pub show_concise_toggle: bool,
     #[serde(default = "default_concise_button_style")]
@@ -747,6 +757,10 @@ impl Default for ComposerSlotConfig {
             show_policy: true,
             show_streaming_toggle: false,
             show_thinking_control: true,
+            thinking_selector_style: default_thinking_selector_style(),
+            connectors_strip_style: default_connectors_strip_style(),
+            show_chat_mode_toggle: true,
+            chat_mode_toggle_style: default_chat_mode_toggle_style(),
             show_concise_toggle: true,
             concise_button_style: default_concise_button_style(),
             concise_button_shape: default_concise_button_shape(),
@@ -771,6 +785,9 @@ fn default_beam_strength() -> f32 { 0.7 }
 fn default_concise_button_style() -> String { "split_pill".into() }
 fn default_concise_button_shape() -> String { "pill".into() }
 fn default_concise_button_chrome() -> String { "bordered_filled".into() }
+fn default_thinking_selector_style() -> String { "grid_pills".into() }
+fn default_connectors_strip_style() -> String { "uistacks_strip".into() }
+fn default_chat_mode_toggle_style() -> String { "uistacks_toggle".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LeftMenubarSlotConfig {
@@ -902,6 +919,8 @@ pub struct ChatPageSlotConfig {
     pub task_list_style: String,
     #[serde(default = "default_question_style")]
     pub question_style: String,
+    #[serde(default = "default_restore_points_style")]
+    pub restore_points_style: String,
     #[serde(default = "default_execution_flow_mode")]
     pub execution_flow_mode: String,
     #[serde(default = "default_chain_card_style")]
@@ -959,6 +978,7 @@ impl Default for ChatPageSlotConfig {
             skill_badge_placement: default_skill_badge_placement(),
             task_list_style: default_task_list_style(),
             question_style: default_question_style(),
+            restore_points_style: default_restore_points_style(),
             execution_flow_mode: default_execution_flow_mode(),
             chain_card_style: default_chain_card_style(),
             chain_border_style: default_chain_border_style(),
@@ -999,6 +1019,7 @@ fn default_skill_badge_style() -> String { "aui_memory_chips".into() }
 fn default_skill_badge_placement() -> String { "header_inline".into() }
 fn default_task_list_style() -> String { "aui_todo_list".into() }
 fn default_question_style() -> String { "aui_question_flow".into() }
+fn default_restore_points_style() -> String { "uistacks_restore_points".into() }
 fn default_agent_avatar_frame() -> String { "squircle".into() }
 fn default_user_avatar() -> String { "icon_user".into() }
 fn default_user_avatar_frame() -> String { "circle".into() }
@@ -1177,6 +1198,40 @@ fn default_browser_cursor_style() -> String { crate::ZBROWSER_DEFAULT_CURSOR_STY
 fn default_browser_cursor_size() -> u16 { crate::ZBROWSER_DEFAULT_CURSOR_SIZE_PX }
 fn default_browser_menu_position() -> String { crate::ZBROWSER_DEFAULT_MENU_POSITION.into() }
 
+/// Workspace operational view customization (Cron schedules, Agent Roster,
+/// Model Fallback chain, MCP Servers cards, and Visual Agent Builder).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceViewsSlotConfig {
+    #[serde(default = "default_cron_card_style")]
+    pub cron_card_style: String,
+    #[serde(default = "default_agent_roster_style")]
+    pub agent_roster_style: String,
+    #[serde(default = "default_model_fallback_style")]
+    pub model_fallback_style: String,
+    #[serde(default = "default_mcp_servers_style")]
+    pub mcp_servers_style: String,
+    #[serde(default = "default_agent_builder_style")]
+    pub agent_builder_style: String,
+}
+
+impl Default for WorkspaceViewsSlotConfig {
+    fn default() -> Self {
+        Self {
+            cron_card_style: default_cron_card_style(),
+            agent_roster_style: default_agent_roster_style(),
+            model_fallback_style: default_model_fallback_style(),
+            mcp_servers_style: default_mcp_servers_style(),
+            agent_builder_style: default_agent_builder_style(),
+        }
+    }
+}
+
+fn default_cron_card_style() -> String { "uistacks_scheduled_task".into() }
+fn default_agent_roster_style() -> String { "uistacks_agent_roster".into() }
+fn default_model_fallback_style() -> String { "uistacks_model_fallback".into() }
+fn default_mcp_servers_style() -> String { "uistacks_mcp_servers".into() }
+fn default_agent_builder_style() -> String { "uistacks_agent_builder".into() }
+
 /// Per-component structural customization (colors & dark/light strictly inherit global theme).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ComponentSlots {
@@ -1192,6 +1247,8 @@ pub struct ComponentSlots {
     pub dashboard: DashboardSlotConfig,
     #[serde(default)]
     pub browser: BrowserSlotConfig,
+    #[serde(default)]
+    pub workspace_views: WorkspaceViewsSlotConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1730,5 +1787,15 @@ mod tests {
         assert!(parsed.components.chat_page.show_intermediate_notes);
         assert!(parsed.components.chat_page.chain_auto_expand_live);
         assert!(!parsed.components.chat_page.chain_default_open);
+        assert_eq!(parsed.components.composer.thinking_selector_style, "grid_pills");
+        assert_eq!(parsed.components.composer.connectors_strip_style, "uistacks_strip");
+        assert!(parsed.components.composer.show_chat_mode_toggle);
+        assert_eq!(parsed.components.composer.chat_mode_toggle_style, "uistacks_toggle");
+        assert_eq!(parsed.components.chat_page.restore_points_style, "uistacks_restore_points");
+        assert_eq!(parsed.components.workspace_views.cron_card_style, "uistacks_scheduled_task");
+        assert_eq!(parsed.components.workspace_views.agent_roster_style, "uistacks_agent_roster");
+        assert_eq!(parsed.components.workspace_views.model_fallback_style, "uistacks_model_fallback");
+        assert_eq!(parsed.components.workspace_views.mcp_servers_style, "uistacks_mcp_servers");
+        assert_eq!(parsed.components.workspace_views.agent_builder_style, "uistacks_agent_builder");
     }
 }

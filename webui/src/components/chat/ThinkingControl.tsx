@@ -1,9 +1,10 @@
 import { memo } from "react";
 import { Brain, Check } from "lucide-react";
-import type { ReasoningEffort, ThinkingLevelDescriptor } from "@/lib/types";
+import type { ComponentSlots, ReasoningEffort, ThinkingLevelDescriptor } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/motion/popover";
 import { ZenkoTooltip } from "@/components/ui/Tooltip";
+import { UiStacksEffortHeat, UiStacksEffortSlider } from "@/components/uistacks";
 
 export const FALLBACK_THINKING_LEVELS: readonly ThinkingLevelDescriptor[] = [
   {
@@ -89,13 +90,38 @@ export const ThinkingDepthInlineSection = memo(function ThinkingDepthInlineSecti
   value = null,
   onChange,
   compact = false,
+  selectorStyle = "grid_pills",
 }: {
   levels?: readonly ThinkingLevelDescriptor[];
   value?: ReasoningEffort | null;
   onChange?: (effort: ReasoningEffort | null) => Promise<void> | void;
   compact?: boolean;
+  selectorStyle?: ComponentSlots["composer"]["thinking_selector_style"];
 }) {
   const list = levels.length > 0 ? levels : FALLBACK_THINKING_LEVELS;
+
+  if (selectorStyle === "uistacks_effort_slider") {
+    return (
+      <UiStacksEffortSlider
+        levels={list}
+        value={value}
+        onChange={onChange}
+        compact={compact}
+      />
+    );
+  }
+
+  if (selectorStyle === "uistacks_effort_heat") {
+    return (
+      <UiStacksEffortHeat
+        levels={list}
+        value={value}
+        onChange={onChange}
+        compact={compact}
+      />
+    );
+  }
+
   const activeId = value ?? "auto";
   const current = list.find((l) => l.id === activeId) || list[0];
 

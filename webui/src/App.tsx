@@ -1,6 +1,6 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Search, X } from 'lucide-react'
+import { EyeOff, Search, X } from 'lucide-react'
 import { api, applyUiCustomization, normalizeUiCustomization } from '@/lib/api'
 import { SPRING_PANEL } from '@/lib/ease'
 import { appendBoundedTerminal } from '@/lib/terminal'
@@ -85,6 +85,7 @@ import { ChatStream, type LiveToolItem } from '@/components/chat/ChatStream'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { Phase6Bar } from '@/components/chat/Phase6Bar'
 import { PromptComposer } from '@/components/chat/PromptComposer'
+import { UiStacksMemoryToast, type UiStacksConnectorItem } from '@/components/uistacks'
 import { LoginGate } from '@/components/views/LoginGate'
 
 const AppearanceStudio = lazy(() =>
@@ -155,6 +156,8 @@ export default function App() {
   const [telemetry, setTelemetry] = useState<DaemonTelemetry | undefined>()
   const [sessions, setSessions] = useState<Session[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  const [isTemporaryChat, setIsTemporaryChat] = useState(false)
+  const [temporarySession, setTemporarySession] = useState<Session | null>(null)
   const [events, setEvents] = useState<SessionEvent[]>([])
   const [siblings, setSiblings] = useState<Record<string, string[]>>({})
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRecord[]>([])
@@ -288,11 +291,16 @@ export default function App() {
         setLiveTools([])
         setLiveTimeline([])
       }
-      setSessions((prev) =>
-        prev.some((s) => s.id === sid)
-          ? prev.map((s) => (s.id === sid ? data.session : s))
-          : [...prev, data.session],
-      )
+      if (data.session.channel === 'ephemeral') {
+        setTemporarySession(data.session)
+        setIsTemporaryChat(true)
+      } else {
+        setSessions((prev) =>
+          prev.some((s) => s.id === sid)
+            ? prev.map((s) => (s.id === sid ? data.session : s))
+            : [...prev, data.session],
+        )
+      }
     } catch (err: any) {
       if (err?.name === 'AbortError') return
       /* session might have been deleted */
@@ -860,7 +868,147 @@ export default function App() {
     [presets, toast],
   )
 
-  const activeSession = sessions.find((s) => s.id === activeSessionId) || null
+  const activeSession =
+    (isTemporaryChat && temporarySession?.id === activeSessionId ? temporarySession : null) ||
+    sessions.find((s) => s.id === activeSessionId) ||
+    null
+
+  const liveConnectors = useMemo<UiStacksConnectorItem[]>(() => {
+    const items: UiStacksConnectorItem[] = []
+    const mcpCount = mcpServers.length
+    items.push({
+      id: 'mcp',
+      label: mcpCount > 0 ? `MCP (${mcpCount})` : 'MCP',
+      detail: mcpCount > 0 ? mcpServers.map((m) => m.name).slice(0, 2).join(', ') : 'None',
+      kind: 'mcp',
+      active: mcpCount > 0,
+    })
+    const activeSearch =
+      webSearchProviders.find((p) => p.id === config?.web_search?.provider)?.label ||
+      (hasBraveSearchKey ? 'Brave' : hasTavilySearchKey ? 'Tavily' : 'ZSearch')
+    items.push({
+      id: 'search',
+      label: activeSearch,
+      detail: 'Web',
+      kind: 'search',
+      active: true,
+    })
+    items.push({
+      id: 'browser',
+      label: 'ZBrowser',
+      detail: config?.browser?.engine || 'native',
+      kind: 'browser',
+      active: config?.browser?.enabled !== false,
+    })
+    if (hasTelegram || telemetry?.telegram_connected) {
+      items.push({
+        id: 'telegram',
+        label: 'Telegram',
+        detail: telemetry?.telegram_connected ? 'live' : 'configured',
+        kind: 'telegram',
+        active: Boolean(telemetry?.telegram_connected || hasTelegram),
+      })
+    }
+    const activeLspCount = lspActive.filter((l) => l.running).length
+    if (activeLspCount > 0 || lspRegistry.length > 0) {
+      items.push({
+        id: 'lsp',
+        label: activeLspCount > 0 ? `LSP (${activeLspCount})` : 'LSP',
+        detail: activeLspCount > 0 ? 'warm' : 'ready',
+        kind: 'lsp',
+        active: activeLspCount > 0,
+      })
+    }
+    return items
+  }, [
+    mcpServers,
+    webSearchProviders,
+    config?.web_search?.provider,
+    config?.browser?.engine,
+    config?.browser?.enabled,
+    hasBraveSearchKey,
+    hasTavilySearchKey,
+    hasTelegram,
+    telemetry?.telegram_connected,
+    lspActive,
+    lspRegistry.length,
+  ])
+
+  const cleanupEphemeralIfAny = useCallback(async () => {
+    const tempId = temporarySession?.id
+    if (!tempId) return
+    setTemporarySession(null)
+    try {
+      await api(`/api/sessions/${encodeURIComponent(tempId)}`, { method: 'DELETE' })
+    } catch {
+      /* already cleaned up */
+    }
+  }, [temporarySession])
+
+  const handleToggleTemporaryChat = useCallback(
+    async (nextTemp: boolean) => {
+      if (nextTemp === isTemporaryChat) return
+      loadSessionSeqRef.current += 1
+      loadSessionAbortRef.current?.abort()
+      setLiveTurnError(null)
+      setStoppedRun(null)
+      setBranchParent(undefined)
+      setEvents([])
+      setSiblings({})
+      setPendingApprovals([])
+      setPendingClarifications([])
+      setQueuedPrompts([])
+      setSessionTasks([])
+      setSessionCheckpoints([])
+      setLiveThinking('')
+      setLiveText('')
+      setLiveTools([])
+      setLiveTimeline([])
+      setLiveOrchestrator(null)
+      setIsRunning(false)
+      setTurnStartedAt(null)
+      if (!nextTemp) {
+        await cleanupEphemeralIfAny()
+      }
+      activeSidRef.current = null
+      setActiveSessionId(null)
+      setIsTemporaryChat(nextTemp)
+      setActiveView('chat')
+      toast(
+        nextTemp
+          ? 'Temporary Chat enabled — stays out of sidebar history'
+          : 'Switched back to saved sessions',
+        'info',
+      )
+    },
+    [isTemporaryChat, cleanupEphemeralIfAny, toast],
+  )
+
+  const handlePromoteTemporaryChat = useCallback(async () => {
+    const tempId = temporarySession?.id || (isTemporaryChat ? activeSessionId : null)
+    if (!tempId) {
+      setIsTemporaryChat(false)
+      return
+    }
+    try {
+      const res = await api<{ ok: boolean; session?: Session }>(
+        `/api/sessions/${encodeURIComponent(tempId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ promote_ephemeral: true }),
+        },
+      )
+      const saved = res.session || (temporarySession ? { ...temporarySession, channel: 'webui' } : null)
+      if (saved) {
+        setSessions((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)])
+      }
+      setTemporarySession(null)
+      setIsTemporaryChat(false)
+      toast('Saved temporary chat into session history', 'success')
+    } catch (e: any) {
+      toast(e?.message || 'Failed to save temporary chat', 'error')
+    }
+  }, [temporarySession, isTemporaryChat, activeSessionId, toast])
   const activeProvider = config?.provider?.kind || providers[0]?.id || 'openrouter'
   const activeModel =
     activeSession?.model_override || config?.provider?.lead_model || models[0]?.id || ''
@@ -933,13 +1081,18 @@ export default function App() {
         const created = await api<Session>('/api/sessions', {
           method: 'POST',
           body: JSON.stringify({
-            title: 'New Session',
+            title: isTemporaryChat ? 'Temporary Chat' : 'New Session',
+            ephemeral: isTemporaryChat,
             ...(draftPolicy ? { permission_mode: draftPolicy } : {}),
             ...(activeModel ? { model_override: activeModel } : {}),
           }),
         })
         setDraftPolicy(null)
-        setSessions((prev) => [created, ...prev])
+        if (isTemporaryChat) {
+          setTemporarySession(created)
+        } else {
+          setSessions((prev) => [created, ...prev])
+        }
         // Update ref synchronously BEFORE POST /messages so early SSE deltas are never dropped!
         activeSidRef.current = created.id
         setActiveSessionId(created.id)
@@ -1147,6 +1300,10 @@ export default function App() {
           activeView={activeView}
           ui={ui}
           onSelectSession={(id) => {
+            if (isTemporaryChat) {
+              void cleanupEphemeralIfAny()
+              setIsTemporaryChat(false)
+            }
             setDraftPolicy(null)
             setLiveTurnError(null)
             setStoppedRun(null)
@@ -1170,6 +1327,10 @@ export default function App() {
             loadSession(id)
           }}
           onNewSession={() => {
+            if (isTemporaryChat) {
+              void cleanupEphemeralIfAny()
+              setIsTemporaryChat(false)
+            }
             loadSessionSeqRef.current += 1
             loadSessionAbortRef.current?.abort()
             setDraftPolicy(null)
@@ -1224,8 +1385,37 @@ export default function App() {
             data-chat-bg={ui.components.chat_page.background}
             className="zenko-chat-bg flex min-h-0 flex-1 flex-col overflow-hidden"
           >
+            {isTemporaryChat && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--accent)]/35 bg-[color-mix(in_srgb,var(--accent)_7%,var(--surface))] px-5 py-2 text-[12px] sm:pr-20">
+                <div className="flex min-w-0 items-center gap-2">
+                  <EyeOff size={13.5} className="shrink-0 text-[var(--accent)]" />
+                  <span className="font-medium text-[var(--fg)]">Temporary Chat</span>
+                  <span className="truncate font-mono text-[11px] text-[var(--muted)]">
+                    Not listed in sidebar history · deleted on exit unless saved
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {activeSessionId && (
+                    <button
+                      type="button"
+                      onClick={() => void handlePromoteTemporaryChat()}
+                      className="z-btn z-btn-secondary z-btn-sm font-mono text-[11px]"
+                    >
+                      Keep in History
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleTemporaryChat(false)}
+                    className="z-btn z-btn-ghost z-btn-sm font-mono text-[11px]"
+                  >
+                    Exit Temp
+                  </button>
+                </div>
+              </div>
+            )}
             {activeSession?.parent_session_id && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-5 py-2 font-mono text-[11.5px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-5 py-2 font-mono text-[11.5px] sm:pr-20">
                 <div className="flex items-center gap-2 text-[var(--muted)]">
                   <button
                     type="button"
@@ -1497,6 +1687,10 @@ export default function App() {
               branchEditBanner={branchParent !== undefined}
               onCancelBranchEdit={() => setBranchParent(undefined)}
               onOpenSettings={() => setActiveView('setup')}
+              connectors={liveConnectors}
+              onSelectConnector={() => setActiveView('setup')}
+              isTemporaryChat={isTemporaryChat}
+              onToggleTemporaryChat={(nextTemp) => void handleToggleTemporaryChat(nextTemp)}
               composerStyle={ui.components.composer}
               popoverStyle={ui.surface.popover_style || 'gooey'}
             />
@@ -1549,6 +1743,7 @@ export default function App() {
             toast={toast}
             hubDir={hubDir}
             hubCategories={hubCategories}
+            ui={ui}
             tabsVariant={ui.surface.tabs_variant || 'pill'}
             smoothScroll={ui.motion.smooth_scroll !== false}
           />
@@ -2174,6 +2369,18 @@ export default function App() {
                       : t.kind === 'success'
                         ? 'var(--success)'
                         : 'var(--accent)'
+
+                  if (toastStyle === 'uistacks_memory_toast') {
+                    return (
+                      <div key={t.id} className="pointer-events-auto">
+                        <UiStacksMemoryToast
+                          message={t.message}
+                          tone={t.kind}
+                          onDismiss={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
+                        />
+                      </div>
+                    )
+                  }
 
                   if (toastStyle === 'minimal_pill') {
                     return (

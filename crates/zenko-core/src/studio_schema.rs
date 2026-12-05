@@ -94,6 +94,7 @@ const OPT_SEND_ICON: &[StudioOption] = &[
 
 const OPT_CONTEXT_METER: &[StudioOption] = &[
     StudioOption { value: "progress_ring", label: "Progress Ring", hint: "Circular ring + exact token ratio" },
+    StudioOption { value: "uistacks_meter", label: "UIStacks Context Meter", hint: "Crisp segmented capacity pill with tabular headroom, hover tiers & compaction mark" },
     StudioOption { value: "smoothui_meter", label: "SmoothUI AI Meter", hint: "SmoothUI threshold ring with hover context breakdown" },
     StudioOption { value: "kokonut_meter", label: "KokonutUI Bayer Meter", hint: "4×4 Bayer-dithered segmented breakdown bar with live tier inspection" },
     StudioOption { value: "beui_pro_meter", label: "BeUI Pro Context Meter", hint: "Multi-segment arc & stacked tier capacity bar with auto-compaction marker" },
@@ -101,6 +102,26 @@ const OPT_CONTEXT_METER: &[StudioOption] = &[
     StudioOption { value: "linear_bar", label: "Linear Meter", hint: "Compact horizontal usage bar" },
     StudioOption { value: "compact_text", label: "Minimal Text", hint: "Monospace token count only" },
     StudioOption { value: "hidden", label: "Hidden", hint: "Hide context meter from composer" },
+];
+
+const OPT_THINKING_SELECTOR_STYLE: &[StudioOption] = &[
+    StudioOption { value: "grid_pills", label: "Signal Grid Pills (Default)", hint: "5-column Auto / Fast / Balanced / Deep / Max selector with signal bars" },
+    StudioOption { value: "uistacks_effort_slider", label: "UIStacks Effort Slider", hint: "Tactile spring-snapping effort slider with detents & live depth readout" },
+    StudioOption { value: "uistacks_effort_heat", label: "UIStacks Effort Heat", hint: "Graduated thermal intensity cells visualizing reasoning depth & token budget" },
+];
+
+const OPT_CONNECTORS_STRIP_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_strip", label: "UIStacks Connectors Strip", hint: "Live active connector chips (MCP, ZSearch, ZBrowser, Telegram, LSP) above composer" },
+    StudioOption { value: "compact_dots", label: "Compact Status Dots", hint: "Minimal mono status bar with active connector dots" },
+    StudioOption { value: "minimal_count", label: "Minimal Count Badge", hint: "Single quiet pill reporting connected tools & gateways" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide the live connectors strip from the chat composer" },
+];
+
+const OPT_CHAT_MODE_TOGGLE_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_toggle", label: "UIStacks Mode Toggle", hint: "Spring-gliding Saved Session ↔ Temporary Chat segmented toggle" },
+    StudioOption { value: "pill_switch", label: "Compact Pill Switch", hint: "Single-click pill toggling Temporary Chat mode on or off" },
+    StudioOption { value: "minimal_icon", label: "Minimal Icon Button", hint: "Quiet icon toggle with tooltip for zero-clutter toolbars" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide the Temporary Chat mode toggle from the composer" },
 ];
 
 const OPT_CONTEXT_METER_CHROME: &[StudioOption] = &[
@@ -170,6 +191,7 @@ const OPT_CHAT_LAYOUT: &[StudioOption] = &[
     StudioOption { value: "editorial", label: "Editorial Stream", hint: "Borderless prose + right user cards" },
     StudioOption { value: "bubble_split", label: "Bubble Split", hint: "Framed cards for both user & agent" },
     StudioOption { value: "terminal_stream", label: "Terminal Stream", hint: "Monospace compact developer stream" },
+    StudioOption { value: "uistacks_ai_column", label: "UIStacks AI Column", hint: "Structured single-column workspace stream with turn headers, rail dividers & hairline cards" },
 ];
 
 const OPT_CONTENT_WIDTH: &[StudioOption] = &[
@@ -251,12 +273,14 @@ const OPT_MESSAGE_ACTIONS_STYLE: &[StudioOption] = &[
 
 const OPT_CITATIONS_STYLE: &[StudioOption] = &[
     StudioOption { value: "beui_citations", label: "BeUI Sources Drawer", hint: "Compact source badges & expandable drawer (Default)" },
+    StudioOption { value: "uistacks_citation_row", label: "UIStacks Citation Row", hint: "Stacked favicon discs & source count expanding into linked cards with Show all" },
     StudioOption { value: "kokonut_citations", label: "KokonutUI Citations", hint: "Stacked site monograms & animated source list with hover highlights" },
     StudioOption { value: "minimal_pills", label: "Minimal Pills", hint: "Quiet inline link chips with host domains" },
 ];
 
 const OPT_APPROVAL_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_permission_grant", label: "Permission Grant", hint: "Clean capability reach & Deny/Session/Always receipt (Default)" },
+    StudioOption { value: "uistacks_approval_request", label: "UIStacks Approval Request", hint: "Risk pill, structured key-value details, drawn SVG check/cross & in-place resolution" },
     StudioOption { value: "kokonut_approval", label: "KokonutUI Hold-to-Allow", hint: "Structured card with animated Don't-ask-again check & Hold-to-Allow for destructive calls" },
     StudioOption { value: "beui_approval", label: "BeUI Approval Card", hint: "Structured parameter disclosure with Allow/Always/Deny" },
     StudioOption { value: "easeui_approval", label: "EaseUI Tool Approval", hint: "Compact spring-collapsing EaseUI approval card" },
@@ -343,6 +367,9 @@ const OPT_DASHBOARD_HEATMAP_RANGE: &[StudioOption] = &[
 
 const OPT_LOADING_STYLE: &[StudioOption] = &[
     StudioOption { value: "beui_loader", label: "BeUI Motion Loader", hint: "Animated motion glyph + shimmer status" },
+    StudioOption { value: "uistacks_thinking_state", label: "UIStacks Thinking State", hint: "Editorial pulsing phase pill with smooth vertical crossfade & live clock" },
+    StudioOption { value: "uistacks_typing_indicator", label: "UIStacks Typing Indicator", hint: "Tactile three-dot wave capsule with spring bounce & active status label" },
+    StudioOption { value: "uistacks_generation_progress", label: "UIStacks Generation Progress", hint: "Staged rail with breathing dot, shimmer bar, rolling % & elapsed clock" },
     StudioOption { value: "beui_pro_thinking", label: "BeUI Pro Thinking Loader", hint: "Orbital accent ring + animated phase readout + live mono timer" },
     StudioOption { value: "transitions_thinking", label: "Transitions.dev Thinking States", hint: "Shimmering status line swapping states vertically through subtle blur" },
     StudioOption { value: "transitions_matrix", label: "Transitions.dev 4×4 Matrix", hint: "Precision 4×4 2px dot matrix loader with scan/orbit pulse + shimmer" },
@@ -382,6 +409,8 @@ const OPT_CODE_BLOCK_STYLE: &[StudioOption] = &[
 
 const OPT_TASK_LIST_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_todo_list", label: "Assistant-UI Todo List", hint: "Structured live-synced SQLite Task DAG checklist (Default)" },
+    StudioOption { value: "uistacks_plan_card", label: "UIStacks Plan Card", hint: "Collapsible milestone plan card with progress meter, step badges & status chips" },
+    StudioOption { value: "uistacks_checks_list", label: "UIStacks Checks List", hint: "Verification checklist with drawn SVG pass/fail marks & live running spinner" },
     StudioOption { value: "interior_task_steps", label: "Interior TaskSteps", hint: "Zero-shift pre-mounted step list with active shimmer & spring pop checks" },
     StudioOption { value: "dissolve_task_check", label: "Dissolve TaskCheck", hint: "Spring checkbox fill, 220ms SVG check draw, line strike & dust-dissolve feel" },
     StudioOption { value: "kobra_task_list", label: "Kobra Task List", hint: "Architectural numbered task list with live completion progress bar" },
@@ -390,8 +419,15 @@ const OPT_TASK_LIST_STYLE: &[StudioOption] = &[
 
 const OPT_QUESTION_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_question_flow", label: "Assistant-UI Prompt", hint: "Clean inline option list, recommendation & guided flow (Default)" },
+    StudioOption { value: "uistacks_clarifying_question", label: "UIStacks Clarifying Question", hint: "Tactile numbered option cards with keyboard selection, custom reply & spring settle" },
     StudioOption { value: "beui_pro_questionnaire", label: "BeUI Pro Questionnaire", hint: "Numbered interactive questionnaire card with 1-9 keycaps & progress meter" },
     StudioOption { value: "kobra_question_card", label: "Kobra Question Card", hint: "Structured Kobra decision card with A/B/C lettered tiles & recommended tag" },
+];
+
+const OPT_RESTORE_POINTS_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_restore_points", label: "UIStacks Restore Points", hint: "Timeline checkpoint list with file diff summary, scope selector & one-click Rewind (Default)" },
+    StudioOption { value: "classic_popover", label: "Classic Checkpoint Popover", hint: "Original compact checkpoint popover menu with expandable diffs" },
+    StudioOption { value: "compact_list", label: "Compact Monospace List", hint: "Minimal dense checkpoint rows for fast keyboard scanning" },
 ];
 
 const OPT_ERROR_STATE_STYLE: &[StudioOption] = &[
@@ -418,6 +454,7 @@ const OPT_FILE_TREE_STYLE: &[StudioOption] = &[
 
 const OPT_WEB_SEARCH_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_web_search", label: "Assistant-UI Search", hint: "Compact query pill & collapsible source domain list (Default)" },
+    StudioOption { value: "uistacks_web_search_progress", label: "UIStacks Web Search Progress", hint: "Staged query -> scanning -> synthesizing rail with stacked domain favicons" },
     StudioOption { value: "rareui_web_search", label: "RareUI Web Search", hint: "Animated globe progress ring, favicon stack & expandable source cards" },
     StudioOption { value: "compact_cards", label: "Compact Source Cards", hint: "Clean 2-column source cards with host domain badges" },
     StudioOption { value: "minimal_links", label: "Minimal Link List", hint: "Borderless quiet search query header with clean source links" },
@@ -431,6 +468,7 @@ const OPT_ELEMENT_CHROME: &[StudioOption] = &[
 
 const OPT_TABLE_STYLE: &[StudioOption] = &[
     StudioOption { value: "borderless", label: "Borderless", hint: "Zero borders, airy spacing & hover highlight (Default)" },
+    StudioOption { value: "uistacks_streaming_table", label: "UIStacks Streaming Table", hint: "Staggered row reveal table with sticky header, row count & quick filter" },
     StudioOption { value: "minimal", label: "Minimal Hairlines", hint: "Quiet header divider only, no outer box" },
     StudioOption { value: "striped", label: "Soft Striped", hint: "Alternating subtle surface rows, borderless edges" },
     StudioOption { value: "bordered", label: "Framed Table", hint: "Full card frame with row rules" },
@@ -553,6 +591,7 @@ const OPT_COMMAND_PALETTE_STYLE: &[StudioOption] = &[
 
 const OPT_TOAST_STYLE: &[StudioOption] = &[
     StudioOption { value: "default", label: "Zenko Alert Card", hint: "Clean theme-aware toast card with subtle status indicator (Default)" },
+    StudioOption { value: "uistacks_memory_toast", label: "UIStacks Memory Toast", hint: "Crisp spring pill notification with semantic icon badge & tabular meta" },
     StudioOption { value: "easeui_toast", label: "EaseUI Swipe Stack", hint: "Hover-expanding & swipe-to-dismiss stacked EaseUI toaster" },
     StudioOption { value: "minimal_pill", label: "Minimal Pill", hint: "Compact rounded-full capsule toast with crisp legibility" },
     StudioOption { value: "accent_bar", label: "Accent Edge Bar", hint: "Left-striped semantic bar toast inheriting global accent" },
@@ -852,6 +891,11 @@ const OPT_EXECUTION_FLOW_MODE: &[StudioOption] = &[
         hint: "Unified chronological hierarchy: thinking -> tool calls -> agent commentary -> next thinking -> tools",
     },
     StudioOption {
+        value: "uistacks_agent_thread",
+        label: "UIStacks Agent Thread",
+        hint: "Threaded vertical rail with round step avatars, collapsible sub-steps & inline duration stamps",
+    },
+    StudioOption {
         value: "tui_stream",
         label: "TUI Agent Stream",
         hint: "Developer terminal trace using monospace tree connectors (├─ │ └─), inline timings & expandable I/O",
@@ -871,6 +915,33 @@ const OPT_EXECUTION_FLOW_MODE: &[StudioOption] = &[
         label: "Grouped Summary (Classic)",
         hint: "Classic stacked view with Thought summary on top and flat Agent Activity list below",
     },
+];
+
+const OPT_CRON_CARD_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_scheduled_task", label: "UIStacks Scheduled Task", hint: "Structured schedule cards with cadence pills, live toggle, next run & Run Now (Default)" },
+    StudioOption { value: "uistacks_run_schedule", label: "UIStacks Run Schedule", hint: "Timeline cadence board showing weekly/daily schedule slots, last run status & quick trigger" },
+    StudioOption { value: "compact_list", label: "Compact Cron List", hint: "Classic dense single-row cron job cards" },
+];
+
+const OPT_AGENT_ROSTER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_agent_roster", label: "UIStacks Agent Roster", hint: "Structured agent cards with role badge, live state pulse, model tag & token budget (Default)" },
+    StudioOption { value: "compact_cards", label: "Compact Cards", hint: "Tight 2-column subagent summary tiles" },
+    StudioOption { value: "minimal_rows", label: "Minimal Rows", hint: "Monospace status rows without outer card frames" },
+];
+
+const OPT_MODEL_FALLBACK_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_model_fallback", label: "UIStacks Model Fallback", hint: "Visual ordered priority chain with Primary -> Fallback badges, reorder & quick add/remove (Default)" },
+    StudioOption { value: "classic_input", label: "Classic Comma Input", hint: "Single-line monospace comma-separated fallback model list" },
+];
+
+const OPT_MCP_SERVERS_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_mcp_servers", label: "UIStacks MCP Servers", hint: "Connector cards with transport badge, live health dot, command preview & delete action (Default)" },
+    StudioOption { value: "compact_rows", label: "Compact Rows", hint: "Classic compact server list rows" },
+];
+
+const OPT_AGENT_BUILDER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_agent_builder", label: "UIStacks Agent Builder", hint: "Visual modular workflow card for goal, trigger cadence, tools, model & verification check (Default)" },
+    StudioOption { value: "compact_form", label: "Compact Form", hint: "Classic minimal stacked goal loop form" },
 ];
 
 const OPT_CHAIN_CARD_STYLE: &[StudioOption] = &[
@@ -1878,7 +1949,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "questionnaires",
                 group: "Responses & Elements",
                 label: "Questionnaires",
-                description: "BeUI Pro Questionnaire, Kobra Question Card, or Assistant-UI Guided Prompt for interactive clarifications.",
+                description: "UIStacks Clarifying Question, BeUI Pro Questionnaire, Kobra Question Card, or Assistant-UI Guided Prompt.",
                 preview: "questionnaires",
                 controls: &[StudioControl {
                     path: "components.chat_page.question_style",
@@ -1886,6 +1957,24 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     description: "Visual style for ask_user option lists, multi-step flows, and decision cards.",
                     kind: ControlKind::Cards,
                     options: OPT_QUESTION_STYLE,
+                    min: None,
+                    max: None,
+                    step: None,
+                    unit: "",
+                }],
+            },
+            StudioSubComponent {
+                id: "restore_points",
+                group: "Responses & Elements",
+                label: "Restore Points & Rewind",
+                description: "Workspace checkpoint timeline, diff preview, and one-click Code + Chat rewind controls.",
+                preview: "restore_points",
+                controls: &[StudioControl {
+                    path: "components.chat_page.restore_points_style",
+                    label: "Restore Points Style",
+                    description: "Choose UIStacks Restore Points timeline, Classic Popover, or Compact Monospace List.",
+                    kind: ControlKind::Cards,
+                    options: OPT_RESTORE_POINTS_STYLE,
                     min: None,
                     max: None,
                     step: None,
@@ -1991,6 +2080,17 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         path: "components.composer.show_thinking_control",
                         label: "Model Thinking Depth (Inside Model Menu)",
                         description: "Show Auto / Fast / Balanced / Deep / Max thinking selector inside the Select Model menu.",
+                        kind: ControlKind::Toggle,
+                        options: &[],
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.composer.show_chat_mode_toggle",
+                        label: "Temporary Chat Mode Toggle",
+                        description: "Show Saved Session ↔ Temporary Chat switch in the composer so quick chats don't clutter session history.",
                         kind: ControlKind::Toggle,
                         options: &[],
                         min: None,
@@ -2152,6 +2252,66 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         description: "Display Auto / Fast / Balanced / Deep / Max thinking selector inside the Select Model menu.",
                         kind: ControlKind::Toggle,
                         options: &[],
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.composer.thinking_selector_style",
+                        label: "Model Thinking Mode Selector",
+                        description: "Choose Signal Grid Pills, UIStacks Effort Slider, or UIStacks Effort Heat cells for thinking depth.",
+                        kind: ControlKind::Cards,
+                        options: OPT_THINKING_SELECTOR_STYLE,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                ],
+            },
+            StudioSubComponent {
+                id: "connectors_strip",
+                group: "Toolbar Controls",
+                label: "Connectors Strip",
+                description: "Live active connector strip above the composer showing MCP servers, ZSearch, ZBrowser, Telegram, and LSP pools.",
+                preview: "connectors_strip",
+                controls: &[StudioControl {
+                    path: "components.composer.connectors_strip_style",
+                    label: "Connectors Strip Style",
+                    description: "Display live connected integrations as UIStacks Connector Chips, Compact Status Dots, Minimal Count, or Hidden.",
+                    kind: ControlKind::Cards,
+                    options: OPT_CONNECTORS_STRIP_STYLE,
+                    min: None,
+                    max: None,
+                    step: None,
+                    unit: "",
+                }],
+            },
+            StudioSubComponent {
+                id: "chat_mode_toggle",
+                group: "Toolbar Controls",
+                label: "Temporary Chat Toggle",
+                description: "Switch between Saved Sessions and ephemeral Temporary Chats that stay out of sidebar history until promoted.",
+                preview: "chat_mode_toggle",
+                controls: &[
+                    StudioControl {
+                        path: "components.composer.show_chat_mode_toggle",
+                        label: "Enable Temporary Chat Toggle",
+                        description: "Allow 1-click switching to ephemeral Temporary Chat directly from the composer.",
+                        kind: ControlKind::Toggle,
+                        options: &[],
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.composer.chat_mode_toggle_style",
+                        label: "Toggle Control Style",
+                        description: "Choose UIStacks Segmented Toggle, Compact Pill Switch, Minimal Icon, or Hidden.",
+                        kind: ControlKind::Cards,
+                        options: OPT_CHAT_MODE_TOGGLE_STYLE,
                         min: None,
                         max: None,
                         step: None,
@@ -3306,6 +3466,104 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         unit: "",
                     },
                 ],
+            },
+        ],
+    },
+    StudioCategory {
+        id: "workspace_views",
+        label: "Workspace & Operations",
+        description: "Customize Cron Jobs & Run Schedules, Agent Roster, Model Fallback chain, MCP Servers cards, and Visual Agent Builder across Automation, Dashboard, and Settings.",
+        preview: "cron_cards",
+        sub_components: &[
+            StudioSubComponent {
+                id: "cron_cards",
+                group: "Automation & Scheduling",
+                label: "Cron & Run Schedules",
+                description: "Choose UIStacks Scheduled Task cards, UIStacks Run Schedule cadence boards, or Compact Cron List in Automation.",
+                preview: "cron_cards",
+                controls: &[StudioControl {
+                    path: "components.workspace_views.cron_card_style",
+                    label: "Cron Job & Schedule UI",
+                    description: "Visual style for scheduled cron jobs, cadence slots, pause/resume toggles, and Run Now triggers.",
+                    kind: ControlKind::Cards,
+                    options: OPT_CRON_CARD_STYLE,
+                    min: None,
+                    max: None,
+                    step: None,
+                    unit: "",
+                }],
+            },
+            StudioSubComponent {
+                id: "agent_builder",
+                group: "Automation & Scheduling",
+                label: "Agent & Loop Builder",
+                description: "Visual modular workflow builder for autonomous Goal Loops, cadence triggers, tools, and verification checks.",
+                preview: "agent_builder",
+                controls: &[StudioControl {
+                    path: "components.workspace_views.agent_builder_style",
+                    label: "Agent Builder Style",
+                    description: "Choose UIStacks Visual Agent Builder or Compact Form inside Automation.",
+                    kind: ControlKind::Cards,
+                    options: OPT_AGENT_BUILDER_STYLE,
+                    min: None,
+                    max: None,
+                    step: None,
+                    unit: "",
+                }],
+            },
+            StudioSubComponent {
+                id: "agent_roster",
+                group: "Agents & Telemetry",
+                label: "Agent Roster",
+                description: "Live subagent & orchestrator roster cards rendered in Dashboard and Activity Monitor.",
+                preview: "agent_roster",
+                controls: &[StudioControl {
+                    path: "components.workspace_views.agent_roster_style",
+                    label: "Agent Roster Presentation",
+                    description: "Choose UIStacks Agent Roster cards, Compact Cards, or Minimal Monospace Rows.",
+                    kind: ControlKind::Cards,
+                    options: OPT_AGENT_ROSTER_STYLE,
+                    min: None,
+                    max: None,
+                    step: None,
+                    unit: "",
+                }],
+            },
+            StudioSubComponent {
+                id: "model_fallback",
+                group: "Settings & Integrations",
+                label: "Model Fallback Chain",
+                description: "Interactive ordered primary -> fallback model chain inside Settings -> Providers & Models.",
+                preview: "model_fallback",
+                controls: &[StudioControl {
+                    path: "components.workspace_views.model_fallback_style",
+                    label: "Model Fallback Editor",
+                    description: "Choose UIStacks Visual Fallback Chain (reorder, primary badge, quick add) or Classic Comma Input.",
+                    kind: ControlKind::Cards,
+                    options: OPT_MODEL_FALLBACK_STYLE,
+                    min: None,
+                    max: None,
+                    step: None,
+                    unit: "",
+                }],
+            },
+            StudioSubComponent {
+                id: "mcp_servers",
+                group: "Settings & Integrations",
+                label: "MCP Servers Cards",
+                description: "Connector cards for configured stdio & HTTP MCP servers inside Settings -> MCP Servers & LSP Pool.",
+                preview: "mcp_servers",
+                controls: &[StudioControl {
+                    path: "components.workspace_views.mcp_servers_style",
+                    label: "MCP Servers View Style",
+                    description: "Choose UIStacks MCP Server Cards or Compact Rows.",
+                    kind: ControlKind::Cards,
+                    options: OPT_MCP_SERVERS_STYLE,
+                    min: None,
+                    max: None,
+                    step: None,
+                    unit: "",
+                }],
             },
         ],
     },

@@ -40,6 +40,12 @@ import AIContextMeter, {
 } from '@/components/smoothui/ai-context-meter'
 import { ComposerBeam } from '@/components/ui/ComposerBeam'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
+import {
+  UiStacksChatModeToggle,
+  UiStacksConnectorsStrip,
+  UiStacksContextMeter,
+  type UiStacksConnectorItem,
+} from '@/components/uistacks'
 
 const SHELL_VARIANT_CLASS: Record<ComponentSlots['composer']['shell_variant'], string> = {
   floating_card:
@@ -171,6 +177,10 @@ export const PromptComposer = memo(function PromptComposer({
   branchEditBanner,
   onCancelBranchEdit,
   onOpenSettings,
+  connectors = [],
+  onSelectConnector,
+  isTemporaryChat = false,
+  onToggleTemporaryChat,
   composerStyle,
   contentWidth = 'balanced',
   popoverStyle = 'gooey',
@@ -209,6 +219,10 @@ export const PromptComposer = memo(function PromptComposer({
   branchEditBanner: boolean
   onCancelBranchEdit: () => void
   onOpenSettings?: () => void
+  connectors?: readonly UiStacksConnectorItem[]
+  onSelectConnector?: (connector: UiStacksConnectorItem) => void
+  isTemporaryChat?: boolean
+  onToggleTemporaryChat?: (nextTemporary: boolean) => void
   composerStyle: ComponentSlots['composer']
   contentWidth?: ComponentSlots['chat_page']['content_width']
   popoverStyle?: 'gooey' | 'crisp'
@@ -335,6 +349,7 @@ export const PromptComposer = memo(function PromptComposer({
         thinkingEffort={thinkingEffort}
         onSelectThinkingEffort={onSelectThinkingEffort}
         showThinkingControl={composerStyle.show_thinking_control !== false}
+        thinkingSelectorStyle={composerStyle.thinking_selector_style || 'grid_pills'}
       />
 
       {/* Execution Policy Pill powered by BeUI Popover */}
@@ -437,6 +452,18 @@ export const PromptComposer = memo(function PromptComposer({
           }}
         />
       )}
+
+      {/* UIStacks Saved Session <-> Temporary Chat Toggle */}
+      {composerStyle.show_chat_mode_toggle !== false &&
+        composerStyle.chat_mode_toggle_style !== 'hidden' &&
+        onToggleTemporaryChat && (
+          <UiStacksChatModeToggle
+            isTemporary={isTemporaryChat}
+            onToggle={onToggleTemporaryChat}
+            style={composerStyle.chat_mode_toggle_style || 'uistacks_toggle'}
+            disabled={isRunning}
+          />
+        )}
     </>
   )
 
@@ -565,7 +592,16 @@ export const PromptComposer = memo(function PromptComposer({
         gooStrength={popoverStyle === 'gooey' ? 7 : 0}
       >
         <PopoverTrigger>
-          {composerStyle.context_meter === 'smoothui_meter' ? (
+          {composerStyle.context_meter === 'uistacks_meter' ? (
+            <div className="inline-flex">
+              <UiStacksContextMeter
+                used={activeContextTokens}
+                limit={contextLimit ?? 128000}
+                compactAt={compactionTriggerRatio}
+                chrome={meterChrome}
+              />
+            </div>
+          ) : composerStyle.context_meter === 'smoothui_meter' ? (
             <div className="inline-flex">
               <AIContextMeter
                 used={activeContextTokens}
@@ -769,6 +805,16 @@ export const PromptComposer = memo(function PromptComposer({
   return (
     <div className={compactWrapper ? 'w-full' : 'px-5 pb-5 pt-2 sm:px-14 md:px-16'}>
       <div className={compactWrapper ? 'relative w-full' : cn('relative mx-auto w-full', composerWidthClass)}>
+        {connectors.length > 0 &&
+          composerStyle.connectors_strip_style !== 'hidden' && (
+            <UiStacksConnectorsStrip
+              connectors={connectors}
+              variant={composerStyle.connectors_strip_style || 'uistacks_strip'}
+              onSelectConnector={onSelectConnector}
+              className="mb-2"
+            />
+          )}
+
         {branchEditBanner && (
           <div
             className="mb-2 flex items-center justify-between rounded-xl border px-3 py-1.5 text-[12px]"
@@ -886,13 +932,13 @@ export const PromptComposer = memo(function PromptComposer({
             className="w-full resize-none bg-transparent text-[14.5px] leading-relaxed text-[var(--fg)] placeholder:text-[var(--muted)]/60 focus:outline-none"
           />
 
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)]/50 pt-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border)]/50 pt-2.5">
+            <div className="flex flex-wrap items-center gap-1">
               {leftToolbarControls}
             </div>
 
             {/* Right: Workspace Tools (Tasks / Checkpoints) + Context Meter + Send / Stop */}
-            <div className="relative flex items-center gap-1.5">
+            <div className="relative ml-auto flex shrink-0 items-center gap-1.5">
               {extraTools}
               {contextMeterControl}
               {sendActionControl}

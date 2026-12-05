@@ -45,6 +45,7 @@ import { UiArcUsageMeter } from '@/components/uiarc/usage-meter'
 import { Faq as RareFaq, type FaqItem } from '@/components/rareui/faq'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
+import { UiStacksAgentRoster } from '@/components/uistacks'
 
 function formatUptime(secs: number): string {
   if (secs < 60) return `${secs}s`
@@ -1044,6 +1045,7 @@ export function DashboardView({
   ui,
   telemetry,
   dailySpendLimitUsd = 5,
+  subagents = [],
   onOpenCustomizeDashboard,
   onRefresh,
 }: {
@@ -1904,6 +1906,35 @@ export function DashboardView({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {/* 5. Active Agent Roster (Subagents & Orchestrator) */}
+        {(dash.show_subagents_jobs || subagents.length > 0) && (
+          <div className="z-surface-card flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[14px] font-semibold text-[var(--fg)]">
+                  Agent Roster ({subagents.length})
+                </h2>
+                <p className="font-mono text-[11px] text-[var(--muted)]">
+                  Live delegated subagents, depth, models, and token usage
+                </p>
+              </div>
+              {onOpenCustomizeDashboard && (
+                <button
+                  type="button"
+                  onClick={onOpenCustomizeDashboard}
+                  className="cursor-pointer font-mono text-[10.5px] text-[var(--accent)] hover:underline"
+                >
+                  Customize
+                </button>
+              )}
+            </div>
+            <UiStacksAgentRoster
+              subagents={subagents}
+              style={ui.components.workspace_views?.agent_roster_style || 'uistacks_agent_roster'}
+            />
           </div>
         )}
 

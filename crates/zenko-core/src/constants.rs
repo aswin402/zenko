@@ -42,6 +42,10 @@ pub const DEFAULT_DAILY_SPEND_LIMIT_USD: f64 = 5.0;
 
 pub const DEFAULT_WEBUI_BIND: &str = "127.0.0.1";
 pub const DEFAULT_WEBUI_PORT: u16 = 7878;
+pub const SESSION_CHANNEL_WEBUI: &str = "webui";
+pub const SESSION_CHANNEL_EPHEMERAL: &str = "ephemeral";
+pub const DEFAULT_SESSION_TITLE: &str = "New Session";
+pub const DEFAULT_EPHEMERAL_SESSION_TITLE: &str = "Temporary Chat";
 
 pub const DEFAULT_THEME_PRESET: &str = "zenko_vermilion";
 pub const DEFAULT_THEME_DARK_MODE: &str = "dark";

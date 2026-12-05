@@ -10,6 +10,7 @@ import {
   TableHeader as EaseTableHeader,
   TableRow as EaseTableRow,
 } from "@/components/easeui/table";
+import { UiStacksStreamingTable } from "@/components/uistacks";
 import { safeHref } from "../utils/href";
 import { clamp } from "../utils/range";
 import { useIsomorphicLayoutEffect } from "../utils/useIsomorphicLayoutEffect";
@@ -100,6 +101,7 @@ export interface DataTableProps extends Omit<
     | "striped"
     | "bordered"
     | "easeui_table"
+    | "uistacks_streaming_table"
     | undefined;
 }
 
@@ -572,6 +574,29 @@ export function DataTable({
       (column.align ?? (isNumeric(column.format) ? "end" : "start")) ===
         "end" && "text-end tabular-nums",
     );
+
+  if (effectiveTableStyle === "uistacks_streaming_table") {
+    return (
+      <div
+        data-slot="data-table"
+        data-variant="uistacks_streaming_table"
+        className={cn("@container w-full", className)}
+        {...props}
+      >
+        <UiStacksStreamingTable
+          title={caption}
+          columns={columns.map((c) => c.label)}
+          rows={sortedRows.map(({ row }) =>
+            columns.map((c) => {
+              const v = row[c.key];
+              if (Array.isArray(v)) return v.join(", ");
+              return v === null || v === undefined ? "" : String(v);
+            }),
+          )}
+        />
+      </div>
+    );
+  }
 
   if (effectiveTableStyle === "easeui_table") {
     return (

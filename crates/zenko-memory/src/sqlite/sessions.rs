@@ -198,8 +198,9 @@ impl SqliteStore {
         })
     }
 
-    /// Lists top-level user/channel root sessions (`parent_session_id IS NULL`) with exact
-    /// SQL-aggregated `subagent_count` so high subagent volume never crowds out root chats.
+    /// Lists top-level user/channel root sessions (`parent_session_id IS NULL`) excluding
+    /// ephemeral Temporary Chats, with exact SQL-aggregated `subagent_count` so high subagent
+    /// volume never crowds out root chats.
     pub fn list_root_sessions(&self, limit: usize) -> Result<Vec<Session>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
@@ -210,12 +211,33 @@ impl SqliteStore {
                         (SELECT COUNT(*) FROM subagents sa WHERE sa.parent_session_id = s.id)
                  FROM sessions s
                  WHERE s.parent_session_id IS NULL
+                   AND s.channel != ?2
                  ORDER BY s.updated_at DESC
                  LIMIT ?1",
             )?;
-            let rows = stmt.query_map(params![limit as i64], row_to_session)?;
+            let rows = stmt.query_map(
+                params![limit as i64, zenko_core::SESSION_CHANNEL_EPHEMERAL],
+                row_to_session,
+            )?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })
+    }
+
+    /// Promotes an ephemeral Temporary Chat session into a saved WebUI session so it appears in sidebar history.
+    pub fn promote_ephemeral_session(&self, id: &str) -> Result<bool> {
+        let now = Utc::now().to_rfc3339();
+        let changed = self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE sessions SET channel = ?1, updated_at = ?2 WHERE id = ?3 AND channel = ?4",
+                params![
+                    zenko_core::SESSION_CHANNEL_WEBUI,
+                    now,
+                    id,
+                    zenko_core::SESSION_CHANNEL_EPHEMERAL
+                ],
+            )
+        })?;
+        Ok(changed > 0)
     }
 
     pub fn delete_session(&self, id: &str) -> Result<bool> {
@@ -603,5 +625,52 @@ impl SqliteStore {
         })?;
         Ok(n > 0)
     }
+}
 
+#[cfg(test)]
+mod ephemeral_session_tests {
+    use super::*;
+    use zenko_core::constants::{SESSION_CHANNEL_EPHEMERAL, SESSION_CHANNEL_WEBUI};
+
+    #[test]
+    fn ephemeral_sessions_stay_hidden_until_promoted() {
+        let db_path = std::env::temp_dir().join(format!(
+            "zenko_ephemeral_session_test_{}.db",
+            new_id()
+        ));
+        let store = SqliteStore::open(&db_path).expect("temp store");
+        let saved = store
+            .create_session(
+                "Saved Chat",
+                SESSION_CHANNEL_WEBUI,
+                None,
+                None,
+                PermissionMode::Balanced,
+            )
+            .expect("saved");
+        let temp = store
+            .create_session(
+                "Temporary Chat",
+                SESSION_CHANNEL_EPHEMERAL,
+                None,
+                None,
+                PermissionMode::Balanced,
+            )
+            .expect("temp");
+
+        let roots = store.list_root_sessions(20).expect("list roots");
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].id, saved.id);
+
+        assert!(store.promote_ephemeral_session(&temp.id).expect("promote"));
+        let roots_after = store.list_root_sessions(20).expect("list roots after");
+        assert_eq!(roots_after.len(), 2);
+        let promoted = store.get_session(&temp.id).expect("get").expect("some");
+        assert_eq!(promoted.channel, SESSION_CHANNEL_WEBUI);
+
+        drop(store);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
+    }
 }
