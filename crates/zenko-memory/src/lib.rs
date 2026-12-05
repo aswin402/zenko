@@ -41,7 +41,10 @@ pub use packs::{export_capability_pack, import_capability_pack};
 pub use skill_lint::{lint_all_skills, lint_skill};
 pub use snapshot::{SkillDoc, SnapshotManager, WorkspaceSnapshot, estimate_tokens};
 pub use sqlite::{SqliteDashboardMetrics, SqliteStore};
-pub use starter_packs::{build_starter_pack, recommend_starter_packs};
+pub use starter_packs::{
+    all_starter_pack_skill_templates, auto_active_starter_skills, auto_active_starter_workflows,
+    build_starter_pack, find_starter_pack_skill, recommend_starter_packs,
+};
 pub use turboquant::{
     PreparedTurboQuery, TurboQuantCodec, TurboQuantVector, fwht_inplace, normalize_turboquant_dim,
 };

@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.118] - 2026-12-05
+
+Made **Stack-Aware Starter Packs & Zenko Shield Security Auditing 100% Autonomous in Zenko's Orchestrator** — zero manual installation clicks required while keeping unused stacks at 0 prompt tokens.
+
+### Changed & Added
+- **Autonomous Stack-Scoped Virtual Activation (`crates/zenko-memory/src/{starter_packs,snapshot,workflows}.rs`, `crates/zenko-runtime/src/audit.rs`):**
+  - `SnapshotManager::list_skills_with_config` and `list_workflows` now automatically expose matched workspace stack skills & verification DAG workflows (`rust-core`, `typescript-web`, `python-backend`, `go-service`, `security-review`) as active virtual built-ins with zero disk files written and zero unused stacks loaded.
+  - Progressive Turn-0 matching (`match_relevant_skills` → `skill_view`) loads full instructions only when a turn actually touches that stack; built-in toggles (`toggle_skill`) and Zenko Shield byte-for-byte template verification seamlessly cover all auto-active stack skills.
+- **Autonomous Zenko Shield Boot Preflight & Orchestrator Self-Audit (`crates/zenko-core/src/traits.rs`, `crates/zenko-runtime/src/runtime/bridges.rs`, `crates/zenko-tools/src/context_tools.rs`, `crates/zenko-cli/src/daemon.rs`):**
+  - Added a non-blocking `<5ms` zero-LLM Zenko Shield security preflight on `zenko web` daemon boot logging structured Hono `WARN` alerts whenever `Critical`/`High` issues exist.
+  - Extended `context_inspect` with `include_audit=true` (zero new tool schema) so Zenko's orchestrator can audit its own harness security & hygiene autonomously whenever requested.
+- **Streamlined Auto-Active Stack Status Panel (`webui/src/components/views/{StarterPacksPanel,WorkflowsPanel}.tsx`, `crates/zenko-cli/src/commands/packs.rs`):**
+  - Reframed the Stack Packs panel & `zenko pack recommend` output to show `AUTO-ACTIVE` vs `CUSTOMIZED` vs `OPTIONAL` packs, turning manual install into an optional **Fork to Edit** override for operators who want a workspace copy.
+
 ## [0.1.117] - 2026-12-05
 
 Added **Stack-Aware Curated Starter Capability Packs (`zenko pack recommend` & `zenko pack install`)** and the embedded **WebUI Starter Packs Drawer** so repositories can selectively onboard token-lean, audited engineering skills and DAG workflows without prompt bloat.

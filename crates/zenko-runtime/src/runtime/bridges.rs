@@ -103,6 +103,18 @@ impl ContextBridge for RuntimeContextBridge {
         };
         rt.retrieve_ranked_context(session_id, query, limit).await
     }
+
+    async fn run_harness_audit(
+        &self,
+        workspace_dir: &std::path::Path,
+    ) -> Result<zenko_core::HarnessAuditReport> {
+        let Some(rt) = self.upgrade() else {
+            return Err(ZenkoError::Config(
+                "runtime context bridge unavailable".into(),
+            ));
+        };
+        rt.run_harness_audit(Some(workspace_dir))
+    }
 }
 
 /// Leak-free `Weak<AgentRuntime>` bridge executing `batch_tools` through the runtime's

@@ -9121,6 +9121,8 @@ pub struct StarterPackSummary {
     pub description: String,
     pub recommended: bool,
     #[serde(default)]
+    pub auto_active: bool,
+    #[serde(default)]
     pub matched_markers: Vec<String>,
     #[serde(default)]
     pub skill_slugs: Vec<String>,

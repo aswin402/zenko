@@ -273,10 +273,10 @@ export function WorkflowsPanel({
                   ? { borderColor: 'var(--accent)', color: 'var(--accent)' }
                   : undefined
               }
-              title="Auto-detect workspace stacks and selectively install lean curated Starter Packs"
+              title="View stack packs auto-activated by Zenko's orchestrator (optional customize/fork)"
             >
               <Layers size={12} />
-              Starter Packs
+              Stack Packs
             </button>
             <button
               type="button"

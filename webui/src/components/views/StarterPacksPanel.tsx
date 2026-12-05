@@ -1,8 +1,9 @@
 /**
- * Stack-Aware Curated Starter Capability Packs Drawer.
- * Auto-detects repository manifests via `GET /api/packs/recommend` and lets operators
- * selectively install Full Pack, Skills Only, or Workflows Only (as Draft or Active)
- * via `POST /api/packs/install`. Strictly inherits global 60/30/10 theme tokens.
+ * Auto-Active Stack Packs Status & Optional Fork/Customize Drawer.
+ * Detected workspace stacks are ALREADY active virtually inside Zenko's orchestrator
+ * with zero manual install; this panel provides live visibility and an optional
+ * Fork-to-Workspace action if an operator wants to edit a built-in pack's rules.
+ * Strictly inherits global 60/30/10 theme tokens.
  */
 import { useCallback, useEffect, useState } from 'react'
 import { Check, Download, GitBranch, Layers, RefreshCw } from 'lucide-react'
@@ -67,7 +68,7 @@ export function StarterPacksPanel({
       })
       const mode = res.staged_as_draft ? 'Draft' : 'Active'
       toast(
-        `Installed ${res.pack_name} (${mode}: ${res.imported_skills} skill, ${res.imported_workflows} workflow)`,
+        `Forked ${res.pack_name} to workspace (${mode}: ${res.imported_skills} skill, ${res.imported_workflows} workflow)`,
         'success',
       )
       await load()
@@ -84,10 +85,10 @@ export function StarterPacksPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Layers size={14} style={{ color: 'var(--accent)' }} />
-          <strong className="text-[13px] text-[var(--fg)]">Stack-Aware Starter Packs</strong>
+          <strong className="text-[13px] text-[var(--fg)]">Auto-Active Stack Packs</strong>
           {report && report.detected_stacks.length > 0 && (
             <span className="font-mono text-[10.5px] text-[var(--muted)]">
-              detected: {report.detected_stacks.join(', ')}
+              auto-active: {report.detected_stacks.join(', ')} (zero setup needed)
             </span>
           )}
         </div>
@@ -138,19 +139,25 @@ export function StarterPacksPanel({
           {report.packs.map((pack) => {
             const busy = installingId === pack.id
             const badgeText = pack.already_installed
-              ? 'INSTALLED'
-              : pack.recommended
-                ? 'RECOMMENDED'
+              ? 'CUSTOMIZED'
+              : pack.auto_active
+                ? 'AUTO-ACTIVE'
                 : 'OPTIONAL'
             const badgeColor =
-              pack.recommended && !pack.already_installed ? 'var(--accent)' : 'var(--muted)'
+              pack.auto_active || pack.already_installed ? 'var(--accent)' : 'var(--muted)'
+            const actionLabel = busy
+              ? 'Saving…'
+              : pack.already_installed
+                ? 'Reset Fork'
+                : pack.auto_active
+                  ? 'Fork to Edit'
+                  : 'Add Pack'
             return (
               <div
                 key={pack.id}
                 className="flex flex-col justify-between gap-2 rounded-[var(--radius-sm)] border bg-[var(--surface)] p-2.5"
                 style={{
-                  borderColor:
-                    pack.recommended && !pack.already_installed ? 'var(--accent)' : 'var(--border)',
+                  borderColor: pack.auto_active ? 'var(--accent)' : 'var(--border)',
                 }}
               >
                 <div className="flex flex-col gap-1">
@@ -199,9 +206,18 @@ export function StarterPacksPanel({
                     disabled={busy}
                     onClick={() => void handleInstall(pack.id)}
                     className="z-btn z-btn-sm shrink-0 font-mono text-[10.5px]"
+                    title={
+                      pack.auto_active
+                        ? 'Already auto-active in the orchestrator — click only if you want an editable workspace copy'
+                        : 'Add this optional stack pack to your workspace'
+                    }
                   >
-                    {pack.already_installed ? <Check size={11} /> : <Download size={11} />}
-                    {busy ? 'Installing…' : pack.already_installed ? 'Reinstall' : 'Install'}
+                    {pack.auto_active || pack.already_installed ? (
+                      <Check size={11} />
+                    ) : (
+                      <Download size={11} />
+                    )}
+                    {actionLabel}
                   </button>
                 </div>
               </div>

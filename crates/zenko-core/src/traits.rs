@@ -345,6 +345,16 @@ pub trait ContextBridge: Send + Sync {
             items: Vec::new(),
         })
     }
+
+    /// Runs Zenko Shield's zero-LLM 8-domain Harness Security & Hygiene Audit for `workspace_dir`.
+    async fn run_harness_audit(
+        &self,
+        _workspace_dir: &std::path::Path,
+    ) -> Result<crate::HarnessAuditReport> {
+        Err(crate::ZenkoError::Tool(
+            "harness security audit bridge unavailable in this context".into(),
+        ))
+    }
 }
 
 /// Bridge connecting wave-aware `batch_tools` and KV-cache-safe `invoke_tool` in `zenko-tools`

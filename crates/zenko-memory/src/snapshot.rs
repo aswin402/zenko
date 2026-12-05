@@ -532,7 +532,11 @@ impl SnapshotManager {
     pub fn list_skills_with_config(&self, cfg: &SkillsConfig) -> Result<Vec<SkillDoc>> {
         let overrides = self.read_skill_overrides();
         let mut by_slug: BTreeMap<String, SkillDoc> = BTreeMap::new();
-        for mut skill in crate::builtin_skills::builtin_skills() {
+        let ws_for_stacks = self.workspace_dir();
+        for mut skill in crate::builtin_skills::builtin_skills()
+            .into_iter()
+            .chain(crate::starter_packs::auto_active_starter_skills(&ws_for_stacks))
+        {
             let key = skill.slug.to_ascii_lowercase();
             if overrides.disabled_builtins.contains(&key) {
                 skill.enabled = false;
@@ -1065,7 +1069,9 @@ impl SnapshotManager {
             return Ok((load_skill_doc_from_file(&safe_slug, &target, &updated), snap));
         }
 
-        if let Some(mut builtin) = crate::builtin_skills::find_builtin_skill(&safe_slug) {
+        if let Some(mut builtin) = crate::builtin_skills::find_builtin_skill(&safe_slug)
+            .or_else(|| crate::starter_packs::find_starter_pack_skill(&safe_slug))
+        {
             let mut overrides = self.read_skill_overrides();
             match enabled {
                 true => {

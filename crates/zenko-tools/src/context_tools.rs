@@ -451,7 +451,7 @@ impl Tool for ContextInspectTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_CONTEXT_INSPECT.into(),
-            description: "Inspect live token budget breakdown (Tier 1/2 prompt sizes, KV cache hit %, checkpoints, artifacts) OR pass `query` to run unified multi-source ranked context retrieval across Repo Project Brain, Personal Hub Wiki, OKF Knowledge Catalog, SQLite Memories, and Skills (separating instruction precedence from relevance scoring).".into(),
+            description: "Inspect live token budget breakdown (Tier 1/2 prompt sizes, KV cache hit %, checkpoints, artifacts), pass `query` for unified multi-source ranked context retrieval, OR set `include_audit=true` to run Zenko Shield's zero-LLM 8-domain security & harness-hygiene audit.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -462,6 +462,10 @@ impl Tool for ContextInspectTool {
                     "limit": {
                         "type": "integer",
                         "description": "Max ranked context hits when `query` is provided (default: 8, max: 24)."
+                    },
+                    "include_audit": {
+                        "type": "boolean",
+                        "description": "When true, runs Zenko Shield's zero-LLM Harness Security & Hygiene Audit across ExecPolicy, Vault, Network, MCP, Hooks, Skills, Prompts & Workspace."
                     }
                 }
             }),
@@ -475,6 +479,44 @@ impl Tool for ContextInspectTool {
         args: Value,
         _cancel: CancellationToken,
     ) -> Result<ToolOutput> {
+        if args
+            .get("include_audit")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            let report = self.bridge.run_harness_audit(&ctx.workspace_dir).await?;
+            let mut lines = vec![format!(
+                "Zenko Shield Audit [Grade {}] · Score {}/100 · {} checks · {}ms ({} critical, {} high, {} medium, {} low)",
+                report.grade,
+                report.score,
+                report.checks_run,
+                report.elapsed_ms,
+                report.critical_count,
+                report.high_count,
+                report.medium_count,
+                report.low_count,
+            )];
+            for f in report.findings.iter().take(12) {
+                lines.push(format!(
+                    "- [{} | {}] {} ({}) — Fix: {}",
+                    f.severity.as_str().to_uppercase(),
+                    f.id,
+                    f.title,
+                    f.location,
+                    f.remediation
+                ));
+            }
+            if report.findings.is_empty() {
+                lines.push("All 8 security & hygiene domains passed cleanly.".to_string());
+            }
+            return Ok(ToolOutput {
+                content: lines.join("\n"),
+                is_error: false,
+                diff: None,
+                metadata: serde_json::to_value(&report).ok(),
+            });
+        }
+
         if let Some(query) = args
             .get("query")
             .and_then(Value::as_str)

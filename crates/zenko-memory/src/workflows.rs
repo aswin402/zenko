@@ -487,7 +487,10 @@ fn load_workflows_from_dir(dir: &Path, source: WorkflowSource) -> Vec<WorkflowSp
 /// Lists all workflows merged with precedence: Workspace > Global > Builtin, sorted by slug.
 pub fn list_workflows(data_dir: &Path, workspace_dir: &Path) -> Vec<WorkflowSpec> {
     let mut by_slug: BTreeMap<String, WorkflowSpec> = BTreeMap::new();
-    for wf in builtin_workflows() {
+    for wf in builtin_workflows()
+        .into_iter()
+        .chain(crate::starter_packs::auto_active_starter_workflows(workspace_dir))
+    {
         by_slug.insert(wf.slug.clone(), wf);
     }
     for wf in load_workflows_from_dir(&global_workflows_dir(data_dir), WorkflowSource::Global) {

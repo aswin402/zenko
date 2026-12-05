@@ -7,16 +7,16 @@
 //! (skills-only, workflows-only, or full bundle) through the exact same triple-gate
 //! `import_capability_pack` security pipeline (Kahn DAG + ExecPolicy + skill lint + Draft staging).
 
-use crate::snapshot::SnapshotManager;
+use crate::snapshot::{SkillDoc, SnapshotManager, estimate_tokens};
 use crate::workflows::list_workflows;
 use chrono::Utc;
 use std::collections::BTreeSet;
 use std::path::Path;
 use zenko_core::{
     CAPABILITY_PACK_SCHEMA_VERSION, CapabilityPack, CapabilityPackSkill, Result,
-    STARTER_PACK_SCAN_SUBDIRS, SkillAuthor, SkillsConfig, StarterPackRecommendationReport,
-    StarterPackSummary, WorkflowSource, WorkflowSpec, WorkflowStage, WorkflowStageKind,
-    WorkflowStatus, ZenkoError,
+    STARTER_PACK_SCAN_SUBDIRS, SkillAuthor, SkillSource, SkillStatus, SkillsConfig,
+    StarterPackRecommendationReport, StarterPackSummary, WorkflowSource, WorkflowSpec,
+    WorkflowStage, WorkflowStageKind, WorkflowStatus, ZenkoError,
 };
 
 struct StarterPackMeta {
@@ -376,22 +376,103 @@ fn find_matched_markers(workspace: &Path, markers: &[&str]) -> Vec<String> {
     matched
 }
 
+fn pack_skill_to_builtin_doc(ps: CapabilityPackSkill) -> SkillDoc {
+    let token_estimate = estimate_tokens(&ps.content) + estimate_tokens(&ps.description);
+    SkillDoc {
+        slug: ps.slug,
+        name: ps.name,
+        description: ps.description,
+        content: ps.content,
+        enabled: true,
+        status: SkillStatus::Active,
+        author: SkillAuthor::Builtin,
+        source: SkillSource::Builtin,
+        triggers: ps.triggers,
+        allowed_tools: ps.allowed_tools,
+        token_estimate,
+        subfiles: Vec::new(),
+        source_dir: None,
+        file_path: None,
+    }
+}
+
+/// Returns virtual built-in skills auto-activated strictly for stacks detected in `workspace`.
+/// Zero disk writes, zero unused-stack prompt bloat — overridable/toggleable like any built-in.
+pub fn auto_active_starter_skills(workspace: &Path) -> Vec<SkillDoc> {
+    let mut out: Vec<SkillDoc> = Vec::new();
+    for meta in STARTER_PACK_CATALOG {
+        if find_matched_markers(workspace, meta.markers).is_empty() {
+            continue;
+        }
+        let built = (meta.build_fn)();
+        for ps in built.skills {
+            out.push(pack_skill_to_builtin_doc(ps));
+        }
+    }
+    out
+}
+
+/// Returns virtual built-in verification DAG workflows auto-activated strictly for detected stacks.
+/// Immediately executable by the orchestrator with zero manual installation.
+pub fn auto_active_starter_workflows(workspace: &Path) -> Vec<WorkflowSpec> {
+    let mut out: Vec<WorkflowSpec> = Vec::new();
+    for meta in STARTER_PACK_CATALOG {
+        if find_matched_markers(workspace, meta.markers).is_empty() {
+            continue;
+        }
+        let built = (meta.build_fn)();
+        for mut wf in built.workflows {
+            wf.status = WorkflowStatus::Active;
+            wf.source = WorkflowSource::Builtin;
+            out.push(wf);
+        }
+    }
+    out
+}
+
+/// Looks up any starter pack skill template by slug (used for built-in toggle/patch resolution).
+pub fn find_starter_pack_skill(slug: &str) -> Option<SkillDoc> {
+    let want = slug.trim().to_ascii_lowercase();
+    for meta in STARTER_PACK_CATALOG {
+        let built = (meta.build_fn)();
+        if let Some(ps) = built
+            .skills
+            .into_iter()
+            .find(|s| s.slug.eq_ignore_ascii_case(&want))
+        {
+            return Some(pack_skill_to_builtin_doc(ps));
+        }
+    }
+    None
+}
+
+/// Returns all starter pack built-in skill templates (used by Zenko Shield tamper verification).
+pub fn all_starter_pack_skill_templates() -> Vec<SkillDoc> {
+    STARTER_PACK_CATALOG
+        .iter()
+        .flat_map(|meta| (meta.build_fn)().skills.into_iter().map(pack_skill_to_builtin_doc))
+        .collect()
+}
+
 /// Inspects `workspace` manifest files (root + immediate monorepo subdirs, zero heavy traversal)
-/// and recommends matching curated Starter Capability Packs along with live installed status.
+/// and reports which curated Starter Capability Packs are auto-active for this workspace vs
+/// customized on disk vs optional.
 pub fn recommend_starter_packs(
     snapshots: &SnapshotManager,
     skills_cfg: &SkillsConfig,
     data_dir: &Path,
     workspace: &Path,
 ) -> StarterPackRecommendationReport {
-    let installed_skills: BTreeSet<String> = snapshots
+    let customized_skills: BTreeSet<String> = snapshots
         .list_skills_with_config(skills_cfg)
         .unwrap_or_default()
         .into_iter()
+        .filter(|s| s.source != SkillSource::Builtin)
         .map(|s| s.slug.to_ascii_lowercase())
         .collect();
-    let installed_wfs: BTreeSet<String> = list_workflows(data_dir, workspace)
+    let customized_wfs: BTreeSet<String> = list_workflows(data_dir, workspace)
         .into_iter()
+        .filter(|w| w.source != WorkflowSource::Builtin)
         .map(|w| w.slug.to_ascii_lowercase())
         .collect();
 
@@ -407,12 +488,12 @@ pub fn recommend_starter_packs(
         let built = (meta.build_fn)();
         let skill_slugs: Vec<String> = built.skills.iter().map(|s| s.slug.clone()).collect();
         let workflow_slugs: Vec<String> = built.workflows.iter().map(|w| w.slug.clone()).collect();
-        let all_skills_present = skill_slugs
+        let all_skills_custom = skill_slugs
             .iter()
-            .all(|s| installed_skills.contains(&s.to_ascii_lowercase()));
-        let all_wfs_present = workflow_slugs
+            .all(|s| customized_skills.contains(&s.to_ascii_lowercase()));
+        let all_wfs_custom = workflow_slugs
             .iter()
-            .all(|w| installed_wfs.contains(&w.to_ascii_lowercase()));
+            .all(|w| customized_wfs.contains(&w.to_ascii_lowercase()));
 
         packs.push(StarterPackSummary {
             id: meta.id.to_string(),
@@ -421,10 +502,11 @@ pub fn recommend_starter_packs(
             tagline: meta.tagline.to_string(),
             description: meta.description.to_string(),
             recommended,
+            auto_active: recommended,
             matched_markers: matched,
             skill_slugs,
             workflow_slugs,
-            already_installed: all_skills_present && all_wfs_present,
+            already_installed: all_skills_custom && all_wfs_custom,
         });
     }
 
@@ -576,5 +658,29 @@ mod tests {
         let sk_only = build_starter_pack("rust-core", true, false).expect("skills only");
         assert_eq!(sk_only.skills.len(), 1);
         assert!(sk_only.workflows.is_empty());
+
+        // Autonomous virtual activation: SnapshotManager & list_workflows immediately expose
+        // detected Rust + TypeScript skills/workflows with ZERO manual install, while keeping
+        // Go & Python stacks completely absent!
+        let active_skills: BTreeSet<String> = snaps
+            .list_skills_with_config(&cfg)
+            .expect("list skills")
+            .into_iter()
+            .filter(|s| s.enabled && s.status == SkillStatus::Active)
+            .map(|s| s.slug)
+            .collect();
+        assert!(active_skills.contains("rust-safety-discipline"));
+        assert!(active_skills.contains("ts-strict-engineering"));
+        assert!(!active_skills.contains("go-idiomatic-service"));
+        assert!(!active_skills.contains("python-clean-backend"));
+
+        let active_wfs: BTreeSet<String> = list_workflows(&data_dir, &ws_dir)
+            .into_iter()
+            .filter(|w| w.status == WorkflowStatus::Active)
+            .map(|w| w.slug)
+            .collect();
+        assert!(active_wfs.contains("rust-verify-dag"));
+        assert!(active_wfs.contains("ts-typecheck-build"));
+        assert!(!active_wfs.contains("go-verify-dag"));
     }
 }

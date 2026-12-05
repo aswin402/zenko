@@ -2524,6 +2524,7 @@ export interface StarterPackSummary {
   tagline: string
   description: string
   recommended: boolean
+  auto_active: boolean
   matched_markers: string[]
   skill_slugs: string[]
   workflow_slugs: string[]

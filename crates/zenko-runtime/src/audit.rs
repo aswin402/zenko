@@ -28,7 +28,7 @@ use zenko_core::{
     PermissionMode, Result, RiskLevel, SECRET_TOKEN_PREFIXES, SecretVault, SkillLintSeverity,
     SkillStatus, VAULT_KEY_WEBHOOK_SECRET, VAULT_KEY_WEBUI_ADMIN, ZenkoConfig,
 };
-use zenko_memory::{SnapshotManager, builtin_skills, lint_skill};
+use zenko_memory::{SnapshotManager, all_starter_pack_skill_templates, builtin_skills, lint_skill};
 
 struct AuditCollector {
     findings: Vec<AuditFinding>,
@@ -834,7 +834,10 @@ fn audit_skills(
     };
 
     let mut trusted_templates: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for s in builtin_skills() {
+    for s in builtin_skills()
+        .into_iter()
+        .chain(all_starter_pack_skill_templates())
+    {
         trusted_templates
             .entry(s.slug.to_ascii_lowercase())
             .or_default()

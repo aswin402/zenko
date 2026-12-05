@@ -256,9 +256,9 @@ pub async fn run_pack_recommend(
         report.workspace_dir
     );
     for p in &report.packs {
-        let badge = match (p.already_installed, p.recommended) {
-            (true, _) => "INSTALLED  ",
-            (false, true) => "RECOMMENDED",
+        let badge = match (p.already_installed, p.auto_active) {
+            (true, _) => "CUSTOMIZED ",
+            (false, true) => "AUTO-ACTIVE",
             (false, false) => "OPTIONAL   ",
         };
         println!("  [{badge}] {:<16} — {}", p.id, p.tagline);
@@ -271,7 +271,12 @@ pub async fn run_pack_recommend(
             p.workflow_slugs.join(", ")
         );
     }
-    println!("Install selectively: `zenko pack install <id> [--skills-only|--workflows-only] [--activate]`");
+    println!(
+        "Detected packs are ALREADY active automatically in the orchestrator (zero install needed)."
+    );
+    println!(
+        "Optional customize/fork to disk: `zenko pack install <id> [--skills-only|--workflows-only] [--workspace-scope] [--activate]`"
+    );
     Ok(())
 }
 

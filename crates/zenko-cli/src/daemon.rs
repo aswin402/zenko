@@ -116,6 +116,51 @@ pub(crate) async fn run_web_daemon(config_path: PathBuf, port: Option<u16>, bind
             }
     });
 
+    // Non-blocking zero-LLM Zenko Shield security preflight on daemon boot (<5ms)
+    let shield_rt = runtime.clone();
+    tokio::spawn(async move {
+        if let Ok(rep) = shield_rt.run_harness_audit(None) {
+            let (dir, tone, msg) = match rep.critical_count > 0 || rep.high_count > 0 {
+                true => {
+                    let top_ids: Vec<&str> = rep
+                        .findings
+                        .iter()
+                        .take(4)
+                        .map(|f| f.id.as_str())
+                        .collect();
+                    (
+                        LogDirection::Warn,
+                        LogStatusTone::Warn,
+                        format!(
+                            "Zenko Shield preflight Grade {} ({}/100): {} critical, {} high [{}] — run `zenko audit`",
+                            rep.grade,
+                            rep.score,
+                            rep.critical_count,
+                            rep.high_count,
+                            top_ids.join(", ")
+                        ),
+                    )
+                }
+                false => (
+                    LogDirection::Work,
+                    LogStatusTone::Ok,
+                    format!(
+                        "Zenko Shield preflight Grade {} ({}/100 · {} checks clean)",
+                        rep.grade, rep.score, rep.checks_run
+                    ),
+                ),
+            };
+            let entry = emit_hono_line(
+                dir,
+                LogChannel::System,
+                &msg,
+                Some(("shield", tone)),
+                Some(&format!("{}ms", rep.elapsed_ms)),
+            );
+            shield_rt.logs.push(entry);
+        }
+    });
+
     let ipc_rt = runtime.clone();
     let ipc_cancel = cancel.clone();
     tokio::spawn(async move {
