@@ -369,6 +369,12 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: PackCmd,
     },
+    /// Inspect, run, approve, delete, or view history of declarative DAG workflows (`zenko://workflows/`)
+    #[command(alias = "workflow")]
+    Workflows {
+        #[command(subcommand)]
+        action: Option<WorkflowsCmd>,
+    },
     /// Inspect and manage Zenko's machine-local Host Environment Registry (`zenko://host/`: specs, apps, directory bookmarks, learned patterns)
     Host {
         #[command(subcommand)]
@@ -1202,5 +1208,62 @@ pub(crate) enum HooksCmd {
     Disable {
         /// Hook ID (e.g. `post_edit.stack_check`)
         hook_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum WorkflowsCmd {
+    /// List active, draft, built-in, and auto-active stack workflows for the workspace
+    List {
+        /// Optional workspace path (defaults to configured workspace)
+        #[arg(short, long)]
+        workspace: Option<PathBuf>,
+    },
+    /// Show stages, verify commands, triggers, and run telemetry for a workflow
+    Show {
+        /// Workflow slug (e.g. `rust-verify-dag` or `ts-typecheck-build`)
+        slug: String,
+        /// Optional workspace path (defaults to configured workspace)
+        #[arg(short, long)]
+        workspace: Option<PathBuf>,
+    },
+    /// Execute a workflow DAG and print stage-by-stage results (exits non-zero on failure)
+    Run {
+        /// Workflow slug to run
+        slug: String,
+        /// Optional goal override passed to agent stages
+        #[arg(short, long)]
+        goal: Option<String>,
+        /// Optional prior run ID to resume from completed stages
+        #[arg(long)]
+        resume: Option<String>,
+        /// Optional workspace path (defaults to configured workspace)
+        #[arg(short, long)]
+        workspace: Option<PathBuf>,
+    },
+    /// Approve a draft workflow so it can be executed
+    Approve {
+        /// Workflow slug to approve
+        slug: String,
+        /// Optional workspace path (defaults to configured workspace)
+        #[arg(short, long)]
+        workspace: Option<PathBuf>,
+    },
+    /// Delete a user or workspace workflow
+    Delete {
+        /// Workflow slug to delete
+        slug: String,
+        /// Optional workspace path (defaults to configured workspace)
+        #[arg(short, long)]
+        workspace: Option<PathBuf>,
+    },
+    /// List recent workflow execution history from SQLite
+    History {
+        /// Optional workflow slug filter
+        #[arg(short, long)]
+        slug: Option<String>,
+        /// Maximum runs to display
+        #[arg(short = 'n', long, default_value_t = zenko_core::WORKFLOW_RUN_DEFAULT_LIMIT)]
+        limit: usize,
     },
 }

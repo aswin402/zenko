@@ -485,6 +485,12 @@ impl Tool for ContextInspectTool {
             .unwrap_or(false)
         {
             let report = self.bridge.run_harness_audit(&ctx.workspace_dir).await?;
+            let hooks_status = self.bridge.hook_profile_status().await;
+            let packs_report = self
+                .bridge
+                .recommend_starter_packs(&ctx.workspace_dir)
+                .await;
+
             let mut lines = vec![format!(
                 "Zenko Shield Audit [Grade {}] · Score {}/100 · {} checks · {}ms ({} critical, {} high, {} medium, {} low)",
                 report.grade,
@@ -496,6 +502,71 @@ impl Tool for ContextInspectTool {
                 report.medium_count,
                 report.low_count,
             )];
+
+            if !report.categories.is_empty() {
+                let domain_bar = report
+                    .categories
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "{} ({}/100, {} finding(s))",
+                            c.label, c.score, c.findings_count
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                lines.push(format!("Domains ({}): {domain_bar}", report.categories.len()));
+            }
+
+            if let Some(ref hs) = hooks_status {
+                let active_ids: Vec<&str> = hs
+                    .builtin_hooks
+                    .iter()
+                    .filter(|h| h.active)
+                    .map(|h| h.id.as_str())
+                    .collect();
+                let env_note = match hs.env_profile_override {
+                    Some(_) => " [env override]",
+                    None => "",
+                };
+                lines.push(format!(
+                    "Hook Profile: `{}`{env_note} (active built-ins: {}; custom: {})",
+                    hs.effective_profile.as_str(),
+                    match active_ids.is_empty() {
+                        true => "none".to_string(),
+                        false => active_ids.join(", "),
+                    },
+                    hs.custom_hooks_count
+                ));
+            }
+
+            if let Some(ref pr) = packs_report {
+                let active_packs: Vec<String> = pr
+                    .packs
+                    .iter()
+                    .filter(|p| p.auto_active)
+                    .map(|p| {
+                        let markers = p.matched_markers.join(", ");
+                        format!(
+                            "{} [stack={}, skills={}, workflows={}, markers={}]",
+                            p.id,
+                            p.stack_tag,
+                            p.skill_slugs.join(","),
+                            p.workflow_slugs.join(","),
+                            markers
+                        )
+                    })
+                    .collect();
+                lines.push(format!(
+                    "Auto-Active Stack Packs ({}): {}",
+                    active_packs.len(),
+                    match active_packs.is_empty() {
+                        true => "none".to_string(),
+                        false => active_packs.join("; "),
+                    }
+                ));
+            }
+
             for f in report.findings.iter().take(12) {
                 lines.push(format!(
                     "- [{} | {}] {} ({}) — Fix: {}",
@@ -513,7 +584,11 @@ impl Tool for ContextInspectTool {
                 content: lines.join("\n"),
                 is_error: false,
                 diff: None,
-                metadata: serde_json::to_value(&report).ok(),
+                metadata: Some(json!({
+                    "audit": report,
+                    "hooks": hooks_status,
+                    "starter_packs": packs_report,
+                })),
             });
         }
 

@@ -4185,8 +4185,13 @@ impl AgentRuntime {
         workspace_override: Option<&Path>,
         req: &zenko_core::StarterPackInstallRequest,
     ) -> Result<zenko_core::CapabilityPackImportReport> {
-        let pack = zenko_memory::build_starter_pack(
+        let cfg = self.config();
+        let ws = workspace_override
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        let pack = zenko_memory::build_starter_pack_for_workspace(
             &req.pack_id,
+            Some(&ws),
             req.skills_only,
             req.workflows_only,
         )?;

@@ -68,6 +68,14 @@ struct CallFingerprint {
     is_error: bool,
 }
 
+/// Returns `true` for Zenko's internal per-session workspace artifacts (`.zenko/sessions/...`)
+/// so editing ephemeral plan/walkthrough files never inflates mutated-source counts or resets
+/// code verification state.
+fn is_internal_zenko_session_path(norm: &str) -> bool {
+    let slash = norm.replace('\\', "/");
+    slash.starts_with(".zenko/sessions/") || slash.contains("/.zenko/sessions/")
+}
+
 /// Declarative classifier for built-in scoped tools that mutate state on specific actions.
 fn is_mutating_scoped_tool_call(tool_name: &str, arguments: &Value) -> bool {
     match tool_name {
@@ -795,7 +803,7 @@ impl ExecutionGuard {
                     ("ok", n) if MUTATING_FILE_TOOLS.contains(&n) => {
                         if let Some(p) = inner_args.get("path").and_then(Value::as_str) {
                             let norm = p.trim().trim_start_matches("./").to_string();
-                            if !norm.is_empty() {
+                            if !norm.is_empty() && !is_internal_zenko_session_path(&norm) {
                                 self.mutated_files.insert(norm.clone());
                                 *self.file_edit_counts.entry(norm).or_insert(0) += 1;
                                 self.verification_ran = false;
@@ -855,7 +863,7 @@ impl ExecutionGuard {
             let mut touched: BTreeSet<String> = BTreeSet::new();
             let mut insert_norm = |raw_p: &str| {
                 let norm = raw_p.trim().trim_start_matches("./").to_string();
-                if !norm.is_empty() {
+                if !norm.is_empty() && !is_internal_zenko_session_path(&norm) {
                     touched.insert(norm);
                 }
             };

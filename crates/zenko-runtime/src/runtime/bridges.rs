@@ -115,6 +115,19 @@ impl ContextBridge for RuntimeContextBridge {
         };
         rt.run_harness_audit(Some(workspace_dir))
     }
+
+    async fn hook_profile_status(&self) -> Option<zenko_core::HookProfileStatus> {
+        let rt = self.upgrade()?;
+        Some(rt.hook_profile_status())
+    }
+
+    async fn recommend_starter_packs(
+        &self,
+        workspace_dir: &std::path::Path,
+    ) -> Option<zenko_core::StarterPackRecommendationReport> {
+        let rt = self.upgrade()?;
+        Some(rt.recommend_starter_packs(Some(workspace_dir)))
+    }
 }
 
 /// Leak-free `Weak<AgentRuntime>` bridge executing `batch_tools` through the runtime's

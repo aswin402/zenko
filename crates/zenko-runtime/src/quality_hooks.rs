@@ -29,7 +29,7 @@ use zenko_core::{
     HOOK_STACK_CHECK_SPECS, HOOK_STACK_CHECK_TIMEOUT_SECS, HOOK_STOP_DIFF_MAX_ISSUES,
     HOOK_STOP_DIFF_TIMEOUT_SECS, HOOK_TEST_PATH_SEGMENTS, HookProfile, HookProfileStatus,
     PolicyConfig, SAFE_SHELL_ENV_KEYS, SECRET_TOKEN_PREFIXES, TOOL_APPLY_PATCH, TOOL_CODE_REFACTOR,
-    TOOL_HASH_EDIT, TOOL_WRITE_FILE, ZenkoConfig,
+    TOOL_HASH_EDIT, TOOL_WRITE_FILE, TOOL_ZPOWERS, ZenkoConfig,
 };
 
 fn stack_check_debounce_map() -> &'static Mutex<HashMap<PathBuf, Instant>> {
@@ -143,6 +143,41 @@ fn detect_raw_secret_prefix_on_line(line: &str) -> Option<&'static str> {
     None
 }
 
+/// Collects written text segments from a structured `apply_patch` item (`content`, `new_text`, or `edits[]`).
+fn collect_structured_patch_item(item: &Value, out: &mut Vec<(String, String)>) {
+    let path = item
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut joined = String::new();
+    for key in ["content", "new_text"] {
+        if let Some(s) = item.get(key).and_then(Value::as_str)
+            && !s.is_empty()
+        {
+            joined.push_str(s);
+            joined.push('\n');
+        }
+    }
+    if let Some(arr) = item.get("edits").and_then(Value::as_array) {
+        for edit in arr {
+            if let Some(s) = edit
+                .get("new_text")
+                .or_else(|| edit.get("replacement"))
+                .or_else(|| edit.get("content"))
+                .and_then(Value::as_str)
+                && !s.is_empty()
+            {
+                joined.push_str(s);
+                joined.push('\n');
+            }
+        }
+    }
+    if !joined.is_empty() {
+        out.push((path, joined));
+    }
+}
+
 /// Extracts `(path, added_lines_text)` pairs from mutating file-tool arguments without regex.
 fn extract_written_segments(tool_name: &str, args: &Value) -> Vec<(String, String)> {
     match tool_name {
@@ -163,23 +198,93 @@ fn extract_written_segments(tool_name: &str, args: &Value) -> Vec<(String, Strin
             }
         }
         TOOL_HASH_EDIT => {
-            let path = args
-                .get("path")
+            let mut out = Vec::new();
+            collect_structured_patch_item(args, &mut out);
+            out
+        }
+        TOOL_APPLY_PATCH => {
+            let mut out: Vec<(String, String)> = Vec::new();
+            // 1. Unified / Codex text patch (`patch` or `input`)
+            if let Some(patch) = args
+                .get("patch")
+                .or_else(|| args.get("input"))
+                .and_then(Value::as_str)
+                && !patch.is_empty()
+            {
+                let mut cur_path = String::new();
+                let mut cur_buf = String::new();
+                for line in patch.lines() {
+                    if let Some(p) = line
+                        .strip_prefix("*** Update File:")
+                        .or_else(|| line.strip_prefix("*** Add File:"))
+                        .or_else(|| line.strip_prefix("+++ b/"))
+                        .or_else(|| line.strip_prefix("+++ "))
+                    {
+                        if !cur_buf.is_empty() {
+                            out.push((cur_path.clone(), std::mem::take(&mut cur_buf)));
+                        }
+                        cur_path = p.trim().to_string();
+                        continue;
+                    }
+                    if let Some(added) = line.strip_prefix('+')
+                        && !line.starts_with("+++")
+                    {
+                        cur_buf.push_str(added);
+                        cur_buf.push('\n');
+                    }
+                }
+                if !cur_buf.is_empty() {
+                    out.push((cur_path, cur_buf));
+                }
+            }
+            // 2. Single-file structured edit (`path` + `new_text` / `edits[]`)
+            collect_structured_patch_item(args, &mut out);
+            // 3. Multi-file atomic transaction (`files[]`)
+            if let Some(files) = args.get("files").and_then(Value::as_array) {
+                for item in files {
+                    collect_structured_patch_item(item, &mut out);
+                }
+            }
+            out
+        }
+        TOOL_ZPOWERS => {
+            let action = args
+                .get("action")
                 .and_then(Value::as_str)
                 .unwrap_or("")
-                .to_string();
-            let mut joined = String::new();
-            if let Some(s) = args.get("new_text").and_then(Value::as_str) {
-                joined.push_str(s);
-                joined.push('\n');
+                .trim()
+                .to_ascii_lowercase();
+            if !matches!(
+                action.as_str(),
+                "write_spec"
+                    | "write_plan"
+                    | "write_walkthrough"
+                    | "log_debug"
+                    | "record_review"
+            ) {
+                return Vec::new();
             }
-            if let Some(arr) = args.get("edits").and_then(Value::as_array) {
+            let mut joined = String::new();
+            for key in [
+                "title",
+                "content",
+                "summary",
+                "hypothesis",
+                "evidence",
+                "notes",
+                "next_steps",
+            ] {
+                if let Some(s) = args.get(key).and_then(Value::as_str)
+                    && !s.is_empty()
+                {
+                    joined.push_str(s);
+                    joined.push('\n');
+                }
+            }
+            if let Some(arr) = args.get("next_steps").and_then(Value::as_array) {
                 for item in arr {
-                    if let Some(s) = item
-                        .get("new_text")
-                        .or_else(|| item.get("replacement"))
-                        .or_else(|| item.get("content"))
-                        .and_then(Value::as_str)
+                    if let Some(s) = item.as_str()
+                        && !s.is_empty()
                     {
                         joined.push_str(s);
                         joined.push('\n');
@@ -188,45 +293,8 @@ fn extract_written_segments(tool_name: &str, args: &Value) -> Vec<(String, Strin
             }
             match joined.is_empty() {
                 true => Vec::new(),
-                false => vec![(path, joined)],
+                false => vec![(format!(".zenko/sessions/zpowers/{action}"), joined)],
             }
-        }
-        TOOL_APPLY_PATCH => {
-            let patch = args
-                .get("patch")
-                .or_else(|| args.get("input"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if patch.is_empty() {
-                return Vec::new();
-            }
-            let mut out: Vec<(String, String)> = Vec::new();
-            let mut cur_path = String::new();
-            let mut cur_buf = String::new();
-            for line in patch.lines() {
-                if let Some(p) = line
-                    .strip_prefix("*** Update File:")
-                    .or_else(|| line.strip_prefix("*** Add File:"))
-                    .or_else(|| line.strip_prefix("+++ b/"))
-                    .or_else(|| line.strip_prefix("+++ "))
-                {
-                    if !cur_buf.is_empty() {
-                        out.push((cur_path.clone(), std::mem::take(&mut cur_buf)));
-                    }
-                    cur_path = p.trim().to_string();
-                    continue;
-                }
-                if let Some(added) = line.strip_prefix('+')
-                    && !line.starts_with("+++")
-                {
-                    cur_buf.push_str(added);
-                    cur_buf.push('\n');
-                }
-            }
-            if !cur_buf.is_empty() {
-                out.push((cur_path, cur_buf));
-            }
-            out
         }
         _ => Vec::new(),
     }
@@ -716,5 +784,63 @@ mod tests {
             .expect("stack");
         assert!(stack.disabled);
         assert!(!stack.active);
+    }
+
+    #[test]
+    fn secret_guard_covers_structured_apply_patch_and_zpowers_writes() {
+        let policy = PolicyConfig::default();
+
+        // 1. Structured single-edit apply_patch (`path` + `old_text` + `new_text`)
+        let blocked_single = check_pre_tool_secret_guard(
+            &policy,
+            TOOL_APPLY_PATCH,
+            &json!({
+                "path": "src/auth.rs",
+                "old_text": "const K: &str = \"\";",
+                "new_text": "const K: &str = \"ghp_realtesttokenabcdefghij9988776655\";"
+            }),
+            &[],
+        );
+        assert!(blocked_single.is_some(), "structured apply_patch must be blocked");
+
+        // 2. Multi-file apply_patch (`files[]`)
+        let blocked_multi = check_pre_tool_secret_guard(
+            &policy,
+            TOOL_APPLY_PATCH,
+            &json!({
+                "files": [
+                    { "path": "src/ok.rs", "action": "create", "content": "pub fn ok() {}" },
+                    { "path": "src/leak.rs", "action": "create", "content": "const K: &str = \"sk-ant-realapikeyvalue9988776655\";" }
+                ]
+            }),
+            &[],
+        );
+        assert!(blocked_multi.is_some(), "multi-file apply_patch must be blocked");
+
+        // 3. ZPowers write_plan blocks raw secret token but permits redacted placeholder
+        let blocked_plan = check_pre_tool_secret_guard(
+            &policy,
+            TOOL_ZPOWERS,
+            &json!({
+                "action": "write_plan",
+                "content": "Test writing ghp_realtesttokenabcdefghij9988776655 to src/secrets.rs"
+            }),
+            &[],
+        );
+        assert!(blocked_plan.is_some(), "zpowers write_plan with raw token must be blocked");
+
+        let allowed_redacted_plan = check_pre_tool_secret_guard(
+            &policy,
+            TOOL_ZPOWERS,
+            &json!({
+                "action": "write_plan",
+                "content": "Test writing <REDACTED: ghp_placeholder> to src/secrets.rs"
+            }),
+            &[],
+        );
+        assert!(
+            allowed_redacted_plan.is_none(),
+            "zpowers write_plan with redacted placeholder must be allowed"
+        );
     }
 }

@@ -1574,7 +1574,7 @@ impl ZenkoConfig {
         }
         let raw = toml::to_string_pretty(self)
             .map_err(|e| ZenkoError::Config(format!("failed to serialize config: {e}")))?;
-        std::fs::write(path, raw)?;
+        crate::vault::write_owner_only_atomic(path, raw.as_bytes())?;
         Ok(())
     }
 
@@ -1609,13 +1609,24 @@ impl ZenkoConfig {
 
     pub fn resolved_workspace_dir(&self) -> PathBuf {
         let p = expand_tilde(&self.general.workspace_dir);
-        if p.is_absolute() {
+        let abs = if p.is_absolute() {
             p
         } else {
-            std::env::current_dir()
-                .map(|cwd| cwd.join(&p))
-                .unwrap_or(p)
-        }
+            match std::env::current_dir() {
+                Ok(cwd) => {
+                    let cleaned: PathBuf = p
+                        .components()
+                        .filter(|c| !matches!(c, std::path::Component::CurDir))
+                        .collect();
+                    match cleaned.as_os_str().is_empty() {
+                        true => cwd,
+                        false => cwd.join(cleaned),
+                    }
+                }
+                Err(_) => p,
+            }
+        };
+        abs.canonicalize().unwrap_or(abs)
     }
 
     pub fn db_path(&self) -> PathBuf {
@@ -1809,5 +1820,30 @@ mod tests {
         cfg.apply_zmode(crate::types::ZMode::Balanced);
         cfg.context.concise_mode = crate::types::ConciseMode::Ultra;
         assert!(cfg.is_zmode_customized());
+    }
+
+    #[test]
+    fn save_writes_owner_only_mode_and_resolved_workspace_strips_trailing_dot() {
+        let dir = std::env::temp_dir().join(format!("zenko_cfg_save_{}", crate::new_id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let cfg_path = dir.join("zenko.toml");
+        let mut cfg = super::ZenkoConfig::default();
+        cfg.general.workspace_dir = ".".into();
+        cfg.save(&cfg_path).expect("save config");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&cfg_path).expect("meta").permissions().mode() & 0o777;
+            assert_eq!(mode, crate::constants::FILE_MODE_OWNER_ONLY);
+        }
+
+        let resolved = cfg.resolved_workspace_dir();
+        let display = resolved.display().to_string();
+        assert!(
+            !display.ends_with("/."),
+            "resolved_workspace_dir should not have trailing `/.`: {display}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

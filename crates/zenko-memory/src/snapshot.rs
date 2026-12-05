@@ -2237,12 +2237,24 @@ fn parse_yaml_list_inline(raw: &str) -> Vec<String> {
         .collect()
 }
 
+fn is_default_skill_template_slug(slug: &str) -> bool {
+    zenko_core::DEFAULT_SKILL_TEMPLATES.iter().any(|tmpl| {
+        tmpl.filename
+            .strip_suffix(".md")
+            .unwrap_or(tmpl.filename)
+            .eq_ignore_ascii_case(slug)
+    })
+}
+
 fn parse_skill_frontmatter(slug: &str, content: &str) -> ParsedSkillFrontmatter {
     let mut name = slug.replace('-', " ");
     let mut description = String::from(SKILL_DEFAULT_DESCRIPTION);
     let mut enabled = true;
     let mut status = SkillStatus::Active;
-    let mut author = SkillAuthor::User;
+    let mut author = match is_default_skill_template_slug(slug) {
+        true => SkillAuthor::Builtin,
+        false => SkillAuthor::User,
+    };
     let mut triggers = Vec::new();
     let mut allowed_tools = Vec::new();
     let mut active_list: Option<&str> = None;

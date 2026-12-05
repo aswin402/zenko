@@ -355,6 +355,19 @@ pub trait ContextBridge: Send + Sync {
             "harness security audit bridge unavailable in this context".into(),
         ))
     }
+
+    /// Returns live effective Hook Profile & built-in quality-gate hook status.
+    async fn hook_profile_status(&self) -> Option<crate::HookProfileStatus> {
+        None
+    }
+
+    /// Returns detected stack packs (auto-active vs optional) for `workspace_dir`.
+    async fn recommend_starter_packs(
+        &self,
+        _workspace_dir: &std::path::Path,
+    ) -> Option<crate::StarterPackRecommendationReport> {
+        None
+    }
 }
 
 /// Bridge connecting wave-aware `batch_tools` and KV-cache-safe `invoke_tool` in `zenko-tools`

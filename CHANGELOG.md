@@ -4,6 +4,31 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.119] - 2026-12-05
+
+Hardened **Secret-Leak Guard Coverage, Config Security, Monorepo Stack Workflows, Zenko Shield Accuracy, `context_inspect` Posture Output, and `zenko workflows` CLI Parity** based on real-world end-to-end dogfooding.
+
+### Fixed & Hardened
+- **Pre-Write Secret Guard Bypass Closed (`crates/zenko-runtime/src/quality_hooks.rs`):**
+  - Extended `extract_written_segments` so `pre_tool.secret_leak_guard` inspects **all** `apply_patch` shapes (unified diff `patch`/`input`, single structured `{path, old_text, new_text}`, `edits[]`, and multi-file `files[]` transactions) as well as mutating `zpowers` writes (`write_spec`, `write_plan`, `write_walkthrough`, `log_debug`, `record_review`) while still permitting explicit redacted placeholders.
+- **Owner-Only `0600` Config Writes & Clean Workspace Path Resolution (`crates/zenko-core/src/config.rs`, `crates/zenko-memory/src/host_probe.rs`):**
+  - Switched `ZenkoConfig::save()` to atomic `write_owner_only_atomic` (`0600`) so saving config no longer triggers Zenko Shield `SEC-002`.
+  - Normalized `ZenkoConfig::resolved_workspace_dir()` to strip trailing `/.` when `workspace_dir = "."` and refresh stale `workspace` bookmarks in SQLite `host_dirs`.
+- **Legacy Built-In Skills Audit & Accurate Pass Reporting (`crates/zenko-memory/src/snapshot.rs`, `crates/zenko-runtime/src/audit.rs`, `crates/zenko-cli/src/daemon.rs`):**
+  - Recognized legacy materialized `DEFAULT_SKILL_TEMPLATES` skills in `~/.zenko/skills/` as `SkillAuthor::Builtin`, eliminating false-positive `SKL-002 (missing_triggers)` penalties while continuing to enforce all error-level lint, Unicode Bidi (`SKL-003`), and secret-leak (`SKL-004`) checks on them.
+  - Updated `audit_skills` pass messaging to distinguish clean lint vs warning-bearing security passes, and deduplicated finding IDs in the `zenko web` Shield boot preflight log.
+- **Subdirectory-Aware Auto-Active Stack Workflows (`crates/zenko-memory/src/starter_packs.rs`, `crates/zenko-runtime/src/runtime/mod.rs`, `crates/zenko-cli/src/commands/packs.rs`):**
+  - Automatically adapts verify commands when a stack's manifest lives inside a monorepo subdirectory (e.g., `webui/` → `npm --prefix webui exec --no -- tsc --noEmit -p webui/tsconfig.json` & `npm --prefix webui run build`; nested Rust/Python/Go use `--manifest-path`, target subdir, and `go -C`).
+- **Ephemeral Session Artifact Isolation (`crates/zenko-runtime/src/orchestrator/guard.rs`):**
+  - Excluded internal `.zenko/sessions/` files from `OrchestratorGuard::mutated_files` so editing session plans never inflates `stop.diff_hygiene` file counts or resets code verification state.
+
+### Added
+- **Single-Call Harness Posture in `context_inspect(include_audit=true)` (`crates/zenko-core/src/traits.rs`, `crates/zenko-runtime/src/runtime/bridges.rs`, `crates/zenko-tools/src/context_tools.rs`):**
+  - Now renders the full 8-domain Zenko Shield score bar, effective Hook Profile & active built-in hooks, and auto-active Stack Packs alongside findings in one tool call.
+- **`zenko workflows` CLI Subcommand & Context Graph Linking (`crates/zenko-cli/src/{cli,main,commands/workflows}.rs`, `crates/zenko-runtime/src/workflows.rs`):**
+  - Added `zenko workflows [list|show|run|approve|delete|history]` (alias `zenko workflow`) with full `--json` and IPC/offline parity.
+  - Auto-links executed workflows to referenced stage skills (`cites`), paired starter-pack skills (`related_to`), and workspace targets (`applies_to`) in `zenko://` context relations.
+
 ## [0.1.118] - 2026-12-05
 
 Made **Stack-Aware Starter Packs & Zenko Shield Security Auditing 100% Autonomous in Zenko's Orchestrator** — zero manual installation clicks required while keeping unused stacks at 0 prompt tokens.

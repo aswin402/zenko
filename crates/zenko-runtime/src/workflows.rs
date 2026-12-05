@@ -615,6 +615,49 @@ pub async fn execute_workflow(
             &format!("Executed workflow `{}` ({})", spec.slug, run_status.as_str()),
             None,
         );
+    } else {
+        let _ = runtime.store.upsert_context_relation(
+            &wf_uri,
+            &format!("{CONTEXT_URI_SCHEME}host/dirs/workspace"),
+            ContextRelationKind::AppliesTo,
+            &format!(
+                "Executed workflow `{}` directly against workspace ({})",
+                spec.slug,
+                run_status.as_str()
+            ),
+            None,
+        );
+    }
+
+    // Auto-link referenced stage skills and companion starter-pack skills into the zenko:// graph.
+    let mut linked_skills: BTreeSet<String> = BTreeSet::new();
+    for stage in &spec.stages {
+        if let Some(skill_slug) = stage
+            .skill_slug
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && linked_skills.insert(skill_slug.to_ascii_lowercase())
+        {
+            let _ = runtime.store.upsert_context_relation(
+                &wf_uri,
+                &format!("{CONTEXT_URI_SCHEME}skills/{skill_slug}"),
+                ContextRelationKind::Cites,
+                &format!("Workflow `{}` stage `{}` invokes skill `{skill_slug}`", spec.slug, stage.id),
+                None,
+            );
+        }
+    }
+    if let Some(companion) = zenko_memory::starter_pack_companion_skill(&spec.slug)
+        && linked_skills.insert(companion.to_ascii_lowercase())
+    {
+        let _ = runtime.store.upsert_context_relation(
+            &wf_uri,
+            &format!("{CONTEXT_URI_SCHEME}skills/{companion}"),
+            ContextRelationKind::RelatedTo,
+            &format!("Starter pack verification workflow `{}` pairs with skill `{companion}`", spec.slug),
+            None,
+        );
     }
 
     Ok(record)

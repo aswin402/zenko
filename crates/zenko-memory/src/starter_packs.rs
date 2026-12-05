@@ -26,7 +26,7 @@ struct StarterPackMeta {
     tagline: &'static str,
     description: &'static str,
     markers: &'static [&'static str],
-    build_fn: fn() -> CapabilityPack,
+    build_fn: fn(Option<&str>) -> CapabilityPack,
 }
 
 const STARTER_PACK_CATALOG: &[StarterPackMeta] = &[
@@ -144,7 +144,7 @@ fn make_starter_workflow(
     }
 }
 
-fn build_rust_core_pack() -> CapabilityPack {
+fn build_rust_core_pack(subdir: Option<&str>) -> CapabilityPack {
     let skill = CapabilityPackSkill {
         slug: "rust-safety-discipline".into(),
         stable_id: None,
@@ -167,17 +167,28 @@ fn build_rust_core_pack() -> CapabilityPack {
         ],
         allowed_tools: Vec::new(),
     };
+    let stages = match subdir {
+        Some(dir) => {
+            let manifest = format!("{dir}/Cargo.toml");
+            vec![
+                make_verify_stage("check", "Workspace Typecheck", &["cargo", "check", "--manifest-path", &manifest], &[]),
+                make_verify_stage("test", "Workspace Unit Tests", &["cargo", "test", "--manifest-path", &manifest], &["check"]),
+                make_verify_stage("clippy", "Clippy Lint Pass", &["cargo", "clippy", "--manifest-path", &manifest, "--all-targets"], &["test"]),
+            ]
+        }
+        None => vec![
+            make_verify_stage("check", "Workspace Typecheck", &["cargo", "check", "--workspace"], &[]),
+            make_verify_stage("test", "Workspace Unit Tests", &["cargo", "test", "--workspace"], &["check"]),
+            make_verify_stage("clippy", "Clippy Lint Pass", &["cargo", "clippy", "--workspace", "--all-targets"], &["test"]),
+        ],
+    };
     let wf = make_starter_workflow(
         "rust-verify-dag",
         "Rust Workspace Verify DAG",
         "Deterministic 3-stage Cargo verification pipeline (check -> test -> clippy).",
         &["verify rust workspace", "run cargo check and tests"],
         true,
-        vec![
-            make_verify_stage("check", "Workspace Typecheck", &["cargo", "check", "--workspace"], &[]),
-            make_verify_stage("test", "Workspace Unit Tests", &["cargo", "test", "--workspace"], &["check"]),
-            make_verify_stage("clippy", "Clippy Lint Pass", &["cargo", "clippy", "--workspace", "--all-targets"], &["test"]),
-        ],
+        stages,
     );
     make_pack(
         "rust-core",
@@ -187,7 +198,7 @@ fn build_rust_core_pack() -> CapabilityPack {
     )
 }
 
-fn build_typescript_web_pack() -> CapabilityPack {
+fn build_typescript_web_pack(subdir: Option<&str>) -> CapabilityPack {
     let skill = CapabilityPackSkill {
         slug: "ts-strict-engineering".into(),
         stable_id: None,
@@ -210,16 +221,31 @@ fn build_typescript_web_pack() -> CapabilityPack {
         ],
         allowed_tools: Vec::new(),
     };
+    let stages = match subdir {
+        Some(dir) => {
+            let tsconfig = format!("{dir}/tsconfig.json");
+            vec![
+                make_verify_stage(
+                    "typecheck",
+                    "TypeScript Check",
+                    &["npm", "--prefix", dir, "exec", "--no", "--", "tsc", "--noEmit", "-p", &tsconfig],
+                    &[],
+                ),
+                make_verify_stage("build", "Production Build", &["npm", "--prefix", dir, "run", "build"], &["typecheck"]),
+            ]
+        }
+        None => vec![
+            make_verify_stage("typecheck", "TypeScript Check", &["npx", "--no-install", "tsc", "--noEmit"], &[]),
+            make_verify_stage("build", "Production Build", &["npm", "run", "build"], &["typecheck"]),
+        ],
+    };
     let wf = make_starter_workflow(
         "ts-typecheck-build",
         "TypeScript Typecheck & Build",
         "Deterministic TypeScript typecheck followed by production bundle build.",
         &["verify typescript build", "run frontend typecheck"],
         true,
-        vec![
-            make_verify_stage("typecheck", "TypeScript Check", &["npx", "--no-install", "tsc", "--noEmit"], &[]),
-            make_verify_stage("build", "Production Build", &["npm", "run", "build"], &["typecheck"]),
-        ],
+        stages,
     );
     make_pack(
         "typescript-web",
@@ -229,7 +255,7 @@ fn build_typescript_web_pack() -> CapabilityPack {
     )
 }
 
-fn build_python_backend_pack() -> CapabilityPack {
+fn build_python_backend_pack(subdir: Option<&str>) -> CapabilityPack {
     let skill = CapabilityPackSkill {
         slug: "python-clean-backend".into(),
         stable_id: None,
@@ -252,16 +278,23 @@ fn build_python_backend_pack() -> CapabilityPack {
         ],
         allowed_tools: Vec::new(),
     };
+    let stages = match subdir {
+        Some(dir) => vec![
+            make_verify_stage("lint", "Ruff Static Lint", &["ruff", "check", dir], &[]),
+            make_verify_stage("test", "Pytest Suite", &["pytest", "-q", dir], &["lint"]),
+        ],
+        None => vec![
+            make_verify_stage("lint", "Ruff Static Lint", &["ruff", "check", "."], &[]),
+            make_verify_stage("test", "Pytest Suite", &["pytest", "-q"], &["lint"]),
+        ],
+    };
     let wf = make_starter_workflow(
         "python-quality-dag",
         "Python Ruff & Pytest DAG",
         "Deterministic Python lint (ruff) followed by pytest verification.",
         &["verify python project", "run ruff and pytest"],
         true,
-        vec![
-            make_verify_stage("lint", "Ruff Static Lint", &["ruff", "check", "."], &[]),
-            make_verify_stage("test", "Pytest Suite", &["pytest", "-q"], &["lint"]),
-        ],
+        stages,
     );
     make_pack(
         "python-backend",
@@ -271,7 +304,7 @@ fn build_python_backend_pack() -> CapabilityPack {
     )
 }
 
-fn build_go_service_pack() -> CapabilityPack {
+fn build_go_service_pack(subdir: Option<&str>) -> CapabilityPack {
     let skill = CapabilityPackSkill {
         slug: "go-idiomatic-service".into(),
         stable_id: None,
@@ -293,16 +326,23 @@ fn build_go_service_pack() -> CapabilityPack {
         ],
         allowed_tools: Vec::new(),
     };
+    let stages = match subdir {
+        Some(dir) => vec![
+            make_verify_stage("vet", "Go Static Vet", &["go", "-C", dir, "vet", "./..."], &[]),
+            make_verify_stage("test", "Go Race-Detector Tests", &["go", "-C", dir, "test", "-race", "./..."], &["vet"]),
+        ],
+        None => vec![
+            make_verify_stage("vet", "Go Static Vet", &["go", "vet", "./..."], &[]),
+            make_verify_stage("test", "Go Race-Detector Tests", &["go", "test", "-race", "./..."], &["vet"]),
+        ],
+    };
     let wf = make_starter_workflow(
         "go-verify-dag",
         "Go Vet & Race-Test DAG",
         "Deterministic Go static vet followed by race-detector unit tests.",
         &["verify go module", "run go vet and race tests"],
         true,
-        vec![
-            make_verify_stage("vet", "Go Static Vet", &["go", "vet", "./..."], &[]),
-            make_verify_stage("test", "Go Race-Detector Tests", &["go", "test", "-race", "./..."], &["vet"]),
-        ],
+        stages,
     );
     make_pack(
         "go-service",
@@ -312,7 +352,7 @@ fn build_go_service_pack() -> CapabilityPack {
     )
 }
 
-fn build_security_review_pack() -> CapabilityPack {
+fn build_security_review_pack(_subdir: Option<&str>) -> CapabilityPack {
     let skill = CapabilityPackSkill {
         slug: "security-diff-checklist".into(),
         stable_id: None,
@@ -396,15 +436,28 @@ fn pack_skill_to_builtin_doc(ps: CapabilityPackSkill) -> SkillDoc {
     }
 }
 
+/// Returns `Some(subdir)` when a stack's markers exist exclusively inside a monorepo
+/// subdirectory (e.g. `webui/package.json`) rather than at the workspace root.
+fn resolve_stack_subdir(matched: &[String]) -> Option<&str> {
+    if matched.iter().any(|m| !m.contains('/')) {
+        return None;
+    }
+    matched
+        .first()
+        .and_then(|m| m.split('/').next())
+        .filter(|s| !s.is_empty())
+}
+
 /// Returns virtual built-in skills auto-activated strictly for stacks detected in `workspace`.
 /// Zero disk writes, zero unused-stack prompt bloat — overridable/toggleable like any built-in.
 pub fn auto_active_starter_skills(workspace: &Path) -> Vec<SkillDoc> {
     let mut out: Vec<SkillDoc> = Vec::new();
     for meta in STARTER_PACK_CATALOG {
-        if find_matched_markers(workspace, meta.markers).is_empty() {
+        let matched = find_matched_markers(workspace, meta.markers);
+        if matched.is_empty() {
             continue;
         }
-        let built = (meta.build_fn)();
+        let built = (meta.build_fn)(resolve_stack_subdir(&matched));
         for ps in built.skills {
             out.push(pack_skill_to_builtin_doc(ps));
         }
@@ -413,14 +466,15 @@ pub fn auto_active_starter_skills(workspace: &Path) -> Vec<SkillDoc> {
 }
 
 /// Returns virtual built-in verification DAG workflows auto-activated strictly for detected stacks.
-/// Immediately executable by the orchestrator with zero manual installation.
+/// Automatically adapts verify commands when a stack lives in a monorepo subdirectory (e.g. `webui/`).
 pub fn auto_active_starter_workflows(workspace: &Path) -> Vec<WorkflowSpec> {
     let mut out: Vec<WorkflowSpec> = Vec::new();
     for meta in STARTER_PACK_CATALOG {
-        if find_matched_markers(workspace, meta.markers).is_empty() {
+        let matched = find_matched_markers(workspace, meta.markers);
+        if matched.is_empty() {
             continue;
         }
-        let built = (meta.build_fn)();
+        let built = (meta.build_fn)(resolve_stack_subdir(&matched));
         for mut wf in built.workflows {
             wf.status = WorkflowStatus::Active;
             wf.source = WorkflowSource::Builtin;
@@ -434,7 +488,7 @@ pub fn auto_active_starter_workflows(workspace: &Path) -> Vec<WorkflowSpec> {
 pub fn find_starter_pack_skill(slug: &str) -> Option<SkillDoc> {
     let want = slug.trim().to_ascii_lowercase();
     for meta in STARTER_PACK_CATALOG {
-        let built = (meta.build_fn)();
+        let built = (meta.build_fn)(None);
         if let Some(ps) = built
             .skills
             .into_iter()
@@ -450,8 +504,25 @@ pub fn find_starter_pack_skill(slug: &str) -> Option<SkillDoc> {
 pub fn all_starter_pack_skill_templates() -> Vec<SkillDoc> {
     STARTER_PACK_CATALOG
         .iter()
-        .flat_map(|meta| (meta.build_fn)().skills.into_iter().map(pack_skill_to_builtin_doc))
+        .flat_map(|meta| (meta.build_fn)(None).skills.into_iter().map(pack_skill_to_builtin_doc))
         .collect()
+}
+
+/// Returns the companion starter-pack skill slug paired with `workflow_slug`, if any
+/// (e.g. `rust-verify-dag` -> `rust-safety-discipline`), for declarative context-graph linking.
+pub fn starter_pack_companion_skill(workflow_slug: &str) -> Option<String> {
+    let want = workflow_slug.trim().to_ascii_lowercase();
+    for meta in STARTER_PACK_CATALOG {
+        let built = (meta.build_fn)(None);
+        if built
+            .workflows
+            .iter()
+            .any(|wf| wf.slug.eq_ignore_ascii_case(&want))
+        {
+            return built.skills.into_iter().next().map(|s| s.slug);
+        }
+    }
+    None
 }
 
 /// Inspects `workspace` manifest files (root + immediate monorepo subdirs, zero heavy traversal)
@@ -485,7 +556,7 @@ pub fn recommend_starter_packs(
         if recommended {
             detected_stacks.push(meta.stack_tag.to_string());
         }
-        let built = (meta.build_fn)();
+        let built = (meta.build_fn)(resolve_stack_subdir(&matched));
         let skill_slugs: Vec<String> = built.skills.iter().map(|s| s.slug.clone()).collect();
         let workflow_slugs: Vec<String> = built.workflows.iter().map(|w| w.slug.clone()).collect();
         let all_skills_custom = skill_slugs
@@ -527,6 +598,17 @@ pub fn build_starter_pack(
     skills_only: bool,
     workflows_only: bool,
 ) -> Result<CapabilityPack> {
+    build_starter_pack_for_workspace(pack_id, None, skills_only, workflows_only)
+}
+
+/// Workspace-aware variant of `build_starter_pack` that adapts verification workflow commands
+/// to detected monorepo subdirectories (e.g. `webui/`).
+pub fn build_starter_pack_for_workspace(
+    pack_id: &str,
+    workspace: Option<&Path>,
+    skills_only: bool,
+    workflows_only: bool,
+) -> Result<CapabilityPack> {
     if skills_only && workflows_only {
         return Err(ZenkoError::Config(
             "cannot combine `skills_only` and `workflows_only` — omit both to install the full pack".into(),
@@ -543,7 +625,10 @@ pub fn build_starter_pack(
                 valid.join(", ")
             ))
         })?;
-    let mut pack = (meta.build_fn)();
+    let matched = workspace
+        .map(|ws| find_matched_markers(ws, meta.markers))
+        .unwrap_or_default();
+    let mut pack = (meta.build_fn)(resolve_stack_subdir(&matched));
     if skills_only {
         pack.workflows.clear();
     }
@@ -626,7 +711,7 @@ mod tests {
         for sk in snaps.list_skills_with_config(&cfg).expect("list skills") {
             if STARTER_PACK_CATALOG
                 .iter()
-                .any(|m| (m.build_fn)().skills.iter().any(|ps| ps.slug == sk.slug))
+                .any(|m| (m.build_fn)(None).skills.iter().any(|ps| ps.slug == sk.slug))
             {
                 let errs: Vec<_> = lint_skill(&sk, &existing, None)
                     .into_iter()
@@ -674,13 +759,38 @@ mod tests {
         assert!(!active_skills.contains("go-idiomatic-service"));
         assert!(!active_skills.contains("python-clean-backend"));
 
-        let active_wfs: BTreeSet<String> = list_workflows(&data_dir, &ws_dir)
-            .into_iter()
+        let active_wfs = list_workflows(&data_dir, &ws_dir);
+        let active_wf_slugs: BTreeSet<String> = active_wfs
+            .iter()
             .filter(|w| w.status == WorkflowStatus::Active)
-            .map(|w| w.slug)
+            .map(|w| w.slug.clone())
             .collect();
-        assert!(active_wfs.contains("rust-verify-dag"));
-        assert!(active_wfs.contains("ts-typecheck-build"));
-        assert!(!active_wfs.contains("go-verify-dag"));
+        assert!(active_wf_slugs.contains("rust-verify-dag"));
+        assert!(active_wf_slugs.contains("ts-typecheck-build"));
+        assert!(!active_wf_slugs.contains("go-verify-dag"));
+
+        // Subdirectory awareness: root Rust uses `--workspace`, nested `webui/` TS uses `--prefix webui`
+        let rust_wf = active_wfs
+            .iter()
+            .find(|w| w.slug == "rust-verify-dag")
+            .expect("rust workflow");
+        assert_eq!(rust_wf.stages[0].command, vec!["cargo", "check", "--workspace"]);
+
+        let ts_wf = active_wfs
+            .iter()
+            .find(|w| w.slug == "ts-typecheck-build")
+            .expect("ts workflow");
+        assert_eq!(
+            ts_wf.stages[0].command,
+            vec!["npm", "--prefix", "webui", "exec", "--no", "--", "tsc", "--noEmit", "-p", "webui/tsconfig.json"]
+        );
+        assert_eq!(
+            ts_wf.stages[1].command,
+            vec!["npm", "--prefix", "webui", "run", "build"]
+        );
+        assert_eq!(
+            starter_pack_companion_skill("rust-verify-dag").as_deref(),
+            Some("rust-safety-discipline")
+        );
     }
 }

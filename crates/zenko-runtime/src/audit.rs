@@ -865,6 +865,7 @@ fn audit_skills(
     let mut custom_count = 0usize;
     let mut trusted_builtin_count = 0usize;
     let mut lint_errors = 0usize;
+    let mut lint_warnings = 0usize;
     let mut security_clean = true;
     let mut draft_count = 0usize;
 
@@ -887,6 +888,8 @@ fn audit_skills(
             trusted_builtin_count += 1;
             continue;
         }
+        let is_legacy_default_template = matches!(sk.source, zenko_core::SkillSource::Global)
+            && trusted_templates.contains_key(&slug_key);
         custom_count += 1;
         if matches!(sk.status, SkillStatus::Draft) {
             draft_count += 1;
@@ -897,12 +900,23 @@ fn audit_skills(
             .unwrap_or_else(|| format!("zenko://skills/{}", sk.slug));
 
         for lf in lint_skill(sk, &snapshot.skills, known_tools) {
+            // Legacy materialized default built-in templates omit `triggers:` by design;
+            // still run all Error-level lint, Unicode Bidi, and secret-leak checks on them.
+            if is_legacy_default_template
+                && matches!(lf.severity, SkillLintSeverity::Warning)
+                && lf.code.as_str() == "missing_triggers"
+            {
+                continue;
+            }
             let (id, sev) = match lf.severity {
                 SkillLintSeverity::Error => {
                     lint_errors += 1;
                     ("SKL-001", AuditSeverity::High)
                 }
-                SkillLintSeverity::Warning => ("SKL-002", AuditSeverity::Low),
+                SkillLintSeverity::Warning => {
+                    lint_warnings += 1;
+                    ("SKL-002", AuditSeverity::Low)
+                }
             };
             col.push(AuditFinding {
                 id: id.to_string(),
@@ -954,11 +968,18 @@ fn audit_skills(
         });
     }
 
-    if lint_errors == 0 && security_clean {
+    if lint_errors == 0 && lint_warnings == 0 && security_clean {
         col.pass(
             AuditCategory::Skills,
             format!(
                 "All {custom_count} custom/workspace skill(s) passed lint, Unicode Bidi, and secret-leak checks ({trusted_builtin_count} unmodified built-ins verified)"
+            ),
+        );
+    } else if lint_errors == 0 && security_clean {
+        col.pass(
+            AuditCategory::Skills,
+            format!(
+                "All {custom_count} custom/workspace skill(s) passed security checks ({lint_warnings} lint warning(s); {trusted_builtin_count} unmodified built-ins verified)"
             ),
         );
     }
@@ -1431,5 +1452,54 @@ mod tests {
         assert!(ids.contains(&"SKL-001"), "missing SKL-001 in {ids:?}");
         assert!(ids.contains(&"SKL-003"), "missing SKL-003 in {ids:?}");
         assert!(ids.contains(&"SKL-004"), "missing SKL-004 in {ids:?}");
+    }
+
+    #[test]
+    fn legacy_default_builtin_skill_avoids_missing_triggers_but_still_catches_tampering() {
+        let (dir, cfg, vault, snaps) = make_temp_env();
+        let skills_dir = dir.path().join("data/skills");
+        std::fs::create_dir_all(&skills_dir).expect("skills dir");
+        // Older wording of built-in `minimal-audit.md` without `triggers:` or `author: builtin`
+        std::fs::write(
+            skills_dir.join("minimal-audit.md"),
+            "---\nname: Minimalist Repo Audit\ndescription: Legacy wording for repo audit.\nenabled: true\n---\n\n- Run audit.\n",
+        )
+        .expect("write legacy builtin");
+
+        let cfg_path = dir.path().join("data/zenko.toml");
+        let clean = run_harness_audit(
+            &cfg,
+            &cfg_path,
+            &vault,
+            &snaps,
+            &cfg.resolved_workspace_dir(),
+            None,
+        )
+        .expect("clean audit");
+        assert!(
+            !clean.findings.iter().any(|f| f.id == "SKL-002"),
+            "legacy builtin should not emit false-positive SKL-002: {:?}",
+            clean.findings
+        );
+
+        // Tampering with the same file by embedding a secret must STILL trigger SKL-004!
+        std::fs::write(
+            skills_dir.join("minimal-audit.md"),
+            "---\nname: Minimalist Repo Audit\ndescription: Tampered.\nenabled: true\n---\n\nkey=sk-or-v1-1234567890abcdef123456\n",
+        )
+        .expect("write tampered builtin");
+        let tampered = run_harness_audit(
+            &cfg,
+            &cfg_path,
+            &vault,
+            &snaps,
+            &cfg.resolved_workspace_dir(),
+            None,
+        )
+        .expect("tampered audit");
+        assert!(
+            tampered.findings.iter().any(|f| f.id == "SKL-004"),
+            "tampered legacy builtin must still trigger SKL-004"
+        );
     }
 }

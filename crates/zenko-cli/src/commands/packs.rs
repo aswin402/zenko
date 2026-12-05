@@ -301,8 +301,9 @@ pub async fn run_pack_install(
                 serde_json::from_value(val).context("invalid starter pack install report")?
             }
             Err(_) => {
-                let pack = zenko_memory::build_starter_pack(
+                let pack = zenko_memory::build_starter_pack_for_workspace(
                     &req.pack_id,
+                    Some(&ws),
                     req.skills_only,
                     req.workflows_only,
                 )?;

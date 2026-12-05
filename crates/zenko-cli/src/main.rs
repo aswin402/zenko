@@ -1099,6 +1099,50 @@ fn main() -> Result<()> {
                     Ok(EXIT_OK)
                 }
             },
+            Commands::Workflows { action } => {
+                match action.unwrap_or(WorkflowsCmd::List { workspace: None }) {
+                    WorkflowsCmd::List { workspace } => {
+                        commands::run_workflows_list(&config_path, workspace, json_out).await?;
+                        Ok(EXIT_OK)
+                    }
+                    WorkflowsCmd::Show { slug, workspace } => {
+                        commands::run_workflows_show(&config_path, &slug, workspace, json_out)
+                            .await?;
+                        Ok(EXIT_OK)
+                    }
+                    WorkflowsCmd::Run {
+                        slug,
+                        goal,
+                        resume,
+                        workspace,
+                    } => {
+                        commands::run_workflows_run(
+                            &config_path,
+                            &slug,
+                            goal,
+                            resume,
+                            workspace,
+                            json_out,
+                        )
+                        .await
+                    }
+                    WorkflowsCmd::Approve { slug, workspace } => {
+                        commands::run_workflows_approve(&config_path, &slug, workspace, json_out)
+                            .await?;
+                        Ok(EXIT_OK)
+                    }
+                    WorkflowsCmd::Delete { slug, workspace } => {
+                        commands::run_workflows_delete(&config_path, &slug, workspace, json_out)
+                            .await?;
+                        Ok(EXIT_OK)
+                    }
+                    WorkflowsCmd::History { slug, limit } => {
+                        commands::run_workflows_history(&config_path, slug, limit, json_out)
+                            .await?;
+                        Ok(EXIT_OK)
+                    }
+                }
+            }
             Commands::Host { action } => match action.unwrap_or(HostCmd::Status) {
                 HostCmd::Status => {
                     commands::run_host_status(&config_path, false, json_out).await?;

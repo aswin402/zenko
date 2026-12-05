@@ -43,7 +43,8 @@ pub use snapshot::{SkillDoc, SnapshotManager, WorkspaceSnapshot, estimate_tokens
 pub use sqlite::{SqliteDashboardMetrics, SqliteStore};
 pub use starter_packs::{
     all_starter_pack_skill_templates, auto_active_starter_skills, auto_active_starter_workflows,
-    build_starter_pack, find_starter_pack_skill, recommend_starter_packs,
+    build_starter_pack, build_starter_pack_for_workspace, find_starter_pack_skill,
+    recommend_starter_packs, starter_pack_companion_skill,
 };
 pub use turboquant::{
     PreparedTurboQuery, TurboQuantCodec, TurboQuantVector, fwht_inplace, normalize_turboquant_dim,

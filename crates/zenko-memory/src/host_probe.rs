@@ -927,6 +927,31 @@ pub fn sync_host_environment(
         for d in &dirs {
             let _ = store.upsert_host_dir(d);
         }
+    } else if workspace_dir.is_dir() {
+        let canonical_ws = workspace_dir
+            .canonicalize()
+            .unwrap_or_else(|_| workspace_dir.to_path_buf())
+            .display()
+            .to_string();
+        let needs_ws_refresh = store
+            .list_host_dirs(Some("workspace"), HOST_DEFAULT_LIST_LIMIT)
+            .ok()
+            .and_then(|rows| rows.into_iter().find(|r| r.alias == "workspace"))
+            .is_none_or(|row| row.path != canonical_ws);
+        if needs_ws_refresh {
+            let _ = store.upsert_host_dir(&HostDirBookmark {
+                alias: "workspace".into(),
+                path: canonical_ws,
+                category: "workspace".into(),
+                tags: vec!["workspace".into(), "project".into()],
+                trust_tier: HostDirTrustTier::ReadWrite,
+                source: HostDirSource::Workspace,
+                description: "Active Zenko workspace directory".into(),
+                use_count: 0,
+                exists: true,
+                verified_at: Utc::now(),
+            });
+        }
     }
 
     store.host_snapshot(HOST_DEFAULT_LIST_LIMIT)

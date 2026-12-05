@@ -75,6 +75,7 @@ mod mcp_lsp;
 mod packs;
 mod sessions_memory;
 mod skills_goals_export;
+mod workflows;
 
 pub use agents::*;
 pub use ask_chat::*;
@@ -89,4 +90,5 @@ pub use mcp_lsp::*;
 pub use packs::*;
 pub use sessions_memory::*;
 pub use skills_goals_export::*;
+pub use workflows::*;
 use sessions_memory::print_log_entry_line;

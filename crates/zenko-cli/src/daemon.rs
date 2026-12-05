@@ -122,12 +122,16 @@ pub(crate) async fn run_web_daemon(config_path: PathBuf, port: Option<u16>, bind
         if let Ok(rep) = shield_rt.run_harness_audit(None) {
             let (dir, tone, msg) = match rep.critical_count > 0 || rep.high_count > 0 {
                 true => {
-                    let top_ids: Vec<&str> = rep
-                        .findings
-                        .iter()
-                        .take(4)
-                        .map(|f| f.id.as_str())
-                        .collect();
+                    let mut top_ids: Vec<&str> = Vec::with_capacity(4);
+                    for f in &rep.findings {
+                        let id = f.id.as_str();
+                        if !top_ids.contains(&id) {
+                            top_ids.push(id);
+                            if top_ids.len() >= 4 {
+                                break;
+                            }
+                        }
+                    }
                     (
                         LogDirection::Warn,
                         LogStatusTone::Warn,
