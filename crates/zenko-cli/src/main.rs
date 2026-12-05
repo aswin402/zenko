@@ -1034,6 +1034,62 @@ fn main() -> Result<()> {
                     Ok(EXIT_OK)
                 }
             },
+            Commands::Host { action } => match action.unwrap_or(HostCmd::Status) {
+                HostCmd::Status => {
+                    commands::run_host_status(&config_path, false, json_out).await?;
+                    Ok(EXIT_OK)
+                }
+                HostCmd::Refresh => {
+                    commands::run_host_status(&config_path, true, json_out).await?;
+                    Ok(EXIT_OK)
+                }
+                HostCmd::Apps {
+                    query,
+                    category,
+                    limit,
+                } => {
+                    commands::run_host_apps(&config_path, query, category, limit, json_out).await?;
+                    Ok(EXIT_OK)
+                }
+                HostCmd::Bookmark {
+                    alias,
+                    path,
+                    category,
+                    tags,
+                    trust,
+                    description,
+                } => {
+                    commands::run_host_bookmark_dir(
+                        &config_path,
+                        &alias,
+                        &path.display().to_string(),
+                        category,
+                        tags,
+                        trust,
+                        description,
+                        json_out,
+                    )
+                    .await?;
+                    Ok(EXIT_OK)
+                }
+                HostCmd::Unbookmark { alias } => {
+                    commands::run_host_unbookmark_dir(&config_path, &alias, json_out).await?;
+                    Ok(EXIT_OK)
+                }
+                HostCmd::Pin {
+                    app_id,
+                    unpin,
+                    category,
+                } => {
+                    commands::run_host_pin_app(&config_path, &app_id, unpin, category, json_out)
+                        .await?;
+                    Ok(EXIT_OK)
+                }
+                HostCmd::ForgetPattern { intent_key } => {
+                    commands::run_host_forget_pattern(&config_path, &intent_key, json_out).await?;
+                    Ok(EXIT_OK)
+                }
+            },
         }
     });
 

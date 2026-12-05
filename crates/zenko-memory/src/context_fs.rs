@@ -154,6 +154,43 @@ const ROOT_INTENT_SIGNALS: &[(ContextRoot, &[&str])] = &[
             "transcript",
         ],
     ),
+    (
+        ContextRoot::Host,
+        &[
+            "host",
+            "system",
+            "machine",
+            "app",
+            "apps",
+            "open",
+            "launch",
+            "music",
+            "song",
+            "songs",
+            "audio",
+            "play",
+            "player",
+            "image",
+            "picture",
+            "pictures",
+            "photo",
+            "screenshot",
+            "screenshots",
+            "viewer",
+            "video",
+            "folder",
+            "dir",
+            "directory",
+            "downloads",
+            "documents",
+            "desktop",
+            "gui",
+            "gpu",
+            "specs",
+            "hardware",
+            "bookmark",
+        ],
+    ),
 ];
 
 /// Returns `true` when `raw` starts with the `zenko://` virtual context scheme (ASCII case-insensitive).
@@ -458,6 +495,39 @@ fn count_root_entries(
             };
             (sessions.len(), preview)
         }
+        ContextRoot::Host => {
+            let snap = store.host_snapshot(8).ok();
+            let (count, preview) = match snap {
+                Some(s) => {
+                    let count = s.total_apps + s.total_dirs + s.total_patterns
+                        + usize::from(s.profile.is_some());
+                    let os_label = s
+                        .profile
+                        .as_ref()
+                        .map(|p| {
+                            if p.distro.is_empty() {
+                                p.os.clone()
+                            } else {
+                                p.distro.clone()
+                            }
+                        })
+                        .unwrap_or_else(|| std::env::consts::OS.to_string());
+                    (
+                        count,
+                        format!(
+                            "{} — {}, {} app(s), {} dir bookmark(s), {} learned pattern(s)",
+                            root.description(),
+                            os_label,
+                            s.total_apps,
+                            s.total_dirs,
+                            s.total_patterns
+                        ),
+                    )
+                }
+                None => (0, root.description().to_string()),
+            };
+            (count, preview)
+        }
     }
 }
 
@@ -618,6 +688,7 @@ pub fn resolve_context_uri(
         Some(ContextRoot::Research) => resolve_research_node(store, &subpath, tier),
         Some(ContextRoot::Knowledge) => resolve_knowledge_node(store, &ws, &subpath, tier),
         Some(ContextRoot::Sessions) => resolve_sessions_node(store, &subpath, tier),
+        Some(ContextRoot::Host) => resolve_host_node(store, &ws, &subpath, tier),
     }
 }
 
@@ -1202,6 +1273,374 @@ fn resolve_sessions_node(
     ))
 }
 
+fn host_uri(subpath: &str) -> String {
+    format_context_uri(Some(ContextRoot::Host), subpath)
+}
+
+fn render_host_spec_markdown(profile: &zenko_core::HostProfile) -> String {
+    let mut raw = String::from("# Host System Specifications\n\n");
+    raw.push_str(&format!("- **OS:** {} ({})\n", profile.os, profile.arch));
+    if !profile.distro.is_empty() {
+        raw.push_str(&format!("- **Distro:** {}\n", profile.distro));
+    }
+    if !profile.kernel.is_empty() {
+        raw.push_str(&format!("- **Kernel:** {}\n", profile.kernel));
+    }
+    raw.push_str(&format!(
+        "- **Desktop / Display:** {} / {}\n",
+        if profile.desktop_env.is_empty() {
+            "unknown"
+        } else {
+            &profile.desktop_env
+        },
+        profile.display_server
+    ));
+    if !profile.audio_stack.is_empty() {
+        raw.push_str(&format!("- **Audio Stack:** {}\n", profile.audio_stack));
+    }
+    if !profile.media_controller.is_empty() {
+        raw.push_str(&format!(
+            "- **Media Controller:** {}\n",
+            profile.media_controller
+        ));
+    }
+    if !profile.clipboard_tool.is_empty() {
+        raw.push_str(&format!("- **Clipboard Tool:** {}\n", profile.clipboard_tool));
+    }
+    if !profile.shell.is_empty() {
+        raw.push_str(&format!("- **Shell:** {}\n", profile.shell));
+    }
+    if !profile.package_manager.is_empty() {
+        raw.push_str(&format!(
+            "- **Package Manager:** {}\n",
+            profile.package_manager
+        ));
+    }
+    raw.push_str(&format!(
+        "- **Hardware:** {} CPU core(s), {} MB RAM{}\n",
+        profile.cpu_cores,
+        profile.total_ram_mb,
+        if profile.gpu_summary.is_empty() {
+            String::new()
+        } else {
+            format!(", GPU: {}", profile.gpu_summary)
+        }
+    ));
+    if !profile.toolchains.is_empty() {
+        raw.push_str("\n## Installed CLI Toolchains\n");
+        for tc in &profile.toolchains {
+            raw.push_str(&format!("- `{}` [{}] — `{}`\n", tc.name, tc.category, tc.path));
+        }
+    }
+    raw
+}
+
+fn resolve_host_node(
+    store: &SqliteStore,
+    workspace_dir: &std::path::Path,
+    subpath: &str,
+    tier: ContextTier,
+) -> Result<ContextNodeView> {
+    let snap = crate::host_probe::sync_host_environment(store, workspace_dir, false)?;
+    let trimmed = subpath.trim_matches('/');
+
+    if trimmed.is_empty() {
+        let mut raw = String::from("# Host Environment Registry (`zenko://host/`)\n\n");
+        raw.push_str(&format!(
+            "Machine-local specs, {} installed app(s), {} directory bookmark(s), and {} learned app-task pattern(s).\n",
+            snap.total_apps, snap.total_dirs, snap.total_patterns
+        ));
+        let children = vec![
+            ContextChildEntry {
+                uri: host_uri("spec"),
+                title: "System Specifications & Toolchains".into(),
+                is_dir: false,
+                summary_l0: snap
+                    .profile
+                    .as_ref()
+                    .map(|p| {
+                        format!(
+                            "{} {} | {} ({}) | {} cores | {} toolchains",
+                            p.os,
+                            p.distro,
+                            p.desktop_env,
+                            p.display_server,
+                            p.cpu_cores,
+                            p.toolchains.len()
+                        )
+                    })
+                    .unwrap_or_else(|| "System specs not probed yet".into()),
+            },
+            ContextChildEntry {
+                uri: host_uri("apps"),
+                title: format!("Installed Apps ({})", snap.total_apps),
+                is_dir: true,
+                summary_l0: "Discovered GUI & CLI apps with MIME defaults and user pins".into(),
+            },
+            ContextChildEntry {
+                uri: host_uri("dirs"),
+                title: format!("Directory Bookmarks ({})", snap.total_dirs),
+                is_dir: true,
+                summary_l0: "Verified XDG & user-bookmarked system folders".into(),
+            },
+            ContextChildEntry {
+                uri: host_uri("patterns"),
+                title: format!("App-Task Patterns ({})", snap.total_patterns),
+                is_dir: true,
+                summary_l0: "Learned mappings from user task intents to verified apps & folders"
+                    .into(),
+            },
+        ];
+        return Ok(build_node_view(
+            store,
+            host_uri(""),
+            "Host Environment".into(),
+            Some(ContextRoot::Host),
+            true,
+            tier,
+            &raw,
+            children,
+        ));
+    }
+
+    if trimmed.eq_ignore_ascii_case("spec") {
+        let profile = snap.profile.unwrap_or_default();
+        let raw = render_host_spec_markdown(&profile);
+        return Ok(build_node_view(
+            store,
+            host_uri("spec"),
+            "Host System Specifications".into(),
+            Some(ContextRoot::Host),
+            false,
+            tier,
+            &raw,
+            Vec::new(),
+        ));
+    }
+
+    if trimmed.eq_ignore_ascii_case("apps") {
+        let apps = store.list_host_apps(None, None, 120)?;
+        let mut raw = String::from("# Installed Host Applications (`zenko://host/apps/`)\n\n");
+        let mut children = Vec::with_capacity(apps.len());
+        for app in &apps {
+            let flags = format!(
+                "{}{}{}",
+                if app.pinned { " [pinned]" } else { "" },
+                if app.is_default { " [default]" } else { "" },
+                if !app.is_gui { " [cli]" } else { "" }
+            );
+            raw.push_str(&format!(
+                "- **{}** (`{}`) [{}]{} — `{}`\n",
+                app.name,
+                app.id,
+                app.category.as_str(),
+                flags,
+                app.exec_argv.join(" ")
+            ));
+            children.push(ContextChildEntry {
+                uri: host_uri(&format!("apps/{}", app.id)),
+                title: app.name.clone(),
+                is_dir: false,
+                summary_l0: format!(
+                    "[{}]{} `{}` (uses: {})",
+                    app.category.as_str(),
+                    flags,
+                    app.exec_argv.join(" "),
+                    app.use_count
+                ),
+            });
+        }
+        return Ok(build_node_view(
+            store,
+            host_uri("apps"),
+            "Installed Host Apps".into(),
+            Some(ContextRoot::Host),
+            true,
+            tier,
+            &raw,
+            children,
+        ));
+    }
+
+    if let Some(app_id) = trimmed
+        .strip_prefix("apps/")
+        .or_else(|| trimmed.strip_prefix("app/"))
+    {
+        let app = store
+            .get_host_app(app_id)?
+            .ok_or_else(|| ZenkoError::NotFound(format!("host app `{app_id}` not found")))?;
+        let raw = format!(
+            "# {}\n\n- **ID:** `{}`\n- **Category:** `{}`\n- **Command:** `{}`\n- **GUI:** {}\n- **Default Handler:** {}\n- **Pinned:** {}\n- **Verified:** {}\n- **Use Count:** {}\n- **MIME Types:** {}\n",
+            app.name,
+            app.id,
+            app.category.as_str(),
+            app.exec_argv.join(" "),
+            app.is_gui,
+            app.is_default,
+            app.pinned,
+            app.verified,
+            app.use_count,
+            if app.mime_types.is_empty() {
+                "none".into()
+            } else {
+                app.mime_types.join(", ")
+            }
+        );
+        return Ok(build_node_view(
+            store,
+            host_uri(&format!("apps/{}", app.id)),
+            app.name,
+            Some(ContextRoot::Host),
+            false,
+            tier,
+            &raw,
+            Vec::new(),
+        ));
+    }
+
+    if trimmed.eq_ignore_ascii_case("dirs") {
+        let dirs = store.list_host_dirs(None, 120)?;
+        let mut raw = String::from("# Host Directory Bookmarks (`zenko://host/dirs/`)\n\n");
+        let mut children = Vec::with_capacity(dirs.len());
+        for d in &dirs {
+            let status = if d.exists { "verified" } else { "missing" };
+            raw.push_str(&format!(
+                "- **{}** -> `{}` [{} | {} | {}] — {}\n",
+                d.alias,
+                d.path,
+                d.source.as_str(),
+                d.trust_tier.as_str(),
+                status,
+                d.description
+            ));
+            children.push(ContextChildEntry {
+                uri: host_uri(&format!("dirs/{}", d.alias)),
+                title: d.alias.clone(),
+                is_dir: false,
+                summary_l0: format!("{} [{} | {}]", d.path, d.category, status),
+            });
+        }
+        return Ok(build_node_view(
+            store,
+            host_uri("dirs"),
+            "Host Directory Bookmarks".into(),
+            Some(ContextRoot::Host),
+            true,
+            tier,
+            &raw,
+            children,
+        ));
+    }
+
+    if let Some(alias) = trimmed
+        .strip_prefix("dirs/")
+        .or_else(|| trimmed.strip_prefix("dir/"))
+    {
+        let d = store
+            .get_host_dir(alias)?
+            .ok_or_else(|| ZenkoError::NotFound(format!("host dir `{alias}` not found")))?;
+        let raw = format!(
+            "# Directory Bookmark: `{}`\n\n- **Path:** `{}`\n- **Exists:** {}\n- **Category:** `{}`\n- **Source:** `{}`\n- **Trust Tier:** `{}`\n- **Tags:** {}\n- **Uses:** {}\n- **Description:** {}\n",
+            d.alias,
+            d.path,
+            d.exists,
+            d.category,
+            d.source.as_str(),
+            d.trust_tier.as_str(),
+            d.tags.join(", "),
+            d.use_count,
+            d.description
+        );
+        return Ok(build_node_view(
+            store,
+            host_uri(&format!("dirs/{}", d.alias)),
+            format!("dir: {}", d.alias),
+            Some(ContextRoot::Host),
+            false,
+            tier,
+            &raw,
+            Vec::new(),
+        ));
+    }
+
+    if trimmed.eq_ignore_ascii_case("patterns") {
+        let pats = store.list_host_app_patterns(None, 120)?;
+        let mut raw = String::from("# Learned App-Task Patterns (`zenko://host/patterns/`)\n\n");
+        let mut children = Vec::with_capacity(pats.len());
+        for p in &pats {
+            raw.push_str(&format!(
+                "- **{}** (`{}`) -> app `{}`{} | `{}` ({} ok / {} fail)\n",
+                p.label,
+                p.intent_key,
+                p.app_id,
+                p.dir_alias
+                    .as_deref()
+                    .map(|a| format!(" in dir `{a}`"))
+                    .unwrap_or_default(),
+                p.command_template.join(" "),
+                p.success_count,
+                p.fail_count
+            ));
+            children.push(ContextChildEntry {
+                uri: host_uri(&format!("patterns/{}", p.intent_key)),
+                title: p.label.clone(),
+                is_dir: false,
+                summary_l0: format!(
+                    "app `{}` | `{}` ({} ok)",
+                    p.app_id,
+                    p.command_template.join(" "),
+                    p.success_count
+                ),
+            });
+        }
+        return Ok(build_node_view(
+            store,
+            host_uri("patterns"),
+            "Host App-Task Patterns".into(),
+            Some(ContextRoot::Host),
+            true,
+            tier,
+            &raw,
+            children,
+        ));
+    }
+
+    if let Some(intent) = trimmed
+        .strip_prefix("patterns/")
+        .or_else(|| trimmed.strip_prefix("pattern/"))
+    {
+        let p = store
+            .get_host_app_pattern(intent)?
+            .ok_or_else(|| ZenkoError::NotFound(format!("host pattern `{intent}` not found")))?;
+        let raw = format!(
+            "# Pattern: {}\n\n- **Intent Key:** `{}`\n- **Target Kind:** `{}`\n- **Preferred App:** `{}`\n- **Directory Alias:** {}\n- **Command Template:** `{}`\n- **Detach GUI:** {}\n- **Outcome:** {} ok / {} fail\n",
+            p.label,
+            p.intent_key,
+            p.target_kind,
+            p.app_id,
+            p.dir_alias.as_deref().unwrap_or("none"),
+            p.command_template.join(" "),
+            p.detach_gui,
+            p.success_count,
+            p.fail_count
+        );
+        return Ok(build_node_view(
+            store,
+            host_uri(&format!("patterns/{}", p.intent_key)),
+            p.label,
+            Some(ContextRoot::Host),
+            false,
+            tier,
+            &raw,
+            Vec::new(),
+        ));
+    }
+
+    Err(ZenkoError::NotFound(format!(
+        "unknown host path `{trimmed}` under zenko://host/ (valid: spec, apps, dirs, patterns)"
+    )))
+}
+
 // ─── Best-First Hierarchical Scoped Retriever ────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -1764,6 +2203,156 @@ pub fn hierarchical_retrieve(
                     }
                 }
             }
+            ContextRoot::Host => {
+                if let Ok(snap) = crate::host_probe::sync_host_environment(store, &ws, false) {
+                    if let Some(ref prof) = snap.profile {
+                        let spec_text = format!(
+                            "host system specs {} {} {} {} {} {} {} {}",
+                            prof.os,
+                            prof.distro,
+                            prof.desktop_env,
+                            prof.display_server,
+                            prof.audio_stack,
+                            prof.gpu_summary,
+                            prof.package_manager,
+                            prof.toolchains
+                                .iter()
+                                .map(|t| t.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        );
+                        let local = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &spec_text);
+                        if local > 0.14 {
+                            children_scored += 1;
+                            insert_or_merge_hit(
+                                &mut candidates,
+                                host_uri("spec"),
+                                "Host System Specifications".into(),
+                                ContextRoot::Host,
+                                local,
+                                scope.propagated_score,
+                                alpha,
+                                format!(
+                                    "{} {} | {} ({}) | {} cores, {} MB RAM",
+                                    prof.os,
+                                    prof.distro,
+                                    prof.desktop_env,
+                                    prof.display_server,
+                                    prof.cpu_cores,
+                                    prof.total_ram_mb
+                                ),
+                                "host:spec".into(),
+                            );
+                        }
+                    }
+
+                    for p in &snap.patterns {
+                        let hay = format!(
+                            "{} {} {} {} {} {}",
+                            p.intent_key,
+                            p.label,
+                            p.target_kind,
+                            p.app_id,
+                            p.dir_alias.as_deref().unwrap_or(""),
+                            p.command_template.join(" ")
+                        );
+                        let base = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &hay);
+                        let boost = (p.success_count.min(10) as f64) * 0.025;
+                        let local = (base + boost).min(1.0);
+                        if base > 0.10 {
+                            children_scored += 1;
+                            insert_or_merge_hit(
+                                &mut candidates,
+                                host_uri(&format!("patterns/{}", p.intent_key)),
+                                format!("Pattern: {}", p.label),
+                                ContextRoot::Host,
+                                local,
+                                scope.propagated_score,
+                                alpha,
+                                format!(
+                                    "app `{}`{} -> `{}` ({} ok)",
+                                    p.app_id,
+                                    p.dir_alias
+                                        .as_deref()
+                                        .map(|a| format!(" dir `{a}`"))
+                                        .unwrap_or_default(),
+                                    p.command_template.join(" "),
+                                    p.success_count
+                                ),
+                                "host:pattern".into(),
+                            );
+                        }
+                    }
+
+                    for d in &snap.dirs {
+                        if !d.exists {
+                            continue;
+                        }
+                        let hay = format!(
+                            "folder dir directory path {} {} {} {} {}",
+                            d.alias,
+                            d.category,
+                            d.tags.join(" "),
+                            d.description,
+                            d.path
+                        );
+                        let base = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &hay);
+                        let user_boost = match d.source {
+                            zenko_core::HostDirSource::User => 0.08,
+                            _ => 0.0,
+                        };
+                        let local = (base + user_boost).min(1.0);
+                        if base > 0.10 {
+                            children_scored += 1;
+                            insert_or_merge_hit(
+                                &mut candidates,
+                                host_uri(&format!("dirs/{}", d.alias)),
+                                format!("Dir: {}", d.alias),
+                                ContextRoot::Host,
+                                local,
+                                scope.propagated_score,
+                                alpha,
+                                format!("{} ({}) — {}", d.path, d.source.as_str(), d.description),
+                                "host:dir".into(),
+                            );
+                        }
+                    }
+
+                    for app in &snap.apps {
+                        let hay = format!(
+                            "app application open launch {} {} {} {} {}",
+                            app.id,
+                            app.name,
+                            app.category.as_str(),
+                            app.exec_argv.join(" "),
+                            app.mime_types.join(" ")
+                        );
+                        let base = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &hay);
+                        let pref_boost = (if app.pinned { 0.12 } else { 0.0 })
+                            + (if app.is_default { 0.06 } else { 0.0 });
+                        let local = (base + pref_boost).min(1.0);
+                        if base > 0.12 {
+                            children_scored += 1;
+                            insert_or_merge_hit(
+                                &mut candidates,
+                                host_uri(&format!("apps/{}", app.id)),
+                                format!("App: {}", app.name),
+                                ContextRoot::Host,
+                                local,
+                                scope.propagated_score,
+                                alpha,
+                                format!(
+                                    "[{}]{} `{}`",
+                                    app.category.as_str(),
+                                    if app.pinned { " pinned" } else if app.is_default { " default" } else { "" },
+                                    app.exec_argv.join(" ")
+                                ),
+                                "host:app".into(),
+                            );
+                        }
+                    }
+                }
+            }
         }
 
         trajectory.push(RetrievalTrajectoryStep {
@@ -2239,6 +2828,79 @@ pub fn build_context_manifest(
                         summary_l0: summary,
                         base_value: 0.70,
                     });
+                }
+            }
+            ContextRoot::Host => {
+                if let Ok(snap) = store.host_snapshot(24) {
+                    if let Some(p) = snap.profile {
+                        let summary = format!(
+                            "{} {} | {} ({}) | {} cores",
+                            p.os, p.distro, p.desktop_env, p.display_server, p.cpu_cores
+                        );
+                        raw_candidates.push(RawManifestCandidate {
+                            uri: host_uri("spec"),
+                            root: ContextRoot::Host,
+                            title: "Host System Spec".into(),
+                            focus_haystack: format!("host system spec {summary}"),
+                            summary_l0: summary,
+                            base_value: 0.78,
+                        });
+                    }
+                    for d in snap.dirs.into_iter().filter(|d| d.exists).take(12) {
+                        let summary = format!("{} [{}]", d.path, d.source.as_str());
+                        raw_candidates.push(RawManifestCandidate {
+                            uri: host_uri(&format!("dirs/{}", d.alias)),
+                            root: ContextRoot::Host,
+                            title: format!("Dir: {}", d.alias),
+                            focus_haystack: format!("dir {} {} {}", d.alias, d.category, d.path),
+                            summary_l0: summary,
+                            base_value: match d.source {
+                                zenko_core::HostDirSource::User => 0.88,
+                                _ => 0.74,
+                            },
+                        });
+                    }
+                    for p in snap.patterns.into_iter().take(12) {
+                        let summary = format!(
+                            "app `{}` -> `{}` ({} ok)",
+                            p.app_id,
+                            p.command_template.join(" "),
+                            p.success_count
+                        );
+                        raw_candidates.push(RawManifestCandidate {
+                            uri: host_uri(&format!("patterns/{}", p.intent_key)),
+                            root: ContextRoot::Host,
+                            title: format!("Pattern: {}", p.label),
+                            focus_haystack: format!("{} {} {}", p.intent_key, p.label, p.app_id),
+                            summary_l0: summary,
+                            base_value: 0.86,
+                        });
+                    }
+                    for app in snap
+                        .apps
+                        .into_iter()
+                        .filter(|a| a.pinned || a.is_default || a.use_count > 0)
+                        .take(12)
+                    {
+                        let summary = format!(
+                            "[{}] `{}`",
+                            app.category.as_str(),
+                            app.exec_argv.join(" ")
+                        );
+                        raw_candidates.push(RawManifestCandidate {
+                            uri: host_uri(&format!("apps/{}", app.id)),
+                            root: ContextRoot::Host,
+                            title: format!("App: {}", app.name),
+                            focus_haystack: format!(
+                                "app {} {} {}",
+                                app.id,
+                                app.name,
+                                app.category.as_str()
+                            ),
+                            summary_l0: summary,
+                            base_value: if app.pinned { 0.86 } else { 0.74 },
+                        });
+                    }
                 }
             }
         }

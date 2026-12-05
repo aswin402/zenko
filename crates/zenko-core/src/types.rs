@@ -4905,6 +4905,7 @@ pub enum ContextRoot {
     Research,
     Knowledge,
     Sessions,
+    Host,
 }
 
 impl ContextRoot {
@@ -4917,6 +4918,7 @@ impl ContextRoot {
         Self::Research,
         Self::Knowledge,
         Self::Sessions,
+        Self::Host,
     ];
 
     pub fn parse(raw: &str) -> Option<Self> {
@@ -4929,6 +4931,7 @@ impl ContextRoot {
             "research" | "research_vault" => Some(Self::Research),
             "knowledge" | "okf" => Some(Self::Knowledge),
             "sessions" | "session" => Some(Self::Sessions),
+            "host" | "system" | "machine" => Some(Self::Host),
             _ => None,
         }
     }
@@ -4943,6 +4946,7 @@ impl ContextRoot {
             Self::Research => "research",
             Self::Knowledge => "knowledge",
             Self::Sessions => "sessions",
+            Self::Host => "host",
         }
     }
 
@@ -4956,6 +4960,7 @@ impl ContextRoot {
             Self::Research => "Persistent Research Vault dossiers, verified claims & tracked URL diffs",
             Self::Knowledge => "Repository Open Knowledge Format (OKF) concepts and trust tiers",
             Self::Sessions => "Recent session rollout digests and friction recovery signals",
+            Self::Host => "Machine-local system specs, discovered GUI/CLI apps, verified directory bookmarks & learned app-task patterns",
         }
     }
 
@@ -8556,4 +8561,270 @@ pub struct CapabilityPackImportReport {
     pub staged_as_draft: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rejected: Vec<CapabilityPackRejectedItem>,
+}
+
+// ── Host Environment Registry (`zenko://host/`), Semantic Directory Bookmarks & App-Task Patterns ──
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HostAppCategory {
+    Music,
+    ImageViewer,
+    Video,
+    Browser,
+    Editor,
+    Terminal,
+    FileManager,
+    Document,
+    Communication,
+    Graphics,
+    Utility,
+    #[default]
+    Other,
+}
+
+impl HostAppCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Music => "music",
+            Self::ImageViewer => "image_viewer",
+            Self::Video => "video",
+            Self::Browser => "browser",
+            Self::Editor => "editor",
+            Self::Terminal => "terminal",
+            Self::FileManager => "file_manager",
+            Self::Document => "document",
+            Self::Communication => "communication",
+            Self::Graphics => "graphics",
+            Self::Utility => "utility",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "music" | "audio" | "player" | "music_player" => Self::Music,
+            "image_viewer" | "image" | "images" | "photo" | "photos" | "viewer" => Self::ImageViewer,
+            "video" | "videos" | "movie" | "media" => Self::Video,
+            "browser" | "web" | "web_browser" => Self::Browser,
+            "editor" | "ide" | "code" | "text_editor" => Self::Editor,
+            "terminal" | "shell" | "console" => Self::Terminal,
+            "file_manager" | "files" | "explorer" => Self::FileManager,
+            "document" | "documents" | "pdf" | "office" => Self::Document,
+            "communication" | "chat" | "mail" | "email" => Self::Communication,
+            "graphics" | "design" | "paint" => Self::Graphics,
+            "utility" | "system" | "tools" => Self::Utility,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HostDirTrustTier {
+    ReadOnly,
+    #[default]
+    ReadWrite,
+    AskBeforeWrite,
+}
+
+impl HostDirTrustTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::ReadWrite => "read_write",
+            Self::AskBeforeWrite => "ask_before_write",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "read_only" | "readonly" | "ro" => Self::ReadOnly,
+            "ask_before_write" | "ask" | "prompt" => Self::AskBeforeWrite,
+            _ => Self::ReadWrite,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HostDirSource {
+    #[default]
+    Xdg,
+    User,
+    Learned,
+    Workspace,
+}
+
+impl HostDirSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Xdg => "xdg",
+            Self::User => "user",
+            Self::Learned => "learned",
+            Self::Workspace => "workspace",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "user" | "manual" | "pinned" => Self::User,
+            "learned" | "auto" => Self::Learned,
+            "workspace" | "repo" => Self::Workspace,
+            _ => Self::Xdg,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostToolchain {
+    pub name: String,
+    pub category: String,
+    pub path: String,
+}
+
+/// Deterministic machine-local fingerprint stored in SQLite (`host_profile`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostProfile {
+    pub os: String,
+    pub distro: String,
+    pub kernel: String,
+    pub arch: String,
+    pub desktop_env: String,
+    pub display_server: String,
+    pub audio_stack: String,
+    pub shell: String,
+    pub package_manager: String,
+    pub cpu_cores: u32,
+    pub total_ram_mb: u64,
+    pub gpu_summary: String,
+    pub clipboard_tool: String,
+    pub media_controller: String,
+    #[serde(default)]
+    pub toolchains: Vec<HostToolchain>,
+    pub probed_at: DateTime<Utc>,
+}
+
+impl Default for HostProfile {
+    fn default() -> Self {
+        Self {
+            os: std::env::consts::OS.to_string(),
+            distro: String::new(),
+            kernel: String::new(),
+            arch: std::env::consts::ARCH.to_string(),
+            desktop_env: String::new(),
+            display_server: String::new(),
+            audio_stack: String::new(),
+            shell: String::new(),
+            package_manager: String::new(),
+            cpu_cores: 0,
+            total_ram_mb: 0,
+            gpu_summary: String::new(),
+            clipboard_tool: String::new(),
+            media_controller: String::new(),
+            toolchains: Vec::new(),
+            probed_at: Utc::now(),
+        }
+    }
+}
+
+/// Discovered or user-pinned desktop/CLI application on this host (`zenko://host/apps/<id>`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostApp {
+    pub id: String,
+    pub name: String,
+    pub category: HostAppCategory,
+    #[serde(default)]
+    pub exec_argv: Vec<String>,
+    #[serde(default)]
+    pub mime_types: Vec<String>,
+    pub is_gui: bool,
+    pub is_default: bool,
+    pub pinned: bool,
+    pub source: String,
+    pub use_count: u64,
+    pub verified: bool,
+    pub verified_at: DateTime<Utc>,
+}
+
+/// Semantic user/system directory bookmark (`zenko://host/dirs/<alias>`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostDirBookmark {
+    pub alias: String,
+    pub path: String,
+    pub category: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub trust_tier: HostDirTrustTier,
+    pub source: HostDirSource,
+    #[serde(default)]
+    pub description: String,
+    pub use_count: u64,
+    pub exists: bool,
+    pub verified_at: DateTime<Utc>,
+}
+
+/// Learned or user-defined mapping from a recurring app/folder user intent to a verified launch template.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostAppPattern {
+    pub intent_key: String,
+    pub label: String,
+    pub target_kind: String,
+    pub app_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir_alias: Option<String>,
+    #[serde(default)]
+    pub command_template: Vec<String>,
+    pub detach_gui: bool,
+    pub success_count: u64,
+    pub fail_count: u64,
+    pub last_used_at: DateTime<Utc>,
+}
+
+/// Combined view returned by `host.snapshot` / `GET /api/host` / `zenko host`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostSnapshot {
+    pub profile: Option<HostProfile>,
+    pub apps: Vec<HostApp>,
+    pub dirs: Vec<HostDirBookmark>,
+    pub patterns: Vec<HostAppPattern>,
+    pub total_apps: usize,
+    pub total_dirs: usize,
+    pub total_patterns: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HostDesktopOpenRequest {
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub app_id: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub intent: Option<String>,
+    #[serde(default)]
+    pub dir_alias: Option<String>,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+    #[serde(default = "default_detach_true")]
+    pub detach: bool,
+}
+
+fn default_detach_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostDesktopOpenOutcome {
+    pub launched: bool,
+    pub resolved_app: String,
+    pub resolved_argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    pub detached: bool,
+    pub pattern_recorded: bool,
+    pub message: String,
 }

@@ -932,6 +932,13 @@ fn evaluate_plan_mode_policy(spec: &ToolSpec, args: &Value) -> PolicyVerdict {
                     .into(),
             ),
         },
+        zenko_core::TOOL_HOST_ENV => match zenko_core::is_host_env_args_mutating(args) {
+            false => PolicyVerdict::Allow,
+            true => PolicyVerdict::Deny(
+                "Read-only Plan Mode only permits read-only `host_env` actions (`inspect`, `status`, `find_app`, `find_dir`, `patterns`). Approve the plan before modifying host bookmarks, app pins, or patterns."
+                    .into(),
+            ),
+        },
         TOOL_TOKEN_ECONOMY => match is_economy_args_mutating(args) {
             false => PolicyVerdict::Allow,
             true => PolicyVerdict::Deny(

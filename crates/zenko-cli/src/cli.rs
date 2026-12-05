@@ -355,6 +355,11 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: PackCmd,
     },
+    /// Inspect and manage Zenko's machine-local Host Environment Registry (`zenko://host/`: specs, apps, directory bookmarks, learned patterns)
+    Host {
+        #[command(subcommand)]
+        action: Option<HostCmd>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -403,6 +408,51 @@ pub(crate) enum PackCmd {
         #[arg(short, long)]
         workspace: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum HostCmd {
+    /// Show machine specs, verified directory bookmarks, and learned app-task patterns
+    Status,
+    /// Force re-probe OS specs, `.desktop` / `mimeapps.list` apps, and XDG directories
+    Refresh,
+    /// List or search discovered GUI & CLI applications
+    Apps {
+        /// Optional substring search query
+        #[arg(short, long)]
+        query: Option<String>,
+        /// Optional category filter (`music`, `image_viewer`, `video`, `browser`, `editor`, `document`, `file_manager`)
+        #[arg(short, long)]
+        category: Option<String>,
+        #[arg(short = 'n', long, default_value_t = zenko_core::HOST_DEFAULT_LIST_LIMIT)]
+        limit: usize,
+    },
+    /// Bookmark a semantic directory alias (e.g. `zenko host bookmark music ~/Music`)
+    Bookmark {
+        alias: String,
+        path: PathBuf,
+        #[arg(long)]
+        category: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        tags: Vec<String>,
+        /// Access trust tier (`read_only` | `read_write` | `ask_before_write`)
+        #[arg(long)]
+        trust: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// Remove a saved directory bookmark by alias
+    Unbookmark { alias: String },
+    /// Pin (or `--unpin`) a preferred desktop app for its category
+    Pin {
+        app_id: String,
+        #[arg(long)]
+        unpin: bool,
+        #[arg(long)]
+        category: Option<String>,
+    },
+    /// Forget a learned app-task pattern by intent key
+    ForgetPattern { intent_key: String },
 }
 
 #[derive(Subcommand)]

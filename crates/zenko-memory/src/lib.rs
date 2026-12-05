@@ -4,6 +4,7 @@ pub mod builtin_skills;
 pub mod compress;
 pub mod context_fs;
 pub mod context_tiers;
+pub mod host_probe;
 pub mod okf;
 pub mod packs;
 pub mod research_dossier;
@@ -29,6 +30,11 @@ pub use context_fs::{
 };
 pub use context_tiers::{
     extract_context_links, render_context_tier, synthesize_l0_abstract, synthesize_l1_overview,
+};
+pub use host_probe::{
+    find_binary_on_path, format_compact_machine_fingerprint, parse_desktop_exec_argv,
+    parse_mimeapps_defaults, parse_xdg_user_dirs, probe_host_apps, probe_host_dirs,
+    probe_host_profile, sync_host_environment,
 };
 pub use packs::{export_capability_pack, import_capability_pack};
 pub use skill_lint::{lint_all_skills, lint_skill};

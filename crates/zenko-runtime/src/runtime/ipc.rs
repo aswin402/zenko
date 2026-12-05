@@ -1994,6 +1994,106 @@ impl AgentRuntime {
                     Err(e) => json!({"ok": false, "error": format!("invalid capability pack: {e}")}),
                 }
             }
+            IPC_METHOD_HOST_SNAPSHOT => {
+                let ensure_fresh = params
+                    .and_then(|p| p.get("ensure_fresh"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                match self.host_snapshot(ensure_fresh) {
+                    Ok(snap) => json!({"ok": true, "result": snap}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_HOST_REFRESH => match self.refresh_host_environment() {
+                Ok(snap) => json!({"ok": true, "result": snap}),
+                Err(e) => json!({"ok": false, "error": e.to_string()}),
+            },
+            IPC_METHOD_HOST_BOOKMARK_DIR => {
+                let alias = params
+                    .and_then(|p| p.get("alias"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let path = params
+                    .and_then(|p| p.get("path"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let category = params
+                    .and_then(|p| p.get("category"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("custom");
+                let tags: Vec<String> = params
+                    .and_then(|p| p.get("tags"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let trust_tier = params
+                    .and_then(|p| p.get("trust_tier"))
+                    .and_then(Value::as_str)
+                    .map(zenko_core::HostDirTrustTier::parse)
+                    .unwrap_or(zenko_core::HostDirTrustTier::ReadWrite);
+                let description = params
+                    .and_then(|p| p.get("description"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match self.bookmark_host_dir(
+                    alias,
+                    path,
+                    category,
+                    tags,
+                    trust_tier,
+                    zenko_core::HostDirSource::User,
+                    description,
+                ) {
+                    Ok(bm) => json!({"ok": true, "result": bm}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_HOST_REMOVE_DIR => {
+                let alias = params
+                    .and_then(|p| p.get("alias"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match self.store.delete_host_dir(alias) {
+                    Ok(deleted) => json!({"ok": true, "result": {"alias": alias, "deleted": deleted}}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_HOST_PIN_APP => {
+                let app_id = params
+                    .and_then(|p| p.get("app_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let pinned = params
+                    .and_then(|p| p.get("pinned"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let cat = params
+                    .and_then(|p| p.get("category"))
+                    .and_then(Value::as_str)
+                    .map(zenko_core::HostAppCategory::parse);
+                match self.store.pin_host_app(app_id, pinned, cat) {
+                    Ok(Some(app)) => json!({"ok": true, "result": app}),
+                    Ok(None) => json!({"ok": false, "error": format!("host app `{app_id}` not found")}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            IPC_METHOD_HOST_FORGET_PATTERN => {
+                let intent_key = params
+                    .and_then(|p| p.get("intent_key"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match self.store.delete_host_app_pattern(intent_key) {
+                    Ok(deleted) => {
+                        json!({"ok": true, "result": {"intent_key": intent_key, "deleted": deleted}})
+                    }
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
             IPC_METHOD_WORKFLOW_GET => {
                 let slug = params
                     .and_then(|p| p.get("slug"))

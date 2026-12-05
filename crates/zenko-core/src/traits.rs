@@ -556,6 +556,47 @@ pub trait ZPowersBridge: Send + Sync {
     ) -> Result<crate::types::ZPowersSessionView>;
 }
 
+/// Bridge connecting the deferred `host_env` and `desktop_open` tools in `zenko-tools` to
+/// `AgentRuntime`'s SQLite Host Environment Registry, XDG/OS probe, and ExecPolicy-audited
+/// detached GUI launcher without crate cycles.
+#[async_trait]
+pub trait HostEnvBridge: Send + Sync {
+    fn host_snapshot(&self, ensure_fresh: bool) -> Result<crate::types::HostSnapshot>;
+    fn refresh_host(&self) -> Result<crate::types::HostSnapshot>;
+    fn find_apps(&self, query: Option<&str>, category: Option<&str>, limit: usize) -> Result<Vec<crate::types::HostApp>>;
+    fn find_dirs(&self, query: Option<&str>, limit: usize) -> Result<Vec<crate::types::HostDirBookmark>>;
+    fn bookmark_dir(
+        &self,
+        alias: &str,
+        path: &str,
+        category: &str,
+        tags: Vec<String>,
+        trust_tier: crate::types::HostDirTrustTier,
+        source: crate::types::HostDirSource,
+        description: &str,
+    ) -> Result<crate::types::HostDirBookmark>;
+    fn remove_dir_bookmark(&self, alias: &str) -> Result<bool>;
+    fn pin_app(&self, app_id: &str, pinned: bool, category_override: Option<crate::types::HostAppCategory>) -> Result<Option<crate::types::HostApp>>;
+    fn list_patterns(&self, query: Option<&str>, limit: usize) -> Result<Vec<crate::types::HostAppPattern>>;
+    fn record_pattern(
+        &self,
+        intent_key: &str,
+        label: &str,
+        target_kind: &str,
+        app_id: &str,
+        dir_alias: Option<&str>,
+        command_template: Vec<String>,
+        detach_gui: bool,
+        succeeded: bool,
+    ) -> Result<crate::types::HostAppPattern>;
+    fn forget_pattern(&self, intent_key: &str) -> Result<bool>;
+    async fn desktop_open(
+        &self,
+        req: crate::types::HostDesktopOpenRequest,
+        cancel: CancellationToken,
+    ) -> Result<crate::types::HostDesktopOpenOutcome>;
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ChannelCapabilities {
     pub streaming_draft: bool,

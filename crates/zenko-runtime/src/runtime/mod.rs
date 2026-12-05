@@ -77,7 +77,10 @@ use zenko_core::{
     IPC_METHOD_CLARIFICATIONS_LIST, IPC_METHOD_CRON_CREATE, IPC_METHOD_CRON_DELETE,
     IPC_METHOD_CRON_LIST, IPC_METHOD_CRON_RUN_NOW, IPC_METHOD_CRON_UPDATE, IPC_METHOD_EVAL_RUN,
     IPC_METHOD_EXPORT_SESSION, IPC_METHOD_GOAL_CREATE, IPC_METHOD_GOAL_DELETE, IPC_METHOD_GOAL_GET,
-    IPC_METHOD_GOAL_RUN_NOW, IPC_METHOD_GOAL_UPDATE, IPC_METHOD_GOALS_LIST, IPC_METHOD_HUB_LIST,
+    IPC_METHOD_GOAL_RUN_NOW, IPC_METHOD_GOAL_UPDATE, IPC_METHOD_GOALS_LIST,
+    IPC_METHOD_HOST_BOOKMARK_DIR, IPC_METHOD_HOST_FORGET_PATTERN, IPC_METHOD_HOST_PIN_APP,
+    IPC_METHOD_HOST_REFRESH, IPC_METHOD_HOST_REMOVE_DIR, IPC_METHOD_HOST_SNAPSHOT,
+    IPC_METHOD_HUB_LIST,
     IPC_METHOD_JOBS_DELETE, IPC_METHOD_JOBS_FOLLOW, IPC_METHOD_JOBS_INPUT, IPC_METHOD_JOBS_LIST,
     IPC_METHOD_JOBS_PRUNE, IPC_METHOD_JOBS_READ, IPC_METHOD_JOBS_RESTART, IPC_METHOD_JOBS_START,
     IPC_METHOD_JOBS_STOP, IPC_METHOD_JOBS_UPDATE, IPC_METHOD_JOBS_WAIT, IPC_METHOD_LOGS_FOLLOW,
@@ -581,6 +584,7 @@ impl AgentRuntime {
         let economy_bridge = Arc::new(RuntimeEconomyBridge::new());
         let zpowers_bridge = Arc::new(RuntimeZPowersBridge::new());
         let workflow_bridge = Arc::new(RuntimeWorkflowBridge::new());
+        let host_bridge = Arc::new(RuntimeHostEnvBridge::new());
         let web_search_cfg = Arc::new(RwLock::new(config.web_search.clone()));
         let research_vault_cfg = Arc::new(RwLock::new(config.research_vault.clone()));
         let browser_cfg = Arc::new(RwLock::new(config.browser.clone()));
@@ -633,6 +637,7 @@ impl AgentRuntime {
         tool_reg.register_workflow_tool(
             workflow_bridge.clone() as Arc<dyn zenko_core::WorkflowBridge>,
         );
+        tool_reg.register_host_tools(host_bridge.clone() as Arc<dyn zenko_core::HostEnvBridge>);
         tool_reg.register_economy_tool(economy_bridge.clone() as Arc<dyn EconomyBridge>);
         tool_reg.register_batch_tool(batch_bridge.clone() as Arc<dyn ToolBatchBridge>);
         tool_reg.register_subagent_tools(subagent_bridge.clone() as Arc<dyn SubagentBridge>);
@@ -727,6 +732,7 @@ impl AgentRuntime {
         economy_bridge.bind(Arc::downgrade(&rt));
         zpowers_bridge.bind(Arc::downgrade(&rt));
         workflow_bridge.bind(Arc::downgrade(&rt));
+        host_bridge.bind(Arc::downgrade(&rt));
         rt.clarifications.bind_runtime(Arc::downgrade(&rt));
 
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -764,6 +770,7 @@ impl AgentRuntime {
                         }
                     }
                     let _ = bg_store.vacuum_if_bloated();
+                    let _ = zenko_memory::sync_host_environment(&bg_store, &zp_ws, false);
                 })
                 .await;
             });
@@ -4091,6 +4098,73 @@ impl AgentRuntime {
             self.notify_workflow_updated(&report.pack_name, "pack_import", status_str);
         }
         Ok(report)
+    }
+
+    pub fn host_snapshot(&self, ensure_fresh: bool) -> Result<zenko_core::HostSnapshot> {
+        let ws = self.config().resolved_workspace_dir();
+        match ensure_fresh {
+            true => zenko_memory::sync_host_environment(&self.store, &ws, false),
+            false => self
+                .store
+                .host_snapshot(zenko_core::HOST_DEFAULT_LIST_LIMIT),
+        }
+    }
+
+    pub fn refresh_host_environment(&self) -> Result<zenko_core::HostSnapshot> {
+        let ws = self.config().resolved_workspace_dir();
+        zenko_memory::sync_host_environment(&self.store, &ws, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn bookmark_host_dir(
+        &self,
+        alias: &str,
+        path: &str,
+        category: &str,
+        tags: Vec<String>,
+        trust_tier: zenko_core::HostDirTrustTier,
+        source: zenko_core::HostDirSource,
+        description: &str,
+    ) -> Result<zenko_core::HostDirBookmark> {
+        let trimmed = path.trim();
+        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|h| PathBuf::from(h).join(rest).display().to_string())
+                .unwrap_or_else(|| trimmed.to_string())
+        } else {
+            trimmed.to_string()
+        };
+        let p = Path::new(&expanded);
+        if !p.is_dir() {
+            return Err(ZenkoError::NotFound(format!(
+                "directory `{expanded}` does not exist on disk"
+            )));
+        }
+        let canonical = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let bm = zenko_core::HostDirBookmark {
+            alias: alias.to_string(),
+            path: canonical.display().to_string(),
+            category: category.to_string(),
+            tags,
+            trust_tier,
+            source,
+            description: description.to_string(),
+            use_count: 1,
+            exists: true,
+            verified_at: Utc::now(),
+        };
+        self.store.upsert_host_dir(&bm)
+    }
+
+    pub async fn desktop_open(
+        &self,
+        req: zenko_core::HostDesktopOpenRequest,
+        cancel: CancellationToken,
+    ) -> Result<zenko_core::HostDesktopOpenOutcome> {
+        let cfg = self.config();
+        let ws = cfg.resolved_workspace_dir();
+        crate::host_launch::execute_desktop_open(&self.store, &cfg.policy, &ws, req, cancel).await
     }
 
     pub fn cancel_all_sessions(&self) {

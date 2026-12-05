@@ -21,7 +21,9 @@ use zenko_core::{
     IPC_METHOD_CONTEXT_BROWSE, IPC_METHOD_CONTEXT_LINK, IPC_METHOD_CONTEXT_MANIFEST,
     IPC_METHOD_CONTEXT_OUTCOMES, IPC_METHOD_CONTEXT_RETRIEVE, IPC_METHOD_CONTEXT_UNLINK,
     IPC_METHOD_CRON_CREATE, IPC_METHOD_CRON_DELETE, IPC_METHOD_CRON_LIST, IPC_METHOD_CRON_RUN_NOW,
-    IPC_METHOD_CRON_UPDATE, IPC_METHOD_EVAL_RUN, IPC_METHOD_EXPORT_SESSION, IPC_METHOD_GOAL_CREATE, IPC_METHOD_GOALS_LIST, IPC_METHOD_HUB_LIST,
+    IPC_METHOD_CRON_UPDATE, IPC_METHOD_EVAL_RUN, IPC_METHOD_EXPORT_SESSION, IPC_METHOD_GOAL_CREATE,
+    IPC_METHOD_GOALS_LIST, IPC_METHOD_HOST_BOOKMARK_DIR, IPC_METHOD_HOST_REFRESH,
+    IPC_METHOD_HOST_SNAPSHOT, IPC_METHOD_HUB_LIST,
     IPC_METHOD_JOBS_DELETE, IPC_METHOD_JOBS_INPUT, IPC_METHOD_JOBS_LIST, IPC_METHOD_JOBS_PRUNE,
     IPC_METHOD_JOBS_READ, IPC_METHOD_JOBS_RESTART, IPC_METHOD_JOBS_START, IPC_METHOD_JOBS_STOP,
     IPC_METHOD_JOBS_UPDATE, IPC_METHOD_JOBS_WAIT, IPC_METHOD_LOGS_QUERY, IPC_METHOD_LSP_STATUS,
@@ -700,6 +702,35 @@ const MCP_TOOLS: &[McpToolSpec] = &[
                     "activate": { "type": "boolean", "description": "Default false (stages workflows/skills safely as Draft)" }
                 },
                 "required": ["pack"]
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_host_snapshot",
+        description: "Inspect Zenko's machine-local Host Environment Registry (`zenko://host/`): system specs, installed GUI/CLI apps, verified directory bookmarks, and learned app-task patterns.",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "refresh": { "type": "boolean", "description": "Force fresh OS/XDG probe (default false)" }
+                }
+            })
+        },
+    },
+    McpToolSpec {
+        name: "zenko_host_bookmark_dir",
+        description: "Save a verified semantic directory bookmark under `zenko://host/dirs/<alias>` (e.g. `music`, `screenshots`, `invoices`).",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "alias": { "type": "string" },
+                    "path": { "type": "string" },
+                    "category": { "type": "string" },
+                    "description": { "type": "string" },
+                    "trust_tier": { "type": "string", "enum": ["read_only", "read_write", "ask_before_write"] }
+                },
+                "required": ["alias", "path"]
             })
         },
     },
@@ -2045,6 +2076,83 @@ async fn execute_mcp_tool(
                         },
                     )?;
                     Ok(serde_json::to_value(report)?)
+                }
+            }
+        }
+        "zenko_host_snapshot" => {
+            let refresh = args
+                .get("refresh")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let method = match refresh {
+                true => IPC_METHOD_HOST_REFRESH,
+                false => IPC_METHOD_HOST_SNAPSHOT,
+            };
+            match ipc_call(cfg, method, json!({ "ensure_fresh": true })).await {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let store = SqliteStore::open(cfg.db_path())?;
+                    let ws = cfg.resolved_workspace_dir();
+                    let snap = zenko_memory::sync_host_environment(&store, &ws, refresh)?;
+                    Ok(serde_json::to_value(snap)?)
+                }
+            }
+        }
+        "zenko_host_bookmark_dir" => {
+            let alias = args
+                .get("alias")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("missing `alias`"))?;
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("missing `path`"))?;
+            let category = args
+                .get("category")
+                .and_then(Value::as_str)
+                .unwrap_or("custom");
+            let description = args
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let trust_tier = args
+                .get("trust_tier")
+                .and_then(Value::as_str)
+                .unwrap_or("read_write");
+            match ipc_call(
+                cfg,
+                IPC_METHOD_HOST_BOOKMARK_DIR,
+                json!({
+                    "alias": alias,
+                    "path": path,
+                    "category": category,
+                    "description": description,
+                    "trust_tier": trust_tier,
+                }),
+            )
+            .await
+            {
+                Ok(resp) => unwrap_ipc_result(resp),
+                Err(_) => {
+                    let p = Path::new(path);
+                    if !p.is_dir() {
+                        anyhow::bail!("directory `{path}` does not exist on disk");
+                    }
+                    let store = SqliteStore::open(cfg.db_path())?;
+                    let canonical = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+                    let bm = store.upsert_host_dir(&zenko_core::HostDirBookmark {
+                        alias: alias.to_string(),
+                        path: canonical.display().to_string(),
+                        category: category.to_string(),
+                        tags: Vec::new(),
+                        trust_tier: zenko_core::HostDirTrustTier::parse(trust_tier),
+                        source: zenko_core::HostDirSource::User,
+                        description: description.to_string(),
+                        use_count: 1,
+                        exists: true,
+                        verified_at: Utc::now(),
+                    })?;
+                    Ok(serde_json::to_value(bm)?)
                 }
             }
         }

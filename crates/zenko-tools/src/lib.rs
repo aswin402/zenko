@@ -12,6 +12,7 @@ pub mod fs_tools;
 pub mod git;
 pub mod glob;
 pub mod goals;
+pub mod host_tools;
 pub mod html_md;
 pub mod jail;
 pub mod jobs;
@@ -44,7 +45,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
 use tokio::sync::Notify;
 use zenko_core::{
-    ContextBridge, EconomyBridge, GoalLoopBridge, JobSupervisor, OrchestratorBridge, SecretVault,
+    ContextBridge, EconomyBridge, GoalLoopBridge, HostEnvBridge, JobSupervisor,
+    OrchestratorBridge, SecretVault,
     SkillsConfig, SubagentBridge, TOOL_BM25_B, TOOL_BM25_EXACT_NAME_BOOST, TOOL_BM25_K1,
     TOOL_BM25_PREFIX_TF_WEIGHT, TOOL_BM25_SUBSTR_NAME_BOOST, TOOL_INVOKE_TOOL, TOOL_TOOL_SEARCH,
     Tool, ToolAvailabilityContext, ToolBatchBridge, ToolExposure, ToolSet, ToolSetSummary, ToolSpec,
@@ -226,6 +228,12 @@ impl ToolRegistry {
     /// Registers the deferred `workflow_tool` backed by `WorkflowBridge`.
     pub fn register_workflow_tool(&self, bridge: Arc<dyn WorkflowBridge>) {
         self.register(Arc::new(workflow_tool::WorkflowTool::new(bridge)));
+    }
+
+    /// Registers the deferred `host_env` and `desktop_open` tools backed by `HostEnvBridge`.
+    pub fn register_host_tools(&self, bridge: Arc<dyn HostEnvBridge>) {
+        self.register(Arc::new(host_tools::HostEnvTool::new(bridge.clone())));
+        self.register(Arc::new(host_tools::DesktopOpenTool::new(bridge)));
     }
 
     /// Registers the deferred `token_economy` and `code_minimalism` tools backed by `EconomyBridge`.

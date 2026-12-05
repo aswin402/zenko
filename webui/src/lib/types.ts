@@ -2365,6 +2365,82 @@ export interface SelfImprovementEvalReport {
   recommendations: string[]
 }
 
+export interface HostToolchain {
+  name: string
+  category: string
+  path: string
+}
+
+export interface HostProfile {
+  os: string
+  distro: string
+  kernel: string
+  arch: string
+  desktop_env: string
+  display_server: string
+  audio_stack: string
+  shell: string
+  package_manager: string
+  cpu_cores: number
+  total_ram_mb: number
+  gpu_summary: string
+  clipboard_tool: string
+  media_controller: string
+  toolchains: HostToolchain[]
+  probed_at: string
+}
+
+export interface HostApp {
+  id: string
+  name: string
+  category: string
+  exec_argv: string[]
+  mime_types: string[]
+  is_gui: boolean
+  is_default: boolean
+  pinned: boolean
+  source: string
+  use_count: number
+  verified: boolean
+  verified_at: string
+}
+
+export interface HostDirBookmark {
+  alias: string
+  path: string
+  category: string
+  tags: string[]
+  trust_tier: 'read_only' | 'read_write' | 'ask_before_write' | string
+  source: 'xdg' | 'user' | 'learned' | 'workspace' | string
+  description: string
+  use_count: number
+  exists: boolean
+  verified_at: string
+}
+
+export interface HostAppPattern {
+  intent_key: string
+  label: string
+  target_kind: string
+  app_id: string
+  dir_alias?: string | null
+  command_template: string[]
+  detach_gui: boolean
+  success_count: number
+  fail_count: number
+  last_used_at: string
+}
+
+export interface HostSnapshot {
+  profile: HostProfile | null
+  apps: HostApp[]
+  dirs: HostDirBookmark[]
+  patterns: HostAppPattern[]
+  total_apps: number
+  total_dirs: number
+  total_patterns: number
+}
+
 export type ActiveView =
   | 'chat'
   | 'telemetry'

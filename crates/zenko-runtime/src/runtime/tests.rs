@@ -3191,6 +3191,126 @@
             "expected ExecPolicy to reject unsafe-shell-pack: {ipc_pack_import}"
         );
 
+        // Verify Host Environment Registry (`zenko://host/`): probe -> bookmark -> retrieve -> desktop_open -> pattern learning
+        let lofi_dir = dir.join("lofi_songs");
+        std::fs::create_dir_all(&lofi_dir).expect("lofi dir");
+        let ipc_host_snap = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_HOST_REFRESH,
+                    "params": {}
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_host_snap.get("ok"), Some(&json!(true)), "ipc_host_snap={ipc_host_snap}");
+        assert!(ipc_host_snap["result"]["profile"]["os"].is_string());
+
+        let ipc_bm = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_HOST_BOOKMARK_DIR,
+                    "params": {
+                        "alias": "lofi-music",
+                        "path": lofi_dir.display().to_string(),
+                        "category": "music",
+                        "tags": ["lofi", "songs"],
+                        "trust_tier": "read_write",
+                        "description": "User LoFi songs folder"
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_bm.get("ok"), Some(&json!(true)), "ipc_bm={ipc_bm}");
+        assert_eq!(ipc_bm["result"]["alias"], json!("lofi-music"));
+
+        // Verify `zenko://host/dirs/lofi-music` resolves and is recalled by hierarchical retrieval
+        let snaps = SnapshotManager::new(rt.config().resolved_data_dir(), &dir);
+        let dir_node = zenko_memory::resolve_context_uri(
+            &rt.store,
+            &snaps,
+            &rt.config().skills,
+            "zenko://host/dirs/lofi-music",
+            zenko_core::ContextTier::L1,
+        )
+        .expect("resolve host dir");
+        assert!(dir_node.body.contains("lofi_songs"));
+
+        let retrieval = zenko_memory::hierarchical_retrieve(
+            &rt.store,
+            &snaps,
+            &rt.config().skills,
+            "play my lofi songs folder",
+            "zenko://host",
+            zenko_core::ContextRetrieveMode::Quick,
+            5,
+        )
+        .expect("retrieve host");
+        assert!(
+            retrieval
+                .hits
+                .iter()
+                .any(|h| h.uri == "zenko://host/dirs/lofi-music"),
+            "expected lofi-music bookmark in host retrieval: {:?}",
+            retrieval.hits
+        );
+
+        // Verify `desktop_open` blocks shells (`sh`) and launches a safe detached binary while recording pattern + graph link
+        let blocked_open = rt
+            .desktop_open(
+                zenko_core::HostDesktopOpenRequest {
+                    target: Some("id".into()),
+                    app_id: Some("sh".into()),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(blocked_open.is_err(), "expected sh to be blocked by desktop_open");
+
+        let ok_open = rt
+            .desktop_open(
+                zenko_core::HostDesktopOpenRequest {
+                    dir_alias: Some("lofi-music".into()),
+                    app_id: Some("true".into()),
+                    intent: Some("play-lofi".into()),
+                    detach: true,
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .expect("detached true launch");
+        assert!(ok_open.launched);
+        assert!(ok_open.pattern_recorded);
+        let pat = rt
+            .store
+            .get_host_app_pattern("play-lofi")
+            .expect("get pattern")
+            .expect("pattern exists");
+        assert_eq!(pat.success_count, 1);
+        assert_eq!(pat.dir_alias.as_deref(), Some("lofi-music"));
+
+        // Verify host-local relations never leak into portable Capability Pack exports
+        let pack_after_host = rt
+            .export_capability_pack(
+                Some(&dir),
+                &zenko_core::CapabilityPackExportRequest {
+                    name: Some("host-isolation-check".into()),
+                    workflow_slugs: vec!["e2e-echo-dag".into()],
+                    ..Default::default()
+                },
+            )
+            .expect("export pack");
+        assert!(
+            pack_after_host
+                .relations
+                .iter()
+                .all(|r| !r.from_uri.starts_with("zenko://host/") && !r.to_uri.starts_with("zenko://host/")),
+            "host-local URIs must never leak into portable capability packs"
+        );
+
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);
     }

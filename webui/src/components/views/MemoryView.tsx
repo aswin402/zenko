@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BrainIcon,
   Check,
+  Cpu,
   Download,
   FileText,
   GitBranch,
@@ -44,6 +45,7 @@ import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
 import { ResearchVaultPanel } from './ResearchVaultPanel'
 import { ContextGraphCanvas } from './ContextGraphCanvas'
 import { WorkflowsPanel } from './WorkflowsPanel'
+import { HostEnvPanel } from './HostEnvPanel'
 import { ScrollPage, type SecondaryTabsVariant } from './shared'
 
 // ─── Memory & Skills View ─────────────────────────────────────────────────────
@@ -86,6 +88,7 @@ const CONTEXT_ROOT_SCOPES = [
   { uri: 'zenko://research', label: 'Research' },
   { uri: 'zenko://knowledge', label: 'Knowledge' },
   { uri: 'zenko://sessions', label: 'Sessions' },
+  { uri: 'zenko://host', label: 'Host' },
 ] as const
 
 const CONTEXT_RELATION_KINDS = [
@@ -169,7 +172,7 @@ export function MemoryView({
   const [sessionWs, setSessionWs] = useState<'current' | 'all'>('current')
   const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([])
   const [sessionSearching, setSessionSearching] = useState(false)
-  const [vaultSection, setVaultSection] = useState<'all' | 'memory' | 'research' | 'skills' | 'workflows'>('all')
+  const [vaultSection, setVaultSection] = useState<'all' | 'memory' | 'research' | 'skills' | 'workflows' | 'host'>('all')
   const docDirtyRef = useRef<boolean>(false)
   const loadSeqRef = useRef<number>(0)
   const loadAbortRef = useRef<AbortController | null>(null)
@@ -334,7 +337,7 @@ export function MemoryView({
         <Tabs
           variant={tabsVariant}
           value={vaultSection}
-          onValueChange={(v) => setVaultSection(v as 'all' | 'memory' | 'research' | 'skills' | 'workflows')}
+          onValueChange={(v) => setVaultSection(v as 'all' | 'memory' | 'research' | 'skills' | 'workflows' | 'host')}
           className="w-fit max-w-full"
         >
           <TabsList>
@@ -343,8 +346,13 @@ export function MemoryView({
             <TabsTrigger value="memory" icon={<BrainIcon size={12.5} />}>Memory &amp; Docs</TabsTrigger>
             <TabsTrigger value="skills" icon={<Sparkles size={12.5} />}>Skills ({snap?.skills.length ?? 0})</TabsTrigger>
             <TabsTrigger value="workflows" icon={<GitBranch size={12.5} />}>Workflows</TabsTrigger>
+            <TabsTrigger value="host" icon={<Cpu size={12.5} />}>Host &amp; Apps</TabsTrigger>
           </TabsList>
         </Tabs>
+
+        {(vaultSection === 'all' || vaultSection === 'host') && (
+          <HostEnvPanel toast={toast} />
+        )}
 
         {(vaultSection === 'all' || vaultSection === 'workflows') && (
           <WorkflowsPanel toast={toast} />

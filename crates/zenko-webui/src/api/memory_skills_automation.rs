@@ -1734,3 +1734,136 @@ pub async fn api_consolidate_memories(
     }
 }
 
+// ── Host Environment Registry (`zenko://host/`) ────────────────────────────────
+
+pub async fn api_get_host(State(state): State<WebState>) -> Response {
+    match state.runtime.host_snapshot(true) {
+        Ok(snap) => Json(snap).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_refresh_host(State(state): State<WebState>) -> Response {
+    match state.runtime.refresh_host_environment() {
+        Ok(snap) => Json(snap).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct BookmarkHostDirReq {
+    alias: String,
+    path: String,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    trust_tier: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+pub async fn api_bookmark_host_dir(
+    State(state): State<WebState>,
+    Json(req): Json<BookmarkHostDirReq>,
+) -> Response {
+    let trust = req
+        .trust_tier
+        .as_deref()
+        .map(zenko_core::HostDirTrustTier::parse)
+        .unwrap_or(zenko_core::HostDirTrustTier::ReadWrite);
+    match state.runtime.bookmark_host_dir(
+        &req.alias,
+        &req.path,
+        req.category.as_deref().unwrap_or("custom"),
+        req.tags,
+        trust,
+        zenko_core::HostDirSource::User,
+        req.description.as_deref().unwrap_or(""),
+    ) {
+        Ok(dir) => Json(json!({ "dir": dir })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_delete_host_dir(
+    State(state): State<WebState>,
+    axum::extract::Path(alias): axum::extract::Path<String>,
+) -> Response {
+    match state.runtime.store.delete_host_dir(&alias) {
+        Ok(deleted) => Json(json!({ "alias": alias, "deleted": deleted })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PinHostAppReq {
+    app_id: String,
+    #[serde(default = "default_pin_true")]
+    pinned: bool,
+    #[serde(default)]
+    category: Option<String>,
+}
+
+fn default_pin_true() -> bool {
+    true
+}
+
+pub async fn api_pin_host_app(
+    State(state): State<WebState>,
+    Json(req): Json<PinHostAppReq>,
+) -> Response {
+    let cat = req
+        .category
+        .as_deref()
+        .map(zenko_core::HostAppCategory::parse);
+    match state
+        .runtime
+        .store
+        .pin_host_app(&req.app_id, req.pinned, cat)
+    {
+        Ok(Some(app)) => Json(json!({ "app": app })).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("host app `{}` not found", req.app_id) })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_delete_host_pattern(
+    State(state): State<WebState>,
+    axum::extract::Path(intent): axum::extract::Path<String>,
+) -> Response {
+    match state.runtime.store.delete_host_app_pattern(&intent) {
+        Ok(deleted) => Json(json!({ "intent_key": intent, "deleted": deleted })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+

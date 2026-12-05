@@ -12,6 +12,7 @@ pub mod eval;
 pub mod export;
 pub mod file_state;
 pub mod goals;
+pub mod host_launch;
 pub mod jobs;
 pub mod log_store;
 pub mod orchestrator;

@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.111] - 2026-12-05
+
+Added Zenko's **Machine-Local Host Environment Registry (`zenko://host/`), Semantic Directory Bookmarks, App-Task Pattern Learner & Safe Detached `desktop_open` Tool** so Zenko natively knows your machine specs, installed GUI/CLI applications, MIME defaults, personal folders, and learned app workflows without polluting prompts or leaking machine paths into portable packs.
+
+### Added
+- **Deterministic Zero-Regex OS/XDG Probe & SQLite Store (`crates/zenko-core/src/{constants,types,traits}.rs`, `crates/zenko-memory/src/{host_probe.rs,sqlite/host_env.rs}`):**
+  - Added SQLite tables `host_profile`, `host_apps`, `host_dirs`, and `host_app_patterns` with TTL-bounded auto-refresh (`sync_host_environment`) that preserves user app pins, usage counters, and explicit `User` directory bookmarks across refreshes while pruning uninstalled apps.
+  - Added pure-Rust zero-regex parsers for Linux Freedesktop `.desktop` entries (`Exec=` quote-aware tokenizer stripping `%u`/`%U`/`%f`/`%F`), `mimeapps.list` `[Default Applications]`, `~/.config/user-dirs.dirs`, `/etc/os-release`, `/proc/meminfo`, `/sys/class/drm` GPU vendors, display/audio stack, and curated CLI toolchains (with macOS `/Applications` & cross-platform `$PATH` fallbacks).
+- **Unified `zenko://host/` Virtual Namespace & KV-Cache-Safe Prompt Integration (`crates/zenko-memory/src/{context_fs,snapshot}.rs`):**
+  - Added `ContextRoot::Host` (`zenko://host/spec`, `zenko://host/apps/<id>`, `zenko://host/dirs/<alias>`, `zenko://host/patterns/<intent>`) wired into `resolve_context_uri`, `hierarchical_retrieve`, and `build_context_manifest` so prompts about music, screenshots, images, system specs, or personal directories automatically recall verified host apps, paths, and learned patterns on demand.
+  - Added a compact 1-line immutable `host_fingerprint` + `HOST_ENV_ENVIRONMENT_POLICY` to Tier-1 `<environment>` (zero app-list prompt bloat, strict host-local isolation from portable Capability Packs).
+- **Deferred `host_env` & Safe Detached `desktop_open` Tools (`crates/zenko-tools/src/host_tools.rs`, `crates/zenko-runtime/src/{host_launch.rs,policy.rs,orchestrator/guard.rs,runtime/{mod,bridges,ipc}.rs}`):**
+  - Added `host_env` (`inspect`, `refresh`, `find_app`, `find_dir`, `bookmark_dir`, `remove_dir`, `pin_app`, `patterns`, `record_pattern`, `forget_pattern`) with Read-Only Plan Mode enforcement (`is_host_env_args_mutating`).
+  - Added `desktop_open` with ExecPolicy auditing, explicit shell/privilege-wrapper blocklist, argv-only execution, Wayland/X11/D-Bus env preservation, detached Unix process-group spawning with null stdio (GUI apps never hang Zenko), passive folder observation, and closed-loop pattern + `context_relations` + `context_outcomes` reinforcement.
+- **Full CLI, IPC, REST, MCP & WebUI Parity (`crates/zenko-webui`, `crates/zenko-cli/src/{cli,main,mcp,commands/host}.rs`, `webui/src/components/views/{HostEnvPanel,MemoryView,ContextGraphCanvas}.tsx`):**
+  - Added `zenko host [status|refresh|apps|bookmark|unbookmark|pin|forget-pattern]`, IPC (`host.snapshot`, `host.refresh`, `host.bookmark_dir`, `host.remove_dir`, `host.pin_app`, `host.forget_pattern`), REST (`GET /api/host`, `POST /api/host/refresh`, `POST /api/host/dirs`, `DELETE /api/host/dirs/{alias}`, `POST /api/host/apps/pin`, `DELETE /api/host/patterns/{intent}`), MCP (`zenko_host_snapshot`, `zenko_host_bookmark_dir`), and the 60/30/10-themed **Host & Apps** panel inside WebUI `MemoryView` + `Host` filter in `ContextGraphCanvas`.
+
 ## [0.1.110] - 2026-12-04
 
 Added **Cross-Workspace Portable Capability Packs (`.zenko-pack.json`)** for secret-scrubbed export and security-audited import of declarative DAG workflows, procedural skills, vetted OKF concepts, Research Vault topics, `stable_id` aliases, and cross-store `zenko://` context relations.

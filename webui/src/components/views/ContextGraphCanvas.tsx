@@ -19,6 +19,7 @@ const GRAPH_ROOT_FILTERS = [
   { id: 'brain', label: 'Brain' },
   { id: 'research', label: 'Research' },
   { id: 'sessions', label: 'Sessions' },
+  { id: 'host', label: 'Host' },
 ] as const
 
 type GraphRootFilter = (typeof GRAPH_ROOT_FILTERS)[number]['id']

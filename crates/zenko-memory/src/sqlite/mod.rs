@@ -868,6 +868,60 @@ impl SqliteStore {
                 );
                 CREATE INDEX IF NOT EXISTS idx_model_reliability_updated
                     ON model_reliability(updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS host_profile (
+                    id TEXT PRIMARY KEY,
+                    profile_json TEXT NOT NULL,
+                    probed_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS host_apps (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'other',
+                    exec_argv_json TEXT NOT NULL DEFAULT '[]',
+                    mime_types_json TEXT NOT NULL DEFAULT '[]',
+                    is_gui INTEGER NOT NULL DEFAULT 1,
+                    is_default INTEGER NOT NULL DEFAULT 0,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    source TEXT NOT NULL DEFAULT 'xdg',
+                    use_count INTEGER NOT NULL DEFAULT 0,
+                    verified INTEGER NOT NULL DEFAULT 1,
+                    verified_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_host_apps_rank
+                    ON host_apps(pinned DESC, is_default DESC, use_count DESC, name ASC);
+                CREATE INDEX IF NOT EXISTS idx_host_apps_cat
+                    ON host_apps(category, pinned DESC, is_default DESC, use_count DESC);
+
+                CREATE TABLE IF NOT EXISTS host_dirs (
+                    alias TEXT PRIMARY KEY,
+                    path TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'general',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    trust_tier TEXT NOT NULL DEFAULT 'read_write',
+                    source TEXT NOT NULL DEFAULT 'xdg',
+                    description TEXT NOT NULL DEFAULT '',
+                    use_count INTEGER NOT NULL DEFAULT 0,
+                    verified_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_host_dirs_rank
+                    ON host_dirs(use_count DESC, alias ASC);
+
+                CREATE TABLE IF NOT EXISTS host_app_patterns (
+                    intent_key TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    target_kind TEXT NOT NULL DEFAULT 'file',
+                    app_id TEXT NOT NULL,
+                    dir_alias TEXT,
+                    command_template_json TEXT NOT NULL DEFAULT '[]',
+                    detach_gui INTEGER NOT NULL DEFAULT 1,
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    fail_count INTEGER NOT NULL DEFAULT 0,
+                    last_used_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_host_patterns_rank
+                    ON host_app_patterns(success_count DESC, last_used_at DESC);
                 "#,
             )?;
 
@@ -1312,6 +1366,7 @@ mod approvals_gateways;
 mod context_graph;
 mod cron_ui_logs;
 mod economy;
+mod host_env;
 mod jobs_agents;
 mod memories;
 mod model_reliability;

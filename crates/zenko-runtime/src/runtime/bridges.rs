@@ -910,3 +910,135 @@ impl zenko_core::WorkflowBridge for RuntimeWorkflowBridge {
     }
 }
 
+/// Runtime bridge connecting deferred `host_env` and `desktop_open` tools in `zenko-tools`
+/// to `AgentRuntime`'s Host Environment Registry and detached GUI launcher.
+pub(super) struct RuntimeHostEnvBridge {
+    runtime: OnceLock<Weak<AgentRuntime>>,
+}
+
+impl RuntimeHostEnvBridge {
+    pub(super) fn new() -> Self {
+        Self {
+            runtime: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn bind(&self, weak: Weak<AgentRuntime>) {
+        let _ = self.runtime.set(weak);
+    }
+
+    fn upgrade(&self) -> Result<Arc<AgentRuntime>> {
+        self.runtime
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| ZenkoError::Config("runtime host env bridge unavailable".into()))
+    }
+}
+
+#[async_trait]
+impl zenko_core::HostEnvBridge for RuntimeHostEnvBridge {
+    fn host_snapshot(&self, ensure_fresh: bool) -> Result<zenko_core::HostSnapshot> {
+        let rt = self.upgrade()?;
+        rt.host_snapshot(ensure_fresh)
+    }
+
+    fn refresh_host(&self) -> Result<zenko_core::HostSnapshot> {
+        let rt = self.upgrade()?;
+        rt.refresh_host_environment()
+    }
+
+    fn find_apps(
+        &self,
+        query: Option<&str>,
+        category: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<zenko_core::HostApp>> {
+        let rt = self.upgrade()?;
+        let _ = rt.host_snapshot(true)?;
+        let cat = category.map(zenko_core::HostAppCategory::parse);
+        rt.store.list_host_apps(query, cat, limit)
+    }
+
+    fn find_dirs(&self, query: Option<&str>, limit: usize) -> Result<Vec<zenko_core::HostDirBookmark>> {
+        let rt = self.upgrade()?;
+        let _ = rt.host_snapshot(true)?;
+        rt.store.list_host_dirs(query, limit)
+    }
+
+    fn bookmark_dir(
+        &self,
+        alias: &str,
+        path: &str,
+        category: &str,
+        tags: Vec<String>,
+        trust_tier: zenko_core::HostDirTrustTier,
+        source: zenko_core::HostDirSource,
+        description: &str,
+    ) -> Result<zenko_core::HostDirBookmark> {
+        let rt = self.upgrade()?;
+        rt.bookmark_host_dir(alias, path, category, tags, trust_tier, source, description)
+    }
+
+    fn remove_dir_bookmark(&self, alias: &str) -> Result<bool> {
+        let rt = self.upgrade()?;
+        rt.store.delete_host_dir(alias)
+    }
+
+    fn pin_app(
+        &self,
+        app_id: &str,
+        pinned: bool,
+        category_override: Option<zenko_core::HostAppCategory>,
+    ) -> Result<Option<zenko_core::HostApp>> {
+        let rt = self.upgrade()?;
+        rt.store.pin_host_app(app_id, pinned, category_override)
+    }
+
+    fn list_patterns(
+        &self,
+        query: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<zenko_core::HostAppPattern>> {
+        let rt = self.upgrade()?;
+        rt.store.list_host_app_patterns(query, limit)
+    }
+
+    fn record_pattern(
+        &self,
+        intent_key: &str,
+        label: &str,
+        target_kind: &str,
+        app_id: &str,
+        dir_alias: Option<&str>,
+        command_template: Vec<String>,
+        detach_gui: bool,
+        succeeded: bool,
+    ) -> Result<zenko_core::HostAppPattern> {
+        let rt = self.upgrade()?;
+        rt.store.record_host_app_pattern(
+            intent_key,
+            label,
+            target_kind,
+            app_id,
+            dir_alias,
+            &command_template,
+            detach_gui,
+            succeeded,
+        )
+    }
+
+    fn forget_pattern(&self, intent_key: &str) -> Result<bool> {
+        let rt = self.upgrade()?;
+        rt.store.delete_host_app_pattern(intent_key)
+    }
+
+    async fn desktop_open(
+        &self,
+        req: zenko_core::HostDesktopOpenRequest,
+        cancel: CancellationToken,
+    ) -> Result<zenko_core::HostDesktopOpenOutcome> {
+        let rt = self.upgrade()?;
+        rt.desktop_open(req, cancel).await
+    }
+}
+

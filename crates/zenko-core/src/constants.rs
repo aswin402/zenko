@@ -2868,6 +2868,7 @@ pub const PLAN_MODE_SCOPED_TOOLS: &[&str] = &[
     TOOL_SKILL_MANAGE,
     TOOL_GOAL_LOOP,
     TOOL_WORKFLOW,
+    TOOL_HOST_ENV,
     TOOL_BATCH_TOOLS,
     TOOL_INVOKE_TOOL,
     TOOL_SCRIPT_BLOCK,
@@ -2914,6 +2915,7 @@ pub const COMPACTION_PROTECTED_TOOLS: &[&str] = &[
     TOOL_SKILL_MANAGE,
     TOOL_GOAL_LOOP,
     TOOL_WORKFLOW,
+    TOOL_HOST_ENV,
     TOOL_TOOL_SEARCH,
     TOOL_CONTEXT_INSPECT,
     TOOL_SESSION_SEARCH,
@@ -4322,4 +4324,151 @@ pub fn is_zpowers_args_mutating(args: &serde_json::Value) -> bool {
     args.get("action")
         .and_then(serde_json::Value::as_str)
         .is_some_and(|a| a.trim().eq_ignore_ascii_case("promote"))
+}
+
+// ── Host Environment Registry (`zenko://host/`), Semantic Directory Bookmarks & Detached Desktop Launch ──
+pub const TOOL_HOST_ENV: &str = "host_env";
+pub const TOOL_DESKTOP_OPEN: &str = "desktop_open";
+pub const IPC_METHOD_HOST_SNAPSHOT: &str = "host.snapshot";
+pub const IPC_METHOD_HOST_REFRESH: &str = "host.refresh";
+pub const IPC_METHOD_HOST_BOOKMARK_DIR: &str = "host.bookmark_dir";
+pub const IPC_METHOD_HOST_REMOVE_DIR: &str = "host.remove_dir";
+pub const IPC_METHOD_HOST_PIN_APP: &str = "host.pin_app";
+pub const IPC_METHOD_HOST_FORGET_PATTERN: &str = "host.forget_pattern";
+
+pub const HOST_PROBE_TTL_SECS: i64 = 6 * 3_600;
+pub const HOST_MAX_APPS: usize = 320;
+pub const HOST_MAX_DIRS: usize = 128;
+pub const HOST_MAX_PATTERNS: usize = 128;
+pub const HOST_DEFAULT_LIST_LIMIT: usize = 48;
+pub const HOST_PATTERN_PROMOTE_MIN_SUCCESS: u64 = 2;
+
+/// Declarative environment variables preserved when spawning detached desktop GUI applications
+/// so Wayland/X11 windows and PipeWire/PulseAudio/D-Bus IPC work reliably.
+pub const HOST_GUI_PRESERVED_ENV_VARS: &[&str] = &[
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XAUTHORITY",
+    "PULSE_SERVER",
+    "PIPEWIRE_REMOTE",
+    "HOME",
+    "USER",
+    "PATH",
+    "LANG",
+    "LC_ALL",
+];
+
+/// Declarative curated CLI toolchain probe table: `(binary_name, category)`.
+pub const HOST_CURATED_TOOLCHAINS: &[(&str, &str)] = &[
+    ("git", "vcs"),
+    ("gh", "vcs"),
+    ("cargo", "lang"),
+    ("rustc", "lang"),
+    ("bun", "lang"),
+    ("node", "lang"),
+    ("npm", "lang"),
+    ("python3", "lang"),
+    ("uv", "lang"),
+    ("go", "lang"),
+    ("docker", "container"),
+    ("podman", "container"),
+    ("ffmpeg", "media"),
+    ("magick", "media"),
+    ("yt-dlp", "media"),
+    ("mpv", "media"),
+    ("vlc", "media"),
+    ("playerctl", "desktop"),
+    ("wpctl", "desktop"),
+    ("pactl", "desktop"),
+    ("wl-copy", "desktop"),
+    ("xclip", "desktop"),
+    ("xsel", "desktop"),
+    ("pbcopy", "desktop"),
+    ("grim", "desktop"),
+    ("notify-send", "desktop"),
+    ("xdg-open", "desktop"),
+    ("flatpak", "pkg"),
+    ("apt", "pkg"),
+    ("pacman", "pkg"),
+    ("dnf", "pkg"),
+    ("brew", "pkg"),
+    ("nix", "pkg"),
+    ("rg", "search"),
+    ("fd", "search"),
+    ("jq", "data"),
+    ("pandoc", "docs"),
+    ("code", "editor"),
+    ("nvim", "editor"),
+];
+
+/// Declarative Freedesktop `.desktop` Categories keyword -> canonical `HostAppCategory` slug table.
+pub const HOST_DESKTOP_CATEGORY_MAP: &[(&str, &str)] = &[
+    ("music", "music"),
+    ("audio", "music"),
+    ("player", "music"),
+    ("photography", "image_viewer"),
+    ("viewer", "image_viewer"),
+    ("rastergraphics", "image_viewer"),
+    ("2dgraphics", "graphics"),
+    ("graphics", "graphics"),
+    ("video", "video"),
+    ("audiovideo", "video"),
+    ("webbrowser", "browser"),
+    ("texteditor", "editor"),
+    ("ide", "editor"),
+    ("development", "editor"),
+    ("terminalemulator", "terminal"),
+    ("filemanager", "file_manager"),
+    ("office", "document"),
+    ("publishing", "document"),
+    ("instantmessaging", "communication"),
+    ("email", "communication"),
+    ("chat", "communication"),
+    ("network", "communication"),
+    ("utility", "utility"),
+    ("system", "utility"),
+];
+
+/// Declarative MIME prefix -> canonical `HostAppCategory` slug table.
+pub const HOST_MIME_CATEGORY_MAP: &[(&str, &str)] = &[
+    ("audio/", "music"),
+    ("image/", "image_viewer"),
+    ("video/", "video"),
+    ("x-scheme-handler/http", "browser"),
+    ("text/html", "browser"),
+    ("application/pdf", "document"),
+    ("inode/directory", "file_manager"),
+    ("text/plain", "editor"),
+];
+
+/// Declarative Linux `user-dirs.dirs` key -> `(alias, category, description)` table.
+pub const HOST_XDG_USER_DIR_MAP: &[(&str, &str, &str)] = &[
+    ("XDG_MUSIC_DIR", "music", "Default user music & audio folder"),
+    ("XDG_PICTURES_DIR", "pictures", "Default user pictures & images folder"),
+    ("XDG_DOWNLOAD_DIR", "downloads", "Default user downloads folder"),
+    ("XDG_DOCUMENTS_DIR", "documents", "Default user documents folder"),
+    ("XDG_VIDEOS_DIR", "videos", "Default user videos folder"),
+    ("XDG_DESKTOP_DIR", "desktop", "Default user desktop folder"),
+];
+
+/// Compact Tier-1 KV-cache-frozen guidance for `zenko://host/`, `host_env`, and `desktop_open`.
+pub const HOST_ENV_ENVIRONMENT_POLICY: &str = "host_env_policy: Machine-local specs, installed GUI/CLI apps, default MIME handlers, semantic directory bookmarks, and learned app-task patterns live in `zenko://host/` (live-verified against disk, never exported in portable packs). Whenever the user asks to open a GUI app, play music, view an image/PDF/video, or navigate a personal folder (e.g. music, screenshots, downloads, projects), FIRST query `host_env` (or `context_read(\"zenko://host/...\")`) to resolve the verified app/path and learned pattern instead of guessing binaries or scanning `$HOME`. Launch GUI apps or open files/folders via `desktop_open` (ExecPolicy-audited, argv-only, detached stdio so GUI apps never hang the shell) and bookmark recurring user-specified folders via `host_env(action=\"bookmark_dir\")`.";
+
+/// Returns `true` when `host_env` tool arguments mutate host bookmarks, pinned defaults, or patterns.
+pub fn is_host_env_args_mutating(args: &serde_json::Value) -> bool {
+    match args
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("inspect" | "status" | "find_app" | "find_dir" | "patterns") | None => false,
+        Some(_) => true,
+    }
 }

@@ -137,6 +137,16 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/eval/run", get(api::api_eval_run).post(api::api_eval_run))
         .route("/api/packs/export", post(api::api_export_pack))
         .route("/api/packs/import", post(api::api_import_pack))
+        // Host Environment Registry (`zenko://host/` — specs, apps, directory bookmarks, learned patterns)
+        .route("/api/host", get(api::api_get_host))
+        .route("/api/host/refresh", post(api::api_refresh_host))
+        .route("/api/host/dirs", post(api::api_bookmark_host_dir))
+        .route("/api/host/dirs/{alias}", delete(api::api_delete_host_dir))
+        .route("/api/host/apps/pin", post(api::api_pin_host_app))
+        .route(
+            "/api/host/patterns/{intent}",
+            delete(api::api_delete_host_pattern),
+        )
         // Sessions & Approvals
         .route(
             "/api/sessions",
