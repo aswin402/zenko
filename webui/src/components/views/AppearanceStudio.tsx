@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Palette,
+  PanelLeftOpen,
   RotateCcw,
   Search,
   Sliders,
@@ -233,10 +234,20 @@ export function AppearanceStudio({
     onConsumeInitialTarget?.()
   }, [initialTarget, onConsumeInitialTarget])
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
-    'chat_page::Thinking & Activity': true,
+    'chat_page::Agent Execution & Chain': true,
+    'chat_page::Canvas & Stream': true,
+    'chat_page::Identity & Bubbles': true,
     'chat_page::Responses & Elements': true,
-    'primitives::Overlays & Controls': true,
+    'primitives::Surfaces, Borders & Backgrounds': true,
+    'primitives::Buttons': true,
+    'primitives::Overlays & Feedback': true,
+    'icons::Icon System': true,
+    'left_menubar::Sidebar Frame & Sessions': true,
+    'right_menubar::Dock Frame & Quick Controls': true,
+    'dashboard::Layout & Recap': true,
+    'zenko_browser::Window & Chrome': true,
   })
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [previewPrompt, setPreviewPrompt] = useState('Inspect workspace architecture and run tests')
   const [previewDockView, setPreviewDockView] = useState<ActiveView>('chat')
   const [previewTab, setPreviewTab] = useState('overview')
@@ -1168,9 +1179,24 @@ export function AppearanceStudio({
   )
 
   return (
-    <div className="flex h-full w-full flex-1 overflow-hidden bg-[var(--bg)]">
+    <div className="relative flex h-full w-full min-w-0 flex-1 overflow-hidden bg-[var(--bg)]">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileNavOpen && (
+        <button
+          type="button"
+          aria-label="Close component menu"
+          onClick={() => setMobileNavOpen(false)}
+          className="fixed inset-0 z-30 bg-black/55 backdrop-blur-[2px] md:hidden"
+        />
+      )}
+
       {/* Left Hierarchical Component Tree Sidebar (single source of truth for navigation!) */}
-      <aside className="flex w-[274px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg)]">
+      <aside
+        className={cn(
+          'fixed inset-y-0 left-0 z-40 flex w-[274px] max-w-[85vw] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg)] transition-transform duration-200 md:static md:translate-x-0',
+          mobileNavOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full',
+        )}
+      >
         <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3.5">
           <button
             type="button"
@@ -1411,13 +1437,39 @@ export function AppearanceStudio({
       </aside>
 
       {/* Right Full Studio Stage */}
-      <CompactScrollArea
-        smooth={ui.motion.smooth_scroll !== false}
-        className="min-h-0 flex-1"
-        viewportClassName="px-8 py-8 lg:px-14"
-      >
-        {stageBody}
-      </CompactScrollArea>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* Compact Mobile Top Bar (<md) */}
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg)] px-4 py-2.5 md:hidden">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open Studio sections"
+              className="z-btn z-btn-secondary z-btn-icon h-8 w-8 rounded-lg"
+            >
+              <PanelLeftOpen size={15} />
+            </button>
+            <span className="truncate text-[13px] font-medium text-[var(--fg)]">
+              {selected.kind === 'global_theme' ? 'Color Themes' : activeSub?.label || 'Appearance Studio'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onBackToChat}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-[12px] font-medium text-[var(--muted)] hover:text-[var(--fg)]"
+          >
+            <ArrowLeft size={13.5} /> Chat
+          </button>
+        </div>
+
+        <CompactScrollArea
+          smooth={ui.motion.smooth_scroll !== false}
+          className="min-h-0 min-w-0 flex-1"
+          viewportClassName="px-4 py-6 sm:px-8 sm:py-8 lg:px-14"
+        >
+          {stageBody}
+        </CompactScrollArea>
+      </div>
     </div>
   )
 }

@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.125] - 2026-12-05
+
+Rebuilt the WebUI **Agent Execution Chain** into a unified chronological hierarchy (with **TUI Agent Stream** mode and full card/border/background customization), reorganized **Appearance Studio** into a deeper hierarchical taxonomy with independent **Component Border & Background** controls, and rebuilt **Settings** into a **Full-Screen 2-Pane Settings Studio** — 100% schema-driven from Rust with zero hardcoding.
+
+### Added & Rebuilt
+- **Unified Hierarchical Agent Execution Chain & TUI Agent Stream (`webui/src/components/chat/AgentExecutionChain.tsx`, `ChatStream.tsx`, `App.tsx`, `crates/zenko-core/src/ui.rs`):**
+  - Replaced flat split `THOUGHT FOR Xs` + `AGENT ACTIVITY (N)` blocks with a single chronological execution chain (`Thinking -> Tool Calls -> Agent Commentary -> Next Thinking -> Next Tool Calls -> Final Response`) across both persisted SQLite sessions and real-time SSE streaming.
+  - Added 5 declarative flow layouts (`interleaved_chain` default, `tui_stream` with monospace `├─`/`│`/`└─` tree connectors and expandable inline I/O, `step_cards`, `compact_rail`, and `grouped_legacy`) plus per-chain controls for card surface, border style, background fill, hierarchy connector lines, interim agent commentary visibility, and live/completed expand defaults.
+- **Deeper Appearance Studio Hierarchy & Component Border/Background Controls (`crates/zenko-core/src/{ui,studio_schema}.rs`, `webui/src/index.css`, `webui/src/lib/api.ts`, `webui/src/components/views/{AppearanceStudio,StudioPreviews}.tsx`):**
+  - Organized all 9 Studio categories into clear hierarchical groups (unifying `Execution Chain & TUI`, `Thinking Animation`, `Tool Call Style`, and `Reasoning Blocks` under `Chat Page -> Agent Execution & Chain`, and introducing `Cards, Borders & Controls -> Surfaces, Borders & Backgrounds`).
+  - Added independent global `surface.card_border_style` (`inherit`, `hairline`, `crisp`, `accent_top`, `accent_left`, `dashed`, `none`), `surface.card_bg_style` (`inherit`, `card`, `surface`, `elevated`, `tinted`, `transparent`), and `surface.border_contrast` (`subtle`, `normal`, `strong`) controls strictly inheriting 60/30/10 theme tokens.
+  - Added an interactive `ExecutionChainPreview` in Appearance Studio with a live streaming / completed toggle and responsive mobile drawer navigation (`0px` overflow at `390px`).
+- **Full-Screen Settings Studio (`crates/zenko-core/src/studio_schema.rs`, `crates/zenko-webui/src/api/auth.rs`, `webui/src/components/views/SetupView.tsx`, `webui/src/App.tsx`):**
+  - Exported declarative `SETTINGS_STUDIO_SCHEMA`, `EXECUTION_POLICY_OPTIONS`, `BROWSER_ENGINE_OPTIONS`, and `BROWSER_LAUNCH_MODE_OPTIONS` via `/api/bootstrap` so Settings renders with zero hardcoded menus or option arrays.
+  - Rebuilt `SetupView` into a full-screen 2-pane studio matching `AppearanceStudio` (auto-hiding both chat sidebar and floating dock, sticky hierarchical left sidebar with `Back to Chat`, `/` instant search, live status pills, prev/next section controls, 1-click `Appearance Studio` shortcut, and responsive mobile drawer).
+
 ## [0.1.124] - 2026-12-05
 
 Hardened **Compound Skill Security Enforcement, Symlink-Escape Quarantine, SARIF Subfile Paths, and Tier-2 Paraphrase Overlap Calibration** based on live end-to-end real-world testing of `v0.1.123`.

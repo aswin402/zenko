@@ -845,6 +845,222 @@ const OPT_BROWSER_MENU_POS: &[StudioOption] = &[
     StudioOption { value: "top-right", label: "Top Right", hint: "Floating pill under the top-right window controls" },
 ];
 
+const OPT_EXECUTION_FLOW_MODE: &[StudioOption] = &[
+    StudioOption {
+        value: "interleaved_chain",
+        label: "Interleaved Chain (Default)",
+        hint: "Unified chronological hierarchy: thinking -> tool calls -> agent commentary -> next thinking -> tools",
+    },
+    StudioOption {
+        value: "tui_stream",
+        label: "TUI Agent Stream",
+        hint: "Developer terminal trace using monospace tree connectors (├─ │ └─), inline timings & expandable I/O",
+    },
+    StudioOption {
+        value: "step_cards",
+        label: "Hierarchical Step Cards",
+        hint: "Distinct numbered step containers grouping each thought, tool batch, and interim note",
+    },
+    StudioOption {
+        value: "compact_rail",
+        label: "Compact Timeline Rail",
+        hint: "Tight vertical chronological rail with scannable collapsible step pills",
+    },
+    StudioOption {
+        value: "grouped_legacy",
+        label: "Grouped Summary (Classic)",
+        hint: "Classic stacked view with Thought summary on top and flat Agent Activity list below",
+    },
+];
+
+const OPT_CHAIN_CARD_STYLE: &[StudioOption] = &[
+    StudioOption { value: "subtle_surface", label: "Subtle Surface", hint: "Quiet tonal container blending cleanly into the chat stream (Default)" },
+    StudioOption { value: "elevated_card", label: "Elevated Card", hint: "Distinct sculpted card surface with crisp depth separation" },
+    StudioOption { value: "flat_panel", label: "Flat Matte Panel", hint: "Solid secondary fill with crisp edges and zero drop shadow" },
+    StudioOption { value: "glass_surface", label: "Frosted Glass", hint: "Translucent blurred backdrop letting canvas texture breathe" },
+    StudioOption { value: "transparent", label: "Frameless Flow", hint: "Zero outer box — renders the hierarchy directly on the chat canvas" },
+];
+
+const OPT_CHAIN_BORDER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "hairline", label: "Hairline Border", hint: "Clean 1px neutral structural border around the chain container (Default)" },
+    StudioOption { value: "accent_rail", label: "Accent Left Rail", hint: "2px global accent edge along the left side with borderless remaining edges" },
+    StudioOption { value: "dashed", label: "Technical Dashed", hint: "Architectural dashed hairline framing the execution chain" },
+    StudioOption { value: "double_edge", label: "Top & Bottom Rule", hint: "Minimal editorial rules along top and bottom only" },
+    StudioOption { value: "none", label: "Borderless", hint: "Zero borders for an uninterrupted editorial flow" },
+];
+
+const OPT_CHAIN_BG_FILL: &[StudioOption] = &[
+    StudioOption { value: "surface_tint", label: "Surface Tint", hint: "Soft translucent secondary surface fill (Default)" },
+    StudioOption { value: "card_solid", label: "Solid Card", hint: "Opaque card surface background matching cards & panels" },
+    StudioOption { value: "canvas_match", label: "Canvas Match", hint: "Matches main background tone with crisp inner separation" },
+    StudioOption { value: "accent_wash", label: "Subtle Accent Wash", hint: "Whisper-light 4% active accent wash over secondary surface" },
+    StudioOption { value: "transparent", label: "Transparent", hint: "Completely transparent backdrop showing the chat canvas" },
+];
+
+const OPT_CHAIN_CONNECTOR_STYLE: &[StudioOption] = &[
+    StudioOption { value: "solid_rail", label: "Continuous Rail", hint: "Clean vertical guide rail connecting thoughts, tools, and interim notes (Default)" },
+    StudioOption { value: "tree_ascii", label: "TUI Tree (├─ └─)", hint: "Terminal-style box-drawing tree branches connecting every chronological step" },
+    StudioOption { value: "dotted_rail", label: "Dotted Guide", hint: "Fine dotted architectural guide line between steps" },
+    StudioOption { value: "step_nodes", label: "Numbered Nodes", hint: "Indexed circular step badges along the hierarchy spine" },
+    StudioOption { value: "none", label: "No Connector", hint: "Clean indented hierarchy without vertical lines" },
+];
+
+const OPT_CARD_BORDER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Card Surface", hint: "Follow the active Card Surface preset automatically (Default)" },
+    StudioOption { value: "hairline", label: "Hairline 1px", hint: "Uniform 1px neutral border across cards and panels" },
+    StudioOption { value: "crisp", label: "High-Contrast Edge", hint: "Stronger crisp structural border for high-precision readability" },
+    StudioOption { value: "accent_top", label: "Accent Top Edge", hint: "Subtle theme accent top hairline with quiet neutral sides" },
+    StudioOption { value: "accent_left", label: "Accent Left Rail", hint: "2px theme accent rail on the left edge of cards" },
+    StudioOption { value: "dashed", label: "Technical Dashed", hint: "Subtle dashed outline across card containers" },
+    StudioOption { value: "none", label: "Borderless", hint: "Remove card outlines globally across panels and tiles" },
+];
+
+const OPT_CARD_BG_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Card Surface", hint: "Follow the active Card Surface preset automatically (Default)" },
+    StudioOption { value: "card", label: "Solid Card", hint: "Dedicated elevated card surface fill" },
+    StudioOption { value: "surface", label: "Secondary Matte", hint: "Quieter secondary surface tone across panels" },
+    StudioOption { value: "elevated", label: "Soft Raised", hint: "Card surface paired with subtle ambient elevation shadow" },
+    StudioOption { value: "tinted", label: "Accent Wash", hint: "Subtle 4% active accent wash blended into card fill" },
+    StudioOption { value: "transparent", label: "Transparent", hint: "Clear card interior revealing the underlying canvas" },
+];
+
+const OPT_BORDER_CONTRAST: &[StudioOption] = &[
+    StudioOption { value: "subtle", label: "Subtle", hint: "Whisper-quiet low-contrast hairline dividers" },
+    StudioOption { value: "normal", label: "Balanced (Default)", hint: "Clean standard structural separation" },
+    StudioOption { value: "strong", label: "Crisp", hint: "High-clarity structural borders for dense dashboards & settings" },
+];
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct SettingsPageSchema {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub subtitle: &'static str,
+    pub icon: &'static str,
+    pub keywords: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct SettingsGroupSchema {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub pages: &'static [SettingsPageSchema],
+}
+
+/// Declarative full-screen Settings Studio navigation hierarchy served via `/api/bootstrap`.
+/// Keeps Settings categories, labels, subtitles, icons, and search keywords 100% centralized in Rust.
+pub const SETTINGS_STUDIO_SCHEMA: &[SettingsGroupSchema] = &[
+    SettingsGroupSchema {
+        id: "core",
+        label: "Core & Models",
+        description: "Providers, live model routing, workspace scope, budget, and safety policy.",
+        pages: &[
+            SettingsPageSchema {
+                id: "providers",
+                label: "Providers & Models",
+                subtitle: "Configure LLM providers, encrypted API keys, base URLs, live model discovery, and fallback chains.",
+                icon: "cpu",
+                keywords: &["provider", "model", "api", "key", "openrouter", "openai", "anthropic", "ollama", "gemini", "fallback", "verify"],
+            },
+            SettingsPageSchema {
+                id: "workspace",
+                label: "Workspace & Policy",
+                subtitle: "Control workspace root directory, daily USD spend ceiling, tool execution policy, and live response streaming.",
+                icon: "shield",
+                keywords: &["workspace", "directory", "path", "budget", "usd", "cap", "policy", "autonomous", "balanced", "strict", "plan", "streaming"],
+            },
+        ],
+    },
+    SettingsGroupSchema {
+        id: "intelligence",
+        label: "Intelligence & Economy",
+        description: "Adaptive ZMode context engineering and the autonomous Token Economy engine.",
+        pages: &[
+            SettingsPageSchema {
+                id: "zmode",
+                label: "ZMode Engine",
+                subtitle: "Tune token density, reasoning verbosity, prose compaction, auto-clarity, and Read-Less tool efficiency.",
+                icon: "zap",
+                keywords: &["zmode", "lite", "balanced", "high", "ultra", "concise", "prose", "clarity", "read-less", "context", "tokens"],
+            },
+            SettingsPageSchema {
+                id: "economy",
+                label: "Token Economy",
+                subtitle: "Manage Micro-Skills, soft tool pruning, P90 loop guardrails, minimalism audits, and net ROI savings.",
+                icon: "gauge",
+                keywords: &["economy", "micro-skills", "pruning", "roi", "loop", "guard", "minimalism", "filters", "savings", "audit"],
+            },
+        ],
+    },
+    SettingsGroupSchema {
+        id: "integrations",
+        label: "Channels & Extensions",
+        description: "24/7 messaging gateways, web search backends, external MCP servers, and pooled LSP.",
+        pages: &[
+            SettingsPageSchema {
+                id: "telegram",
+                label: "Telegram Gateway",
+                subtitle: "Connect a 24/7 Telegram bot with encrypted token storage and one-click connection verification.",
+                icon: "message",
+                keywords: &["telegram", "bot", "token", "gateway", "24/7", "chat", "verify"],
+            },
+            SettingsPageSchema {
+                id: "zsearch",
+                label: "ZSearch Web Search",
+                subtitle: "Configure zero-API-key web search cascade, self-hosted SearXNG endpoint, Tavily, and Brave API keys.",
+                icon: "globe",
+                keywords: &["search", "zsearch", "searxng", "tavily", "brave", "duckduckgo", "cascade", "web", "ssrf"],
+            },
+            SettingsPageSchema {
+                id: "mcp_lsp",
+                label: "MCP Servers & LSP Pool",
+                subtitle: "Attach external stdio/HTTP MCP tool servers and inspect Zenko's idle-reaped LSP language server pool.",
+                icon: "plug",
+                keywords: &["mcp", "stdio", "http", "tools", "lsp", "language", "server", "rust-analyzer", "pyright", "pool"],
+            },
+        ],
+    },
+    SettingsGroupSchema {
+        id: "browser",
+        label: "Agent Browser",
+        description: "Native ZBrowser engine controls, CDP priority order, RAM management, and visual overlays.",
+        pages: &[
+            SettingsPageSchema {
+                id: "zbrowser_engine",
+                label: "ZBrowser Engine",
+                subtitle: "Manage native WebKit/Chromium browser lifecycle, live tabs, memory trimming, priority order, and domain guards.",
+                icon: "compass",
+                keywords: &["browser", "zbrowser", "chromium", "chrome", "webkit", "cdp", "headless", "gui", "tabs", "ram", "proxy", "viewport", "domains"],
+            },
+            SettingsPageSchema {
+                id: "zbrowser_overlay",
+                label: "Overlay & Cursor HUD",
+                subtitle: "Configure live Border Beam / Aura animations, Bibata AI Cursor, Floating Control Menu, and Page-Agent HUD.",
+                icon: "sparkles",
+                keywords: &["overlay", "beam", "aura", "cursor", "bibata", "floating", "hud", "chrome"],
+            },
+        ],
+    },
+];
+
+pub const EXECUTION_POLICY_OPTIONS: &[StudioOption] = &[
+    StudioOption { value: "autonomous", label: "Autonomous", hint: "Full self-directed execution (dangerous commands gated only when required)" },
+    StudioOption { value: "balanced", label: "Balanced", hint: "Safe tools run freely; destructive or external actions request approval" },
+    StudioOption { value: "strict", label: "Strict", hint: "Require explicit confirmation before any write, shell, or state mutation" },
+    StudioOption { value: "plan", label: "Plan Only", hint: "Read-only research and planning without modifying files or running commands" },
+];
+
+pub const BROWSER_ENGINE_OPTIONS: &[StudioOption] = &[
+    StudioOption { value: "auto", label: "Auto (Native WebKit -> Chromium CDP)", hint: "Use lightweight native Zenko Browser with automatic Chromium CDP fallback" },
+    StudioOption { value: "native", label: "Native Zenko Browser (WebKitGTK)", hint: "Ultra-low-RAM embedded WebKitGTK window with theme-matched top bar" },
+    StudioOption { value: "chromium", label: "Chromium CDP", hint: "System Chrome / Brave / Edge / Chromium driven over Chrome DevTools Protocol" },
+];
+
+pub const BROWSER_LAUNCH_MODE_OPTIONS: &[StudioOption] = &[
+    StudioOption { value: "gui", label: "Visible Window (GUI)", hint: "Open a visible desktop browser window with live cursor and border aura" },
+    StudioOption { value: "headless", label: "Headless Background", hint: "Run silently without opening a desktop window" },
+];
+
 pub const STUDIO_SCHEMA: &[StudioCategory] = &[
     StudioCategory {
         id: "icons",
@@ -854,7 +1070,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
         sub_components: &[
             StudioSubComponent {
                 id: "icon_families",
-                group: "",
+                group: "Icon System",
                 label: "Icon Families",
                 description: "Switch the active icon library across the WebUI — hover animated packs to preview motion.",
                 preview: "icon_families",
@@ -872,7 +1088,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "icon_style",
-                group: "",
+                group: "Icon System",
                 label: "Stroke & Fill",
                 description: "Fine-tune outline, duotone, solid rendering, stroke weight, and default size.",
                 preview: "icon_families",
@@ -914,7 +1130,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "icon_overrides",
-                group: "",
+                group: "Icon System",
                 label: "Slot Overrides",
                 description: "Swap individual navigation dock icon glyphs cleanly.",
                 preview: "right_menubar",
@@ -940,7 +1156,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
         sub_components: &[
             StudioSubComponent {
                 id: "chat_background",
-                group: "",
+                group: "Canvas & Stream",
                 label: "Background",
                 description: "Backdrop pattern and ambient lighting strictly inheriting your active theme.",
                 preview: "chat_background",
@@ -1064,7 +1280,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "user_bubble",
-                group: "",
+                group: "Identity & Bubbles",
                 label: "User Bubble",
                 description: "Container style for your outgoing prompt bubbles.",
                 preview: "user_bubble",
@@ -1082,7 +1298,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "avatars_profiles",
-                group: "",
+                group: "Identity & Bubbles",
                 label: "Avatars & Profiles",
                 description: "Choose a Fox emblem for Zenko, customize human profile avatars, pick custom colors, or hide the avatar frame.",
                 preview: "avatars",
@@ -1166,12 +1382,109 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     },
                 ],
             },
-            // Hierarchical Group: Thinking & Activity
+            // Hierarchical Group: Agent Execution & Chain (Unified Thoughts + Tools + Commentary + TUI Stream)
+            StudioSubComponent {
+                id: "execution_chain",
+                group: "Agent Execution & Chain",
+                label: "Execution Chain & TUI",
+                description: "Unified chronological chain combining thinking animation, thoughts, tool calls, and agent commentary — including TUI Agent Stream mode and full card/border/background customization.",
+                preview: "execution_chain",
+                controls: &[
+                    StudioControl {
+                        path: "components.chat_page.execution_flow_mode",
+                        label: "Execution Flow Layout",
+                        description: "Switch between Interleaved Chain, TUI Agent Stream, Hierarchical Step Cards, Compact Rail, or Classic Grouped Summary.",
+                        kind: ControlKind::Cards,
+                        options: OPT_EXECUTION_FLOW_MODE,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.chat_page.chain_card_style",
+                        label: "Chain Card Surface",
+                        description: "Outer card treatment for the unified execution chain container.",
+                        kind: ControlKind::Cards,
+                        options: OPT_CHAIN_CARD_STYLE,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.chat_page.chain_border_style",
+                        label: "Chain Border Style",
+                        description: "Customize outer border, accent left rail, technical dashed edge, or borderless flow.",
+                        kind: ControlKind::Cards,
+                        options: OPT_CHAIN_BORDER_STYLE,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.chat_page.chain_bg_fill",
+                        label: "Chain Background Fill",
+                        description: "Background tone behind the chronological execution tree.",
+                        kind: ControlKind::Cards,
+                        options: OPT_CHAIN_BG_FILL,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.chat_page.chain_connector_style",
+                        label: "Hierarchy Connector Line",
+                        description: "Choose a continuous rail, TUI tree glyphs (├─ └─), dotted guide, numbered nodes, or clean indent.",
+                        kind: ControlKind::Cards,
+                        options: OPT_CHAIN_CONNECTOR_STYLE,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.chat_page.show_intermediate_notes",
+                        label: "Show Interim Agent Commentary",
+                        description: "Display status updates and explanations the agent shares with you between tool rounds inside the chain.",
+                        kind: ControlKind::Toggle,
+                        options: &[],
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.chat_page.chain_auto_expand_live",
+                        label: "Auto-Expand While Working",
+                        description: "Keep the execution chain expanded live while Zenko thinks and runs tools so every step streams in order.",
+                        kind: ControlKind::Toggle,
+                        options: &[],
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.chat_page.chain_default_open",
+                        label: "Keep Completed Chains Expanded",
+                        description: "Leave historical completed execution chains open by default instead of collapsing to a step summary bar.",
+                        kind: ControlKind::Toggle,
+                        options: &[],
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                ],
+            },
             StudioSubComponent {
                 id: "loading_thinking",
-                group: "Thinking & Activity",
-                label: "Loading & Thinking",
-                description: "Animated thinking indicator, 3×3 matrix loaders, and BeUI motion glyphs.",
+                group: "Agent Execution & Chain",
+                label: "Thinking Animation",
+                description: "Animated thinking indicator, 3×3 matrix loaders, and BeUI motion glyphs rendered at the active chain frontier.",
                 preview: "loading_state",
                 controls: &[
                     StudioControl {
@@ -1200,9 +1513,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "agent_activity",
-                group: "Thinking & Activity",
-                label: "Agent Activity",
-                description: "Unified live & completed tool execution and activity style: Collapsible+, Smart Elements, BeUI ToolResult, RunActivity, or ToolTimeline.",
+                group: "Agent Execution & Chain",
+                label: "Tool Call Style",
+                description: "Presentation of tool calls inside the execution chain: Collapsible+, Smart Elements, BeUI ToolResult, RunActivity, or Timeline.",
                 preview: "agent_activity",
                 controls: &[StudioControl {
                     path: "components.chat_page.activity_style",
@@ -1218,9 +1531,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "reasoning_trace",
-                group: "Thinking & Activity",
-                label: "Reasoning Trace",
-                description: "Completed model thought presentation and disclosure controls.",
+                group: "Agent Execution & Chain",
+                label: "Reasoning Blocks",
+                description: "Visual style and visibility toggle for thought blocks inside each step of the execution chain.",
                 preview: "thinking_trace",
                 controls: &[
                     StudioControl {
@@ -2125,7 +2438,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
         sub_components: &[
             StudioSubComponent {
                 id: "sidebar_frame",
-                group: "",
+                group: "Sidebar Frame & Sessions",
                 label: "Sidebar Frame",
                 description: "Container geometry of the session sidebar.",
                 preview: "left_menubar",
@@ -2143,7 +2456,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "new_session_btn",
-                group: "",
+                group: "Sidebar Frame & Sessions",
                 label: "New Session Button",
                 description: "Visual emphasis of the primary session creation CTA.",
                 preview: "left_menubar",
@@ -2161,7 +2474,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "session_items",
-                group: "",
+                group: "Sidebar Frame & Sessions",
                 label: "Session Items",
                 description: "Active row highlight style in the session list.",
                 preview: "left_menubar",
@@ -2187,7 +2500,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
         sub_components: &[
             StudioSubComponent {
                 id: "dock_shell",
-                group: "",
+                group: "Dock Frame & Quick Controls",
                 label: "Dock Shell",
                 description: "Container geometry of the right-edge workspace dock.",
                 preview: "right_menubar",
@@ -2205,7 +2518,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "dock_indicator",
-                group: "",
+                group: "Dock Frame & Quick Controls",
                 label: "Active Indicator",
                 description: "Spring-animated highlight marking the active workspace view.",
                 preview: "right_menubar",
@@ -2223,7 +2536,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "dock_quick_controls",
-                group: "",
+                group: "Dock Frame & Quick Controls",
                 label: "Quick Controls",
                 description: "Optionally pin Streaming, ZMode, or Execution Policy into the right dock (all hidden by default).",
                 preview: "right_menubar",
@@ -2267,10 +2580,110 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
     },
     StudioCategory {
         id: "primitives",
-        label: "Buttons & Surfaces",
-        description: "Separated component controls with live previews for buttons, cards, links, tabs, accordions, alerts, modals, and tooltips.",
-        preview: "buttons",
+        label: "Cards, Borders & Controls",
+        description: "Hierarchical customization for component cards, borders, backgrounds, buttons, tabs, accordions, alerts, modals, and tooltips.",
+        preview: "card_surfaces",
         sub_components: &[
+            StudioSubComponent {
+                id: "surfaces",
+                group: "Surfaces, Borders & Backgrounds",
+                label: "Cards, Borders & Backgrounds",
+                description: "Customize global card surfaces, border styles, background fills, border contrast, and corner radius across all panels and components.",
+                preview: "card_surfaces",
+                controls: &[
+                    StudioControl {
+                        path: "surface.card_style",
+                        label: "Card Surface Preset",
+                        description: "Base surface geometry applied across Settings, Dashboard, Memory, and Studio panels.",
+                        kind: ControlKind::Cards,
+                        options: OPT_SURFACE_CARD,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "surface.card_border_style",
+                        label: "Component Border Override",
+                        description: "Fine-tune card & panel borders independently — hairline, crisp, accent edge, dashed, or borderless.",
+                        kind: ControlKind::Cards,
+                        options: OPT_CARD_BORDER_STYLE,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "surface.card_bg_style",
+                        label: "Component Background Fill",
+                        description: "Override card background fill independently — solid card, secondary matte, soft raised, accent wash, or transparent.",
+                        kind: ControlKind::Cards,
+                        options: OPT_CARD_BG_STYLE,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "surface.border_contrast",
+                        label: "Border Contrast Weight",
+                        description: "Control structural divider visibility across sidebars, cards, and inputs.",
+                        kind: ControlKind::Cards,
+                        options: OPT_BORDER_CONTRAST,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "surface.radius_px",
+                        label: "Corner Radius",
+                        description: "Global corner rounding across cards, panels, and inputs.",
+                        kind: ControlKind::Range,
+                        options: &[],
+                        min: Some(0.0),
+                        max: Some(20.0),
+                        step: Some(1.0),
+                        unit: "px",
+                    },
+                ],
+            },
+            StudioSubComponent {
+                id: "element_surfaces",
+                group: "Surfaces, Borders & Backgrounds",
+                label: "Embedded Element Chrome",
+                description: "Control outer borders and surface fill on embedded chat & tool elements (Terminal, Diffs, File Trees, Approvals).",
+                preview: "element_chrome",
+                controls: &[StudioControl {
+                    path: "surface.element_chrome",
+                    label: "Embedded Element Chrome",
+                    description: "Switch embedded rich elements between Borderless, Minimal Hairline, and Framed Card.",
+                    kind: ControlKind::Cards,
+                    options: OPT_ELEMENT_CHROME,
+                    min: None,
+                    max: None,
+                    step: None,
+                    unit: "",
+                }],
+            },
+            StudioSubComponent {
+                id: "link_hover",
+                group: "Surfaces, Borders & Backgrounds",
+                label: "Link Hover Effects",
+                description: "Interactive underline & SVG motion treatments on prose and citation links.",
+                preview: "link_hover",
+                controls: &[StudioControl {
+                    path: "surface.link_hover_style",
+                    label: "Link Hover Animation (VengeanceUI & Skiper40)",
+                    description: "Underline & SVG hover effect applied across markdown prose links.",
+                    kind: ControlKind::Cards,
+                    options: OPT_LINK_HOVER_STYLE,
+                    min: None,
+                    max: None,
+                    step: None,
+                    unit: "",
+                }],
+            },
             StudioSubComponent {
                 id: "buttons",
                 group: "Buttons",
@@ -2330,55 +2743,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         unit: "",
                     },
                 ],
-            },
-            StudioSubComponent {
-                id: "surfaces",
-                group: "Surfaces & Links",
-                label: "Card Surface & Radius",
-                description: "Global panel surface elevation, borders, glass blur, and corner rounding.",
-                preview: "card_surfaces",
-                controls: &[
-                    StudioControl {
-                        path: "surface.card_style",
-                        label: "Card Surface",
-                        description: "Applied across settings, dashboard, and workspace panels.",
-                        kind: ControlKind::Cards,
-                        options: OPT_SURFACE_CARD,
-                        min: None,
-                        max: None,
-                        step: None,
-                        unit: "",
-                    },
-                    StudioControl {
-                        path: "surface.radius_px",
-                        label: "Corner Radius",
-                        description: "Global corner rounding across cards and inputs.",
-                        kind: ControlKind::Range,
-                        options: &[],
-                        min: Some(0.0),
-                        max: Some(20.0),
-                        step: Some(1.0),
-                        unit: "px",
-                    },
-                ],
-            },
-            StudioSubComponent {
-                id: "link_hover",
-                group: "Surfaces & Links",
-                label: "Link Hover Effects",
-                description: "Interactive underline & SVG motion treatments on prose and citation links.",
-                preview: "link_hover",
-                controls: &[StudioControl {
-                    path: "surface.link_hover_style",
-                    label: "Link Hover Animation (VengeanceUI & Skiper40)",
-                    description: "Underline & SVG hover effect applied across markdown prose links.",
-                    kind: ControlKind::Cards,
-                    options: OPT_LINK_HOVER_STYLE,
-                    min: None,
-                    max: None,
-                    step: None,
-                    unit: "",
-                }],
             },
             StudioSubComponent {
                 id: "tabs_style",
@@ -2577,7 +2941,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
         sub_components: &[
             StudioSubComponent {
                 id: "dashboard_layout",
-                group: "",
+                group: "Layout & Recap",
                 label: "Grid & Narrative Recap",
                 description: "Grid cadence, widget kit (ECharts / Motion-Brew / Hybrid), and recap narrative style.",
                 preview: "dashboard_layout",
@@ -2630,7 +2994,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "dashboard_charts",
-                group: "",
+                group: "Analytics & Activity",
                 label: "Analytics Charts",
                 description: "Visual chart rendering aesthetic plus Token Trends, Tool Latency & Reliability, and Model Usage & Spend charts.",
                 preview: "dashboard_charts",
@@ -2672,7 +3036,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "dashboard_heatmap",
-                group: "",
+                group: "Analytics & Activity",
                 label: "Activity Heatmap",
                 description: "GitHub-style usage calendar visibility, cell silhouette, and time window.",
                 preview: "dashboard_heatmap",
@@ -2714,7 +3078,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "dashboard_modules",
-                group: "",
+                group: "Vault & Modules",
                 label: "Meters, Vault & FAQ",
                 description: "Toggle UiArc Usage Meter, BeUI Pro API Keys Manager, Quota Gauges, Storage Donut, and FAQ.",
                 preview: "dashboard_modules",
@@ -2786,7 +3150,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
         sub_components: &[
             StudioSubComponent {
                 id: "browser_chrome",
-                group: "",
+                group: "Window & Chrome",
                 label: "Window & Top Bar",
                 description: "Theme-matched GTK3 top bar density and minimize/maximize/close window control silhouette.",
                 preview: "browser_chrome",
@@ -2817,7 +3181,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "browser_beam",
-                group: "",
+                group: "Overlays & HUD",
                 label: "Border Beam & Aura",
                 description: "GPU-composited Border Beam & ambient viewport Aura shown while Zenko is driving the browser.",
                 preview: "browser_beam",
@@ -2870,7 +3234,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "browser_cursor",
-                group: "",
+                group: "Overlays & HUD",
                 label: "Bibata Cursor & HUD",
                 description: "Customize the live ful1e5/Bibata_Cursor AI pointer, click ripple, Floating Control Menu, and Page-Agent HUD.",
                 preview: "browser_cursor",

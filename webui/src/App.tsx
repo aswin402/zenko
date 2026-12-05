@@ -31,7 +31,9 @@ import type {
   Session,
   SessionEvent,
   SessionTask,
+  SettingsGroupSchema,
   StudioCategory,
+  StudioOption,
   SubagentRecord,
   SubagentRoleDescriptor,
   TaskKindMeta,
@@ -80,6 +82,7 @@ import { ThemeSelector } from '@/components/ui/ThemeSelector'
 import { ZenkoTooltipProvider } from '@/components/ui/Tooltip'
 import { Sidebar } from '@/components/chat/Sidebar'
 import { ChatStream, type LiveToolItem } from '@/components/chat/ChatStream'
+import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { Phase6Bar } from '@/components/chat/Phase6Bar'
 import { PromptComposer } from '@/components/chat/PromptComposer'
 import { LoginGate } from '@/components/views/LoginGate'
@@ -176,6 +179,10 @@ export default function App() {
   const [ui, setUi] = useState<UiCustomization | null>(null)
   const [presets, setPresets] = useState<ThemePresetMeta[]>([])
   const [studioSchema, setStudioSchema] = useState<StudioCategory[]>([])
+  const [settingsSchema, setSettingsSchema] = useState<SettingsGroupSchema[]>([])
+  const [executionPolicyOptions, setExecutionPolicyOptions] = useState<StudioOption[]>([])
+  const [browserEngineOptions, setBrowserEngineOptions] = useState<StudioOption[]>([])
+  const [browserLaunchModeOptions, setBrowserLaunchModeOptions] = useState<StudioOption[]>([])
   const [providers, setProviders] = useState<ProviderDescriptor[]>([])
   const [conciseModes, setConciseModes] = useState<ConciseModeDescriptor[]>([])
   const [zmodes, setZModes] = useState<ZModeDescriptor[]>([])
@@ -198,6 +205,7 @@ export default function App() {
   const [liveThinking, setLiveThinking] = useState('')
   const [liveText, setLiveText] = useState('')
   const [liveTools, setLiveTools] = useState<LiveToolItem[]>([])
+  const [liveTimeline, setLiveTimeline] = useState<ExecutionTimelineEntry[]>([])
   const [isRunning, setIsRunning] = useState(false)
   const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null)
   const [liveTurnError, setLiveTurnError] = useState<{
@@ -278,6 +286,7 @@ export default function App() {
         setLiveThinking('')
         setLiveText('')
         setLiveTools([])
+        setLiveTimeline([])
       }
       setSessions((prev) =>
         prev.some((s) => s.id === sid)
@@ -300,6 +309,10 @@ export default function App() {
       }
       setPresets(data.presets || [])
       setStudioSchema(data.studio_schema || [])
+      setSettingsSchema(data.settings_schema || [])
+      setExecutionPolicyOptions(data.execution_policy_options || [])
+      setBrowserEngineOptions(data.browser_engine_options || [])
+      setBrowserLaunchModeOptions(data.browser_launch_mode_options || [])
       if (!data.authorized) {
         setAuthorized(false)
         setLoaded(true)
@@ -395,12 +408,46 @@ export default function App() {
       if (pendingThinking) {
         const delta = pendingThinking
         pendingThinking = ''
+        const bufferedNote = liveTextRef.current.trim()
+        if (bufferedNote) {
+          liveTextRef.current = ''
+          setLiveText('')
+        }
         setLiveThinking((t) => t + delta)
+        setLiveTimeline((prev) => {
+          const next = [...prev]
+          if (bufferedNote) {
+            next.push({
+              id: `live-note-${Date.now()}-${next.length}`,
+              kind: 'note',
+              text: bufferedNote,
+            })
+          }
+          const last = next[next.length - 1]
+          if (last && last.kind === 'thinking') {
+            next[next.length - 1] = { ...last, text: last.text + delta, active: true }
+          } else {
+            next.push({
+              id: `live-think-${Date.now()}-${next.length}`,
+              kind: 'thinking',
+              text: delta,
+              active: true,
+            })
+          }
+          return next
+        })
       }
       if (pendingText) {
         const delta = pendingText
         pendingText = ''
         setLiveText((t) => t + delta)
+        setLiveTimeline((prev) => {
+          const last = prev[prev.length - 1]
+          if (!last || last.kind !== 'thinking' || !last.active) return prev
+          const next = [...prev]
+          next[next.length - 1] = { ...last, active: false }
+          return next
+        })
       }
       const jobKeys = Object.keys(pendingJobChunks)
       if (jobKeys.length > 0) {
@@ -491,6 +538,18 @@ export default function App() {
       tool_call_started: (ev, sid) => {
         if (!sid || ev.session_id !== sid) return
         flushStreamBuffers()
+        const bufferedNote = liveTextRef.current.trim()
+        if (bufferedNote) {
+          liveTextRef.current = ''
+          setLiveText('')
+        }
+        const startedTool = {
+          id: ev.call_id,
+          name: ev.tool_name,
+          args_preview: ev.args_preview,
+          status: 'running' as const,
+          content: '',
+        }
         setLiveTools((prev) => [
           ...prev,
           {
@@ -500,6 +559,29 @@ export default function App() {
             status: 'running',
           },
         ])
+        setLiveTimeline((prev) => {
+          const next = prev.map((entry) =>
+            entry.kind === 'thinking' && entry.active ? { ...entry, active: false } : entry,
+          )
+          if (bufferedNote) {
+            next.push({
+              id: `live-note-${Date.now()}-${next.length}`,
+              kind: 'note',
+              text: bufferedNote,
+            })
+          }
+          const last = next[next.length - 1]
+          if (last && last.kind === 'tools') {
+            next[next.length - 1] = { ...last, tools: [...last.tools, startedTool] }
+          } else {
+            next.push({
+              id: `live-tools-${ev.call_id}`,
+              kind: 'tools',
+              tools: [startedTool],
+            })
+          }
+          return next
+        })
       },
       tool_call_finished: (ev, sid) => {
         if (!sid || ev.session_id !== sid) return
@@ -514,6 +596,26 @@ export default function App() {
                   output_preview: ev.output_preview,
                 }
               : t,
+          ),
+        )
+        setLiveTimeline((prev) =>
+          prev.map((entry) =>
+            entry.kind === 'tools'
+              ? {
+                  ...entry,
+                  tools: entry.tools.map((t) =>
+                    t.id === ev.call_id
+                      ? {
+                          ...t,
+                          status: ev.is_error ? 'error' : 'ok',
+                          duration_ms: ev.duration_ms,
+                          diff: ev.diff,
+                          content: ev.output_preview || '',
+                        }
+                      : t,
+                  ),
+                }
+              : entry,
           ),
         )
       },
@@ -849,6 +951,7 @@ export default function App() {
         setLiveThinking('')
         setLiveText('')
         setLiveTools([])
+        setLiveTimeline([])
         setLiveOrchestrator(null)
       }
       const payload: any = {
@@ -1034,8 +1137,8 @@ export default function App() {
     <ZenkoIconProvider value={ui.icons}>
     <ZenkoTooltipProvider surface={ui.surface}>
     <div className="zenko-canvas flex h-full w-full overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
-      {/* Left Minimal Session Sidebar — hides automatically in full-page Component Studio */}
-      {activeView !== 'appearance' && (
+      {/* Left Minimal Session Sidebar — hides automatically in full-screen Studios */}
+      {activeView !== 'appearance' && activeView !== 'setup' && (
         <Sidebar
           open={sidebarOpen}
           onToggle={() => setSidebarOpen((o) => !o)}
@@ -1190,6 +1293,7 @@ export default function App() {
               liveThinking={liveThinking}
               liveText={liveText}
               liveTools={liveTools}
+              liveTimeline={liveTimeline}
               isRunning={isRunning}
               turnStartedAt={turnStartedAt}
               liveTurnError={liveTurnError}
@@ -1601,6 +1705,11 @@ export default function App() {
         )}
         {activeView === 'setup' && (
           <SetupView
+            ui={ui}
+            settingsSchema={settingsSchema}
+            executionPolicyOptions={executionPolicyOptions}
+            browserEngineOptions={browserEngineOptions}
+            browserLaunchModeOptions={browserLaunchModeOptions}
             config={config}
             providers={providers}
             configuredProviders={configuredProviders}
@@ -1620,6 +1729,14 @@ export default function App() {
               setStudioJumpTarget({ categoryId: 'chat_input', subId: 'concise_button' })
               setActiveView('appearance')
             }}
+            onOpenAppearance={(target) => {
+              if (target) setStudioJumpTarget(target)
+              setActiveView('appearance')
+            }}
+            onBackToChat={() => setActiveView('chat')}
+            onToggleMode={() =>
+              selectPreset(ui.preset_id || 'zenko_vermilion', ui.mode === 'light' ? 'dark' : 'light')
+            }
             hasTelegram={hasTelegram}
             webSearchProviders={webSearchProviders}
             hasBraveSearchKey={hasBraveSearchKey}
@@ -1644,8 +1761,8 @@ export default function App() {
         </Suspense>
       </main>
 
-      {/* Signature Floating Right Vertical Icon Dock — hidden inside full-page Theme Studio */}
-      {activeView !== 'appearance' && (
+      {/* Signature Floating Right Vertical Icon Dock — hidden inside full-screen Studios */}
+      {activeView !== 'appearance' && activeView !== 'setup' && (
         <FloatingDock
           activeView={activeView}
           onSelectView={setActiveView}
@@ -1670,7 +1787,7 @@ export default function App() {
       )}
 
       {/* Compact Draggable, Hideable Live Terminal & Background Tasks Monitor */}
-      {activeView !== 'appearance' && (
+      {activeView !== 'appearance' && activeView !== 'setup' && (
         <FloatingActivityMonitor
           open={monitorOpen}
           onClose={() => setMonitorOpen(false)}

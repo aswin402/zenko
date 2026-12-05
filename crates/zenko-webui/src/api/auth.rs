@@ -211,7 +211,7 @@ pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) ->
     let snap = state.runtime.snapshots.load_snapshot().ok();
     let log_counts = state.runtime.store.log_category_counts().unwrap_or_default();
 
-    Json(json!({
+    let mut payload = json!({
         "authorized": true,
         "config": cfg,
         "telemetry": telemetry,
@@ -250,8 +250,14 @@ pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) ->
         "jobs": state.runtime.jobs.list_jobs(None, None, JOB_DEFAULT_LIST_LIMIT).unwrap_or_default(),
         "subagent_roles": SUBAGENT_ROLE_REGISTRY,
         "subagents": state.runtime.store.list_subagents(None, SUBAGENT_LIST_DEFAULT_LIMIT).unwrap_or_default(),
-    }))
-    .into_response()
+    });
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("settings_schema".into(), json!(SETTINGS_STUDIO_SCHEMA));
+        obj.insert("execution_policy_options".into(), json!(EXECUTION_POLICY_OPTIONS));
+        obj.insert("browser_engine_options".into(), json!(BROWSER_ENGINE_OPTIONS));
+        obj.insert("browser_launch_mode_options".into(), json!(BROWSER_LAUNCH_MODE_OPTIONS));
+    }
+    Json(payload).into_response()
 }
 
 pub async fn api_events_sse(State(state): State<WebState>) -> Response {

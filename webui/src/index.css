@@ -278,6 +278,85 @@ html, body, #root {
     border-color: color-mix(in srgb, var(--accent) 26%, var(--border));
   }
 
+  /* Global Border Contrast Weight */
+  [data-border-contrast="subtle"] {
+    --border-strong: color-mix(in srgb, var(--fg) 10%, var(--border));
+  }
+  [data-border-contrast="subtle"] .z-surface-card,
+  [data-border-contrast="subtle"] .z-card-item {
+    border-color: color-mix(in srgb, var(--border) 62%, transparent);
+  }
+  [data-border-contrast="strong"] {
+    --border-strong: color-mix(in srgb, var(--fg) 28%, var(--border));
+  }
+  [data-border-contrast="strong"] .z-surface-card,
+  [data-border-contrast="strong"] .z-card-item {
+    border-color: var(--border-strong);
+  }
+
+  /* Independent Component Card Border Overrides (strictly 60/30/10 theme tokens) */
+  [data-card-border="hairline"] .z-surface-card,
+  [data-card-border="hairline"] .z-card-item,
+  [data-card-border="hairline"] .zenko-mb-card {
+    border: 1px solid var(--border);
+  }
+  [data-card-border="crisp"] .z-surface-card,
+  [data-card-border="crisp"] .z-card-item,
+  [data-card-border="crisp"] .zenko-mb-card {
+    border: 1px solid var(--border-strong);
+  }
+  [data-card-border="accent_top"] .z-surface-card,
+  [data-card-border="accent_top"] .z-card-item,
+  [data-card-border="accent_top"] .zenko-mb-card {
+    border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+    border-top: 2px solid color-mix(in srgb, var(--accent) 68%, var(--border));
+  }
+  [data-card-border="accent_left"] .z-surface-card,
+  [data-card-border="accent_left"] .z-card-item,
+  [data-card-border="accent_left"] .zenko-mb-card {
+    border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+    border-left: 2.5px solid var(--accent);
+  }
+  [data-card-border="dashed"] .z-surface-card,
+  [data-card-border="dashed"] .z-card-item,
+  [data-card-border="dashed"] .zenko-mb-card {
+    border: 1px dashed var(--border-strong);
+  }
+  [data-card-border="none"] .z-surface-card,
+  [data-card-border="none"] .z-card-item,
+  [data-card-border="none"] .zenko-mb-card {
+    border-color: transparent;
+  }
+
+  /* Independent Component Card Background Fill Overrides */
+  [data-card-bg="card"] .z-surface-card,
+  [data-card-bg="card"] .z-card-item,
+  [data-card-bg="card"] .zenko-mb-card {
+    background: var(--card);
+  }
+  [data-card-bg="surface"] .z-surface-card,
+  [data-card-bg="surface"] .z-card-item,
+  [data-card-bg="surface"] .zenko-mb-card {
+    background: var(--surface);
+  }
+  [data-card-bg="elevated"] .z-surface-card,
+  [data-card-bg="elevated"] .z-card-item,
+  [data-card-bg="elevated"] .zenko-mb-card {
+    background: color-mix(in srgb, var(--fg) 3.5%, var(--card));
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
+  }
+  [data-card-bg="tinted"] .z-surface-card,
+  [data-card-bg="tinted"] .z-card-item,
+  [data-card-bg="tinted"] .zenko-mb-card {
+    background: color-mix(in srgb, var(--accent) 4.5%, var(--surface));
+  }
+  [data-card-bg="transparent"] .z-surface-card,
+  [data-card-bg="transparent"] .z-card-item,
+  [data-card-bg="transparent"] .zenko-mb-card {
+    background: transparent;
+    box-shadow: none;
+  }
+
   /* Assistant-UI Element Chrome Modes (borderless / minimal / bordered) — strictly global 60/30/10 */
   [data-element-chrome="borderless"] .zenko-aui-paper {
     border-color: transparent !important;

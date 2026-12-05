@@ -52,6 +52,10 @@ import { Sidebar } from '@/components/chat/Sidebar'
 import { ZenkoBrowserLivePreview } from '@/components/views/BrowserOverlayStudio'
 import { MODEL_BADGE_CLASS, MarkdownProse, USER_BUBBLE_CLASS } from '@/components/chat/ChatStream'
 import {
+  AgentExecutionChain,
+  type ExecutionTimelineEntry,
+} from '@/components/chat/AgentExecutionChain'
+import {
   ActivityDisplay,
   ApprovalElement,
   AssistantMessageFooter,
@@ -220,6 +224,97 @@ const PREVIEW_APPROVAL = {
   risk: 'moderate' as const,
   status: 'pending',
   created_at: new Date().toISOString(),
+}
+
+const PREVIEW_EXECUTION_TIMELINE: ExecutionTimelineEntry[] = [
+  {
+    id: 'pv-think-1',
+    kind: 'thinking',
+    durationMs: 2400,
+    text: 'The user wants to verify the workspace build and play their playlist pattern. First I will read the saved host pattern and inspect crate tests.',
+  },
+  {
+    id: 'pv-tools-1',
+    kind: 'tools',
+    tools: [PREVIEW_READ_TOOL],
+  },
+  {
+    id: 'pv-note-1',
+    kind: 'note',
+    text: 'Found the saved configuration — running the workspace test suite and applying the schema update next.',
+  },
+  {
+    id: 'pv-think-2',
+    kind: 'thinking',
+    durationMs: 1600,
+    text: 'Read succeeded cleanly. Now running cargo test and patching ui.rs with zero hardcoding.',
+  },
+  {
+    id: 'pv-tools-2',
+    kind: 'tools',
+    tools: [PREVIEW_SHELL_TOOL, PREVIEW_DIFF_TOOL],
+  },
+]
+
+function ExecutionChainPreview({ ui }: { ui: UiCustomization }) {
+  const [open, setOpen] = useState(true)
+  const [simLive, setSimLive] = useState(false)
+  const chatSlot = ui.components.chat_page
+  const mode = chatSlot.execution_flow_mode || 'interleaved_chain'
+  const card = chatSlot.chain_card_style || 'subtle_surface'
+  const border = chatSlot.chain_border_style || 'hairline'
+  const bg = chatSlot.chain_bg_fill || 'surface_tint'
+  const connector = chatSlot.chain_connector_style || 'solid_rail'
+
+  return (
+    <div className="flex w-full max-w-[640px] flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
+        <span className="truncate">
+          {mode} · {card} · {border} · {bg} · {connector}
+        </span>
+        <button
+          type="button"
+          onClick={() => setSimLive((v) => !v)}
+          className={cn(
+            'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors',
+            simLive
+              ? 'border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
+              : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
+          )}
+        >
+          <span
+            className="h-1.5 w-1.5 rounded-full"
+            style={{ backgroundColor: simLive ? 'var(--accent)' : 'var(--muted)' }}
+          />
+          {simLive ? 'Live Streaming' : 'Completed (Click for Live)'}
+        </button>
+      </div>
+      <AgentExecutionChain
+        timeline={PREVIEW_EXECUTION_TIMELINE}
+        isLive={simLive}
+        isRunning={simLive}
+        liveStatusText="Running cargo test --workspace..."
+        elapsedLabel="4s"
+        summaryText="Completed 6 steps"
+        thoughtDurationLabel="4s"
+        thoughtDurationSeconds={4}
+        aggregatedThinking={PREVIEW_EXECUTION_TIMELINE.filter((e) => e.kind === 'thinking')
+          .map((e) => e.text)
+          .join('\n\n')}
+        aggregatedTools={[PREVIEW_READ_TOOL, PREVIEW_SHELL_TOOL, PREVIEW_DIFF_TOOL]}
+        activityItems={[
+          { id: 'a1', type: 'trace', kind: 'thinking', label: 'Thought for 4s', detail: 'Checking crate layout and test matrix' },
+          { id: 'a2', type: 'tool', action: 'read', target: 'crates/zenko-core/src/studio_schema.rs · 8ms' },
+          { id: 'a3', type: 'tool', action: 'run', target: 'cargo test --workspace · ok · 412ms' },
+          { id: 'a4', type: 'tool', action: 'edit', target: 'crates/zenko-core/src/ui.rs', additions: 2, deletions: 0 },
+        ]}
+        chatSlot={chatSlot}
+        showThinking={ui.widgets.show_thinking}
+        open={open}
+        onOpenChange={setOpen}
+      />
+    </div>
+  )
 }
 
 function renderUserBubblePreview(
@@ -1203,6 +1298,8 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       </div>
     ),
 
+    execution_chain: () => <ExecutionChainPreview ui={ui} />,
+
     loading_state: () => (
       <div className="flex w-full max-w-[520px] flex-col items-center gap-4">
         <div className="flex w-full items-center justify-center rounded-xl border border-[var(--border)]/75 bg-[var(--surface)]/70 px-5 py-6">
@@ -1956,23 +2053,27 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     ),
 
     card_surfaces: () => (
-      <div className="flex w-full max-w-[580px] flex-col gap-3.5">
-        <div className="z-surface-card flex items-center justify-between text-[13px]">
-          <div>
+      <div className="flex w-full max-w-[600px] flex-col gap-3.5">
+        <div className="z-surface-card flex flex-wrap items-center justify-between gap-2 text-[13px]">
+          <div className="min-w-0">
             <div className="font-medium text-[var(--fg)]">Primary Surface Container</div>
             <div className="mt-0.5 text-[11.5px] text-[var(--muted)]">
-              Applied across Dashboard charts, Memory, Settings, and Workspace panels.
+              Applied across Dashboard charts, Memory, Settings Studio, and Workspace panels.
             </div>
           </div>
-          <span className="font-mono text-[11px] text-[var(--muted)]">
-            {ui.surface.card_style} · {ui.surface.radius_px}px
+          <span className="font-mono text-[10.5px] text-[var(--muted)]">
+            {ui.surface.card_style} · border:{ui.surface.card_border_style || 'inherit'} · bg:
+            {ui.surface.card_bg_style || 'inherit'}
           </span>
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="z-card-item p-3 text-[12px]">
             <div className="font-semibold text-[var(--fg)]">Option Card Item</div>
             <div className="mt-0.5 text-[11px] text-[var(--muted)]">
-              Studio tiles, KPI cells &amp; vault stats
+              Border contrast:{' '}
+              <span className="font-mono text-[var(--accent)]">
+                {ui.surface.border_contrast || 'normal'}
+              </span>
             </div>
           </div>
           <div className="z-card-item p-3 text-[12px]">

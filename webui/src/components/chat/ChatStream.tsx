@@ -8,7 +8,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Clock,
   Copy,
   Edit3,
   FolderSearch,
@@ -49,7 +48,6 @@ import { cn } from '@/lib/utils'
 import type { AgentActivityItem } from '@/components/agents/agent-activity'
 import { MessageScroller } from '@/components/agents/message-scroller'
 import { StreamingResponse } from '@/components/agents/streaming-response'
-import { Stretchtext } from '@/components/aimran/stretchtext'
 import {
   Alert as EaseAlert,
   AlertDescription as EaseAlertDescription,
@@ -62,7 +60,6 @@ import {
   LineHoverLink,
   type LineHoverVariant,
 } from '@/components/vengeanceui/line-hover-link'
-import { AgentDisclosure } from '@/components/beui/AgentDisclosure'
 import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
 import {
   Alert,
@@ -72,7 +69,6 @@ import {
   AlertIcon,
   AlertTitle,
 } from '@/components/motion/alert'
-import type { LoaderVariant } from '@/components/motion/loader'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { CheckpointMenuButton } from '@/components/chat/Phase6Bar'
 import { SkillCrudMenuButton } from '@/components/chat/SkillCrudMenuButton'
@@ -85,27 +81,25 @@ import { InteriorTaskSteps } from '@/components/interior/task-steps'
 import { DissolveTaskList } from '@/components/dissolve/task-check'
 import {
   KobraPlanCard,
-  KobraReasoningSteps,
   KobraStreamingText,
   KobraTaskList,
 } from '@/components/kobra'
+import { TransitionsStreamingText } from '@/components/transitions/TransitionsPack'
 import {
-  TransitionsReasoningStream,
-  TransitionsStreamingText,
-} from '@/components/transitions/TransitionsPack'
-import {
-  ActivityDisplay,
   ApprovalElement,
   AssistantMessageFooter,
   CitationsDisplay,
   ErrorStateDisplay,
-  LoadingStatusBar,
   MarkdownCodeBlock,
   MarkdownDataTable,
   SkillAndMemoryBadges,
   StoppedRunDisplay,
   type NormalizedToolStep,
 } from '@/components/chat/ChatElements'
+import {
+  AgentExecutionChain,
+  type ExecutionTimelineEntry,
+} from '@/components/chat/AgentExecutionChain'
 
 export const CHAT_WIDTH_CLASS: Record<ComponentSlots['chat_page']['content_width'], string> = {
   narrow: 'max-w-[680px]',
@@ -197,6 +191,8 @@ interface AssistantGroup {
   thinkingMs: number
   thinking: string
   text: string
+  finalText: string
+  timeline: ExecutionTimelineEntry[]
   tools: {
     call_id?: string
     name: string
@@ -435,11 +431,28 @@ function countDiffDelta(diff?: string | null): { additions?: number; deletions?:
 function groupEvents(events: SessionEvent[]): RenderBlock[] {
   const blocks: RenderBlock[] = []
   let current: AssistantGroup | null = null
+  let pendingFinal: { id: string; text: string } | null = null
   const toolArgsById = new Map<string, string>()
   const toolRawArgsById = new Map<string, unknown>()
 
+  const promotePendingToNote = (grp: AssistantGroup) => {
+    if (!pendingFinal) return
+    if (pendingFinal.text.trim()) {
+      grp.timeline.push({
+        id: `${pendingFinal.id}-note`,
+        kind: 'note',
+        text: pendingFinal.text,
+      })
+    }
+    pendingFinal = null
+  }
+
   const flush = () => {
     if (current) {
+      if (pendingFinal) {
+        current.finalText = pendingFinal.text
+        pendingFinal = null
+      }
       blocks.push({ kind: 'assistant', group: current })
       current = null
     }
@@ -456,6 +469,8 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
         thinkingMs: 0,
         thinking: '',
         text: '',
+        finalText: '',
+        timeline: [],
         tools: [],
         plan: null,
         brainstorms: [],
@@ -497,8 +512,8 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
       blocks.push({ kind: 'user', event: ev })
     } else if (ev.role === 'assistant') {
       const model = ev.content_json?.model || 'openrouter'
-      const thinking = ev.content_json?.thinking || ''
-      const text = ev.content_json?.text || ''
+      const thinking = String(ev.content_json?.thinking || '')
+      const text = String(ev.content_json?.text || '')
       const durationMs = Number(ev.content_json?.duration_ms || 0)
       const thinkingMs = Number(ev.content_json?.thinking_ms || 0)
       const rawCalls = Array.isArray(ev.content_json?.tool_calls) ? ev.content_json.tool_calls : []
@@ -508,40 +523,45 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
           toolRawArgsById.set(tc.id, tc.arguments)
         }
       }
-      if (!current) {
-        current = {
-          key: ev.id,
-          model,
-          startedAt: ev.created_at,
-          timestamp: ev.created_at,
-          durationMs,
-          thinkingMs,
-          thinking,
-          text,
-          tools: [],
-          plan: null,
-          brainstorms: [],
-          decisions: [],
-          skillCruds: [],
-          tokens: ev.tokens_in + ev.tokens_out,
-          cache_read: ev.cache_read_tokens,
-          cost_usd: ev.cost_usd,
+      const grp = ensureCurrent(ev, model)
+      // Any previously buffered text before another assistant iteration is interim commentary.
+      promotePendingToNote(grp)
+
+      if (model) grp.model = model
+      if (thinking) grp.thinking = grp.thinking ? `${grp.thinking}\n\n${thinking}` : thinking
+      if (text) grp.text = grp.text ? `${grp.text}\n\n${text}` : text
+      grp.durationMs += durationMs
+      grp.thinkingMs += thinkingMs
+      grp.tokens += ev.tokens_in + ev.tokens_out
+      grp.cache_read += ev.cache_read_tokens
+      grp.cost_usd += ev.cost_usd
+      grp.timestamp = ev.created_at
+
+      if (thinking.trim()) {
+        grp.timeline.push({
+          id: `${ev.id}-think`,
+          kind: 'thinking',
+          text: thinking,
+          durationMs: thinkingMs > 0 ? thinkingMs : undefined,
+        })
+      }
+      if (text.trim()) {
+        if (rawCalls.length > 0) {
+          grp.timeline.push({
+            id: `${ev.id}-note`,
+            kind: 'note',
+            text,
+          })
+        } else {
+          pendingFinal = { id: ev.id, text }
         }
-      } else {
-        if (model) current.model = model
-        if (thinking) current.thinking = current.thinking ? `${current.thinking}\n\n${thinking}` : thinking
-        if (text) current.text = current.text ? `${current.text}\n\n${text}` : text
-        current.durationMs += durationMs
-        current.thinkingMs += thinkingMs
-        current.tokens += ev.tokens_in + ev.tokens_out
-        current.cache_read += ev.cache_read_tokens
-        current.cost_usd += ev.cost_usd
-        current.timestamp = ev.created_at
       }
     } else if (ev.role === 'tool') {
       const grp = ensureCurrent(ev)
+      promotePendingToNote(grp)
       const callId = typeof ev.content_json?.tool_call_id === 'string' ? ev.content_json.tool_call_id : undefined
-      grp.tools.push({
+      const toolIdx = grp.tools.length
+      const toolRecord = {
         call_id: callId,
         name: ev.content_json?.tool_name || 'tool',
         args_preview: callId ? toolArgsById.get(callId) : undefined,
@@ -550,7 +570,27 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
         duration_ms: Number(ev.content_json?.duration_ms || 0),
         diff: ev.content_json?.diff || null,
         content: String(ev.content_json?.content || ''),
-      })
+      }
+      grp.tools.push(toolRecord)
+      const normalizedTool: NormalizedToolStep = {
+        id: callId || `${grp.key}-tool-${toolIdx}`,
+        name: toolRecord.name,
+        args_preview: toolRecord.args_preview,
+        status: toolRecord.is_error ? 'error' : 'ok',
+        duration_ms: toolRecord.duration_ms,
+        diff: toolRecord.diff,
+        content: toolRecord.content,
+      }
+      const lastEntry = grp.timeline[grp.timeline.length - 1]
+      if (lastEntry && lastEntry.kind === 'tools') {
+        lastEntry.tools.push(normalizedTool)
+      } else {
+        grp.timeline.push({
+          id: `${ev.id}-tools`,
+          kind: 'tools',
+          tools: [normalizedTool],
+        })
+      }
       grp.timestamp = ev.created_at
     }
   }
@@ -735,15 +775,30 @@ const AssistantTurnView = memo(function AssistantTurnView({
         : undefined,
     [onRegenerate, promptForRegen, parentForRegen],
   )
-  const [stepsOpen, setStepsOpen] = useState(false)
+  const [stepsOpen, setStepsOpen] = useState(() => Boolean(ui.components.chat_page.chain_default_open))
   const hasThinking = Boolean(ui.widgets.show_thinking && group.thinking)
   const hasInlinePlan = Boolean(group.plan) || fallbackTasks.length > 0
+  const hasNotesInTimeline =
+    ui.components.chat_page.show_intermediate_notes !== false &&
+    ui.components.chat_page.execution_flow_mode !== 'grouped_legacy' &&
+    group.timeline.some((e) => e.kind === 'note')
+  const thoughtStepCount =
+    group.timeline.filter((e) => e.kind === 'thinking').length || (hasThinking ? 1 : 0)
+  const noteStepCount = hasNotesInTimeline
+    ? group.timeline.filter((e) => e.kind === 'note').length
+    : 0
   const stepCount =
     group.tools.length +
-    (hasThinking ? 1 : 0) +
+    (hasThinking ? thoughtStepCount : 0) +
+    noteStepCount +
     (hasInlinePlan ? 1 : 0) +
     group.brainstorms.length +
     group.decisions.length
+  const displayResponseText =
+    ui.components.chat_page.execution_flow_mode === 'grouped_legacy' ||
+    ui.components.chat_page.show_intermediate_notes === false
+      ? group.text
+      : group.finalText || (hasNotesInTimeline ? '' : group.text)
   const thoughtMs = useMemo(() => computeGroupThoughtMs(group), [group])
   const thoughtSeconds = thoughtMs > 0 ? Math.max(1, Math.round(thoughtMs / 1000)) : 0
   const thoughtLabel = thoughtMs > 0 ? formatDurationSeconds(thoughtMs) : ''
@@ -962,206 +1017,76 @@ const AssistantTurnView = memo(function AssistantTurnView({
           />
         )}
 
-        {/* Auto-Collapsed Completed Steps: Thought for Xs + Agent Activity + Smart Tool Elements */}
+        {/* Unified Hierarchical Agent Execution Chain (Interleaved | TUI Stream | Step Cards | Compact Rail | Classic) */}
         {stepCount > 0 && chatSlot.thinking_style !== 'hidden' && (
-          <div className="mb-3 flex flex-col gap-2">
-            {chatSlot.thinking_style === 'aimran_stretchtext' ? (
-              <div className="rounded-[var(--radius)] border border-[var(--border)]/75 bg-[var(--surface)]/65 px-3.5 py-2.5">
-                <Stretchtext
-                  size={13}
-                  kicker={completedSummaryText}
-                  mainColor="var(--accent)"
-                  secondaryColor="color-mix(in srgb, var(--accent) 30%, var(--surface))"
-                  toggleLabel="Expand all"
-                  collapseLabel="Collapse"
-                  segments={[
-                    { kind: 'text', text: 'Zenko completed ' },
-                    ...(hasThinking
-                      ? [
-                          {
-                            kind: 'expand' as const,
-                            id: 'reasoning',
-                            trigger: thoughtLabel ? `reasoning (${thoughtLabel})` : 'reasoning',
-                            detail: ` — ${group.thinking.slice(0, 360)}`,
-                          },
-                          ...(group.tools.length > 0
-                            ? [{ kind: 'text' as const, text: ' and ' }]
-                            : []),
-                        ]
-                      : []),
-                    ...(group.tools.length > 0
-                      ? [
-                          {
-                            kind: 'expand' as const,
-                            id: 'tools',
-                            trigger: `${group.tools.length} ${group.tools.length === 1 ? 'tool call' : 'tool calls'}`,
-                            detail: ` (${group.tools.map((t) => `${t.name} ${t.duration_ms}ms`).join(', ')})`,
-                          },
-                        ]
-                      : []),
-                    { kind: 'text', text: '.' },
-                  ]}
+          <AgentExecutionChain
+            timeline={group.timeline}
+            isLive={false}
+            isRunning={false}
+            summaryText={completedSummaryText}
+            thoughtDurationLabel={thoughtLabel || undefined}
+            thoughtDurationSeconds={thoughtSeconds}
+            aggregatedThinking={group.thinking}
+            aggregatedTools={normalizedTools}
+            activityItems={activityItems}
+            chatSlot={chatSlot}
+            showThinking={ui.widgets.show_thinking}
+            open={stepsOpen}
+            onOpenChange={setStepsOpen}
+            headerBadges={
+              effectiveBadgePlacement === 'steps_row' ? (
+                <SkillAndMemoryBadges
+                  inline
+                  style={skillBadgeStyle}
+                  chips={badgeChips}
+                  skills={usedSkills}
+                  badges={vaultBadges}
+                  onToggleSteps={() => setStepsOpen((v) => !v)}
                 />
-              </div>
-            ) : chatSlot.thinking_style === 'kobra_reasoning' &&
-              hasThinking &&
-              group.tools.length === 0 &&
-              !hasInlinePlan &&
-              group.brainstorms.length === 0 &&
-              group.decisions.length === 0 ? (
-              <KobraReasoningSteps
-                thinking={group.thinking}
-                durationLabel={thoughtLabel || undefined}
-                defaultOpen={false}
-              />
-            ) : chatSlot.thinking_style === 'transitions_reasoning' &&
-              hasThinking &&
-              group.tools.length === 0 &&
-              !hasInlinePlan &&
-              group.brainstorms.length === 0 &&
-              group.decisions.length === 0 ? (
-              <TransitionsReasoningStream text={group.thinking} height={96} />
-            ) : chatSlot.thinking_style === 'inline_quote' &&
-              hasThinking &&
-              group.tools.length === 0 &&
-              !hasInlinePlan &&
-              group.brainstorms.length === 0 &&
-              group.decisions.length === 0 ? (
-              <div className="border-l-2 border-[var(--accent)]/45 pl-3 font-mono text-[11.5px] whitespace-pre-wrap text-[var(--muted)]">
-                {group.thinking}
-              </div>
-            ) : (
-              <>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    aria-expanded={stepsOpen}
-                    onClick={() => setStepsOpen((v) => !v)}
-                    className={cn(
-                      'group/steps inline-flex w-fit cursor-pointer items-center gap-2 rounded-lg text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
-                      chatSlot.thinking_style === 'minimal_bar'
-                        ? 'rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 font-mono text-[11px]'
-                        : 'py-0.5',
-                    )}
-                  >
-                    <Clock size={12.5} className="shrink-0 opacity-75" />
-                    <span className="font-medium tabular-nums">{completedSummaryText}</span>
-                    <span className="font-mono text-[10.5px] text-[var(--muted)]/65 transition-colors group-hover/steps:text-[var(--accent)]">
-                      {stepsOpen ? 'Hide' : 'Show'}
-                    </span>
-                    <ChevronDown
-                      size={13.5}
-                      className={cn('transition-transform duration-200', stepsOpen && 'rotate-180')}
-                    />
-                  </button>
-                  {effectiveBadgePlacement === 'steps_row' && (
-                    <SkillAndMemoryBadges
-                      inline
-                      style={skillBadgeStyle}
-                      chips={badgeChips}
-                      skills={usedSkills}
-                      badges={vaultBadges}
-                      onToggleSteps={() => setStepsOpen((v) => !v)}
+              ) : undefined
+            }
+            extraSections={
+              hasInlinePlan || group.brainstorms.length > 0 || group.decisions.length > 0 ? (
+                <div className="flex flex-col gap-2.5">
+                  {hasInlinePlan && (
+                    <InlinePlanActivity
+                      plan={group.plan ?? null}
+                      tasks={fallbackTasks}
+                      taskListStyle={chatSlot.task_list_style}
                     />
                   )}
-                </div>
-
-                <AgentDisclosure open={stepsOpen}>
-                  <div className="mt-1 flex flex-col gap-3 border-l border-[var(--border)] pl-3.5">
-                    {/* 1. Thought duration + full reasoning (borderless inside activity rail) */}
-                    {hasThinking &&
-                      (chatSlot.thinking_style === 'kobra_reasoning' ? (
-                        <KobraReasoningSteps
-                          thinking={group.thinking}
-                          durationLabel={thoughtLabel || undefined}
-                          defaultOpen={true}
-                        />
-                      ) : chatSlot.thinking_style === 'transitions_reasoning' ? (
-                        <TransitionsReasoningStream text={group.thinking} height={96} />
-                      ) : (
-                        <div className="flex flex-col gap-1">
-                          <div className="flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
-                            <BrainIcon size={12} style={{ color: 'var(--accent)' }} />
-                            <span>{thoughtLabel ? `Thought for ${thoughtLabel}` : 'Reasoning'}</span>
-                          </div>
-                          <CompactScrollArea autoHeight viewportClassName="max-h-56 pr-3">
-                            <div className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]">
-                              {group.thinking}
-                            </div>
-                          </CompactScrollArea>
-                        </div>
+                  {group.brainstorms.map((spec) => (
+                    <InlineBrainstormActivity key={spec.id} spec={spec} />
+                  ))}
+                  {group.decisions.length > 0 && (
+                    <div className="flex flex-col gap-2">
+                      <span className="font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
+                        User Input ({group.decisions.length})
+                      </span>
+                      {group.decisions.map((dec, idx) => (
+                        <AskUserReceipt key={`${group.key}-dec-${idx}`} decision={dec} />
                       ))}
-
-                    {/* 2. Plan & Todos inside Agent Activity (borderless, zero detached card) */}
-                    {hasInlinePlan && (
-                      <InlinePlanActivity
-                        plan={group.plan ?? null}
-                        tasks={fallbackTasks}
-                        taskListStyle={chatSlot.task_list_style}
-                      />
-                    )}
-
-                    {/* 3. Brainstorm Specs inside Agent Activity (borderless) */}
-                    {group.brainstorms.map((spec) => (
-                      <InlineBrainstormActivity key={spec.id} spec={spec} />
-                    ))}
-
-                    {/* 4. Resolved User Input Receipts inside Agent Activity (borderless) */}
-                    {group.decisions.length > 0 && (
-                      <div className="flex flex-col gap-2">
-                        <span className="font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
-                          User Input ({group.decisions.length})
-                        </span>
-                        {group.decisions.map((dec, idx) => (
-                          <AskUserReceipt key={`${group.key}-dec-${idx}`} decision={dec} />
-                        ))}
-                      </div>
-                    )}
-
-                    {/* 5. Unified Agent Activity & Tool Execution (zero duplicate tool lists) */}
-                    {chatSlot.activity_style !== 'hidden' &&
-                      (activityItems.length > 0 || normalizedTools.length > 0) && (
-                        <div className="flex flex-col gap-1.5">
-                          <span className="font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
-                            Agent Activity
-                            {normalizedTools.length > 0 ? ` (${normalizedTools.length})` : ''}
-                          </span>
-                          <ActivityDisplay
-                            style={chatSlot.activity_style}
-                            items={activityItems}
-                            tools={normalizedTools}
-                            status="complete"
-                            statusLabel={completedSummaryText}
-                            durationSeconds={thoughtSeconds}
-                            durationLabel={thoughtLabel || undefined}
-                            defaultOpen={true}
-                            diffStyle={chatSlot.diff_style}
-                            shellStyle={chatSlot.shell_style}
-                            fileTreeStyle={chatSlot.file_tree_style}
-                            webSearchStyle={chatSlot.web_search_style}
-                            onRetryTool={onRetryTool}
-                          />
-                        </div>
-                      )}
-                  </div>
-                </AgentDisclosure>
-              </>
-            )}
-          </div>
+                    </div>
+                  )}
+                </div>
+              ) : undefined
+            }
+            onRetryTool={onRetryTool}
+          />
         )}
 
         {/* Response Body + Message Actions (Copy + Retry + Citations + tok · cached) */}
-        {group.text &&
+        {displayResponseText &&
           (chatSlot.streaming_style === 'easeui_stream' ? (
             <>
               <EaseStreamingResponse
                 status="complete"
-                copyText={group.text}
+                copyText={displayResponseText}
                 onRetry={handleRegenerate}
                 showFeedback
               >
                 <MarkdownProse
-                  text={group.text}
+                  text={displayResponseText}
                   codeBlockStyle={codeBlockStyle}
                   tableStyle={ui.surface.table_style}
                   linkHoverStyle={ui.surface.link_hover_style}
@@ -1178,7 +1103,7 @@ const AssistantTurnView = memo(function AssistantTurnView({
           ) : chatSlot.streaming_style === 'rareui_stream' ? (
             <>
               <RareStreamingResponse
-                text={group.text}
+                text={displayResponseText}
                 status="done"
                 ink="var(--accent)"
                 actions={true}
@@ -1197,7 +1122,7 @@ const AssistantTurnView = memo(function AssistantTurnView({
             <>
               <StreamingResponse
                 status="complete"
-                copyText={group.text}
+                copyText={displayResponseText}
                 onRetry={handleRegenerate}
                 extraActions={footerExtraActions}
                 sources={
@@ -1210,7 +1135,7 @@ const AssistantTurnView = memo(function AssistantTurnView({
                 footerMeta={tokenMetaNode}
               >
                 <MarkdownProse
-                  text={group.text}
+                  text={displayResponseText}
                   codeBlockStyle={codeBlockStyle}
                   tableStyle={ui.surface.table_style}
                   linkHoverStyle={ui.surface.link_hover_style}
@@ -1227,7 +1152,7 @@ const AssistantTurnView = memo(function AssistantTurnView({
           ) : (
             <>
               <MarkdownProse
-                text={group.text}
+                text={displayResponseText}
                 codeBlockStyle={codeBlockStyle}
                 tableStyle={ui.surface.table_style}
                 linkHoverStyle={ui.surface.link_hover_style}
@@ -1235,7 +1160,7 @@ const AssistantTurnView = memo(function AssistantTurnView({
               <AssistantMessageFooter
                 style={actionsStyle}
                 citationsStyle={chatSlot.citations_style}
-                text={group.text}
+                text={displayResponseText}
                 citations={citations}
                 extraActions={footerExtraActions}
                 tokenMeta={tokenMetaNode}
@@ -1417,6 +1342,7 @@ function LiveAssistantTurn({
   liveThinking,
   liveText,
   liveTools,
+  liveTimeline = [],
   isRunning,
   turnStartedAt,
   activeModel,
@@ -1428,12 +1354,15 @@ function LiveAssistantTurn({
   liveThinking: string
   liveText: string
   liveTools: LiveToolItem[]
+  liveTimeline?: ExecutionTimelineEntry[]
   isRunning: boolean
   turnStartedAt: number | null
   activeModel: string
   ui: UiCustomization
 }) {
-  const [liveOpen, setLiveOpen] = useState(true)
+  const [liveOpen, setLiveOpen] = useState(
+    () => ui.components.chat_page.chain_auto_expand_live !== false,
+  )
   const mountMsRef = useRef<number>(Date.now())
   const [nowMs, setNowMs] = useState<number>(() => Date.now())
 
@@ -1445,7 +1374,6 @@ function LiveAssistantTurn({
   }, [isRunning])
 
   const chatSlot = ui.components.chat_page
-  const loaderVariant = (chatSlot.loader_variant || 'dot-matrix') as LoaderVariant
 
   const effectiveModel = liveOrchestrator?.model || persistedGroup?.model || activeModel
   const shortModel = effectiveModel.includes('/')
@@ -1462,13 +1390,24 @@ function LiveAssistantTurn({
   }, [persistedGroup?.thinking, liveThinking])
 
   const mergedText = useMemo(() => {
-    const a = persistedGroup?.text?.trim() || ''
+    const useFinalOnly =
+      chatSlot.execution_flow_mode !== 'grouped_legacy' &&
+      chatSlot.show_intermediate_notes !== false
+    const a = useFinalOnly
+      ? persistedGroup?.finalText?.trim() || ''
+      : persistedGroup?.text?.trim() || ''
     const b = liveText.trim()
     if (!a) return liveText
-    if (!b) return persistedGroup?.text || ''
-    if (a.endsWith(b)) return persistedGroup?.text || ''
-    return `${persistedGroup?.text}\n\n${liveText}`
-  }, [persistedGroup?.text, liveText])
+    if (!b) return a
+    if (a.endsWith(b)) return a
+    return `${a}\n\n${liveText}`
+  }, [
+    persistedGroup?.finalText,
+    persistedGroup?.text,
+    liveText,
+    chatSlot.execution_flow_mode,
+    chatSlot.show_intermediate_notes,
+  ])
 
   const mergedTools = useMemo<LiveToolItem[]>(() => {
     const out: LiveToolItem[] = []
@@ -1580,7 +1519,98 @@ function LiveAssistantTurn({
     chatSlot.thinking_style === 'hidden'
       ? 'below_header'
       : chatSlot.skill_badge_placement || 'header_inline'
+  const mergedTimeline = useMemo<ExecutionTimelineEntry[]>(() => {
+    const out: ExecutionTimelineEntry[] = []
+    const seenToolIds = new Set<string>()
+    const seenThoughtTexts = new Set<string>()
+    const seenNoteTexts = new Set<string>()
+
+    if (persistedGroup?.timeline) {
+      for (const entry of persistedGroup.timeline) {
+        if (entry.kind === 'tools') {
+          const batch = entry.tools.map((t) => {
+            seenToolIds.add(t.id)
+            return t
+          })
+          if (batch.length > 0) out.push({ ...entry, tools: batch })
+        } else if (entry.kind === 'thinking') {
+          seenThoughtTexts.add(entry.text.trim())
+          out.push(entry)
+        } else if (entry.kind === 'note') {
+          seenNoteTexts.add(entry.text.trim())
+          out.push(entry)
+        }
+      }
+    }
+
+    for (const entry of liveTimeline) {
+      if (entry.kind === 'tools') {
+        const fresh = entry.tools.filter((t) => !seenToolIds.has(t.id))
+        fresh.forEach((t) => seenToolIds.add(t.id))
+        if (fresh.length > 0) {
+          const prev = out[out.length - 1]
+          if (prev && prev.kind === 'tools') {
+            prev.tools = [...prev.tools, ...fresh]
+          } else {
+            out.push({ ...entry, tools: fresh })
+          }
+        }
+      } else if (entry.kind === 'thinking') {
+        const trimmed = entry.text.trim()
+        if (!trimmed || seenThoughtTexts.has(trimmed)) continue
+        out.push(entry)
+      } else if (entry.kind === 'note') {
+        const trimmed = entry.text.trim()
+        if (!trimmed || seenNoteTexts.has(trimmed)) continue
+        out.push(entry)
+      }
+    }
+
+    if (out.length === 0) {
+      if (mergedThinking.trim()) {
+        out.push({
+          id: 'live-think-fallback',
+          kind: 'thinking',
+          text: mergedThinking,
+          active: isRunning && !liveText && !mergedTools.some((t) => t.status === 'running'),
+        })
+      }
+      if (mergedTools.length > 0) {
+        out.push({
+          id: 'live-tools-fallback',
+          kind: 'tools',
+          tools: mergedTools.map((t) => ({
+            id: t.call_id,
+            name: t.tool_name,
+            args_preview: t.args_preview,
+            status: t.status,
+            duration_ms: t.duration_ms,
+            diff: t.diff,
+            content: t.output_preview || '',
+          })),
+        })
+      }
+    }
+
+    return out
+  }, [persistedGroup?.timeline, liveTimeline, mergedThinking, mergedTools, isRunning, liveText])
+
+  const liveNormalizedTools = useMemo<NormalizedToolStep[]>(
+    () =>
+      mergedTools.map((t) => ({
+        id: t.call_id,
+        name: t.tool_name,
+        args_preview: t.args_preview,
+        status: t.status,
+        duration_ms: t.duration_ms,
+        diff: t.diff,
+        content: t.output_preview || '',
+      })),
+    [mergedTools],
+  )
+
   const hasWorkDetails =
+    mergedTimeline.length > 0 ||
     Boolean(ui.widgets.show_thinking && mergedThinking) ||
     hasLivePlan ||
     liveBrainstorms.length > 0 ||
@@ -1643,37 +1673,25 @@ function LiveAssistantTurn({
           />
         )}
 
-        {/* Live Animated Thinking + Streaming Words + Tool Runs & Agent Activity */}
+        {/* Unified Live Hierarchical Execution Chain (Thinking Animation -> Thoughts -> Tools -> Interim Commentary) */}
         {chatSlot.thinking_style !== 'hidden' && (
-          <div className="mb-3 flex flex-col gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                aria-expanded={liveOpen}
-                onClick={() => hasWorkDetails && setLiveOpen((v) => !v)}
-                className={cn(
-                  'inline-flex items-center gap-2.5 text-[13px]',
-                  hasWorkDetails && 'cursor-pointer',
-                )}
-              >
-                <LoadingStatusBar
-                  loadingStyle={chatSlot.loading_style}
-                  loaderVariant={loaderVariant}
-                  label={liveStatusText}
-                  elapsedLabel={elapsedLabel}
-                  active={isRunning}
-                />
-                {hasWorkDetails && (
-                  <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-[var(--muted)]/70 hover:text-[var(--fg)]">
-                    <span>{liveOpen ? 'Hide' : 'Show'}</span>
-                    <ChevronDown
-                      size={12.5}
-                      className={cn('transition-transform duration-200', liveOpen && 'rotate-180')}
-                    />
-                  </span>
-                )}
-              </button>
-              {liveSkillBadgePlacement === 'steps_row' && (
+          <AgentExecutionChain
+            timeline={mergedTimeline}
+            isLive={true}
+            isRunning={isRunning}
+            liveStatusText={liveStatusText}
+            elapsedLabel={elapsedLabel}
+            summaryText={liveStatusText}
+            thoughtDurationLabel={elapsedLabel}
+            aggregatedThinking={mergedThinking}
+            aggregatedTools={liveNormalizedTools}
+            activityItems={liveActivityItems}
+            chatSlot={chatSlot}
+            showThinking={ui.widgets.show_thinking}
+            open={liveOpen}
+            onOpenChange={setLiveOpen}
+            headerBadges={
+              liveSkillBadgePlacement === 'steps_row' ? (
                 <SkillAndMemoryBadges
                   inline
                   style={liveSkillBadgeStyle}
@@ -1682,45 +1700,11 @@ function LiveAssistantTurn({
                   badges={liveVaultBadges}
                   onToggleSteps={() => hasWorkDetails && setLiveOpen((v) => !v)}
                 />
-              )}
-            </div>
-
-            {hasWorkDetails && (
-              <AgentDisclosure open={liveOpen}>
-                <div className="flex flex-col gap-3 border-l border-[var(--border)] pl-3.5">
-                  {/* 1. Live streaming reasoning (borderless inside activity rail) */}
-                  {ui.widgets.show_thinking &&
-                    mergedThinking &&
-                    (chatSlot.thinking_style === 'kobra_reasoning' ? (
-                      <KobraReasoningSteps
-                        thinking={mergedThinking}
-                        durationLabel={elapsedLabel}
-                        defaultOpen={true}
-                      />
-                    ) : chatSlot.thinking_style === 'transitions_reasoning' ? (
-                      <TransitionsReasoningStream text={mergedThinking} height={96} />
-                    ) : (
-                      <div className="flex flex-col gap-1">
-                        <div className="flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
-                          <BrainIcon size={12} style={{ color: 'var(--accent)' }} />
-                          <span>Thinking · {elapsedLabel}</span>
-                        </div>
-                        <CompactScrollArea autoHeight stickToBottom viewportClassName="max-h-40 pr-3">
-                          <div className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]">
-                            {mergedThinking}
-                            {isRunning && !liveText && !runningTool && (
-                              <span
-                                aria-hidden="true"
-                                className="ml-0.5 inline-block h-3 w-1.5 animate-pulse rounded-[1px] align-middle"
-                                style={{ backgroundColor: 'var(--accent)' }}
-                              />
-                            )}
-                          </div>
-                        </CompactScrollArea>
-                      </div>
-                    ))}
-
-                  {/* 2. Live Plan & Todos inside Agent Activity (borderless) */}
+              ) : undefined
+            }
+            extraSections={
+              hasLivePlan || liveBrainstorms.length > 0 || liveDecisions.length > 0 ? (
+                <div className="flex flex-col gap-2.5">
                   {hasLivePlan && (
                     <InlinePlanActivity
                       plan={persistedGroup?.plan ?? null}
@@ -1728,8 +1712,6 @@ function LiveAssistantTurn({
                       taskListStyle={chatSlot.task_list_style}
                     />
                   )}
-
-                  {/* 3. Live Brainstorms & User Decisions inside Agent Activity */}
                   {liveBrainstorms.map((spec) => (
                     <InlineBrainstormActivity key={spec.id} spec={spec} />
                   ))}
@@ -1743,42 +1725,10 @@ function LiveAssistantTurn({
                       ))}
                     </div>
                   )}
-
-                  {/* 4. Unified Live Agent Activity & Tool Execution */}
-                  {chatSlot.activity_style !== 'hidden' &&
-                    (liveActivityItems.length > 0 || mergedTools.length > 0) && (
-                      <div className="flex flex-col gap-1.5">
-                        <span className="font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
-                          Agent Activity
-                          {mergedTools.length > 0 ? ` (${mergedTools.length})` : ''}
-                        </span>
-                        <ActivityDisplay
-                          style={chatSlot.activity_style}
-                          items={liveActivityItems}
-                          tools={mergedTools.map((t) => ({
-                            id: t.call_id,
-                            name: t.tool_name,
-                            args_preview: t.args_preview,
-                            status: t.status,
-                            duration_ms: t.duration_ms,
-                            diff: t.diff,
-                            content: t.output_preview || '',
-                          }))}
-                          status={isRunning && !liveText ? 'working' : 'complete'}
-                          statusLabel={liveStatusText}
-                          durationLabel={elapsedLabel}
-                          defaultOpen={true}
-                          diffStyle={chatSlot.diff_style}
-                          shellStyle={chatSlot.shell_style}
-                          fileTreeStyle={chatSlot.file_tree_style}
-                          webSearchStyle={chatSlot.web_search_style}
-                        />
-                      </div>
-                    )}
                 </div>
-              </AgentDisclosure>
-            )}
-          </div>
+              ) : undefined
+            }
+          />
         )}
 
         {/* Live Streaming Response Words (Interior | Kobra | Transitions | StreamingText | BeUI | EaseUI | RareUI | Editorial) */}
@@ -1887,6 +1837,7 @@ export function ChatStream({
   liveThinking,
   liveText,
   liveTools,
+  liveTimeline = [],
   isRunning,
   turnStartedAt = null,
   liveTurnError = null,
@@ -1920,6 +1871,7 @@ export function ChatStream({
   liveThinking: string
   liveText: string
   liveTools: LiveToolItem[]
+  liveTimeline?: ExecutionTimelineEntry[]
   isRunning: boolean
   turnStartedAt?: number | null
   liveTurnError?: { title: string; detail: string; retrying: boolean } | null
@@ -2272,6 +2224,7 @@ export function ChatStream({
           liveThinking={liveThinking}
           liveText={liveText}
           liveTools={liveTools}
+          liveTimeline={liveTimeline}
           isRunning={isRunning}
           turnStartedAt={turnStartedAt}
           activeModel={activeModel}

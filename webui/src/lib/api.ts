@@ -79,6 +79,14 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     skill_badge_placement: 'header_inline',
     task_list_style: 'aui_todo_list',
     question_style: 'aui_question_flow',
+    execution_flow_mode: 'interleaved_chain',
+    chain_card_style: 'subtle_surface',
+    chain_border_style: 'hairline',
+    chain_bg_fill: 'surface_tint',
+    chain_connector_style: 'solid_rail',
+    show_intermediate_notes: true,
+    chain_auto_expand_live: true,
+    chain_default_open: false,
   },
   dashboard: {
     layout: 'bento_grid',
@@ -120,6 +128,8 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
   return {
     ...cfg,
     surface: {
+      card_border_style: 'inherit',
+      card_bg_style: 'inherit',
       scrollbar_style: 'accent_thin',
       scroll_indicator: 'none',
       input_caret_style: 'skiper106_smooth',
@@ -252,6 +262,9 @@ export function applyUiCustomization(cfg: UiCustomization) {
   root.dataset.mode = cfg.mode
   root.classList.toggle('dark', cfg.mode !== 'light')
   root.dataset.surface = cfg.surface.card_style
+  root.dataset.cardBorder = cfg.surface.card_border_style || 'inherit'
+  root.dataset.cardBg = cfg.surface.card_bg_style || 'inherit'
+  root.dataset.borderContrast = cfg.surface.border_contrast || 'normal'
   root.dataset.bgPattern = cfg.surface.bg_pattern
   root.dataset.scrollbar = cfg.surface.scrollbar_style || 'accent_thin'
   root.dataset.scrollIndicator = cfg.surface.scroll_indicator || 'none'

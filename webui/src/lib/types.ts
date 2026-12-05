@@ -796,6 +796,29 @@ export interface ComponentSlots {
       | 'kobra_task_list'
       | 'kobra_plan_card'
     question_style?: 'aui_question_flow' | 'beui_pro_questionnaire' | 'kobra_question_card'
+    execution_flow_mode?:
+      | 'interleaved_chain'
+      | 'tui_stream'
+      | 'step_cards'
+      | 'compact_rail'
+      | 'grouped_legacy'
+    chain_card_style?:
+      | 'subtle_surface'
+      | 'elevated_card'
+      | 'flat_panel'
+      | 'glass_surface'
+      | 'transparent'
+    chain_border_style?: 'hairline' | 'accent_rail' | 'dashed' | 'double_edge' | 'none'
+    chain_bg_fill?:
+      | 'surface_tint'
+      | 'card_solid'
+      | 'canvas_match'
+      | 'accent_wash'
+      | 'transparent'
+    chain_connector_style?: 'solid_rail' | 'tree_ascii' | 'dotted_rail' | 'step_nodes' | 'none'
+    show_intermediate_notes?: boolean
+    chain_auto_expand_live?: boolean
+    chain_default_open?: boolean
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'
@@ -854,6 +877,21 @@ export interface StudioCategory {
   sub_components: StudioSubComponent[]
 }
 
+export interface SettingsPageSchema {
+  id: string
+  label: string
+  subtitle: string
+  icon: string
+  keywords: string[]
+}
+
+export interface SettingsGroupSchema {
+  id: string
+  label: string
+  description: string
+  pages: SettingsPageSchema[]
+}
+
 export interface UiCustomization {
   mode: 'dark' | 'light' | 'system'
   preset_id: string
@@ -908,6 +946,15 @@ export interface UiCustomization {
     bg_pattern: 'clean' | 'dot_grid' | 'tech_grid' | 'ambient_glow'
     radius_px: number
     border_contrast: string
+    card_border_style?:
+      | 'inherit'
+      | 'hairline'
+      | 'crisp'
+      | 'accent_top'
+      | 'accent_left'
+      | 'dashed'
+      | 'none'
+    card_bg_style?: 'inherit' | 'card' | 'surface' | 'elevated' | 'tinted' | 'transparent'
     scrollbar_style?: 'accent_thin' | 'muted_thin' | 'minimal'
     scroll_indicator?:
       | 'none'
@@ -1991,6 +2038,10 @@ export interface BootstrapResponse {
   profiles?: UiProfile[]
   presets: ThemePresetMeta[]
   studio_schema?: StudioCategory[]
+  settings_schema?: SettingsGroupSchema[]
+  execution_policy_options?: StudioOption[]
+  browser_engine_options?: StudioOption[]
+  browser_launch_mode_options?: StudioOption[]
   providers?: ProviderDescriptor[]
   concise_modes?: ConciseModeDescriptor[]
   zmodes?: ZModeDescriptor[]

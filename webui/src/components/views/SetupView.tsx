@@ -1,20 +1,33 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
+  Activity,
+  ArrowLeft,
+  ArrowRight,
+  Braces,
   Check,
   ChevronDown,
   ChevronUp,
+  Cpu,
   Globe,
-  Layers,
+  Globe2,
+  MessageSquare,
   Palette,
+  PanelLeftOpen,
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
+  Shield,
   Sliders,
+  Sparkles,
   Trash2,
   X,
   Zap,
+  type LucideIcon,
 } from 'lucide-react'
 import { api, formatCompactTokens } from '@/lib/api'
+import { EASE_OUT } from '@/lib/ease'
 import type {
   BrowserBeamColorDescriptor,
   BrowserBeamStyleDescriptor,
@@ -30,6 +43,10 @@ import type {
   McpServerStatus,
   ModelInfo,
   ProviderDescriptor,
+  SettingsGroupSchema,
+  SettingsPageSchema,
+  StudioOption,
+  UiCustomization,
   WebSearchProviderDescriptor,
   ZMode,
   ZModeDescriptor,
@@ -41,17 +58,199 @@ import {
   formatZModeSpecChips,
   type ConciseUpdatePatch,
 } from '@/components/chat/ZModeControl'
+import { ThemeToggle } from '@/components/motion/theme-toggle'
+import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
-import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
-import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs'
+import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
 import { TokenEconomyPanel } from './TokenEconomyPanel'
 import { BrowserBeamFrame, BrowserOverlayStudio } from './BrowserOverlayStudio'
-import { InputField, ScrollPage, splitShellArgs, type SecondaryTabsVariant } from './shared'
+import { InputField, splitShellArgs, type SecondaryTabsVariant } from './shared'
 
-// ─── Setup & Settings View ────────────────────────────────────────────────────
+const PAGE_ICON_MAP: Record<string, LucideIcon> = {
+  cpu: Cpu,
+  shield: Shield,
+  zap: Zap,
+  gauge: Activity,
+  message: MessageSquare,
+  globe: Globe,
+  plug: Braces,
+  compass: Globe2,
+  sparkles: Sparkles,
+}
 
+const DEFAULT_SETTINGS_GROUPS: readonly SettingsGroupSchema[] = [
+  {
+    id: 'core',
+    label: 'Core & Models',
+    description: 'Providers, models, workspace, budget, and policy.',
+    pages: [
+      {
+        id: 'providers',
+        label: 'Providers & Models',
+        subtitle: 'Configure LLM providers, encrypted API keys, base URLs, and live model discovery.',
+        icon: 'cpu',
+        keywords: ['provider', 'model', 'api', 'key'],
+      },
+      {
+        id: 'workspace',
+        label: 'Workspace & Policy',
+        subtitle: 'Control workspace directory, daily USD spend ceiling, policy, and streaming.',
+        icon: 'shield',
+        keywords: ['workspace', 'budget', 'policy', 'streaming'],
+      },
+    ],
+  },
+  {
+    id: 'intelligence',
+    label: 'Intelligence & Economy',
+    description: 'Adaptive ZMode context engineering and Token Economy.',
+    pages: [
+      {
+        id: 'zmode',
+        label: 'ZMode Engine',
+        subtitle: 'Tune token density, reasoning verbosity, prose compaction, and Read-Less efficiency.',
+        icon: 'zap',
+        keywords: ['zmode', 'concise', 'context'],
+      },
+      {
+        id: 'economy',
+        label: 'Token Economy',
+        subtitle: 'Manage Micro-Skills, soft tool pruning, P90 loop guardrails, and ROI savings.',
+        icon: 'gauge',
+        keywords: ['economy', 'pruning', 'roi'],
+      },
+    ],
+  },
+  {
+    id: 'integrations',
+    label: 'Channels & Extensions',
+    description: 'Telegram gateway, ZSearch metasearch, external MCP, and pooled LSP.',
+    pages: [
+      {
+        id: 'telegram',
+        label: 'Telegram Gateway',
+        subtitle: 'Connect a 24/7 Telegram bot with encrypted token storage and verification.',
+        icon: 'message',
+        keywords: ['telegram', 'bot', 'gateway'],
+      },
+      {
+        id: 'zsearch',
+        label: 'ZSearch Web Search',
+        subtitle: 'Configure zero-API-key metasearch cascade, SearXNG, Tavily, and Brave keys.',
+        icon: 'globe',
+        keywords: ['search', 'searxng', 'tavily', 'brave'],
+      },
+      {
+        id: 'mcp_lsp',
+        label: 'MCP Servers & LSP Pool',
+        subtitle: 'Attach external stdio/HTTP MCP servers and inspect the pooled LSP daemon.',
+        icon: 'plug',
+        keywords: ['mcp', 'lsp', 'tools'],
+      },
+    ],
+  },
+  {
+    id: 'browser',
+    label: 'Agent Browser',
+    description: 'Native ZBrowser engine controls, priority order, and visual HUD.',
+    pages: [
+      {
+        id: 'zbrowser_engine',
+        label: 'ZBrowser Engine',
+        subtitle: 'Manage native WebKit/Chromium browser lifecycle, tabs, RAM, and domain guards.',
+        icon: 'compass',
+        keywords: ['browser', 'cdp', 'ram', 'tabs'],
+      },
+      {
+        id: 'zbrowser_overlay',
+        label: 'Overlay & Cursor HUD',
+        subtitle: 'Configure live Border Beam / Aura, Bibata AI Cursor, and Page-Agent HUD.',
+        icon: 'sparkles',
+        keywords: ['overlay', 'beam', 'cursor', 'hud'],
+      },
+    ],
+  },
+]
+
+function SettingSwitchRow({
+  title,
+  description,
+  checked,
+  disabled = false,
+  onToggle,
+}: {
+  title: string
+  description: ReactNode
+  checked: boolean
+  disabled?: boolean
+  onToggle: () => void
+}) {
+  return (
+    <div className="z-card-item flex min-w-0 items-center justify-between gap-4 px-3.5 py-3">
+      <div className="min-w-0">
+        <div className="text-[12.5px] font-medium text-[var(--fg)]">{title}</div>
+        <div className="mt-0.5 text-[11.5px] leading-snug text-[var(--muted)]">{description}</div>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-label={title}
+        aria-checked={checked}
+        disabled={disabled}
+        onClick={onToggle}
+        className="relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full border transition-colors disabled:opacity-60"
+        style={{
+          backgroundColor: checked ? 'var(--accent)' : 'var(--bg)',
+          borderColor: checked ? 'var(--accent)' : 'var(--border)',
+        }}
+      >
+        <span
+          className={cn(
+            'inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform',
+            checked ? 'translate-x-5' : 'translate-x-1',
+          )}
+        />
+      </button>
+    </div>
+  )
+}
+
+function StatusPill({ label, accent = false }: { label: string; accent?: boolean }) {
+  return (
+    <span
+      className="shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10.5px]"
+      style={
+        accent
+          ? {
+              color: 'var(--accent)',
+              borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)',
+              backgroundColor: 'color-mix(in srgb, var(--accent) 10%, transparent)',
+            }
+          : {
+              color: 'var(--muted)',
+              borderColor: 'var(--border)',
+              backgroundColor: 'var(--surface)',
+            }
+      }
+    >
+      {label}
+    </span>
+  )
+}
+
+/**
+ * Full-Screen Hierarchical Settings Studio (mirroring AppearanceStudio's 2-pane Studio shell).
+ * - Driven declaratively from Rust `SETTINGS_STUDIO_SCHEMA` via `/api/bootstrap` (zero hardcoded menus).
+ * - Preserves 100% of provider, workspace, ZMode, Token Economy, Telegram, ZSearch, MCP/LSP, and ZBrowser controls.
+ * - Strictly respects 60/30/10 CSS tokens + user card/border/background customizations + zero horizontal overflow.
+ */
 export function SetupView({
+  ui,
+  settingsSchema = [],
+  executionPolicyOptions = [],
+  browserEngineOptions = [],
+  browserLaunchModeOptions = [],
   config,
   providers,
   configuredProviders,
@@ -68,6 +267,9 @@ export function SetupView({
   onToggleStreaming,
   onUpdateConcise,
   onCustomizeConciseButton,
+  onOpenAppearance,
+  onBackToChat,
+  onToggleMode,
   hasTelegram,
   webSearchProviders = [],
   hasBraveSearchKey = false,
@@ -79,10 +281,14 @@ export function SetupView({
   onLspUpdated,
   onSaved,
   onRefreshBootstrap,
-  tabsVariant = 'pill',
   smoothScroll = true,
   toast,
 }: {
+  ui?: UiCustomization
+  settingsSchema?: SettingsGroupSchema[]
+  executionPolicyOptions?: StudioOption[]
+  browserEngineOptions?: StudioOption[]
+  browserLaunchModeOptions?: StudioOption[]
   config: any
   providers: ProviderDescriptor[]
   configuredProviders: Record<string, boolean>
@@ -99,6 +305,9 @@ export function SetupView({
   onToggleStreaming?: () => Promise<void> | void
   onUpdateConcise?: (patch: ConciseUpdatePatch) => Promise<void> | void
   onCustomizeConciseButton?: () => void
+  onOpenAppearance?: (target?: { categoryId: string; subId: string }) => void
+  onBackToChat?: () => void
+  onToggleMode?: () => void
   hasTelegram: boolean
   webSearchProviders?: WebSearchProviderDescriptor[]
   hasBraveSearchKey?: boolean
@@ -114,7 +323,72 @@ export function SetupView({
   smoothScroll?: boolean
   toast: (msg: string, kind?: 'info' | 'success' | 'error') => void
 }) {
-  const [setupSection, setSetupSection] = useState<'all' | 'core' | 'extensions'>('all')
+  const reduce = useReducedMotion() ?? false
+  const groups = settingsSchema.length > 0 ? settingsSchema : DEFAULT_SETTINGS_GROUPS
+  const flatPages = useMemo(
+    () =>
+      groups.flatMap((grp) =>
+        grp.pages.map((page) => ({ group: grp, page })),
+      ),
+    [groups],
+  )
+
+  const [activePageId, setActivePageId] = useState<string>(
+    () => flatPages[0]?.page.id || 'providers',
+  )
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(groups.map((g) => [g.id, true])),
+  )
+  const [searchQuery, setSearchQuery] = useState('')
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !(e.target as HTMLElement | null)?.isContentEditable) {
+          e.preventDefault()
+          searchInputRef.current?.focus()
+        }
+      } else if (e.key === 'Escape' && document.activeElement === searchInputRef.current) {
+        setSearchQuery('')
+        searchInputRef.current?.blur()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  const activeEntry =
+    flatPages.find((item) => item.page.id === activePageId) || flatPages[0]
+  const activeIndex = flatPages.findIndex((item) => item.page.id === activeEntry?.page.id)
+
+  const selectPage = (pageId: string) => {
+    setActivePageId(pageId)
+    setMobileNavOpen(false)
+    const found = flatPages.find((item) => item.page.id === pageId)
+    if (found) {
+      setExpandedGroups((prev) => ({ ...prev, [found.group.id]: true }))
+    }
+  }
+
+  const goStep = (delta: -1 | 1) => {
+    if (flatPages.length === 0) return
+    const nextIdx = (activeIndex + delta + flatPages.length) % flatPages.length
+    selectPage(flatPages[nextIdx].page.id)
+  }
+
+  const searchHits = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return []
+    return flatPages.filter(({ group, page }) => {
+      const hay = `${group.label} ${page.label} ${page.subtitle} ${page.keywords.join(' ')}`.toLowerCase()
+      return hay.includes(q)
+    })
+  }, [flatPages, searchQuery])
+
+  // ─── Core Provider, Workspace, Telegram & Policy State ──────────────────────
   const initialKind = config?.provider?.kind || providers[0]?.id || 'openrouter'
   const [providerKind, setProviderKind] = useState(initialKind)
   const activeDesc =
@@ -128,8 +402,10 @@ export function SetupView({
   const [fastModel, setFastModel] = useState(config?.provider?.fast_model || '')
   const [fallbacks, setFallbacks] = useState((config?.provider?.fallbacks || []).join(', '))
   const [discoveredModels, setDiscoveredModels] = useState<ModelInfo[]>([])
+  const [modelFilter, setModelFilter] = useState('')
   const [loadingModels, setLoadingModels] = useState(false)
   const fetchSeq = useRef(0)
+
   const [tgToken, setTgToken] = useState('')
   const [tgEnabled, setTgEnabled] = useState(Boolean(config?.telegram?.enabled))
   const [workspaceDir, setWorkspaceDir] = useState(config?.general?.workspace_dir || '.')
@@ -151,6 +427,16 @@ export function SetupView({
   const effectiveConciseModes =
     conciseModes.length > 0 ? conciseModes : FALLBACK_CONCISE_MODES
 
+  const effectivePolicyOptions: StudioOption[] =
+    executionPolicyOptions.length > 0
+      ? executionPolicyOptions
+      : [
+          { value: 'autonomous', label: 'Autonomous', hint: 'Full self-directed execution + dangerous-command guard' },
+          { value: 'balanced', label: 'Balanced', hint: 'Ask approval before destructive shell commands' },
+          { value: 'strict', label: 'Strict', hint: 'Ask approval before writes & shell execution' },
+          { value: 'plan', label: 'Plan Only', hint: 'Read-only inspection and architectural planning' },
+        ]
+
   const applyZModeSelection = async (nextMode: ZMode) => {
     if (!onSelectZMode) return
     setSavingConcise(true)
@@ -171,22 +457,23 @@ export function SetupView({
     }
   }
 
-  // Phase 7: Pluggable Web Search + External MCP Client Servers + Pooled LSP
+  // ─── ZSearch, MCP/LSP & ZBrowser State ──────────────────────────────────────
   const [searchEnabled, setSearchEnabled] = useState(config?.web_search?.enabled ?? true)
   const [searchProvider, setSearchProvider] = useState(config?.web_search?.provider || 'auto')
   const [searxngUrl, setSearxngUrl] = useState(config?.web_search?.searxng_url || '')
   const [allowPrivateSearxng, setAllowPrivateSearxng] = useState(
     Boolean(config?.web_search?.allow_private_searxng),
   )
-  const [braveKey, setBraveKey] = useState('')
   const [tavilyKey, setTavilyKey] = useState('')
+  const [braveKey, setBraveKey] = useState('')
   const [savingSearch, setSavingSearch] = useState(false)
 
-  // Phase 12: ZBrowser Native Multi-Engine Agent Browser (Customizable Priority Order)
   const [browserEnabled, setBrowserEnabled] = useState(config?.browser?.enabled ?? true)
   const [browserBackend, setBrowserBackend] = useState(config?.browser?.backend || 'auto')
   const [browserPriority, setBrowserPriority] = useState<string[]>(
-    Array.isArray(config?.browser?.priority_order) ? config.browser.priority_order : [],
+    Array.isArray(config?.browser?.priority_order) && config.browser.priority_order.length > 0
+      ? config.browser.priority_order
+      : [],
   )
   const [browserDefaultPriority, setBrowserDefaultPriority] = useState<string[]>([])
   const [browserEngines, setBrowserEngines] = useState<BrowserEngineDescriptor[]>([])
@@ -233,13 +520,17 @@ export function SetupView({
   const [browserViewportHeight, setBrowserViewportHeight] = useState(
     String(config?.browser?.viewport_height ?? 800),
   )
+  const [browserStatus, setBrowserStatus] = useState<BrowserStatusPayload | null>(null)
   const [browserOverlay, setBrowserOverlay] = useState<BrowserOverlayConfig>({
     chrome_style: config?.browser?.overlay?.chrome_style || 'minimal',
     window_controls: config?.browser?.overlay?.window_controls || 'minimal_glyphs',
     beam_enabled: config?.browser?.overlay?.beam_enabled ?? true,
     beam_style: config?.browser?.overlay?.beam_style || 'md',
     beam_color_variant: config?.browser?.overlay?.beam_color_variant || 'theme_accent',
-    beam_strength: config?.browser?.overlay?.beam_strength ?? 0.75,
+    beam_strength:
+      typeof config?.browser?.overlay?.beam_strength === 'number'
+        ? config.browser.overlay.beam_strength
+        : 0.75,
     cursor_enabled: config?.browser?.overlay?.cursor_enabled ?? true,
     cursor_style: config?.browser?.overlay?.cursor_style || 'bibata_modern_classic',
     cursor_size_px: config?.browser?.overlay?.cursor_size_px ?? 26,
@@ -252,10 +543,24 @@ export function SetupView({
   const [browserCursorStyles, setBrowserCursorStyles] = useState<BrowserCursorStyleDescriptor[]>([])
   const [browserMenuPositions, setBrowserMenuPositions] = useState<BrowserMenuPositionDescriptor[]>([])
   const [browserChromeStyles, setBrowserChromeStyles] = useState<BrowserMenuPositionDescriptor[]>([])
-  const [browserWindowControlStyles, setBrowserWindowControlStyles] = useState<BrowserMenuPositionDescriptor[]>([])
-  const [browserStatus, setBrowserStatus] = useState<BrowserStatusPayload | null>(null)
+  const [browserWindowControlStyles, setBrowserWindowControlStyles] = useState<
+    BrowserMenuPositionDescriptor[]
+  >([])
   const [savingBrowser, setSavingBrowser] = useState(false)
   const [browserActionBusy, setBrowserActionBusy] = useState<string | null>(null)
+
+  const [mcpAddOpen, setMcpAddOpen] = useState(false)
+  const [mcpName, setMcpName] = useState('')
+  const [mcpTransport, setMcpTransport] = useState<'stdio' | 'http'>('stdio')
+  const [mcpCommand, setMcpCommand] = useState('')
+  const [mcpArgs, setMcpArgs] = useState('')
+  const [mcpUrl, setMcpUrl] = useState('')
+  const [mcpAuthSecret, setMcpAuthSecret] = useState('')
+  const [mcpRisk, setMcpRisk] = useState('')
+  const [mcpParallel, setMcpParallel] = useState(false)
+  const [mcpAllowPrivate, setMcpAllowPrivate] = useState(false)
+  const [mcpBusy, setMcpBusy] = useState<string | null>(null)
+  const [expandedMcp, setExpandedMcp] = useState<string | null>(null)
 
   const refreshBrowserStatus = async () => {
     try {
@@ -278,7 +583,9 @@ export function SetupView({
       if (Array.isArray(res?.cursor_styles)) setBrowserCursorStyles(res.cursor_styles)
       if (Array.isArray(res?.menu_positions)) setBrowserMenuPositions(res.menu_positions)
       if (Array.isArray(res?.chrome_styles)) setBrowserChromeStyles(res.chrome_styles)
-      if (Array.isArray(res?.window_control_styles)) setBrowserWindowControlStyles(res.window_control_styles)
+      if (Array.isArray(res?.window_control_styles)) {
+        setBrowserWindowControlStyles(res.window_control_styles)
+      }
       if (res?.config?.overlay) {
         setBrowserOverlay((prev) => ({ ...prev, ...res.config.overlay }))
       }
@@ -296,41 +603,6 @@ export function SetupView({
       /* ignore when offline */
     }
   }
-
-  const moveBrowserPriority = (idx: number, delta: -1 | 1) => {
-    setBrowserPriority((prev) => {
-      const nextIdx = idx + delta
-      if (nextIdx < 0 || nextIdx >= prev.length) return prev
-      const copy = [...prev]
-      const [item] = copy.splice(idx, 1)
-      copy.splice(nextIdx, 0, item)
-      return copy
-    })
-  }
-
-  const removeBrowserPriority = (id: string) => {
-    setBrowserPriority((prev) => (prev.length <= 1 ? prev : prev.filter((item) => item !== id)))
-  }
-
-  const addBrowserPriority = (id: string) => {
-    const clean = id.trim()
-    if (!clean) return
-    setBrowserPriority((prev) => (prev.includes(clean) ? prev : [...prev, clean]))
-    setBrowserAddEngine('')
-  }
-
-  const [mcpAddOpen, setMcpAddOpen] = useState(false)
-  const [mcpName, setMcpName] = useState('')
-  const [mcpTransport, setMcpTransport] = useState<'stdio' | 'http'>('stdio')
-  const [mcpCommand, setMcpCommand] = useState('')
-  const [mcpArgs, setMcpArgs] = useState('')
-  const [mcpUrl, setMcpUrl] = useState('')
-  const [mcpAuthSecret, setMcpAuthSecret] = useState('')
-  const [mcpRisk, setMcpRisk] = useState('')
-  const [mcpParallel, setMcpParallel] = useState(false)
-  const [mcpAllowPrivate, setMcpAllowPrivate] = useState(false)
-  const [mcpBusy, setMcpBusy] = useState<string | null>(null)
-  const [expandedMcp, setExpandedMcp] = useState<string | null>(null)
 
   useEffect(() => {
     if (!config?.web_search) return
@@ -416,7 +688,7 @@ export function SetupView({
     }
   }
 
-  const save = async () => {
+  const saveCoreSetup = async (exitAfter = false) => {
     setSaving(true)
     try {
       const resolvedLead = leadModel.trim() || discoveredModels[0]?.id || ''
@@ -429,7 +701,10 @@ export function SetupView({
           base_url: baseUrl.trim(),
           lead_model: resolvedLead,
           fast_model: resolvedFast,
-          fallbacks: fallbacks.split(',').map((s: string) => s.trim()).filter(Boolean),
+          fallbacks: fallbacks
+            .split(',')
+            .map((s: string) => s.trim())
+            .filter(Boolean),
           telegram_bot_token: tgToken.trim() || null,
           telegram_enabled: tgEnabled,
           workspace_dir: workspaceDir.trim(),
@@ -442,7 +717,11 @@ export function SetupView({
         }),
       })
       toast(`Saved ${activeDesc?.label || providerKind} to ~/.zenko/zenko.toml & vault.enc`, 'success')
-      onSaved()
+      if (exitAfter) {
+        onSaved()
+      } else {
+        onRefreshBootstrap?.()
+      }
     } catch (e: any) {
       toast(e.message, 'error')
     } finally {
@@ -450,58 +729,121 @@ export function SetupView({
     }
   }
 
-  return (
-    <ScrollPage smoothScroll={smoothScroll}>
-      <div className="mx-auto flex w-full max-w-[860px] flex-col gap-6">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-[-0.03em]" style={{ fontFamily: 'var(--font-display)' }}>
-              Settings & Setup
-            </h1>
-            <p className="mt-1 text-[13px] text-[var(--muted)]">
-              Secrets are encrypted at rest with ChaCha20-Poly1305 and never exposed to shell tools or LLM context.
-            </p>
-          </div>
-          <Tabs
-            value={setupSection}
-            onValueChange={(v) => setSetupSection(v as 'all' | 'core' | 'extensions')}
-            variant={tabsVariant}
-          >
-            <TabsList>
-              <TabsTrigger value="all" icon={<Layers size={13} />}>All</TabsTrigger>
-              <TabsTrigger value="core" icon={<Sliders size={13} />}>Providers &amp; Policy</TabsTrigger>
-              <TabsTrigger value="extensions" icon={<Globe size={13} />}>Search &amp; MCP</TabsTrigger>
-            </TabsList>
-          </Tabs>
-        </div>
+  const saveBrowserConfig = async () => {
+    setSavingBrowser(true)
+    try {
+      const parsedSuspend = Number.parseInt(browserTabSuspendSecs, 10)
+      const parsedIdle = Number.parseInt(browserIdleTimeoutSecs, 10)
+      const parsedW = Number.parseInt(browserViewportWidth, 10)
+      const parsedH = Number.parseInt(browserViewportHeight, 10)
+      const allowedList = browserAllowedDomains
+        .split(',')
+        .map((s: string) => s.trim())
+        .filter(Boolean)
+      await api('/api/browser/config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: browserEnabled,
+          backend: browserBackend,
+          priority_order: browserPriority,
+          default_mode: browserMode,
+          binary_path: browserBinary,
+          cdp_url: browserCdpUrl,
+          proxy_url: browserProxyUrl,
+          allowed_domains: allowedList,
+          allow_localhost: browserAllowLocalhost,
+          allow_private_lan: browserAllowPrivateLan,
+          block_images_in_headless: browserBlockImagesHeadless,
+          block_trackers: browserBlockTrackers,
+          mute_audio_in_gui: browserMuteAudioInGui,
+          auto_escalate_spa: browserAutoSpa,
+          no_focus_steal: browserNoFocusSteal,
+          idle_timeout_secs: Number.isFinite(parsedIdle) && parsedIdle >= 30 ? parsedIdle : 180,
+          tab_suspend_secs: Number.isFinite(parsedSuspend) && parsedSuspend >= 0 ? parsedSuspend : 60,
+          viewport_width: Number.isFinite(parsedW) && parsedW >= 320 ? parsedW : 1280,
+          viewport_height: Number.isFinite(parsedH) && parsedH >= 320 ? parsedH : 800,
+          overlay: browserOverlay,
+        }),
+      })
+      await refreshBrowserStatus()
+      toast('Saved ZBrowser configuration', 'success')
+      onRefreshBootstrap?.()
+    } catch (e: any) {
+      toast(e.message, 'error')
+    } finally {
+      setSavingBrowser(false)
+    }
+  }
 
-        {setupSection !== 'extensions' && (
-        <div className="grid gap-5 md:grid-cols-2">
-          <div className="z-surface-card flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <strong className="text-[14px]">{activeDesc?.label || 'LLM'} Provider</strong>
-              <span
-                className="rounded-full border px-2 py-0.5 font-mono text-[11px]"
-                style={
-                  !needsKey || hasSelectedKey
-                    ? {
-                        color: 'var(--muted)',
-                        borderColor: 'var(--border)',
-                        backgroundColor: 'var(--surface)',
-                      }
-                    : {
-                        color: 'var(--accent)',
-                        borderColor: 'color-mix(in srgb, var(--accent) 38%, transparent)',
-                        backgroundColor: 'color-mix(in srgb, var(--accent) 10%, transparent)',
-                      }
-                }
-              >
-                {!needsKey ? 'No Key Needed' : hasSelectedKey ? 'Vault Key Set' : 'Key Required'}
-              </span>
+  const moveBrowserPriority = (idx: number, delta: -1 | 1) => {
+    setBrowserPriority((prev) => {
+      const nextIdx = idx + delta
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev
+      const copy = [...prev]
+      const [item] = copy.splice(idx, 1)
+      copy.splice(nextIdx, 0, item)
+      return copy
+    })
+  }
+
+  const removeBrowserPriority = (id: string) => {
+    setBrowserPriority((prev) => (prev.length <= 1 ? prev : prev.filter((item) => item !== id)))
+  }
+
+  const addBrowserPriority = (id: string) => {
+    const clean = id.trim()
+    if (!clean) return
+    setBrowserPriority((prev) => (prev.includes(clean) ? prev : [...prev, clean]))
+    setBrowserAddEngine('')
+  }
+
+  const filteredModels = useMemo(() => {
+    const q = modelFilter.trim().toLowerCase()
+    const source = q
+      ? discoveredModels.filter(
+          (m) => m.id.toLowerCase().includes(q) || (m.name || '').toLowerCase().includes(q),
+        )
+      : discoveredModels
+    return source.slice(0, 32)
+  }, [discoveredModels, modelFilter])
+
+  // Compact sidebar badges driven purely by live state (60/30/10 monochrome + accent)
+  const PAGE_STATUS_BADGE: Record<string, string | undefined> = {
+    providers: !needsKey ? 'local' : hasSelectedKey ? 'ready' : 'setup',
+    workspace: policyMode,
+    zmode: activeZModeDesc?.label,
+    telegram: tgEnabled ? 'on' : 'off',
+    zsearch: searchEnabled ? 'on' : 'off',
+    mcp_lsp: `${mcpServers.length} MCP`,
+    zbrowser_engine: browserStatus?.running ? 'live' : 'idle',
+  }
+
+  const activeMode: 'dark' | 'light' = ui?.mode === 'light' ? 'light' : 'dark'
+  const themeTransition = ui?.motion?.theme_transition || 'circle-blur'
+
+  // ─── Declarative Page Renderers (zero if/else chains!) ─────────────────────
+  const PAGE_RENDERERS: Record<string, () => ReactNode> = {
+    providers: () => (
+      <div className="flex flex-col gap-5">
+        <div className="z-surface-card flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">
+                Active Provider &amp; Credentials
+              </h2>
+              <p className="mt-0.5 text-[12px] text-[var(--muted)]">
+                Secrets encrypt at rest via ChaCha20-Poly1305 in <code className="font-mono">vault.enc</code> and never enter shell or LLM context.
+              </p>
             </div>
+            <StatusPill
+              label={!needsKey ? 'No Key Needed' : hasSelectedKey ? 'Vault Key Set' : 'Key Required'}
+              accent={needsKey && !hasSelectedKey}
+            />
+          </div>
 
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
-              <span>Provider</span>
+              <span>LLM Provider</span>
               <ZenkoSelect
                 ariaLabel="LLM Provider"
                 value={providerKind}
@@ -512,24 +854,76 @@ export function SetupView({
                 }))}
               />
             </div>
-            {activeDesc && (
-              <p className="-mt-1 text-[11.5px] text-[var(--muted)]">{activeDesc.description}</p>
-            )}
-
             <InputField
-              label={needsKey ? 'API Key (blank keeps existing)' : 'API Key (optional)'}
+              label={needsKey ? 'API Key (blank keeps saved key)' : 'API Key (optional)'}
               type="password"
               value={apiKey}
               onChange={setApiKey}
               placeholder={activeDesc?.vault_secret_key || 'Paste API key...'}
               mono
             />
-            <InputField label="Base URL" value={baseUrl} onChange={setBaseUrl} mono />
+          </div>
+
+          {activeDesc && (
+            <p className="-mt-1 text-[12px] text-[var(--muted)]">{activeDesc.description}</p>
+          )}
+
+          <InputField label="API Base URL" value={baseUrl} onChange={setBaseUrl} mono />
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              className="z-btn z-btn-secondary z-btn-sm"
+              onClick={async () => {
+                setProviderStatus('Verifying...')
+                try {
+                  const res = await api('/api/setup/verify-provider', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      provider_kind: providerKind,
+                      api_key: apiKey.trim() || null,
+                      base_url: baseUrl.trim(),
+                    }),
+                  })
+                  setProviderStatus(`Connected · ${res.model_count || 0} models`)
+                  loadLiveModels(providerKind, baseUrl, true)
+                } catch (e: any) {
+                  setProviderStatus(e.message)
+                }
+              }}
+            >
+              Verify Connection
+            </button>
+            {providerStatus && (
+              <span className="font-mono text-[11.5px] text-[var(--muted)]">{providerStatus}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="z-surface-card flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">Model Routing</h2>
+              <p className="mt-0.5 text-[12px] text-[var(--muted)]">
+                Pick a lead reasoning model and an optional fast model for subagents and summaries.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadLiveModels(providerKind, baseUrl, true)}
+              className="z-btn z-btn-secondary z-btn-sm"
+            >
+              <RefreshCw size={12} className={loadingModels ? 'animate-spin' : ''} />
+              <span>Refresh Live Models</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <InputField
               label="Lead Model (auto-discovered if blank)"
               value={leadModel}
               onChange={setLeadModel}
-              placeholder="Pick live model below or paste ID..."
+              placeholder="Pick from live list below or paste ID..."
               mono
             />
             <InputField
@@ -539,36 +933,53 @@ export function SetupView({
               placeholder="Optional faster model ID..."
               mono
             />
+          </div>
 
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between text-[11px] text-[var(--muted)]">
-                <span>
-                  Live Working Models ({discoveredModels.length}) · Free First
-                </span>
-                <button
-                  type="button"
-                  onClick={() => loadLiveModels(providerKind, baseUrl, true)}
-                  className="inline-flex cursor-pointer items-center gap-1 font-mono text-[10.5px] text-[var(--muted)] hover:text-[var(--fg)]"
-                >
-                  <RefreshCw size={10.5} className={loadingModels ? 'animate-spin' : ''} /> Refresh
-                </button>
+          {providerKind === 'openrouter' && (
+            <InputField
+              label="OpenRouter Fallback Models (comma-separated)"
+              value={fallbacks}
+              onChange={setFallbacks}
+              placeholder="anthropic/claude-sonnet-4, google/gemini-2.5-flash"
+              mono
+            />
+          )}
+
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[11px] text-[var(--muted)]">
+                Live Working Models ({discoveredModels.length}) · Free First
+              </span>
+              <div className="relative w-full sm:w-56">
+                <Search
+                  size={12}
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--muted)]"
+                />
+                <input
+                  type="text"
+                  value={modelFilter}
+                  onChange={(e) => setModelFilter(e.target.value)}
+                  placeholder="Filter models..."
+                  className="w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] py-1 pl-7 pr-2.5 font-mono text-[11px] text-[var(--fg)] placeholder:text-[var(--muted)]/65 focus:border-[var(--accent)] focus:outline-none"
+                />
               </div>
-              <CompactScrollArea
-                autoHeight
-                className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]"
-                viewportClassName="max-h-36 p-2 pr-3"
-              >
-                <div className="flex flex-wrap gap-1.5">
+            </div>
+            <CompactScrollArea
+              autoHeight
+              className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]"
+              viewportClassName="max-h-48 p-2.5 pr-3"
+            >
+              <div className="flex flex-wrap gap-1.5">
                 {loadingModels ? (
                   <span className="font-mono text-[11px] text-[var(--muted)]">
-                    Fetching live models & context windows...
+                    Fetching live models &amp; context windows...
                   </span>
-                ) : discoveredModels.length === 0 ? (
+                ) : filteredModels.length === 0 ? (
                   <span className="font-mono text-[11px] text-[var(--muted)]">
-                    No live models fetched yet — verify key or click Refresh.
+                    No matching models — verify your API key or click Refresh.
                   </span>
                 ) : (
-                  discoveredModels.slice(0, 24).map((m) => (
+                  filteredModels.map((m) => (
                     <button
                       key={m.id}
                       type="button"
@@ -579,7 +990,7 @@ export function SetupView({
                           : 'z-btn z-btn-ghost z-btn-sm font-mono text-[10.5px]'
                       }
                     >
-                      <span>{m.id}</span>
+                      <span className="truncate">{m.id}</span>
                       {m.is_free && (
                         <span className="ml-1 font-semibold" style={{ color: 'var(--accent)' }}>
                           FREE
@@ -593,56 +1004,323 @@ export function SetupView({
                     </button>
                   ))
                 )}
-                </div>
-              </CompactScrollArea>
-            </div>
+              </div>
+            </CompactScrollArea>
+          </div>
 
-            {providerKind === 'openrouter' && (
-              <InputField label="Fallbacks (comma-separated)" value={fallbacks} onChange={setFallbacks} mono />
-            )}
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => saveCoreSetup(false)}
+              className="z-btn z-btn-primary z-btn-sm"
+            >
+              <Check size={13} /> {saving ? 'Saving...' : 'Save Provider Settings'}
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => saveCoreSetup(true)}
+              className="z-btn z-btn-secondary z-btn-sm"
+            >
+              Save &amp; Return to Chat
+            </button>
+          </div>
+        </div>
+      </div>
+    ),
+
+    workspace: () => (
+      <div className="flex flex-col gap-5">
+        <div className="z-surface-card flex flex-col gap-4">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <InputField
+              label="Workspace Root Directory"
+              value={workspaceDir}
+              onChange={setWorkspaceDir}
+              placeholder="."
+              mono
+            />
+            <InputField
+              label="Daily Spend Ceiling (USD)"
+              value={budget}
+              onChange={setBudget}
+              placeholder="5"
+              mono
+            />
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <div>
+              <div className="text-[12.5px] font-semibold text-[var(--fg)]">Execution Policy</div>
+              <div className="text-[11.5px] text-[var(--muted)]">
+                Controls which actions Zenko executes autonomously vs. requesting human-in-the-loop approval.
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {effectivePolicyOptions.map((opt) => {
+                const selected = policyMode === opt.value
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setPolicyMode(opt.value)}
+                    className={cn(
+                      'flex cursor-pointer flex-col gap-1 rounded-[var(--radius)] p-3 text-left transition-all',
+                      selected
+                        ? 'border border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--fg)]'
+                        : 'z-card-item text-[var(--fg)]/85 hover:text-[var(--fg)]',
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-semibold">{opt.label}</span>
+                      {selected && (
+                        <span
+                          className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--primary-fg)]"
+                          style={{ backgroundColor: 'var(--accent)' }}
+                        >
+                          <Check size={10} strokeWidth={2.8} />
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[11px] leading-snug text-[var(--muted)]">{opt.hint}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <SettingSwitchRow
+            title="Live Response Streaming"
+            description="Stream model thinking and response tokens live over SSE as they arrive (can also be pinned in Chat Input or Right Dock)."
+            checked={effectiveStreaming}
+            onToggle={() => {
+              if (onToggleStreaming) {
+                onToggleStreaming()
+              } else {
+                setLocalStreaming((v: boolean) => !v)
+              }
+            }}
+          />
+
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => saveCoreSetup(false)}
+              className="z-btn z-btn-primary z-btn-sm"
+            >
+              <Check size={13} /> {saving ? 'Saving...' : 'Save Workspace & Policy'}
+            </button>
+          </div>
+        </div>
+      </div>
+    ),
+
+    zmode: () => (
+      <div className="flex flex-col gap-5">
+        <div className="z-surface-card flex flex-col gap-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                className="z-btn z-btn-secondary z-btn-sm"
-                onClick={async () => {
-                  setProviderStatus('Verifying...')
-                  try {
-                    const res = await api('/api/setup/verify-provider', {
-                      method: 'POST',
-                      body: JSON.stringify({
-                        provider_kind: providerKind,
-                        api_key: apiKey.trim() || null,
-                        base_url: baseUrl.trim(),
-                      }),
-                    })
-                    setProviderStatus(`Connected · ${res.model_count || 0} models`)
-                    loadLiveModels(providerKind, baseUrl, true)
-                  } catch (e: any) {
-                    setProviderStatus(e.message)
-                  }
-                }}
-              >
-                Verify Key
-              </button>
-              {providerStatus && (
-                <span className="font-mono text-[11.5px] text-[var(--muted)]">{providerStatus}</span>
+              <Zap size={15} style={{ color: 'var(--accent)' }} />
+              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">
+                Adaptive ZMode Profile
+              </h2>
+              <StatusPill
+                label={zmodeCustomized ? `${activeZModeDesc?.label || zmode} · Custom` : activeZModeDesc?.label || zmode}
+                accent
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {zmodeCustomized && onSelectZMode && (
+                <button
+                  type="button"
+                  disabled={savingConcise}
+                  onClick={() => applyZModeSelection(zmode)}
+                  className="z-btn z-btn-secondary z-btn-sm"
+                >
+                  <RotateCcw size={12} /> Reset to Preset
+                </button>
+              )}
+              {onCustomizeConciseButton && (
+                <button
+                  type="button"
+                  onClick={onCustomizeConciseButton}
+                  className="z-btn z-btn-secondary z-btn-sm"
+                >
+                  <Palette size={12.5} /> Customize Chat Button
+                </button>
               )}
             </div>
           </div>
 
-          <div className="z-surface-card flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <strong className="text-[14px]">Telegram, Workspace & Policy</strong>
-              <span className="font-mono text-[11px] text-[var(--muted)]">
-                {hasTelegram ? 'TG Token Set' : 'Optional'}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            {effectiveZModes.map((m) => {
+              const selected = zmode === m.id
+              const chips = formatZModeSpecChips(m)
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  disabled={savingConcise}
+                  onClick={() => applyZModeSelection(m.id)}
+                  className={cn(
+                    'flex cursor-pointer flex-col gap-2 rounded-[var(--radius)] p-3.5 text-left transition-all disabled:opacity-60',
+                    selected
+                      ? 'border border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--fg)]'
+                      : 'z-card-item text-[var(--fg)]/85 hover:text-[var(--fg)]',
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-semibold">{m.label}</span>
+                    {selected && (
+                      <span
+                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--primary-fg)]"
+                        style={{ backgroundColor: 'var(--accent)' }}
+                      >
+                        <Check size={10} strokeWidth={2.8} />
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11.5px] font-medium text-[var(--fg)]/85">{m.tagline}</span>
+                  <span className="text-[11px] leading-snug text-[var(--muted)]">{m.description}</span>
+                  {chips.length > 0 && (
+                    <div className="mt-auto flex flex-wrap gap-1 pt-1">
+                      {chips.map((chip) => (
+                        <span
+                          key={chip}
+                          className="rounded border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--muted)]"
+                        >
+                          {chip}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+
+          {/* Fine-Tune Overrides */}
+          <div className="border-t border-[var(--border)] pt-3">
+            <button
+              type="button"
+              onClick={() => setFineTuneOpen((v) => !v)}
+              className="flex w-full cursor-pointer items-center justify-between text-left text-[12.5px] font-medium text-[var(--fg)]"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Sliders size={13.5} style={{ color: 'var(--accent)' }} />
+                <span>Fine-Tune Context Overrides</span>
               </span>
+              <ChevronDown
+                size={14}
+                className={cn('text-[var(--muted)] transition-transform', fineTuneOpen && 'rotate-180')}
+              />
+            </button>
+
+            {fineTuneOpen && (
+              <div className="mt-3.5 flex flex-col gap-3.5">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  {effectiveConciseModes.map((m) => {
+                    const selected = conciseMode === m.id
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        disabled={savingConcise}
+                        onClick={() => applyConcisePatch({ concise_mode: m.id })}
+                        className={cn(
+                          'flex cursor-pointer flex-col gap-0.5 rounded-[var(--radius-sm)] p-2.5 text-left transition-all disabled:opacity-60',
+                          selected
+                            ? 'border border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--fg)]'
+                            : 'z-card-item text-[var(--fg)]/85',
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[12px] font-semibold">Prose · {m.label}</span>
+                          <span className="font-mono text-[10px] text-[var(--muted)]">
+                            {m.target_reduction_pct > 0 ? `-${m.target_reduction_pct}%` : 'Full'}
+                          </span>
+                        </div>
+                        <span className="text-[10.5px] leading-snug text-[var(--muted)]">
+                          {m.description}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <SettingSwitchRow
+                    title="Auto-Clarity Safety Hatch"
+                    description="Always expands to full clear English for security warnings or irreversible operations."
+                    checked={autoClarityEnabled}
+                    disabled={savingConcise}
+                    onToggle={() => applyConcisePatch({ auto_clarity: !autoClarityEnabled })}
+                  />
+                  <SettingSwitchRow
+                    title="Read-Less Tool Compression"
+                    description={
+                      <>
+                        Compresses verbose JSON, CSV, test logs, and build output before LLM context (never alters{' '}
+                        <code className="font-mono">read_file</code>).
+                      </>
+                    }
+                    checked={readLessEnabled}
+                    disabled={savingConcise}
+                    onToggle={() => applyConcisePatch({ read_less: !readLessEnabled })}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    ),
+
+    economy: () => (
+      <div className="flex flex-col gap-5">
+        <TokenEconomyPanel
+          toast={toast}
+          syncKey={`${zmode}:${zmodeCustomized ? '1' : '0'}`}
+          onEconomyConfigChanged={(customized) => {
+            if (typeof customized === 'boolean') onZModeCustomizedChange?.(customized)
+          }}
+        />
+      </div>
+    ),
+
+    telegram: () => (
+      <div className="flex flex-col gap-5">
+        <div className="z-surface-card flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">Telegram Bot Credentials</h2>
+              <p className="mt-0.5 text-[12px] text-[var(--muted)]">
+                Run Zenko 24/7 over Telegram with encrypted ChaCha20-Poly1305 bot token storage and owner pairing.
+              </p>
             </div>
-            <InputField label="Telegram Bot Token (@BotFather)" type="password" value={tgToken} onChange={setTgToken} placeholder="123456:AAH..." mono />
-            <label className="flex cursor-pointer items-center gap-2 text-[13px]">
-              <input type="checkbox" checked={tgEnabled} onChange={(e) => setTgEnabled(e.target.checked)} className="accent-[var(--accent)]" />
-              <span>Enable 24/7 Telegram Gateway</span>
-            </label>
-            <div className="flex items-center gap-2">
+            <StatusPill label={hasTelegram ? 'Token Saved' : 'Optional'} accent={!hasTelegram} />
+          </div>
+
+          <InputField
+            label="Telegram Bot Token (@BotFather)"
+            type="password"
+            value={tgToken}
+            onChange={setTgToken}
+            placeholder="123456:AAH..."
+            mono
+          />
+
+          <SettingSwitchRow
+            title="Enable 24/7 Telegram Gateway"
+            description="Automatically start long-polling Telegram updates when the Zenko daemon boots."
+            checked={tgEnabled}
+            onToggle={() => setTgEnabled((v) => !v)}
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 className="z-btn z-btn-secondary z-btn-sm"
@@ -653,361 +1331,52 @@ export function SetupView({
                       method: 'POST',
                       body: JSON.stringify({ token: tgToken.trim() || null }),
                     })
-                    setTgStatus(`@${res.username || res.first_name}`)
+                    setTgStatus(`Connected: @${res.username || res.first_name}`)
                   } catch (e: any) {
                     setTgStatus(e.message)
                   }
                 }}
               >
-                Test Bot
+                Test Bot Token
               </button>
               {tgStatus && <span className="font-mono text-[11.5px] text-[var(--muted)]">{tgStatus}</span>}
             </div>
-
-            <div className="my-1 h-px bg-[var(--border)]" />
-            <InputField label="Workspace Directory" value={workspaceDir} onChange={setWorkspaceDir} mono />
-            <div className="grid grid-cols-2 gap-3">
-              <InputField label="Daily Cap (USD)" value={budget} onChange={setBudget} mono />
-              <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
-                <span>Execution Policy</span>
-                <ZenkoSelect
-                  ariaLabel="Execution Policy"
-                  value={policyMode}
-                  onChange={setPolicyMode}
-                  options={[
-                    { value: 'autonomous', label: 'Autonomous', hint: 'Full freedom + dangerous-command guard' },
-                    { value: 'balanced', label: 'Balanced', hint: 'Ask before shell commands' },
-                    { value: 'strict', label: 'Strict', hint: 'Ask before writes & shell' },
-                    { value: 'plan', label: 'Plan', hint: 'Read-only inspection' },
-                  ]}
-                />
-              </div>
-            </div>
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg)]/50 px-3.5 py-2.5">
-              <div>
-                <div className="text-[12.5px] font-medium text-[var(--fg)]">
-                  Live Response Streaming
-                </div>
-                <div className="text-[11px] text-[var(--muted)]">
-                  Stream model tokens in real time over SSE (can also be pinned in Chatbox or Right Dock via Customization).
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-label="Toggle Live Response Streaming"
-                aria-checked={effectiveStreaming}
-                onClick={() => {
-                  if (onToggleStreaming) {
-                    onToggleStreaming()
-                  } else {
-                    setLocalStreaming((v: boolean) => !v)
-                  }
-                }}
-                className="relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full border transition-colors"
-                style={{
-                  backgroundColor: effectiveStreaming ? 'var(--accent)' : 'var(--bg)',
-                  borderColor: effectiveStreaming ? 'var(--accent)' : 'var(--border)',
-                }}
-              >
-                <span
-                  className={cn(
-                    'inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform',
-                    effectiveStreaming ? 'translate-x-5' : 'translate-x-1',
-                  )}
-                />
-              </button>
-            </div>
-            <button type="button" disabled={saving} onClick={save} className="z-btn z-btn-primary mt-auto w-full py-2.5">
-              <Check size={14} /> {saving ? 'Saving...' : 'Save Configuration'}
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => saveCoreSetup(false)}
+              className="z-btn z-btn-primary z-btn-sm"
+            >
+              <Check size={13} /> {saving ? 'Saving...' : 'Save Telegram Settings'}
             </button>
           </div>
+        </div>
+      </div>
+    ),
 
-          {/* Unified ZMode Engine (Bundles Context Compression, Code Minimalism & Token Economy) */}
-          <div className="z-surface-card flex flex-col gap-3.5 md:col-span-2">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                <div
-                  className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border"
-                  style={
-                    zmode !== 'lite'
-                      ? {
-                          borderColor: 'color-mix(in srgb, var(--accent) 45%, var(--border))',
-                          backgroundColor: 'color-mix(in srgb, var(--accent) 12%, var(--surface))',
-                          color: 'var(--accent)',
-                        }
-                      : {
-                          borderColor: 'var(--border)',
-                          backgroundColor: 'var(--surface)',
-                          color: 'var(--muted)',
-                        }
-                  }
-                >
-                  <Zap size={15} />
-                </div>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <strong className="text-[14px]">ZMode Engine</strong>
-                    <span
-                      className="rounded-full border px-2 py-0.5 font-mono text-[10.5px]"
-                      style={
-                        zmode !== 'lite'
-                          ? {
-                              color: 'var(--accent)',
-                              borderColor: 'color-mix(in srgb, var(--accent) 42%, transparent)',
-                              backgroundColor: 'color-mix(in srgb, var(--accent) 10%, transparent)',
-                            }
-                          : {
-                              color: 'var(--muted)',
-                              borderColor: 'var(--border)',
-                              backgroundColor: 'var(--surface)',
-                            }
-                      }
-                    >
-                      {activeZModeDesc.label.toUpperCase()}
-                      {zmodeCustomized ? ' · CUSTOM' : ''}
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-                    Unified efficiency preset bundling concise prose, 7-rung code minimalism, 3-tier dedup/Read-Less,
-                    compaction ratios, soft tool pruning, and P90 loop guard. Synced live with the chat bar and{' '}
-                    <code className="font-mono">zenko.toml</code>.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                {zmodeCustomized && onSelectZMode && (
-                  <button
-                    type="button"
-                    disabled={savingConcise}
-                    onClick={() => applyZModeSelection(zmode)}
-                    className="z-btn z-btn-secondary z-btn-sm"
-                  >
-                    <RotateCcw size={12} />
-                    <span>Reset to {activeZModeDesc.label}</span>
-                  </button>
-                )}
-                {onCustomizeConciseButton && (
-                  <button
-                    type="button"
-                    onClick={onCustomizeConciseButton}
-                    className="z-btn z-btn-secondary z-btn-sm"
-                  >
-                    <Palette size={12} />
-                    <span>Customize Chat Button</span>
-                  </button>
-                )}
-              </div>
+    zsearch: () => (
+      <div className="flex flex-col gap-5">
+        <div className="z-surface-card flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">
+                ZSearch Native Metasearch
+              </h2>
+              <p className="mt-0.5 text-[12px] text-[var(--muted)]">
+                Parallel category-routed metasearch with Weighted RRF, Readability extraction, and zero-RAM SQLite FTS5 recall cache.
+              </p>
             </div>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              {effectiveZModes.map((m) => {
-                const selected = zmode === m.id
-                const chips = formatZModeSpecChips(m)
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    disabled={savingConcise}
-                    onClick={() => applyZModeSelection(m.id)}
-                    className={cn(
-                      'flex cursor-pointer flex-col gap-1.5 rounded-xl border p-3 text-left transition-all disabled:opacity-60',
-                      selected
-                        ? 'border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--fg)]'
-                        : 'border-[var(--border)] bg-[var(--bg)]/60 text-[var(--fg)]/85 hover:border-[var(--muted)]/55',
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
-                        <span>{m.label}</span>
-                        {m.id === 'balanced' && (
-                          <span className="rounded border border-[var(--border)] bg-[var(--surface)] px-1 py-px font-mono text-[9.5px] font-normal text-[var(--muted)]">
-                            Default
-                          </span>
-                        )}
-                      </span>
-                      {selected && (
-                        <span
-                          className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--primary-fg)]"
-                          style={{ backgroundColor: 'var(--accent)' }}
-                        >
-                          <Check size={10} strokeWidth={2.8} />
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-[11px] font-medium leading-snug text-[var(--fg)]/80">
-                      {m.tagline}
-                    </span>
-                    <span className="text-[10.5px] leading-snug text-[var(--muted)]">
-                      {m.description}
-                    </span>
-                    <div className="mt-auto flex flex-wrap gap-1 pt-1">
-                      {chips.slice(0, 4).map((chip) => (
-                        <span
-                          key={chip}
-                          className="rounded border border-[var(--border)]/80 bg-[var(--surface)]/80 px-1.5 py-px font-mono text-[9.5px] text-[var(--muted)]"
-                        >
-                          {chip}
-                        </span>
-                      ))}
-                    </div>
-                  </button>
-                )
-              })}
-            </div>
-
-            <div className="border-t border-[var(--border)]/70 pt-2.5">
-              <button
-                type="button"
-                onClick={() => setFineTuneOpen((v) => !v)}
-                className="flex w-full cursor-pointer items-center justify-between rounded-lg px-1 py-1 text-left text-[12px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
-              >
-                <span className="flex items-center gap-1.5 font-medium">
-                  <Sliders size={12.5} />
-                  <span>Fine-Tune Context Overrides</span>
-                  <span className="font-mono text-[10.5px] opacity-80">
-                    (prose: {conciseMode} · read-less: {readLessEnabled ? 'on' : 'off'} · auto-clarity:{' '}
-                    {autoClarityEnabled ? 'on' : 'off'})
-                  </span>
-                </span>
-                <ChevronDown
-                  size={13}
-                  className={cn('transition-transform duration-150', fineTuneOpen && 'rotate-180')}
-                />
-              </button>
-
-              {fineTuneOpen && (
-                <div className="mt-2.5 flex flex-col gap-3">
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    {effectiveConciseModes.map((m) => {
-                      const selected = conciseMode === m.id
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          disabled={savingConcise}
-                          onClick={() => applyConcisePatch({ concise_mode: m.id })}
-                          className={cn(
-                            'flex cursor-pointer flex-col gap-0.5 rounded-xl border p-2.5 text-left transition-all disabled:opacity-60',
-                            selected
-                              ? 'border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--fg)]'
-                              : 'border-[var(--border)] bg-[var(--bg)]/60 text-[var(--fg)]/85 hover:border-[var(--muted)]/55',
-                          )}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[12px] font-semibold">Prose · {m.label}</span>
-                            <span className="font-mono text-[10px] text-[var(--muted)]">
-                              {m.target_reduction_pct > 0 ? `-${m.target_reduction_pct}%` : 'Full'}
-                            </span>
-                          </div>
-                          <span className="text-[10.5px] leading-snug text-[var(--muted)]">
-                            {m.description}
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg)]/50 px-3.5 py-2.5">
-                      <div>
-                        <div className="text-[12.5px] font-medium text-[var(--fg)]">
-                          Auto-Clarity Safety Hatch
-                        </div>
-                        <div className="text-[11px] text-[var(--muted)]">
-                          Always expands to full clear English for security warnings or irreversible ops.
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-label="Toggle Auto-Clarity"
-                        aria-checked={autoClarityEnabled}
-                        disabled={savingConcise}
-                        onClick={() => applyConcisePatch({ auto_clarity: !autoClarityEnabled })}
-                        className="relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full border transition-colors"
-                        style={{
-                          backgroundColor: autoClarityEnabled ? 'var(--accent)' : 'var(--bg)',
-                          borderColor: autoClarityEnabled ? 'var(--accent)' : 'var(--border)',
-                        }}
-                      >
-                        <span
-                          className={cn(
-                            'inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform',
-                            autoClarityEnabled ? 'translate-x-5' : 'translate-x-1',
-                          )}
-                        />
-                      </button>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg)]/50 px-3.5 py-2.5">
-                      <div>
-                        <div className="text-[12.5px] font-medium text-[var(--fg)]">
-                          Read-Less Tool Compression
-                        </div>
-                        <div className="text-[11px] text-[var(--muted)]">
-                          Compresses verbose JSON, CSV, test logs, and build output before LLM context (never alters{' '}
-                          <code className="font-mono">read_file</code>).
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-label="Toggle Read-Less Tool Compression"
-                        aria-checked={readLessEnabled}
-                        disabled={savingConcise}
-                        onClick={() => applyConcisePatch({ read_less: !readLessEnabled })}
-                        className="relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full border transition-colors"
-                        style={{
-                          backgroundColor: readLessEnabled ? 'var(--accent)' : 'var(--bg)',
-                          borderColor: readLessEnabled ? 'var(--accent)' : 'var(--border)',
-                        }}
-                      >
-                        <span
-                          className={cn(
-                            'inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform',
-                            readLessEnabled ? 'translate-x-5' : 'translate-x-1',
-                          )}
-                        />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
+            <StatusPill label={searchEnabled ? 'Enabled' : 'Disabled'} accent={searchEnabled} />
           </div>
 
-          {/* Native Token Economy Engine (Micro-Skills, Soft Tool Pruning, P90 Loop Guard, Net ROI Ledger) */}
-          <TokenEconomyPanel
-            toast={toast}
-            syncKey={`${zmode}:${zmodeCustomized ? '1' : '0'}`}
-            onEconomyConfigChanged={(customized) => {
-              if (typeof customized === 'boolean') onZModeCustomizedChange?.(customized)
-            }}
+          <SettingSwitchRow
+            title="Enable Native ZSearch"
+            description="Allow Zenko to run fast local metasearch queries and extract clean article prose."
+            checked={searchEnabled}
+            onToggle={() => setSearchEnabled((v: boolean) => !v)}
           />
-        </div>
-        )}
 
-        {/* Phase 7: Pluggable Web Search, External MCP Client Servers & Pooled LSP */}
-        {setupSection !== 'core' && (
-        <div className="grid gap-5 md:grid-cols-2">
-          <div className="z-surface-card flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <strong className="text-[14px]">ZSearch Native Metasearch (zsearch)</strong>
-              <label className="flex cursor-pointer items-center gap-1.5 font-mono text-[11px] text-[var(--muted)]">
-                <input
-                  type="checkbox"
-                  checked={searchEnabled}
-                  onChange={(e) => setSearchEnabled(e.target.checked)}
-                  className="accent-[var(--accent)]"
-                />
-                <span>{searchEnabled ? 'Enabled' : 'Disabled'}</span>
-              </label>
-            </div>
-            <p className="text-[11.5px] leading-relaxed text-[var(--muted)]">
-              Parallel category-routed metasearch with Weighted RRF, Readability extraction, and zero-RAM SQLite FTS5 recall cache.
-            </p>
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
               <span>Backend Cascade</span>
               <ZenkoSelect
@@ -1024,33 +1393,35 @@ export function SetupView({
               placeholder="http://127.0.0.1:8080"
               mono
             />
-            <label className="flex cursor-pointer items-center gap-2 text-[12px] text-[var(--muted)]">
-              <input
-                type="checkbox"
-                checked={allowPrivateSearxng}
-                onChange={(e) => setAllowPrivateSearxng(e.target.checked)}
-                className="accent-[var(--accent)]"
-              />
-              <span>Allow local/LAN SearXNG URL (SSRF opt-in)</span>
-            </label>
-            <div className="grid grid-cols-2 gap-3">
-              <InputField
-                label={hasTavilySearchKey ? 'Tavily Key (Set)' : 'Tavily API Key'}
-                type="password"
-                value={tavilyKey}
-                onChange={setTavilyKey}
-                placeholder="tvly-..."
-                mono
-              />
-              <InputField
-                label={hasBraveSearchKey ? 'Brave Key (Set)' : 'Brave Search Key'}
-                type="password"
-                value={braveKey}
-                onChange={setBraveKey}
-                placeholder="BSA..."
-                mono
-              />
-            </div>
+          </div>
+
+          <SettingSwitchRow
+            title="Allow Local / LAN SearXNG Endpoint"
+            description="Explicit SSRF opt-in when pointing ZSearch at a self-hosted SearXNG instance on localhost or RFC1918 LAN."
+            checked={allowPrivateSearxng}
+            onToggle={() => setAllowPrivateSearxng((v) => !v)}
+          />
+
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <InputField
+              label={hasTavilySearchKey ? 'Tavily API Key (Saved)' : 'Tavily API Key (optional)'}
+              type="password"
+              value={tavilyKey}
+              onChange={setTavilyKey}
+              placeholder="tvly-..."
+              mono
+            />
+            <InputField
+              label={hasBraveSearchKey ? 'Brave Search Key (Saved)' : 'Brave Search Key (optional)'}
+              type="password"
+              value={braveKey}
+              onChange={setBraveKey}
+              placeholder="BSA..."
+              mono
+            />
+          </div>
+
+          <div className="flex justify-end border-t border-[var(--border)] pt-3">
             <button
               type="button"
               disabled={savingSearch}
@@ -1078,101 +1449,455 @@ export function SetupView({
                   setSavingSearch(false)
                 }
               }}
-              className="z-btn z-btn-secondary z-btn-sm mt-auto w-full"
+              className="z-btn z-btn-primary z-btn-sm"
             >
               <Check size={13} /> {savingSearch ? 'Saving...' : 'Save Web Search'}
             </button>
           </div>
+        </div>
+      </div>
+    ),
 
-          <div className="z-surface-card flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <strong className="text-[14px]">ZBrowser Agent Browser (zbrowser)</strong>
-              <label className="flex cursor-pointer items-center gap-1.5 font-mono text-[11px] text-[var(--muted)]">
-                <input
-                  type="checkbox"
-                  checked={browserEnabled}
-                  onChange={(e) => setBrowserEnabled(e.target.checked)}
-                  className="accent-[var(--accent)]"
-                />
-                <span>{browserEnabled ? 'Enabled' : 'Disabled'}</span>
-              </label>
+    mcp_lsp: () => (
+      <div className="flex flex-col gap-5">
+        <div className="z-surface-card flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">
+                External MCP Client Servers ({mcpServers.length})
+              </h2>
+              <p className="mt-0.5 text-[12px] text-[var(--muted)]">
+                Connect stdio or Streamable HTTP MCP servers. Tools register lazily as deferred{' '}
+                <code className="font-mono">mcp__&lt;server&gt;__*</code> schemas with zero context bloat.
+              </p>
             </div>
-            <p className="text-[11.5px] leading-relaxed text-[var(--muted)]">
-              Native Rust multi-engine browser prioritizing Zenko Browser (WebKit2GTK) first, then Firefox (native WebDriver BiDi), your chosen browser (Helium, Safari, Brave, Vivaldi, Edge), and Chrome/Chromium (CDP) for both GUI and Headless modes.
-            </p>
-            <BrowserBeamFrame overlay={browserOverlay} active={Boolean(browserStatus?.running)} borderRadius={10}>
-            <div className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-[11px]">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 text-[var(--text)]">
-                  <span>
-                    {browserStatus?.running
-                      ? `Running · ${browserStatus.backend || 'cdp'} · ${browserStatus.mode} · ${browserStatus.tab_count} tab${browserStatus.tab_count === 1 ? '' : 's'}${browserStatus.suspended_tab_count ? ` (${browserStatus.suspended_tab_count} idle)` : ''}${browserStatus.downloads_count ? ` · ${browserStatus.downloads_count} dl` : ''}`
-                      : `Hibernated · 0 MB RAM${browserStatus?.available_backends?.length ? ` · ready: ${browserStatus.available_backends.join(', ')}` : ''}`}
-                  </span>
-                  {browserStatus?.running &&
-                    (typeof browserStatus.pss_mb === 'number' || typeof browserStatus.rss_mb === 'number') && (
-                      <ZenkoTooltip
-                        label={`Physical RAM (PSS): ${browserStatus.pss_mb ?? browserStatus.rss_mb} MB${typeof browserStatus.rss_mb === 'number' ? ` · RSS: ${browserStatus.rss_mb} MB` : ''}${typeof browserStatus.renderer_count === 'number' ? ` · ${browserStatus.renderer_count} renderer${browserStatus.renderer_count === 1 ? '' : 's'}` : ''}`}
-                        side="top"
-                      >
-                        <span className="cursor-default rounded-[var(--radius-xs)] border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
-                          {typeof browserStatus.pss_mb === 'number'
-                            ? `${browserStatus.pss_mb} MB RAM`
-                            : `${browserStatus.rss_mb} MB RSS`}
-                          {typeof browserStatus.renderer_count === 'number'
-                            ? ` · ${browserStatus.renderer_count} proc`
-                            : ''}
-                        </span>
-                      </ZenkoTooltip>
-                    )}
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {(
-                    [
-                      { act: 'show', label: 'GUI' },
-                      { act: 'hide', label: 'Headless' },
-                      { act: 'devtools', label: 'DevTools' },
-                      { act: 'trim_memory', label: 'Trim RAM' },
-                      { act: 'suspend_idle', label: 'Suspend Idle' },
-                      { act: 'close', label: 'Close' },
-                    ] as const
-                  ).map(({ act, label }) => (
-                    <button
-                      key={act}
-                      type="button"
-                      disabled={browserActionBusy !== null}
-                      onClick={async () => {
-                        setBrowserActionBusy(act)
-                        try {
-                          await api('/api/browser/action', {
-                            method: 'POST',
-                            body: JSON.stringify({ action: act }),
-                          })
-                          await refreshBrowserStatus()
-                          toast(`Browser ${label} succeeded`, 'success')
-                        } catch (e: any) {
-                          toast(e.message, 'error')
-                        } finally {
-                          setBrowserActionBusy(null)
-                        }
-                      }}
-                      className="z-btn z-btn-secondary z-btn-sm"
-                    >
-                      {browserActionBusy === act ? '...' : label}
-                    </button>
-                  ))}
+            <button
+              type="button"
+              onClick={() => setMcpAddOpen((o) => !o)}
+              className="z-btn z-btn-primary z-btn-sm"
+            >
+              {mcpAddOpen ? <X size={12.5} /> : <Plus size={12.5} />}
+              <span>{mcpAddOpen ? 'Cancel' : 'Add MCP Server'}</span>
+            </button>
+          </div>
+
+          {mcpAddOpen && (
+            <div className="z-card-item flex flex-col gap-3 p-3.5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <InputField label="Server Name" value={mcpName} onChange={setMcpName} placeholder="github" mono />
+                <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
+                  <span>Transport</span>
+                  <ZenkoSelect
+                    ariaLabel="MCP Transport"
+                    value={mcpTransport}
+                    onChange={(v) => setMcpTransport(v as 'stdio' | 'http')}
+                    options={[
+                      { value: 'stdio', label: 'stdio', hint: 'Local subprocess' },
+                      { value: 'http', label: 'http', hint: 'Streamable HTTP 2025-03-26' },
+                    ]}
+                  />
                 </div>
               </div>
-              {browserStatus?.running && browserStatus.pending_dialog && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-xs)] border border-[var(--accent)] bg-[var(--bg)] px-2.5 py-1.5 text-[10.5px]">
-                  <span className="truncate text-[var(--text)]">
-                    JS {browserStatus.pending_dialog.dialog_type}: &ldquo;{browserStatus.pending_dialog.message}&rdquo;
+              {mcpTransport === 'stdio' ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <InputField label="Command" value={mcpCommand} onChange={setMcpCommand} placeholder="npx" mono />
+                  <InputField
+                    label="Args (space-separated)"
+                    value={mcpArgs}
+                    onChange={setMcpArgs}
+                    placeholder="-y @modelcontextprotocol/server-..."
+                    mono
+                  />
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <InputField
+                    label="Endpoint URL"
+                    value={mcpUrl}
+                    onChange={setMcpUrl}
+                    placeholder="https://mcp.example.com/mcp"
+                    mono
+                  />
+                  <InputField
+                    label="Auth Vault Key (optional)"
+                    value={mcpAuthSecret}
+                    onChange={setMcpAuthSecret}
+                    placeholder="MCP_TOKEN"
+                    mono
+                  />
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-4 text-[12px] text-[var(--muted)]">
+                <div className="w-56">
+                  <ZenkoSelect
+                    ariaLabel="MCP Tool Risk Level"
+                    value={mcpRisk}
+                    onChange={setMcpRisk}
+                    options={[
+                      { value: '', label: 'Risk: Moderate (default)' },
+                      { value: 'safe', label: 'Risk: Safe (Plan Mode ok)' },
+                      { value: 'dangerous', label: 'Risk: Dangerous (HITL)' },
+                    ]}
+                  />
+                </div>
+                <label className="flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={mcpParallel}
+                    onChange={(e) => setMcpParallel(e.target.checked)}
+                    className="accent-[var(--accent)]"
+                  />
+                  <span>Supports Parallel</span>
+                </label>
+                {mcpTransport === 'http' && (
+                  <label className="flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={mcpAllowPrivate}
+                      onChange={(e) => setMcpAllowPrivate(e.target.checked)}
+                      className="accent-[var(--accent)]"
+                    />
+                    <span>Allow Local / LAN URL</span>
+                  </label>
+                )}
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={!mcpName.trim() || mcpBusy === '__add__'}
+                  onClick={async () => {
+                    setMcpBusy('__add__')
+                    try {
+                      const res = await api<{ servers: McpServerStatus[]; sync_error?: string | null }>(
+                        '/api/mcp/servers',
+                        {
+                          method: 'POST',
+                          body: JSON.stringify({
+                            name: mcpName.trim(),
+                            enabled: true,
+                            transport: mcpTransport,
+                            command: mcpCommand.trim(),
+                            args: splitShellArgs(mcpArgs),
+                            url: mcpUrl.trim(),
+                            auth_header_secret: mcpAuthSecret.trim() || null,
+                            risk_override: mcpRisk || null,
+                            supports_parallel: mcpParallel,
+                            allow_private_url: mcpAllowPrivate,
+                            sync: true,
+                          }),
+                        },
+                      )
+                      onMcpUpdated?.(res.servers || [])
+                      setMcpAddOpen(false)
+                      setMcpName('')
+                      setMcpCommand('')
+                      setMcpArgs('')
+                      setMcpUrl('')
+                      setMcpAuthSecret('')
+                      toast(
+                        res.sync_error
+                          ? `Saved MCP server (sync warning: ${res.sync_error})`
+                          : 'Saved & synced MCP server',
+                        res.sync_error ? 'info' : 'success',
+                      )
+                    } catch (e: any) {
+                      toast(e.message, 'error')
+                    } finally {
+                      setMcpBusy(null)
+                    }
+                  }}
+                  className="z-btn z-btn-primary z-btn-sm"
+                >
+                  {mcpBusy === '__add__' ? 'Syncing...' : 'Save & Sync Tools'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-2">
+            {mcpServers.length === 0 ? (
+              <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border)] px-4 py-6 text-center font-mono text-[11.5px] text-[var(--muted)]">
+                No external MCP servers configured yet. Click &ldquo;Add MCP Server&rdquo; to connect one.
+              </div>
+            ) : (
+              mcpServers.map((srv) => (
+                <div key={srv.name} className="z-card-item flex flex-col gap-2 px-3.5 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedMcp(expandedMcp === srv.name ? null : srv.name)}
+                      className="flex min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-2 text-left"
+                    >
+                      <span className="truncate font-mono text-[12.5px] font-semibold text-[var(--fg)]">
+                        {srv.name}
+                      </span>
+                      <span className="rounded border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)]">
+                        {srv.transport}
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--muted)]">
+                        {srv.enabled ? `${srv.tool_count} tool${srv.tool_count === 1 ? '' : 's'}` : 'disabled'}
+                        {srv.catalog_dirty ? ' · dirty' : ''}
+                      </span>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={mcpBusy === srv.name}
+                        onClick={async () => {
+                          setMcpBusy(srv.name)
+                          try {
+                            const res = await api<{ servers: McpServerStatus[]; sync_error?: string | null }>(
+                              `/api/mcp/servers/${encodeURIComponent(srv.name)}/toggle`,
+                              { method: 'POST', body: JSON.stringify({ enabled: !srv.enabled }) },
+                            )
+                            onMcpUpdated?.(res.servers || [])
+                            toast(
+                              res.sync_error
+                                ? `Updated ${srv.name} (sync warning: ${res.sync_error})`
+                                : `${srv.name} ${srv.enabled ? 'disabled' : 'enabled'}`,
+                              res.sync_error ? 'info' : 'success',
+                            )
+                          } catch (e: any) {
+                            toast(e.message, 'error')
+                          } finally {
+                            setMcpBusy(null)
+                          }
+                        }}
+                        className="z-btn z-btn-secondary z-btn-sm font-mono text-[10.5px]"
+                      >
+                        {srv.enabled ? 'On' : 'Off'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={mcpBusy === srv.name}
+                        onClick={async () => {
+                          setMcpBusy(srv.name)
+                          try {
+                            const res = await api<{ servers: McpServerStatus[] }>(
+                              `/api/mcp/servers/${encodeURIComponent(srv.name)}/sync`,
+                              { method: 'POST' },
+                            )
+                            onMcpUpdated?.(res.servers || [])
+                            toast(`Synced ${srv.name}`, 'success')
+                          } catch (e: any) {
+                            toast(e.message, 'error')
+                          } finally {
+                            setMcpBusy(null)
+                          }
+                        }}
+                        className="z-btn z-btn-ghost z-btn-sm px-2"
+                        title="Sync tools"
+                      >
+                        <RefreshCw size={12.5} className={mcpBusy === srv.name ? 'animate-spin' : ''} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={mcpBusy === srv.name}
+                        onClick={async () => {
+                          setMcpBusy(srv.name)
+                          try {
+                            const res = await api<{ servers: McpServerStatus[] }>(
+                              `/api/mcp/servers/${encodeURIComponent(srv.name)}`,
+                              { method: 'DELETE' },
+                            )
+                            onMcpUpdated?.(res.servers || [])
+                            toast(`Removed ${srv.name}`, 'info')
+                          } catch (e: any) {
+                            toast(e.message, 'error')
+                          } finally {
+                            setMcpBusy(null)
+                          }
+                        }}
+                        className="z-btn z-btn-ghost z-btn-sm px-2 text-[var(--muted)] hover:text-[var(--destructive)]"
+                        title="Remove server"
+                      >
+                        <Trash2 size={12.5} />
+                      </button>
+                    </div>
+                  </div>
+                  {srv.last_error && (
+                    <div className="font-mono text-[11px] [overflow-wrap:anywhere] text-[var(--accent)]">
+                      {srv.last_error}
+                    </div>
+                  )}
+                  {expandedMcp === srv.name && srv.tools.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 border-t border-[var(--border)] pt-2">
+                      {srv.tools.map((t) => (
+                        <span
+                          key={t}
+                          className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--muted)]"
+                        >
+                          {t}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        <div className="z-surface-card flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">Pooled LSP Diagnostics</h2>
+              <p className="mt-0.5 text-[12px] text-[var(--muted)]">
+                Lazy-spawned language servers with automatic idle reaping for zero idle RAM overhead.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <StatusPill label={`${lspActive.length} active · ${lspRegistry.length || 5} langs`} />
+              {lspActive.length > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await api('/api/lsp/stop', { method: 'POST' })
+                      onLspUpdated?.([])
+                      toast('Stopped pooled LSP servers', 'info')
+                    } catch (e: any) {
+                      toast(e.message, 'error')
+                    }
+                  }}
+                  className="z-btn z-btn-secondary z-btn-sm"
+                >
+                  Stop Pool
+                </button>
+              )}
+            </div>
+          </div>
+
+          {lspRegistry.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {lspRegistry.map((lang) => {
+                const running = lspActive.some((a) => a.server_id === lang.id && a.running)
+                return (
+                  <span
+                    key={lang.id}
+                    className={cn(
+                      'rounded-[var(--radius-sm)] border px-2.5 py-1 font-mono text-[11px]',
+                      running
+                        ? 'border-[var(--accent)]/50 bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] text-[var(--accent)]'
+                        : 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)]',
+                    )}
+                  >
+                    {lang.label} ({lang.command})
                   </span>
-                  <div className="flex items-center gap-1.5">
+                )
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    ),
+
+    zbrowser_engine: () => {
+      const effectiveEngineOpts =
+        browserEngines.length > 0
+          ? [
+              { value: 'auto', label: 'Auto (Follow Priority Order Below)' },
+              ...browserEngines.map((eng) => ({
+                value: eng.id,
+                label: eng.label,
+                hint: browserStatus?.available_backends?.includes(eng.id) ? 'ready' : undefined,
+              })),
+            ]
+          : browserEngineOptions.length > 0
+            ? browserEngineOptions.map((o) => ({ value: o.value, label: o.label, hint: o.hint }))
+            : [{ value: 'auto', label: 'Auto (Follow Priority Order Below)' }]
+
+      const effectiveLaunchOpts =
+        browserLaunchModeOptions.length > 0
+          ? [
+              ...browserLaunchModeOptions.map((o) => ({ value: o.value, label: o.label, hint: o.hint })),
+              { value: 'attach', label: 'Attach (Existing CDP Endpoint)' },
+            ]
+          : [
+              { value: 'headless', label: 'Headless (Silent Low-RAM)' },
+              { value: 'gui', label: 'GUI (Visible Desktop Window)' },
+              { value: 'attach', label: 'Attach (Existing CDP Endpoint)' },
+            ]
+
+      const browserCheckboxes: ReadonlyArray<{
+        label: string
+        checked: boolean
+        toggle: () => void
+      }> = [
+        { label: 'Auto-escalate JS SPAs in zsearch', checked: browserAutoSpa, toggle: () => setBrowserAutoSpa((v: boolean) => !v) },
+        { label: 'Mute audio in GUI windows', checked: browserMuteAudioInGui, toggle: () => setBrowserMuteAudioInGui((v: boolean) => !v) },
+        { label: 'Block analytics & ad trackers (headless)', checked: browserBlockTrackers, toggle: () => setBrowserBlockTrackers((v: boolean) => !v) },
+        { label: 'Block images (headless)', checked: browserBlockImagesHeadless, toggle: () => setBrowserBlockImagesHeadless((v: boolean) => !v) },
+        { label: 'Allow localhost dev servers', checked: browserAllowLocalhost, toggle: () => setBrowserAllowLocalhost((v: boolean) => !v) },
+        { label: 'Allow private LAN (RFC1918)', checked: browserAllowPrivateLan, toggle: () => setBrowserAllowPrivateLan((v: boolean) => !v) },
+        { label: 'No focus steal (GUI windows)', checked: browserNoFocusSteal, toggle: () => setBrowserNoFocusSteal((v: boolean) => !v) },
+      ]
+
+      return (
+        <div className="flex flex-col gap-5">
+          {/* Live Telemetry & Runtime Controls */}
+          <div className="z-surface-card flex flex-col gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">
+                  ZBrowser Runtime &amp; Tabs
+                </h2>
+                <p className="mt-0.5 text-[12px] text-[var(--muted)]">
+                  Native Rust multi-engine browser prioritizing WebKit2GTK, Firefox BiDi, and Chromium CDP.
+                </p>
+              </div>
+              <StatusPill
+                label={browserEnabled ? (browserStatus?.running ? 'Running' : 'Hibernated') : 'Disabled'}
+                accent={Boolean(browserStatus?.running)}
+              />
+            </div>
+
+            <SettingSwitchRow
+              title="Enable ZBrowser Agent Tool"
+              description="Allow Zenko to open pages, run Page-Agent DOM actions, capture screenshots, and drive forms."
+              checked={browserEnabled}
+              onToggle={() => setBrowserEnabled((v: boolean) => !v)}
+            />
+
+            <BrowserBeamFrame
+              overlay={browserOverlay}
+              active={Boolean(browserStatus?.running)}
+              borderRadius={10}
+            >
+              <div className="flex flex-col gap-2.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-[var(--fg)]">
+                    <span>
+                      {browserStatus?.running
+                        ? `Running · ${browserStatus.backend || 'cdp'} · ${browserStatus.mode} · ${browserStatus.tab_count} tab${browserStatus.tab_count === 1 ? '' : 's'}${browserStatus.suspended_tab_count ? ` (${browserStatus.suspended_tab_count} idle)` : ''}${browserStatus.downloads_count ? ` · ${browserStatus.downloads_count} dl` : ''}`
+                        : `Hibernated · 0 MB RAM${browserStatus?.available_backends?.length ? ` · ready: ${browserStatus.available_backends.join(', ')}` : ''}`}
+                    </span>
+                    {browserStatus?.running &&
+                      (typeof browserStatus.pss_mb === 'number' || typeof browserStatus.rss_mb === 'number') && (
+                        <ZenkoTooltip
+                          label={`Physical RAM (PSS): ${browserStatus.pss_mb ?? browserStatus.rss_mb} MB${typeof browserStatus.rss_mb === 'number' ? ` · RSS: ${browserStatus.rss_mb} MB` : ''}`}
+                          side="top"
+                        >
+                          <span className="rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
+                            {typeof browserStatus.pss_mb === 'number'
+                              ? `${browserStatus.pss_mb} MB RAM`
+                              : `${browserStatus.rss_mb} MB RSS`}
+                            {typeof browserStatus.renderer_count === 'number'
+                              ? ` · ${browserStatus.renderer_count} proc`
+                              : ''}
+                          </span>
+                        </ZenkoTooltip>
+                      )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {(
                       [
-                        { act: 'dialog_accept', label: 'Accept' },
-                        { act: 'dialog_dismiss', label: 'Dismiss' },
+                        { act: 'show', label: 'GUI' },
+                        { act: 'hide', label: 'Headless' },
+                        { act: 'devtools', label: 'DevTools' },
+                        { act: 'trim_memory', label: 'Trim RAM' },
+                        { act: 'suspend_idle', label: 'Suspend Idle' },
+                        { act: 'close', label: 'Close' },
                       ] as const
                     ).map(({ act, label }) => (
                       <button
@@ -1187,7 +1912,7 @@ export function SetupView({
                               body: JSON.stringify({ action: act }),
                             })
                             await refreshBrowserStatus()
-                            toast(`Dialog ${label.toLowerCase()}ed`, 'success')
+                            toast(`Browser ${label} succeeded`, 'success')
                           } catch (e: any) {
                             toast(e.message, 'error')
                           } finally {
@@ -1196,57 +1921,89 @@ export function SetupView({
                         }}
                         className="z-btn z-btn-secondary z-btn-sm"
                       >
-                        {label}
+                        {browserActionBusy === act ? '...' : label}
                       </button>
                     ))}
                   </div>
                 </div>
-              )}
-              {browserStatus?.running && browserStatus.last_action && (
-                <div className="truncate text-[10.5px] text-[var(--muted)]">
-                  last: {browserStatus.last_action}
-                </div>
-              )}
-              {browserStatus?.running && Array.isArray(browserStatus.tabs) && browserStatus.tabs.length > 0 && (
-                <div className="flex flex-col gap-1 border-t border-[var(--border)] pt-2">
-                  {browserStatus.tabs.map((tab) => (
-                    <div
-                      key={tab.id}
-                      className="flex items-center justify-between gap-2 rounded-[var(--radius-xs)] bg-[var(--bg)] px-2 py-1 text-[10.5px]"
-                    >
-                      <span className="truncate text-[var(--text)]">
-                        <span className={tab.active ? 'text-[var(--accent)]' : 'text-[var(--muted)]'}>
-                          {tab.active ? '● ' : '○ '}[{tab.index}]
-                        </span>{' '}
-                        {tab.title || tab.url || 'about:blank'}
-                      </span>
-                      <span className="shrink-0 text-[10px] text-[var(--muted)]">
-                        {tab.workspace || 'default'}
-                        {tab.isolated ? ' · space' : ''}
-                        {tab.playing_audio ? ' · audio' : ''}
-                        {tab.suspended ? ' · suspended' : ''}
-                      </span>
+
+                {browserStatus?.running && browserStatus.pending_dialog && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--accent)] bg-[var(--surface)] px-2.5 py-1.5 text-[10.5px]">
+                    <span className="truncate text-[var(--fg)]">
+                      JS {browserStatus.pending_dialog.dialog_type}: &ldquo;{browserStatus.pending_dialog.message}&rdquo;
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {(
+                        [
+                          { act: 'dialog_accept', label: 'Accept' },
+                          { act: 'dialog_dismiss', label: 'Dismiss' },
+                        ] as const
+                      ).map(({ act, label }) => (
+                        <button
+                          key={act}
+                          type="button"
+                          disabled={browserActionBusy !== null}
+                          onClick={async () => {
+                            setBrowserActionBusy(act)
+                            try {
+                              await api('/api/browser/action', {
+                                method: 'POST',
+                                body: JSON.stringify({ action: act }),
+                              })
+                              await refreshBrowserStatus()
+                              toast(`Dialog ${label.toLowerCase()}ed`, 'success')
+                            } catch (e: any) {
+                              toast(e.message, 'error')
+                            } finally {
+                              setBrowserActionBusy(null)
+                            }
+                          }}
+                          className="z-btn z-btn-secondary z-btn-sm"
+                        >
+                          {label}
+                        </button>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
+                  </div>
+                )}
+
+                {browserStatus?.running && Array.isArray(browserStatus.tabs) && browserStatus.tabs.length > 0 && (
+                  <div className="flex flex-col gap-1 border-t border-[var(--border)] pt-2">
+                    {browserStatus.tabs.map((tab) => (
+                      <div
+                        key={tab.id}
+                        className="flex items-center justify-between gap-2 rounded bg-[var(--surface)] px-2.5 py-1 text-[10.5px]"
+                      >
+                        <span className="min-w-0 truncate text-[var(--fg)]">
+                          <span className={tab.active ? 'text-[var(--accent)]' : 'text-[var(--muted)]'}>
+                            {tab.active ? '● ' : '○ '}[{tab.index}]
+                          </span>{' '}
+                          {tab.title || tab.url || 'about:blank'}
+                        </span>
+                        <span className="shrink-0 text-[10px] text-[var(--muted)]">
+                          {tab.workspace || 'default'}
+                          {tab.isolated ? ' · space' : ''}
+                          {tab.playing_audio ? ' · audio' : ''}
+                          {tab.suspended ? ' · suspended' : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </BrowserBeamFrame>
-            <div className="grid grid-cols-2 gap-3">
+          </div>
+
+          {/* Engine, Priority Order & Advanced Guards */}
+          <div className="z-surface-card flex flex-col gap-4">
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
                 <span>Rendering Engine</span>
                 <ZenkoSelect
                   ariaLabel="Browser Rendering Engine"
                   value={browserBackend}
                   onChange={setBrowserBackend}
-                  options={[
-                    { value: 'auto', label: 'Auto (Follow Priority Order Below)' },
-                    ...browserEngines.map((eng) => ({
-                      value: eng.id,
-                      label: eng.label,
-                      hint: browserStatus?.available_backends?.includes(eng.id) ? 'ready' : undefined,
-                    })),
-                  ]}
+                  options={effectiveEngineOpts}
                 />
               </div>
               <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
@@ -1255,65 +2012,45 @@ export function SetupView({
                   ariaLabel="Browser Default Mode"
                   value={browserMode}
                   onChange={setBrowserMode}
-                  options={[
-                    { value: 'headless', label: 'Headless (Silent Low-RAM)' },
-                    { value: 'gui', label: 'GUI (Visible Desktop Window)' },
-                    { value: 'attach', label: 'Attach (Existing CDP Endpoint)' },
-                  ]}
+                  options={effectiveLaunchOpts}
                 />
               </div>
             </div>
 
-            <div className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-3">
+            <div className="z-card-item flex flex-col gap-2.5 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-col">
-                  <span className="text-[12px] font-medium text-[var(--text)]">
+                <div>
+                  <div className="text-[12.5px] font-medium text-[var(--fg)]">
                     Browser Priority Order (GUI &amp; Headless)
-                  </span>
-                  <span className="text-[10.5px] text-[var(--muted)]">
-                    Used when Rendering Engine is Auto. First ready browser wins for both GUI and Headless.
-                  </span>
+                  </div>
+                  <div className="text-[11px] text-[var(--muted)]">
+                    Used when Rendering Engine is Auto — first ready engine wins.
+                  </div>
                 </div>
                 <button
                   type="button"
                   disabled={browserDefaultPriority.length === 0}
                   onClick={() => setBrowserPriority([...browserDefaultPriority])}
                   className="z-btn z-btn-secondary z-btn-sm"
-                  title="Reset to default: Zenko Browser -> Firefox -> User Choice -> Chrome"
                 >
-                  <RotateCcw size={11} />
-                  <span>Reset Default</span>
+                  <RotateCcw size={11.5} /> Reset Default
                 </button>
               </div>
-              <div className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1.5">
                 {browserPriority.map((id, idx) => {
                   const meta = browserEngines.find((e) => e.id === id)
                   const ready = Boolean(browserStatus?.available_backends?.includes(id))
                   return (
                     <div
                       key={id}
-                      className="flex items-center justify-between gap-2 rounded-[var(--radius-xs)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[11.5px]"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-[11.5px]"
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         <span className="w-5 shrink-0 font-mono text-[10.5px] text-[var(--accent)]">
                           #{idx + 1}
                         </span>
-                        <span className="truncate text-[var(--text)]">
-                          {meta?.label || id}
-                        </span>
-                        <span className="hidden font-mono text-[10px] text-[var(--muted)] sm:inline">
-                          {id}
-                        </span>
-                        <span
-                          className={cn(
-                            'shrink-0 rounded-[var(--radius-xs)] border px-1.5 py-0.5 font-mono text-[9.5px]',
-                            ready
-                              ? 'border-[var(--accent)] text-[var(--accent)]'
-                              : 'border-[var(--border)] text-[var(--muted)]',
-                          )}
-                        >
-                          {ready ? 'ready' : 'not found'}
-                        </span>
+                        <span className="truncate text-[var(--fg)]">{meta?.label || id}</span>
+                        <StatusPill label={ready ? 'ready' : 'not found'} accent={ready} />
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
                         <button
@@ -1336,7 +2073,7 @@ export function SetupView({
                         </button>
                         <button
                           type="button"
-                          aria-label={`Remove ${id} from priority`}
+                          aria-label={`Remove ${id}`}
                           disabled={browserPriority.length <= 1}
                           onClick={() => removeBrowserPriority(id)}
                           className="z-btn z-btn-secondary z-btn-sm px-1.5"
@@ -1349,24 +2086,20 @@ export function SetupView({
                 })}
               </div>
               {(() => {
-                const availableToAdd = browserEngines.filter(
-                  (eng) => !browserPriority.includes(eng.id),
-                )
+                const availableToAdd = browserEngines.filter((eng) => !browserPriority.includes(eng.id))
                 if (availableToAdd.length === 0) return null
                 const selectedAdd = browserAddEngine || availableToAdd[0].id
                 return (
-                  <div className="flex items-center gap-2 pt-1">
-                    <div className="flex-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <div className="min-w-0 flex-1">
                       <ZenkoSelect
-                        ariaLabel="Add browser engine to priority list"
+                        ariaLabel="Add browser engine"
                         value={selectedAdd}
                         onChange={setBrowserAddEngine}
                         options={availableToAdd.map((eng) => ({
                           value: eng.id,
                           label: eng.label,
-                          hint: browserStatus?.available_backends?.includes(eng.id)
-                            ? 'ready'
-                            : eng.category,
+                          hint: browserStatus?.available_backends?.includes(eng.id) ? 'ready' : eng.category,
                         }))}
                       />
                     </div>
@@ -1375,15 +2108,14 @@ export function SetupView({
                       onClick={() => addBrowserPriority(selectedAdd)}
                       className="z-btn z-btn-secondary z-btn-sm shrink-0"
                     >
-                      <Plus size={12} />
-                      <span>Add</span>
+                      <Plus size={12} /> Add
                     </button>
                   </div>
                 )
               })()}
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <InputField
                 label="Custom Browser Binary (optional)"
                 value={browserBinary}
@@ -1398,8 +2130,6 @@ export function SetupView({
                 placeholder="http://127.0.0.1:9222"
                 mono
               />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
               <InputField
                 label="Proxy URL (HTTP/SOCKS5, optional)"
                 value={browserProxyUrl}
@@ -1411,16 +2141,17 @@ export function SetupView({
                 label="Auto-Suspend Idle Tabs (secs, 0=off)"
                 value={browserTabSuspendSecs}
                 onChange={setBrowserTabSuspendSecs}
-                placeholder="120"
+                placeholder="60"
                 mono
               />
             </div>
-            <div className="grid grid-cols-3 gap-3">
+
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
               <InputField
                 label="Idle Hibernate (secs)"
                 value={browserIdleTimeoutSecs}
                 onChange={setBrowserIdleTimeoutSecs}
-                placeholder="300"
+                placeholder="180"
                 mono
               />
               <InputField
@@ -1438,6 +2169,7 @@ export function SetupView({
                 mono
               />
             </div>
+
             <InputField
               label="Allowed Domains Whitelist (comma-separated, optional)"
               value={browserAllowedDomains}
@@ -1445,409 +2177,395 @@ export function SetupView({
               placeholder="Empty = unrestricted (e.g. example.com, *.github.com)"
               mono
             />
-            <div className="flex flex-wrap items-center gap-4 text-[12px] text-[var(--muted)]">
-              <label className="flex cursor-pointer items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={browserAutoSpa}
-                  onChange={(e) => setBrowserAutoSpa(e.target.checked)}
-                  className="accent-[var(--accent)]"
-                />
-                <span>Auto-escalate JS SPAs in zsearch</span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={browserMuteAudioInGui}
-                  onChange={(e) => setBrowserMuteAudioInGui(e.target.checked)}
-                  className="accent-[var(--accent)]"
-                />
-                <span>Mute audio in GUI windows</span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={browserBlockTrackers}
-                  onChange={(e) => setBrowserBlockTrackers(e.target.checked)}
-                  className="accent-[var(--accent)]"
-                />
-                <span>Block analytics &amp; ad trackers (headless)</span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={browserBlockImagesHeadless}
-                  onChange={(e) => setBrowserBlockImagesHeadless(e.target.checked)}
-                  className="accent-[var(--accent)]"
-                />
-                <span>Block images (headless)</span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={browserAllowLocalhost}
-                  onChange={(e) => setBrowserAllowLocalhost(e.target.checked)}
-                  className="accent-[var(--accent)]"
-                />
-                <span>Allow localhost dev servers</span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={browserAllowPrivateLan}
-                  onChange={(e) => setBrowserAllowPrivateLan(e.target.checked)}
-                  className="accent-[var(--accent)]"
-                />
-                <span>Allow private LAN (RFC1918)</span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={browserNoFocusSteal}
-                  onChange={(e) => setBrowserNoFocusSteal(e.target.checked)}
-                  className="accent-[var(--accent)]"
-                />
-                <span>No focus steal (GUI windows)</span>
-              </label>
-            </div>
-            <BrowserOverlayStudio
-              overlay={browserOverlay}
-              onChange={setBrowserOverlay}
-              beamStyles={browserBeamStyles}
-              beamColors={browserBeamColors}
-              cursorStyles={browserCursorStyles}
-              menuPositions={browserMenuPositions}
-              chromeStyles={browserChromeStyles}
-              windowControlStyles={browserWindowControlStyles}
-            />
-            <button
-              type="button"
-              disabled={savingBrowser}
-              onClick={async () => {
-                setSavingBrowser(true)
-                try {
-                  const parsedSuspend = Number.parseInt(browserTabSuspendSecs, 10)
-                  const parsedIdle = Number.parseInt(browserIdleTimeoutSecs, 10)
-                  const parsedW = Number.parseInt(browserViewportWidth, 10)
-                  const parsedH = Number.parseInt(browserViewportHeight, 10)
-                  const allowedList = browserAllowedDomains
-                    .split(',')
-                    .map((s: string) => s.trim())
-                    .filter(Boolean)
-                  await api('/api/browser/config', {
-                    method: 'PUT',
-                    body: JSON.stringify({
-                      enabled: browserEnabled,
-                      backend: browserBackend,
-                      priority_order: browserPriority,
-                      default_mode: browserMode,
-                      binary_path: browserBinary,
-                      cdp_url: browserCdpUrl,
-                      proxy_url: browserProxyUrl,
-                      allowed_domains: allowedList,
-                      allow_localhost: browserAllowLocalhost,
-                      allow_private_lan: browserAllowPrivateLan,
-                      block_images_in_headless: browserBlockImagesHeadless,
-                      block_trackers: browserBlockTrackers,
-                      mute_audio_in_gui: browserMuteAudioInGui,
-                      auto_escalate_spa: browserAutoSpa,
-                      no_focus_steal: browserNoFocusSteal,
-                      idle_timeout_secs: Number.isFinite(parsedIdle) && parsedIdle >= 30 ? parsedIdle : 180,
-                      tab_suspend_secs: Number.isFinite(parsedSuspend) && parsedSuspend >= 0 ? parsedSuspend : 60,
-                      viewport_width: Number.isFinite(parsedW) && parsedW >= 320 ? parsedW : 1280,
-                      viewport_height: Number.isFinite(parsedH) && parsedH >= 320 ? parsedH : 800,
-                      overlay: browserOverlay,
-                    }),
-                  })
-                  await refreshBrowserStatus()
-                  toast('Saved browser settings', 'success')
-                  onRefreshBootstrap?.()
-                } catch (e: any) {
-                  toast(e.message, 'error')
-                } finally {
-                  setSavingBrowser(false)
-                }
-              }}
-              className="z-btn z-btn-secondary z-btn-sm mt-auto w-full"
-            >
-              <Check size={13} /> {savingBrowser ? 'Saving...' : 'Save Browser Settings'}
-            </button>
-          </div>
 
-          <div className="z-surface-card flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <strong className="text-[14px]">External MCP Client ({mcpServers.length})</strong>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {browserCheckboxes.map((opt) => (
+                <label
+                  key={opt.label}
+                  className="z-card-item flex cursor-pointer items-center gap-2.5 px-3 py-2 text-[12px] text-[var(--fg)]/85"
+                >
+                  <input
+                    type="checkbox"
+                    checked={opt.checked}
+                    onChange={opt.toggle}
+                    className="accent-[var(--accent)]"
+                  />
+                  <span>{opt.label}</span>
+                </label>
+              ))}
+            </div>
+
+            <div className="flex justify-end border-t border-[var(--border)] pt-3">
               <button
                 type="button"
-                onClick={() => setMcpAddOpen((o) => !o)}
-                className="z-btn z-btn-secondary z-btn-sm"
+                disabled={savingBrowser}
+                onClick={saveBrowserConfig}
+                className="z-btn z-btn-primary z-btn-sm"
               >
-                {mcpAddOpen ? <X size={12} /> : <Plus size={12} />}
-                <span>{mcpAddOpen ? 'Cancel' : 'Add Server'}</span>
+                <Check size={13} /> {savingBrowser ? 'Saving...' : 'Save Browser Settings'}
               </button>
-            </div>
-            <p className="-mt-1 text-[11.5px] text-[var(--muted)]">
-              Connect stdio or Streamable HTTP MCP servers. Tools register lazily as deferred <code className="font-mono">mcp__&lt;server&gt;__*</code> schemas.
-            </p>
-
-            {mcpAddOpen && (
-              <div className="flex flex-col gap-2.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-3">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <InputField label="Server Name" value={mcpName} onChange={setMcpName} placeholder="github" mono />
-                  <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
-                    <span>Transport</span>
-                    <ZenkoSelect
-                      ariaLabel="MCP Transport"
-                      value={mcpTransport}
-                      onChange={(v) => setMcpTransport(v as 'stdio' | 'http')}
-                      className="bg-[var(--surface)]"
-                      options={[
-                        { value: 'stdio', label: 'stdio', hint: 'Local process' },
-                        { value: 'http', label: 'http', hint: 'Streamable 2025-03-26' },
-                      ]}
-                    />
-                  </div>
-                </div>
-                {mcpTransport === 'stdio' ? (
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <InputField label="Command" value={mcpCommand} onChange={setMcpCommand} placeholder="npx" mono />
-                    <InputField label="Args (space-separated)" value={mcpArgs} onChange={setMcpArgs} placeholder="-y @modelcontextprotocol/server-..." mono />
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <InputField label="Endpoint URL" value={mcpUrl} onChange={setMcpUrl} placeholder="https://mcp.example.com/mcp" mono />
-                    <InputField label="Auth Vault Key (opt)" value={mcpAuthSecret} onChange={setMcpAuthSecret} placeholder="MCP_TOKEN" mono />
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[var(--muted)]">
-                  <div className="w-48">
-                    <ZenkoSelect
-                      ariaLabel="MCP Tool Risk Level"
-                      value={mcpRisk}
-                      onChange={setMcpRisk}
-                      className="bg-[var(--surface)] py-1 text-[11.5px]"
-                      options={[
-                        { value: '', label: 'Risk: Moderate (default)' },
-                        { value: 'safe', label: 'Risk: Safe (Plan Mode ok)' },
-                        { value: 'dangerous', label: 'Risk: Dangerous (HITL)' },
-                      ]}
-                    />
-                  </div>
-                  <label className="flex cursor-pointer items-center gap-1.5">
-                    <input type="checkbox" checked={mcpParallel} onChange={(e) => setMcpParallel(e.target.checked)} className="accent-[var(--accent)]" />
-                    <span>Parallel</span>
-                  </label>
-                  {mcpTransport === 'http' && (
-                    <label className="flex cursor-pointer items-center gap-1.5">
-                      <input type="checkbox" checked={mcpAllowPrivate} onChange={(e) => setMcpAllowPrivate(e.target.checked)} className="accent-[var(--accent)]" />
-                      <span>Local URL</span>
-                    </label>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  disabled={!mcpName.trim() || mcpBusy === '__add__'}
-                  onClick={async () => {
-                    setMcpBusy('__add__')
-                    try {
-                      const res = await api<{ servers: McpServerStatus[]; sync_error?: string | null }>('/api/mcp/servers', {
-                        method: 'POST',
-                        body: JSON.stringify({
-                          name: mcpName.trim(),
-                          enabled: true,
-                          transport: mcpTransport,
-                          command: mcpCommand.trim(),
-                          args: splitShellArgs(mcpArgs),
-                          url: mcpUrl.trim(),
-                          auth_header_secret: mcpAuthSecret.trim() || null,
-                          risk_override: mcpRisk || null,
-                          supports_parallel: mcpParallel,
-                          allow_private_url: mcpAllowPrivate,
-                          sync: true,
-                        }),
-                      })
-                      onMcpUpdated?.(res.servers || [])
-                      setMcpAddOpen(false)
-                      setMcpName('')
-                      setMcpCommand('')
-                      setMcpArgs('')
-                      setMcpUrl('')
-                      setMcpAuthSecret('')
-                      toast(
-                        res.sync_error
-                          ? `Saved MCP server (sync warning: ${res.sync_error})`
-                          : 'Saved & synced MCP server',
-                        res.sync_error ? 'info' : 'success',
-                      )
-                    } catch (e: any) {
-                      toast(e.message, 'error')
-                    } finally {
-                      setMcpBusy(null)
-                    }
-                  }}
-                  className="z-btn z-btn-primary z-btn-sm w-full"
-                >
-                  {mcpBusy === '__add__' ? 'Syncing...' : 'Save & Sync Tools'}
-                </button>
-              </div>
-            )}
-
-            <CompactScrollArea autoHeight viewportClassName="max-h-52 pr-2.5">
-              <div className="flex flex-col gap-1.5">
-              {mcpServers.length === 0 ? (
-                <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 font-mono text-[11.5px] text-[var(--muted)]">
-                  No external MCP servers configured yet.
-                </div>
-              ) : (
-                mcpServers.map((srv) => (
-                  <div
-                    key={srv.name}
-                    className="flex flex-col gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setExpandedMcp(expandedMcp === srv.name ? null : srv.name)}
-                        className="flex min-w-0 cursor-pointer items-center gap-2 text-left"
-                      >
-                        <span className="truncate font-mono text-[12px] font-medium text-[var(--fg)]">
-                          {srv.name}
-                        </span>
-                        <span className="rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)]">
-                          {srv.transport}
-                        </span>
-                        <span className="font-mono text-[10.5px] text-[var(--muted)]">
-                          {srv.enabled ? `${srv.tool_count} tool${srv.tool_count === 1 ? '' : 's'}` : 'disabled'}
-                          {srv.catalog_dirty ? ' · dirty' : ''}
-                        </span>
-                      </button>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={mcpBusy === srv.name}
-                          onClick={async () => {
-                            setMcpBusy(srv.name)
-                            try {
-                              const res = await api<{ servers: McpServerStatus[]; sync_error?: string | null }>(
-                                `/api/mcp/servers/${encodeURIComponent(srv.name)}/toggle`,
-                                { method: 'POST', body: JSON.stringify({ enabled: !srv.enabled }) },
-                              )
-                              onMcpUpdated?.(res.servers || [])
-                              toast(
-                                res.sync_error
-                                  ? `Updated ${srv.name} (sync warning: ${res.sync_error})`
-                                  : `${srv.name} ${srv.enabled ? 'disabled' : 'enabled'}`,
-                                res.sync_error ? 'info' : 'success',
-                              )
-                            } catch (e: any) {
-                              toast(e.message, 'error')
-                            } finally {
-                              setMcpBusy(null)
-                            }
-                          }}
-                          className="z-btn z-btn-ghost z-btn-sm px-1.5 font-mono text-[10px]"
-                          title={srv.enabled ? 'Disable server' : 'Enable server'}
-                        >
-                          {srv.enabled ? 'On' : 'Off'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={mcpBusy === srv.name}
-                          onClick={async () => {
-                            setMcpBusy(srv.name)
-                            try {
-                              const res = await api<{ servers: McpServerStatus[] }>(
-                                `/api/mcp/servers/${encodeURIComponent(srv.name)}/sync`,
-                                { method: 'POST' },
-                              )
-                              onMcpUpdated?.(res.servers || [])
-                              toast(`Synced ${srv.name}`, 'success')
-                            } catch (e: any) {
-                              toast(e.message, 'error')
-                            } finally {
-                              setMcpBusy(null)
-                            }
-                          }}
-                          className="z-btn z-btn-ghost z-btn-sm px-1.5"
-                          title="Sync tools/list"
-                        >
-                          <RefreshCw size={12} className={mcpBusy === srv.name ? 'animate-spin' : ''} />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={mcpBusy === srv.name}
-                          onClick={async () => {
-                            setMcpBusy(srv.name)
-                            try {
-                              const res = await api<{ servers: McpServerStatus[] }>(
-                                `/api/mcp/servers/${encodeURIComponent(srv.name)}`,
-                                { method: 'DELETE' },
-                              )
-                              onMcpUpdated?.(res.servers || [])
-                              toast(`Removed ${srv.name}`, 'info')
-                            } catch (e: any) {
-                              toast(e.message, 'error')
-                            } finally {
-                              setMcpBusy(null)
-                            }
-                          }}
-                          className="z-btn z-btn-ghost z-btn-sm px-1.5 text-[var(--muted)] hover:text-[var(--fg)]"
-                          title="Remove server"
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </div>
-                    {srv.last_error && (
-                      <div className="font-mono text-[10.5px] text-[var(--accent)]">
-                        {srv.last_error}
-                      </div>
-                    )}
-                    {expandedMcp === srv.name && srv.tools.length > 0 && (
-                      <div className="flex flex-wrap gap-1 border-t border-[var(--border)] pt-1.5">
-                        {srv.tools.map((t) => (
-                          <span
-                            key={t}
-                            className="rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)]"
-                          >
-                            {t}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))
-              )}
-              </div>
-            </CompactScrollArea>
-
-            <div className="mt-auto flex items-center justify-between border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--muted)]">
-              <span className="font-mono">
-                LSP Pool: {lspActive.length} active · {lspRegistry.length || 5} built-in langs
-              </span>
-              {lspActive.length > 0 && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await api('/api/lsp/stop', { method: 'POST' })
-                      onLspUpdated?.([])
-                      toast('Stopped pooled LSP servers', 'info')
-                    } catch (e: any) {
-                      toast(e.message, 'error')
-                    }
-                  }}
-                  className="z-btn z-btn-ghost z-btn-sm font-mono text-[10.5px]"
-                >
-                  Stop Pool
-                </button>
-              )}
             </div>
           </div>
         </div>
-        )}
+      )
+    },
+
+    zbrowser_overlay: () => (
+      <div className="flex flex-col gap-5">
+        <div className="z-surface-card flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">
+                Browser Overlay, Beam &amp; Bibata Cursor
+              </h2>
+              <p className="mt-0.5 text-[12px] text-[var(--muted)]">
+                Live preview and configuration for Zenko Browser&apos;s GPU border aura, AI pointer, and Page-Agent HUD.
+              </p>
+            </div>
+            {onOpenAppearance && (
+              <button
+                type="button"
+                onClick={() => onOpenAppearance({ categoryId: 'zenko_browser', subId: 'browser_chrome' })}
+                className="z-btn z-btn-secondary z-btn-sm"
+              >
+                <Palette size={12.5} /> Open in Appearance Studio
+              </button>
+            )}
+          </div>
+
+          <BrowserOverlayStudio
+            overlay={browserOverlay}
+            onChange={setBrowserOverlay}
+            beamStyles={browserBeamStyles}
+            beamColors={browserBeamColors}
+            cursorStyles={browserCursorStyles}
+            menuPositions={browserMenuPositions}
+            chromeStyles={browserChromeStyles}
+            windowControlStyles={browserWindowControlStyles}
+          />
+
+          <div className="flex justify-end border-t border-[var(--border)] pt-3">
+            <button
+              type="button"
+              disabled={savingBrowser}
+              onClick={saveBrowserConfig}
+              className="z-btn z-btn-primary z-btn-sm"
+            >
+              <Check size={13} /> {savingBrowser ? 'Saving...' : 'Save Browser Overlay'}
+            </button>
+          </div>
+        </div>
       </div>
-    </ScrollPage>
+    ),
+  }
+
+  const renderPageContent = () => {
+    const renderer = PAGE_RENDERERS[activeEntry?.page.id || 'providers'] || PAGE_RENDERERS.providers
+    return renderer()
+  }
+
+  return (
+    <div className="relative flex h-full w-full min-w-0 flex-1 overflow-hidden bg-[var(--bg)]">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileNavOpen && (
+        <button
+          type="button"
+          aria-label="Close settings menu"
+          onClick={() => setMobileNavOpen(false)}
+          className="fixed inset-0 z-30 bg-black/55 backdrop-blur-[2px] md:hidden"
+        />
+      )}
+
+      {/* Left Hierarchical Settings Studio Sidebar */}
+      <aside
+        className={cn(
+          'fixed inset-y-0 left-0 z-40 flex w-[274px] max-w-[85vw] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg)] transition-transform duration-200 md:static md:translate-x-0',
+          mobileNavOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full',
+        )}
+      >
+        <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3.5">
+          <button
+            type="button"
+            onClick={() => (onBackToChat ? onBackToChat() : onSaved())}
+            className="inline-flex cursor-pointer items-center gap-1.5 text-[12.5px] font-medium text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
+          >
+            <ArrowLeft size={14} />
+            <span>Back to Chat</span>
+          </button>
+          {onToggleMode && (
+            <ZenkoTooltip
+              label={activeMode === 'light' ? 'Switch to Dark mode' : 'Switch to Light mode'}
+              side="bottom"
+            >
+              <ThemeToggle
+                mode={activeMode}
+                variant={themeTransition}
+                iconVariant={ui?.motion?.theme_toggle_icon || 'default'}
+                start="top-left"
+                onToggle={onToggleMode}
+                aria-label="Switch global Dark / Light theme"
+                className="h-7 w-7 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]"
+                iconClassName="size-3.5"
+              />
+            </ZenkoTooltip>
+          )}
+        </div>
+
+        {/* Instant Keyboard Search (/) */}
+        <div className="border-b border-[var(--border)]/70 px-3 py-2.5">
+          <div className="relative flex items-center">
+            <Search
+              size={13}
+              className="pointer-events-none absolute left-2.5 z-10 text-[var(--muted)]"
+            />
+            <SmoothCaretInput
+              ref={searchInputRef}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && searchHits.length > 0) {
+                  selectPage(searchHits[0].page.id)
+                }
+              }}
+              placeholder="Search settings... (/)"
+              aria-label="Search Settings Studio"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)]/80 py-1.5 pl-8 pr-7 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)]/70 transition-colors focus:border-[var(--accent)] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 flex h-4 w-4 cursor-pointer items-center justify-center rounded text-[var(--muted)] hover:text-[var(--fg)]"
+              >
+                <X size={11.5} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Hierarchical Settings Tree */}
+        <CompactScrollArea className="flex-1" viewportClassName="px-3 py-4 pr-3.5">
+          <nav className="flex flex-col gap-3">
+            {searchQuery.trim() ? (
+              <div className="flex flex-col gap-1.5">
+                <div className="mb-1 flex items-center justify-between px-2 font-mono text-[10.5px] text-[var(--muted)]">
+                  <span>Results ({searchHits.length})</span>
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="cursor-pointer text-[var(--accent)] hover:underline"
+                  >
+                    Reset
+                  </button>
+                </div>
+                {searchHits.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-[var(--border)] px-3 py-4 text-center text-[11.5px] text-[var(--muted)]">
+                    No settings match &ldquo;{searchQuery.trim()}&rdquo;.
+                  </div>
+                ) : (
+                  searchHits.map(({ group, page }) => {
+                    const IconComp = PAGE_ICON_MAP[page.icon] || Sliders
+                    const active = activeEntry?.page.id === page.id
+                    return (
+                      <button
+                        key={page.id}
+                        type="button"
+                        onClick={() => selectPage(page.id)}
+                        className={cn(
+                          'flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left transition-colors',
+                          active
+                            ? 'bg-[var(--card)] text-[var(--fg)]'
+                            : 'text-[var(--fg)]/85 hover:bg-[var(--surface)]',
+                        )}
+                      >
+                        <span className="flex items-center gap-2 text-[12.5px] font-medium">
+                          <IconComp size={13} style={{ color: active ? 'var(--accent)' : 'var(--muted)' }} />
+                          <span className="truncate">{page.label}</span>
+                        </span>
+                        <span className="pl-5 font-mono text-[10px] text-[var(--muted)]">
+                          {group.label}
+                        </span>
+                      </button>
+                    )
+                  })
+                )}
+              </div>
+            ) : (
+              groups.map((grp) => {
+                const isOpen = expandedGroups[grp.id] !== false
+                return (
+                  <div key={grp.id} className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedGroups((prev) => ({ ...prev, [grp.id]: !isOpen }))
+                      }
+                      className="flex w-full cursor-pointer items-center justify-between px-2 py-1 text-left font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
+                    >
+                      <span className="truncate">{grp.label}</span>
+                      <ChevronDown
+                        size={12}
+                        className={cn('shrink-0 transition-transform duration-150', !isOpen && '-rotate-90')}
+                      />
+                    </button>
+                    {isOpen && (
+                      <div className="flex flex-col gap-0.5 border-l border-[var(--border)] pl-2">
+                        {grp.pages.map((page: SettingsPageSchema) => {
+                          const IconComp = PAGE_ICON_MAP[page.icon] || Sliders
+                          const active = activeEntry?.page.id === page.id
+                          const badge = PAGE_STATUS_BADGE[page.id]
+                          return (
+                            <button
+                              key={page.id}
+                              type="button"
+                              onClick={() => selectPage(page.id)}
+                              className={cn(
+                                'flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors',
+                                active
+                                  ? 'bg-[var(--card)] font-medium text-[var(--fg)]'
+                                  : 'text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--fg)]',
+                              )}
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                <IconComp
+                                  size={13.5}
+                                  className="shrink-0"
+                                  style={{ color: active ? 'var(--accent)' : undefined }}
+                                />
+                                <span className="truncate">{page.label}</span>
+                              </span>
+                              {badge && (
+                                <span
+                                  className={cn(
+                                    'shrink-0 font-mono text-[10px]',
+                                    active ? 'text-[var(--accent)]' : 'text-[var(--muted)]/80',
+                                  )}
+                                >
+                                  {badge}
+                                </span>
+                              )}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              })
+            )}
+          </nav>
+        </CompactScrollArea>
+
+        {/* Cross-Studio Footer Shortcut */}
+        {onOpenAppearance && (
+          <div className="border-t border-[var(--border)] p-3">
+            <button
+              type="button"
+              onClick={() => onOpenAppearance()}
+              className="z-card-item flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-[12px] font-medium text-[var(--fg)]/90 transition-colors hover:text-[var(--fg)]"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Palette size={13.5} style={{ color: 'var(--accent)' }} />
+                <span>Appearance Studio</span>
+              </span>
+              <ArrowRight size={12.5} className="text-[var(--muted)]" />
+            </button>
+          </div>
+        )}
+      </aside>
+
+      {/* Right Full-Screen Settings Stage */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* Compact Mobile Top Bar (<md) */}
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg)] px-4 py-2.5 md:hidden">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open Settings sections"
+              className="z-btn z-btn-secondary z-btn-icon h-8 w-8 rounded-lg"
+            >
+              <PanelLeftOpen size={15} />
+            </button>
+            <span className="truncate text-[13px] font-medium text-[var(--fg)]">
+              {activeEntry?.page.label || 'Settings'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => (onBackToChat ? onBackToChat() : onSaved())}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-[12px] font-medium text-[var(--muted)] hover:text-[var(--fg)]"
+          >
+            <ArrowLeft size={13.5} /> Chat
+          </button>
+        </div>
+
+        <CompactScrollArea
+          smooth={smoothScroll}
+          className="min-h-0 min-w-0 flex-1"
+          viewportClassName="px-4 py-6 sm:px-8 sm:py-8 lg:px-14"
+        >
+          <div className="mx-auto flex w-full max-w-[980px] flex-col gap-7">
+            {/* Page Breadcrumb + Title + Prev/Next Navigation */}
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border)]/70 pb-5">
+              <div className="min-w-0">
+                {activeEntry && (
+                  <div className="mb-1 font-mono text-[11px] text-[var(--muted)]">
+                    Settings / {activeEntry.group.label} / {activeEntry.page.label}
+                  </div>
+                )}
+                <h1
+                  className="text-[26px] font-semibold tracking-[-0.03em] text-[var(--fg)] sm:text-[28px]"
+                  style={{ fontFamily: 'var(--font-display)' }}
+                >
+                  {activeEntry?.page.label || 'Settings Studio'}
+                </h1>
+                <p className="mt-1 max-w-2xl text-[13.5px] leading-relaxed text-[var(--muted)]">
+                  {activeEntry?.page.subtitle}
+                </p>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                <ZenkoTooltip label="Previous section" side="bottom">
+                  <button
+                    type="button"
+                    onClick={() => goStep(-1)}
+                    aria-label="Previous settings section"
+                    className="z-btn z-btn-secondary z-btn-icon h-8 w-8 rounded-lg"
+                  >
+                    <ArrowLeft size={13.5} />
+                  </button>
+                </ZenkoTooltip>
+                <ZenkoTooltip label="Next section" side="bottom">
+                  <button
+                    type="button"
+                    onClick={() => goStep(1)}
+                    aria-label="Next settings section"
+                    className="z-btn z-btn-secondary z-btn-icon h-8 w-8 rounded-lg"
+                  >
+                    <ArrowRight size={13.5} />
+                  </button>
+                </ZenkoTooltip>
+              </div>
+            </div>
+
+            {/* Active Settings Section Body */}
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={activeEntry?.page.id || 'providers'}
+                initial={reduce ? { opacity: 1 } : { opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={reduce ? { opacity: 1 } : { opacity: 0, y: -4 }}
+                transition={{ duration: 0.16, ease: EASE_OUT }}
+                className="min-w-0"
+              >
+                {renderPageContent()}
+              </motion.div>
+            </AnimatePresence>
+          </div>
+        </CompactScrollArea>
+      </div>
+    </div>
   )
 }
-

@@ -296,6 +296,10 @@ pub struct SurfaceCustomization {
     pub radius_px: u16,
     #[serde(default = "default_border_contrast")]
     pub border_contrast: String,
+    #[serde(default = "default_card_border_style")]
+    pub card_border_style: String,
+    #[serde(default = "default_card_bg_style")]
+    pub card_bg_style: String,
     #[serde(default = "default_scrollbar_style")]
     pub scrollbar_style: String,
     #[serde(default = "default_scroll_indicator")]
@@ -341,6 +345,8 @@ impl Default for SurfaceCustomization {
             bg_pattern: BgPattern::Clean,
             radius_px: default_radius_px(),
             border_contrast: default_border_contrast(),
+            card_border_style: default_card_border_style(),
+            card_bg_style: default_card_bg_style(),
             scrollbar_style: default_scrollbar_style(),
             scroll_indicator: default_scroll_indicator(),
             input_caret_style: default_input_caret_style(),
@@ -368,6 +374,12 @@ fn default_radius_px() -> u16 {
 }
 fn default_border_contrast() -> String {
     "normal".to_string()
+}
+fn default_card_border_style() -> String {
+    "inherit".to_string()
+}
+fn default_card_bg_style() -> String {
+    "inherit".to_string()
 }
 fn default_scrollbar_style() -> String {
     "accent_thin".to_string()
@@ -890,6 +902,22 @@ pub struct ChatPageSlotConfig {
     pub task_list_style: String,
     #[serde(default = "default_question_style")]
     pub question_style: String,
+    #[serde(default = "default_execution_flow_mode")]
+    pub execution_flow_mode: String,
+    #[serde(default = "default_chain_card_style")]
+    pub chain_card_style: String,
+    #[serde(default = "default_chain_border_style")]
+    pub chain_border_style: String,
+    #[serde(default = "default_chain_bg_fill")]
+    pub chain_bg_fill: String,
+    #[serde(default = "default_chain_connector_style")]
+    pub chain_connector_style: String,
+    #[serde(default = "default_true_ui")]
+    pub show_intermediate_notes: bool,
+    #[serde(default = "default_true_ui")]
+    pub chain_auto_expand_live: bool,
+    #[serde(default)]
+    pub chain_default_open: bool,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -931,6 +959,14 @@ impl Default for ChatPageSlotConfig {
             skill_badge_placement: default_skill_badge_placement(),
             task_list_style: default_task_list_style(),
             question_style: default_question_style(),
+            execution_flow_mode: default_execution_flow_mode(),
+            chain_card_style: default_chain_card_style(),
+            chain_border_style: default_chain_border_style(),
+            chain_bg_fill: default_chain_bg_fill(),
+            chain_connector_style: default_chain_connector_style(),
+            show_intermediate_notes: true,
+            chain_auto_expand_live: true,
+            chain_default_open: false,
         }
     }
 }
@@ -966,6 +1002,11 @@ fn default_question_style() -> String { "aui_question_flow".into() }
 fn default_agent_avatar_frame() -> String { "squircle".into() }
 fn default_user_avatar() -> String { "icon_user".into() }
 fn default_user_avatar_frame() -> String { "circle".into() }
+fn default_execution_flow_mode() -> String { "interleaved_chain".into() }
+fn default_chain_card_style() -> String { "subtle_surface".into() }
+fn default_chain_border_style() -> String { "hairline".into() }
+fn default_chain_bg_fill() -> String { "surface_tint".into() }
+fn default_chain_connector_style() -> String { "solid_rail".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardSlotConfig {
@@ -1679,5 +1720,15 @@ mod tests {
         assert_eq!(parsed.surface.popover_style, "gooey");
         assert_eq!(parsed.surface.element_chrome, "minimal");
         assert_eq!(parsed.surface.table_style, "borderless");
+        assert_eq!(parsed.surface.card_border_style, "inherit");
+        assert_eq!(parsed.surface.card_bg_style, "inherit");
+        assert_eq!(parsed.components.chat_page.execution_flow_mode, "interleaved_chain");
+        assert_eq!(parsed.components.chat_page.chain_card_style, "subtle_surface");
+        assert_eq!(parsed.components.chat_page.chain_border_style, "hairline");
+        assert_eq!(parsed.components.chat_page.chain_bg_fill, "surface_tint");
+        assert_eq!(parsed.components.chat_page.chain_connector_style, "solid_rail");
+        assert!(parsed.components.chat_page.show_intermediate_notes);
+        assert!(parsed.components.chat_page.chain_auto_expand_live);
+        assert!(!parsed.components.chat_page.chain_default_open);
     }
 }
