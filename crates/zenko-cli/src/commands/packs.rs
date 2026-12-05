@@ -215,3 +215,134 @@ pub async fn run_pack_import(
     }
     Ok(())
 }
+
+pub async fn run_pack_recommend(
+    config_path: &Path,
+    workspace: Option<PathBuf>,
+    json_out: bool,
+) -> Result<()> {
+    let cfg = ZenkoConfig::load_or_default(config_path)?;
+    let ws = workspace.unwrap_or_else(|| cfg.resolved_workspace_dir());
+
+    let report: zenko_core::StarterPackRecommendationReport = match ipc_call(
+        &cfg,
+        zenko_core::IPC_METHOD_PACK_RECOMMEND,
+        json!({ "workspace": ws.display().to_string() }),
+    )
+    .await
+    {
+        Ok(resp) => {
+            let val = unwrap_ipc_result(resp)?;
+            serde_json::from_value(val).context("invalid starter pack recommendation from daemon")?
+        }
+        Err(_) => {
+            let data_dir = cfg.resolved_data_dir();
+            let snaps = SnapshotManager::new(&data_dir, &ws).with_hub_dir(cfg.resolved_hub_dir());
+            zenko_memory::recommend_starter_packs(&snaps, &cfg.skills, &data_dir, &ws)
+        }
+    };
+
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    let stacks = match report.detected_stacks.is_empty() {
+        true => "none detected".to_string(),
+        false => report.detected_stacks.join(", "),
+    };
+    println!(
+        "Zenko Curated Starter Packs ({}) · Detected stack(s): {stacks}",
+        report.workspace_dir
+    );
+    for p in &report.packs {
+        let badge = match (p.already_installed, p.recommended) {
+            (true, _) => "INSTALLED  ",
+            (false, true) => "RECOMMENDED",
+            (false, false) => "OPTIONAL   ",
+        };
+        println!("  [{badge}] {:<16} — {}", p.id, p.tagline);
+        if !p.matched_markers.is_empty() {
+            println!("               matched: {}", p.matched_markers.join(", "));
+        }
+        println!(
+            "               contents: skills=[{}] workflows=[{}]",
+            p.skill_slugs.join(", "),
+            p.workflow_slugs.join(", ")
+        );
+    }
+    println!("Install selectively: `zenko pack install <id> [--skills-only|--workflows-only] [--activate]`");
+    Ok(())
+}
+
+pub async fn run_pack_install(
+    config_path: &Path,
+    req: zenko_core::StarterPackInstallRequest,
+    workspace: Option<PathBuf>,
+    json_out: bool,
+) -> Result<()> {
+    let cfg = ZenkoConfig::load_or_default(config_path)?;
+    let ws = workspace.unwrap_or_else(|| cfg.resolved_workspace_dir());
+
+    let mut payload = serde_json::to_value(&req)?;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("workspace".into(), json!(ws.display().to_string()));
+    }
+
+    let report: CapabilityPackImportReport =
+        match ipc_call(&cfg, zenko_core::IPC_METHOD_PACK_INSTALL, payload).await {
+            Ok(resp) => {
+                let val = unwrap_ipc_result(resp)?;
+                serde_json::from_value(val).context("invalid starter pack install report")?
+            }
+            Err(_) => {
+                let pack = zenko_memory::build_starter_pack(
+                    &req.pack_id,
+                    req.skills_only,
+                    req.workflows_only,
+                )?;
+                let store = SqliteStore::open(cfg.db_path())?;
+                let data_dir = cfg.resolved_data_dir();
+                let snaps =
+                    SnapshotManager::new(&data_dir, &ws).with_hub_dir(cfg.resolved_hub_dir());
+                let vault = SecretVault::open(cfg.vault_path(), cfg.vault_key_path());
+                let secrets = vault.all_values();
+                zenko_memory::import_capability_pack(
+                    &store,
+                    &snaps,
+                    &cfg.skills,
+                    &data_dir,
+                    &ws,
+                    &pack,
+                    req.workspace_scope,
+                    req.activate,
+                    &secrets,
+                    |argv| {
+                        zenko_runtime::policy::evaluate_verify_command_safety(&cfg.policy, argv)
+                            .map_err(zenko_core::ZenkoError::PolicyDenied)
+                    },
+                )?
+            }
+        };
+
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    let mode = match report.staged_as_draft {
+        true => "staged as DRAFT",
+        false => "ACTIVATED",
+    };
+    println!(
+        "Installed Starter Pack `{}` [{mode}]: {} skill(s), {} workflow(s)",
+        report.pack_name, report.imported_skills, report.imported_workflows
+    );
+    if !report.rejected.is_empty() {
+        println!("  Blocked by Security/DAG Audit ({}):", report.rejected.len());
+        for r in &report.rejected {
+            println!("    - [{}] {}: {}", r.kind, r.slug, r.reason);
+        }
+    }
+    Ok(())
+}

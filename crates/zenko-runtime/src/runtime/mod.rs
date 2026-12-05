@@ -96,6 +96,7 @@ use zenko_core::{
     IPC_METHOD_MEMORY_DELETE, IPC_METHOD_MEMORY_DREAM, IPC_METHOD_MEMORY_HISTORY,
     IPC_METHOD_MEMORY_ROLLBACK, IPC_METHOD_MEMORY_SEARCH, IPC_METHOD_MEMORY_UPDATE,
     IPC_METHOD_ORCHESTRATOR_TRIAGE, IPC_METHOD_PACK_EXPORT, IPC_METHOD_PACK_IMPORT,
+    IPC_METHOD_PACK_INSTALL, IPC_METHOD_PACK_RECOMMEND,
     IPC_METHOD_PAIR, IPC_METHOD_SESSION_APPROVE_PLAN,
     IPC_METHOD_SESSION_ATTACH, IPC_METHOD_SESSION_BACKGROUND, IPC_METHOD_SESSION_CLEAR,
     IPC_METHOD_SESSION_CONTEXT, IPC_METHOD_SESSION_DELETE, IPC_METHOD_SESSION_GET,
@@ -4163,6 +4164,37 @@ impl AgentRuntime {
             &ws,
             req,
             &known_secrets,
+        )
+    }
+
+    pub fn recommend_starter_packs(
+        &self,
+        workspace_override: Option<&Path>,
+    ) -> zenko_core::StarterPackRecommendationReport {
+        let cfg = self.config();
+        let data_dir = cfg.resolved_data_dir();
+        let ws = workspace_override
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        let snaps = SnapshotManager::new(&data_dir, &ws).with_hub_dir(cfg.resolved_hub_dir());
+        zenko_memory::recommend_starter_packs(&snaps, &cfg.skills, &data_dir, &ws)
+    }
+
+    pub fn install_starter_pack(
+        &self,
+        workspace_override: Option<&Path>,
+        req: &zenko_core::StarterPackInstallRequest,
+    ) -> Result<zenko_core::CapabilityPackImportReport> {
+        let pack = zenko_memory::build_starter_pack(
+            &req.pack_id,
+            req.skills_only,
+            req.workflows_only,
+        )?;
+        self.import_capability_pack(
+            workspace_override,
+            &pack,
+            req.workspace_scope,
+            req.activate,
         )
     }
 

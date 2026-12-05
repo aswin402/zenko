@@ -3163,6 +3163,40 @@
         assert_eq!(ipc_evolve.get("ok"), Some(&json!(true)), "ipc_evolve={ipc_evolve}");
         assert_eq!(ipc_evolve["result"]["dry_run"], json!(true));
 
+        // Verify Stack-Aware Curated Starter Pack recommendation & selective install via IPC
+        let ipc_rec = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_PACK_RECOMMEND,
+                    "params": { "workspace": dir.display().to_string() }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_rec.get("ok"), Some(&json!(true)), "ipc_rec={ipc_rec}");
+        assert_eq!(
+            ipc_rec["result"]["packs"].as_array().map(|a| a.len()),
+            Some(5)
+        );
+        let ipc_inst = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_PACK_INSTALL,
+                    "params": {
+                        "workspace": dir.display().to_string(),
+                        "pack_id": "rust-core",
+                        "skills_only": true,
+                        "workspace_scope": true,
+                        "activate": false
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_inst.get("ok"), Some(&json!(true)), "ipc_inst={ipc_inst}");
+        assert_eq!(ipc_inst["result"]["imported_skills"], json!(1));
+        assert_eq!(ipc_inst["result"]["imported_workflows"], json!(0));
+
         // Verify Cross-Workspace Portable Capability Pack export -> ExecPolicy-audited import via IPC
         let ipc_pack_export = rt
             .handle_ipc_line(

@@ -1665,6 +1665,24 @@ pub async fn api_import_pack(
     }
 }
 
+pub async fn api_recommend_packs(State(state): State<WebState>) -> Response {
+    Json(state.runtime.recommend_starter_packs(None)).into_response()
+}
+
+pub async fn api_install_starter_pack(
+    State(state): State<WebState>,
+    Json(req): Json<zenko_core::StarterPackInstallRequest>,
+) -> Response {
+    match state.runtime.install_starter_pack(None, &req) {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct ContextRelationsQuery {
     uri: Option<String>,

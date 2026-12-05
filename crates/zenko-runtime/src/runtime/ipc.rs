@@ -2031,6 +2031,27 @@ impl AgentRuntime {
                     Err(e) => json!({"ok": false, "error": format!("invalid capability pack: {e}")}),
                 }
             }
+            IPC_METHOD_PACK_RECOMMEND => {
+                let ws = params
+                    .and_then(|p| p.get("workspace"))
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                json!({"ok": true, "result": self.recommend_starter_packs(ws.as_deref())})
+            }
+            IPC_METHOD_PACK_INSTALL => {
+                let ws = params
+                    .and_then(|p| p.get("workspace"))
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                let req: zenko_core::StarterPackInstallRequest = params
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                match self.install_starter_pack(ws.as_deref(), &req) {
+                    Ok(report) => json!({"ok": true, "result": report}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
             IPC_METHOD_HOST_SNAPSHOT => {
                 let ensure_fresh = params
                     .and_then(|p| p.get("ensure_fresh"))

@@ -9109,3 +9109,43 @@ pub struct InstinctEvolutionReport {
     pub clusters: Vec<EvolvedInstinctCluster>,
     pub scored_instincts: Vec<ScoredInstinct>,
 }
+
+// ─── Stack-Aware Curated Starter Capability Packs ─────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StarterPackSummary {
+    pub id: String,
+    pub name: String,
+    pub stack_tag: String,
+    pub tagline: String,
+    pub description: String,
+    pub recommended: bool,
+    #[serde(default)]
+    pub matched_markers: Vec<String>,
+    #[serde(default)]
+    pub skill_slugs: Vec<String>,
+    #[serde(default)]
+    pub workflow_slugs: Vec<String>,
+    pub already_installed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StarterPackRecommendationReport {
+    pub workspace_dir: String,
+    #[serde(default)]
+    pub detected_stacks: Vec<String>,
+    pub packs: Vec<StarterPackSummary>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StarterPackInstallRequest {
+    pub pack_id: String,
+    #[serde(default)]
+    pub skills_only: bool,
+    #[serde(default)]
+    pub workflows_only: bool,
+    #[serde(default)]
+    pub workspace_scope: bool,
+    #[serde(default)]
+    pub activate: bool,
+}

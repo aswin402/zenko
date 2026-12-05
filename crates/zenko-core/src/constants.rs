@@ -4711,3 +4711,22 @@ pub const INSTINCT_DECAY_RETIRE_MIN_AGE_DAYS: i64 = 60;
 pub const STRATEGIC_COMPACT_MIN_FILL_RATIO: f64 = 0.45;
 pub const STRATEGIC_COMPACT_MIN_EVENTS: usize = 6;
 pub const STRATEGIC_COMPACT_MAX_PER_TURN: usize = 2;
+
+// ─── Stack-Aware Curated Starter Capability Packs ─────────────────────────────
+
+pub const IPC_METHOD_PACK_RECOMMEND: &str = "pack.recommend";
+pub const IPC_METHOD_PACK_INSTALL: &str = "pack.install";
+
+/// Immediate monorepo sub-directories inspected alongside workspace root during stack detection.
+pub const STARTER_PACK_SCAN_SUBDIRS: &[&str] = &[
+    "webui",
+    "frontend",
+    "web",
+    "client",
+    "app",
+    "backend",
+    "server",
+    "api",
+    "crates",
+    "packages",
+];

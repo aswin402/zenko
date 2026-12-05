@@ -1071,6 +1071,33 @@ fn main() -> Result<()> {
                     .await?;
                     Ok(EXIT_OK)
                 }
+                PackCmd::Recommend { workspace } => {
+                    commands::run_pack_recommend(&config_path, workspace, json_out).await?;
+                    Ok(EXIT_OK)
+                }
+                PackCmd::Install {
+                    pack_id,
+                    skills_only,
+                    workflows_only,
+                    workspace_scope,
+                    activate,
+                    workspace,
+                } => {
+                    commands::run_pack_install(
+                        &config_path,
+                        zenko_core::StarterPackInstallRequest {
+                            pack_id,
+                            skills_only,
+                            workflows_only,
+                            workspace_scope,
+                            activate,
+                        },
+                        workspace,
+                        json_out,
+                    )
+                    .await?;
+                    Ok(EXIT_OK)
+                }
             },
             Commands::Host { action } => match action.unwrap_or(HostCmd::Status) {
                 HostCmd::Status => {

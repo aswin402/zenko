@@ -2517,6 +2517,25 @@ export interface HookProfileStatus {
   custom_hooks_count: number
 }
 
+export interface StarterPackSummary {
+  id: string
+  name: string
+  stack_tag: string
+  tagline: string
+  description: string
+  recommended: boolean
+  matched_markers: string[]
+  skill_slugs: string[]
+  workflow_slugs: string[]
+  already_installed: boolean
+}
+
+export interface StarterPackRecommendationReport {
+  workspace_dir: string
+  detected_stacks: string[]
+  packs: StarterPackSummary[]
+}
+
 export type ActiveView =
   | 'chat'
   | 'telemetry'

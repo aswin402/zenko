@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.117] - 2026-12-05
+
+Added **Stack-Aware Curated Starter Capability Packs (`zenko pack recommend` & `zenko pack install`)** and the embedded **WebUI Starter Packs Drawer** so repositories can selectively onboard token-lean, audited engineering skills and DAG workflows without prompt bloat.
+
+### Added
+- **Curated Stack-Aware Starter Pack Catalog & Manifest Detector (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-memory/src/starter_packs.rs`):**
+  - Ships 5 compact, `skill_lint`-verified starter packs built directly on Zenko's `.zenko-pack.json` format (`rust-core`, `typescript-web`, `python-backend`, `go-service`, `security-review`), each pairing one focused engineering skill with one deterministic verification DAG workflow.
+  - Deterministically detects workspace stacks from manifest files across workspace root and common monorepo subdirs (`webui/`, `frontend/`, `backend/`, `crates/`, etc.) with zero heavy directory walks.
+  - Supports selective component installation (`--skills-only`, `--workflows-only`, or full pack) routed through `import_capability_pack`'s triple-gate security audit (Kahn DAG validation + ExecPolicy command safety + `skill_lint` + safe `Draft` staging by default).
+- **CLI, IPC, REST API & WebUI Starter Packs Drawer (`crates/zenko-cli/src/{cli,main,commands/packs}.rs`, `crates/zenko-runtime/src/runtime/{mod,ipc}.rs`, `crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`, `webui/src/components/views/{StarterPacksPanel,WorkflowsPanel}.tsx`):**
+  - Added `zenko pack recommend [--workspace <PATH>] [--json]` and `zenko pack install <pack_id> [--skills-only|--workflows-only] [--workspace-scope] [--activate]`.
+  - Added daemon IPC methods `pack.recommend` / `pack.install`, REST endpoints `GET /api/packs/recommend` and `POST /api/packs/install`, and the collapsible **Starter Packs** drawer inside the WebUI Workflows panel (strict 60/30/10 theme tokens).
+
 ## [0.1.116] - 2026-12-05
 
 Added **Instinct Evolution (`repo_micro_skills` confidence decay + clustering → Auto-Draft Skill)** and **Phase-Boundary Strategic Compaction** natively in pure Rust (zero LLM overhead, zero regex).

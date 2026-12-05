@@ -422,6 +422,32 @@ pub(crate) enum PackCmd {
         #[arg(short, long)]
         workspace: Option<PathBuf>,
     },
+    /// Auto-detect repository stack manifests and recommend curated lean Starter Packs
+    Recommend {
+        /// Optional workspace path override
+        #[arg(short, long)]
+        workspace: Option<PathBuf>,
+    },
+    /// Selectively install a curated Starter Pack (`rust-core`, `typescript-web`, `python-backend`, `go-service`, `security-review`)
+    Install {
+        /// Starter pack ID (run `zenko pack recommend` to see all options)
+        pack_id: String,
+        /// Install only the pack's procedural skill(s) (skip workflows)
+        #[arg(long)]
+        skills_only: bool,
+        /// Install only the pack's declarative DAG workflow(s) (skip skills)
+        #[arg(long)]
+        workflows_only: bool,
+        /// Save workflows into repo `.zenko/workflows/` instead of global `~/.zenko/workflows/`
+        #[arg(long)]
+        workspace_scope: bool,
+        /// Immediately activate installed skills & workflows (default stages safely as Draft)
+        #[arg(long)]
+        activate: bool,
+        /// Optional workspace path override
+        #[arg(short, long)]
+        workspace: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]

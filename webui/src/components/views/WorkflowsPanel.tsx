@@ -5,6 +5,7 @@ import {
   Copy,
   Download,
   GitBranch,
+  Layers,
   Pencil,
   PlayIcon,
   Plus,
@@ -24,6 +25,7 @@ import type {
   WorkflowTelemetry,
 } from '@/lib/types'
 import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
+import { StarterPacksPanel } from './StarterPacksPanel'
 import { WorkflowEditorModal } from './WorkflowEditorModal'
 
 type WorkflowEntry = [WorkflowSpec, WorkflowTelemetry]
@@ -48,6 +50,7 @@ export function WorkflowsPanel({
   const [evalReport, setEvalReport] = useState<SelfImprovementEvalReport | null>(null)
   const [evalRunning, setEvalRunning] = useState(false)
   const [packBusy, setPackBusy] = useState(false)
+  const [starterPacksOpen, setStarterPacksOpen] = useState(false)
   const packInputRef = useRef<HTMLInputElement | null>(null)
 
   const refresh = useCallback(async () => {
@@ -263,6 +266,20 @@ export function WorkflowsPanel({
             />
             <button
               type="button"
+              onClick={() => setStarterPacksOpen((v) => !v)}
+              className="z-btn z-btn-ghost z-btn-sm"
+              style={
+                starterPacksOpen
+                  ? { borderColor: 'var(--accent)', color: 'var(--accent)' }
+                  : undefined
+              }
+              title="Auto-detect workspace stacks and selectively install lean curated Starter Packs"
+            >
+              <Layers size={12} />
+              Starter Packs
+            </button>
+            <button
+              type="button"
               disabled={loading}
               onClick={() => void refresh()}
               className="z-btn z-btn-ghost z-btn-sm"
@@ -272,6 +289,10 @@ export function WorkflowsPanel({
             </button>
           </div>
         </div>
+
+        {starterPacksOpen && (
+          <StarterPacksPanel toast={toast} onInstalled={refresh} />
+        )}
 
         {editorState && (
           <WorkflowEditorModal
