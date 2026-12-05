@@ -991,8 +991,14 @@ fn main() -> Result<()> {
                 commands::run_eval(&config_path, workspace, limit, json_out).await?;
                 Ok(EXIT_OK)
             }
-            Commands::Audit { workspace, fail_on } => {
-                commands::run_audit(&config_path, workspace, fail_on, json_out).await
+            Commands::Audit {
+                workspace,
+                fail_on,
+                format,
+                output,
+            } => {
+                commands::run_audit(&config_path, workspace, fail_on, &format, output, json_out)
+                    .await
             }
             Commands::Hooks { action } => {
                 match action.unwrap_or(HooksCmd::Status) {

@@ -358,6 +358,12 @@ pub(crate) enum Commands {
         /// Exit non-zero if any finding meets or exceeds this severity (critical | high | medium | low)
         #[arg(long)]
         fail_on: Option<String>,
+        /// Output format (`text` | `json` | `sarif`)
+        #[arg(short = 'f', long, default_value = zenko_core::AUDIT_FORMAT_TEXT)]
+        format: String,
+        /// Optional file path to write the rendered audit output (e.g. `zenko-shield-audit.sarif.json`)
+        #[arg(short = 'o', long)]
+        output: Option<PathBuf>,
     },
     /// Inspect or switch runtime Hook Profile (`minimal` | `standard` | `strict`) and toggle built-in quality-gate hooks
     Hooks {

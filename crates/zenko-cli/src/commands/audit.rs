@@ -1,14 +1,66 @@
 //! Zenko Shield — Pure-Rust Zero-LLM Harness Security & Hygiene Audit CLI (`zenko audit`).
 
 use super::*;
+use std::fmt::Write as _;
 use zenko_core::{
-    AuditSeverity, EXIT_ERROR, HarnessAuditReport, IPC_METHOD_AUDIT_RUN, SecretVault,
+    AuditOutputFormat, AuditSeverity, EXIT_ERROR, HarnessAuditReport, IPC_METHOD_AUDIT_RUN,
+    SecretVault,
 };
+
+fn render_audit_text(report: &HarnessAuditReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "Zenko Shield Audit [Grade {}] · Score {}/100 · {} checks · {}ms",
+        report.grade, report.score, report.checks_run, report.elapsed_ms
+    );
+    let _ = writeln!(
+        out,
+        "  Summary   : {} critical · {} high · {} medium · {} low · {} info",
+        report.critical_count,
+        report.high_count,
+        report.medium_count,
+        report.low_count,
+        report.info_count
+    );
+    let _ = writeln!(out, "  Categories:");
+    for cat in &report.categories {
+        let _ = writeln!(
+            out,
+            "    - {:<20} {:>3}/100  ({} findings)",
+            cat.label, cat.score, cat.findings_count
+        );
+    }
+    if !report.findings.is_empty() {
+        let _ = writeln!(out, "  Findings:");
+        for f in &report.findings {
+            let _ = writeln!(
+                out,
+                "    [{} | {}] {} — {}",
+                f.severity.as_str().to_uppercase(),
+                f.id,
+                f.title,
+                f.location
+            );
+            let _ = writeln!(out, "      Detail      : {}", f.detail);
+            let _ = writeln!(out, "      Remediation : {}", f.remediation);
+        }
+    }
+    if !report.passed_checks.is_empty() {
+        let _ = writeln!(out, "  Passed ({}):", report.passed_checks.len());
+        for pass in &report.passed_checks {
+            let _ = writeln!(out, "    + {pass}");
+        }
+    }
+    out
+}
 
 pub async fn run_audit(
     config_path: &Path,
     workspace: Option<PathBuf>,
     fail_on: Option<String>,
+    format_raw: &str,
+    output: Option<PathBuf>,
     json_out: bool,
 ) -> Result<i32> {
     let threshold = match fail_on.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -19,6 +71,18 @@ pub async fn run_audit(
             ),
         },
         None => None,
+    };
+
+    let parsed_format = match AuditOutputFormat::parse_loose(format_raw) {
+        Some(fmt) => fmt,
+        None => anyhow::bail!(
+            "invalid `--format` value `{format_raw}` (expected: text | json | sarif)"
+        ),
+    };
+    let effective_format = match (parsed_format, json_out) {
+        (AuditOutputFormat::Sarif, _) => AuditOutputFormat::Sarif,
+        (AuditOutputFormat::Json, _) | (AuditOutputFormat::Text, true) => AuditOutputFormat::Json,
+        (AuditOutputFormat::Text, false) => AuditOutputFormat::Text,
     };
 
     let cfg = ZenkoConfig::load_or_default(config_path)?;
@@ -43,48 +107,52 @@ pub async fn run_audit(
         }
     };
 
-    if json_out {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else {
-        println!(
-            "Zenko Shield Audit [Grade {}] · Score {}/100 · {} checks · {}ms",
-            report.grade, report.score, report.checks_run, report.elapsed_ms
-        );
-        println!(
-            "  Summary   : {} critical · {} high · {} medium · {} low · {} info",
-            report.critical_count,
-            report.high_count,
-            report.medium_count,
-            report.low_count,
-            report.info_count
-        );
-        println!("  Categories:");
-        for cat in &report.categories {
-            println!(
-                "    - {:<20} {:>3}/100  ({} findings)",
-                cat.label, cat.score, cat.findings_count
-            );
+    let rendered = match effective_format {
+        AuditOutputFormat::Sarif => {
+            let sarif = zenko_runtime::render_harness_audit_sarif(&report);
+            serde_json::to_string_pretty(&sarif)?
         }
-        if !report.findings.is_empty() {
-            println!("  Findings:");
-            for f in &report.findings {
-                println!(
-                    "    [{} | {}] {} — {}",
-                    f.severity.as_str().to_uppercase(),
-                    f.id,
-                    f.title,
-                    f.location
-                );
-                println!("      Detail      : {}", f.detail);
-                println!("      Remediation : {}", f.remediation);
+        AuditOutputFormat::Json => serde_json::to_string_pretty(&report)?,
+        AuditOutputFormat::Text => render_audit_text(&report),
+    };
+
+    match output {
+        Some(path) => {
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("failed to create directory {}", parent.display()))?;
+            }
+            let payload = match rendered.ends_with('\n') {
+                true => rendered,
+                false => format!("{rendered}\n"),
+            };
+            std::fs::write(&path, payload)
+                .with_context(|| format!("failed to write audit report to {}", path.display()))?;
+            match json_out {
+                true => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "written": path.display().to_string(),
+                        "format": effective_format.as_str(),
+                        "grade": report.grade,
+                        "score": report.score,
+                        "findings": report.findings.len(),
+                    }))?
+                ),
+                false => println!(
+                    "Wrote Zenko Shield {} audit (Grade {} · {}/100 · {} finding(s)) to {}",
+                    effective_format.as_str().to_uppercase(),
+                    report.grade,
+                    report.score,
+                    report.findings.len(),
+                    path.display()
+                ),
             }
         }
-        if !report.passed_checks.is_empty() {
-            println!("  Passed ({}):", report.passed_checks.len());
-            for pass in &report.passed_checks {
-                println!("    + {pass}");
-            }
-        }
+        None => match effective_format {
+            AuditOutputFormat::Text => print!("{rendered}"),
+            AuditOutputFormat::Json | AuditOutputFormat::Sarif => println!("{rendered}"),
+        },
     }
 
     let failed = threshold.is_some_and(|min_sev| {

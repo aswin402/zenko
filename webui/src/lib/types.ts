@@ -2340,6 +2340,78 @@ export interface EvalWorkflowDeltaItem {
   total_retries: number
 }
 
+export type SkillOverlapRecommendation = 'distinct' | 'review_overlap' | 'merge_into_existing'
+
+export interface SkillCatalogOverlapPair {
+  slug_a: string
+  slug_b: string
+  similarity: number
+  cosine_score: number
+  shingle_score: number
+  simhash_distance: number
+  shared_terms: string[]
+  recommendation: SkillOverlapRecommendation
+}
+
+export interface SkillIntraRedundancyHit {
+  slug: string
+  section_a: string
+  section_b: string
+  similarity: number
+  shared_terms: string[]
+}
+
+export interface SkillOverlapReport {
+  skills_analyzed: number
+  catalog_overlaps: SkillCatalogOverlapPair[]
+  intra_redundancies: SkillIntraRedundancyHit[]
+  estimated_redundant_tokens: number
+}
+
+export type SkillLiftVerdict =
+  | 'positive_lift'
+  | 'neutral'
+  | 'negative_lift'
+  | 'insufficient_data'
+
+export interface SkillFiveDimensionScore {
+  correctness: number
+  discoverability: number
+  effectiveness: number
+  efficiency: number
+  security: number
+  overall: number
+}
+
+export interface SkillLiftSummary {
+  slug: string
+  verdict: SkillLiftVerdict
+  treatment_turns: number
+  baseline_turns: number
+  treatment_success_rate: number
+  baseline_success_rate: number
+  delta_success_rate: number
+  delta_friction_rate: number
+  delta_token_efficiency: number
+  composite_lift: number
+  dimensions: SkillFiveDimensionScore
+  turn0_score_delta: number
+}
+
+export interface SkillTriggerReplayReport {
+  slug: string
+  passed: boolean
+  true_positives: number
+  false_positives: number
+  false_negatives: number
+  true_negatives: number
+  precision: number
+  recall: number
+  f1: number
+  missed_positive_prompts: string[]
+  false_triggered_negative_prompts: string[]
+}
+
 export interface SelfImprovementEvalReport {
   generated_at: string
   workspace_dir: string
@@ -2363,6 +2435,9 @@ export interface SelfImprovementEvalReport {
   high_friction_models: number
   avg_model_reliability: number
   recommendations: string[]
+  skill_overlap?: SkillOverlapReport | null
+  skill_lift_summaries?: SkillLiftSummary[]
+  trigger_replay_reports?: SkillTriggerReplayReport[]
 }
 
 export interface HostToolchain {

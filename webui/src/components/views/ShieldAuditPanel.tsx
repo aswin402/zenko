@@ -5,7 +5,15 @@
  * Strictly inherits the active global 60/30/10 theme tokens (zero competing rainbow hues).
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { CheckCircle2, ChevronDown, ChevronRight, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react'
 import { api } from '@/lib/api'
 import type { AuditCategory, AuditSeverity, HarnessAuditReport } from '@/lib/types'
 
@@ -45,6 +53,7 @@ export function ShieldAuditPanel({
 }) {
   const [report, setReport] = useState<HarnessAuditReport | null>(null)
   const [loading, setLoading] = useState(false)
+  const [exportingSarif, setExportingSarif] = useState(false)
   const [selectedCategory, setSelectedCategory] = useState<'all' | AuditCategory>('all')
   const [selectedSeverity, setSelectedSeverity] = useState<'all' | AuditSeverity>('all')
   const [showPassed, setShowPassed] = useState(false)
@@ -73,6 +82,31 @@ export function ShieldAuditPanel({
   useEffect(() => {
     void runAudit(false)
   }, [runAudit])
+
+  const handleExportSarif = useCallback(async () => {
+    setExportingSarif(true)
+    try {
+      const sarif = await api<Record<string, unknown>>('/api/audit?format=sarif', {
+        method: 'POST',
+      })
+      const blob = new Blob([JSON.stringify(sarif, null, 2)], {
+        type: 'application/sarif+json',
+      })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = 'zenko-shield-audit.sarif.json'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      toast('Exported SARIF v2.1.0 report (zenko-shield-audit.sarif.json)', 'success')
+    } catch (e: any) {
+      toast(e?.message || 'SARIF export failed', 'error')
+    } finally {
+      setExportingSarif(false)
+    }
+  }, [toast])
 
   const filteredFindings = useMemo(() => {
     if (!report) return []
@@ -114,15 +148,27 @@ export function ShieldAuditPanel({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          className="z-btn z-btn-sm flex items-center gap-1.5"
-          disabled={loading}
-          onClick={() => void runAudit(true)}
-        >
-          <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
-          {loading ? 'Scanning…' : 'Run Audit'}
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            className="z-btn z-btn-ghost z-btn-sm flex items-center gap-1.5"
+            disabled={loading || exportingSarif}
+            onClick={() => void handleExportSarif()}
+            title="Download OASIS SARIF v2.1.0 report for GitHub Code Scanning & IDE viewers"
+          >
+            <Download size={12} />
+            {exportingSarif ? 'Exporting…' : 'Export SARIF'}
+          </button>
+          <button
+            type="button"
+            className="z-btn z-btn-sm flex items-center gap-1.5"
+            disabled={loading}
+            onClick={() => void runAudit(true)}
+          >
+            <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+            {loading ? 'Scanning…' : 'Run Audit'}
+          </button>
+        </div>
       </div>
 
       {report && (

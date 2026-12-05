@@ -9007,6 +9007,35 @@ pub struct HarnessAuditReport {
     pub passed_checks: Vec<String>,
 }
 
+/// Declarative output serialization formats supported by `zenko audit` and `/api/audit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditOutputFormat {
+    #[default]
+    Text,
+    Json,
+    Sarif,
+}
+
+impl AuditOutputFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => crate::constants::AUDIT_FORMAT_TEXT,
+            Self::Json => crate::constants::AUDIT_FORMAT_JSON,
+            Self::Sarif => crate::constants::AUDIT_FORMAT_SARIF,
+        }
+    }
+
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "text" | "plain" | "pretty" => Some(Self::Text),
+            "json" => Some(Self::Json),
+            "sarif" | "sarif2" | "sarif2.1" | "sarif-2.1.0" => Some(Self::Sarif),
+            _ => None,
+        }
+    }
+}
+
 // ─── Hook Profiles & Native Rust Quality-Gate Hooks ───────────────────────────
 
 /// Runtime strictness profile governing built-in quality-gate hooks and custom lifecycle hooks.

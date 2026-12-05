@@ -20,6 +20,8 @@ import type {
   ContextOutcomeRecord,
   ModelReliabilityRecord,
   SelfImprovementEvalReport,
+  SkillLiftVerdict,
+  SkillOverlapRecommendation,
   WorkflowRunRecord,
   WorkflowSpec,
   WorkflowTelemetry,
@@ -29,6 +31,25 @@ import { StarterPacksPanel } from './StarterPacksPanel'
 import { WorkflowEditorModal } from './WorkflowEditorModal'
 
 type WorkflowEntry = [WorkflowSpec, WorkflowTelemetry]
+
+const SKILL_LIFT_VERDICT_STYLE: Record<
+  SkillLiftVerdict,
+  { label: string; color: string; border: string }
+> = {
+  positive_lift: { label: 'LIFT +', color: 'var(--accent)', border: 'var(--accent)' },
+  neutral: { label: 'NEUTRAL', color: 'var(--fg)', border: 'var(--border)' },
+  negative_lift: { label: 'DRAG −', color: 'var(--destructive)', border: 'var(--destructive)' },
+  insufficient_data: { label: 'WARMING', color: 'var(--muted)', border: 'var(--border)' },
+}
+
+const OVERLAP_REC_STYLE: Record<
+  SkillOverlapRecommendation,
+  { label: string; color: string; border: string }
+> = {
+  merge_into_existing: { label: 'MERGE', color: 'var(--accent)', border: 'var(--accent)' },
+  review_overlap: { label: 'REVIEW', color: 'var(--fg)', border: 'var(--border)' },
+  distinct: { label: 'DISTINCT', color: 'var(--muted)', border: 'var(--border)' },
+}
 
 export function WorkflowsPanel({
   toast,
@@ -675,6 +696,187 @@ export function WorkflowsPanel({
                 </div>
               </div>
             </div>
+            {/* Tier-3: 5-Dimension Observational Skill Lift */}
+            {(evalReport.skill_lift_summaries?.length ?? 0) > 0 && (
+              <div className="flex flex-col gap-1.5 rounded border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 font-mono text-[10.5px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[var(--fg)]">
+                    5D Observational Skill Lift
+                  </span>
+                  <span className="text-[10px] text-[var(--muted)] tabular-nums">
+                    {evalReport.skill_lift_summaries!.filter((s) => s.verdict === 'positive_lift').length}{' '}
+                    positive ·{' '}
+                    {evalReport.skill_lift_summaries!.filter((s) => s.verdict === 'negative_lift').length}{' '}
+                    drag · {evalReport.skill_lift_summaries!.length} tracked
+                  </span>
+                </div>
+                <div className="flex flex-col gap-1">
+                  {evalReport.skill_lift_summaries!.slice(0, 8).map((s) => {
+                    const meta =
+                      SKILL_LIFT_VERDICT_STYLE[s.verdict] ??
+                      SKILL_LIFT_VERDICT_STYLE.insufficient_data
+                    const liftPct = Math.round(s.composite_lift * 100)
+                    return (
+                      <div
+                        key={s.slug}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--border)] px-2 py-1"
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-[var(--fg)]">{s.slug}</span>
+                          <span
+                            className="rounded border px-1 py-0.5 text-[9px] font-semibold"
+                            style={{ borderColor: meta.border, color: meta.color }}
+                          >
+                            {meta.label}
+                          </span>
+                          {s.turn0_score_delta !== 0 && (
+                            <span
+                              className="rounded border px-1 py-0.5 text-[9px] tabular-nums"
+                              style={{
+                                borderColor:
+                                  s.turn0_score_delta > 0 ? 'var(--accent)' : 'var(--destructive)',
+                                color:
+                                  s.turn0_score_delta > 0 ? 'var(--accent)' : 'var(--destructive)',
+                              }}
+                              title="Autonomous Turn-0 skill selector score adjustment"
+                            >
+                              T0 {s.turn0_score_delta > 0 ? `+${s.turn0_score_delta}` : s.turn0_score_delta}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-2 text-[10px] text-[var(--muted)] tabular-nums">
+                          <span title="Correctness / Discoverability / Effectiveness / Efficiency / Security">
+                            C{s.dimensions.correctness} D{s.dimensions.discoverability} Ef
+                            {s.dimensions.effectiveness} Ey{s.dimensions.efficiency} S
+                            {s.dimensions.security}
+                          </span>
+                          <span>
+                            {s.treatment_turns}t/{s.baseline_turns}b
+                          </span>
+                          <span style={{ color: meta.color }}>
+                            {liftPct >= 0 ? `+${liftPct}%` : `${liftPct}%`} · {s.dimensions.overall}/100
+                          </span>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Tier-2: Zero-LLM Semantic Overlap & Intra-Skill Redundancy */}
+            {evalReport.skill_overlap && (
+              <div className="flex flex-col gap-1.5 rounded border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 font-mono text-[10.5px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[var(--fg)]">
+                    Tier-2 Semantic Overlap &amp; Redundancy
+                  </span>
+                  <span className="text-[10px] text-[var(--muted)] tabular-nums">
+                    {evalReport.skill_overlap.skills_analyzed} skills ·{' '}
+                    {evalReport.skill_overlap.catalog_overlaps.length} pair(s) ·{' '}
+                    {evalReport.skill_overlap.intra_redundancies.length} intra · ~
+                    {evalReport.skill_overlap.estimated_redundant_tokens} redundant tok
+                  </span>
+                </div>
+                {evalReport.skill_overlap.catalog_overlaps.length === 0 &&
+                evalReport.skill_overlap.intra_redundancies.length === 0 ? (
+                  <div className="text-[10px] text-[var(--muted)]">
+                    Catalog skills are semantically distinct with zero duplicate sections detected.
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1">
+                    {evalReport.skill_overlap.catalog_overlaps.slice(0, 6).map((pair) => {
+                      const recStyle =
+                        OVERLAP_REC_STYLE[pair.recommendation] ?? OVERLAP_REC_STYLE.review_overlap
+                      return (
+                        <div
+                          key={`${pair.slug_a}:${pair.slug_b}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--border)] px-2 py-1"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate text-[var(--fg)]">
+                              {pair.slug_a} ↔ {pair.slug_b}
+                            </span>
+                            <span
+                              className="rounded border px-1 py-0.5 text-[9px] font-semibold"
+                              style={{ borderColor: recStyle.border, color: recStyle.color }}
+                            >
+                              {recStyle.label}
+                            </span>
+                          </div>
+                          <span className="shrink-0 text-[10px] text-[var(--muted)] tabular-nums">
+                            {Math.round(pair.similarity * 100)}% sim (cos{' '}
+                            {Math.round(pair.cosine_score * 100)}% · sh{' '}
+                            {Math.round(pair.shingle_score * 100)}%)
+                          </span>
+                        </div>
+                      )
+                    })}
+                    {evalReport.skill_overlap.intra_redundancies.slice(0, 4).map((hit, idx) => (
+                      <div
+                        key={`${hit.slug}-${idx}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--border)] px-2 py-1 text-[10px]"
+                      >
+                        <span className="min-w-0 truncate text-[var(--muted)]">
+                          <span className="text-[var(--fg)]">{hit.slug}</span> · {hit.section_a} ↔{' '}
+                          {hit.section_b}
+                        </span>
+                        <span className="shrink-0 text-[var(--accent)] tabular-nums">
+                          {Math.round(hit.similarity * 100)}% repeat
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Tier-3: Declarative evals.json Trigger Precision/Recall Replay */}
+            {(evalReport.trigger_replay_reports?.length ?? 0) > 0 && (
+              <div className="flex flex-col gap-1.5 rounded border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 font-mono text-[10.5px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[var(--fg)]">
+                    Trigger Eval Contracts (`evals.json`)
+                  </span>
+                  <span className="text-[10px] text-[var(--muted)] tabular-nums">
+                    {evalReport.trigger_replay_reports!.filter((r) => r.passed).length}/
+                    {evalReport.trigger_replay_reports!.length} passing
+                  </span>
+                </div>
+                <div className="flex flex-col gap-1">
+                  {evalReport.trigger_replay_reports!.slice(0, 8).map((tr) => (
+                    <div
+                      key={tr.slug}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--border)] px-2 py-1"
+                    >
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-[var(--fg)]">{tr.slug}</span>
+                        <span
+                          className="rounded border px-1 py-0.5 text-[9px] font-semibold"
+                          style={{
+                            borderColor: tr.passed ? 'var(--border)' : 'var(--destructive)',
+                            color: tr.passed ? 'var(--fg)' : 'var(--destructive)',
+                          }}
+                        >
+                          {tr.passed ? 'PASS' : 'FAIL'}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-[10px] text-[var(--muted)] tabular-nums">
+                        P {Math.round(tr.precision * 100)}% · R {Math.round(tr.recall * 100)}% · F1{' '}
+                        {Math.round(tr.f1 * 100)}%
+                        {(tr.false_negatives > 0 || tr.false_positives > 0) && (
+                          <>
+                            {' '}
+                            ({tr.false_negatives} miss · {tr.false_positives} fp)
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {evalReport.recommendations.length > 0 && (
               <div className="flex flex-col gap-1 rounded border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-[10.5px] text-[var(--muted)]">
                 {evalReport.recommendations.map((rec, idx) => (

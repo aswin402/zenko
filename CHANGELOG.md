@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.123] - 2026-12-05
+
+Added **Pure-Rust OASIS SARIF v2.1.0 Audit Export** for Zenko Shield (CLI, REST API, and WebUI download) and **WebUI 5D Skill Lift, Tier-2 Semantic Overlap & `evals.json` Trigger Replay Scorecards** strictly adhering to Zenko's 60/30/10 theme system.
+
+### Added & Polished
+- **Pure-Rust SARIF v2.1.0 Serializer (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-runtime/src/audit_sarif.rs`):**
+  - Centralized SARIF schema/tool/MIME constants and declarative `AuditOutputFormat` (`text` | `json` | `sarif`) in `zenko-core`.
+  - Implemented `render_harness_audit_sarif` emitting OASIS SARIF v2.1.0 JSON with deduplicated `tool.driver.rules[]`, CVSS-scale `security-severity` metadata for GitHub Code Scanning, workspace-relative / virtual-URI-safe `artifactLocation.uri` normalization, and deterministic SHA-256 `partialFingerprints`.
+- **CLI & REST API SARIF Export (`crates/zenko-cli/src/{cli,main,commands/audit}.rs`, `crates/zenko-webui/src/api/memory_skills_automation.rs`):**
+  - Extended `zenko audit` with `--format <text|json|sarif>` and `-o/--output <PATH>` while preserving `--fail-on <severity>` exit codes across all output formats.
+  - Extended `GET|POST /api/audit?format=sarif` to return `application/sarif+json` with attachment filename `zenko-shield-audit.sarif.json`.
+- **WebUI Security & Eval Dashboards (`webui/src/lib/types.ts`, `webui/src/components/views/{ShieldAuditPanel,WorkflowsPanel}.tsx`):**
+  - Added **Export SARIF** download action directly in `ShieldAuditPanel`.
+  - Surfaced **5D Observational Skill Lift** (verdict, Turn-0 delta pill, `C/D/Ef/Ey/S` breakdown, composite lift), **Tier-2 Semantic Overlap & Intra-Skill Redundancy**, and **`evals.json` Trigger Replay** precision/recall cards inside the `WorkflowsPanel` Eval view using strict 60/30/10 theme tokens.
+
 ## [0.1.122] - 2026-12-05
 
 Added **Autonomous 5-Dimension Observational Skill Lift Engine** and **Zero-LLM Declarative `evals.json` Trigger Precision/Recall Replay** in 100% native Rust (zero Docker/Harbor overhead, zero extra LLM spend, closed-loop Turn-0 ranking & Dream feedback).

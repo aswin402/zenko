@@ -4943,3 +4943,18 @@ pub const SKILL_5D_DISCOVERABILITY_WEIGHT: f64 = 0.15;
 pub const SKILL_5D_EFFECTIVENESS_WEIGHT: f64 = 0.25;
 pub const SKILL_5D_EFFICIENCY_WEIGHT: f64 = 0.15;
 pub const SKILL_5D_SECURITY_WEIGHT: f64 = 0.20;
+
+// ─── SARIF v2.1.0 Audit Export & Output Format Constants ──────────────────────
+
+pub const SARIF_SCHEMA_URI: &str = "https://json.schemastore.org/sarif-2.1.0.json";
+pub const SARIF_VERSION: &str = "2.1.0";
+pub const SARIF_TOOL_NAME: &str = "Zenko Shield";
+pub const SARIF_TOOL_INFO_URI: &str = "https://github.com/aswin402/zenko";
+pub const SARIF_CONTENT_TYPE: &str = "application/sarif+json";
+pub const SARIF_DEFAULT_FILENAME: &str = "zenko-shield-audit.sarif.json";
+pub const SARIF_FALLBACK_ARTIFACT_URI: &str = "zenko://harness";
+pub const SARIF_FINGERPRINT_KEY: &str = "zenkoFindingFingerprint/v1";
+
+pub const AUDIT_FORMAT_TEXT: &str = "text";
+pub const AUDIT_FORMAT_JSON: &str = "json";
+pub const AUDIT_FORMAT_SARIF: &str = "sarif";

@@ -3,6 +3,7 @@ pub mod adaptive_loop;
 pub mod agents;
 pub mod artifacts;
 pub mod audit;
+pub mod audit_sarif;
 pub mod case_miner;
 pub mod checkpoint;
 pub mod compaction;
@@ -68,6 +69,7 @@ pub use skill_lift::{
 };
 pub use dream::{dream_status, run_dream_cycle, run_dream_worker};
 pub use audit::run_harness_audit;
+pub use audit_sarif::{normalize_sarif_artifact_uri, render_harness_audit_sarif};
 pub use eval::run_self_improvement_eval;
 pub use export::{export_batch, export_session};
 pub use file_state::SessionFileTracker;

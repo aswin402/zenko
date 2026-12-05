@@ -1602,12 +1602,30 @@ pub async fn api_eval_run(
 #[derive(Deserialize, Default)]
 pub struct AuditRunQuery {
     workspace: Option<String>,
+    format: Option<String>,
 }
 
 pub async fn api_audit_run(
     State(state): State<WebState>,
     Query(q): Query<AuditRunQuery>,
 ) -> Response {
+    let format = match q.format.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => zenko_core::AuditOutputFormat::Json,
+        Some(raw) => match zenko_core::AuditOutputFormat::parse_loose(raw) {
+            Some(fmt) => fmt,
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": format!(
+                            "invalid `format` query value `{raw}` (expected: json | sarif)"
+                        )
+                    })),
+                )
+                    .into_response();
+            }
+        },
+    };
     let ws = q
         .workspace
         .as_deref()
@@ -1615,7 +1633,36 @@ pub async fn api_audit_run(
         .filter(|s| !s.is_empty())
         .map(std::path::PathBuf::from);
     match state.runtime.run_harness_audit(ws.as_deref()) {
-        Ok(report) => Json(report).into_response(),
+        Ok(report) => match format {
+            zenko_core::AuditOutputFormat::Sarif => {
+                let sarif = zenko_runtime::render_harness_audit_sarif(&report);
+                match serde_json::to_string_pretty(&sarif) {
+                    Ok(body) => (
+                        StatusCode::OK,
+                        [
+                            (header::CONTENT_TYPE, zenko_core::SARIF_CONTENT_TYPE.to_string()),
+                            (
+                                header::CONTENT_DISPOSITION,
+                                format!(
+                                    "attachment; filename=\"{}\"",
+                                    zenko_core::SARIF_DEFAULT_FILENAME
+                                ),
+                            ),
+                        ],
+                        body,
+                    )
+                        .into_response(),
+                    Err(e) => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e.to_string() })),
+                    )
+                        .into_response(),
+                }
+            }
+            zenko_core::AuditOutputFormat::Json | zenko_core::AuditOutputFormat::Text => {
+                Json(report).into_response()
+            }
+        },
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
