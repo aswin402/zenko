@@ -4,6 +4,17 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.113] - 2026-12-05
+
+Upgraded WebUI chat turn badges to surface **all Zenko cognitive pillars used and updated** (`skill`, `workflow`, `graph`, `loop`, `host`, `memory`, `vault`, `brain`/`wiki`, `okf`, `sessions`) across both live streaming turns and saved chat history, strictly following Zenko's 60/30/10 theme discipline.
+
+### Added & Improved
+- **Full Cognitive Pillar Badge Extraction (`webui/src/lib/elements.ts`):**
+  - Extended `ZENKO_INTERNAL_TOOL_BADGES` and `extractMemoryAndSkillChips` to detect `workflow_tool` (`workflow`), `goal_loop` & `zpowers` (`loop`), `host_env` & `desktop_open` (`host`), `zenko://...` reads via `read_file`/`list_dir` and graph link/retrieve actions via `memory_tool`/`context_inspect` (`graph`), plus complete `skill_manage` mutation coverage (`create`, `patch`, `approve`, `toggle`, `rollback`, `delete`).
+  - Added resilient `invoke_tool` unwrapping (both `tool`/`name` and `args`/`arguments`, including truncated live streaming previews), in-place read-to-update badge promotion (so reading `host: zuno` and launching `zuno` upgrades cleanly to `host: zuno · launched`), and mutation-first ordering.
+- **Used vs Updated Pillar Styling Across All Chat Badge Styles (`webui/src/components/chat/ChatElements.tsx`, `webui/src/components/views/StudioPreviews.tsx`):**
+  - Mapped distinct icons (`Zap`, `GitBranch`, `Share2`, `RefreshCw`, `Cpu`, `Globe`, `BrainIcon`, `Layers`, `FileText`, `History`) and strict 60/30/10 visual cues across `aui_memory_chips`, `segmented_tag`, `pill_glow`, `minimal_outline`, `accent_solid`, and `compact_chip`: neutral surface/muted for **used** pillars and single global `--accent` tint + concise verb cue (`patched`, `ran`, `launched`, `saved`, `bookmarked`, `linked`, `approved`) for **updated/created** pillars, with informative hover tooltips and overflow preview.
+
 ## [0.1.112] - 2026-12-05
 
 Hardened Zenko's **Host Environment Registry (`zenko://host/`), Desktop IPC, Shell Output Guard & ZPowers Desktop-Ops Flow** based on real-world session audit (`01M92MG5HYWS5XMJ0GAH4AXKVF`).

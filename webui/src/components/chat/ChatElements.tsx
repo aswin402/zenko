@@ -9,17 +9,20 @@ import {
   ChevronDown,
   CircleAlert,
   Copy,
+  Cpu,
   FileCode2,
   FileIcon,
   FileText,
   FolderIcon,
   FolderSearch,
+  GitBranch,
   Globe,
   History,
   Layers,
   RefreshCw,
   RotateCcw,
   Search,
+  Share2,
   ShieldAlert,
   Square,
   SquareTerminal,
@@ -1019,6 +1022,10 @@ export function SmartToolElement({
 
 const VAULT_BADGE_ICONS: Record<ZenkoVaultBadgeKind, LucideIcon> = {
   skill: Zap,
+  workflow: GitBranch,
+  graph: Share2,
+  loop: RefreshCw,
+  host: Cpu,
   research_vault: Globe,
   memory: BrainIcon,
   brain: Layers,
@@ -1027,7 +1034,40 @@ const VAULT_BADGE_ICONS: Record<ZenkoVaultBadgeKind, LucideIcon> = {
   context: Search,
 }
 
-const MAX_VISIBLE_VAULT_BADGES = 6
+const MAX_VISIBLE_VAULT_BADGES = 8
+
+const PREFIX_TO_BADGE_KIND: Readonly<Record<string, ZenkoVaultBadgeKind>> = {
+  skill: 'skill',
+  workflow: 'workflow',
+  graph: 'graph',
+  loop: 'loop',
+  zpowers: 'loop',
+  host: 'host',
+  vault: 'research_vault',
+  brain: 'brain',
+  wiki: 'brain',
+  okf: 'okf',
+  sessions: 'sessions',
+  context: 'context',
+  memory: 'memory',
+}
+
+function formatBadgeTooltip(badge: ZenkoVaultBadge): string {
+  const verb =
+    badge.actionLabel ??
+    (badge.change === 'added' ? 'saved' : badge.change === 'updated' ? 'updated' : 'used')
+  const mode = badge.change === 'existing' ? 'Used' : 'Updated'
+  return `${mode} Zenko ${badge.prefix} (${verb}): ${badge.label}`
+}
+
+function formatBadgeActionCue(badge: ZenkoVaultBadge): string {
+  if (badge.change === 'existing') return ''
+  const cue = badge.actionLabel ?? (badge.change === 'added' ? 'saved' : 'updated')
+  if (badge.label.split('_').join('-').toLowerCase() === cue.split('_').join('-').toLowerCase()) {
+    return ''
+  }
+  return cue
+}
 
 const SKILL_PILL_CLASS: Record<
   Exclude<SkillBadgeStyle, 'hidden' | 'aui_memory_chips' | 'segmented_tag'>,
@@ -1054,20 +1094,7 @@ function resolveBadgesList(
       const colonIdx = c.text.indexOf(':')
       const rawPrefix = colonIdx > 0 ? c.text.slice(0, colonIdx).trim().toLowerCase() : 'memory'
       const label = colonIdx > 0 ? c.text.slice(colonIdx + 1).trim() : c.text
-      const kind: ZenkoVaultBadgeKind =
-        rawPrefix === 'skill'
-          ? 'skill'
-          : rawPrefix === 'vault'
-            ? 'research_vault'
-            : rawPrefix === 'brain' || rawPrefix === 'wiki'
-              ? 'brain'
-              : rawPrefix === 'okf'
-                ? 'okf'
-                : rawPrefix === 'sessions'
-                  ? 'sessions'
-                  : rawPrefix === 'context'
-                    ? 'context'
-                    : 'memory'
+      const kind: ZenkoVaultBadgeKind = PREFIX_TO_BADGE_KIND[rawPrefix] ?? 'memory'
       return { id: c.id || `chip-${idx}`, kind, prefix: rawPrefix, label: label || c.text, change: c.change }
     })
   }
@@ -1076,19 +1103,20 @@ function resolveBadgesList(
     kind: 'skill' as const,
     prefix: 'skill',
     label: s,
-    change: 'added' as const,
+    change: 'existing' as const,
+    actionLabel: 'used',
   }))
 }
 
 function buildVaultChipsHeading(badges: readonly ZenkoVaultBadge[]): string {
-  const hasSkills = badges.some((b) => b.kind === 'skill')
-  const hasVault = badges.some((b) => b.kind !== 'skill')
-  if (hasSkills && hasVault) return 'skills & vault'
-  if (hasSkills) return badges.length === 1 ? 'skill loaded' : `${badges.length} skills`
-  return badges.length === 1 ? 'vault loaded' : `${badges.length} vault`
+  const updatedCount = badges.filter((b) => b.change !== 'existing').length
+  const usedCount = badges.length - updatedCount
+  if (updatedCount > 0 && usedCount > 0) return `${updatedCount} updated · ${usedCount} used`
+  if (updatedCount > 0) return updatedCount === 1 ? '1 updated' : `${updatedCount} updated`
+  return usedCount === 1 ? '1 used' : `${usedCount} used`
 }
 
-/** 4. Zenko Internal Skills & Vault Badges (strictly Zenko-internal loaded skills/vault data) */
+/** 4. Zenko Cognitive Pillar Badges (skills, workflows, graph, loops, host, memory & vault — used vs updated) */
 export function SkillAndMemoryBadges({
   style = 'aui_memory_chips',
   chips,
@@ -1110,24 +1138,24 @@ export function SkillAndMemoryBadges({
   if (resolved.length === 0) return null
 
   const visible = resolved.slice(0, MAX_VISIBLE_VAULT_BADGES)
-  const overflowCount = Math.max(0, resolved.length - visible.length)
+  const hiddenBadges = resolved.slice(MAX_VISIBLE_VAULT_BADGES)
+  const overflowCount = hiddenBadges.length
+  const overflowTooltip =
+    overflowCount > 0
+      ? hiddenBadges.map((b) => `${b.prefix}: ${b.label}`).join(' · ')
+      : ''
 
   if (style === 'aui_memory_chips') {
-    const visibleChips: MemoryChip[] =
-      chips.length > 0
-        ? chips.slice(0, MAX_VISIBLE_VAULT_BADGES).map((c, idx) => {
-            const matched = visible[idx]
-            const hint = matched
-              ? `Loaded from Zenko ${matched.prefix}: ${matched.label}`
-              : `Loaded from Zenko: ${c.text}`
-            return { ...c, tooltip: c.tooltip ?? hint }
-          })
-        : visible.map((b) => ({
-            id: b.id,
-            text: `${b.prefix}: ${b.label}`,
-            change: b.change,
-            tooltip: `Loaded from Zenko ${b.prefix}: ${b.label}`,
-          }))
+    const visibleChips: MemoryChip[] = visible.map((b, idx) => {
+      const base = chips[idx]
+      const cue = formatBadgeActionCue(b)
+      return {
+        id: b.id,
+        text: cue ? `${b.prefix}: ${b.label} · ${cue}` : `${b.prefix}: ${b.label}`,
+        change: b.change,
+        tooltip: base?.tooltip ?? formatBadgeTooltip(b),
+      }
+    })
     return (
       <div
         className={cn(inline ? 'inline-flex flex-wrap items-center gap-1.5' : 'mb-2')}
@@ -1140,7 +1168,7 @@ export function SkillAndMemoryBadges({
           className={cn(onToggleSteps && 'cursor-pointer')}
         />
         {overflowCount > 0 && (
-          <ZenkoTooltip label={`${overflowCount} more Zenko sources loaded`} side="top">
+          <ZenkoTooltip label={overflowTooltip} side="top">
             <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[10px] text-[var(--muted)]">
               +{overflowCount}
             </span>
@@ -1159,32 +1187,49 @@ export function SkillAndMemoryBadges({
       <div className={containerClass}>
         {visible.map((badge) => {
           const Icon = badge.prefix === 'wiki' ? BookOpen : VAULT_BADGE_ICONS[badge.kind]
-          const hint = `Loaded from Zenko ${badge.prefix}: ${badge.label}`
+          const hint = formatBadgeTooltip(badge)
+          const cue = formatBadgeActionCue(badge)
+          const isUpdated = badge.change !== 'existing'
           return (
             <ZenkoTooltip key={badge.id} label={hint} side="top">
               <button
                 type="button"
                 onClick={onToggleSteps}
                 aria-label={hint}
-                className="inline-flex w-fit cursor-pointer items-center overflow-hidden rounded-md border border-[var(--border)] bg-[var(--surface)]/80 font-mono text-[10.5px] transition-colors hover:border-[var(--accent)]/55"
+                className={cn(
+                  'inline-flex w-fit cursor-pointer items-center overflow-hidden rounded-md border bg-[var(--surface)]/80 font-mono text-[10.5px] transition-colors hover:border-[var(--accent)]/55',
+                  isUpdated ? 'border-[var(--accent)]/45' : 'border-[var(--border)]',
+                )}
               >
-                <span className="inline-flex items-center gap-1 border-r border-[var(--border)] bg-[color-mix(in_srgb,var(--accent)_11%,var(--surface))] px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wider uppercase text-[var(--accent)]">
+                <span
+                  className={cn(
+                    'inline-flex items-center gap-1 border-r px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wider uppercase',
+                    isUpdated
+                      ? 'border-[var(--accent)]/30 bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]',
+                  )}
+                >
                   <Icon size={10.5} />
                   <span>{badge.prefix}</span>
                 </span>
                 <span className="max-w-[160px] truncate px-2 py-0.5 text-[var(--fg)]/90">
                   {badge.label}
                 </span>
+                {cue && (
+                  <span className="border-l border-[var(--border)]/70 px-1.5 py-0.5 text-[9.5px] text-[var(--accent)]">
+                    {cue}
+                  </span>
+                )}
               </button>
             </ZenkoTooltip>
           )
         })}
         {overflowCount > 0 && (
-          <ZenkoTooltip label={`Show ${overflowCount} more Zenko sources`} side="top">
+          <ZenkoTooltip label={overflowTooltip} side="top">
             <button
               type="button"
               onClick={onToggleSteps}
-              aria-label={`Show ${overflowCount} more Zenko sources`}
+              aria-label={`Show ${overflowCount} more Zenko pillars`}
               className="inline-flex cursor-pointer items-center rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)] hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
             >
               +{overflowCount}
@@ -1196,36 +1241,58 @@ export function SkillAndMemoryBadges({
   }
 
   const pillClass = SKILL_PILL_CLASS[style] || SKILL_PILL_CLASS.pill_glow
-  const iconColor = style === 'accent_solid' ? 'var(--primary-fg)' : 'var(--accent)'
 
   return (
     <div className={containerClass}>
       {visible.map((badge) => {
         const Icon = badge.prefix === 'wiki' ? BookOpen : VAULT_BADGE_ICONS[badge.kind]
-        const hint = `Loaded from Zenko ${badge.prefix}: ${badge.label}`
+        const hint = formatBadgeTooltip(badge)
+        const cue = formatBadgeActionCue(badge)
+        const isUpdated = badge.change !== 'existing'
+        const iconColor =
+          style === 'accent_solid'
+            ? 'var(--primary-fg)'
+            : isUpdated
+              ? 'var(--accent)'
+              : 'var(--muted)'
         return (
           <ZenkoTooltip key={badge.id} label={hint} side="top">
             <button
               type="button"
               onClick={onToggleSteps}
               aria-label={hint}
-              className={pillClass}
+              className={cn(
+                pillClass,
+                isUpdated &&
+                  style !== 'accent_solid' &&
+                  'border-[var(--accent)]/45 bg-[color-mix(in_srgb,var(--accent)_11%,var(--surface))] text-[var(--fg)]',
+              )}
             >
               <Icon size={11.5} style={{ color: iconColor }} />
               <span className="font-medium opacity-80">{badge.prefix}</span>
               <span className="opacity-50">·</span>
               <span className="max-w-[160px] truncate font-mono text-[10.5px]">{badge.label}</span>
+              {cue && (
+                <span
+                  className={cn(
+                    'font-mono text-[9.5px]',
+                    style === 'accent_solid' ? 'opacity-90' : 'text-[var(--accent)]',
+                  )}
+                >
+                  ({cue})
+                </span>
+              )}
               {style !== 'compact_chip' && <ArrowUpRight size={11} className="opacity-60" />}
             </button>
           </ZenkoTooltip>
         )
       })}
       {overflowCount > 0 && (
-        <ZenkoTooltip label={`Show ${overflowCount} more Zenko sources`} side="top">
+        <ZenkoTooltip label={overflowTooltip} side="top">
           <button
             type="button"
             onClick={onToggleSteps}
-            aria-label={`Show ${overflowCount} more Zenko sources`}
+            aria-label={`Show ${overflowCount} more Zenko pillars`}
             className={pillClass}
           >
             <span className="font-mono text-[10.5px]">+{overflowCount}</span>

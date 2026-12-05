@@ -423,6 +423,10 @@ export function parseShellOrCodeTool(
 
 export type ZenkoVaultBadgeKind =
   | 'skill'
+  | 'workflow'
+  | 'graph'
+  | 'loop'
+  | 'host'
   | 'research_vault'
   | 'memory'
   | 'brain'
@@ -436,6 +440,7 @@ export interface ZenkoVaultBadge {
   prefix: string
   label: string
   change: MemoryChip['change']
+  actionLabel?: string
 }
 
 interface InternalBadgeDescriptor {
@@ -443,6 +448,7 @@ interface InternalBadgeDescriptor {
   prefix: string
   fields: readonly string[]
   mutatingActions: ReadonlySet<string>
+  alwaysMutating?: boolean
 }
 
 const MUTATING_VAULT_ACTIONS = new Set([
@@ -463,9 +469,71 @@ const MUTATING_VAULT_ACTIONS = new Set([
   'update_truth',
   'ingest_raw',
   'import',
+  'delete',
+  'link',
+  'unlink',
+  'consolidate',
+  'compress_doc',
 ])
 
-/** Declarative table mapping ONLY Zenko's internal skills & knowledge vault tools (zero external web/shell tools). */
+const ACTION_VERBS: Readonly<Record<string, { change: MemoryChip['change']; verb: string }>> = {
+  create: { change: 'added', verb: 'created' },
+  add: { change: 'added', verb: 'saved' },
+  save: { change: 'added', verb: 'saved' },
+  store: { change: 'added', verb: 'saved' },
+  upsert: { change: 'added', verb: 'saved' },
+  create_page: { change: 'added', verb: 'created' },
+  add_source: { change: 'added', verb: 'added' },
+  ingest_raw: { change: 'added', verb: 'ingested' },
+  import: { change: 'added', verb: 'imported' },
+  import_bundle: { change: 'added', verb: 'imported' },
+  bookmark_dir: { change: 'added', verb: 'bookmarked' },
+  record_pattern: { change: 'added', verb: 'learned' },
+  write_spec: { change: 'added', verb: 'spec' },
+  write_plan: { change: 'added', verb: 'plan' },
+  write_subfile: { change: 'added', verb: 'added' },
+  write_walkthrough: { change: 'added', verb: 'walkthrough' },
+  link: { change: 'added', verb: 'linked' },
+  patch: { change: 'updated', verb: 'patched' },
+  patch_doc: { change: 'updated', verb: 'patched' },
+  append_doc: { change: 'updated', verb: 'updated' },
+  update: { change: 'updated', verb: 'updated' },
+  update_truth: { change: 'updated', verb: 'updated' },
+  refresh: { change: 'updated', verb: 'refreshed' },
+  merge: { change: 'updated', verb: 'merged' },
+  consolidate: { change: 'updated', verb: 'merged' },
+  compress_doc: { change: 'updated', verb: 'compressed' },
+  approve: { change: 'updated', verb: 'approved' },
+  enable: { change: 'updated', verb: 'enabled' },
+  toggle: { change: 'updated', verb: 'toggled' },
+  rollback: { change: 'updated', verb: 'rolled back' },
+  pin: { change: 'updated', verb: 'pinned' },
+  pin_app: { change: 'updated', verb: 'pinned' },
+  run: { change: 'updated', verb: 'ran' },
+  trigger: { change: 'updated', verb: 'triggered' },
+  pause: { change: 'updated', verb: 'paused' },
+  resume: { change: 'updated', verb: 'resumed' },
+  promote: { change: 'updated', verb: 'promoted' },
+  fast_track: { change: 'updated', verb: 'fast-track' },
+  record_review: { change: 'updated', verb: 'reviewed' },
+  run_review: { change: 'updated', verb: 'reviewed' },
+  delete: { change: 'updated', verb: 'deleted' },
+  remove_dir: { change: 'updated', verb: 'removed' },
+  remove_subfile: { change: 'updated', verb: 'removed' },
+  forget_pattern: { change: 'updated', verb: 'forgot' },
+  unlink: { change: 'updated', verb: 'unlinked' },
+}
+
+const MEMORY_GRAPH_ACTIONS = new Set([
+  'link',
+  'unlink',
+  'relations',
+  'retrieve',
+  'browse',
+  'manifest',
+])
+
+/** Declarative table mapping Zenko's internal cognitive pillars (skills, workflows, graph, loops, host, memory, vault). */
 const ZENKO_INTERNAL_TOOL_BADGES: Record<string, InternalBadgeDescriptor> = {
   skill_view: {
     kind: 'skill',
@@ -477,7 +545,64 @@ const ZENKO_INTERNAL_TOOL_BADGES: Record<string, InternalBadgeDescriptor> = {
     kind: 'skill',
     prefix: 'skill',
     fields: ['slug', 'name', 'skill', 'action'],
-    mutatingActions: new Set(['create', 'update', 'approve', 'enable']),
+    mutatingActions: new Set([
+      'create',
+      'patch',
+      'update',
+      'approve',
+      'enable',
+      'toggle',
+      'write_subfile',
+      'remove_subfile',
+      'rollback',
+      'delete',
+    ]),
+  },
+  workflow_tool: {
+    kind: 'workflow',
+    prefix: 'workflow',
+    fields: ['slug', 'name', 'action'],
+    mutatingActions: new Set(['create', 'approve', 'delete', 'run']),
+  },
+  goal_loop: {
+    kind: 'loop',
+    prefix: 'loop',
+    fields: ['name', 'id', 'action'],
+    mutatingActions: new Set(['create', 'update', 'trigger', 'pause', 'resume', 'delete']),
+  },
+  zpowers: {
+    kind: 'loop',
+    prefix: 'loop',
+    fields: ['title', 'action'],
+    mutatingActions: new Set([
+      'write_spec',
+      'write_plan',
+      'record_review',
+      'run_review',
+      'promote',
+      'fast_track',
+      'write_walkthrough',
+    ]),
+  },
+  host_env: {
+    kind: 'host',
+    prefix: 'host',
+    fields: ['alias', 'app_id', 'intent_key', 'query', 'category', 'action'],
+    mutatingActions: new Set([
+      'refresh',
+      'bookmark_dir',
+      'remove_dir',
+      'pin_app',
+      'record_pattern',
+      'forget_pattern',
+    ]),
+  },
+  desktop_open: {
+    kind: 'host',
+    prefix: 'host',
+    fields: ['app_id', 'dir_alias', 'intent', 'category', 'target'],
+    mutatingActions: new Set(['']),
+    alwaysMutating: true,
   },
   research_vault: {
     kind: 'research_vault',
@@ -494,7 +619,7 @@ const ZENKO_INTERNAL_TOOL_BADGES: Record<string, InternalBadgeDescriptor> = {
   memory_tool: {
     kind: 'memory',
     prefix: 'memory',
-    fields: ['doc_name', 'title', 'query', 'key', 'scope', 'action'],
+    fields: ['doc_name', 'title', 'from_uri', 'uri', 'query', 'key', 'scope', 'action'],
     mutatingActions: MUTATING_VAULT_ACTIONS,
   },
   memory_store: {
@@ -546,9 +671,9 @@ const ZENKO_INTERNAL_TOOL_BADGES: Record<string, InternalBadgeDescriptor> = {
     mutatingActions: new Set(),
   },
   context_inspect: {
-    kind: 'context',
-    prefix: 'context',
-    fields: ['query'],
+    kind: 'graph',
+    prefix: 'graph',
+    fields: ['uri', 'scope', 'query'],
     mutatingActions: new Set(),
   },
 }
@@ -635,9 +760,20 @@ function unwrapInternalCalls(tool: {
   const lower = tool.name.toLowerCase()
   const obj = isRecordObject(tool.raw_args) ? tool.raw_args : parseJsonObjectSafe(tool.args_preview)
 
-  if (lower === 'invoke_tool' && obj) {
-    const innerName = typeof obj.tool === 'string' ? obj.tool.trim().toLowerCase() : ''
-    const innerArgs = isRecordObject(obj.args) ? obj.args : null
+  if (lower === 'invoke_tool') {
+    const innerName = obj
+      ? (typeof obj.tool === 'string'
+          ? obj.tool.trim().toLowerCase()
+          : typeof obj.name === 'string'
+            ? obj.name.trim().toLowerCase()
+            : '')
+      : extractJsonField(tool.args_preview, ['tool', 'name']).toLowerCase()
+    const innerArgs =
+      obj && isRecordObject(obj.args)
+        ? obj.args
+        : obj && isRecordObject(obj.arguments)
+          ? obj.arguments
+          : null
     return innerName ? [{ name: innerName, argsObj: innerArgs, argsRaw: tool.args_preview }] : []
   }
 
@@ -652,7 +788,11 @@ function unwrapInternalCalls(tool: {
             ? item.name.trim().toLowerCase()
             : ''
       if (!innerName) continue
-      const innerArgs = isRecordObject(item.args) ? item.args : null
+      const innerArgs = isRecordObject(item.args)
+        ? item.args
+        : isRecordObject(item.arguments)
+          ? item.arguments
+          : null
       out.push({ name: innerName, argsObj: innerArgs })
     }
     return out
@@ -673,6 +813,14 @@ function pickFieldValue(
     }
   }
   return extractJsonField(argsRaw, fields) || ''
+}
+
+function trimSlashes(value: string): string {
+  let start = 0
+  let end = value.length
+  while (start < end && value[start] === '/') start += 1
+  while (end > start && value[end - 1] === '/') end -= 1
+  return value.slice(start, end)
 }
 
 function compactBadgeLabel(raw: string, fallback: string): string {
@@ -700,29 +848,43 @@ export function extractMemoryAndSkillChips(
   const skills: string[] = []
   const memories: MemoryChip[] = []
   const badges: ZenkoVaultBadge[] = []
-  const seenBadges = new Set<string>()
+  const badgeIndexByKey = new Map<string, number>()
 
   const pushBadge = (
-    desc: InternalBadgeDescriptor,
+    kind: ZenkoVaultBadgeKind,
     prefix: string,
     rawLabel: string,
     change: MemoryChip['change'],
+    actionLabel?: string,
   ) => {
-    const label = compactBadgeLabel(rawLabel, prefix)
+    const stripped = rawLabel.toLowerCase().startsWith('zenko://')
+      ? trimSlashes(rawLabel.slice('zenko://'.length)) || 'root'
+      : rawLabel
+    const label = compactBadgeLabel(stripped, prefix)
     const dedupeKey = `${prefix}:${label.toLowerCase()}`
-    if (seenBadges.has(dedupeKey)) return
-    seenBadges.add(dedupeKey)
+    const existingIdx = badgeIndexByKey.get(dedupeKey)
+    if (existingIdx !== undefined) {
+      const prev = badges[existingIdx]
+      // Upgrade a read-only (`existing`) badge in-place if the same item was later created/updated!
+      if (prev.change === 'existing' && change !== 'existing') {
+        prev.change = change
+        prev.actionLabel = actionLabel ?? prev.actionLabel
+      }
+      return
+    }
+    badgeIndexByKey.set(dedupeKey, badges.length)
 
     const badge: ZenkoVaultBadge = {
-      id: `${desc.kind}-${badges.length}`,
-      kind: desc.kind,
+      id: `${kind}-${badges.length}`,
+      kind,
       prefix,
       label,
       change,
+      actionLabel,
     }
     badges.push(badge)
 
-    if (desc.kind === 'skill') {
+    if (kind === 'skill') {
       if (!seenSkills.has(label)) {
         seenSkills.add(label)
         skills.push(label)
@@ -754,11 +916,20 @@ export function extractMemoryAndSkillChips(
 
   for (const rawTool of tools) {
     for (const call of unwrapInternalCalls(rawTool)) {
+      // Detect virtual `zenko://` Context Graph reads via `read_file` / `list_dir`
+      if (call.name === 'read_file' || call.name === 'list_dir') {
+        const p = pickFieldValue(call.argsObj, call.argsRaw, ['path', 'uri'])
+        if (p.toLowerCase().startsWith('zenko://')) {
+          pushBadge('graph', 'graph', p, 'existing', 'read')
+        }
+        continue
+      }
+
       const desc = ZENKO_INTERNAL_TOOL_BADGES[call.name]
       if (!desc) continue
 
       const action = pickFieldValue(call.argsObj, call.argsRaw, ['action']).toLowerCase()
-      const isMutating = desc.mutatingActions.has(action)
+      const isMutating = Boolean(desc.alwaysMutating) || desc.mutatingActions.has(action)
 
       // Skip read-only vault misses so badges only represent skills/data actually loaded from Zenko.
       if (!isMutating && isVaultMissOutput(rawTool.content)) continue
@@ -770,17 +941,23 @@ export function extractMemoryAndSkillChips(
       }
 
       const scope = pickFieldValue(call.argsObj, call.argsRaw, ['scope']).toLowerCase()
-      const prefix =
-        call.name === 'project_brain' && scope === 'hub' ? 'wiki' : desc.prefix
+      let kind: ZenkoVaultBadgeKind = desc.kind
+      let prefix = call.name === 'project_brain' && scope === 'hub' ? 'wiki' : desc.prefix
+      if (call.name === 'memory_tool' && MEMORY_GRAPH_ACTIONS.has(action)) {
+        kind = 'graph'
+        prefix = 'graph'
+      }
 
-      const change: MemoryChip['change'] =
-        desc.kind === 'skill'
-          ? 'added'
-          : isMutating
-            ? action === 'update' || action === 'patch' || action === 'refresh' || action === 'merge'
-              ? 'updated'
-              : 'added'
-            : 'existing'
+      let change: MemoryChip['change'] = 'existing'
+      let actionLabel = 'used'
+      if (call.name === 'desktop_open') {
+        change = 'updated'
+        actionLabel = 'launched'
+      } else if (isMutating) {
+        const mapped = ACTION_VERBS[action]
+        change = mapped ? mapped.change : 'added'
+        actionLabel = mapped ? mapped.verb : 'updated'
+      }
 
       // For `research_vault(action="recall")` probes, only surface curated dossier slugs when
       // the turn did not already perform explicit `get`/`upsert`/`refresh` dossier actions,
@@ -789,21 +966,36 @@ export function extractMemoryAndSkillChips(
         if (!hasExplicitResearchVaultAction) {
           const hitSlugs = extractRecallHitSlugs(rawTool.content)
           for (const slug of hitSlugs) {
-            pushBadge(desc, prefix, slug, change)
+            pushBadge(kind, prefix, slug, change, actionLabel)
           }
         }
         continue
       }
 
-      pushBadge(desc, prefix, value || action || prefix, change)
+      pushBadge(kind, prefix, value || action || prefix, change, actionLabel)
     }
   }
 
-  const chips: MemoryChip[] = badges.map((b) => ({
-    id: b.id,
-    text: `${b.prefix}: ${b.label}`,
-    change: b.change,
-  }))
+  // Prioritize created/updated pillars ahead of read-only badges so mutations are never hidden in overflow
+  badges.sort((a, b) => {
+    const rank = (c: MemoryChip['change']) => (c === 'existing' ? 1 : 0)
+    return rank(a.change) - rank(b.change)
+  })
+
+  const chips: MemoryChip[] = badges.map((b) => {
+    const redundantVerb =
+      Boolean(b.actionLabel) &&
+      b.label.split('_').join('-').toLowerCase() ===
+        b.actionLabel!.split('_').join('-').toLowerCase()
+    return {
+      id: b.id,
+      text:
+        b.change !== 'existing' && b.actionLabel && !redundantVerb
+          ? `${b.prefix}: ${b.label} · ${b.actionLabel}`
+          : `${b.prefix}: ${b.label}`,
+      change: b.change,
+    }
+  })
 
   return { chips, skills, memories, badges }
 }

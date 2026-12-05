@@ -1448,13 +1448,15 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       const badgeStyle = chatSlot.skill_badge_style || 'aui_memory_chips'
       const placement = chatSlot.skill_badge_placement || 'header_inline'
       const previewBadges: ZenkoVaultBadge[] = [
-        { id: 'p-skill', kind: 'skill', prefix: 'skill', label: 'rust-review', change: 'added' },
-        { id: 'p-vault', kind: 'research_vault', prefix: 'vault', label: 'hermes-agent', change: 'updated' },
-        { id: 'p-mem', kind: 'memory', prefix: 'memory', label: 'MEMORY.md', change: 'existing' },
+        { id: 'p-skill', kind: 'skill', prefix: 'skill', label: 'rust-review', change: 'updated', actionLabel: 'patched' },
+        { id: 'p-wf', kind: 'workflow', prefix: 'workflow', label: 'ci-verify', change: 'updated', actionLabel: 'ran' },
+        { id: 'p-host', kind: 'host', prefix: 'host', label: 'zuno', change: 'updated', actionLabel: 'launched' },
+        { id: 'p-graph', kind: 'graph', prefix: 'graph', label: 'host', change: 'existing', actionLabel: 'read' },
+        { id: 'p-mem', kind: 'memory', prefix: 'memory', label: 'MEMORY.md', change: 'added', actionLabel: 'saved' },
       ]
       const previewChips = previewBadges.map((b) => ({
         id: b.id,
-        text: `${b.prefix}: ${b.label}`,
+        text: b.change !== 'existing' && b.actionLabel ? `${b.prefix}: ${b.label} · ${b.actionLabel}` : `${b.prefix}: ${b.label}`,
         change: b.change,
       }))
       const previewSkills = ['rust-review']
