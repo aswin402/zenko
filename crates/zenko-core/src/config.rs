@@ -739,6 +739,10 @@ pub struct ContextConfig {
     /// Minimum byte threshold before Read-Less structural compression evaluates a tool output.
     #[serde(default = "default_read_less_min_bytes")]
     pub read_less_min_bytes: usize,
+    /// Proactively compact at logical phase boundaries (`Recon -> Execute` and post-debug pivots)
+    /// once context fill crosses 45% to prevent mid-refactor amnesia without waiting for emergency limits.
+    #[serde(default = "default_true")]
+    pub strategic_phase_compaction: bool,
 }
 
 impl Default for ContextConfig {
@@ -756,6 +760,7 @@ impl Default for ContextConfig {
             auto_clarity: true,
             read_less: true,
             read_less_min_bytes: default_read_less_min_bytes(),
+            strategic_phase_compaction: true,
         }
     }
 }

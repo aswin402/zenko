@@ -4690,3 +4690,24 @@ pub const HOOK_STACK_CHECK_SPECS: &[(&str, &str, &[&str], &[&str])] = &[
         &["ruff", "check", "--quiet"],
     ),
 ];
+
+// ─── Instinct Evolution (Micro-Skills -> Confidence Decay -> Clustered Draft Skills) ─
+
+pub const IPC_METHOD_ECONOMY_EVOLVE: &str = "economy.evolve";
+pub const INSTINCT_CONFIDENCE_MIN: f64 = 0.30;
+pub const INSTINCT_CONFIDENCE_MAX: f64 = 0.95;
+pub const INSTINCT_CONFIDENCE_BASE: f64 = 0.35;
+pub const INSTINCT_CONFIDENCE_HALF_LIFE_DAYS: f64 = 45.0;
+pub const INSTINCT_EVOLVE_MIN_CONFIDENCE: f64 = 0.70;
+pub const INSTINCT_EVOLVE_MIN_CORROBORATIONS: u32 = 2;
+pub const INSTINCT_EVOLVE_MIN_CLUSTER_SIZE: usize = 3;
+pub const INSTINCT_EVOLVE_JACCARD_THRESHOLD: f64 = 0.30;
+pub const INSTINCT_EVOLVE_MAX_DRAFTS_PER_RUN: usize = 3;
+pub const INSTINCT_DECAY_RETIRE_MAX_CONFIDENCE: f64 = 0.34;
+pub const INSTINCT_DECAY_RETIRE_MIN_AGE_DAYS: i64 = 60;
+
+// ─── Phase-Boundary Strategic Compaction ──────────────────────────────────────
+
+pub const STRATEGIC_COMPACT_MIN_FILL_RATIO: f64 = 0.45;
+pub const STRATEGIC_COMPACT_MIN_EVENTS: usize = 6;
+pub const STRATEGIC_COMPACT_MAX_PER_TURN: usize = 2;

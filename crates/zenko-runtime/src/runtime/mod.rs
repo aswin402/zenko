@@ -76,7 +76,8 @@ use zenko_core::{
     IPC_METHOD_CHECKPOINTS_DIFF, IPC_METHOD_CHECKPOINTS_LIST, IPC_METHOD_CHECKPOINTS_PRUNE,
     IPC_METHOD_CHECKPOINTS_REWIND, IPC_METHOD_CLARIFICATION_RESOLVE,
     IPC_METHOD_CLARIFICATIONS_LIST, IPC_METHOD_CRON_CREATE, IPC_METHOD_CRON_DELETE,
-    IPC_METHOD_CRON_LIST, IPC_METHOD_CRON_RUN_NOW, IPC_METHOD_CRON_UPDATE, IPC_METHOD_EVAL_RUN,
+    IPC_METHOD_CRON_LIST, IPC_METHOD_CRON_RUN_NOW, IPC_METHOD_CRON_UPDATE,
+    IPC_METHOD_ECONOMY_EVOLVE, IPC_METHOD_EVAL_RUN,
     IPC_METHOD_EXPORT_SESSION, IPC_METHOD_GOAL_CREATE, IPC_METHOD_GOAL_DELETE, IPC_METHOD_GOAL_GET,
     IPC_METHOD_GOAL_RUN_NOW, IPC_METHOD_GOAL_UPDATE, IPC_METHOD_GOALS_LIST,
     IPC_METHOD_HOST_BOOKMARK_DIR, IPC_METHOD_HOST_FORGET_PATTERN, IPC_METHOD_HOST_PIN_APP,
@@ -4069,6 +4070,37 @@ impl AgentRuntime {
     pub fn hook_profile_status(&self) -> zenko_core::HookProfileStatus {
         let cfg = self.config();
         crate::quality_hooks::build_hook_profile_status(&cfg)
+    }
+
+    pub fn evolve_instincts(
+        &self,
+        workspace_override: Option<&Path>,
+        dry_run: bool,
+    ) -> Result<zenko_core::InstinctEvolutionReport> {
+        let cfg = self.config();
+        let ws = workspace_override
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        let repo_root = resolve_git_root(&ws);
+        let scope = project_scope_for_workspace(&repo_root);
+        let snaps = SnapshotManager::new(cfg.resolved_data_dir(), &ws)
+            .with_hub_dir(cfg.resolved_hub_dir());
+        let known_secrets = self.vault.all_values();
+        let rep = crate::economy::run_instinct_evolution(
+            &self.store,
+            &snaps,
+            &cfg.skills,
+            &scope,
+            &known_secrets,
+            dry_run,
+            Utc::now(),
+        )?;
+        if !dry_run {
+            for cl in rep.clusters.iter().filter(|c| c.drafted) {
+                self.notify_skill_updated(&cl.proposed_slug, "evolved", "draft");
+            }
+        }
+        Ok(rep)
     }
 
     pub fn update_hook_profile(

@@ -1973,6 +1973,20 @@ impl AgentRuntime {
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
             }
+            IPC_METHOD_ECONOMY_EVOLVE => {
+                let ws = params
+                    .and_then(|p| p.get("workspace"))
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                let dry_run = params
+                    .and_then(|p| p.get("dry_run"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                match self.evolve_instincts(ws.as_deref(), dry_run) {
+                    Ok(rep) => json!({"ok": true, "result": rep}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
             IPC_METHOD_PACK_EXPORT => {
                 let ws = params
                     .and_then(|p| p.get("workspace"))

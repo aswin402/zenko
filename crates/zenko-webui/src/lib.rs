@@ -311,6 +311,7 @@ pub fn build_router(state: WebState) -> Router {
             "/api/economy/filters/trust",
             post(api::api_economy_trust_filters).delete(api::api_economy_untrust_filters),
         )
+        .route("/api/economy/evolve", post(api::api_economy_evolve))
         .route(
             "/api/setup/verify-provider",
             post(api::api_verify_provider),

@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.116] - 2026-12-05
+
+Added **Instinct Evolution (`repo_micro_skills` confidence decay + clustering → Auto-Draft Skill)** and **Phase-Boundary Strategic Compaction** natively in pure Rust (zero LLM overhead, zero regex).
+
+### Added
+- **Zero-LLM Instinct Evolution Engine (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-runtime/src/economy/evolve.rs`, `dream.rs`):**
+  - Scores every non-retired `RepoMicroSkill` in `[0.30, 0.95]` from corroborations, distinct sessions, `need_hits / exposures`, contradiction penalties, and smooth 45-day half-life age decay; retires stale uncorroborated candidates once decayed below `0.34` after 60+ days.
+  - Clusters high-confidence (`>= 0.70`, `corroborations >= 2` or `need_hits >= 2`) instincts via shared primary toolchain head (`extract_command_head`) or token Jaccard overlap (`>= 0.30`), synthesizing clusters of `>= 3` instincts into `skill_lint`-verified `Draft` skills (`evolved-<domain>-<scope>`) with `DerivedFrom` context graph links.
+  - Runs automatically inside Dream Stage-0 hygiene (offline-safe, zero LLM tokens) and on-demand via `zenko economy evolve [--dry-run] [--json]`, IPC `economy.evolve`, and REST `POST /api/economy/evolve`.
+- **Phase-Boundary Strategic Compaction (`crates/zenko-core/src/{constants,config}.rs`, `crates/zenko-runtime/src/{compaction,runtime/turn}.rs`):**
+  - Added `context.strategic_phase_compaction` (default `true`) and pure deterministic gate `evaluate_strategic_phase_compaction` firing at logical `Recon/Plan -> Execute` transitions and post-strike `Debug Pivot` boundaries when context fill is in `[45%, stage_b_budget)` with `>= 6` kept events (capped at 2 per turn), proactively scheduling Stage-B `CompactionCheckpoint` before mid-refactor context exhaustion.
+
 ## [0.1.115] - 2026-12-05
 
 Added **Runtime Hook Profiles (`minimal` | `standard` | `strict`) & Built-In Zero-Subprocess Native Rust Quality-Gate Hooks** across `zenko-core`, `zenko-runtime`, CLI, IPC, REST API, and WebUI.

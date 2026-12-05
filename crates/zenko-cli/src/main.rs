@@ -981,6 +981,11 @@ fn main() -> Result<()> {
                 EconomyCmd::VerifyFilters { workspace } => {
                     commands::run_economy_verify_filters(&config_path, workspace, json_out).await
                 }
+                EconomyCmd::Evolve { workspace, dry_run } => {
+                    commands::run_economy_evolve(&config_path, workspace, dry_run, json_out)
+                        .await?;
+                    Ok(EXIT_OK)
+                }
             },
             Commands::Eval { workspace, limit } => {
                 commands::run_eval(&config_path, workspace, limit, json_out).await?;

@@ -690,6 +690,7 @@ impl AgentRuntime {
         let mut last_microcompact_cut: usize = self.session_microcompact_cut(&session_id);
         let mut last_logged_microcompact_tools: usize = 0;
         let mut pending_compact_request: Option<Option<String>> = None;
+        let mut strategic_compactions_this_turn = 0usize;
         let turn_checkpoint_event_id = parent_for_user.clone();
         let turn_checkpoint_label =
             format!("Before: {}", compact_preview(user_text, CHECKPOINT_LABEL_MAX_CHARS));
@@ -2578,6 +2579,7 @@ impl AgentRuntime {
                     && cfg.orchestrator.loop_circuit_breaker
                 {
                     let had_p90_redirect = orch.guard.p90_redirect_triggered();
+                    let phase_before_outcome = orch.guard.phase();
                     match orch.guard.record_tool_outcome(
                         &done.tool_name,
                         &done.arguments,
@@ -2586,6 +2588,38 @@ impl AgentRuntime {
                         done.output.metadata.as_ref(),
                     ) {
                         GuardVerdict::Continue => {
+                            if matches!(
+                                phase_before_outcome,
+                                zenko_core::OrchestratorPhase::Recon
+                                    | zenko_core::OrchestratorPhase::Plan
+                            ) && orch.guard.phase() == zenko_core::OrchestratorPhase::Execute
+                                && let Some(focus) =
+                                    crate::compaction::evaluate_strategic_phase_compaction(
+                                        cfg.context.enabled
+                                            && cfg.context.strategic_phase_compaction,
+                                        crate::compaction::StrategicBoundaryKind::ReconToExecute,
+                                        raw_total_tokens,
+                                        usable_window,
+                                        stage_b_budget,
+                                        ckpt_slice.kept_events.len(),
+                                        strategic_compactions_this_turn,
+                                        pending_compact_request.is_some(),
+                                    )
+                            {
+                                strategic_compactions_this_turn += 1;
+                                pending_compact_request = Some(Some(focus));
+                                self.emit(AgentEvent::OrchestratorUpdated {
+                                    session_id: session_id.clone(),
+                                    stage: ORCH_STAGE_COMPACTION.into(),
+                                    tier: orch.triage.tier,
+                                    detail: format!(
+                                        "Strategic phase-boundary compaction scheduled (Recon -> Execute at {:.0}% fill)",
+                                        (raw_total_tokens as f64 / usable_window.max(1) as f64)
+                                            * 100.0
+                                    ),
+                                    model: None,
+                                });
+                            }
                             if !done.output.is_error
                                 && !orch.guard.mutated_files_set().is_empty()
                                 && (zenko_core::MUTATING_FILE_TOOLS.contains(&eff_tool_name)
@@ -2684,6 +2718,32 @@ impl AgentRuntime {
                                 detail: format!("{reason} ({src})"),
                                 model: switched_model,
                             });
+                            if let Some(focus) =
+                                crate::compaction::evaluate_strategic_phase_compaction(
+                                    cfg.context.enabled && cfg.context.strategic_phase_compaction,
+                                    crate::compaction::StrategicBoundaryKind::DebugPivot,
+                                    raw_total_tokens,
+                                    usable_window,
+                                    stage_b_budget,
+                                    ckpt_slice.kept_events.len(),
+                                    strategic_compactions_this_turn,
+                                    pending_compact_request.is_some(),
+                                )
+                            {
+                                strategic_compactions_this_turn += 1;
+                                pending_compact_request = Some(Some(focus));
+                                self.emit(AgentEvent::OrchestratorUpdated {
+                                    session_id: session_id.clone(),
+                                    stage: ORCH_STAGE_COMPACTION.into(),
+                                    tier: orch.triage.tier,
+                                    detail: format!(
+                                        "Strategic phase-boundary compaction scheduled (Debug Pivot at {:.0}% fill)",
+                                        (raw_total_tokens as f64 / usable_window.max(1) as f64)
+                                            * 100.0
+                                    ),
+                                    model: None,
+                                });
+                            }
                             pending_orch_hints.push(hint);
                         }
                         GuardVerdict::Escalate { reason, summary } => {

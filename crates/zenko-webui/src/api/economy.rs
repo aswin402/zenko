@@ -293,3 +293,24 @@ pub async fn api_economy_untrust_filters(State(state): State<WebState>) -> Respo
             .into_response(),
     }
 }
+
+#[derive(Deserialize, Default)]
+pub struct EvolveEconomyReq {
+    #[serde(default)]
+    dry_run: bool,
+}
+
+pub async fn api_economy_evolve(
+    State(state): State<WebState>,
+    body: Option<Json<EvolveEconomyReq>>,
+) -> Response {
+    let dry_run = body.map(|b| b.dry_run).unwrap_or(false);
+    match state.runtime.evolve_instincts(None, dry_run) {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}

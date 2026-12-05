@@ -9069,3 +9069,43 @@ pub struct HookProfileUpdateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disable_hook: Option<String>,
 }
+
+// ─── Instinct Evolution (Micro-Skills -> Confidence Decay -> Draft Skill) ─────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScoredInstinct {
+    pub id: String,
+    pub fact: String,
+    pub domain: String,
+    pub confidence: f64,
+    pub age_days: i64,
+    pub corroborations: u32,
+    pub contradictions: u32,
+    pub eligible_for_evolution: bool,
+    pub decayed_for_retirement: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvolvedInstinctCluster {
+    pub domain: String,
+    pub proposed_slug: String,
+    pub avg_confidence: f64,
+    pub member_ids: Vec<String>,
+    pub member_facts: Vec<String>,
+    pub triggers: Vec<String>,
+    pub drafted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstinctEvolutionReport {
+    pub repo_scope: String,
+    pub dry_run: bool,
+    pub instincts_evaluated: usize,
+    pub high_confidence_count: usize,
+    pub retired_by_decay: usize,
+    pub drafts_created: usize,
+    pub clusters: Vec<EvolvedInstinctCluster>,
+    pub scored_instincts: Vec<ScoredInstinct>,
+}

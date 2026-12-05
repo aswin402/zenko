@@ -3,7 +3,12 @@
 //! (demoting unused non-core tools to deferred while preserving 100% reachability via `invoke_tool`),
 //! empirical `1.25 x P90` turn-envelope loop baselines, and the honest Net ROI Ledger.
 
+pub mod evolve;
 pub mod micro_skills;
+
+pub use evolve::{
+    compute_micro_skill_confidence, run_instinct_evolution, should_retire_by_decay,
+};
 
 use micro_skills::{
     ShellTraceEntry, ToolTraceEntry, detect_contradicted_micro_skills,

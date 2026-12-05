@@ -483,10 +483,35 @@ async fn execute_dream_stages(
         .prune_decayed_context_relations(CONTEXT_RELATION_PRUNE_MIN_WEIGHT)
         .unwrap_or(0);
 
+    // Stage-0 Instinct Evolution: decay stale micro-skills & cluster corroborated ones (>=3) into Draft skills (zero LLM)
+    let mut evolved_drafts = 0usize;
+    let mut instincts_retired = 0usize;
+    if cfg.economy.enabled && cfg.economy.auto_micro_skills && cfg.skills.dream_propose_skills {
+        let repo_root = zenko_memory::resolve_git_root(&ws);
+        let scope = project_scope_for_workspace(&repo_root);
+        let known_secrets_s0 = runtime.vault.all_values();
+        if let Ok(ev_rep) = crate::economy::run_instinct_evolution(
+            &runtime.store,
+            &stage0_mgr,
+            &cfg.skills,
+            &scope,
+            &known_secrets_s0,
+            false,
+            Utc::now(),
+        ) {
+            evolved_drafts = ev_rep.drafts_created;
+            instincts_retired = ev_rep.retired_by_decay;
+            rec.skills_proposed += evolved_drafts;
+            for cl in ev_rep.clusters.iter().filter(|c| c.drafted) {
+                runtime.notify_skill_updated(&cl.proposed_slug, "evolved", "draft");
+            }
+        }
+    }
+
     if sessions.is_empty() {
         rec.status = "hygiene_only".into();
         rec.detail = Some(format!(
-            "Stage-0 hygiene complete (dedup={}, archived={}, stale_paths={}, docs_compressed={}, bytes_saved={}, wiki_lint_issues={}, research_pruned={}, research_refreshed={}, edges_pruned={})",
+            "Stage-0 hygiene complete (dedup={}, archived={}, stale_paths={}, docs_compressed={}, bytes_saved={}, wiki_lint_issues={}, research_pruned={}, research_refreshed={}, edges_pruned={}, instincts_retired={}, evolved_drafts={})",
             hygiene.duplicates_merged,
             hygiene.entries_archived,
             hygiene.stale_flagged,
@@ -496,6 +521,8 @@ async fn execute_dream_stages(
             rv_pruned_sources,
             rv_refreshed_pinned,
             pruned_edges,
+            instincts_retired,
+            evolved_drafts,
         ));
         return Ok(None);
     }

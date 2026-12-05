@@ -3147,6 +3147,22 @@
                 .is_some_and(|arr| arr.iter().any(|v| v == zenko_core::BUILTIN_HOOK_POST_EDIT_STACK_CHECK))
         );
 
+        // Verify Instinct Evolution via IPC (dry-run cleanly succeeds)
+        let ipc_evolve = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_ECONOMY_EVOLVE,
+                    "params": {
+                        "workspace": dir.display().to_string(),
+                        "dry_run": true
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_evolve.get("ok"), Some(&json!(true)), "ipc_evolve={ipc_evolve}");
+        assert_eq!(ipc_evolve["result"]["dry_run"], json!(true));
+
         // Verify Cross-Workspace Portable Capability Pack export -> ExecPolicy-audited import via IPC
         let ipc_pack_export = rt
             .handle_ipc_line(

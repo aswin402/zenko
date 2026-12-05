@@ -504,6 +504,15 @@ pub(crate) enum EconomyCmd {
         #[arg(short, long)]
         workspace: Option<PathBuf>,
     },
+    /// Score repository micro-skills with confidence decay and evolve corroborated clusters (>=3) into Draft skills
+    Evolve {
+        /// Optional workspace path (defaults to configured workspace)
+        #[arg(short, long)]
+        workspace: Option<PathBuf>,
+        /// Preview clusters & decayed instincts without retiring or creating draft skills
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]

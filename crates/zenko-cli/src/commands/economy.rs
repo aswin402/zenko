@@ -208,3 +208,79 @@ pub async fn run_economy_verify_filters(
         false => 1,
     })
 }
+
+pub async fn run_economy_evolve(
+    config_path: &Path,
+    workspace: Option<PathBuf>,
+    dry_run: bool,
+    json_out: bool,
+) -> Result<()> {
+    let (cfg, ws, scope, store) = resolve_ws_and_store(config_path, workspace)?;
+    let report: zenko_core::InstinctEvolutionReport = match ipc_call(
+        &cfg,
+        zenko_core::IPC_METHOD_ECONOMY_EVOLVE,
+        json!({
+            "workspace": ws.display().to_string(),
+            "dry_run": dry_run,
+        }),
+    )
+    .await
+    {
+        Ok(resp) => {
+            let val = unwrap_ipc_result(resp)?;
+            serde_json::from_value(val).context("invalid evolve report from daemon")?
+        }
+        Err(_) => {
+            let vault = SecretVault::open(cfg.vault_path(), cfg.vault_key_path());
+            let snaps = SnapshotManager::new(cfg.resolved_data_dir(), &ws)
+                .with_hub_dir(cfg.resolved_hub_dir());
+            zenko_runtime::economy::run_instinct_evolution(
+                &store,
+                &snaps,
+                &cfg.skills,
+                &scope,
+                &vault.all_values(),
+                dry_run,
+                Utc::now(),
+            )?
+        }
+    };
+
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    println!(
+        "Zenko Instinct Evolution ({}){}",
+        report.repo_scope,
+        match report.dry_run {
+            true => " [DRY-RUN]",
+            false => "",
+        }
+    );
+    println!(
+        "  Instincts : {} evaluated · {} high-confidence (>=70%) · {} decayed/retired",
+        report.instincts_evaluated, report.high_confidence_count, report.retired_by_decay
+    );
+    println!(
+        "  Clusters  : {} eligible · {} draft skill(s) created",
+        report.clusters.len(),
+        report.drafts_created
+    );
+    for cl in &report.clusters {
+        let status = match (cl.drafted, cl.skipped_reason.as_deref()) {
+            (true, _) => "DRAFTED".to_string(),
+            (false, Some(reason)) => format!("SKIPPED ({reason})"),
+            (false, None) => "SKIPPED".to_string(),
+        };
+        println!(
+            "    - [{}] {} ({} instincts, avg confidence {:.0}%)",
+            status,
+            cl.proposed_slug,
+            cl.member_ids.len(),
+            cl.avg_confidence * 100.0
+        );
+    }
+    Ok(())
+}

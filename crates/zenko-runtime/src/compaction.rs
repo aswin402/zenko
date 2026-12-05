@@ -1886,6 +1886,65 @@ pub fn compact_messages_to_budget_calibrated(
     out
 }
 
+/// Logical workflow boundaries eligible for proactive Phase-Boundary Strategic Compaction
+/// (ECC `strategic-compact` pattern adapted to Zenko's Stage-B `CompactionCheckpoint`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrategicBoundaryKind {
+    /// Transitioning from read-only exploration/planning into implementation (`Recon|Plan -> Execute`).
+    ReconToExecute,
+    /// Pivoting after a failed multi-strike debug branch (`GuardVerdict::Pivot`).
+    DebugPivot,
+}
+
+impl StrategicBoundaryKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReconToExecute => "recon_to_execute",
+            Self::DebugPivot => "debug_pivot",
+        }
+    }
+
+    pub fn focus_prompt(self) -> &'static str {
+        match self {
+            Self::ReconToExecute => {
+                "Phase boundary (Recon/Plan -> Execute): compress bulky read-only exploration outputs while preserving the exact goal, active execution plan, key file paths/line anchors, and constraints."
+            }
+            Self::DebugPivot => {
+                "Phase boundary (Debug Pivot): summarize failed attempt root causes concisely so dead-end error logs are dropped while preserving verified facts and the new strategy."
+            }
+        }
+    }
+}
+
+/// Pure deterministic gate deciding whether to schedule a Stage-B `CompactionCheckpoint` at a
+/// logical phase boundary instead of waiting for emergency 85-90% context exhaustion.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_strategic_phase_compaction(
+    enabled: bool,
+    boundary: StrategicBoundaryKind,
+    current_tokens: usize,
+    usable_window: usize,
+    stage_b_budget: usize,
+    kept_events_count: usize,
+    strategic_compactions_this_turn: usize,
+    already_pending: bool,
+) -> Option<String> {
+    if !enabled
+        || already_pending
+        || usable_window == 0
+        || strategic_compactions_this_turn >= zenko_core::STRATEGIC_COMPACT_MAX_PER_TURN
+        || kept_events_count < zenko_core::STRATEGIC_COMPACT_MIN_EVENTS
+        || current_tokens >= stage_b_budget
+    {
+        return None;
+    }
+    let fill_ratio = (current_tokens as f64) / (usable_window as f64);
+    match fill_ratio >= zenko_core::STRATEGIC_COMPACT_MIN_FILL_RATIO {
+        true => Some(boundary.focus_prompt().to_string()),
+        false => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2485,5 +2544,84 @@ mod tests {
             .expect("forced orchestrator compaction must split multi-turn history on large window");
         assert!(plan.compacted_events_count >= 4);
         assert_ne!(plan.first_kept_event_id, "u_0");
+    }
+
+    #[test]
+    fn strategic_phase_compaction_triggers_only_in_45_to_stage_b_window_and_respects_cap() {
+        let usable = 100_000usize;
+        let stage_b = 80_000usize;
+
+        // Below 45% fill -> skip
+        assert!(
+            evaluate_strategic_phase_compaction(
+                true,
+                StrategicBoundaryKind::ReconToExecute,
+                40_000,
+                usable,
+                stage_b,
+                10,
+                0,
+                false,
+            )
+            .is_none()
+        );
+
+        // Inside [45%, stage_b) with enough events -> triggers with clear focus prompt
+        let focus = evaluate_strategic_phase_compaction(
+            true,
+            StrategicBoundaryKind::ReconToExecute,
+            52_000,
+            usable,
+            stage_b,
+            10,
+            0,
+            false,
+        )
+        .expect("should schedule strategic compact");
+        assert!(focus.contains("Recon/Plan -> Execute"));
+
+        // Pivot boundary also triggers when cap not exhausted
+        let pivot_focus = evaluate_strategic_phase_compaction(
+            true,
+            StrategicBoundaryKind::DebugPivot,
+            55_000,
+            usable,
+            stage_b,
+            8,
+            1,
+            false,
+        )
+        .expect("should schedule pivot compact");
+        assert!(pivot_focus.contains("Debug Pivot"));
+
+        // Cap reached (>= 2 per turn) -> skip
+        assert!(
+            evaluate_strategic_phase_compaction(
+                true,
+                StrategicBoundaryKind::DebugPivot,
+                55_000,
+                usable,
+                stage_b,
+                10,
+                zenko_core::STRATEGIC_COMPACT_MAX_PER_TURN,
+                false,
+            )
+            .is_none()
+        );
+
+        // Disabled -> skip
+        assert!(
+            evaluate_strategic_phase_compaction(
+                false,
+                StrategicBoundaryKind::ReconToExecute,
+                55_000,
+                usable,
+                stage_b,
+                10,
+                0,
+                false,
+            )
+            .is_none()
+        );
     }
 }
