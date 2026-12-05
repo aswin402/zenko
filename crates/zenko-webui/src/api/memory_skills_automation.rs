@@ -536,8 +536,27 @@ pub async fn api_get_automation(State(state): State<WebState>) -> Response {
         "watchers": cfg.watchers,
         "policy": cfg.policy,
         "hooks": cfg.hooks,
+        "hook_status": state.runtime.hook_profile_status(),
     }))
     .into_response()
+}
+
+pub async fn api_get_hooks(State(state): State<WebState>) -> Response {
+    Json(state.runtime.hook_profile_status()).into_response()
+}
+
+pub async fn api_update_hooks(
+    State(state): State<WebState>,
+    Json(req): Json<zenko_core::HookProfileUpdateRequest>,
+) -> Response {
+    match state.runtime.update_hook_profile(&req) {
+        Ok(status) => Json(status).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 pub async fn api_list_goals(State(state): State<WebState>) -> Response {

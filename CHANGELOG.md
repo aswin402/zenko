@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.115] - 2026-12-05
+
+Added **Runtime Hook Profiles (`minimal` | `standard` | `strict`) & Built-In Zero-Subprocess Native Rust Quality-Gate Hooks** across `zenko-core`, `zenko-runtime`, CLI, IPC, REST API, and WebUI.
+
+### Added
+- **Runtime Hook Profile System & Per-Hook Overrides (`crates/zenko-core/src/{constants,types,config,registry}.rs`, `crates/zenko-runtime/src/policy.rs`):**
+  - Added `HookProfile` (`Minimal`, `Standard` [default], `Strict`) and `disabled_hooks` to `PolicyConfig`, plus optional `id` and `min_profile` fields on custom `[[hooks]]` entries (100% backwards-compatible).
+  - Supports zero-config-edit runtime overrides via `ZENKO_HOOK_PROFILE=minimal|standard|strict` and `ZENKO_DISABLED_HOOKS=id1,id2`.
+- **4 Built-In Native Rust Quality-Gate Hooks (`crates/zenko-runtime/src/quality_hooks.rs`, `tool_router.rs`, `runtime/turn.rs`):**
+  - `pre_tool.secret_leak_guard` (`Minimal+`, blocking): Sub-millisecond pre-write guard blocking active `SecretVault` values, raw PEM private keys, and non-placeholder API key literals across `write_file`, `hash_edit`, and `apply_patch` before disk mutation (never echoes raw secrets).
+  - `post_edit.conflict_and_hygiene` (`Standard+`, inline): Zero-subprocess scan of newly added diff lines immediately flagging git merge conflict markers (`<<<<<<<`/`>>>>>>>`), Trojan Source Unicode Bidi characters, and stray debug prints (`dbg!`, `console.log`, `pdb.set_trace`, `breakpoint()`, `binding.pry`) in non-test source files.
+  - `stop.diff_hygiene` (`Standard+`, single turn-end nudge): Scans `git diff --unified=0` before finalizing a mutating turn and issues at most one bounded cleanup nudge if residual conflict/Bidi/debug issues remain.
+  - `post_edit.stack_check` (`Strict`, debounced): Runs bounded fast verification (`cargo check --message-format=short`, `tsc --noEmit`, `go vet ./...`, `ruff check --quiet`) after file edits whenever warm LSP diagnostics are not already attached.
+- **CLI, IPC, REST API & WebUI Controls (`crates/zenko-cli/src/commands/hooks.rs`, `crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`, `webui/src/components/views/{HookProfilePanel,AutomationView}.tsx`):**
+  - Added `zenko hooks [status | profile <level> | enable <id> | disable <id>]`, daemon IPC `hooks.status` / `hooks.update`, REST `GET|PATCH /api/hooks`, and the WebUI **Hook Profiles & Quality-Gate Hooks** panel inside Automation & Policy.
+
 ## [0.1.114] - 2026-12-05
 
 Added **Zenko Shield (`zenko audit`)** — a 100% native Rust, zero-LLM, zero-regex **Harness Security & Hygiene Auditor** inspecting the entire Zenko agent configuration, Vault, network boundary, MCP servers, lifecycle hooks, skills, prompt documents, and workspace hygiene with an `A–F` security scorecard.

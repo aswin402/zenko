@@ -277,6 +277,7 @@ impl SubagentSupervisor {
         // Claude-Code-style deterministic SubagentStart hook (may veto or inject policy context)
         let hook_contexts = run_hooks_with_context(
             &cfg.hooks,
+            &cfg.policy,
             HookEvent::SubagentStart,
             Some(role.id),
             json!({
@@ -686,9 +687,10 @@ impl SubagentSupervisor {
             });
 
             // Claude-Code-style deterministic SubagentStop lifecycle hook
-            let hooks_now = rt_bg.config().hooks;
+            let cfg_bg_now = rt_bg.config();
             let _ = run_hooks(
-                &hooks_now,
+                &cfg_bg_now.hooks,
+                &cfg_bg_now.policy,
                 HookEvent::SubagentStop,
                 Some(&hydrated.role),
                 json!({
@@ -1074,6 +1076,7 @@ impl SubagentSupervisor {
                 if transitioned_to_killed {
                     let _ = run_hooks(
                         &cfg_now.hooks,
+                        &cfg_now.policy,
                         HookEvent::SubagentStop,
                         Some(&rec.role),
                         json!({

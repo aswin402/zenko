@@ -231,8 +231,26 @@ async fn authorize_and_invoke(
     args_preview: &str,
     cancel: &CancellationToken,
 ) -> Result<ToolOutput> {
+    // Built-in zero-subprocess secret-leak pre-write guard (`Minimal+`, blocking)
+    if let Some(blocked) = crate::quality_hooks::check_pre_tool_secret_guard(
+        &cfg.policy,
+        &tc.name,
+        &tc.arguments,
+        &rt.vault.all_values(),
+    ) {
+        rt.emit(AgentEvent::OrchestratorUpdated {
+            session_id: session_id.to_string(),
+            stage: zenko_core::ORCH_STAGE_QUALITY_GATE.into(),
+            tier: zenko_core::ExecutionTier::Standard,
+            detail: format!("Secret-leak guard blocked `{}` write", tc.name),
+            model: None,
+        });
+        return Ok(ToolOutput::err(blocked));
+    }
+
     let hook_res = run_hooks(
         &cfg.hooks,
+        &cfg.policy,
         HookEvent::PreToolUse,
         Some(&tc.name),
         json!({ "session_id": session_id, "args": tc.arguments }),
@@ -274,6 +292,7 @@ async fn authorize_and_invoke(
         PolicyVerdict::AskUser => {
             let _ = run_hooks(
                 &cfg.hooks,
+                &cfg.policy,
                 HookEvent::PermissionRequest,
                 Some(&tc.name),
                 json!({ "session_id": session_id, "args": tc.arguments }),
@@ -740,16 +759,20 @@ pub(crate) async fn dispatch_tool_call(
         }
     }
 
-    let triggers_lsp_diag = !tool_output.is_error
-        && cfg.lsp.enabled
-        && cfg.lsp.auto_diagnostics_on_edit
+    let edited_rel_paths = match !tool_output.is_error
         && (MUTATING_FILE_TOOLS.contains(&tc.name.as_str())
-            || (tc.name == TOOL_LSP && is_lsp_tool_args_mutating(&tc.arguments)));
+            || (tc.name == TOOL_LSP && is_lsp_tool_args_mutating(&tc.arguments)))
+    {
+        true => extract_edited_rel_paths(&tc.name, &tc.arguments, tool_output.metadata.as_ref()),
+        false => Vec::new(),
+    };
+    let mut attached_lsp_diag = false;
+    let triggers_lsp_diag = !edited_rel_paths.is_empty()
+        && cfg.lsp.enabled
+        && cfg.lsp.auto_diagnostics_on_edit;
     if triggers_lsp_diag {
-        for edited_rel in
-            extract_edited_rel_paths(&tc.name, &tc.arguments, tool_output.metadata.as_ref())
-        {
-            let candidate = tool_ctx.workspace_dir.join(&edited_rel);
+        for edited_rel in &edited_rel_paths {
+            let candidate = tool_ctx.workspace_dir.join(edited_rel);
             if let Some(diag_block) = rt
                 .lsp
                 .warm_diagnostics_for_edited_file(
@@ -759,6 +782,7 @@ pub(crate) async fn dispatch_tool_call(
                 )
                 .await
             {
+                attached_lsp_diag = true;
                 tool_output.content.push_str(&diag_block);
             }
         }
@@ -1080,10 +1104,49 @@ pub(crate) async fn dispatch_tool_call(
         }
     }
 
+    // Built-in zero-subprocess Post-Edit Conflict/Bidi/Debug Hygiene (`Standard+`) &
+    // Debounced Stack Check (`Strict`, skipped if warm LSP diagnostics already ran)
+    if !tool_output.is_error {
+        if let Some(hygiene_note) = crate::quality_hooks::scan_post_edit_hygiene(
+            &cfg.policy,
+            &tc.name,
+            &tc.arguments,
+            tool_output.diff.as_deref(),
+        ) {
+            tool_output.content.push_str(&hygiene_note);
+            rt.emit(AgentEvent::OrchestratorUpdated {
+                session_id: session_id.to_string(),
+                stage: zenko_core::ORCH_STAGE_QUALITY_GATE.into(),
+                tier: zenko_core::ExecutionTier::Standard,
+                detail: format!("Post-edit hygiene flagged issues after `{}`", tc.name),
+                model: None,
+            });
+        }
+        if !edited_rel_paths.is_empty()
+            && let Some(stack_note) = crate::quality_hooks::run_post_edit_stack_check(
+                &cfg.policy,
+                &tool_ctx.workspace_dir,
+                &edited_rel_paths,
+                attached_lsp_diag,
+            )
+            .await
+        {
+            tool_output.content.push_str(&stack_note);
+            rt.emit(AgentEvent::OrchestratorUpdated {
+                session_id: session_id.to_string(),
+                stage: zenko_core::ORCH_STAGE_QUALITY_GATE.into(),
+                tier: zenko_core::ExecutionTier::Standard,
+                detail: format!("Strict post-edit stack check found errors after `{}`", tc.name),
+                model: None,
+            });
+        }
+    }
+
     let duration_ms = start_ts.elapsed().as_millis() as u64;
 
     let _ = run_hooks(
         &cfg.hooks,
+        &cfg.policy,
         HookEvent::PostToolUse,
         Some(&tc.name),
         json!({

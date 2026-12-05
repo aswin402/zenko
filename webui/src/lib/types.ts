@@ -2494,6 +2494,29 @@ export interface HarnessAuditReport {
   passed_checks: string[]
 }
 
+export type HookProfile = 'minimal' | 'standard' | 'strict'
+
+export interface BuiltinHookRuntimeStatus {
+  id: string
+  event: string
+  min_profile: HookProfile
+  blocking: boolean
+  active: boolean
+  disabled: boolean
+  label: string
+  description: string
+}
+
+export interface HookProfileStatus {
+  configured_profile: HookProfile
+  effective_profile: HookProfile
+  env_profile_override?: HookProfile | null
+  disabled_hooks: string[]
+  env_disabled_hooks: string[]
+  builtin_hooks: BuiltinHookRuntimeStatus[]
+  custom_hooks_count: number
+}
+
 export type ActiveView =
   | 'chat'
   | 'telemetry'

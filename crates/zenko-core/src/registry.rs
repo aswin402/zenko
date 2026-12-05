@@ -2797,6 +2797,82 @@ pub const RESEARCH_VOLATILITY_REGISTRY: &[ResearchVolatilityDescriptor] = &[
     },
 ];
 
+/// Declarative descriptor for runtime Hook Profiles (`minimal` | `standard` | `strict`).
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct HookProfileDescriptor {
+    pub id: &'static str,
+    pub profile: crate::HookProfile,
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
+pub const HOOK_PROFILE_REGISTRY: &[HookProfileDescriptor] = &[
+    HookProfileDescriptor {
+        id: "minimal",
+        profile: crate::HookProfile::Minimal,
+        label: "Minimal",
+        description: "Critical zero-subprocess safety guards only (secret-leak pre-write block).",
+    },
+    HookProfileDescriptor {
+        id: "standard",
+        profile: crate::HookProfile::Standard,
+        label: "Standard",
+        description: "Balanced default: secret guard + instant post-edit & turn-end diff hygiene checks.",
+    },
+    HookProfileDescriptor {
+        id: "strict",
+        profile: crate::HookProfile::Strict,
+        label: "Strict",
+        description: "Full rigor: all Standard guards + debounced post-edit stack checks (cargo/tsc/go/ruff).",
+    },
+];
+
+/// Declarative registry of built-in zero-Node native Rust quality-gate hooks.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct BuiltinHookDescriptor {
+    pub id: &'static str,
+    pub event: &'static str,
+    pub min_profile: crate::HookProfile,
+    pub blocking: bool,
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
+pub const BUILTIN_HOOK_REGISTRY: &[BuiltinHookDescriptor] = &[
+    BuiltinHookDescriptor {
+        id: crate::BUILTIN_HOOK_SECRET_GUARD,
+        event: "PreToolUse",
+        min_profile: crate::HookProfile::Minimal,
+        blocking: true,
+        label: "Secret Leak Pre-Write Guard",
+        description: "Blocks writing active Vault secrets, private key PEM blocks, or raw API key literals into workspace files.",
+    },
+    BuiltinHookDescriptor {
+        id: crate::BUILTIN_HOOK_POST_EDIT_HYGIENE,
+        event: "PostToolUse",
+        min_profile: crate::HookProfile::Standard,
+        blocking: false,
+        label: "Post-Edit Conflict & Hygiene Scan",
+        description: "Zero-subprocess scan on added diff lines for merge conflict markers, Trojan Unicode Bidi chars, and stray debug prints.",
+    },
+    BuiltinHookDescriptor {
+        id: crate::BUILTIN_HOOK_STOP_DIFF_HYGIENE,
+        event: "Stop",
+        min_profile: crate::HookProfile::Standard,
+        blocking: false,
+        label: "Turn-End Diff Hygiene Gate",
+        description: "Inspects workspace git diff before finalizing a mutating turn and issues a single bounded cleanup nudge if issues remain.",
+    },
+    BuiltinHookDescriptor {
+        id: crate::BUILTIN_HOOK_POST_EDIT_STACK_CHECK,
+        event: "PostToolUse",
+        min_profile: crate::HookProfile::Strict,
+        blocking: false,
+        label: "Debounced Stack Check",
+        description: "Runs fast stack verification (cargo check / tsc --noEmit / go vet / ruff) after edits when warm LSP diagnostics aren't already attached.",
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

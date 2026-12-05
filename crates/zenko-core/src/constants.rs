@@ -4623,3 +4623,70 @@ pub const AUDIT_TROJAN_BIDI_CHARS: &[char] = &[
     '\u{200F}', // RLM
     '\u{061C}', // ALM
 ];
+
+// ─── Hook Profiles & Built-In Native Rust Quality-Gate Hooks ──────────────────
+
+pub const ENV_ZENKO_HOOK_PROFILE: &str = "ZENKO_HOOK_PROFILE";
+pub const ENV_ZENKO_DISABLED_HOOKS: &str = "ZENKO_DISABLED_HOOKS";
+pub const IPC_METHOD_HOOKS_STATUS: &str = "hooks.status";
+pub const IPC_METHOD_HOOKS_UPDATE: &str = "hooks.update";
+pub const ORCH_STAGE_QUALITY_GATE: &str = "quality_gate";
+
+pub const BUILTIN_HOOK_SECRET_GUARD: &str = "pre_tool.secret_leak_guard";
+pub const BUILTIN_HOOK_POST_EDIT_HYGIENE: &str = "post_edit.conflict_and_hygiene";
+pub const BUILTIN_HOOK_STOP_DIFF_HYGIENE: &str = "stop.diff_hygiene";
+pub const BUILTIN_HOOK_POST_EDIT_STACK_CHECK: &str = "post_edit.stack_check";
+
+pub const HOOK_CONFLICT_MARKERS: &[&str] = &["<<<<<<< ", ">>>>>>> "];
+
+/// Declarative leftover debug-statement markers checked on added source lines (non-test files).
+pub const HOOK_DEBUG_MARKERS: &[(&str, &str)] = &[
+    ("dbg!(", "Rust dbg! macro"),
+    ("console.log(", "JS/TS console.log"),
+    ("pdb.set_trace(", "Python pdb.set_trace"),
+    ("breakpoint()", "Python breakpoint()"),
+    ("binding.pry", "Ruby binding.pry"),
+    ("println!(\"DEBUG", "Rust DEBUG println"),
+];
+
+/// Path substrings exempt from non-critical debug-print hygiene warnings (test & example code).
+pub const HOOK_TEST_PATH_SEGMENTS: &[&str] = &[
+    "/tests/",
+    "/test/",
+    "__tests__",
+    "_test.",
+    ".test.",
+    ".spec.",
+    "/fixtures/",
+    "/examples/",
+    "/benches/",
+];
+
+pub const HOOK_STACK_CHECK_DEBOUNCE_SECS: u64 = 15;
+pub const HOOK_STACK_CHECK_TIMEOUT_SECS: u64 = 12;
+pub const HOOK_STACK_CHECK_MAX_LINES: usize = 14;
+pub const HOOK_STOP_DIFF_TIMEOUT_SECS: u64 = 2;
+pub const HOOK_STOP_DIFF_MAX_ISSUES: usize = 12;
+
+/// Declarative `(manifest_file, label, file_extensions, argv)` specs for `post_edit.stack_check`.
+pub const HOOK_STACK_CHECK_SPECS: &[(&str, &str, &[&str], &[&str])] = &[
+    (
+        "Cargo.toml",
+        "cargo check",
+        &[".rs"],
+        &["cargo", "check", "--message-format=short"],
+    ),
+    (
+        "tsconfig.json",
+        "tsc --noEmit",
+        &[".ts", ".tsx"],
+        &["npx", "--no-install", "tsc", "--noEmit"],
+    ),
+    ("go.mod", "go vet", &[".go"], &["go", "vet", "./..."]),
+    (
+        "pyproject.toml",
+        "ruff check",
+        &[".py"],
+        &["ruff", "check", "--quiet"],
+    ),
+];

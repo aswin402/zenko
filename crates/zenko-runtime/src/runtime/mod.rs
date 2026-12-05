@@ -81,7 +81,7 @@ use zenko_core::{
     IPC_METHOD_GOAL_RUN_NOW, IPC_METHOD_GOAL_UPDATE, IPC_METHOD_GOALS_LIST,
     IPC_METHOD_HOST_BOOKMARK_DIR, IPC_METHOD_HOST_FORGET_PATTERN, IPC_METHOD_HOST_PIN_APP,
     IPC_METHOD_HOST_REFRESH, IPC_METHOD_HOST_REMOVE_DIR, IPC_METHOD_HOST_SNAPSHOT,
-    IPC_METHOD_HUB_LIST,
+    IPC_METHOD_HOOKS_STATUS, IPC_METHOD_HOOKS_UPDATE, IPC_METHOD_HUB_LIST,
     IPC_METHOD_JOBS_DELETE, IPC_METHOD_JOBS_FOLLOW, IPC_METHOD_JOBS_INPUT, IPC_METHOD_JOBS_LIST,
     IPC_METHOD_JOBS_PRUNE, IPC_METHOD_JOBS_READ, IPC_METHOD_JOBS_RESTART, IPC_METHOD_JOBS_START,
     IPC_METHOD_JOBS_STOP, IPC_METHOD_JOBS_UPDATE, IPC_METHOD_JOBS_WAIT, IPC_METHOD_LOGS_FOLLOW,
@@ -1026,6 +1026,7 @@ impl AgentRuntime {
         let cfg = self.config();
         let _ = run_hooks(
             &cfg.hooks,
+            &cfg.policy,
             HookEvent::SessionEnd,
             None,
             json!({ "session_id": session_id }),
@@ -4063,6 +4064,51 @@ impl AgentRuntime {
             &ws,
             Some(&known_tools),
         )
+    }
+
+    pub fn hook_profile_status(&self) -> zenko_core::HookProfileStatus {
+        let cfg = self.config();
+        crate::quality_hooks::build_hook_profile_status(&cfg)
+    }
+
+    pub fn update_hook_profile(
+        &self,
+        req: &zenko_core::HookProfileUpdateRequest,
+    ) -> Result<zenko_core::HookProfileStatus> {
+        let updated = self.update_config(|cfg| {
+            if let Some(profile) = req.profile {
+                cfg.policy.hook_profile = profile;
+            }
+            if let Some(ref disabled) = req.disabled_hooks {
+                let mut dedup: BTreeSet<String> = BTreeSet::new();
+                for item in disabled {
+                    let norm = item.trim().to_ascii_lowercase();
+                    if !norm.is_empty() {
+                        dedup.insert(norm);
+                    }
+                }
+                cfg.policy.disabled_hooks = dedup.into_iter().collect();
+            }
+            if let Some(ref id) = req.disable_hook {
+                let norm = id.trim().to_ascii_lowercase();
+                if !norm.is_empty()
+                    && !cfg
+                        .policy
+                        .disabled_hooks
+                        .iter()
+                        .any(|x| x.eq_ignore_ascii_case(&norm))
+                {
+                    cfg.policy.disabled_hooks.push(norm);
+                }
+            }
+            if let Some(ref id) = req.enable_hook {
+                let norm = id.trim().to_ascii_lowercase();
+                cfg.policy
+                    .disabled_hooks
+                    .retain(|x| !x.eq_ignore_ascii_case(&norm));
+            }
+        })?;
+        Ok(crate::quality_hooks::build_hook_profile_status(&updated))
     }
 
     pub fn export_capability_pack(

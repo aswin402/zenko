@@ -395,6 +395,10 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/skills/{slug}/toggle", post(api::api_toggle_skill))
         .route("/api/automation", get(api::api_get_automation))
         .route(
+            "/api/hooks",
+            get(api::api_get_hooks).patch(api::api_update_hooks),
+        )
+        .route(
             "/api/goals",
             get(api::api_list_goals).post(api::api_create_goal),
         )

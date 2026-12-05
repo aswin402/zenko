@@ -1960,6 +1960,19 @@ impl AgentRuntime {
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
             }
+            IPC_METHOD_HOOKS_STATUS => {
+                json!({"ok": true, "result": self.hook_profile_status()})
+            }
+            IPC_METHOD_HOOKS_UPDATE => {
+                let req: zenko_core::HookProfileUpdateRequest = params
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                match self.update_hook_profile(&req) {
+                    Ok(status) => json!({"ok": true, "result": status}),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
             IPC_METHOD_PACK_EXPORT => {
                 let ws = params
                     .and_then(|p| p.get("workspace"))

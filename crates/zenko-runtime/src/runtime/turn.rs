@@ -253,6 +253,7 @@ impl AgentRuntime {
         if is_first_turn {
             let _ = run_hooks(
                 &cfg.hooks,
+                &cfg.policy,
                 HookEvent::SessionStart,
                 None,
                 json!({ "session_id": session_id, "channel": session.channel }),
@@ -282,6 +283,7 @@ impl AgentRuntime {
 
         if let Err(reason) = run_hooks(
             &cfg.hooks,
+            &cfg.policy,
             HookEvent::UserPromptSubmit,
             None,
             json!({ "session_id": session_id, "text": user_text }),
@@ -678,6 +680,7 @@ impl AgentRuntime {
         let mut ended_with_final_text = false;
         let mut truncation_retries = 0usize;
         let mut schema_retries = 0usize;
+        let mut stop_hygiene_nudged = false;
         let mut total_usage = UsageStats::default();
         let mut tool_calls_count = 0usize;
         let mut pending_orch_hints: Vec<String> = Vec::new();
@@ -1874,6 +1877,30 @@ impl AgentRuntime {
                             pending_orch_hints.push(nudge);
                             continue;
                         }
+                    if active_role.is_none()
+                        && !effective_permission.is_read_only_plan()
+                        && !stop_hygiene_nudged
+                        && orch.guard.mutated_files_count() > 0
+                        && let Some(hygiene_nudge) = crate::quality_hooks::run_stop_diff_hygiene(
+                            &cfg.policy,
+                            &tool_ctx.workspace_dir,
+                        )
+                        .await
+                    {
+                        stop_hygiene_nudged = true;
+                        self.emit(AgentEvent::OrchestratorUpdated {
+                            session_id: session_id.clone(),
+                            stage: zenko_core::ORCH_STAGE_QUALITY_GATE.into(),
+                            tier: orch.triage.tier,
+                            detail: format!(
+                                "Stop diff hygiene gate flagged residual issues across {} modified file(s)",
+                                orch.guard.mutated_files_count()
+                            ),
+                            model: None,
+                        });
+                        pending_orch_hints.push(hygiene_nudge);
+                        continue;
+                    }
                 }
                 ended_with_final_text = true;
                 break;
@@ -3243,6 +3270,7 @@ impl AgentRuntime {
 
         let _ = run_hooks(
             &cfg.hooks,
+            &cfg.policy,
             HookEvent::Stop,
             None,
             json!({ "session_id": session_id }),

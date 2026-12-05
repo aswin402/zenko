@@ -3126,6 +3126,27 @@
             Some(zenko_core::AuditCategory::ALL.len())
         );
 
+        // Verify Hook Profile status & runtime toggle via IPC
+        let ipc_hooks = rt
+            .handle_ipc_line(
+                &json!({
+                    "method": zenko_core::IPC_METHOD_HOOKS_UPDATE,
+                    "params": {
+                        "profile": "strict",
+                        "disable_hook": zenko_core::BUILTIN_HOOK_POST_EDIT_STACK_CHECK
+                    }
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(ipc_hooks.get("ok"), Some(&json!(true)), "ipc_hooks={ipc_hooks}");
+        assert_eq!(ipc_hooks["result"]["configured_profile"], json!("strict"));
+        assert!(
+            ipc_hooks["result"]["disabled_hooks"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|v| v == zenko_core::BUILTIN_HOOK_POST_EDIT_STACK_CHECK))
+        );
+
         // Verify Cross-Workspace Portable Capability Pack export -> ExecPolicy-audited import via IPC
         let ipc_pack_export = rt
             .handle_ipc_line(

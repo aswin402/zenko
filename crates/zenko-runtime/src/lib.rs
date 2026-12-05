@@ -19,6 +19,7 @@ pub mod log_store;
 pub mod orchestrator;
 pub mod policy;
 pub mod prefix_cache;
+pub mod quality_hooks;
 pub mod read_less;
 pub mod runtime;
 pub mod scheduler;
@@ -75,6 +76,10 @@ pub use policy::{
     inspect_shell_policy, run_hooks,
 };
 pub use prefix_cache::SessionPrefixTracker;
+pub use quality_hooks::{
+    build_hook_profile_status, check_pre_tool_secret_guard, run_post_edit_stack_check,
+    run_stop_diff_hygiene, scan_post_edit_hygiene,
+};
 pub use runtime::{AgentRuntime, TurnOptions, TurnResult};
 pub use scheduler::{ToolWave, execute_tool_waves, partition_tool_waves};
 pub use telemetry::{LogBroadcastLayer, LogBuffer, current_rss_bytes};

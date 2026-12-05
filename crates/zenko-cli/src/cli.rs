@@ -359,6 +359,11 @@ pub(crate) enum Commands {
         #[arg(long)]
         fail_on: Option<String>,
     },
+    /// Inspect or switch runtime Hook Profile (`minimal` | `standard` | `strict`) and toggle built-in quality-gate hooks
+    Hooks {
+        #[command(subcommand)]
+        action: Option<HooksCmd>,
+    },
     /// Export or safely import versioned Cross-Workspace Portable Capability Packs (`.zenko-pack.json`)
     Pack {
         #[command(subcommand)]
@@ -1142,4 +1147,25 @@ pub(crate) struct McpClientAddArgs {
     /// Immediately connect and sync `tools/list` after saving
     #[arg(long)]
     pub(crate) sync: bool,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum HooksCmd {
+    /// Show active Hook Profile, env overrides, and built-in quality-gate hook states
+    Status,
+    /// Set persistent Hook Profile (`minimal` | `standard` | `strict`)
+    Profile {
+        /// Target strictness profile (`minimal` | `standard` | `strict`)
+        level: String,
+    },
+    /// Enable a previously disabled built-in or custom hook by ID
+    Enable {
+        /// Hook ID (e.g. `post_edit.conflict_and_hygiene`)
+        hook_id: String,
+    },
+    /// Disable a built-in or custom hook by ID without deleting it
+    Disable {
+        /// Hook ID (e.g. `post_edit.stack_check`)
+        hook_id: String,
+    },
 }

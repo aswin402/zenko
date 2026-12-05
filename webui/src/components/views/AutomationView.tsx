@@ -14,6 +14,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
 import { ScrollPage, splitShellArgs, type SecondaryTabsVariant } from './shared'
+import { HookProfilePanel } from './HookProfilePanel'
 import { ShieldAuditPanel } from './ShieldAuditPanel'
 
 // ─── Skills, Cron & Policy View ───────────────────────────────────────────────
@@ -781,6 +782,8 @@ export function AutomationView({
         </div>
 
         <ShieldAuditPanel toast={toast} />
+
+        <HookProfilePanel toast={toast} />
 
         {policy && (
           <div className="z-surface-card flex flex-col gap-2 text-[12.5px]">

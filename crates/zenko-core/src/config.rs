@@ -80,16 +80,24 @@ pub enum HookEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HookConfig {
+    #[serde(default)]
+    pub id: String,
     pub event: HookEvent,
     #[serde(default)]
     pub matcher: String,
     pub command: String,
     #[serde(default = "default_hook_timeout")]
     pub timeout_secs: u64,
+    #[serde(default = "default_hook_min_profile")]
+    pub min_profile: crate::types::HookProfile,
 }
 
 fn default_hook_timeout() -> u64 {
     crate::constants::DEFAULT_HOOK_TIMEOUT_SECS
+}
+
+fn default_hook_min_profile() -> crate::types::HookProfile {
+    crate::types::HookProfile::Minimal
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -522,6 +530,13 @@ pub struct PolicyConfig {
     pub allowed_shell_prefixes: Vec<String>,
     #[serde(default = "default_denied_shell_patterns")]
     pub denied_shell_patterns: Vec<String>,
+    /// Runtime strictness profile governing built-in Rust quality-gate hooks & custom lifecycle hooks
+    /// (`minimal` | `standard` [default] | `strict`; overridable via `ZENKO_HOOK_PROFILE`).
+    #[serde(default)]
+    pub hook_profile: crate::types::HookProfile,
+    /// Optional hook IDs explicitly disabled in config (merged with `ZENKO_DISABLED_HOOKS`).
+    #[serde(default)]
+    pub disabled_hooks: Vec<String>,
 }
 
 impl Default for PolicyConfig {
@@ -534,7 +549,52 @@ impl Default for PolicyConfig {
             os_sandbox: true,
             allowed_shell_prefixes: default_allowed_shell_prefixes(),
             denied_shell_patterns: default_denied_shell_patterns(),
+            hook_profile: crate::types::HookProfile::default(),
+            disabled_hooks: Vec::new(),
         }
+    }
+}
+
+impl PolicyConfig {
+    /// Resolves effective hook profile honoring `ZENKO_HOOK_PROFILE` env override.
+    pub fn effective_hook_profile(&self) -> (crate::types::HookProfile, Option<crate::types::HookProfile>) {
+        let env_override = std::env::var(ENV_ZENKO_HOOK_PROFILE)
+            .ok()
+            .and_then(|raw| crate::types::HookProfile::parse_loose(&raw));
+        (env_override.unwrap_or(self.hook_profile), env_override)
+    }
+
+    /// Parses comma-separated disabled hook IDs from `ZENKO_DISABLED_HOOKS`.
+    pub fn env_disabled_hooks() -> Vec<String> {
+        std::env::var(ENV_ZENKO_DISABLED_HOOKS)
+            .ok()
+            .map(|raw| {
+                raw.split(',')
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Returns `true` when `hook_id` is neither disabled in config/env AND meets `min_profile`.
+    pub fn is_hook_active(&self, hook_id: &str, min_profile: crate::types::HookProfile) -> bool {
+        let (effective, _) = self.effective_hook_profile();
+        if !effective.allows(min_profile) {
+            return false;
+        }
+        let target = hook_id.trim().to_ascii_lowercase();
+        if target.is_empty() {
+            return true;
+        }
+        let disabled_in_cfg = self
+            .disabled_hooks
+            .iter()
+            .any(|id| id.trim().eq_ignore_ascii_case(&target));
+        let disabled_in_env = Self::env_disabled_hooks()
+            .iter()
+            .any(|id| id == &target);
+        !disabled_in_cfg && !disabled_in_env
     }
 }
 

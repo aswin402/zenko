@@ -1106,25 +1106,30 @@ pub fn evaluate_verify_command_safety(
 /// Exit code 2 = block with stderr/stdout message.
 pub async fn run_hooks(
     hooks: &[HookConfig],
+    policy: &PolicyConfig,
     event: HookEvent,
     tool_name: Option<&str>,
     payload: Value,
 ) -> std::result::Result<(), String> {
-    run_hooks_with_context(hooks, event, tool_name, payload)
+    run_hooks_with_context(hooks, policy, event, tool_name, payload)
         .await
         .map(|_| ())
 }
 
-/// Runs matching lifecycle hooks and collects optional `additionalContext` strings emitted by
-/// zero-exit hooks (e.g. `SubagentStart` policy context injection).
+/// Runs matching lifecycle hooks (filtered by active `HookProfile` and `disabled_hooks`) and
+/// collects optional `additionalContext` strings emitted by zero-exit hooks.
 pub async fn run_hooks_with_context(
     hooks: &[HookConfig],
+    policy: &PolicyConfig,
     event: HookEvent,
     tool_name: Option<&str>,
     payload: Value,
 ) -> std::result::Result<Vec<String>, String> {
     let mut injected_contexts = Vec::new();
     for hook in hooks.iter().filter(|h| h.event == event) {
+        if !policy.is_hook_active(&hook.id, hook.min_profile) {
+            continue;
+        }
         if !hook.matcher.is_empty()
             && let Some(tn) = tool_name
                 && hook.matcher != "*" && !tn.contains(&hook.matcher) {

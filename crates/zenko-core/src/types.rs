@@ -8986,3 +8986,86 @@ pub struct HarnessAuditReport {
     pub findings: Vec<AuditFinding>,
     pub passed_checks: Vec<String>,
 }
+
+// ─── Hook Profiles & Native Rust Quality-Gate Hooks ───────────────────────────
+
+/// Runtime strictness profile governing built-in quality-gate hooks and custom lifecycle hooks.
+/// Overridable at runtime via `ZENKO_HOOK_PROFILE=minimal|standard|strict` without editing config.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HookProfile {
+    /// Only critical safety guards (e.g. secret-leak pre-write guard) + minimal custom hooks.
+    Minimal,
+    /// Balanced default: secret guard + zero-subprocess post-edit & stop diff hygiene checks.
+    #[default]
+    Standard,
+    /// Full engineering rigor: all Standard checks + debounced post-edit stack checks (`cargo check`/`tsc`/`go vet`/`ruff`).
+    Strict,
+}
+
+impl HookProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Standard => "standard",
+            Self::Strict => "strict",
+        }
+    }
+
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Minimal => 0,
+            Self::Standard => 1,
+            Self::Strict => 2,
+        }
+    }
+
+    pub fn allows(self, min_profile: Self) -> bool {
+        self.rank() >= min_profile.rank()
+    }
+
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "minimal" | "min" | "low" => Some(Self::Minimal),
+            "standard" | "std" | "default" | "balanced" => Some(Self::Standard),
+            "strict" | "high" | "max" | "full" => Some(Self::Strict),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuiltinHookRuntimeStatus {
+    pub id: String,
+    pub event: String,
+    pub min_profile: HookProfile,
+    pub blocking: bool,
+    pub active: bool,
+    pub disabled: bool,
+    pub label: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HookProfileStatus {
+    pub configured_profile: HookProfile,
+    pub effective_profile: HookProfile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_profile_override: Option<HookProfile>,
+    pub disabled_hooks: Vec<String>,
+    pub env_disabled_hooks: Vec<String>,
+    pub builtin_hooks: Vec<BuiltinHookRuntimeStatus>,
+    pub custom_hooks_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HookProfileUpdateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<HookProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_hooks: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_hook: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disable_hook: Option<String>,
+}

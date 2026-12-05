@@ -989,6 +989,36 @@ fn main() -> Result<()> {
             Commands::Audit { workspace, fail_on } => {
                 commands::run_audit(&config_path, workspace, fail_on, json_out).await
             }
+            Commands::Hooks { action } => {
+                match action.unwrap_or(HooksCmd::Status) {
+                    HooksCmd::Status => commands::run_hooks_status(&config_path, json_out).await?,
+                    HooksCmd::Profile { level } => {
+                        commands::run_hooks_update(&config_path, Some(level), None, None, json_out)
+                            .await?
+                    }
+                    HooksCmd::Enable { hook_id } => {
+                        commands::run_hooks_update(
+                            &config_path,
+                            None,
+                            Some(hook_id),
+                            None,
+                            json_out,
+                        )
+                        .await?
+                    }
+                    HooksCmd::Disable { hook_id } => {
+                        commands::run_hooks_update(
+                            &config_path,
+                            None,
+                            None,
+                            Some(hook_id),
+                            json_out,
+                        )
+                        .await?
+                    }
+                }
+                Ok(EXIT_OK)
+            }
             Commands::Pack { action } => match action {
                 PackCmd::Export {
                     name,
