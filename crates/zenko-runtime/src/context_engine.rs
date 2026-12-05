@@ -559,6 +559,18 @@ pub fn match_relevant_skills<'a>(
     skills: &'a [SkillDoc],
     max_results: usize,
 ) -> Vec<&'a SkillDoc> {
+    match_relevant_skills_with_adjustments(user_text, skills, max_results, None)
+}
+
+/// Closed-loop variant of `match_relevant_skills` that applies bounded observational Skill Lift
+/// deltas (`+4` proven boost / `-4` drag demotion) strictly to already-matching skills so
+/// unrelated skills never false-trigger while proven winners outrank high-friction drags.
+pub fn match_relevant_skills_with_adjustments<'a>(
+    user_text: &str,
+    skills: &'a [SkillDoc],
+    max_results: usize,
+    score_adjustments: Option<&std::collections::BTreeMap<String, i32>>,
+) -> Vec<&'a SkillDoc> {
     if max_results == 0 || skills.is_empty() {
         return Vec::new();
     }
@@ -621,8 +633,19 @@ pub fn match_relevant_skills<'a>(
             .count() as u32;
         score = score.saturating_add(desc_hits.saturating_mul(SKILL_MATCH_WEIGHT_DESCRIPTION));
 
-        if score >= SKILL_MATCH_MIN_SCORE {
-            scored.push((score, sk));
+        let effective_score = match (score > 0, score_adjustments) {
+            (true, Some(adj)) => {
+                let delta = adj
+                    .get(&sk.slug.to_ascii_lowercase())
+                    .copied()
+                    .unwrap_or(0);
+                i64::from(score).saturating_add(i64::from(delta)).max(0) as u32
+            }
+            _ => score,
+        };
+
+        if effective_score >= SKILL_MATCH_MIN_SCORE {
+            scored.push((effective_score, sk));
         }
     }
 
@@ -931,6 +954,25 @@ mod tests {
         assert!(
             slugs.contains(&"sqlite-wal-tuning"),
             "distinct matching skill must be preserved: {slugs:?}"
+        );
+
+        // Closed-loop Skill Lift adjustments boost proven winners and demote negative-lift drags
+        // strictly among matching skills without ever false-triggering unrelated skills.
+        let mut adj = std::collections::BTreeMap::new();
+        adj.insert("sqlite-wal-tuning".to_string(), zenko_core::SKILL_LIFT_TURN0_BOOST_POINTS);
+        adj.insert("rust-primary".to_string(), zenko_core::SKILL_LIFT_TURN0_PENALTY_POINTS);
+        adj.insert("unrelated-boost".to_string(), zenko_core::SKILL_LIFT_TURN0_BOOST_POINTS);
+        let adjusted = match_relevant_skills_with_adjustments(
+            "Fix this rust compile error",
+            &catalog,
+            2,
+            Some(&adj),
+        );
+        assert_eq!(
+            adjusted.first().map(|s| s.slug.as_str()),
+            Some("sqlite-wal-tuning"),
+            "boosted skill must outrank demoted peer: {:?}",
+            adjusted.iter().map(|s| &s.slug).collect::<Vec<_>>()
         );
     }
 }

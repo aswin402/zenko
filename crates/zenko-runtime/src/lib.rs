@@ -24,6 +24,7 @@ pub mod read_less;
 pub mod runtime;
 pub mod scheduler;
 pub mod shunt;
+pub mod skill_lift;
 pub mod telemetry;
 pub mod tool_router;
 pub mod watchers;
@@ -58,7 +59,12 @@ pub use compaction::{
 };
 pub use context_engine::{
     AssembledTailContext, TailContextBlock, TailContextBuilder, compute_context_score,
-    match_relevant_skills, retrieve_ranked_context,
+    match_relevant_skills, match_relevant_skills_with_adjustments, retrieve_ranked_context,
+};
+pub use skill_lift::{
+    build_turn0_lift_adjustments, compute_skill_lift_summaries,
+    evaluate_all_skill_trigger_contracts, evaluate_skill_trigger_contract,
+    load_skill_eval_contract,
 };
 pub use dream::{dream_status, run_dream_cycle, run_dream_worker};
 pub use audit::run_harness_audit;

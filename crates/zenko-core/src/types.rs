@@ -4756,6 +4756,16 @@ pub struct SkillTelemetryRecord {
     pub last_recommended_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_loaded_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub total_tokens_loaded: u64,
+    #[serde(default)]
+    pub baseline_unloaded_turns: u64,
+    #[serde(default)]
+    pub baseline_unloaded_succeeded: u64,
+    #[serde(default)]
+    pub baseline_unloaded_retries: u64,
+    #[serde(default)]
+    pub baseline_unloaded_tokens: u64,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -8450,6 +8460,10 @@ pub struct SelfImprovementEvalReport {
     pub recommendations: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_overlap: Option<SkillOverlapReport>,
+    #[serde(default)]
+    pub skill_lift_summaries: Vec<SkillLiftSummary>,
+    #[serde(default)]
+    pub trigger_replay_reports: Vec<SkillTriggerReplayReport>,
 }
 
 /// Portable, secret-scrubbed procedural skill inside a `.zenko-pack.json` bundle.
@@ -9331,4 +9345,103 @@ pub struct SkillOverlapReport {
     #[serde(default)]
     pub intra_redundancies: Vec<SkillIntraRedundancyHit>,
     pub estimated_redundant_tokens: usize,
+}
+
+// ─── Tier-3 Autonomous 5-Dimension Observational Skill Lift & Trigger Replay ──
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillLiftVerdict {
+    PositiveLift,
+    Neutral,
+    NegativeLift,
+    InsufficientData,
+}
+
+impl SkillLiftVerdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PositiveLift => "positive_lift",
+            Self::Neutral => "neutral",
+            Self::NegativeLift => "negative_lift",
+            Self::InsufficientData => "insufficient_data",
+        }
+    }
+}
+
+/// Rolling observational baseline for turns executed without loading skills inside a scope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillLiftBaselineRecord {
+    pub scope: String,
+    pub turns_total: u64,
+    pub turns_succeeded: u64,
+    pub turns_with_retries: u64,
+    pub total_tokens: u64,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// 5-dimension skill quality scorecard (0-100 each) inspired by NVIDIA SkillEvaluator.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct SkillFiveDimensionScore {
+    pub correctness: u8,
+    pub discoverability: u8,
+    pub effectiveness: u8,
+    pub efficiency: u8,
+    pub security: u8,
+    pub overall: u8,
+}
+
+/// Baseline-vs-treatment observational Skill Lift summary with closed-loop Turn-0 delta.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillLiftSummary {
+    pub slug: String,
+    pub verdict: SkillLiftVerdict,
+    pub treatment_turns: u64,
+    pub baseline_turns: u64,
+    pub treatment_success_rate: f64,
+    pub baseline_success_rate: f64,
+    pub delta_success_rate: f64,
+    pub delta_friction_rate: f64,
+    pub delta_token_efficiency: f64,
+    pub composite_lift: f64,
+    pub dimensions: SkillFiveDimensionScore,
+    pub turn0_score_delta: i32,
+}
+
+fn default_eval_min_precision() -> f64 {
+    crate::SKILL_EVAL_DEFAULT_MIN_PRECISION
+}
+
+fn default_eval_min_recall() -> f64 {
+    crate::SKILL_EVAL_DEFAULT_MIN_RECALL
+}
+
+/// Optional declarative `evals.json` Level-2 subfile contract for deterministic trigger replay.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillEvalContract {
+    #[serde(default)]
+    pub positive_prompts: Vec<String>,
+    #[serde(default)]
+    pub negative_prompts: Vec<String>,
+    #[serde(default = "default_eval_min_precision")]
+    pub min_precision: f64,
+    #[serde(default = "default_eval_min_recall")]
+    pub min_recall: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillTriggerReplayReport {
+    pub slug: String,
+    pub passed: bool,
+    pub true_positives: usize,
+    pub false_positives: usize,
+    pub false_negatives: usize,
+    pub true_negatives: usize,
+    pub precision: f64,
+    pub recall: f64,
+    pub f1: f64,
+    #[serde(default)]
+    pub missed_positive_prompts: Vec<String>,
+    #[serde(default)]
+    pub false_triggered_negative_prompts: Vec<String>,
 }

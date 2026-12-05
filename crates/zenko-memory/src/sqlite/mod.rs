@@ -939,6 +939,15 @@ impl SqliteStore {
                 );
                 CREATE INDEX IF NOT EXISTS idx_mcp_tool_pins_quarantined
                     ON mcp_tool_pins(quarantined DESC, server_name ASC);
+
+                CREATE TABLE IF NOT EXISTS skill_lift_baselines (
+                    scope TEXT PRIMARY KEY,
+                    turns_total INTEGER NOT NULL DEFAULT 0,
+                    turns_succeeded INTEGER NOT NULL DEFAULT 0,
+                    turns_with_retries INTEGER NOT NULL DEFAULT 0,
+                    total_tokens INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
                 "#,
             )?;
 
@@ -973,6 +982,11 @@ impl SqliteStore {
                 ("skill_telemetry", "post_patch_loads", "INTEGER NOT NULL DEFAULT 0"),
                 ("skill_telemetry", "post_patch_retries", "INTEGER NOT NULL DEFAULT 0"),
                 ("skill_telemetry", "patched_at", "TEXT"),
+                ("skill_telemetry", "total_tokens_loaded", "INTEGER NOT NULL DEFAULT 0"),
+                ("skill_telemetry", "baseline_unloaded_turns", "INTEGER NOT NULL DEFAULT 0"),
+                ("skill_telemetry", "baseline_unloaded_succeeded", "INTEGER NOT NULL DEFAULT 0"),
+                ("skill_telemetry", "baseline_unloaded_retries", "INTEGER NOT NULL DEFAULT 0"),
+                ("skill_telemetry", "baseline_unloaded_tokens", "INTEGER NOT NULL DEFAULT 0"),
                 ("host_apps", "description", "TEXT NOT NULL DEFAULT ''"),
                 ("host_apps", "keywords_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("host_apps", "companion_clis_json", "TEXT NOT NULL DEFAULT '[]'"),

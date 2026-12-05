@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.122] - 2026-12-05
+
+Added **Autonomous 5-Dimension Observational Skill Lift Engine** and **Zero-LLM Declarative `evals.json` Trigger Precision/Recall Replay** in 100% native Rust (zero Docker/Harbor overhead, zero extra LLM spend, closed-loop Turn-0 ranking & Dream feedback).
+
+### Added & Hardened
+- **Declarative Skill Lift Constants & 5D Scorecard Types (`crates/zenko-core/src/{constants,types}.rs`):**
+  - Centralized all baseline-vs-treatment lift weights, Turn-0 boost/penalty bounds, 5-dimension scorecard weights (*Correctness, Discoverability, Effectiveness, Efficiency, Security*), `SkillLiftSummary`, `SkillEvalContract`, and `SkillTriggerReplayReport` in `zenko-core`.
+- **SQLite Observational Matched-Control & Domain Baseline Persistence (`crates/zenko-memory/src/sqlite/{mod,skills}.rs`):**
+  - Extended `skill_telemetry` with idempotent columns (`total_tokens_loaded`, `baseline_unloaded_*`) to capture direct matched-control observations whenever a skill is recommended at Turn-0 without being loaded, plus a rolling `skill_lift_baselines` table for no-skill domain baselines.
+- **5-Dimension Skill Lift & Zero-LLM `evals.json` Trigger Replay Engine (`crates/zenko-runtime/src/skill_lift.rs`):**
+  - Computes observational Baseline-vs-Treatment deltas (`Δ success`, `Δ friction`, `Δ token_efficiency`, `composite_lift`), per-skill 5-dimension scores (0–100, integrating live `scan_skill_security` scores), and `PositiveLift` / `Neutral` / `NegativeLift` verdicts.
+  - Deterministically replays optional per-skill `evals.json` positive & negative prompt contracts against Zenko's live Turn-0 skill matcher in `<5ms` with exact precision, recall, F1, and missed/false-triggered prompt lists.
+- **Closed-Loop Autonomous Turn-0, Dream, `skill_manage` & `zenko eval` Integration (`crates/zenko-runtime/src/{context_engine,runtime/turn,dream,eval}.rs`, `crates/zenko-tools/src/context_tools.rs`, `crates/zenko-cli/src/commands/eval.rs`):**
+  - `match_relevant_skills_with_adjustments` automatically applies bounded `+4` boosts to proven `PositiveLift` skills and `-4` smooth demotions to sustained `NegativeLift` / `Regressed` skills strictly on matching prompts.
+  - Dream automatically receives `NegativeLift` verdicts and failing `evals.json` precision/recall reports to guide surgical skill patch proposals; `skill_manage(write_subfile)` validates `evals.json` contracts on write; `zenko eval` renders 5D Skill Lift & Trigger Eval summaries.
+
 ## [0.1.121] - 2026-12-05
 
 Added **Zero-LLM Tier-2 Semantic Overlap & Intra-Skill Redundancy Engine** in 100% native Rust (IDF-weighted unigram/bigram cosine + shingle Jaccard + baseline-calibrated 64-bit SimHash), wired autonomously into Turn-0 skill deduplication, Instinct Evolution merge routing, `skill_lint`, `skill_manage`, and `zenko eval`.

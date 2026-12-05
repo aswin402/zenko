@@ -212,11 +212,19 @@ pub fn run_self_improvement_eval(
         }
     }
 
-    // 3b. Tier-2 Semantic Overlap & Intra-Skill Redundancy Audit across live active catalog
+    // 3b. Tier-2 Semantic Overlap & Tier-3 Observational Skill Lift + `evals.json` Trigger Replay
     let active_catalog = snapshots
         .list_skills_with_config(skills_cfg)
         .unwrap_or_default();
     let skill_overlap_report = zenko_memory::analyze_skill_catalog_overlap(&active_catalog);
+    let domain_baseline = store.get_skill_lift_baseline(&proj_scope).ok().flatten();
+    let skill_lift_summaries = crate::skill_lift::compute_skill_lift_summaries(
+        &skill_rows,
+        &active_catalog,
+        domain_baseline.as_ref(),
+    );
+    let trigger_replay_reports =
+        crate::skill_lift::evaluate_all_skill_trigger_contracts(&active_catalog);
 
     // 4. Workflow Trajectory Pass-Rate & Chronological Delta Audit
     let runs = store
@@ -365,6 +373,30 @@ pub fn run_self_improvement_eval(
             hit.section_b
         ));
     }
+    for lift in skill_lift_summaries
+        .iter()
+        .filter(|s| s.verdict == zenko_core::SkillLiftVerdict::NegativeLift)
+        .take(3)
+    {
+        recommendations.push(format!(
+            "Skill `{}` shows negative observational lift ({:+.0}% composite · 5D {}/100 over {} loaded turns vs {} baseline; Turn-0 auto-demoted) — refine or retire via Dream.",
+            lift.slug,
+            lift.composite_lift * 100.0,
+            lift.dimensions.overall,
+            lift.treatment_turns,
+            lift.baseline_turns
+        ));
+    }
+    for tr in trigger_replay_reports.iter().filter(|r| !r.passed).take(3) {
+        recommendations.push(format!(
+            "Skill `{}` failed `evals.json` trigger replay (precision {:.0}%, recall {:.0}%; {} missed, {} false-triggered) — tune `triggers` frontmatter.",
+            tr.slug,
+            tr.precision * 100.0,
+            tr.recall * 100.0,
+            tr.missed_positive_prompts.len(),
+            tr.false_triggered_negative_prompts.len()
+        ));
+    }
     if recommendations.is_empty() {
         recommendations.push(
             "All evaluated self-improvement signals are healthy with zero detected regressions.".into(),
@@ -396,6 +428,8 @@ pub fn run_self_improvement_eval(
         case_replays,
         recommendations,
         skill_overlap: Some(skill_overlap_report),
+        skill_lift_summaries,
+        trigger_replay_reports,
     })
 }
 

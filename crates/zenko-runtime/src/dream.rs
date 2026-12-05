@@ -636,6 +636,26 @@ async fn execute_dream_stages(
         .map(|s| format!("`{}` ({})", s.slug, s.name))
         .collect();
     let skill_telemetry = runtime.store.list_skill_telemetry().unwrap_or_default();
+    let lift_base = runtime
+        .store
+        .get_skill_lift_baseline(&default_proj_scope)
+        .ok()
+        .flatten();
+    let lift_map: HashMap<String, zenko_core::SkillLiftSummary> =
+        crate::skill_lift::compute_skill_lift_summaries(
+            &skill_telemetry,
+            &snapshot.skills,
+            lift_base.as_ref(),
+        )
+        .into_iter()
+        .map(|s| (s.slug.to_ascii_lowercase(), s))
+        .collect();
+    let failed_trigger_evals: HashMap<String, zenko_core::SkillTriggerReplayReport> =
+        crate::skill_lift::evaluate_all_skill_trigger_contracts(&snapshot.skills)
+            .into_iter()
+            .filter(|r| !r.passed)
+            .map(|r| (r.slug.to_ascii_lowercase(), r))
+            .collect();
     let skill_lint = zenko_memory::lint_all_skills(&snapshot.skills, None);
     let mut lint_counts: HashMap<String, usize> = HashMap::new();
     for f in &skill_lint {
@@ -645,7 +665,8 @@ async fn execute_dream_stages(
         .iter()
         .take(DREAM_MAX_SKILL_HEALTH_ROWS)
         .map(|t| {
-            let lw = lint_counts.get(&t.slug.to_ascii_lowercase()).copied().unwrap_or(0);
+            let key = t.slug.to_ascii_lowercase();
+            let lw = lint_counts.get(&key).copied().unwrap_or(0);
             let reg_note = match t.health == SkillHealthStatus::Regressed {
                 true => {
                     let post_rate = match t.post_patch_loads > 0 {
@@ -661,8 +682,29 @@ async fn execute_dream_stages(
                 }
                 false => String::new(),
             };
+            let lift_note = lift_map
+                .get(&key)
+                .map(|l| {
+                    format!(
+                        ", lift={}({:+.0}%, 5D={}/100)",
+                        l.verdict.as_str(),
+                        l.composite_lift * 100.0,
+                        l.dimensions.overall
+                    )
+                })
+                .unwrap_or_default();
+            let eval_note = failed_trigger_evals
+                .get(&key)
+                .map(|e| {
+                    format!(
+                        ", EVALS_FAILED(P={:.0}% R={:.0}%)",
+                        e.precision * 100.0,
+                        e.recall * 100.0
+                    )
+                })
+                .unwrap_or_default();
             format!(
-                "- `{}` [health={}]: loaded={}, recommended={} (adoption={:.0}%), retries={} (friction={:.0}%), errors={}, lint_warnings={}{reg_note}",
+                "- `{}` [health={}]: loaded={}, recommended={} (adoption={:.0}%), retries={} (friction={:.0}%), errors={}, lint_warnings={}{lift_note}{eval_note}{reg_note}",
                 t.slug,
                 t.health.as_str(),
                 t.loaded_count,
@@ -678,12 +720,19 @@ async fn execute_dream_stages(
     let underperforming_excerpts: Vec<String> = skill_telemetry
         .iter()
         .filter(|t| {
-            matches!(
-                t.health,
-                SkillHealthStatus::Regressed
-                    | SkillHealthStatus::HighFriction
-                    | SkillHealthStatus::LowAdoption
-            )
+            let key = t.slug.to_ascii_lowercase();
+            let neg_lift = lift_map
+                .get(&key)
+                .is_some_and(|l| l.verdict == zenko_core::SkillLiftVerdict::NegativeLift);
+            let bad_eval = failed_trigger_evals.contains_key(&key);
+            neg_lift
+                || bad_eval
+                || matches!(
+                    t.health,
+                    SkillHealthStatus::Regressed
+                        | SkillHealthStatus::HighFriction
+                        | SkillHealthStatus::LowAdoption
+                )
         })
         .take(DREAM_MAX_UNDERPERFORMING_SKILL_EXCERPTS)
         .filter_map(|t| {

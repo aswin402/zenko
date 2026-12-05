@@ -6,11 +6,12 @@ use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 use zenko_core::{
-    Result, SKILL_REGRESSION_FRICTION_DELTA, SKILL_REGRESSION_MIN_POST_PATCH_TURNS,
-    SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD, SKILL_TELEMETRY_HIGH_FRICTION_RATE,
-    SKILL_TELEMETRY_LOW_ADOPTION_RATE, SKILL_TELEMETRY_MIN_LOADED_FOR_FRICTION,
-    SKILL_TELEMETRY_MIN_RECOMMENDED_FOR_ADOPTION, SkillAuthor, SkillHealthStatus,
-    SkillPatchProposal, SkillPatchProposalStatus, SkillTelemetryRecord, new_id,
+    Result, SKILL_LIFT_MIN_BASELINE_TURNS, SKILL_REGRESSION_FRICTION_DELTA,
+    SKILL_REGRESSION_MIN_POST_PATCH_TURNS, SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD,
+    SKILL_TELEMETRY_HIGH_FRICTION_RATE, SKILL_TELEMETRY_LOW_ADOPTION_RATE,
+    SKILL_TELEMETRY_MIN_LOADED_FOR_FRICTION, SKILL_TELEMETRY_MIN_RECOMMENDED_FOR_ADOPTION,
+    SkillAuthor, SkillHealthStatus, SkillLiftBaselineRecord, SkillPatchProposal,
+    SkillPatchProposalStatus, SkillTelemetryRecord, new_id,
 };
 
 fn compute_skill_health(
@@ -91,6 +92,11 @@ fn row_to_skill_telemetry(r: &rusqlite::Row<'_>) -> rusqlite::Result<SkillTeleme
         last_recommended_at: r.get::<_, Option<String>>(10)?.map(|s| parse_dt(&s)),
         last_loaded_at: r.get::<_, Option<String>>(11)?.map(|s| parse_dt(&s)),
         updated_at: parse_dt(&r.get::<_, String>(12)?),
+        total_tokens_loaded: r.get::<_, Option<i64>>(13)?.unwrap_or(0).max(0) as u64,
+        baseline_unloaded_turns: r.get::<_, Option<i64>>(14)?.unwrap_or(0).max(0) as u64,
+        baseline_unloaded_succeeded: r.get::<_, Option<i64>>(15)?.unwrap_or(0).max(0) as u64,
+        baseline_unloaded_retries: r.get::<_, Option<i64>>(16)?.unwrap_or(0).max(0) as u64,
+        baseline_unloaded_tokens: r.get::<_, Option<i64>>(17)?.unwrap_or(0).max(0) as u64,
     })
 }
 
@@ -113,9 +119,7 @@ fn row_to_patch_proposal(r: &rusqlite::Row<'_>) -> rusqlite::Result<SkillPatchPr
 }
 
 impl SqliteStore {
-    /// Zero-LLM end-of-turn skill telemetry recorder (single SQLite transaction).
-    /// Increments `recommended_count` for Turn-0 `<recommended_skills>` hits and `loaded_count`
-    /// plus success/friction counters for skills actually loaded via `skill_view`.
+    /// Zero-LLM end-of-turn skill telemetry recorder (delegates to full observational lift tracker).
     pub fn record_turn_skill_telemetry(
         &self,
         recommended_slugs: &BTreeSet<String>,
@@ -123,9 +127,30 @@ impl SqliteStore {
         turn_succeeded: bool,
         turn_tool_errors: u32,
     ) -> Result<()> {
-        if recommended_slugs.is_empty() && loaded_slugs.is_empty() {
-            return Ok(());
-        }
+        self.record_turn_skill_lift_observation(
+            zenko_core::MEMORY_SCOPE_GLOBAL,
+            recommended_slugs,
+            loaded_slugs,
+            turn_succeeded,
+            turn_tool_errors,
+            0,
+        )
+    }
+
+    /// Zero-LLM end-of-turn observational Skill Lift recorder (single SQLite transaction):
+    /// - Loaded skills record treatment outcome + token cost (`total_tokens_loaded`).
+    /// - Recommended-but-unloaded skills record direct matched-control observations
+    ///   (`baseline_unloaded_*`).
+    /// - Turns with zero loaded skills update the rolling domain baseline (`skill_lift_baselines`).
+    pub fn record_turn_skill_lift_observation(
+        &self,
+        scope: &str,
+        recommended_slugs: &BTreeSet<String>,
+        loaded_slugs: &BTreeSet<String>,
+        turn_succeeded: bool,
+        turn_tool_errors: u32,
+        turn_total_tokens: u64,
+    ) -> Result<()> {
         let now_str = Utc::now().to_rfc3339();
         let had_friction: i64 = match turn_tool_errors >= SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD {
             true => 1,
@@ -136,6 +161,12 @@ impl SqliteStore {
             false => 0,
         };
         let err_inc = i64::from(turn_tool_errors);
+        let tok_inc = i64::try_from(turn_total_tokens).unwrap_or(i64::MAX);
+        let loaded_lower: BTreeSet<String> = loaded_slugs
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
 
         self.with_conn(|conn| {
             for raw_slug in recommended_slugs {
@@ -143,42 +174,112 @@ impl SqliteStore {
                 if slug.is_empty() {
                     continue;
                 }
+                let unloaded_inc: i64 = match loaded_lower.contains(&slug) {
+                    true => 0,
+                    false => 1,
+                };
+                let base_succ = succ_inc * unloaded_inc;
+                let base_retry = had_friction * unloaded_inc;
+                let base_tok = tok_inc * unloaded_inc;
                 conn.execute(
                     "INSERT INTO skill_telemetry
                      (slug, recommended_count, loaded_count, turns_succeeded, turns_with_retries,
-                      total_tool_errors, last_recommended_at, last_loaded_at, updated_at)
-                     VALUES (?1, 1, 0, 0, 0, 0, ?2, NULL, ?2)
+                      total_tool_errors, total_tokens_loaded, baseline_unloaded_turns,
+                      baseline_unloaded_succeeded, baseline_unloaded_retries,
+                      baseline_unloaded_tokens, last_recommended_at, last_loaded_at, updated_at)
+                     VALUES (?1, 1, 0, 0, 0, 0, 0, ?2, ?3, ?4, ?5, ?6, NULL, ?6)
                      ON CONFLICT(slug) DO UPDATE SET
                         recommended_count = recommended_count + 1,
+                        baseline_unloaded_turns = baseline_unloaded_turns + excluded.baseline_unloaded_turns,
+                        baseline_unloaded_succeeded = baseline_unloaded_succeeded + excluded.baseline_unloaded_succeeded,
+                        baseline_unloaded_retries = baseline_unloaded_retries + excluded.baseline_unloaded_retries,
+                        baseline_unloaded_tokens = baseline_unloaded_tokens + excluded.baseline_unloaded_tokens,
                         last_recommended_at = excluded.last_recommended_at,
                         updated_at = excluded.updated_at",
-                    params![slug, now_str],
+                    params![slug, unloaded_inc, base_succ, base_retry, base_tok, now_str],
                 )?;
             }
 
-            for raw_slug in loaded_slugs {
-                let slug = raw_slug.trim().to_ascii_lowercase();
-                if slug.is_empty() {
-                    continue;
-                }
+            for slug in &loaded_lower {
                 conn.execute(
                     "INSERT INTO skill_telemetry
                      (slug, recommended_count, loaded_count, turns_succeeded, turns_with_retries,
-                      total_tool_errors, last_recommended_at, last_loaded_at, updated_at)
-                     VALUES (?1, 0, 1, ?2, ?3, ?4, NULL, ?5, ?5)
+                      total_tool_errors, total_tokens_loaded, last_recommended_at, last_loaded_at, updated_at)
+                     VALUES (?1, 0, 1, ?2, ?3, ?4, ?5, NULL, ?6, ?6)
                      ON CONFLICT(slug) DO UPDATE SET
                         loaded_count = loaded_count + 1,
                         turns_succeeded = turns_succeeded + excluded.turns_succeeded,
                         turns_with_retries = turns_with_retries + excluded.turns_with_retries,
                         total_tool_errors = total_tool_errors + excluded.total_tool_errors,
+                        total_tokens_loaded = total_tokens_loaded + excluded.total_tokens_loaded,
                         post_patch_loads = CASE WHEN patched_at IS NOT NULL THEN post_patch_loads + 1 ELSE post_patch_loads END,
                         post_patch_retries = CASE WHEN patched_at IS NOT NULL THEN post_patch_retries + excluded.turns_with_retries ELSE post_patch_retries END,
                         last_loaded_at = excluded.last_loaded_at,
                         updated_at = excluded.updated_at",
-                    params![slug, succ_inc, had_friction, err_inc, now_str],
+                    params![slug, succ_inc, had_friction, err_inc, tok_inc, now_str],
                 )?;
             }
+
+            // Record no-skill turns into the rolling domain baseline (`scope` + global fallback)
+            if loaded_lower.is_empty() {
+                let norm_scope = match scope.trim().is_empty() {
+                    true => zenko_core::MEMORY_SCOPE_GLOBAL,
+                    false => scope.trim(),
+                };
+                let mut scopes: Vec<&str> = vec![norm_scope];
+                if norm_scope != zenko_core::MEMORY_SCOPE_GLOBAL {
+                    scopes.push(zenko_core::MEMORY_SCOPE_GLOBAL);
+                }
+                for sc in scopes {
+                    conn.execute(
+                        "INSERT INTO skill_lift_baselines
+                         (scope, turns_total, turns_succeeded, turns_with_retries, total_tokens, updated_at)
+                         VALUES (?1, 1, ?2, ?3, ?4, ?5)
+                         ON CONFLICT(scope) DO UPDATE SET
+                            turns_total = turns_total + 1,
+                            turns_succeeded = turns_succeeded + excluded.turns_succeeded,
+                            turns_with_retries = turns_with_retries + excluded.turns_with_retries,
+                            total_tokens = total_tokens + excluded.total_tokens,
+                            updated_at = excluded.updated_at",
+                        params![sc, succ_inc, had_friction, tok_inc, now_str],
+                    )?;
+                }
+            }
             Ok(())
+        })
+    }
+
+    /// Loads the rolling no-skill observational baseline for `scope`, gracefully falling back
+    /// to `"global"` when the project scope has fewer than `SKILL_LIFT_MIN_BASELINE_TURNS`.
+    pub fn get_skill_lift_baseline(&self, scope: &str) -> Result<Option<SkillLiftBaselineRecord>> {
+        self.with_conn(|conn| {
+            let fetch = |sc: &str| -> rusqlite::Result<Option<SkillLiftBaselineRecord>> {
+                conn.query_row(
+                    "SELECT scope, turns_total, turns_succeeded, turns_with_retries, total_tokens, updated_at
+                     FROM skill_lift_baselines WHERE scope = ?1",
+                    params![sc],
+                    |r| {
+                        Ok(SkillLiftBaselineRecord {
+                            scope: r.get(0)?,
+                            turns_total: r.get::<_, i64>(1)?.max(0) as u64,
+                            turns_succeeded: r.get::<_, i64>(2)?.max(0) as u64,
+                            turns_with_retries: r.get::<_, i64>(3)?.max(0) as u64,
+                            total_tokens: r.get::<_, i64>(4)?.max(0) as u64,
+                            updated_at: parse_dt(&r.get::<_, String>(5)?),
+                        })
+                    },
+                )
+                .optional()
+            };
+            let trimmed = scope.trim();
+            if !trimmed.is_empty() && trimmed != zenko_core::MEMORY_SCOPE_GLOBAL {
+                if let Some(proj) = fetch(trimmed)?
+                    && proj.turns_total >= SKILL_LIFT_MIN_BASELINE_TURNS
+                {
+                    return Ok(Some(proj));
+                }
+            }
+            fetch(zenko_core::MEMORY_SCOPE_GLOBAL)
         })
     }
 
@@ -230,7 +331,10 @@ impl SqliteStore {
                 "SELECT slug, recommended_count, loaded_count, turns_succeeded,
                         turns_with_retries, total_tool_errors, baseline_friction_rate,
                         post_patch_loads, post_patch_retries, patched_at,
-                        last_recommended_at, last_loaded_at, updated_at
+                        last_recommended_at, last_loaded_at, updated_at,
+                        total_tokens_loaded, baseline_unloaded_turns,
+                        baseline_unloaded_succeeded, baseline_unloaded_retries,
+                        baseline_unloaded_tokens
                  FROM skill_telemetry
                  ORDER BY loaded_count DESC, recommended_count DESC, slug ASC
                  LIMIT 256",

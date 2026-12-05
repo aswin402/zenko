@@ -83,6 +83,50 @@ pub async fn run_eval(
             ov.estimated_redundant_tokens
         );
     }
+    if !report.skill_lift_summaries.is_empty() {
+        let pos = report
+            .skill_lift_summaries
+            .iter()
+            .filter(|s| s.verdict == zenko_core::SkillLiftVerdict::PositiveLift)
+            .count();
+        let neg = report
+            .skill_lift_summaries
+            .iter()
+            .filter(|s| s.verdict == zenko_core::SkillLiftVerdict::NegativeLift)
+            .count();
+        println!(
+            "  Skill Lift (5D): {} tracked · {} positive lift · {} negative lift",
+            report.skill_lift_summaries.len(),
+            pos,
+            neg
+        );
+        for s in report.skill_lift_summaries.iter().take(4) {
+            println!(
+                "    - {} [{} · 5D {}/100] lift {:+.0}% (C:{} D:{} Ef:{} Ey:{} S:{})",
+                s.slug,
+                s.verdict.as_str(),
+                s.dimensions.overall,
+                s.composite_lift * 100.0,
+                s.dimensions.correctness,
+                s.dimensions.discoverability,
+                s.dimensions.effectiveness,
+                s.dimensions.efficiency,
+                s.dimensions.security
+            );
+        }
+    }
+    if !report.trigger_replay_reports.is_empty() {
+        let passed = report
+            .trigger_replay_reports
+            .iter()
+            .filter(|r| r.passed)
+            .count();
+        println!(
+            "  Trigger Evals  : {}/{} `evals.json` contract(s) passed",
+            passed,
+            report.trigger_replay_reports.len()
+        );
+    }
     println!(
         "  Workflows      : {} evaluated · pass {:.0}% (recent delta {:+.0}%)",
         report.workflows_evaluated,

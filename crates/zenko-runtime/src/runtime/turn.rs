@@ -1055,11 +1055,26 @@ impl AgentRuntime {
                     && active_role.is_none()
                 {
                     let live_skills = self.live_skills_for_workspace(&tool_ctx.workspace_dir, cfg);
-                    let matched_skills = crate::context_engine::match_relevant_skills(
-                        user_text,
+                    let skill_tel = self.store.list_skill_telemetry().unwrap_or_default();
+                    let lift_scope =
+                        zenko_memory::project_scope_for_workspace(&tool_ctx.workspace_dir);
+                    let lift_base = self
+                        .store
+                        .get_skill_lift_baseline(&lift_scope)
+                        .ok()
+                        .flatten();
+                    let lift_adj = crate::skill_lift::build_turn0_lift_adjustments(
+                        &skill_tel,
                         &live_skills,
-                        zenko_core::SKILL_MATCH_MAX_SUGGESTIONS,
+                        lift_base.as_ref(),
                     );
+                    let matched_skills =
+                        crate::context_engine::match_relevant_skills_with_adjustments(
+                            user_text,
+                            &live_skills,
+                            zenko_core::SKILL_MATCH_MAX_SUGGESTIONS,
+                            Some(&lift_adj),
+                        );
                     if !matched_skills.is_empty() {
                         let mut rec = String::from(
                             "<recommended_skills>\n\
@@ -3338,11 +3353,17 @@ impl AgentRuntime {
         .await;
 
         if session.parent_session_id.is_none() {
-            let _ = self.store.record_turn_skill_telemetry(
+            let lift_scope = zenko_memory::project_scope_for_workspace(&tool_ctx.workspace_dir);
+            let turn_tokens = total_usage
+                .prompt_tokens
+                .saturating_add(total_usage.completion_tokens);
+            let _ = self.store.record_turn_skill_lift_observation(
+                &lift_scope,
                 &turn_recommended_skills,
                 &turn_loaded_skills,
                 ended_with_final_text,
                 turn_tool_errors,
+                turn_tokens,
             );
             let _ = self.store.record_turn_context_outcomes(
                 adaptive_loop.recalled_uris(),

@@ -1063,6 +1063,19 @@ impl Tool for SkillManageTool {
                     let slug = req_str(&args, "slug")?;
                     let file_path = req_str(&args, "file_path")?;
                     let content = req_str(&args, "content")?;
+                    if file_path
+                        .trim()
+                        .eq_ignore_ascii_case(zenko_core::SKILL_EVAL_CONTRACT_FILENAME)
+                    {
+                        serde_json::from_str::<zenko_core::SkillEvalContract>(content).map_err(
+                            |e| {
+                                ZenkoError::Tool(format!(
+                                    "invalid `{}` trigger eval contract JSON: {e}",
+                                    zenko_core::SKILL_EVAL_CONTRACT_FILENAME
+                                ))
+                            },
+                        )?;
+                    }
                     let doc = snapshots.write_skill_subfile_with_secrets(
                         slug,
                         file_path,
