@@ -415,12 +415,32 @@ where
                 let has_lint_err = lint_skill(&saved, &existing_skills, None)
                     .into_iter()
                     .any(|f| f.severity == SkillLintSeverity::Error);
-                if has_lint_err {
+                let sec_rep = crate::skill_security::scan_skill_security(
+                    &saved,
+                    saved.source_dir.as_deref().map(Path::new),
+                );
+                if has_lint_err || sec_rep.verdict.is_blocked() {
                     let _ = snapshots.delete_skill(&saved.slug);
+                    let reason = match sec_rep.verdict.is_blocked() {
+                        true => {
+                            let ids: Vec<&str> = sec_rep
+                                .findings
+                                .iter()
+                                .take(4)
+                                .map(|f| f.rule_id.as_str())
+                                .collect();
+                            format!(
+                                "blocked by compound skill security scan (score {}/100: [{}])",
+                                sec_rep.score,
+                                ids.join(", ")
+                            )
+                        }
+                        false => "blocked by skill security/quality lint error".into(),
+                    };
                     report.rejected.push(CapabilityPackRejectedItem {
                         kind: "skill".into(),
                         slug: saved.slug,
-                        reason: "blocked by skill security/quality lint error".into(),
+                        reason,
                     });
                     continue;
                 }

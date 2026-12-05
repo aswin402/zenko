@@ -926,6 +926,19 @@ impl SqliteStore {
                 );
                 CREATE INDEX IF NOT EXISTS idx_host_patterns_rank
                     ON host_app_patterns(success_count DESC, last_used_at DESC);
+
+                CREATE TABLE IF NOT EXISTS mcp_tool_pins (
+                    server_name TEXT NOT NULL,
+                    tool_name TEXT NOT NULL,
+                    schema_sha256 TEXT NOT NULL,
+                    first_seen_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL,
+                    quarantined INTEGER NOT NULL DEFAULT 0,
+                    quarantine_reason TEXT,
+                    PRIMARY KEY (server_name, tool_name)
+                );
+                CREATE INDEX IF NOT EXISTS idx_mcp_tool_pins_quarantined
+                    ON mcp_tool_pins(quarantined DESC, server_name ASC);
                 "#,
             )?;
 
@@ -1385,6 +1398,7 @@ mod cron_ui_logs;
 mod economy;
 mod host_env;
 mod jobs_agents;
+mod mcp_pins;
 mod memories;
 mod model_reliability;
 mod research_vault;

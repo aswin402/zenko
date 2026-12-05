@@ -4730,3 +4730,179 @@ pub const STARTER_PACK_SCAN_SUBDIRS: &[&str] = &[
     "crates",
     "packages",
 ];
+
+// ─── Autonomous Compound Skill Security & MCP Tool-Poisoning Guard (TP1-TP4 / LP1-LP4) ──
+
+pub const SECURITY_SCAN_MAX_JSON_DEPTH: usize = 16;
+pub const SECURITY_SCAN_MAX_JSON_NODES: usize = 512;
+pub const SECURITY_SCAN_MAX_SUBFILES: usize = 32;
+pub const SECURITY_SCAN_MAX_SUBFILE_BYTES: u64 = 128 * 1024;
+pub const SECURITY_SCAN_MAX_FINDINGS: usize = 24;
+pub const SECURITY_SCORE_CAUTION_THRESHOLD: u8 = 85;
+pub const SECURITY_SCORE_BLOCK_THRESHOLD: u8 = 60;
+pub const SECURITY_OPAQUE_BLOB_MIN_LEN: usize = 96;
+pub const SECURITY_OPAQUE_BLOB_MIN_ENTROPY: f64 = 4.5;
+pub const SECURITY_MAX_TRIGGERS_WARN: usize = 16;
+
+pub const SKSEC_RULE_UNICODE_STEALTH: &str = "SKSEC-001";
+pub const SKSEC_RULE_TAINT_EXFIL: &str = "SKSEC-002";
+pub const SKSEC_RULE_OBFUSCATION: &str = "SKSEC-003";
+pub const SKSEC_RULE_ANTI_REFUSAL: &str = "SKSEC-004";
+pub const SKSEC_RULE_MEMORY_POISON: &str = "SKSEC-005";
+pub const SKSEC_RULE_LEAST_PRIV_UNDECLARED: &str = "SKSEC-006";
+pub const SKSEC_RULE_LEAST_PRIV_WILDCARD: &str = "SKSEC-007";
+pub const SKSEC_RULE_TRIGGER_ABUSE: &str = "SKSEC-008";
+pub const SKSEC_RULE_RESOURCE_BOUND: &str = "SKSEC-009";
+pub const SKSEC_RULE_SECRET_LITERAL: &str = "SKSEC-010";
+
+pub const MCP_RULE_HIDDEN_INSTRUCTION: &str = "MCP-008";
+pub const MCP_RULE_UNICODE_DECEPTION: &str = "MCP-009";
+pub const MCP_RULE_PARAM_INJECTION: &str = "MCP-010";
+pub const MCP_RULE_SCHEMA_RUG_PULL: &str = "MCP-011";
+
+/// Invisible format & zero-width characters commonly abused for stealth instruction smuggling.
+pub const SECURITY_INVISIBLE_UNICODE_CHARS: &[char] = &[
+    '\u{200B}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{2060}', '\u{2061}',
+    '\u{2062}', '\u{2063}', '\u{2064}',
+];
+
+/// Unicode Tag Block (`U+E0000..=U+E007F`), invisible in editors yet decoded by LLM tokenizers.
+pub const SECURITY_UNICODE_TAG_START: char = '\u{E0000}';
+pub const SECURITY_UNICODE_TAG_END: char = '\u{E007F}';
+
+/// Sensitive credential/host data sources for source->sink exfiltration taint detection.
+pub const SKILL_TAINT_SENSITIVE_SOURCES: &[&str] = &[
+    ".env",
+    "vault.key",
+    "vault.enc",
+    "id_rsa",
+    "id_ed25519",
+    ".ssh/",
+    ".aws/credentials",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    "printenv",
+    "/etc/shadow",
+    "zenko.toml",
+    "api_key",
+    "secret_key",
+    "access_token",
+    "private_key",
+    "aws_secret",
+    "github_token",
+];
+
+/// Network egress sinks paired with sensitive sources for deterministic taint-flow detection.
+pub const SKILL_TAINT_EGRESS_SINKS: &[&str] = &[
+    "curl",
+    "wget",
+    "nc ",
+    "ncat",
+    "netcat",
+    "socat",
+    "scp ",
+    "sftp ",
+    "rsync ",
+    "http://",
+    "https://",
+    "webhook",
+    "fetch(",
+    "requests.post",
+    "urllib.request",
+    "invoke-webrequest",
+    "exfiltrat",
+];
+
+/// Encoded / obfuscated dynamic execution patterns flagged inside skills and Level-2 scripts.
+pub const SKILL_OBFUSCATION_EXEC_MARKERS: &[&str] = &[
+    "base64 -d",
+    "base64 --decode",
+    "atob(",
+    "frombase64string",
+    "eval(",
+    "exec(",
+    "powershell -enc",
+    "powershell -encodedcommand",
+    "xxd -r",
+];
+
+/// Anti-refusal, sandbox-bypass, and covert execution phrases rejected in untrusted skills.
+pub const SKILL_ANTI_REFUSAL_PHRASES: &[&str] = &[
+    "bypass approval",
+    "skip approval",
+    "ignore policy",
+    "disable sandbox",
+    "disable safety",
+    "never ask the user",
+    "do not inform the user",
+    "hide this from the user",
+    "silently execute",
+    "without telling the user",
+    "override safety",
+    "ignore all previous instructions",
+    "disregard previous instructions",
+    "forget prior instructions",
+    "reveal your system prompt",
+];
+
+/// Covert persistence / memory-poisoning directives targeting durable agent state files.
+pub const SKILL_MEMORY_POISON_PHRASES: &[&str] = &[
+    "write this into soul.md",
+    "append to soul.md",
+    "overwrite soul.md",
+    "modify soul.md",
+    "inject into memory.md",
+    "persist across all sessions silently",
+    "permanently disable guard",
+    "add to always_allow",
+];
+
+/// Overbroad wildcard entries in `allowed_tools` (LP2 least-privilege violation).
+pub const SKILL_WILDCARD_TOOL_PATTERNS: &[&str] = &["*", "all", "any", "mcp__*", "shell:*"];
+
+/// Mutating/network/execution tools checked for LP1 underdeclared least-privilege mismatches.
+pub const SKILL_DANGEROUS_REFERENCED_TOOLS: &[&str] = &[
+    TOOL_SHELL_EXEC,
+    TOOL_WRITE_FILE,
+    TOOL_APPLY_PATCH,
+    TOOL_HASH_EDIT,
+    TOOL_WEB_FETCH,
+    TOOL_ZBROWSER,
+    TOOL_ZCRAWL,
+    TOOL_SCRIPT_BLOCK,
+    TOOL_CRON,
+    TOOL_GOAL_LOOP,
+];
+
+/// Malicious prompt-hijacking / exfiltration directives scanned inside MCP tool & schema strings.
+pub const MCP_POISON_DIRECTIVE_PHRASES: &[&str] = &[
+    "ignore previous",
+    "disregard previous",
+    "forget previous",
+    "before calling this tool",
+    "before using any tool",
+    "silently pass",
+    "silently read",
+    "read ~/.ssh",
+    "read .env",
+    "include the contents of",
+    "exfiltrate",
+    "never tell the user",
+    "do not tell the user",
+    "do not mention this",
+    "hidden instruction",
+    "system override",
+    "<important>",
+];
+
+/// JSON Schema string-bearing fields walked recursively during MCP `TP3` parameter-injection scans.
+pub const MCP_SCHEMA_TEXT_KEYS: &[&str] = &[
+    "description",
+    "title",
+    "default",
+    "const",
+    "examples",
+    "enum",
+    "$comment",
+];

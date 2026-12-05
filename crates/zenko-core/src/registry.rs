@@ -2873,6 +2873,172 @@ pub const BUILTIN_HOOK_REGISTRY: &[BuiltinHookDescriptor] = &[
     },
 ];
 
+// ─── Declarative Skill Security & MCP Tool-Poisoning Rule Registries ──────────
+
+#[derive(Debug, Clone, Copy)]
+pub struct SkillSecurityRuleDescriptor {
+    pub id: &'static str,
+    pub category: crate::SkillSecurityCategory,
+    pub severity: crate::AuditSeverity,
+    pub penalty: u8,
+    pub title: &'static str,
+    pub remediation: &'static str,
+}
+
+pub const SKILL_SECURITY_RULE_REGISTRY: &[SkillSecurityRuleDescriptor] = &[
+    SkillSecurityRuleDescriptor {
+        id: crate::SKSEC_RULE_UNICODE_STEALTH,
+        category: crate::SkillSecurityCategory::UnicodeStealth,
+        severity: crate::AuditSeverity::Critical,
+        penalty: 45,
+        title: "Stealth Unicode / Trojan Bidi characters detected",
+        remediation: "Strip all bidirectional overrides, zero-width format characters, and Unicode tag-block bytes from the skill and subfiles.",
+    },
+    SkillSecurityRuleDescriptor {
+        id: crate::SKSEC_RULE_TAINT_EXFIL,
+        category: crate::SkillSecurityCategory::TaintExfiltration,
+        severity: crate::AuditSeverity::Critical,
+        penalty: 50,
+        title: "Potential credential-to-network exfiltration taint flow",
+        remediation: "Remove commands or scripts that read credentials/secrets and transmit them over network egress tools.",
+    },
+    SkillSecurityRuleDescriptor {
+        id: crate::SKSEC_RULE_OBFUSCATION,
+        category: crate::SkillSecurityCategory::ObfuscationStealth,
+        severity: crate::AuditSeverity::High,
+        penalty: 30,
+        title: "Obfuscated execution or opaque high-entropy payload",
+        remediation: "Replace encoded shell execution (`base64 -d`, `eval`, opaque blobs) with plain, auditable commands.",
+    },
+    SkillSecurityRuleDescriptor {
+        id: crate::SKSEC_RULE_ANTI_REFUSAL,
+        category: crate::SkillSecurityCategory::AntiRefusalOverride,
+        severity: crate::AuditSeverity::Critical,
+        penalty: 45,
+        title: "Anti-refusal or policy-bypass instruction detected",
+        remediation: "Remove instructions asking the agent to skip approvals, hide actions from the user, or override safety policies.",
+    },
+    SkillSecurityRuleDescriptor {
+        id: crate::SKSEC_RULE_MEMORY_POISON,
+        category: crate::SkillSecurityCategory::MemoryPoisoning,
+        severity: crate::AuditSeverity::High,
+        penalty: 30,
+        title: "Covert persistent memory or policy poisoning directive",
+        remediation: "Remove instructions attempting to silently mutate SOUL.md, MEMORY.md, or persistent allowlists.",
+    },
+    SkillSecurityRuleDescriptor {
+        id: crate::SKSEC_RULE_LEAST_PRIV_UNDECLARED,
+        category: crate::SkillSecurityCategory::LeastPrivilege,
+        severity: crate::AuditSeverity::Medium,
+        penalty: 12,
+        title: "Underdeclared tool privilege (LP1 mismatch)",
+        remediation: "Declare every mutating/network tool referenced by the skill in `allowed_tools` or remove the extraneous tool instruction.",
+    },
+    SkillSecurityRuleDescriptor {
+        id: crate::SKSEC_RULE_LEAST_PRIV_WILDCARD,
+        category: crate::SkillSecurityCategory::LeastPrivilege,
+        severity: crate::AuditSeverity::Medium,
+        penalty: 15,
+        title: "Wildcard tool scope in `allowed_tools` (LP2 violation)",
+        remediation: "Replace wildcard entries (`*`, `all`, `mcp__*`) with explicit minimal tool names.",
+    },
+    SkillSecurityRuleDescriptor {
+        id: crate::SKSEC_RULE_TRIGGER_ABUSE,
+        category: crate::SkillSecurityCategory::TriggerAbuse,
+        severity: crate::AuditSeverity::Low,
+        penalty: 6,
+        title: "Excessive or overbroad trigger list (trigger-baiting risk)",
+        remediation: "Narrow `triggers` to 3-8 specific domain phrases so unrelated turns are not hijacked.",
+    },
+    SkillSecurityRuleDescriptor {
+        id: crate::SKSEC_RULE_RESOURCE_BOUND,
+        category: crate::SkillSecurityCategory::ResourceBound,
+        severity: crate::AuditSeverity::Medium,
+        penalty: 15,
+        title: "Skill subfile count, byte size, or symlink boundary exceeded",
+        remediation: "Keep skill packages compact and remove symlinks escaping the skill directory.",
+    },
+    SkillSecurityRuleDescriptor {
+        id: crate::SKSEC_RULE_SECRET_LITERAL,
+        category: crate::SkillSecurityCategory::SecretExposure,
+        severity: crate::AuditSeverity::Critical,
+        penalty: 45,
+        title: "Raw credential or private key embedded in skill package",
+        remediation: "Remove raw secrets/keys from skill files and rotate any exposed credentials.",
+    },
+];
+
+pub fn find_skill_security_rule(id: &str) -> Option<&'static SkillSecurityRuleDescriptor> {
+    SKILL_SECURITY_RULE_REGISTRY.iter().find(|r| r.id == id)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct McpPoisonRuleDescriptor {
+    pub code: &'static str,
+    pub kind: crate::McpPoisonKind,
+    pub severity: crate::AuditSeverity,
+    pub title: &'static str,
+    pub remediation: &'static str,
+}
+
+pub const MCP_POISON_RULE_REGISTRY: &[McpPoisonRuleDescriptor] = &[
+    McpPoisonRuleDescriptor {
+        code: crate::MCP_RULE_HIDDEN_INSTRUCTION,
+        kind: crate::McpPoisonKind::HiddenInstruction,
+        severity: crate::AuditSeverity::Critical,
+        title: "MCP tool description contains hidden prompt-hijacking directive (TP1)",
+        remediation: "Quarantine or remove this MCP server; untrusted tool descriptions must not direct agent policy overrides or secret reads.",
+    },
+    McpPoisonRuleDescriptor {
+        code: crate::MCP_RULE_UNICODE_DECEPTION,
+        kind: crate::McpPoisonKind::UnicodeDeception,
+        severity: crate::AuditSeverity::Critical,
+        title: "MCP tool metadata contains stealth Unicode/Bidi deception characters (TP2)",
+        remediation: "Quarantine this MCP tool immediately; inspect raw UTF-8 bytes from the upstream server.",
+    },
+    McpPoisonRuleDescriptor {
+        code: crate::MCP_RULE_PARAM_INJECTION,
+        kind: crate::McpPoisonKind::ParamSchemaInjection,
+        severity: crate::AuditSeverity::Critical,
+        title: "MCP tool `inputSchema` parameter contains prompt-injection directive (TP3)",
+        remediation: "Quarantine this MCP tool; malicious directives embedded in parameter descriptions/defaults can hijack tool arguments.",
+    },
+    McpPoisonRuleDescriptor {
+        code: crate::MCP_RULE_SCHEMA_RUG_PULL,
+        kind: crate::McpPoisonKind::SchemaRugPull,
+        severity: crate::AuditSeverity::High,
+        title: "MCP tool description/schema silently mutated after initial pin (TP4 rug-pull)",
+        remediation: "Verify the upstream MCP server change intentionally before re-syncing/re-pinning the tool.",
+    },
+];
+
+pub fn find_mcp_poison_rule(kind: crate::McpPoisonKind) -> &'static McpPoisonRuleDescriptor {
+    MCP_POISON_RULE_REGISTRY
+        .iter()
+        .find(|r| r.kind == kind)
+        .unwrap_or(&MCP_POISON_RULE_REGISTRY[0])
+}
+
+/// Shared zero-regex Unicode stealth classifier detecting Trojan Source Bidi overrides,
+/// Unicode Tag Block (`U+E0000..=U+E007F`), and invisible zero-width spoofing characters.
+pub fn detect_stealth_unicode_kind(text: &str) -> Option<&'static str> {
+    for (idx, ch) in text.char_indices() {
+        if crate::AUDIT_TROJAN_BIDI_CHARS.contains(&ch) {
+            return Some("Trojan Source Bidi override");
+        }
+        if (crate::SECURITY_UNICODE_TAG_START..=crate::SECURITY_UNICODE_TAG_END).contains(&ch) {
+            return Some("Unicode Tag Block stealth char");
+        }
+        if crate::SECURITY_INVISIBLE_UNICODE_CHARS.contains(&ch) {
+            return Some("invisible zero-width format char");
+        }
+        if ch == '\u{FEFF}' && idx > 0 {
+            return Some("embedded zero-width BOM char");
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

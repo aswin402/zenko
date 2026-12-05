@@ -9151,3 +9151,125 @@ pub struct StarterPackInstallRequest {
     #[serde(default)]
     pub activate: bool,
 }
+
+// ─── Autonomous Compound Skill Security & MCP Tool-Poisoning Guard ────────────
+
+/// Deterministic security gate verdict returned for compound skills and MCP tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityVerdict {
+    Safe,
+    Caution,
+    Block,
+}
+
+impl SecurityVerdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Safe => "safe",
+            Self::Caution => "caution",
+            Self::Block => "block",
+        }
+    }
+
+    pub fn is_blocked(self) -> bool {
+        matches!(self, Self::Block)
+    }
+}
+
+/// Declarative vulnerability categories for compound skill static/taint/LP analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillSecurityCategory {
+    UnicodeStealth,
+    TaintExfiltration,
+    ObfuscationStealth,
+    AntiRefusalOverride,
+    MemoryPoisoning,
+    LeastPrivilege,
+    TriggerAbuse,
+    SecretExposure,
+    ResourceBound,
+}
+
+impl SkillSecurityCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UnicodeStealth => "unicode_stealth",
+            Self::TaintExfiltration => "taint_exfiltration",
+            Self::ObfuscationStealth => "obfuscation_stealth",
+            Self::AntiRefusalOverride => "anti_refusal_override",
+            Self::MemoryPoisoning => "memory_poisoning",
+            Self::LeastPrivilege => "least_privilege",
+            Self::TriggerAbuse => "trigger_abuse",
+            Self::SecretExposure => "secret_exposure",
+            Self::ResourceBound => "resource_bound",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillSecurityFinding {
+    pub rule_id: String,
+    pub category: SkillSecurityCategory,
+    pub severity: AuditSeverity,
+    pub location: String,
+    pub title: String,
+    pub detail: String,
+    pub remediation: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillSecurityReport {
+    pub slug: String,
+    pub score: u8,
+    pub verdict: SecurityVerdict,
+    pub scanned_files: usize,
+    pub findings: Vec<SkillSecurityFinding>,
+}
+
+/// MCP tool-poisoning & schema integrity risk taxonomy (`TP1`–`TP4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpPoisonKind {
+    HiddenInstruction,
+    UnicodeDeception,
+    ParamSchemaInjection,
+    SchemaRugPull,
+}
+
+impl McpPoisonKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HiddenInstruction => "tp1_hidden_instruction",
+            Self::UnicodeDeception => "tp2_unicode_deception",
+            Self::ParamSchemaInjection => "tp3_param_schema_injection",
+            Self::SchemaRugPull => "tp4_schema_rug_pull",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpToolSecurityFinding {
+    pub code: String,
+    pub kind: McpPoisonKind,
+    pub severity: AuditSeverity,
+    pub server: String,
+    pub tool: String,
+    pub field_path: String,
+    pub detail: String,
+}
+
+/// Persisted canonical SHA-256 fingerprint & quarantine state for an external MCP tool.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpToolPinRecord {
+    pub server_name: String,
+    pub tool_name: String,
+    pub schema_sha256: String,
+    pub first_seen_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    #[serde(default)]
+    pub quarantined: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_reason: Option<String>,
+}

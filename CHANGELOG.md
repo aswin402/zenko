@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.120] - 2026-12-05
+
+Added **Autonomous MCP Tool-Poisoning & Schema Rug-Pull Guard (`TP1–TP4`)** and **Deep Compound Skill Security, Taint-Flow & Least-Privilege Gate (`LP1–LP4`, `SKSEC-001`..`SKSEC-010`)** in 100% native Rust (zero regex, zero hardcoding, zero `/commands`, automatic enforcement across MCP sync, skill ingestion, and Zenko Shield).
+
+### Added & Hardened
+- **Declarative Security Rule Registries & Shared Unicode Stealth Classifier (`crates/zenko-core/src/{constants,types,registry}.rs`):**
+  - Centralized all compound skill security rules (`SKSEC-001`..`SKSEC-010`), MCP poisoning rules (`MCP-008`..`MCP-011`), fail-closed JSON/subfile resource ceilings, taint source/sink tables, and `detect_stealth_unicode_kind` (Trojan Bidi overrides, Unicode Tag Block `U+E0000..U+E007F`, zero-width spoofing) in `zenko-core`.
+- **Compound Skill Security, Taint-Flow & Least-Privilege Engine (`crates/zenko-memory/src/skill_security.rs`):**
+  - Scans `SKILL.md` metadata/instructions and bounded Level-2 subfiles (`scripts/`, `references/`, with canonical symlink-escape containment and file/byte ceilings) for source→sink credential exfiltration taint (`SKSEC-002`), obfuscated execution & Shannon-entropy opaque payloads (`SKSEC-003`), anti-refusal policy overrides (`SKSEC-004`), covert memory poisoning (`SKSEC-005`), and least-privilege mismatches (`LP1`/`LP2`: `SKSEC-006`/`SKSEC-007`), producing a bounded 0–100 score and `Safe` / `Caution` / `Block` verdict.
+- **Autonomous MCP Tool-Poisoning & Schema Rug-Pull Guard (`crates/zenko-tools/src/{mcp_security,mcp_client}.rs`, `crates/zenko-memory/src/sqlite/mcp_pins.rs`):**
+  - Persists canonical key-order-independent SHA-256 `(description, inputSchema)` fingerprints in SQLite `mcp_tool_pins`.
+  - Runs automatically on every external MCP `tools/list` sync: blocks & quarantines hidden prompt-hijacking directives (`TP1`), stealth Unicode deception (`TP2`), `inputSchema` parameter-description injections (`TP3`), and silent schema/description rug-pull drift (`TP4`), while recursively sanitizing all remaining `inputSchema` text fields.
+- **Autonomous Pipeline & Zenko Shield Integration (`crates/zenko-memory/src/{snapshot,packs}.rs`, `crates/zenko-tools/src/context_tools.rs`, `crates/zenko-runtime/src/audit.rs`):**
+  - Untrusted workspace skills (`.agents/skills/`, `.zenko/skills/`) receiving a `Block` verdict are automatically quarantined before Turn-0 prompt injection.
+  - `skill_manage` (`create`/`patch`/`write_subfile`) and `import_capability_pack` automatically reject & clean up unsafe skills or malicious Level-2 subfiles.
+  - Zenko Shield (`zenko audit`, boot preflight, and `context_inspect(include_audit=true)`) automatically surfaces compound `SKSEC-*` findings (including Level-2 subfiles) and quarantined `MCP-008`..`MCP-011` pins.
+
 ## [0.1.119] - 2026-12-05
 
 Hardened **Secret-Leak Guard Coverage, Config Security, Monorepo Stack Workflows, Zenko Shield Accuracy, `context_inspect` Posture Output, and `zenko workflows` CLI Parity** based on real-world end-to-end dogfooding.

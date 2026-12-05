@@ -18,6 +18,7 @@ pub mod jail;
 pub mod jobs;
 pub mod lsp;
 pub mod mcp_client;
+pub mod mcp_security;
 pub mod memory_cron;
 pub mod minimalism;
 pub mod okf_tool;
