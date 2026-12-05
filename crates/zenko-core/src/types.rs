@@ -4786,6 +4786,8 @@ pub enum SkillLintCode {
     DescriptionTooShort,
     DescriptionTooLong,
     InjectionMarkup,
+    SemanticOverlap,
+    IntraRedundancy,
 }
 
 impl SkillLintCode {
@@ -4799,6 +4801,8 @@ impl SkillLintCode {
             Self::DescriptionTooShort => "description_too_short",
             Self::DescriptionTooLong => "description_too_long",
             Self::InjectionMarkup => "injection_markup",
+            Self::SemanticOverlap => "semantic_overlap",
+            Self::IntraRedundancy => "intra_redundancy",
         }
     }
 }
@@ -8444,6 +8448,8 @@ pub struct SelfImprovementEvalReport {
     pub avg_model_reliability: f64,
     pub case_replays: Vec<EvalCaseReplayItem>,
     pub recommendations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_overlap: Option<SkillOverlapReport>,
 }
 
 /// Portable, secret-scrubbed procedural skill inside a `.zenko-pack.json` bundle.
@@ -9272,4 +9278,57 @@ pub struct McpToolPinRecord {
     pub quarantined: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quarantine_reason: Option<String>,
+}
+
+// ─── Tier-2 Semantic Overlap & Intra-Skill Redundancy Reports ─────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillOverlapRecommendation {
+    Distinct,
+    ReviewOverlap,
+    MergeIntoExisting,
+}
+
+impl SkillOverlapRecommendation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Distinct => "distinct",
+            Self::ReviewOverlap => "review_overlap",
+            Self::MergeIntoExisting => "merge_into_existing",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillCatalogOverlapPair {
+    pub slug_a: String,
+    pub slug_b: String,
+    pub similarity: f64,
+    pub cosine_score: f64,
+    pub shingle_score: f64,
+    pub simhash_distance: u32,
+    #[serde(default)]
+    pub shared_terms: Vec<String>,
+    pub recommendation: SkillOverlapRecommendation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillIntraRedundancyHit {
+    pub slug: String,
+    pub section_a: String,
+    pub section_b: String,
+    pub similarity: f64,
+    #[serde(default)]
+    pub shared_terms: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SkillOverlapReport {
+    pub skills_analyzed: usize,
+    #[serde(default)]
+    pub catalog_overlaps: Vec<SkillCatalogOverlapPair>,
+    #[serde(default)]
+    pub intra_redundancies: Vec<SkillIntraRedundancyHit>,
+    pub estimated_redundant_tokens: usize,
 }

@@ -212,6 +212,12 @@ pub fn run_self_improvement_eval(
         }
     }
 
+    // 3b. Tier-2 Semantic Overlap & Intra-Skill Redundancy Audit across live active catalog
+    let active_catalog = snapshots
+        .list_skills_with_config(skills_cfg)
+        .unwrap_or_default();
+    let skill_overlap_report = zenko_memory::analyze_skill_catalog_overlap(&active_catalog);
+
     // 4. Workflow Trajectory Pass-Rate & Chronological Delta Audit
     let runs = store
         .list_workflow_runs(None, EVAL_DEFAULT_RUN_LIMIT)
@@ -340,6 +346,25 @@ pub fn run_self_improvement_eval(
             "{low_utility_uris} context URI(s) have depressed utility (<0.90x) — review or archive noisy entries in Context Graph."
         ));
     }
+    for pair in skill_overlap_report.catalog_overlaps.iter().take(3) {
+        recommendations.push(format!(
+            "Skills `{}` and `{}` overlap {:.0}% semantically ({}) — consolidate to save ~{} tok.",
+            pair.slug_a,
+            pair.slug_b,
+            pair.similarity * 100.0,
+            pair.recommendation.as_str(),
+            skill_overlap_report.estimated_redundant_tokens
+        ));
+    }
+    for hit in skill_overlap_report.intra_redundancies.iter().take(2) {
+        recommendations.push(format!(
+            "Skill `{}` repeats {:.0}% similar guidance across `{}` and `{}` — tighten duplicate sections.",
+            hit.slug,
+            hit.similarity * 100.0,
+            hit.section_a,
+            hit.section_b
+        ));
+    }
     if recommendations.is_empty() {
         recommendations.push(
             "All evaluated self-improvement signals are healthy with zero detected regressions.".into(),
@@ -370,6 +395,7 @@ pub fn run_self_improvement_eval(
         avg_model_reliability,
         case_replays,
         recommendations,
+        skill_overlap: Some(skill_overlap_report),
     })
 }
 

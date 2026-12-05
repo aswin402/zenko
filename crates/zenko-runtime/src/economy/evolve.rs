@@ -373,6 +373,50 @@ pub fn run_instinct_evolution(
             members.len()
         );
         let content = render_evolved_skill_markdown(&domain, repo_scope, avg_conf, &members);
+
+        // Autonomous Tier-2 semantic overlap gate: avoid spawning a duplicate skill when an
+        // existing active skill already covers >= 68% of the same guidance.
+        let candidate_doc = zenko_memory::SkillDoc {
+            slug: proposed_slug.clone(),
+            name: name.clone(),
+            description: desc.clone(),
+            content: content.clone(),
+            enabled: true,
+            status: SkillStatus::Active,
+            author: SkillAuthor::Dream,
+            source: zenko_core::SkillSource::Global,
+            triggers: triggers.clone(),
+            allowed_tools: Vec::new(),
+            token_estimate: zenko_memory::estimate_tokens(&content),
+            subfiles: Vec::new(),
+            source_dir: None,
+            file_path: None,
+        };
+        if let Some(top_overlap) = zenko_memory::find_overlapping_skills_for(
+            &candidate_doc,
+            &existing_skills,
+            zenko_core::SKILL_OVERLAP_MERGE_SUGGEST_THRESHOLD,
+        )
+        .into_iter()
+        .next()
+        {
+            clusters.push(EvolvedInstinctCluster {
+                domain,
+                proposed_slug,
+                avg_confidence: avg_conf,
+                member_ids,
+                member_facts,
+                triggers,
+                drafted: false,
+                skipped_reason: Some(format!(
+                    "merge_into_existing:{} ({:.0}% semantic overlap)",
+                    top_overlap.slug_b,
+                    top_overlap.similarity * 100.0
+                )),
+            });
+            continue;
+        }
+
         let (status, enabled) = match skills_cfg.require_approval {
             true => (SkillStatus::Draft, false),
             false => (SkillStatus::Active, true),
@@ -396,7 +440,10 @@ pub fn run_instinct_evolution(
                 let has_lint_err = lint_skill(&saved, &existing_skills, None)
                     .into_iter()
                     .any(|f| f.severity == SkillLintSeverity::Error);
-                if has_lint_err {
+                let sec_blocked = zenko_memory::scan_skill_security(&saved, None)
+                    .verdict
+                    .is_blocked();
+                if has_lint_err || sec_blocked {
                     let _ = snaps.delete_skill(&saved.slug);
                     clusters.push(EvolvedInstinctCluster {
                         domain,
@@ -406,7 +453,10 @@ pub fn run_instinct_evolution(
                         member_facts,
                         triggers,
                         drafted: false,
-                        skipped_reason: Some("lint_error".to_string()),
+                        skipped_reason: Some(match sec_blocked {
+                            true => "security_blocked".to_string(),
+                            false => "lint_error".to_string(),
+                        }),
                     });
                 } else {
                     existing_slugs.insert(saved.slug.to_ascii_lowercase());

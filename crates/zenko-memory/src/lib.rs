@@ -9,6 +9,7 @@ pub mod okf;
 pub mod packs;
 pub mod research_dossier;
 pub mod skill_lint;
+pub mod skill_overlap;
 pub mod skill_security;
 pub mod snapshot;
 pub mod sqlite;
@@ -40,6 +41,10 @@ pub use host_probe::{
 };
 pub use packs::{export_capability_pack, import_capability_pack};
 pub use skill_lint::{lint_all_skills, lint_skill};
+pub use skill_overlap::{
+    analyze_skill_catalog_overlap, are_skills_semantically_redundant, detect_intra_skill_redundancy,
+    find_overlapping_skills_for,
+};
 pub use skill_security::scan_skill_security;
 pub use snapshot::{SkillDoc, SnapshotManager, WorkspaceSnapshot, estimate_tokens};
 pub use sqlite::{SqliteDashboardMetrics, SqliteStore};

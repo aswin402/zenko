@@ -627,11 +627,26 @@ pub fn match_relevant_skills<'a>(
     }
 
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.slug.cmp(&b.1.slug)));
-    scored
-        .into_iter()
-        .take(max_results)
-        .map(|(_, sk)| sk)
-        .collect()
+
+    // Autonomous Tier-2 Turn-0 deduplication: suppress lower-ranked skills whose instructions
+    // semantically duplicate an already-selected higher-ranked skill for this turn.
+    let mut selected: Vec<&'a SkillDoc> = Vec::with_capacity(max_results);
+    for (_, sk) in scored {
+        if selected.len() >= max_results {
+            break;
+        }
+        let redundant = selected.iter().any(|prev| {
+            zenko_memory::are_skills_semantically_redundant(
+                sk,
+                prev,
+                zenko_core::SKILL_OVERLAP_TURN0_SUPPRESS_THRESHOLD,
+            )
+        });
+        if !redundant {
+            selected.push(sk);
+        }
+    }
+    selected
 }
 
 #[cfg(test)]
@@ -865,5 +880,57 @@ mod tests {
 
         let unrelated = match_relevant_skills("Hello there!", &skills, 4);
         assert!(unrelated.is_empty());
+    }
+
+    #[test]
+    fn match_relevant_skills_auto_suppresses_semantically_redundant_duplicates() {
+        let make = |slug: &str, triggers: &[&str], body: &str| SkillDoc {
+            slug: slug.into(),
+            name: slug.into(),
+            description: "Production Rust error safety and cargo verification discipline.".into(),
+            content: body.into(),
+            enabled: true,
+            status: SkillStatus::Active,
+            author: zenko_core::SkillAuthor::User,
+            source: zenko_core::SkillSource::Global,
+            triggers: triggers.iter().map(|s| (*s).to_string()).collect(),
+            allowed_tools: Vec::new(),
+            token_estimate: 96,
+            subfiles: Vec::new(),
+            source_dir: None,
+            file_path: None,
+        };
+        let rust_primary = make(
+            "rust-primary",
+            &["rust compile error", "cargo check"],
+            "Never call unwrap or expect in production Rust code. Propagate typed errors with the question mark operator, ok_or_else, or explicit match fallbacks. Borrow slices instead of cloning strings unnecessarily, and run cargo check and cargo test after edits.",
+        );
+        let rust_dup = make(
+            "rust-duplicate",
+            &["rust compile error"],
+            "Do not call unwrap or expect in production Rust code. Propagate typed errors using question mark, ok_or_else, or explicit match fallbacks. Borrow slices instead of cloning strings unnecessarily, and run cargo check and cargo test after edits.",
+        );
+        let sql_distinct = make(
+            "sqlite-wal-tuning",
+            &["rust compile error"],
+            "Configure SQLite WAL journal mode with bounded page cache, busy timeout, and periodic checkpoint truncation to avoid lock contention and runaway WAL growth.",
+        );
+
+        let catalog = [rust_primary, rust_dup, sql_distinct];
+        let hits = match_relevant_skills(
+            "Fix this rust compile error and run cargo check",
+            &catalog,
+            3,
+        );
+        let slugs: Vec<&str> = hits.iter().map(|s| s.slug.as_str()).collect();
+        assert!(slugs.contains(&"rust-primary"), "primary must remain: {slugs:?}");
+        assert!(
+            !slugs.contains(&"rust-duplicate"),
+            "semantic duplicate must be auto-suppressed on Turn-0: {slugs:?}"
+        );
+        assert!(
+            slugs.contains(&"sqlite-wal-tuning"),
+            "distinct matching skill must be preserved: {slugs:?}"
+        );
     }
 }

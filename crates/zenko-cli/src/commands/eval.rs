@@ -74,6 +74,15 @@ pub async fn run_eval(
             sk.loaded_count
         );
     }
+    if let Some(ref ov) = report.skill_overlap {
+        println!(
+            "  Skill Overlap  : {} analyzed · {} overlapping pair(s) · {} intra-redundant section(s) (~{} redundant tok)",
+            ov.skills_analyzed,
+            ov.catalog_overlaps.len(),
+            ov.intra_redundancies.len(),
+            ov.estimated_redundant_tokens
+        );
+    }
     println!(
         "  Workflows      : {} evaluated · pass {:.0}% (recent delta {:+.0}%)",
         report.workflows_evaluated,

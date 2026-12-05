@@ -923,6 +923,12 @@ impl Tool for SkillManageTool {
                         )));
                     }
                     let all_skills = snapshots.list_skills_with_config(&cfg).unwrap_or_default();
+                    let overlap_hits = zenko_memory::find_overlapping_skills_for(
+                        &doc,
+                        &all_skills,
+                        zenko_core::SKILL_OVERLAP_CATALOG_WARN_THRESHOLD,
+                    );
+                    let intra_redundancy = zenko_memory::detect_intra_skill_redundancy(&doc);
                     let lint_findings = zenko_memory::lint_skill(&doc, &all_skills, None);
                     let mut lint_warnings = format_lint_warnings(&lint_findings);
                     for sf in &sec_rep.findings {
@@ -964,6 +970,8 @@ impl Tool for SkillManageTool {
                             "skill_crud": crud,
                             "lint_findings": lint_findings,
                             "security_report": sec_rep,
+                            "overlap_hits": overlap_hits,
+                            "intra_redundancy": intra_redundancy,
                         })),
                     })
                 }
@@ -1007,6 +1015,12 @@ impl Tool for SkillManageTool {
                         )));
                     }
                     let all_skills = snapshots.list_skills_with_config(&cfg).unwrap_or_default();
+                    let overlap_hits = zenko_memory::find_overlapping_skills_for(
+                        &doc,
+                        &all_skills,
+                        zenko_core::SKILL_OVERLAP_CATALOG_WARN_THRESHOLD,
+                    );
+                    let intra_redundancy = zenko_memory::detect_intra_skill_redundancy(&doc);
                     let lint_findings = zenko_memory::lint_skill(&doc, &all_skills, None);
                     let mut lint_warnings = format_lint_warnings(&lint_findings);
                     for sf in &sec_rep.findings {
@@ -1040,6 +1054,8 @@ impl Tool for SkillManageTool {
                             "skill_crud": crud,
                             "lint_findings": lint_findings,
                             "security_report": sec_rep,
+                            "overlap_hits": overlap_hits,
+                            "intra_redundancy": intra_redundancy,
                         })),
                     })
                 }

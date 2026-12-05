@@ -4906,3 +4906,16 @@ pub const MCP_SCHEMA_TEXT_KEYS: &[&str] = &[
     "enum",
     "$comment",
 ];
+
+// ─── Tier-2 Zero-LLM Skill Semantic Overlap & Intra-Skill Redundancy Engine ────
+
+pub const SKILL_OVERLAP_MIN_TOKENS: usize = 12;
+pub const SKILL_OVERLAP_CATALOG_WARN_THRESHOLD: f64 = 0.48;
+pub const SKILL_OVERLAP_TURN0_SUPPRESS_THRESHOLD: f64 = 0.56;
+pub const SKILL_OVERLAP_MERGE_SUGGEST_THRESHOLD: f64 = 0.64;
+pub const SKILL_INTRA_SECTION_MIN_TOKENS: usize = 10;
+pub const SKILL_INTRA_REDUNDANCY_THRESHOLD: f64 = 0.62;
+pub const SKILL_OVERLAP_MAX_REPORT_PAIRS: usize = 24;
+pub const SKILL_OVERLAP_COSINE_WEIGHT: f64 = 0.65;
+pub const SKILL_OVERLAP_SHINGLE_WEIGHT: f64 = 0.25;
+pub const SKILL_OVERLAP_SIMHASH_WEIGHT: f64 = 0.10;

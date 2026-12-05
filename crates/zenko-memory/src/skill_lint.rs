@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use zenko_core::{
     MEMORY_INJECTION_BLOCKED_TAGS, SKILL_LINT_MAX_DESC_CHARS, SKILL_LINT_MAX_FINDINGS_PER_SKILL,
     SKILL_LINT_MAX_TOKENS_WARN, SKILL_LINT_MIN_DESC_CHARS, SKILL_LINT_TRIGGER_JACCARD_THRESHOLD,
-    SKILL_MATCH_IGNORED_TERMS, SkillLintCode, SkillLintFinding, SkillLintSeverity, SkillStatus,
+    SKILL_MATCH_IGNORED_TERMS, SKILL_OVERLAP_CATALOG_WARN_THRESHOLD, SkillLintCode,
+    SkillLintFinding, SkillLintSeverity, SkillOverlapRecommendation, SkillStatus,
     ZPOWERS_META_SKILL_SLUG, resolve_tool_name_alias,
 };
 
@@ -187,6 +188,56 @@ pub fn lint_skill(
                 );
             }
         }
+    }
+
+    // 6. Tier-2 inter-skill semantic overlap detection (catches redundant body guidance even
+    // when `triggers[]` strings are disjoint).
+    for pair in crate::skill_overlap::find_overlapping_skills_for(
+        target,
+        all_skills,
+        SKILL_OVERLAP_CATALOG_WARN_THRESHOLD,
+    )
+    .into_iter()
+    .take(2)
+    {
+        let shared = match pair.shared_terms.is_empty() {
+            true => String::new(),
+            false => format!(" (shared: {})", pair.shared_terms.join(", ")),
+        };
+        let action_hint = match pair.recommendation {
+            SkillOverlapRecommendation::MergeIntoExisting => {
+                format!("prefer patching `{}` instead of maintaining a duplicate", pair.slug_b)
+            }
+            _ => format!("review boundary with `{}` to keep context lean", pair.slug_b),
+        };
+        push_finding(
+            &mut findings,
+            SkillLintSeverity::Warning,
+            SkillLintCode::SemanticOverlap,
+            format!(
+                "Semantically overlaps `{}` ({:.0}% similarity{shared}) — {action_hint}.",
+                pair.slug_b,
+                pair.similarity * 100.0
+            ),
+        );
+    }
+
+    // 7. Tier-2 intra-skill redundant section detection
+    for hit in crate::skill_overlap::detect_intra_skill_redundancy(target)
+        .into_iter()
+        .take(2)
+    {
+        push_finding(
+            &mut findings,
+            SkillLintSeverity::Warning,
+            SkillLintCode::IntraRedundancy,
+            format!(
+                "Sections `{}` and `{}` repeat {:.0}% similar guidance — consolidate to save prompt tokens.",
+                hit.section_a,
+                hit.section_b,
+                hit.similarity * 100.0
+            ),
+        );
     }
 
     findings.sort_by(|a, b| {

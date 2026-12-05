@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.121] - 2026-12-05
+
+Added **Zero-LLM Tier-2 Semantic Overlap & Intra-Skill Redundancy Engine** in 100% native Rust (IDF-weighted unigram/bigram cosine + shingle Jaccard + baseline-calibrated 64-bit SimHash), wired autonomously into Turn-0 skill deduplication, Instinct Evolution merge routing, `skill_lint`, `skill_manage`, and `zenko eval`.
+
+### Added & Hardened
+- **Declarative Overlap Thresholds & Report Types (`crates/zenko-core/src/{constants,types}.rs`):**
+  - Centralized all Tier-2 similarity weights, thresholds (`SKILL_OVERLAP_CATALOG_WARN_THRESHOLD`, `SKILL_OVERLAP_TURN0_SUPPRESS_THRESHOLD`, `SKILL_OVERLAP_MERGE_SUGGEST_THRESHOLD`, `SKILL_INTRA_REDUNDANCY_THRESHOLD`), `SkillLintCode::{SemanticOverlap, IntraRedundancy}`, and `SkillOverlapReport` structs in `zenko-core`.
+- **Pure-Rust Zero-LLM Semantic Overlap & Intra-Skill Redundancy Engine (`crates/zenko-memory/src/skill_overlap.rs`):**
+  - Detects both inter-skill semantic duplication across the active catalog (even when `triggers[]` are disjoint) and near-duplicate sections/paragraphs inside a single skill body in `<3ms` with zero external embedding models and zero regex.
+- **Autonomous Turn-0 Suppression & Instinct Evolution Merge Routing (`crates/zenko-runtime/src/{context_engine,economy/evolve}.rs`):**
+  - `match_relevant_skills` automatically suppresses lower-ranked semantically duplicate skills on Turn-0 so redundant guidance is never co-injected on the same turn.
+  - Instinct Evolution automatically checks semantic overlap against the live catalog before drafting new skills, routing `>= 68%` overlaps to merge/patch existing skills instead of spawning duplicate sprawl, and also gates evolved drafts through `scan_skill_security`.
+- **Unified Linter, `skill_manage` & `zenko eval` Visibility (`crates/zenko-memory/src/skill_lint.rs`, `crates/zenko-tools/src/context_tools.rs`, `crates/zenko-runtime/src/eval.rs`, `crates/zenko-cli/src/commands/eval.rs`):**
+  - Surfaces semantic overlap pairs, intra-skill duplicate sections, and estimated redundant prompt tokens directly in `skill_lint`, `skill_manage` (`create`/`patch`), `SelfImprovementEvalReport`, and `zenko eval`.
+
 ## [0.1.120] - 2026-12-05
 
 Added **Autonomous MCP Tool-Poisoning & Schema Rug-Pull Guard (`TP1–TP4`)** and **Deep Compound Skill Security, Taint-Flow & Least-Privilege Gate (`LP1–LP4`, `SKSEC-001`..`SKSEC-010`)** in 100% native Rust (zero regex, zero hardcoding, zero `/commands`, automatic enforcement across MCP sync, skill ingestion, and Zenko Shield).
