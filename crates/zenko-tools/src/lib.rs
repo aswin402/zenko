@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod arch_graph;
 pub mod arch_map_tool;
+pub mod archify;
 pub mod batch;
 pub mod blocks;
 pub mod brain_tool;

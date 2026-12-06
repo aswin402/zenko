@@ -10181,6 +10181,8 @@ pub enum ArchMapAction {
     Analyze,
     DiffImpact,
     SyncBrain,
+    Validate,
+    Render,
 }
 
 impl ArchMapAction {
@@ -10189,6 +10191,8 @@ impl ArchMapAction {
             "analyze" | "diagnose" | "graph" | "inspect" => Some(Self::Analyze),
             "diff_impact" | "impact" | "blast_radius" | "diff" => Some(Self::DiffImpact),
             "sync_brain" | "sync" | "update_brain" => Some(Self::SyncBrain),
+            "validate" | "check" | "lint" => Some(Self::Validate),
+            "render" | "diagram" | "visualize" | "export" => Some(Self::Render),
             _ => None,
         }
     }
@@ -10198,11 +10202,13 @@ impl ArchMapAction {
             Self::Analyze => "analyze",
             Self::DiffImpact => "diff_impact",
             Self::SyncBrain => "sync_brain",
+            Self::Validate => "validate",
+            Self::Render => "render",
         }
     }
 
     pub fn is_mutating(self) -> bool {
-        matches!(self, Self::SyncBrain)
+        matches!(self, Self::SyncBrain | Self::Render)
     }
 }
 
@@ -10374,4 +10380,321 @@ pub struct ArchDiffImpactReport {
     pub blast_radius_pct: f64,
     pub touching_cycles: Vec<ArchCycleGroup>,
     pub risk_level: String,
+}
+
+// ─── Archify Typed DiagramIr, 4-Gate Validator & HTML/SVG Renderer Types ────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagramKind {
+    #[default]
+    Architecture,
+    Workflow,
+    Sequence,
+    DataFlow,
+    Lifecycle,
+    Erd,
+    Class,
+    Tree,
+    Timeline,
+    Waterfall,
+}
+
+impl DiagramKind {
+    pub const ALL: &'static [Self] = &[
+        Self::Architecture,
+        Self::Workflow,
+        Self::Sequence,
+        Self::DataFlow,
+        Self::Lifecycle,
+        Self::Erd,
+        Self::Class,
+        Self::Tree,
+        Self::Timeline,
+        Self::Waterfall,
+    ];
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "architecture" | "arch" | "system" | "c4" => Some(Self::Architecture),
+            "workflow" | "flowchart" | "flow" | "pipeline" => Some(Self::Workflow),
+            "sequence" | "seq" | "interaction" => Some(Self::Sequence),
+            "data_flow" | "dataflow" | "dfd" => Some(Self::DataFlow),
+            "lifecycle" | "state" | "state_machine" | "fsm" => Some(Self::Lifecycle),
+            "erd" | "schema" | "database" | "entity_relationship" => Some(Self::Erd),
+            "class" | "types" | "traits" | "uml" => Some(Self::Class),
+            "tree" | "hierarchy" | "org" | "taxonomy" => Some(Self::Tree),
+            "timeline" | "roadmap" | "milestones" => Some(Self::Timeline),
+            "waterfall" | "trace" | "flame" | "gantt" => Some(Self::Waterfall),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Architecture => "architecture",
+            Self::Workflow => "workflow",
+            Self::Sequence => "sequence",
+            Self::DataFlow => "data_flow",
+            Self::Lifecycle => "lifecycle",
+            Self::Erd => "erd",
+            Self::Class => "class",
+            Self::Tree => "tree",
+            Self::Timeline => "timeline",
+            Self::Waterfall => "waterfall",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Architecture => "System Architecture",
+            Self::Workflow => "Workflow & Pipeline",
+            Self::Sequence => "Sequence Diagram",
+            Self::DataFlow => "Data Flow",
+            Self::Lifecycle => "State Lifecycle",
+            Self::Erd => "Entity-Relationship (ERD)",
+            Self::Class => "Class & Trait Structure",
+            Self::Tree => "Hierarchy Tree",
+            Self::Timeline => "Timeline & Milestones",
+            Self::Waterfall => "Execution Waterfall",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagramLayoutDirection {
+    #[default]
+    TopDown,
+    LeftRight,
+}
+
+impl DiagramLayoutDirection {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "top_down" | "td" | "tb" | "vertical" => Some(Self::TopDown),
+            "left_right" | "lr" | "horizontal" => Some(Self::LeftRight),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TopDown => "top_down",
+            Self::LeftRight => "left_right",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagramNodeKind {
+    #[default]
+    Module,
+    Service,
+    Database,
+    Queue,
+    Actor,
+    External,
+    Decision,
+    Milestone,
+    Table,
+    Class,
+}
+
+impl DiagramNodeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Module => "module",
+            Self::Service => "service",
+            Self::Database => "database",
+            Self::Queue => "queue",
+            Self::Actor => "actor",
+            Self::External => "external",
+            Self::Decision => "decision",
+            Self::Milestone => "milestone",
+            Self::Table => "table",
+            Self::Class => "class",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagramEdgeKind {
+    #[default]
+    Dependency,
+    DataFlow,
+    Control,
+    Async,
+    SequenceCall,
+    SequenceReturn,
+    Relation,
+}
+
+impl DiagramEdgeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dependency => "dependency",
+            Self::DataFlow => "data_flow",
+            Self::Control => "control",
+            Self::Async => "async",
+            Self::SequenceCall => "sequence_call",
+            Self::SequenceReturn => "sequence_return",
+            Self::Relation => "relation",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagramEvidenceRef {
+    pub file: String,
+    #[serde(default = "default_evidence_line")]
+    pub line: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_commit: Option<String>,
+}
+
+fn default_evidence_line() -> usize {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagramGroup {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub accent: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagramNode {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub kind: DiagramNodeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics_badge: Option<String>,
+    #[serde(default)]
+    pub highlight: bool,
+    #[serde(default)]
+    pub evidence: Vec<DiagramEvidenceRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagramEdge {
+    pub from: String,
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub kind: DiagramEdgeKind,
+    #[serde(default)]
+    pub dashed: bool,
+    #[serde(default)]
+    pub is_cycle: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<DiagramEvidenceRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagramStoryStep {
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub active_nodes: Vec<String>,
+    #[serde(default)]
+    pub active_edges: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagramIr {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub kind: DiagramKind,
+    #[serde(default)]
+    pub direction: DiagramLayoutDirection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_score: Option<u8>,
+    #[serde(default)]
+    pub groups: Vec<DiagramGroup>,
+    pub nodes: Vec<DiagramNode>,
+    #[serde(default)]
+    pub edges: Vec<DiagramEdge>,
+    #[serde(default)]
+    pub story: Vec<DiagramStoryStep>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagramGate {
+    SchemaIntegrity,
+    GeometricLayout,
+    EvidenceGrounding,
+    VisualQuality,
+}
+
+impl DiagramGate {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SchemaIntegrity => "schema_integrity",
+            Self::GeometricLayout => "geometric_layout",
+            Self::EvidenceGrounding => "evidence_grounding",
+            Self::VisualQuality => "visual_quality",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagramValidationIssue {
+    pub gate: DiagramGate,
+    pub severity: ArchIssueSeverity,
+    pub code: String,
+    pub subject: String,
+    pub detail: String,
+    pub repair_hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagramValidationReport {
+    pub passed: bool,
+    pub gate_schema_ok: bool,
+    pub gate_geometry_ok: bool,
+    pub gate_evidence_ok: bool,
+    pub gate_quality_ok: bool,
+    pub node_count: usize,
+    pub edge_count: usize,
+    pub overlap_count: usize,
+    pub edge_through_node_count: usize,
+    pub crossing_count: usize,
+    pub verified_evidence_count: usize,
+    pub missing_evidence_count: usize,
+    #[serde(default)]
+    pub issues: Vec<DiagramValidationIssue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagramRenderResult {
+    pub artifact_path: String,
+    pub hub_uri: String,
+    pub title: String,
+    pub kind: DiagramKind,
+    pub width: f64,
+    pub height: f64,
+    pub bytes_written: usize,
+    pub dry_run: bool,
+    pub validation: DiagramValidationReport,
+    pub mermaid_summary: String,
 }

@@ -3354,6 +3354,93 @@ pub fn find_arch_grammar_by_ext(ext: &str) -> Option<&'static ArchImportGrammar>
         .find(|g| g.extensions.iter().any(|e| e.eq_ignore_ascii_case(trimmed)))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagramLayoutFamily {
+    Sugiyama,
+    Sequence,
+    Timeline,
+    Waterfall,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DiagramKindDescriptor {
+    pub kind: crate::DiagramKind,
+    pub layout_family: DiagramLayoutFamily,
+    pub default_direction: crate::DiagramLayoutDirection,
+    pub description: &'static str,
+}
+
+/// Declarative registry covering all 10 Archify diagram families (zero `if/else` dispatch).
+pub const DIAGRAM_KIND_REGISTRY: &[DiagramKindDescriptor] = &[
+    DiagramKindDescriptor {
+        kind: crate::DiagramKind::Architecture,
+        layout_family: DiagramLayoutFamily::Sugiyama,
+        default_direction: crate::DiagramLayoutDirection::TopDown,
+        description: "Layered subsystem & module topology with coupling metrics and boundaries",
+    },
+    DiagramKindDescriptor {
+        kind: crate::DiagramKind::Workflow,
+        layout_family: DiagramLayoutFamily::Sugiyama,
+        default_direction: crate::DiagramLayoutDirection::LeftRight,
+        description: "Stepwise operational pipeline, control gates, and retry paths",
+    },
+    DiagramKindDescriptor {
+        kind: crate::DiagramKind::Sequence,
+        layout_family: DiagramLayoutFamily::Sequence,
+        default_direction: crate::DiagramLayoutDirection::LeftRight,
+        description: "Ordered actor/service lifelines and request/response message exchanges",
+    },
+    DiagramKindDescriptor {
+        kind: crate::DiagramKind::DataFlow,
+        layout_family: DiagramLayoutFamily::Sugiyama,
+        default_direction: crate::DiagramLayoutDirection::LeftRight,
+        description: "Data ingestion, transformation stages, and persistence sinks",
+    },
+    DiagramKindDescriptor {
+        kind: crate::DiagramKind::Lifecycle,
+        layout_family: DiagramLayoutFamily::Sugiyama,
+        default_direction: crate::DiagramLayoutDirection::LeftRight,
+        description: "Finite state machine transitions, guards, and terminal states",
+    },
+    DiagramKindDescriptor {
+        kind: crate::DiagramKind::Erd,
+        layout_family: DiagramLayoutFamily::Sugiyama,
+        default_direction: crate::DiagramLayoutDirection::LeftRight,
+        description: "Database tables, primary/foreign keys, and cardinality links",
+    },
+    DiagramKindDescriptor {
+        kind: crate::DiagramKind::Class,
+        layout_family: DiagramLayoutFamily::Sugiyama,
+        default_direction: crate::DiagramLayoutDirection::TopDown,
+        description: "Traits, structs, interfaces, and composition relationships",
+    },
+    DiagramKindDescriptor {
+        kind: crate::DiagramKind::Tree,
+        layout_family: DiagramLayoutFamily::Sugiyama,
+        default_direction: crate::DiagramLayoutDirection::TopDown,
+        description: "Hierarchical ownership, filesystem, or taxonomy tree",
+    },
+    DiagramKindDescriptor {
+        kind: crate::DiagramKind::Timeline,
+        layout_family: DiagramLayoutFamily::Timeline,
+        default_direction: crate::DiagramLayoutDirection::LeftRight,
+        description: "Chronological milestone track with alternating detail cards",
+    },
+    DiagramKindDescriptor {
+        kind: crate::DiagramKind::Waterfall,
+        layout_family: DiagramLayoutFamily::Waterfall,
+        default_direction: crate::DiagramLayoutDirection::LeftRight,
+        description: "Stacked execution span waterfall highlighting critical-path latency",
+    },
+];
+
+pub fn find_diagram_kind_descriptor(kind: crate::DiagramKind) -> &'static DiagramKindDescriptor {
+    DIAGRAM_KIND_REGISTRY
+        .iter()
+        .find(|d| d.kind == kind)
+        .unwrap_or(&DIAGRAM_KIND_REGISTRY[0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

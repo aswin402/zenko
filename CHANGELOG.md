@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.132] - 2026-12-06
+
+Completed Zenko's native Rust **Archify-Grade Typed `DiagramIr` Compiler, 4-Gate Geometric & Evidence Pre-Delivery Validator, and Interactive 60/30/10 HTML/SVG Generator** — 100% pure Rust, zero Node.js/Python runtime dependencies, zero hardcoded colors, zero `if/else` ladders, zero regex, and zero `/commands`.
+
+### Added & Refined
+- **Typed `DiagramIr` & 10-Family Declarative Diagram Registry (`crates/zenko-core/src/{constants,registry,types}.rs`):**
+  - Added `HUB_SUBDIR_ARTIFACTS_DIAGRAMS` (`artifacts/diagrams`), geometric clearance/crossing budgets, `DiagramKind` (all 10 Archify families: `Architecture`, `Workflow`, `Sequence`, `DataFlow`, `Lifecycle`, `Erd`, `Class`, `Tree`, `Timeline`, `Waterfall`), `DIAGRAM_KIND_REGISTRY`, `DiagramIr` / `DiagramNode` / `DiagramGroup` / `DiagramEdge` / `DiagramEvidenceRef` / `DiagramStoryStep`, and `DiagramValidationReport` / `DiagramRenderResult`.
+  - Extended `ArchMapAction` with `validate` (read-only Plan Mode permitted) and `render` (`dry_run: true` Plan Mode permitted), and added Tier-1 `ARCH_INTELLIGENCE_ENVIRONMENT_POLICY`.
+- **Deterministic Multi-Family Layout Compiler & 4-Gate Validator (`crates/zenko-tools/src/archify/{mod,layout,validate}.rs`):**
+  - Built deterministic Sugiyama layered layout (DFS cycle breaking, longest-path ranking, 2-pass barycenter crossing reduction, group bounding boxes, and non-piercing outer-lane routing for multi-rank & cycle edges) alongside dedicated Sequence lifeline, alternating Timeline track, and Waterfall span layouts.
+  - Built the **4-Gate Pre-Delivery Validator**: Gate 1 (`SchemaIntegrity`), Gate 2 (`GeometricLayout`: AABB collision check, Liang-Barsky edge-through-node piercing check, and exact segment crossing count), Gate 3 (`EvidenceGrounding`: verifies every cited `file:line` & symbol exists on disk inside the workspace jail to block hallucinated components), and Gate 4 (`VisualQuality`), emitting actionable machine-readable `repair_hint`s.
+  - Added `compile_architecture_ir_from_report` to bridge Phase 2 `arch_graph` scans directly into evidence-grounded `DiagramIr` specs with auto-generated Guided Story walkthroughs.
+- **Standalone 60/30/10 Interactive HTML+SVG Renderer, Tool Actions & Built-In `arch-visualizer` Skill (`crates/zenko-tools/src/archify/render_html.rs`, `crates/zenko-tools/src/arch_map_tool.rs`, `crates/zenko-memory/src/{builtin_skills,snapshot}.rs`, `crates/zenko-runtime/src/policy.rs`):**
+  - Rendered zero-dependency, offline-ready HTML+SVG artifacts strictly inheriting Zenko's `THEME_FAMILIES` 60/30/10 Dark/Light tokens (default Zenko Obsidian Vermilion `#0a0a0b` / `#141417` / `#ea5829`) with zoom/pan/fit, click-to-inspect verified `file:line` evidence drawer, Guided Story step playback, offline SVG/PNG export, atomic jailed writes to `hub:artifacts/diagrams/<slug>.html`, and a compact Mermaid summary fallback.
+  - Wired `validate` & `render` into `arch_map`, injected `ARCH_INTELLIGENCE_ENVIRONMENT_POLICY` into Tier-1 `<environment>`, and added the compiled-in `arch-visualizer` skill (14 built-in skills total).
+
 ## [0.1.131] - 2026-12-06
 
 Built Zenko's native Rust **Multi-Language Dependency Graph & Architecture Diagnosis Engine (`arch_graph` + deferred `arch_map` tool)** — 100% pure Rust, zero regex, zero hardcoding, zero `if/else` ladders, and zero `/commands`.

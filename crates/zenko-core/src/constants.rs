@@ -20,6 +20,7 @@ pub const HUB_SUBDIR_ARTIFACTS_SCRAPES: &str = "artifacts/scrapes";
 pub const HUB_SUBDIR_ARTIFACTS_RESEARCH: &str = "artifacts/research";
 pub const HUB_SUBDIR_ARTIFACTS_TRACES: &str = "artifacts/traces";
 pub const HUB_SUBDIR_ARTIFACTS_FLOWS: &str = "artifacts/flows";
+pub const HUB_SUBDIR_ARTIFACTS_DIAGRAMS: &str = "artifacts/diagrams";
 pub const HUB_SUBDIR_RESEARCH: &str = "research";
 pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_PROJECTS,
@@ -34,6 +35,7 @@ pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_ARTIFACTS_RESEARCH,
     HUB_SUBDIR_ARTIFACTS_TRACES,
     HUB_SUBDIR_ARTIFACTS_FLOWS,
+    HUB_SUBDIR_ARTIFACTS_DIAGRAMS,
     HUB_SUBDIR_RESEARCH,
 ];
 pub const DEFAULT_LOG_LEVEL: &str = "info";
@@ -5052,9 +5054,11 @@ pub const MEMORY_SUPERSEDE_CONTRADICTION_MARKERS: &[&str] = &[
     "moved to",
 ];
 
-// ─── Native Multi-Language Architecture Graph & Diagnosis Constants ──────────
+// ─── Native Multi-Language Architecture Graph & Archify Diagram Constants ────
 
-pub const ARCH_MAP_ACTIONS: &[&str] = &["analyze", "diff_impact", "sync_brain"];
+pub const ARCH_INTELLIGENCE_ENVIRONMENT_POLICY: &str = "arch_intelligence_policy: Use Zenko's native pure-Rust `arch_map` tool organically for codebase architecture understanding, blast-radius audits, and verified interactive visualizations (zero slash commands). (1) Run `arch_map(action=\"analyze\")` on unfamiliar repos or before large refactors to inspect multi-language dependency topology, Tarjan circular dependencies, Robert C. Martin coupling hotspots, and Project Brain drift. (2) Run `arch_map(action=\"diff_impact\")` before shipping risky cross-module edits to quantify transitive upstream blast radius. (3) Run `arch_map(action=\"sync_brain\")` to refresh `brain/architecture.md` and `brain/stack.md` from verified code truth. (4) Whenever explaining system architecture, workflows, sequence flows, data pipelines, lifecycles, ERDs, classes, trees, timelines, or waterfalls, invoke `arch_map(action=\"validate\"|\"render\")` to verify 4 gates (schema, zero-overlap layout geometry, on-disk `file:line` evidence grounding, visual quality) and deliver a standalone interactive 60/30/10 HTML/SVG artifact at `hub:artifacts/diagrams/<slug>.html`.";
+
+pub const ARCH_MAP_ACTIONS: &[&str] = &["analyze", "diff_impact", "sync_brain", "validate", "render"];
 pub const ARCH_GRAPH_DEFAULT_MAX_FILES: usize = 500;
 pub const ARCH_GRAPH_MAX_FILES: usize = 1_500;
 pub const ARCH_GRAPH_MAX_FILE_BYTES: usize = 256 * 1024;
@@ -5063,6 +5067,19 @@ pub const ARCH_HUB_FAN_IN_THRESHOLD: usize = 5;
 pub const ARCH_GOD_MODULE_FAN_OUT_THRESHOLD: usize = 10;
 pub const ARCH_INSTABILITY_HIGH_THRESHOLD: f64 = 0.80;
 pub const ARCH_DIFF_MAX_BLAST_HOPS: usize = 4;
+
+// Archify 4-gate layout & validation thresholds
+pub const DIAGRAM_DEFAULT_NODE_WIDTH: f64 = 216.0;
+pub const DIAGRAM_DEFAULT_NODE_HEIGHT: f64 = 74.0;
+pub const DIAGRAM_MIN_NODE_GAP: f64 = 32.0;
+pub const DIAGRAM_RANK_GAP: f64 = 124.0;
+pub const DIAGRAM_GROUP_PADDING: f64 = 28.0;
+pub const DIAGRAM_GROUP_HEADER_HEIGHT: f64 = 34.0;
+pub const DIAGRAM_CANVAS_MARGIN: f64 = 56.0;
+pub const DIAGRAM_MAX_NODES: usize = 120;
+pub const DIAGRAM_MAX_EDGES: usize = 360;
+pub const DIAGRAM_MAX_ACCEPTABLE_CROSSINGS: usize = 24;
+pub const DIAGRAM_MAX_LABEL_CHARS: usize = 72;
 pub const ARCH_SKIP_DIRS: &[&str] = &[
     ".git",
     "target",

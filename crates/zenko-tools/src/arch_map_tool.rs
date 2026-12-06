@@ -5,15 +5,19 @@ use crate::arch_graph::{
     analyze_workspace_architecture, compute_diff_impact, render_architecture_brain_markdown,
     render_diagnosis_summary, render_stack_brain_markdown,
 };
+use crate::archify::{
+    compile_architecture_ir_from_report, render_diagram_artifact, sanitize_diagram_slug,
+    validate_diagram,
+};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
     ARCH_GRAPH_DEFAULT_MAX_FILES, ARCH_GRAPH_MAX_FILES, ARCH_MAP_ACTIONS, ArchMapAction,
-    BrainRootSlot, BrainScope, Result, RiskLevel, SecretVault, TOOL_ARCH_MAP, Tool,
-    ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec, ZenkoError,
-    is_arch_map_args_mutating,
+    BrainRootSlot, BrainScope, DiagramIr, DiagramKind, DiagramLayoutDirection, Result, RiskLevel,
+    SecretVault, THEME_FAMILIES, TOOL_ARCH_MAP, Tool, ToolConcurrency, ToolContext, ToolExposure,
+    ToolOutput, ToolSet, ToolSpec, ZenkoError, is_arch_map_args_mutating,
 };
 use zenko_memory::brain::update_brain_root_slot_scoped;
 
@@ -76,16 +80,18 @@ impl Tool for ArchMapTool {
     }
 
     fn spec(&self) -> ToolSpec {
+        let diagram_kinds: Vec<&str> = DiagramKind::ALL.iter().map(|k| k.as_str()).collect();
+        let themes: Vec<&str> = THEME_FAMILIES.iter().map(|t| t.id).collect();
         ToolSpec {
             name: TOOL_ARCH_MAP.into(),
-            description: "Native pure-Rust multi-language architecture intelligence (Rust, TypeScript/JS, Python, Go — zero regex): `analyze` builds the live dependency graph, Tarjan SCC circular dependency report, Robert C. Martin coupling/instability hotspots, and Project Brain boundary drift score; `diff_impact` computes transitive upstream blast radius for git changes; `sync_brain` refreshes `brain/architecture.md` and `brain/stack.md` from verified ground truth.".into(),
+            description: "Native pure-Rust multi-language architecture intelligence & Archify diagram compiler (Rust, TypeScript/JS, Python, Go — zero regex, zero Node.js): `analyze` builds live dependency graph, Tarjan SCC circular dependencies, Robert C. Martin coupling hotspots & boundary drift; `diff_impact` computes git-diff transitive blast radius; `sync_brain` grounds `brain/architecture.md` & `brain/stack.md`; `validate` checks any `DiagramIr` (or auto-compiled codebase IR) against all 4 Archify gates (schema, zero-overlap geometry, on-disk `file:line` evidence, visual quality) with repair hints; `render` delivers a standalone interactive 60/30/10 HTML/SVG diagram to `hub:artifacts/diagrams/<slug>.html` plus a Mermaid summary.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": ARCH_MAP_ACTIONS,
-                        "description": "Operation: `analyze` (dependency graph & diagnosis), `diff_impact` (git blast radius), or `sync_brain` (ground `brain/architecture.md` & `brain/stack.md`)"
+                        "description": "Operation: `analyze`, `diff_impact`, `sync_brain`, `validate`, or `render`"
                     },
                     "scope": {
                         "type": "string",
@@ -103,9 +109,45 @@ impl Tool for ArchMapTool {
                         "type": "boolean",
                         "description": "When true on `analyze`, includes sample cross-subsystem import edges with file:line citations"
                     },
+                    "granularity": {
+                        "type": "string",
+                        "enum": ["subsystem", "module"],
+                        "description": "Auto-compiled IR granularity for `validate`/`render` when `diagram_ir` is omitted (default `subsystem`)"
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional diagram title override when auto-compiling from the codebase"
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": diagram_kinds,
+                        "description": "Diagram family override (`architecture`, `workflow`, `sequence`, `data_flow`, `lifecycle`, `erd`, `class`, `tree`, `timeline`, `waterfall`)"
+                    },
+                    "direction": {
+                        "type": "string",
+                        "enum": ["top_down", "left_right"],
+                        "description": "Layout direction for layered diagrams (`top_down` default or `left_right`)"
+                    },
+                    "slug": {
+                        "type": "string",
+                        "description": "Artifact filename slug for `render` (writes `hub:artifacts/diagrams/<slug>.html`)"
+                    },
+                    "theme": {
+                        "type": "string",
+                        "enum": themes,
+                        "description": "Optional Zenko 60/30/10 theme family ID (default `zenko_vermilion`)"
+                    },
+                    "diagram_ir": {
+                        "type": "object",
+                        "description": "Optional custom typed `DiagramIr` JSON (`{title, kind, direction, groups, nodes, edges, story}`) with verified `file:line` evidence refs. Omit to auto-compile directly from the live workspace dependency graph."
+                    },
+                    "strict_evidence": {
+                        "type": "boolean",
+                        "description": "When true on `validate`/`render`, warns on nodes missing `file:line` evidence citations (default true for auto-compiled diagrams)"
+                    },
                     "dry_run": {
                         "type": "boolean",
-                        "description": "When true on `sync_brain`, previews rendered `architecture.md` and `stack.md` without writing to disk"
+                        "description": "When true on `sync_brain` or `render`, previews output without writing to disk"
                     }
                 },
                 "required": ["action"]
@@ -261,6 +303,162 @@ impl Tool for ArchMapTool {
                     })),
                 })
             }
+            ArchMapAction::Validate | ArchMapAction::Render => {
+                let is_render = action == ArchMapAction::Render;
+                let dry_run = args
+                    .get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let granularity = args
+                    .get("granularity")
+                    .and_then(Value::as_str)
+                    .unwrap_or("subsystem")
+                    .to_string();
+                let title_opt = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let kind_override = args
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .and_then(DiagramKind::parse);
+                let direction_opt = args
+                    .get("direction")
+                    .and_then(Value::as_str)
+                    .and_then(DiagramLayoutDirection::parse);
+                let custom_ir_val = args.get("diagram_ir").cloned();
+                let strict_evidence = args
+                    .get("strict_evidence")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(custom_ir_val.is_none());
+                let slug_opt = args
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let theme_opt = args
+                    .get("theme")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let ws = ctx.workspace_dir.clone();
+                let hub = ctx.hub_dir.clone();
+
+                let ir: DiagramIr = match custom_ir_val {
+                    Some(raw_ir) => {
+                        let mut parsed: DiagramIr = serde_json::from_value(raw_ir).map_err(|e| {
+                            ZenkoError::Tool(format!("invalid `diagram_ir` payload: {e}"))
+                        })?;
+                        if let Some(k) = kind_override {
+                            parsed.kind = k;
+                        }
+                        if let Some(d) = direction_opt {
+                            parsed.direction = d;
+                        }
+                        parsed
+                    }
+                    None => {
+                        let ws_scan = ws.clone();
+                        let scope_scan = scope.clone();
+                        let diag = tokio::task::spawn_blocking(move || {
+                            analyze_workspace_architecture(&ws_scan, scope_scan.as_deref(), max_files)
+                        })
+                        .await
+                        .map_err(|e| {
+                            ZenkoError::Tool(format!("arch_map auto-compile failed: {e}"))
+                        })??;
+                        let mut compiled = compile_architecture_ir_from_report(
+                            &diag,
+                            &granularity,
+                            title_opt.as_deref(),
+                            direction_opt.unwrap_or(DiagramLayoutDirection::TopDown),
+                        );
+                        if let Some(k) = kind_override {
+                            compiled.kind = k;
+                        }
+                        compiled
+                    }
+                };
+
+                if !is_render {
+                    let ws_val = ws.clone();
+                    let (layout, val_rep) = tokio::task::spawn_blocking(move || {
+                        validate_diagram(&ws_val, &ir, strict_evidence)
+                    })
+                    .await
+                    .map_err(|e| ZenkoError::Tool(format!("arch_map validate failed: {e}")))?;
+                    let status = match val_rep.passed {
+                        true => "PASSED (4/4 gates)",
+                        false => "FAILED",
+                    };
+                    let mut out = format!(
+                        "# Archify 4-Gate Validation — {status}\nCanvas: {:.0}x{:.0} | Nodes: {} | Edges: {} | Overlaps: {} | Edge-through-node: {} | Crossings: {} | Evidence: {} verified / {} missing\n",
+                        layout.width,
+                        layout.height,
+                        val_rep.node_count,
+                        val_rep.edge_count,
+                        val_rep.overlap_count,
+                        val_rep.edge_through_node_count,
+                        val_rep.crossing_count,
+                        val_rep.verified_evidence_count,
+                        val_rep.missing_evidence_count,
+                    );
+                    for issue in val_rep.issues.iter().take(12) {
+                        out.push_str(&format!(
+                            "- [{}|{}] **{}**: {} → *Hint:* {}\n",
+                            issue.gate.as_str(),
+                            issue.severity.as_str(),
+                            issue.subject,
+                            issue.detail,
+                            issue.repair_hint
+                        ));
+                    }
+                    return Ok(ToolOutput {
+                        content: out,
+                        is_error: !val_rep.passed,
+                        diff: None,
+                        metadata: serde_json::to_value(&val_rep).ok(),
+                    });
+                }
+
+                let slug = slug_opt
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| sanitize_diagram_slug(&ir.title));
+                let res = tokio::task::spawn_blocking(move || {
+                    render_diagram_artifact(
+                        &ws,
+                        &hub,
+                        &ir,
+                        &slug,
+                        theme_opt.as_deref(),
+                        strict_evidence,
+                        dry_run,
+                    )
+                })
+                .await
+                .map_err(|e| ZenkoError::Tool(format!("arch_map render task failed: {e}")))??;
+                let verb = match res.dry_run {
+                    true => "Dry-run compiled",
+                    false => "Rendered interactive 60/30/10 diagram",
+                };
+                Ok(ToolOutput {
+                    content: format!(
+                        "{verb} `{}` [{}] ({:.0}x{:.0}px, {} bytes) -> `{}`\nGates: 4/4 passed · {} nodes · {} edges · {} crossings · {} verified evidence refs\n\n{}",
+                        res.title,
+                        res.kind.label(),
+                        res.width,
+                        res.height,
+                        res.bytes_written,
+                        res.hub_uri,
+                        res.validation.node_count,
+                        res.validation.edge_count,
+                        res.validation.crossing_count,
+                        res.validation.verified_evidence_count,
+                        res.mermaid_summary,
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&res).ok(),
+                })
+            }
         }
     }
 }
@@ -294,10 +492,15 @@ mod tests {
 
         assert!(!is_arch_map_args_mutating(&json!({"action": "analyze"})));
         assert!(!is_arch_map_args_mutating(&json!({"action": "diff_impact"})));
+        assert!(!is_arch_map_args_mutating(&json!({"action": "validate"})));
         assert!(!is_arch_map_args_mutating(
             &json!({"action": "sync_brain", "dry_run": true})
         ));
+        assert!(!is_arch_map_args_mutating(
+            &json!({"action": "render", "dry_run": true})
+        ));
         assert!(is_arch_map_args_mutating(&json!({"action": "sync_brain"})));
+        assert!(is_arch_map_args_mutating(&json!({"action": "render"})));
 
         let ctx = ToolContext {
             session_id: "sess_arch".into(),
@@ -342,6 +545,29 @@ mod tests {
                 .expect("stack.md")
                 .contains("rust")
         );
+
+        let val_out = tool
+            .execute(
+                &ctx,
+                json!({"action": "validate", "granularity": "module"}),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("validate");
+        assert!(!val_out.is_error);
+        assert!(val_out.content.contains("PASSED (4/4 gates)"));
+
+        let render_out = tool
+            .execute(
+                &ctx,
+                json!({"action": "render", "slug": "sample-arch", "granularity": "module"}),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("render");
+        assert!(!render_out.is_error);
+        assert!(render_out.content.contains("hub:artifacts/diagrams/sample-arch.html"));
+        assert!(hub.join("artifacts/diagrams/sample-arch.html").is_file());
 
         let _ = std::fs::remove_dir_all(root);
     }

@@ -508,6 +508,43 @@ Manage long-horizon context like a structured filesystem instead of dumping raw 
    - After major milestones or before long context switches, run `memory_tool(action="session_commit", notes=[...])` to archive the turn window under `zenko://sessions/<id>/archives/<n>` and extract durable typed memories automatically.
 "#,
     },
+    BuiltinSkillSpec {
+        slug: "arch-visualizer",
+        name: "Architecture Analyzer & Interactive Diagram Studio (`arch_map`)",
+        description: "Audit multi-language codebase dependency topology, Tarjan circular dependencies, coupling hotspots, and git blast radius via `arch_map`, and compile 4-gate verified interactive 60/30/10 HTML/SVG diagrams across all 10 Archify diagram families.",
+        triggers: &[
+            "architecture diagram",
+            "draw diagram",
+            "visualize codebase",
+            "dependency graph",
+            "circular dependency",
+            "blast radius",
+            "sequence diagram",
+            "erd",
+            "data flow diagram",
+            "archify",
+        ],
+        allowed_tools: &["arch_map", "read_file", "glob_find", "code_search", "project_brain"],
+        content: r#"# Architecture Analyzer & Interactive Diagram Studio (`arch_map`)
+
+Never draw architecture diagrams from memory or ship unverified visual artifacts. Ground every component, edge, and metric in real workspace files and pass all 4 Archify pre-delivery gates.
+
+## Four-Stage Grounded Architecture Loop
+1. **Diagnose Live Topology (`arch_map(action="analyze")`):**
+   - Scan the workspace (or a focused `scope`) to obtain exact subsystem counts, Tarjan SCC circular dependencies, Robert C. Martin coupling/instability hotspots (`fan_in`, `fan_out`, `I`), and Project Brain drift.
+   - For PR or refactor risk checks, run `arch_map(action="diff_impact", base_ref="HEAD")` to inspect direct dependents and transitive blast radius before editing.
+2. **Choose the Right Diagram Family (`kind`):**
+   - Pick from all 10 native families: `architecture`, `workflow`, `sequence`, `data_flow`, `lifecycle`, `erd`, `class`, `tree`, `timeline`, or `waterfall`.
+   - For live codebase architecture, omit `diagram_ir` so `arch_map` auto-compiles directly from verified graph edges (`granularity="subsystem"` or `"module"`).
+   - For custom explanations (e.g., request sequence, state lifecycle, ERD), pass a concise `diagram_ir` with verified `evidence: [{file, line, symbol}]` and 2–4 `story` walkthrough steps.
+3. **Pass All 4 Pre-Delivery Gates (`arch_map(action="validate")`):**
+   - Gate 1 (Schema Integrity), Gate 2 (Zero-Overlap Geometric Layout & Crossings), Gate 3 (On-Disk `file:line` Evidence Grounding — blocks ghost files), Gate 4 (Visual Quality).
+   - Fix every returned `repair_hint` before rendering.
+4. **Deliver Standalone 60/30/10 Interactive HTML+SVG (`arch_map(action="render")`):**
+   - Writes an offline interactive artifact (zoom/pan, click-to-inspect source citations, Dark/Light 60/30/10 toggle, guided story playback, SVG/PNG export) to `hub:artifacts/diagrams/<slug>.html` plus a compact Mermaid summary.
+   - Keep Project Brain aligned via `arch_map(action="sync_brain")`.
+"#,
+    },
 ];
 
 fn spec_to_doc(spec: &BuiltinSkillSpec) -> SkillDoc {
@@ -550,7 +587,7 @@ mod tests {
     #[test]
     fn builtin_skills_have_unique_slugs_and_non_empty_specs() {
         let skills = builtin_skills();
-        assert_eq!(skills.len(), 13);
+        assert_eq!(skills.len(), 14);
         let mut slugs = std::collections::HashSet::new();
         for s in &skills {
             assert!(slugs.insert(s.slug.as_str()), "duplicate builtin slug {}", s.slug);
@@ -574,6 +611,7 @@ mod tests {
             "skill-architect",
             "skill-optimizer",
             "context-navigator",
+            "arch-visualizer",
         ] {
             assert!(slugs.contains(required), "missing builtin skill {required}");
         }
