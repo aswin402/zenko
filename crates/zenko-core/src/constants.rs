@@ -44,8 +44,12 @@ pub const DEFAULT_WEBUI_BIND: &str = "127.0.0.1";
 pub const DEFAULT_WEBUI_PORT: u16 = 7878;
 pub const SESSION_CHANNEL_WEBUI: &str = "webui";
 pub const SESSION_CHANNEL_EPHEMERAL: &str = "ephemeral";
-pub const DEFAULT_SESSION_TITLE: &str = "New Session";
+pub const DEFAULT_SESSION_TITLE: &str = "New Chat";
+pub const LEGACY_DEFAULT_SESSION_TITLE: &str = "New Session";
 pub const DEFAULT_EPHEMERAL_SESSION_TITLE: &str = "Temporary Chat";
+pub const CHAT_PROJECT_MAX_NAME_CHARS: usize = 64;
+pub const CHAT_PROJECT_MAX_DESC_CHARS: usize = 240;
+pub const CHAT_PROJECT_DEFAULT_ICON: &str = "folder";
 
 pub const DEFAULT_THEME_PRESET: &str = "zenko_vermilion";
 pub const DEFAULT_THEME_DARK_MODE: &str = "dark";

@@ -157,6 +157,27 @@ export interface StudioPreviewContext {
   onTestToast?: (msg: string, kind?: 'info' | 'success' | 'error') => void
 }
 
+const PREVIEW_PROJECTS = [
+  {
+    id: 'proj-core',
+    name: 'Rust Core',
+    icon: 'code',
+    description: 'Workspace crates & runtime',
+    sort_order: 0,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  },
+  {
+    id: 'proj-research',
+    name: 'Research',
+    icon: 'flask',
+    description: 'Benchmarks & notes',
+    sort_order: 1,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  },
+]
+
 const PREVIEW_SESSIONS: Session[] = [
   {
     id: 'preview-1',
@@ -164,6 +185,7 @@ const PREVIEW_SESSIONS: Session[] = [
     channel: 'webui',
     permission_mode: 'balanced',
     status: 'idle',
+    pinned: true,
     total_tokens: 4200,
     total_cost_usd: 0.002,
     created_at: new Date().toISOString(),
@@ -175,6 +197,7 @@ const PREVIEW_SESSIONS: Session[] = [
     channel: 'telegram',
     permission_mode: 'balanced',
     status: 'idle',
+    project_id: 'proj-core',
     total_tokens: 1800,
     total_cost_usd: 0,
     created_at: new Date().toISOString(),
@@ -2215,6 +2238,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         open={true}
         onToggle={() => {}}
         sessions={PREVIEW_SESSIONS}
+        projects={PREVIEW_PROJECTS}
         activeSessionId="preview-1"
         activeView="chat"
         ui={ui}
@@ -2235,8 +2259,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           ui={ui}
           onToggleMode={toggleMode}
           onOpenQuickCustomizer={() => {}}
-          streamingEnabled={true}
-          onToggleStreaming={() => ctx.onTestToast?.('Toggled Streaming in preview', 'info')}
+          onOpenQuickSearch={() => ctx.onTestToast?.('Opens Global Fuzzy Search (⌘K)', 'info')}
           permissionMode="autonomous"
           onChangePermission={(p) => ctx.onTestToast?.(`Policy preview: ${p}`, 'info')}
           zmodes={ctx.zmodes}
@@ -2250,7 +2273,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
             Interactive Dock Preview
           </span>
           <span className="text-[11.5px] leading-relaxed text-[var(--muted)]">
-            Click icons, test Dark/Light toggle, or enable optional Streaming, Policy, and ZMode controls below.
+            Click Quick Search (⌘K), switch views, test Dark/Light toggle, or enable optional Policy and ZMode controls below.
           </span>
         </div>
       </div>

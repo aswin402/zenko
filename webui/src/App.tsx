@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { EyeOff, Search, X } from 'lucide-react'
+import { EyeOff, X } from 'lucide-react'
 import { api, applyUiCustomization, normalizeUiCustomization } from '@/lib/api'
 import { SPRING_PANEL } from '@/lib/ease'
 import { appendBoundedTerminal } from '@/lib/terminal'
@@ -10,6 +10,7 @@ import type {
   BackgroundJob,
   BootstrapResponse,
   AskUserResolution,
+  ChatProject,
   ClarificationRecord,
   DaemonTelemetry,
   HubCategoryMeta,
@@ -53,15 +54,6 @@ import {
   Alert as EaseAlert,
   AlertDescription as EaseAlertDescription,
 } from '@/components/easeui/alert'
-import {
-  CommandEmpty as EaseCommandEmpty,
-  CommandGroup as EaseCommandGroup,
-  CommandInput as EaseCommandInput,
-  CommandItem as EaseCommandItem,
-  CommandList as EaseCommandList,
-  CommandPalette as EaseCommandPalette,
-  CommandSeparator as EaseCommandSeparator,
-} from '@/components/easeui/command-palette'
 import { Toaster as EaseToaster, toast as easeToast } from '@/components/easeui/toast'
 import {
   Alert,
@@ -75,9 +67,9 @@ import {
   CenterMorphModalContent,
 } from '@/components/motion/center-morph-modal'
 import { ThemeToggle } from '@/components/motion/theme-toggle'
-import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { FloatingActivityMonitor } from '@/components/ui/FloatingActivityMonitor'
+import { GlobalQuickSearch } from '@/components/ui/GlobalQuickSearch'
 import { ThemeSelector } from '@/components/ui/ThemeSelector'
 import { ZenkoTooltipProvider } from '@/components/ui/Tooltip'
 import { Sidebar } from '@/components/chat/Sidebar'
@@ -125,16 +117,6 @@ const TOAST_POSITION_STACK_CLASS: Record<
   bottom_left: 'bottom-5 left-5 items-start',
 }
 
-const COMMAND_PALETTE_VIEWS: ReadonlyArray<[ActiveView, string]> = [
-  ['chat', 'Chat Workbench'],
-  ['gateways', 'Telegram & Gateways'],
-  ['memory', 'Memory & Prompt Snapshots'],
-  ['automation', 'Cron, Heartbeats & Policy'],
-  ['telemetry', 'Dashboard'],
-  ['appearance', 'Customization'],
-  ['setup', 'Settings & Providers Setup'],
-]
-
 export default function App() {
   const [authorized, setAuthorized] = useState(true)
   const [loaded, setLoaded] = useState(false)
@@ -146,7 +128,7 @@ export default function App() {
   const [quickCustomizerOpen, setQuickCustomizerOpen] = useState(false)
   const [cmdKOpen, setCmdKOpen] = useState(false)
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
-  const [cmdQuery, setCmdQuery] = useState('')
+  const [settingsJumpPageId, setSettingsJumpPageId] = useState<string | null>(null)
   const [studioJumpTarget, setStudioJumpTarget] = useState<{
     categoryId: string
     subId: string
@@ -155,6 +137,8 @@ export default function App() {
   const [config, setConfig] = useState<any>(null)
   const [telemetry, setTelemetry] = useState<DaemonTelemetry | undefined>()
   const [sessions, setSessions] = useState<Session[]>([])
+  const [projects, setProjects] = useState<ChatProject[]>([])
+  const [projectIcons, setProjectIcons] = useState<StudioOption[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [isTemporaryChat, setIsTemporaryChat] = useState(false)
   const [temporarySession, setTemporarySession] = useState<Session | null>(null)
@@ -330,6 +314,8 @@ export default function App() {
       setConfig(data.config)
       setTelemetry(data.telemetry)
       setSessions(data.sessions || [])
+      setProjects(data.projects || [])
+      setProjectIcons(data.project_icons || [])
       setProviders(data.providers || [])
       setConciseModes(data.concise_modes || [])
       setZModes(data.zmodes || [])
@@ -1041,31 +1027,170 @@ export default function App() {
 
   const handleToggleStreaming = useCallback(async () => {
     try {
-      let targetSid = activeSessionId || sessions[0]?.id || null
-      if (!targetSid) {
+      const next = !streamingEnabled
+      const res = await api<{ ok: boolean; config?: any }>('/api/setup/streaming', {
+        method: 'PATCH',
+        body: JSON.stringify({ enable_streaming: next }),
+      })
+      if (res.config) setConfig(res.config)
+      toast(`Live response streaming ${next ? 'ON' : 'OFF'}`, 'info')
+    } catch (e: any) {
+      toast(e?.message || 'Failed to toggle streaming', 'error')
+    }
+  }, [streamingEnabled, toast])
+
+  const patchChatOrganization = useCallback(
+    async (
+      id: string,
+      patch: {
+        title?: string
+        project_id?: string
+        clear_project?: boolean
+        pinned?: boolean
+        locked?: boolean
+        archived?: boolean
+      },
+      successMsg?: string,
+    ) => {
+      try {
+        const res = await api<{ ok: boolean; session?: Session }>(
+          `/api/sessions/${encodeURIComponent(id)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify(patch),
+          },
+        )
+        if (res.session) {
+          const updated = res.session
+          setSessions((prev) => prev.map((s) => (s.id === id ? updated : s)))
+        }
+        if (successMsg) toast(successMsg, 'info')
+      } catch (e: any) {
+        toast(e?.message || 'Failed to update chat', 'error')
+      }
+    },
+    [toast],
+  )
+
+  const handleShareChat = useCallback(
+    async (id: string, title: string) => {
+      try {
+        const res = await fetch(
+          `/api/sessions/${encodeURIComponent(id)}/export?format=markdown`,
+          { credentials: 'same-origin' },
+        )
+        if (!res.ok) throw new Error('Unable to export chat')
+        const markdown = await res.text()
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(markdown)
+          toast(`Copied "${title}" as Markdown`, 'success')
+        } else {
+          const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
+          const url = URL.createObjectURL(blob)
+          const a = document.createElement('a')
+          a.href = url
+          a.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'chat'}.md`
+          a.click()
+          URL.revokeObjectURL(url)
+          toast(`Exported "${title}" as Markdown`, 'success')
+        }
+      } catch (e: any) {
+        toast(e?.message || 'Failed to share chat', 'error')
+      }
+    },
+    [toast],
+  )
+
+  const handleCreateProject = useCallback(
+    async (name: string, icon: string): Promise<ChatProject | null> => {
+      try {
+        const created = await api<ChatProject>('/api/projects', {
+          method: 'POST',
+          body: JSON.stringify({ name, icon }),
+        })
+        setProjects((prev) => [...prev, created])
+        toast(`Created project "${created.name}"`, 'success')
+        return created
+      } catch (e: any) {
+        toast(e?.message || 'Failed to create project', 'error')
+        return null
+      }
+    },
+    [toast],
+  )
+
+  const handleUpdateProject = useCallback(
+    async (id: string, patch: { name?: string; icon?: string }) => {
+      try {
+        const updated = await api<ChatProject>(`/api/projects/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        })
+        setProjects((prev) => prev.map((p) => (p.id === id ? updated : p)))
+        toast(`Updated project "${updated.name}"`, 'info')
+      } catch (e: any) {
+        toast(e?.message || 'Failed to update project', 'error')
+      }
+    },
+    [toast],
+  )
+
+  const handleDeleteProject = useCallback(
+    async (id: string) => {
+      try {
+        await api(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' })
+        setProjects((prev) => prev.filter((p) => p.id !== id))
+        setSessions((prev) =>
+          prev.map((s) => (s.project_id === id ? { ...s, project_id: null } : s)),
+        )
+        toast('Project removed (chats kept in Chats)', 'info')
+      } catch (e: any) {
+        toast(e?.message || 'Failed to delete project', 'error')
+      }
+    },
+    [toast],
+  )
+
+  const handleNewChatInProject = useCallback(
+    async (projectId: string) => {
+      try {
+        if (isTemporaryChat) {
+          void cleanupEphemeralIfAny()
+          setIsTemporaryChat(false)
+        }
         const created = await api<Session>('/api/sessions', {
           method: 'POST',
-          body: JSON.stringify({ title: 'New Session' }),
+          body: JSON.stringify({
+            title: 'New Chat',
+            project_id: projectId,
+            ...(activeModel ? { model_override: activeModel } : {}),
+          }),
         })
         setSessions((prev) => [created, ...prev])
         activeSidRef.current = created.id
         setActiveSessionId(created.id)
-        targetSid = created.id
+        setEvents([])
+        setSiblings({})
+        setPendingApprovals([])
+        setPendingClarifications([])
+        setQueuedPrompts([])
+        setSessionTasks([])
+        setSessionCheckpoints([])
+        setLiveThinking('')
+        setLiveText('')
+        setLiveTools([])
+        setLiveTimeline([])
+        setLiveOrchestrator(null)
+        setIsRunning(false)
+        setTurnStartedAt(null)
+        setBranchParent(undefined)
+        setActiveView('chat')
+      } catch (e: any) {
+        toast(e?.message || 'Failed to create chat in project', 'error')
       }
-      const next = !streamingEnabled
-      const res = await api<{ ok: boolean; config?: any }>(
-        `/api/sessions/${encodeURIComponent(targetSid)}`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({ enable_streaming: next }),
-        },
-      )
-      if (res.config) setConfig(res.config)
-      toast(`Streaming ${next ? 'ON' : 'OFF'}`, 'info')
-    } catch (e: any) {
-      toast(e?.message || 'Failed to toggle streaming', 'error')
-    }
-  }, [activeSessionId, sessions, streamingEnabled, toast])
+    },
+    [isTemporaryChat, cleanupEphemeralIfAny, activeModel, toast],
+  )
 
   const sendMessage = async (overrideText?: string, overrideParentId?: string | null) => {
     const text = (overrideText ?? composerText).trim()
@@ -1081,7 +1206,7 @@ export default function App() {
         const created = await api<Session>('/api/sessions', {
           method: 'POST',
           body: JSON.stringify({
-            title: isTemporaryChat ? 'Temporary Chat' : 'New Session',
+            title: isTemporaryChat ? 'Temporary Chat' : 'New Chat',
             ephemeral: isTemporaryChat,
             ...(draftPolicy ? { permission_mode: draftPolicy } : {}),
             ...(activeModel ? { model_override: activeModel } : {}),
@@ -1158,7 +1283,7 @@ export default function App() {
       if (!sid) {
         const created = await api<Session>('/api/sessions', {
           method: 'POST',
-          body: JSON.stringify({ title: 'New Session' }),
+          body: JSON.stringify({ title: 'New Chat' }),
         })
         setSessions((prev) => [created, ...prev])
         activeSidRef.current = created.id
@@ -1296,6 +1421,8 @@ export default function App() {
           open={sidebarOpen}
           onToggle={() => setSidebarOpen((o) => !o)}
           sessions={sessions}
+          projects={projects}
+          projectIcons={projectIcons}
           activeSessionId={activeSessionId}
           activeView={activeView}
           ui={ui}
@@ -1354,10 +1481,42 @@ export default function App() {
             setBranchParent(undefined)
             setActiveView('chat')
           }}
+          onNewChatInProject={(projectId) => void handleNewChatInProject(projectId)}
           onClearActiveSession={() => {
             if (!activeSessionId) return
+            if (activeSession?.locked) {
+              toast('Chat is locked — unlock it before clearing', 'info')
+              return
+            }
             setClearConfirmOpen(true)
           }}
+          onPinChat={(id, pinned) =>
+            void patchChatOrganization(id, { pinned }, pinned ? 'Chat pinned' : 'Chat unpinned')
+          }
+          onRenameChat={(id, title) =>
+            void patchChatOrganization(id, { title }, 'Chat renamed')
+          }
+          onShareChat={(id, title) => void handleShareChat(id, title)}
+          onLockChat={(id, locked) =>
+            void patchChatOrganization(id, { locked }, locked ? 'Chat locked' : 'Chat unlocked')
+          }
+          onMoveChatToProject={(id, projectId) =>
+            void patchChatOrganization(
+              id,
+              projectId ? { project_id: projectId } : { clear_project: true },
+              projectId ? 'Moved chat to project' : 'Removed chat from project',
+            )
+          }
+          onArchiveChat={(id, archived) =>
+            void patchChatOrganization(
+              id,
+              { archived },
+              archived ? 'Chat archived' : 'Chat restored from archive',
+            )
+          }
+          onCreateProject={handleCreateProject}
+          onUpdateProject={(id, patch) => void handleUpdateProject(id, patch)}
+          onDeleteProject={(id) => void handleDeleteProject(id)}
           onDeleteSession={async (id) => {
             try {
               await api(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })
@@ -1371,10 +1530,13 @@ export default function App() {
                 else setEvents([])
               }
             } catch (e: any) {
-              toast(e?.message || 'Failed to delete session', 'error')
+              toast(e?.message || 'Failed to delete chat', 'error')
             }
           }}
-          onOpenSettings={() => setActiveView('setup')}
+          onOpenSettings={() => {
+            setSettingsJumpPageId(null)
+            setActiveView('setup')
+          }}
         />
       )}
 
@@ -1651,7 +1813,7 @@ export default function App() {
                   if (!sid) {
                     const created = await api<Session>('/api/sessions', {
                       method: 'POST',
-                      body: JSON.stringify({ title: 'New Session' }),
+                      body: JSON.stringify({ title: 'New Chat' }),
                     })
                     setSessions((prev) => [created, ...prev])
                     activeSidRef.current = created.id
@@ -1948,6 +2110,7 @@ export default function App() {
             onRefreshBootstrap={() => {
               bootstrap()
             }}
+            initialPageId={settingsJumpPageId}
             tabsVariant={ui.surface.tabs_variant || 'pill'}
             smoothScroll={ui.motion.smooth_scroll !== false}
             toast={toast}
@@ -1966,6 +2129,7 @@ export default function App() {
             selectPreset(ui.preset_id || 'zenko_vermilion', ui.mode === 'light' ? 'dark' : 'light')
           }
           onOpenQuickCustomizer={() => setQuickCustomizerOpen((o) => !o)}
+          onOpenQuickSearch={() => setCmdKOpen(true)}
           monitorOpen={monitorOpen}
           activeBgCount={activeBgCount}
           onToggleMonitor={() => setMonitorOpen((o) => !o)}
@@ -2155,156 +2319,59 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Cmd+K Command Palette — EaseUI CommandPalette | BeUI CenterMorphModal | Classic Scale */}
-      {ui.surface.command_palette_style === 'easeui_palette' ? (
-        <EaseCommandPalette
-          open={cmdKOpen}
-          onOpenChange={setCmdKOpen}
-          label="Zenko Command Palette"
-        >
-          <EaseCommandInput placeholder="Jump to view or run action..." />
-          <EaseCommandList>
-            <EaseCommandEmpty>No matching commands.</EaseCommandEmpty>
-            <EaseCommandGroup heading="Views">
-              {COMMAND_PALETTE_VIEWS.map(([view, label]) => (
-                <EaseCommandItem
-                  key={view}
-                  value={label}
-                  keywords={[view]}
-                  onSelect={() => setActiveView(view)}
-                >
-                  <span className="flex-1">{label}</span>
-                  <span className="font-mono text-[11px] text-[var(--muted)]">{view}</span>
-                </EaseCommandItem>
-              ))}
-            </EaseCommandGroup>
-            <EaseCommandSeparator />
-            <EaseCommandGroup heading="Quick Actions">
-              <EaseCommandItem
-                value="Toggle Dark / Light Mode"
-                keywords={['theme', 'dark', 'light']}
-                onSelect={() =>
-                  selectPreset(
-                    ui.preset_id || 'zenko_vermilion',
-                    ui.mode === 'light' ? 'dark' : 'light',
-                  )
-                }
-              >
-                <span className="flex-1">Toggle Dark / Light Mode</span>
-                <span className="font-mono text-[11px] text-[var(--muted)]">{ui.mode}</span>
-              </EaseCommandItem>
-              <EaseCommandItem
-                value="Quick Theme Customizer"
-                keywords={['colors', 'palette', 'appearance']}
-                onSelect={() => setQuickCustomizerOpen(true)}
-              >
-                <span className="flex-1">Quick Theme Customizer</span>
-                <span className="font-mono text-[11px] text-[var(--muted)]">⌘.</span>
-              </EaseCommandItem>
-              <EaseCommandItem
-                value="Toggle Activity Monitor"
-                keywords={['terminal', 'jobs', 'subagents']}
-                onSelect={() => setMonitorOpen((o) => !o)}
-              >
-                <span className="flex-1">Toggle Activity Monitor</span>
-                <span className="font-mono text-[11px] text-[var(--muted)]">
-                  {activeBgCount} active
-                </span>
-              </EaseCommandItem>
-            </EaseCommandGroup>
-          </EaseCommandList>
-        </EaseCommandPalette>
-      ) : ui.surface.modal_style !== 'scale' ? (
-        <CenterMorphModal open={cmdKOpen} onOpenChange={setCmdKOpen}>
-          <CenterMorphModalContent
-            ariaLabel="Command Palette"
-            showCloseButton={false}
-            className="max-w-[500px] rounded-[24px] bg-[var(--surface)]"
-          >
-            <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-4 py-3">
-              <Search size={15} className="shrink-0 text-[var(--muted)]" />
-              <SmoothCaretInput
-                autoFocus
-                value={cmdQuery}
-                onChange={(e) => setCmdQuery(e.target.value)}
-                placeholder="Jump to view..."
-                className="w-full bg-transparent text-[14px] text-[var(--fg)] focus:outline-none"
-              />
-            </div>
-            <div className="flex flex-col p-2">
-              {COMMAND_PALETTE_VIEWS.filter(([, label]) =>
-                label.toLowerCase().includes(cmdQuery.toLowerCase()),
-              ).map(([view, label]) => (
-                <button
-                  key={view}
-                  type="button"
-                  onClick={() => {
-                    setActiveView(view)
-                    setCmdKOpen(false)
-                    setCmdQuery('')
-                  }}
-                  className="flex cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-left text-[13px] text-[var(--fg)] hover:bg-[var(--card)]"
-                >
-                  <span>{label}</span>
-                  <span className="font-mono text-[11px] text-[var(--muted)]">{view}</span>
-                </button>
-              ))}
-            </div>
-          </CenterMorphModalContent>
-        </CenterMorphModal>
-      ) : (
-        <AnimatePresence>
-          {cmdKOpen && (
-            <div
-              className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-[14vh] backdrop-blur-xs"
-              onClick={(e) => e.target === e.currentTarget && setCmdKOpen(false)}
-            >
-              <motion.div
-                initial={{ opacity: 0, scale: 0.96, y: -8 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.96, y: -8 }}
-                transition={SPRING_PANEL}
-                className="w-full max-w-[500px] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl"
-              >
-                <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-4 py-3">
-                  <Search size={15} className="shrink-0 text-[var(--muted)]" />
-                  <SmoothCaretInput
-                    autoFocus
-                    value={cmdQuery}
-                    onChange={(e) => setCmdQuery(e.target.value)}
-                    placeholder="Jump to view..."
-                    className="w-full bg-transparent text-[14px] focus:outline-none"
-                  />
-                </div>
-                <div className="flex flex-col p-2">
-                  {COMMAND_PALETTE_VIEWS.filter(([, label]) =>
-                    label.toLowerCase().includes(cmdQuery.toLowerCase()),
-                  ).map(([view, label]) => (
-                    <button
-                      key={view}
-                      type="button"
-                      onClick={() => {
-                        setActiveView(view)
-                        setCmdKOpen(false)
-                        setCmdQuery('')
-                      }}
-                      className="flex cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-left text-[13px] text-[var(--fg)] hover:bg-[var(--card)]"
-                    >
-                      <span>{label}</span>
-                      <span className="font-mono text-[11px] text-[var(--muted)]">{view}</span>
-                    </button>
-                  ))}
-                </div>
-              </motion.div>
-            </div>
-          )}
-        </AnimatePresence>
-      )}
+      {/* Global Fuzzy Quick Search (Right Dock Search Button & Cmd/Ctrl+K) */}
+      <GlobalQuickSearch
+        open={cmdKOpen}
+        onClose={() => setCmdKOpen(false)}
+        sessions={sessions}
+        projects={projects}
+        settingsSchema={settingsSchema}
+        studioSchema={studioSchema}
+        isDarkMode={ui.mode !== 'light'}
+        streamingEnabled={streamingEnabled}
+        isTemporaryChat={isTemporaryChat}
+        onSelectChat={(id) => {
+          if (isTemporaryChat) {
+            void cleanupEphemeralIfAny()
+            setIsTemporaryChat(false)
+          }
+          setActiveView('chat')
+          activeSidRef.current = id
+          setActiveSessionId(id)
+          loadSession(id)
+        }}
+        onNewChat={() => {
+          if (isTemporaryChat) {
+            void cleanupEphemeralIfAny()
+            setIsTemporaryChat(false)
+          }
+          activeSidRef.current = null
+          setActiveSessionId(null)
+          setEvents([])
+          setActiveView('chat')
+        }}
+        onNewChatInProject={(pid) => void handleNewChatInProject(pid)}
+        onToggleTemporaryChat={() => void handleToggleTemporaryChat(!isTemporaryChat)}
+        onSelectView={(view) => setActiveView(view)}
+        onOpenSettingsPage={(pageId) => {
+          setSettingsJumpPageId(pageId)
+          setActiveView('setup')
+        }}
+        onOpenStudioTarget={(categoryId, subId) => {
+          setStudioJumpTarget({ categoryId, subId })
+          setActiveView('appearance')
+        }}
+        onToggleMode={() =>
+          selectPreset(ui.preset_id || 'zenko_vermilion', ui.mode === 'light' ? 'dark' : 'light')
+        }
+        onToggleStreaming={() => void handleToggleStreaming()}
+        onToggleMonitor={() => setMonitorOpen((o) => !o)}
+      />
 
-      {/* Clear Active Session Confirmation Modal via BeUI CenterMorphModal */}
+      {/* Clear Active Chat Confirmation Modal via BeUI CenterMorphModal */}
       <CenterMorphModal open={clearConfirmOpen} onOpenChange={setClearConfirmOpen}>
-        <CenterMorphModalContent ariaLabel="Clear Active Session" className="max-w-[400px] p-6">
-          <h3 className="text-[16px] font-semibold text-[var(--fg)]">Clear active session?</h3>
+        <CenterMorphModalContent ariaLabel="Clear Active Chat" className="max-w-[400px] p-6">
+          <h3 className="text-[16px] font-semibold text-[var(--fg)]">Clear active chat?</h3>
           <p className="mt-2 text-[13px] leading-relaxed text-[var(--muted)]">
             This clears messages from the current conversation view while keeping your workspace files and saved memory intact.
           </p>
@@ -2325,14 +2392,14 @@ export default function App() {
                   setLiveText('')
                   setLiveThinking('')
                   setLiveTools([])
-                  toast('Session cleared', 'success')
+                  toast('Chat cleared', 'success')
                 } catch (e: any) {
-                  toast(e?.message || 'Failed to clear session', 'error')
+                  toast(e?.message || 'Failed to clear chat', 'error')
                 }
               }}
               className="z-btn z-btn-danger z-btn-sm"
             >
-              Clear Session
+              Clear Chat
             </button>
           </div>
         </CenterMorphModalContent>

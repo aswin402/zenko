@@ -2480,8 +2480,10 @@ export interface SidebarNavProps {
   /** Pass `null` to omit the account profile footer completely. */
   user?: { name: string; email?: string; avatar?: string } | null;
   onSettings?: () => void;
-  /** Optional themed action button rendered below the brand row (e.g. New Session CTA). */
+  /** Optional themed action button rendered below the brand row (e.g. New Chat CTA). */
   headerAction?: (collapsed: boolean) => React.ReactNode;
+  /** Optional custom scrollable body replacing sections when expanded. */
+  customBody?: (collapsed: boolean) => React.ReactNode;
   /** Optional custom footer slot replacing the default account footer. */
   footer?: (collapsed: boolean) => React.ReactNode;
   /** Active highlight style applied to session/child items from Theme Studio. */
@@ -2751,6 +2753,7 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
       user = DEFAULT_USER,
       onSettings,
       headerAction,
+      customBody,
       footer,
       sessionItemStyle = "soft_fill",
       onDeleteChild,
@@ -2977,6 +2980,9 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
             className="mt-1 min-h-0 flex-1"
             viewportClassName="px-3 pb-2 pr-3.5"
           >
+            {customBody && !collapsed ? (
+              <div className="pt-2">{customBody(collapsed)}</div>
+            ) : (
             <nav
               aria-label="Main"
               onPointerLeave={() => {
@@ -3275,6 +3281,7 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
                 </div>
               ))}
             </nav>
+            )}
           </CompactScrollArea>
 
           {/* Footer: custom Zenko footer slot, or optional account row when `user` is non-null */}

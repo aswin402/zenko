@@ -2,7 +2,14 @@ import { memo, useMemo } from 'react'
 import { FolderKanban } from 'lucide-react'
 import { motion, AnimatePresence } from 'motion/react'
 import { EASE_DRAWER, SPRING_PRESS } from '@/lib/ease'
-import type { ActiveView, ComponentSlots, Session, UiCustomization } from '@/lib/types'
+import type {
+  ActiveView,
+  ChatProject,
+  ComponentSlots,
+  Session,
+  StudioOption,
+  UiCustomization,
+} from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { ZenkoFoxLogo } from '@/components/beui/ZenkoFoxLogo'
 import { ZenkoIcon } from '@/components/beui/ZenkoIcon'
@@ -10,6 +17,7 @@ import { SidebarNav, type SidebarSection } from '@/components/motion-brew/sideba
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ResponsiveSidebar } from '@/components/ui/responsive-sidebar'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
+import { SidebarChatExplorer, type ChatActionHandlers } from './SidebarChatExplorer'
 
 const FRAME_WIDTH: Record<ComponentSlots['left_menubar']['frame_style'], number> = {
   flush_border: 258,
@@ -28,20 +36,13 @@ const FRAME_CLASS: Record<ComponentSlots['left_menubar']['frame_style'], string>
   responsive_sidebar: 'h-full bg-transparent',
 }
 
-const NEW_SESSION_CLASS: Record<ComponentSlots['left_menubar']['new_session_style'], string> = {
+const NEW_CHAT_CLASS: Record<ComponentSlots['left_menubar']['new_session_style'], string> = {
   vermilion_soft: 'z-btn z-btn-vermilion-soft w-full justify-start px-3.5 py-2.5 text-[13.5px]',
   solid_primary: 'z-btn z-btn-primary w-full justify-start px-3.5 py-2.5 text-[13.5px]',
   outline_minimal:
     'z-btn z-btn-secondary w-full justify-start bg-transparent px-3.5 py-2.5 text-[13.5px]',
   pill_soft:
     'z-btn z-btn-vermilion-soft w-full justify-start rounded-full! px-4 py-2.5 text-[13.5px]',
-}
-
-const SESSION_ACTIVE_CLASS: Record<ComponentSlots['left_menubar']['session_item_style'], string> = {
-  soft_fill: 'bg-[var(--card)] text-[var(--fg)] font-medium',
-  left_accent_bar: 'border-l-2 border-[var(--accent)] rounded-l-none bg-[var(--card)]/70 text-[var(--fg)] font-medium',
-  bordered_card: 'border border-[var(--border)] bg-[var(--card)] text-[var(--fg)] font-medium',
-  minimal_text: 'text-[var(--fg)] font-semibold',
 }
 
 const COLLAPSED_RAIL_FRAME: Record<ComponentSlots['left_menubar']['frame_style'], string> = {
@@ -58,28 +59,27 @@ const COLLAPSED_RAIL_FRAME: Record<ComponentSlots['left_menubar']['frame_style']
 }
 
 /**
- * Motion-Brew-styled collapsed vertical icon rail rendered across ALL left menubar frame styles
- * whenever the sidebar is hidden/collapsed (fox emblem, expand toggle, new session CTA,
- * sessions indicator with active badge dot, settings & clear session actions).
+ * Collapsed vertical icon rail rendered across ALL left menubar frame styles
+ * whenever the sidebar is hidden/collapsed.
  */
 function CollapsedSidebarRail({
   frameStyle,
-  sessionCount,
+  chatCount,
   activeView,
   ui,
   onToggle,
-  onNewSession,
+  onNewChat,
   onOpenSettings,
-  onClearActiveSession,
+  onClearActiveChat,
 }: {
   frameStyle: ComponentSlots['left_menubar']['frame_style']
-  sessionCount: number
+  chatCount: number
   activeView: ActiveView
   ui: UiCustomization
   onToggle: () => void
-  onNewSession: () => void
+  onNewChat: () => void
   onOpenSettings: () => void
-  onClearActiveSession: () => void
+  onClearActiveChat: () => void
 }) {
   const railFrame = COLLAPSED_RAIL_FRAME[frameStyle] || COLLAPSED_RAIL_FRAME.motion_brew_nav
   return (
@@ -95,7 +95,6 @@ function CollapsedSidebarRail({
         railFrame,
       )}
     >
-      {/* Top Brand Fox Emblem */}
       <ZenkoTooltip label="Expand Zenko sidebar" side="right">
         <motion.button
           type="button"
@@ -109,7 +108,6 @@ function CollapsedSidebarRail({
         </motion.button>
       </ZenkoTooltip>
 
-      {/* Expand Sidebar Trigger */}
       <ZenkoTooltip label="Open sidebar" side="right">
         <motion.button
           type="button"
@@ -123,30 +121,23 @@ function CollapsedSidebarRail({
         </motion.button>
       </ZenkoTooltip>
 
-      {/* New Session Accent Icon Button */}
-      <ZenkoTooltip label="New Session" side="right">
+      <ZenkoTooltip label="New Chat" side="right">
         <motion.button
           type="button"
           whileTap={{ scale: 0.92 }}
           transition={SPRING_PRESS}
-          onClick={onNewSession}
-          aria-label="New Session"
+          onClick={onNewChat}
+          aria-label="New Chat"
           className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-[13px] border border-[var(--border)] bg-[var(--card)]/75 text-[var(--accent)] transition-colors hover:border-[var(--accent)]/55 hover:bg-[color-mix(in_srgb,var(--accent)_10%,var(--card))]"
         >
           <ZenkoIcon slot="edit" icons={ui.icons} size={15.5} />
         </motion.button>
       </ZenkoTooltip>
 
-      {/* Hairline Divider */}
       <div aria-hidden="true" className="my-3 h-px w-5 bg-[var(--border)]/85" />
 
-      {/* Active Sessions Stack Indicator with Live Accent Dot */}
       <ZenkoTooltip
-        label={
-          sessionCount > 0
-            ? `Sessions (${sessionCount}) · click to expand`
-            : 'Sessions · click to expand'
-        }
+        label={chatCount > 0 ? `Chats (${chatCount}) · click to expand` : 'Chats · click to expand'}
         side="right"
       >
         <motion.button
@@ -154,7 +145,7 @@ function CollapsedSidebarRail({
           whileTap={{ scale: 0.92 }}
           transition={SPRING_PRESS}
           onClick={onToggle}
-          aria-label={`Open sessions (${sessionCount})`}
+          aria-label={`Open chats (${chatCount})`}
           className={cn(
             'relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-[13px] transition-colors',
             activeView === 'chat'
@@ -163,7 +154,7 @@ function CollapsedSidebarRail({
           )}
         >
           <FolderKanban size={17} strokeWidth={1.85} />
-          {sessionCount > 0 && (
+          {chatCount > 0 && (
             <span
               aria-hidden="true"
               className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--surface)]"
@@ -173,7 +164,6 @@ function CollapsedSidebarRail({
         </motion.button>
       </ZenkoTooltip>
 
-      {/* Bottom Footer Utilities (Settings + Clear Active Session) */}
       <div className="mt-auto flex w-full flex-col items-center gap-2 border-t border-[var(--border)]/80 pt-3">
         <ZenkoTooltip label="Settings" side="right">
           <motion.button
@@ -193,13 +183,13 @@ function CollapsedSidebarRail({
           </motion.button>
         </ZenkoTooltip>
 
-        <ZenkoTooltip label="Clear Active Session" side="right">
+        <ZenkoTooltip label="Clear Active Chat" side="right">
           <motion.button
             type="button"
             whileTap={{ scale: 0.92 }}
             transition={SPRING_PRESS}
-            onClick={onClearActiveSession}
-            aria-label="Clear Active Session"
+            onClick={onClearActiveChat}
+            aria-label="Clear Active Chat"
             className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px] border border-[var(--border)] bg-[var(--card)]/70 text-[var(--muted)] transition-colors hover:border-[var(--destructive)]/45 hover:text-[var(--fg)]"
           >
             <ZenkoIcon slot="trash" icons={ui.icons} size={14} />
@@ -214,43 +204,116 @@ export const Sidebar = memo(function Sidebar({
   open,
   onToggle,
   sessions,
+  projects = [],
+  projectIcons = [],
   activeSessionId,
   activeView,
   ui,
   onSelectSession,
   onNewSession,
+  onNewChatInProject,
   onClearActiveSession,
   onDeleteSession,
+  onPinChat,
+  onRenameChat,
+  onShareChat,
+  onLockChat,
+  onMoveChatToProject,
+  onArchiveChat,
+  onCreateProject,
+  onUpdateProject,
+  onDeleteProject,
   onOpenSettings,
   inlinePreview = false,
 }: {
   open: boolean
   onToggle: () => void
   sessions: Session[]
+  projects?: ChatProject[]
+  projectIcons?: StudioOption[]
   activeSessionId: string | null
   activeView: ActiveView
   ui: UiCustomization
   onSelectSession: (id: string) => void
   onNewSession: () => void
+  onNewChatInProject?: (projectId: string) => void
   onClearActiveSession: () => void
   onDeleteSession: (id: string) => void
+  onPinChat?: (id: string, pinned: boolean) => void
+  onRenameChat?: (id: string, title: string) => void
+  onShareChat?: (id: string, title: string) => void
+  onLockChat?: (id: string, locked: boolean) => void
+  onMoveChatToProject?: (id: string, projectId: string | null) => void
+  onArchiveChat?: (id: string, archived: boolean) => void
+  onCreateProject?: (name: string, icon: string) => Promise<ChatProject | null> | void
+  onUpdateProject?: (id: string, patch: { name?: string; icon?: string }) => void
+  onDeleteProject?: (id: string) => void
   onOpenSettings: () => void
   inlinePreview?: boolean
 }) {
   const slot = ui.components.left_menubar
   const frameWidth = FRAME_WIDTH[slot.frame_style] || 258
   const frameClass = FRAME_CLASS[slot.frame_style] || FRAME_CLASS.flush_border
-  const newSessionClass = NEW_SESSION_CLASS[slot.new_session_style] || NEW_SESSION_CLASS.vermilion_soft
-  const activeItemClass = SESSION_ACTIVE_CLASS[slot.session_item_style] || SESSION_ACTIVE_CLASS.soft_fill
+  const newChatClass = NEW_CHAT_CLASS[slot.new_session_style] || NEW_CHAT_CLASS.vermilion_soft
 
-  // Keep Chat Sidebar clean: show root sessions only, with a compact child-count badge when a session spawned subagents.
-  const childCounts: Record<string, number> = {}
-  for (const s of sessions) {
-    if (s.parent_session_id) {
-      childCounts[s.parent_session_id] = (childCounts[s.parent_session_id] || 0) + 1
+  const childCounts = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const s of sessions) {
+      if (s.parent_session_id) {
+        counts[s.parent_session_id] = (counts[s.parent_session_id] || 0) + 1
+      }
     }
-  }
+    return counts
+  }, [sessions])
+
   const rootSessions = useMemo(() => sessions.filter((s) => !s.parent_session_id), [sessions])
+
+  const chatHandlers = useMemo<ChatActionHandlers>(
+    () => ({
+      onSelectChat: onSelectSession,
+      onNewChatInProject,
+      onPinChat,
+      onRenameChat,
+      onShareChat,
+      onLockChat,
+      onMoveChatToProject,
+      onArchiveChat,
+      onDeleteChat: onDeleteSession,
+      onCreateProject,
+      onUpdateProject,
+      onDeleteProject,
+    }),
+    [
+      onSelectSession,
+      onNewChatInProject,
+      onPinChat,
+      onRenameChat,
+      onShareChat,
+      onLockChat,
+      onMoveChatToProject,
+      onArchiveChat,
+      onDeleteSession,
+      onCreateProject,
+      onUpdateProject,
+      onDeleteProject,
+    ],
+  )
+
+  const explorerNode = (
+    <SidebarChatExplorer
+      sessions={rootSessions}
+      projects={projects}
+      projectIcons={projectIcons}
+      activeSessionId={activeSessionId}
+      activeViewIsChat={activeView === 'chat'}
+      sessionItemStyle={slot.session_item_style}
+      showSearch={slot.show_search !== false}
+      showProjects={slot.show_projects !== false}
+      inlinePreview={inlinePreview}
+      childCounts={childCounts}
+      handlers={chatHandlers}
+    />
+  )
 
   const motionBrewSections = useMemo<SidebarSection[]>(
     () => [
@@ -258,8 +321,8 @@ export const Sidebar = memo(function Sidebar({
         label: 'Conversations',
         items: [
           {
-            id: '__sessions_group__',
-            label: 'Sessions',
+            id: '__chats_group__',
+            label: 'Chats',
             icon: 'projects',
             badge: rootSessions.length > 0 ? rootSessions.length : undefined,
             children: rootSessions.map((s) => {
@@ -302,14 +365,15 @@ export const Sidebar = memo(function Sidebar({
         inlinePreview={inlinePreview}
         onSelectItem={onSelectSession}
         onDeleteItem={!inlinePreview ? onDeleteSession : undefined}
+        customBody={() => explorerNode}
         headerAction={(isCollapsed) =>
           isCollapsed ? (
-            <ZenkoTooltip label="New Session" side="right" disabled={inlinePreview}>
+            <ZenkoTooltip label="New Chat" side="right" disabled={inlinePreview}>
               <button
                 type="button"
-                aria-label="New Session"
+                aria-label="New Chat"
                 onClick={onNewSession}
-                className={cn(newSessionClass, '!h-10 !w-10 !justify-center !p-0')}
+                className={cn(newChatClass, '!h-10 !w-10 !justify-center !p-0')}
                 style={
                   slot.new_session_style === 'pill_soft'
                     ? undefined
@@ -323,7 +387,7 @@ export const Sidebar = memo(function Sidebar({
             <button
               type="button"
               onClick={onNewSession}
-              className={newSessionClass}
+              className={newChatClass}
               style={
                 slot.new_session_style === 'pill_soft'
                   ? undefined
@@ -331,7 +395,7 @@ export const Sidebar = memo(function Sidebar({
               }
             >
               <ZenkoIcon slot="edit" icons={ui.icons} size={15} />
-              <span>New Session</span>
+              <span>New Chat</span>
             </button>
           )
         }
@@ -353,10 +417,10 @@ export const Sidebar = memo(function Sidebar({
                   <ZenkoIcon slot="settings" icons={ui.icons} size={15} />
                 </button>
               </ZenkoTooltip>
-              <ZenkoTooltip label="Clear Active Session" side="right" disabled={inlinePreview}>
+              <ZenkoTooltip label="Clear Active Chat" side="right" disabled={inlinePreview}>
                 <button
                   type="button"
-                  aria-label="Clear Active Session"
+                  aria-label="Clear Active Chat"
                   onClick={onClearActiveSession}
                   className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--card)]/70 text-[var(--muted)] transition-colors hover:border-[var(--destructive)]/40 hover:text-[var(--fg)]"
                 >
@@ -385,7 +449,7 @@ export const Sidebar = memo(function Sidebar({
                 className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--card)]/70 px-3 py-2 text-[12.5px] text-[var(--muted)] transition-colors hover:border-[var(--destructive)]/40 hover:text-[var(--fg)]"
               >
                 <ZenkoIcon slot="trash" icons={ui.icons} size={13.5} />
-                <span>Clear Active Session</span>
+                <span>Clear Active Chat</span>
               </button>
             </div>
           )
@@ -410,13 +474,13 @@ export const Sidebar = memo(function Sidebar({
         ) : (
           <CollapsedSidebarRail
             frameStyle={slot.frame_style}
-            sessionCount={rootSessions.length}
+            chatCount={rootSessions.length}
             activeView={activeView}
             ui={ui}
             onToggle={onToggle}
-            onNewSession={onNewSession}
+            onNewChat={onNewSession}
             onOpenSettings={onOpenSettings}
-            onClearActiveSession={onClearActiveSession}
+            onClearActiveChat={onClearActiveSession}
           />
         )}
       </AnimatePresence>
@@ -430,7 +494,7 @@ export const Sidebar = memo(function Sidebar({
         logo={<ZenkoFoxLogo size={24} variant="fox" />}
         sections={motionBrewSections}
         value={activeSessionId || ''}
-        defaultOpen={['__sessions_group__']}
+        defaultOpen={['__chats_group__']}
         mobile="sidebar"
         user={null}
         sessionItemStyle={slot.session_item_style}
@@ -439,17 +503,15 @@ export const Sidebar = memo(function Sidebar({
         onNavigate={(id) => {
           onSelectSession(id)
         }}
+        customBody={() => explorerNode}
         headerAction={(isCollapsed) =>
           isCollapsed ? (
-            <ZenkoTooltip label="New Session" side="right" disabled={inlinePreview}>
+            <ZenkoTooltip label="New Chat" side="right" disabled={inlinePreview}>
               <button
                 type="button"
-                aria-label="New Session"
+                aria-label="New Chat"
                 onClick={onNewSession}
-                className={cn(
-                  newSessionClass,
-                  '!h-10 !w-10 !justify-center !p-0',
-                )}
+                className={cn(newChatClass, '!h-10 !w-10 !justify-center !p-0')}
                 style={
                   slot.new_session_style === 'pill_soft'
                     ? undefined
@@ -463,7 +525,7 @@ export const Sidebar = memo(function Sidebar({
             <button
               type="button"
               onClick={onNewSession}
-              className={newSessionClass}
+              className={newChatClass}
               style={
                 slot.new_session_style === 'pill_soft'
                   ? undefined
@@ -471,7 +533,7 @@ export const Sidebar = memo(function Sidebar({
               }
             >
               <ZenkoIcon slot="edit" icons={ui.icons} size={15} />
-              <span>New Session</span>
+              <span>New Chat</span>
             </button>
           )
         }
@@ -493,10 +555,10 @@ export const Sidebar = memo(function Sidebar({
                   <ZenkoIcon slot="settings" icons={ui.icons} size={15} />
                 </button>
               </ZenkoTooltip>
-              <ZenkoTooltip label="Clear Active Session" side="right" disabled={inlinePreview}>
+              <ZenkoTooltip label="Clear Active Chat" side="right" disabled={inlinePreview}>
                 <button
                   type="button"
-                  aria-label="Clear Active Session"
+                  aria-label="Clear Active Chat"
                   onClick={onClearActiveSession}
                   className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--card)]/70 text-[var(--muted)] transition-colors hover:border-[var(--destructive)]/40 hover:text-[var(--fg)]"
                 >
@@ -525,7 +587,7 @@ export const Sidebar = memo(function Sidebar({
                 className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--card)]/70 px-3 py-2 text-[12.5px] text-[var(--muted)] transition-colors hover:border-[var(--destructive)]/40 hover:text-[var(--fg)]"
               >
                 <ZenkoIcon slot="trash" icons={ui.icons} size={13.5} />
-                <span>Clear Active Session</span>
+                <span>Clear Active Chat</span>
               </button>
             </div>
           )
@@ -550,13 +612,13 @@ export const Sidebar = memo(function Sidebar({
         ) : (
           <CollapsedSidebarRail
             frameStyle={slot.frame_style}
-            sessionCount={rootSessions.length}
+            chatCount={rootSessions.length}
             activeView={activeView}
             ui={ui}
             onToggle={onToggle}
-            onNewSession={onNewSession}
+            onNewChat={onNewSession}
             onOpenSettings={onOpenSettings}
-            onClearActiveSession={onClearActiveSession}
+            onClearActiveChat={onClearActiveSession}
           />
         )}
       </AnimatePresence>
@@ -589,70 +651,20 @@ export const Sidebar = memo(function Sidebar({
         )}
       </div>
 
-      <div className="px-3 pb-3">
+      <div className="px-3 pb-2.5">
         <button
           type="button"
           onClick={onNewSession}
-          className={newSessionClass}
+          className={newChatClass}
           style={slot.new_session_style === 'pill_soft' ? undefined : { borderRadius: 'var(--radius)' }}
         >
           <ZenkoIcon slot="edit" icons={ui.icons} size={15} />
-          <span>New Session</span>
+          <span>New Chat</span>
         </button>
       </div>
 
       <CompactScrollArea className="flex-1" viewportClassName="px-2.5 py-1 pr-3.5">
-        <div className="flex flex-col gap-0.5">
-          {rootSessions.map((s) => {
-            const isActive = activeView === 'chat' && s.id === activeSessionId
-            const subCount = Math.max(s.subagent_count ?? 0, childCounts[s.id] || 0)
-            return (
-              <div
-                key={s.id}
-                onClick={() => onSelectSession(s.id)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => e.key === 'Enter' && onSelectSession(s.id)}
-                className={cn(
-                  'group flex cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-3 py-2 text-[13px] transition-colors',
-                  isActive
-                    ? activeItemClass
-                    : 'text-[var(--muted)] hover:bg-[var(--card)]/60 hover:text-[var(--fg)]',
-                )}
-              >
-                <span className="min-w-0 flex-1 truncate">{s.title}</span>
-                {subCount > 0 && (
-                  <span
-                    title={`${subCount} delegated subagent(s)`}
-                    className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg)] px-1 py-px font-mono text-[9.5px] text-[var(--muted)]"
-                  >
-                    {subCount} sub
-                  </span>
-                )}
-                {s.channel === 'telegram' && (
-                  <span className="shrink-0 rounded px-1 py-0.5 font-mono text-[10px] text-[var(--muted)]">
-                    TG
-                  </span>
-                )}
-                {!inlinePreview && (
-                  <ZenkoTooltip label="Delete session" side="right">
-                    <button
-                      type="button"
-                      aria-label="Delete session"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onDeleteSession(s.id)
-                      }}
-                      className="hidden h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--muted)] hover:text-[var(--fg)] group-hover:flex"
-                    >
-                      <ZenkoIcon slot="trash" icons={ui.icons} size={12} />
-                    </button>
-                  </ZenkoTooltip>
-                )}
-              </div>
-            )
-          })}
-        </div>
+        {explorerNode}
       </CompactScrollArea>
 
       <div className="mt-auto border-t border-[var(--border)] px-3 py-3">
@@ -676,7 +688,7 @@ export const Sidebar = memo(function Sidebar({
           className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--card)]/70 px-3 py-2 text-[12.5px] text-[var(--muted)] transition-colors hover:border-[var(--destructive)]/40 hover:text-[var(--fg)]"
         >
           <ZenkoIcon slot="trash" icons={ui.icons} size={13.5} />
-          <span>Clear Active Session</span>
+          <span>Clear Active Chat</span>
         </button>
       </div>
     </>
@@ -686,7 +698,7 @@ export const Sidebar = memo(function Sidebar({
     return (
       <div
         className={cn(
-          'flex h-[390px] flex-col overflow-hidden',
+          'flex h-[420px] flex-col overflow-hidden',
           slot.frame_style === 'floating_card'
             ? 'rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-xl'
             : 'rounded-xl border border-[var(--border)] bg-[var(--surface)]',
@@ -714,13 +726,13 @@ export const Sidebar = memo(function Sidebar({
       ) : (
         <CollapsedSidebarRail
           frameStyle={slot.frame_style}
-          sessionCount={rootSessions.length}
+          chatCount={rootSessions.length}
           activeView={activeView}
           ui={ui}
           onToggle={onToggle}
-          onNewSession={onNewSession}
+          onNewChat={onNewSession}
           onOpenSettings={onOpenSettings}
-          onClearActiveSession={onClearActiveSession}
+          onClearActiveChat={onClearActiveSession}
         />
       )}
     </AnimatePresence>

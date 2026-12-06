@@ -102,6 +102,8 @@ pub struct CreateSessionReq {
     model_override: Option<String>,
     #[serde(default)]
     ephemeral: bool,
+    #[serde(default)]
+    project_id: Option<String>,
 }
 
 pub async fn api_create_session(
@@ -138,9 +140,19 @@ pub async fn api_create_session(
                     .store
                     .update_session_meta(&s.id, None, Some(Some(m)), None)
                     .is_ok()
-                {
-                    s.model_override = Some(m.to_string());
-                }
+            {
+                s.model_override = Some(m.to_string());
+            }
+            if !req.ephemeral
+                && let Some(pid) = req.project_id.as_deref().map(str::trim).filter(|v| !v.is_empty())
+                && state
+                    .runtime
+                    .store
+                    .update_session_organization(&s.id, Some(Some(pid)), None, None, None)
+                    .is_ok()
+            {
+                s.project_id = Some(pid.to_string());
+            }
             Json(s).into_response()
         }
         Err(e) => (
@@ -199,6 +211,15 @@ pub async fn api_clear_session(
     State(state): State<WebState>,
     Path(id): Path<String>,
 ) -> Response {
+    if let Ok(Some(s)) = state.runtime.store.get_session(&id)
+        && s.locked
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error": "Chat is locked — unlock it before clearing"})),
+        )
+            .into_response();
+    }
     let _ = state.runtime.cancel_session(&id);
     state.runtime.clear_session_deferred_tools(&id);
     state.runtime.cleanup_session_zpowers(&id);
@@ -217,6 +238,15 @@ pub async fn api_delete_session(
     State(state): State<WebState>,
     Path(id): Path<String>,
 ) -> Response {
+    if let Ok(Some(s)) = state.runtime.store.get_session(&id)
+        && s.locked
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error": "Chat is locked — unlock it before deleting"})),
+        )
+            .into_response();
+    }
     let _ = state.runtime.cancel_session(&id);
     state.runtime.clear_session_deferred_tools(&id);
     state.runtime.cleanup_session_zpowers(&id);
@@ -242,6 +272,16 @@ pub struct UpdateSessionReq {
     reasoning_effort: Option<String>,
     #[serde(default)]
     promote_ephemeral: bool,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    clear_project: bool,
+    #[serde(default)]
+    pinned: Option<bool>,
+    #[serde(default)]
+    locked: Option<bool>,
+    #[serde(default)]
+    archived: Option<bool>,
 }
 
 pub async fn api_update_session(
@@ -312,6 +352,35 @@ pub async fn api_update_session(
             .into_response();
     }
 
+    let project_patch: Option<Option<&str>> = if req.clear_project {
+        Some(None)
+    } else {
+        req.project_id
+            .as_deref()
+            .map(|p| {
+                let t = p.trim();
+                if t.is_empty() { None } else { Some(t) }
+            })
+    };
+    if (project_patch.is_some()
+        || req.pinned.is_some()
+        || req.locked.is_some()
+        || req.archived.is_some())
+        && let Err(e) = state.runtime.store.update_session_organization(
+            &id,
+            project_patch,
+            req.pinned,
+            req.locked,
+            req.archived,
+        )
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+
     let model = req.model_override.as_deref().map(|m| {
         if m.trim().is_empty() { None } else { Some(m.trim()) }
     });
@@ -330,6 +399,129 @@ pub async fn api_update_session(
             }))
             .into_response()
         }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+// ─── Global Streaming Toggle (Settings) ───────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct UpdateStreamingReq {
+    enable_streaming: bool,
+}
+
+pub async fn api_update_streaming(
+    State(state): State<WebState>,
+    Json(req): Json<UpdateStreamingReq>,
+) -> Response {
+    match state.runtime.update_config(|c| {
+        c.provider.enable_streaming = req.enable_streaming;
+    }) {
+        Ok(cfg) => Json(json!({
+            "ok": true,
+            "enable_streaming": req.enable_streaming,
+            "config": cfg,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+// ─── Chat Projects / Folders ──────────────────────────────────────────────────
+
+pub async fn api_list_projects(State(state): State<WebState>) -> Response {
+    match state.runtime.store.list_chat_projects() {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CreateProjectReq {
+    name: String,
+    #[serde(default)]
+    icon: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+pub async fn api_create_project(
+    State(state): State<WebState>,
+    Json(req): Json<CreateProjectReq>,
+) -> Response {
+    match state.runtime.store.create_chat_project(
+        &req.name,
+        req.icon.as_deref(),
+        req.description.as_deref(),
+    ) {
+        Ok(proj) => (StatusCode::CREATED, Json(proj)).into_response(),
+        Err(zenko_core::ZenkoError::Config(msg)) => {
+            (StatusCode::BAD_REQUEST, Json(json!({"error": msg}))).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpdateProjectReq {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+pub async fn api_update_project(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateProjectReq>,
+) -> Response {
+    match state.runtime.store.update_chat_project(
+        &id,
+        req.name.as_deref(),
+        req.icon.as_deref(),
+        req.description.as_deref(),
+    ) {
+        Ok(Some(proj)) => Json(proj).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": format!("project `{id}` not found")})),
+        )
+            .into_response(),
+        Err(zenko_core::ZenkoError::Config(msg)) => {
+            (StatusCode::BAD_REQUEST, Json(json!({"error": msg}))).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_delete_project(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.runtime.store.delete_chat_project(&id) {
+        Ok(deleted) => Json(json!({"deleted": deleted, "id": id})).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": e.to_string()})),

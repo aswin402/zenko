@@ -59,6 +59,19 @@ impl SessionStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatProject {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub sort_order: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
     pub title: String,
@@ -82,6 +95,18 @@ pub struct Session {
     pub worktree_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_branch: Option<String>,
+    /// Optional ChatProject folder id grouping this conversation in the left sidebar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// Pinned chats appear at the top of the active Chats list.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Locked chats cannot be cleared or deleted until unlocked.
+    #[serde(default)]
+    pub locked: bool,
+    /// Archived chats stay tucked into a collapsible Archived section.
+    #[serde(default)]
+    pub archived: bool,
     /// Number of direct child subagents spawned by this session (computed via SQL aggregate).
     #[serde(default)]
     pub subagent_count: usize,

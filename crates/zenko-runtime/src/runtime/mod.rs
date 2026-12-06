@@ -4680,7 +4680,7 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
 fn make_session_title(prompt: &str) -> String {
     let clean: String = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
     match (clean.is_empty(), clean.len() <= 48) {
-        (true, _) => "New Session".to_string(),
+        (true, _) => zenko_core::DEFAULT_SESSION_TITLE.to_string(),
         (false, true) => clean,
         (false, false) => {
             let cut = clean.floor_char_boundary(48);

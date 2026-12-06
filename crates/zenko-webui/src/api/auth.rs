@@ -157,15 +157,22 @@ pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) ->
     }
 
     let cfg = state.runtime.config();
-    let mut sessions = state.runtime.store.list_root_sessions(40).unwrap_or_default();
+    let mut sessions = state.runtime.store.list_root_sessions(120).unwrap_or_default();
     if sessions.is_empty()
         && let Ok(s) = state
             .runtime
             .store
-            .create_session("New Session", "webui", None, None, cfg.policy.mode)
-        {
-            sessions.push(s);
-        }
+            .create_session(
+                zenko_core::DEFAULT_SESSION_TITLE,
+                zenko_core::SESSION_CHANNEL_WEBUI,
+                None,
+                None,
+                cfg.policy.mode,
+            )
+    {
+        sessions.push(s);
+    }
+    let projects = state.runtime.store.list_chat_projects().unwrap_or_default();
 
     let telemetry = state.runtime.telemetry();
     let profiles = state.runtime.store.list_ui_profiles().unwrap_or_default();
@@ -252,6 +259,8 @@ pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) ->
         "subagents": state.runtime.store.list_subagents(None, SUBAGENT_LIST_DEFAULT_LIMIT).unwrap_or_default(),
     });
     if let Some(obj) = payload.as_object_mut() {
+        obj.insert("projects".into(), json!(projects));
+        obj.insert("project_icons".into(), json!(zenko_core::CHAT_PROJECT_ICON_OPTIONS));
         obj.insert("settings_schema".into(), json!(SETTINGS_STUDIO_SCHEMA));
         obj.insert("execution_policy_options".into(), json!(EXECUTION_POLICY_OPTIONS));
         obj.insert("browser_engine_options".into(), json!(BROWSER_ENGINE_OPTIONS));

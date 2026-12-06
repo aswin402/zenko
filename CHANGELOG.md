@@ -4,6 +4,26 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.127] - 2026-12-06
+
+Refined the **Chat Composer**, rebuilt the **Left Sidebar** with native **Projects (Folders)**, **Chat Search**, and **Per-Chat Actions (Pin, Rename, Share, Lock, Move to Project, Archive, Delete)**, renamed all UI **Session** labels to **Chat / Chats / New Chat**, moved **Live Response Streaming** cleanly into **Settings**, and added a **Global Fuzzy Quick Search** button in the **Right Dock**.
+
+### Added & Refined
+- **Cleaner Chat Input Box & Streaming in Settings (`crates/zenko-webui/src/api/sessions.rs`, `crates/zenko-webui/src/lib.rs`, `webui/src/components/chat/PromptComposer.tsx`, `webui/src/components/views/SetupView.tsx`):**
+  - Removed the Connectors Strip badges from above the Chat Input Box and removed the Streaming ON/OFF pill from the composer and right dock.
+  - Added dedicated `PATCH /api/setup/streaming` endpoint and surfaced **Live Response Streaming** immediately above the fold in **Settings → Providers & Models** (and synced in **Workspace & Policy**) with instant persistence and zero dummy-chat side effects.
+- **Native SQLite Chat Projects (Folders) & Per-Chat Organization (`crates/zenko-core/src/{constants,types,studio_schema}.rs`, `crates/zenko-memory/src/sqlite/{mod,sessions,memories,tasks_checkpoints_goals}.rs`, `crates/zenko-webui/src/api/{sessions,auth}.rs`):**
+  - Added the `chat_projects` SQLite table, idempotent `sessions.{project_id, pinned, locked, archived}` columns, unified `SESSION_SELECT_COLS` across all session queries, and REST CRUD endpoints (`GET/POST /api/projects`, `PATCH/DELETE /api/projects/{id}`, plus `project_id`/`clear_project`/`pinned`/`locked`/`archived` on `PATCH /api/sessions/{id}`).
+  - Enforced backend HTTP `409 Conflict` lock protection on `POST /api/sessions/{id}/clear` and `DELETE /api/sessions/{id}` while deleting a project safely detaches and preserves member chats.
+  - Served declarative 12-icon `CHAT_PROJECT_ICON_OPTIONS` via `/api/bootstrap` and renamed `DEFAULT_SESSION_TITLE` to `"New Chat"` (preserving legacy `"New Session"` auto-titling in `turn.rs`).
+- **Minimal Left Sidebar with Chat Search, Projects & Per-Chat Action Menu (`webui/src/components/chat/{Sidebar,SidebarChatExplorer}.tsx`, `webui/src/components/motion-brew/sidebar-nav.tsx`, `webui/src/components/ui/responsive-sidebar.tsx`):**
+  - Unified all 5 sidebar frame styles onto `<SidebarChatExplorer>` featuring minimal **New Chat** / **Chats** / **Clear Active Chat** copy, instant fuzzy + backend FTS **Search chats...**, collapsible **Projects** folders with custom icons and inline creation/editing, a collapsible **Archived** section, and a portaled hover menu (**Pin `P`**, inline **Rename `R`**, Markdown **Share**, **Lock**, **Move to project >**, **Archive `A`**, and lock-aware **Delete**).
+- **Right Dock Global Fuzzy Quick Search (`webui/src/lib/fuzzy.ts`, `webui/src/components/ui/GlobalQuickSearch.tsx`, `webui/src/components/beui/FloatingDock.tsx`, `webui/src/App.tsx`):**
+  - Added a **Quick Search (`⌘K`)** button to the top of the Right Floating Dock across all dock styles.
+  - Implemented a deterministic zero-regex fuzzy scorer and unified search modal spanning **Chats** (titles + live FTS message snippets), **Projects**, **Views**, **Settings Studio** pages (direct jump via `initialPageId`), **Appearance Studio** controls, and **Quick Actions** with scope tabs and keyboard navigation.
+- **Appearance Studio Sync (`crates/zenko-core/src/{ui,studio_schema}.rs`, `webui/src/components/views/StudioPreviews.tsx`):**
+  - Updated Left Menubar (`show_search`, `show_projects`, New Chat / Chats copy) and Right Menubar (`show_search_button`) controls and live previews.
+
 ## [0.1.126] - 2026-12-06
 
 Integrated **25 UIStacks-style AI interface components & features** across Zenko's WebUI and **Appearance Studio** — including real **Temporary Chat (ephemeral sessions)**, **Model Thinking Effort Slider & Effort Heat**, **Live Connectors Strip**, **Cron Scheduled Task & Run Schedule boards**, **Visual Model Fallback Chain & MCP Server Cards**, **Autonomous Agent Builder Blueprint**, and a new **Workspace & Operations** Appearance Studio category covering 100% of WebUI elements with zero hardcoding and strict 60/30/10 theme tokens.

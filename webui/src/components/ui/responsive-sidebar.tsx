@@ -46,9 +46,11 @@ export interface ResponsiveSidebarProps {
   onSelectItem?: (id: string) => void
   /** Optional delete action per item. */
   onDeleteItem?: (id: string) => void
-  /** Optional top primary CTA slot (e.g. New Session button) receiving collapsed flag. */
+  /** Optional top primary CTA slot (e.g. New Chat button) receiving collapsed flag. */
   headerAction?: (collapsed: boolean) => ReactNode
-  /** Optional footer slot (e.g. Settings & Clear Session) receiving collapsed flag. */
+  /** Optional custom scrollable body rendered when expanded. */
+  customBody?: (collapsed: boolean) => ReactNode
+  /** Optional footer slot (e.g. Settings & Clear Chat) receiving collapsed flag. */
   footer?: (collapsed: boolean) => ReactNode
   /** Active row highlight style matching Zenko's Left Menubar customization. */
   sessionItemStyle?: ResponsiveSessionItemStyle
@@ -91,6 +93,7 @@ export function ResponsiveSidebar({
   onSelectItem,
   onDeleteItem,
   headerAction,
+  customBody,
   footer,
   sessionItemStyle = 'soft_fill',
   smoothScroll = true,
@@ -181,12 +184,15 @@ export function ResponsiveSidebar({
         </div>
       )}
 
-      {/* Navigation / Session Items List */}
+      {/* Navigation / Chat Items List */}
       <CompactScrollArea
         smooth={smoothScroll}
         className="min-h-0 flex-1"
         viewportClassName={cn('py-1.5', isCollapsed ? 'px-2' : 'px-2.5 pr-3.5')}
       >
+        {customBody && !isCollapsed ? (
+          customBody(isCollapsed)
+        ) : (
         <nav aria-label={ariaLabel} className="flex flex-col gap-0.5">
           {items.map((item) => {
             const isActive = activeId === item.id
@@ -262,6 +268,7 @@ export function ResponsiveSidebar({
             )
           })}
         </nav>
+        )}
       </CompactScrollArea>
 
       {/* Footer Actions */}

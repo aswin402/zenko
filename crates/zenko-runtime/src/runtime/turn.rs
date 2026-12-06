@@ -262,7 +262,8 @@ impl AgentRuntime {
         }
 
         let new_title = match is_first_turn
-            && (session.title == "New Session"
+            && (session.title == zenko_core::DEFAULT_SESSION_TITLE
+                || session.title == zenko_core::LEGACY_DEFAULT_SESSION_TITLE
                 || session.title.starts_with("Session ")
                 || session.title == "CLI Session")
         {

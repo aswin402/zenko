@@ -282,6 +282,7 @@ export function SetupView({
   onLspUpdated,
   onSaved,
   onRefreshBootstrap,
+  initialPageId = null,
   smoothScroll = true,
   toast,
 }: {
@@ -320,6 +321,7 @@ export function SetupView({
   onLspUpdated?: (active: LspServerRuntimeStatus[]) => void
   onSaved: () => void
   onRefreshBootstrap?: () => void
+  initialPageId?: string | null
   tabsVariant?: SecondaryTabsVariant
   smoothScroll?: boolean
   toast: (msg: string, kind?: 'info' | 'success' | 'error') => void
@@ -335,8 +337,16 @@ export function SetupView({
   )
 
   const [activePageId, setActivePageId] = useState<string>(
-    () => flatPages[0]?.page.id || 'providers',
+    () =>
+      initialPageId && flatPages.some((p) => p.page.id === initialPageId)
+        ? initialPageId
+        : flatPages[0]?.page.id || 'providers',
   )
+  useEffect(() => {
+    if (initialPageId && flatPages.some((p) => p.page.id === initialPageId)) {
+      setActivePageId(initialPageId)
+    }
+  }, [initialPageId, flatPages])
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(groups.map((g) => [g.id, true])),
   )
@@ -899,6 +909,19 @@ export function SetupView({
               <span className="font-mono text-[11.5px] text-[var(--muted)]">{providerStatus}</span>
             )}
           </div>
+
+          <SettingSwitchRow
+            title="Live Response Streaming"
+            description="Stream model thinking and response tokens live over SSE as they arrive. Applies immediately across all chats."
+            checked={effectiveStreaming}
+            onToggle={() => {
+              if (onToggleStreaming) {
+                onToggleStreaming()
+              } else {
+                setLocalStreaming((v: boolean) => !v)
+              }
+            }}
+          />
         </div>
 
         <div className="z-surface-card flex flex-col gap-4">
@@ -1104,7 +1127,7 @@ export function SetupView({
 
           <SettingSwitchRow
             title="Live Response Streaming"
-            description="Stream model thinking and response tokens live over SSE as they arrive (can also be pinned in Chat Input or Right Dock)."
+            description="Stream model thinking and response tokens live over SSE as they arrive (synced with Providers & Models)."
             checked={effectiveStreaming}
             onToggle={() => {
               if (onToggleStreaming) {

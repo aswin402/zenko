@@ -150,7 +150,15 @@ pub fn build_router(state: WebState) -> Router {
             "/api/host/patterns/{intent}",
             delete(api::api_delete_host_pattern),
         )
-        // Sessions & Approvals
+        // Sessions, Projects & Approvals
+        .route(
+            "/api/projects",
+            get(api::api_list_projects).post(api::api_create_project),
+        )
+        .route(
+            "/api/projects/{id}",
+            patch(api::api_update_project).delete(api::api_delete_project),
+        )
         .route(
             "/api/sessions",
             get(api::api_list_sessions).post(api::api_create_session),
@@ -278,6 +286,7 @@ pub fn build_router(state: WebState) -> Router {
         )
         // Setup & Gateways
         .route("/api/setup", post(api::api_save_setup))
+        .route("/api/setup/streaming", patch(api::api_update_streaming))
         .route(
             "/api/vault/keys",
             get(api::api_list_vault_keys).post(api::api_upsert_vault_key),

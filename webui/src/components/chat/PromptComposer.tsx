@@ -42,7 +42,6 @@ import { ComposerBeam } from '@/components/ui/ComposerBeam'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import {
   UiStacksChatModeToggle,
-  UiStacksConnectorsStrip,
   UiStacksContextMeter,
   type UiStacksConnectorItem,
 } from '@/components/uistacks'
@@ -411,24 +410,6 @@ export const PromptComposer = memo(function PromptComposer({
               </div>
             </PopoverContent>
           </Popover>
-        </ZenkoTooltip>
-      )}
-
-      {/* Live Interactive Streaming Toggle */}
-      {composerStyle.show_streaming_toggle && (
-        <ZenkoTooltip label="Toggle live SSE streaming" side="top">
-          <button
-            type="button"
-            onClick={onToggleStreaming}
-            className={cn(
-              'hidden h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium transition-colors sm:inline-flex',
-              pillClass,
-            )}
-          >
-            <span className={streamingEnabled ? 'text-[var(--fg)]' : 'text-[var(--muted)]'}>
-              {streamingEnabled ? 'Stream ON' : 'Stream OFF'}
-            </span>
-          </button>
         </ZenkoTooltip>
       )}
 
@@ -805,16 +786,6 @@ export const PromptComposer = memo(function PromptComposer({
   return (
     <div className={compactWrapper ? 'w-full' : 'px-5 pb-5 pt-2 sm:px-14 md:px-16'}>
       <div className={compactWrapper ? 'relative w-full' : cn('relative mx-auto w-full', composerWidthClass)}>
-        {connectors.length > 0 &&
-          composerStyle.connectors_strip_style !== 'hidden' && (
-            <UiStacksConnectorsStrip
-              connectors={connectors}
-              variant={composerStyle.connectors_strip_style || 'uistacks_strip'}
-              onSelectConnector={onSelectConnector}
-              className="mb-2"
-            />
-          )}
-
         {branchEditBanner && (
           <div
             className="mb-2 flex items-center justify-between rounded-xl border px-3 py-1.5 text-[12px]"

@@ -110,18 +110,27 @@ const OPT_THINKING_SELECTOR_STYLE: &[StudioOption] = &[
     StudioOption { value: "uistacks_effort_heat", label: "UIStacks Effort Heat", hint: "Graduated thermal intensity cells visualizing reasoning depth & token budget" },
 ];
 
-const OPT_CONNECTORS_STRIP_STYLE: &[StudioOption] = &[
-    StudioOption { value: "uistacks_strip", label: "UIStacks Connectors Strip", hint: "Live active connector chips (MCP, ZSearch, ZBrowser, Telegram, LSP) above composer" },
-    StudioOption { value: "compact_dots", label: "Compact Status Dots", hint: "Minimal mono status bar with active connector dots" },
-    StudioOption { value: "minimal_count", label: "Minimal Count Badge", hint: "Single quiet pill reporting connected tools & gateways" },
-    StudioOption { value: "hidden", label: "Hidden", hint: "Hide the live connectors strip from the chat composer" },
-];
-
 const OPT_CHAT_MODE_TOGGLE_STYLE: &[StudioOption] = &[
-    StudioOption { value: "uistacks_toggle", label: "UIStacks Mode Toggle", hint: "Spring-gliding Saved Session ↔ Temporary Chat segmented toggle" },
+    StudioOption { value: "uistacks_toggle", label: "UIStacks Mode Toggle", hint: "Spring-gliding Chat ↔ Temporary Chat segmented toggle" },
     StudioOption { value: "pill_switch", label: "Compact Pill Switch", hint: "Single-click pill toggling Temporary Chat mode on or off" },
     StudioOption { value: "minimal_icon", label: "Minimal Icon Button", hint: "Quiet icon toggle with tooltip for zero-clutter toolbars" },
     StudioOption { value: "hidden", label: "Hidden", hint: "Hide the Temporary Chat mode toggle from the composer" },
+];
+
+/// Declarative curated icons available for Chat Projects / Folders (served via `/api/bootstrap`).
+pub const CHAT_PROJECT_ICON_OPTIONS: &[StudioOption] = &[
+    StudioOption { value: "folder", label: "Folder", hint: "Classic project folder" },
+    StudioOption { value: "code", label: "Code", hint: "Engineering & codebases" },
+    StudioOption { value: "rocket", label: "Launch", hint: "Ship, releases & sprints" },
+    StudioOption { value: "briefcase", label: "Work", hint: "Client & work initiatives" },
+    StudioOption { value: "flask", label: "Research", hint: "Experiments & R&D" },
+    StudioOption { value: "book", label: "Docs", hint: "Writing, notes & study" },
+    StudioOption { value: "globe", label: "Web", hint: "Web scraping & browsing" },
+    StudioOption { value: "terminal", label: "Ops", hint: "DevOps, CLI & servers" },
+    StudioOption { value: "sparkles", label: "Ideas", hint: "Brainstorming & creative" },
+    StudioOption { value: "database", label: "Data", hint: "Databases & analytics" },
+    StudioOption { value: "layers", label: "Design", hint: "UI, systems & architecture" },
+    StudioOption { value: "bookmark", label: "Saved", hint: "Reference & pinned topics" },
 ];
 
 const OPT_CONTEXT_METER_CHROME: &[StudioOption] = &[
@@ -1029,9 +1038,9 @@ pub const SETTINGS_STUDIO_SCHEMA: &[SettingsGroupSchema] = &[
             SettingsPageSchema {
                 id: "providers",
                 label: "Providers & Models",
-                subtitle: "Configure LLM providers, encrypted API keys, base URLs, live model discovery, and fallback chains.",
+                subtitle: "Configure LLM providers, encrypted API keys, base URLs, live model discovery, fallback chains, and live response streaming.",
                 icon: "cpu",
-                keywords: &["provider", "model", "api", "key", "openrouter", "openai", "anthropic", "ollama", "gemini", "fallback", "verify"],
+                keywords: &["provider", "model", "api", "key", "openrouter", "openai", "anthropic", "ollama", "gemini", "fallback", "verify", "streaming", "sse"],
             },
             SettingsPageSchema {
                 id: "workspace",
@@ -2066,17 +2075,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         unit: "",
                     },
                     StudioControl {
-                        path: "components.composer.show_streaming_toggle",
-                        label: "Streaming Toggle Pill",
-                        description: "Optional Streaming ON/OFF pill inside chatbox (off by default — always available in Settings & optional in Right Menubar).",
-                        kind: ControlKind::Toggle,
-                        options: &[],
-                        min: None,
-                        max: None,
-                        step: None,
-                        unit: "",
-                    },
-                    StudioControl {
                         path: "components.composer.show_thinking_control",
                         label: "Model Thinking Depth (Inside Model Menu)",
                         description: "Show Auto / Fast / Balanced / Deep / Max thinking selector inside the Select Model menu.",
@@ -2090,7 +2088,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     StudioControl {
                         path: "components.composer.show_chat_mode_toggle",
                         label: "Temporary Chat Mode Toggle",
-                        description: "Show Saved Session ↔ Temporary Chat switch in the composer so quick chats don't clutter session history.",
+                        description: "Show Chat ↔ Temporary Chat switch in the composer so quick chats don't clutter chat history.",
                         kind: ControlKind::Toggle,
                         options: &[],
                         min: None,
@@ -2271,28 +2269,10 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
-                id: "connectors_strip",
-                group: "Toolbar Controls",
-                label: "Connectors Strip",
-                description: "Live active connector strip above the composer showing MCP servers, ZSearch, ZBrowser, Telegram, and LSP pools.",
-                preview: "connectors_strip",
-                controls: &[StudioControl {
-                    path: "components.composer.connectors_strip_style",
-                    label: "Connectors Strip Style",
-                    description: "Display live connected integrations as UIStacks Connector Chips, Compact Status Dots, Minimal Count, or Hidden.",
-                    kind: ControlKind::Cards,
-                    options: OPT_CONNECTORS_STRIP_STYLE,
-                    min: None,
-                    max: None,
-                    step: None,
-                    unit: "",
-                }],
-            },
-            StudioSubComponent {
                 id: "chat_mode_toggle",
                 group: "Toolbar Controls",
                 label: "Temporary Chat Toggle",
-                description: "Switch between Saved Sessions and ephemeral Temporary Chats that stay out of sidebar history until promoted.",
+                description: "Switch between Saved Chats and ephemeral Temporary Chats that stay out of sidebar history until promoted.",
                 preview: "chat_mode_toggle",
                 controls: &[
                     StudioControl {
@@ -2593,14 +2573,14 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
     StudioCategory {
         id: "left_menubar",
         label: "Left Menubar",
-        description: "Session sidebar frame, New Session CTA, and conversation list styling.",
+        description: "Chat sidebar frame, New Chat CTA, Projects folders, chat search, and conversation list styling.",
         preview: "left_menubar",
         sub_components: &[
             StudioSubComponent {
                 id: "sidebar_frame",
-                group: "Sidebar Frame & Sessions",
+                group: "Sidebar Frame & Chats",
                 label: "Sidebar Frame",
-                description: "Container geometry of the session sidebar.",
+                description: "Container geometry of the left chat sidebar.",
                 preview: "left_menubar",
                 controls: &[StudioControl {
                     path: "components.left_menubar.frame_style",
@@ -2616,9 +2596,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "new_session_btn",
-                group: "Sidebar Frame & Sessions",
-                label: "New Session Button",
-                description: "Visual emphasis of the primary session creation CTA.",
+                group: "Sidebar Frame & Chats",
+                label: "New Chat Button",
+                description: "Visual emphasis of the primary chat creation CTA.",
                 preview: "left_menubar",
                 controls: &[StudioControl {
                     path: "components.left_menubar.new_session_style",
@@ -2634,21 +2614,45 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             },
             StudioSubComponent {
                 id: "session_items",
-                group: "Sidebar Frame & Sessions",
-                label: "Session Items",
-                description: "Active row highlight style in the session list.",
+                group: "Sidebar Frame & Chats",
+                label: "Chat Items & Organization",
+                description: "Active chat row highlight, inline chat search, and collapsible Projects folders.",
                 preview: "left_menubar",
-                controls: &[StudioControl {
-                    path: "components.left_menubar.session_item_style",
-                    label: "Active Row Style",
-                    description: "How the currently open session is highlighted.",
-                    kind: ControlKind::Cards,
-                    options: OPT_SESSION_ITEM,
-                    min: None,
-                    max: None,
-                    step: None,
-                    unit: "",
-                }],
+                controls: &[
+                    StudioControl {
+                        path: "components.left_menubar.session_item_style",
+                        label: "Active Row Style",
+                        description: "How the currently open chat is highlighted.",
+                        kind: ControlKind::Cards,
+                        options: OPT_SESSION_ITEM,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.left_menubar.show_search",
+                        label: "Show Chat Search Box",
+                        description: "Display instant conversation search right below New Chat.",
+                        kind: ControlKind::Toggle,
+                        options: &[],
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.left_menubar.show_projects",
+                        label: "Show Projects Folders",
+                        description: "Organize conversations into collapsible project folders with custom icons.",
+                        kind: ControlKind::Toggle,
+                        options: &[],
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                ],
             },
         ],
     },
@@ -2698,13 +2702,13 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "dock_quick_controls",
                 group: "Dock Frame & Quick Controls",
                 label: "Quick Controls",
-                description: "Optionally pin Streaming, ZMode, or Execution Policy into the right dock (all hidden by default).",
+                description: "Toggle Global Fuzzy Search button or optionally pin ZMode or Execution Policy into the right dock.",
                 preview: "right_menubar",
                 controls: &[
                     StudioControl {
-                        path: "components.right_menubar.show_streaming_toggle",
-                        label: "Show Streaming Toggle in Right Dock",
-                        description: "Pin a 1-click Streaming ON/OFF button inside the right dock (hidden by default).",
+                        path: "components.right_menubar.show_search_button",
+                        label: "Show Global Quick Search Button (⌘K)",
+                        description: "Pin a 1-click fuzzy search button in the right dock to jump anywhere in Zenko.",
                         kind: ControlKind::Toggle,
                         options: &[],
                         min: None,

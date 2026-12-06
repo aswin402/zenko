@@ -29,6 +29,10 @@ impl SqliteStore {
             agent_depth: 0,
             worktree_path: None,
             worktree_branch: None,
+            project_id: None,
+            pinned: false,
+            locked: false,
+            archived: false,
             subagent_count: 0,
             total_tokens: 0,
             total_cost_usd: 0.0,
@@ -70,6 +74,10 @@ impl SqliteStore {
             agent_depth: depth,
             worktree_path: worktree_path.map(String::from),
             worktree_branch: worktree_branch.map(String::from),
+            project_id: None,
+            pinned: false,
+            locked: false,
+            archived: false,
             subagent_count: 0,
             total_tokens: 0,
             total_cost_usd: 0.0,
@@ -83,8 +91,8 @@ impl SqliteStore {
     fn insert_session_row(&self, session: &Session) -> Result<()> {
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO sessions (id, title, channel, external_chat_id, external_thread_id, model_override, permission_mode, status, head_event_id, frozen_system_hash, workspace_dir, parent_session_id, agent_role, agent_depth, worktree_path, worktree_branch, total_tokens, total_cost_usd, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                "INSERT INTO sessions (id, title, channel, external_chat_id, external_thread_id, model_override, permission_mode, status, head_event_id, frozen_system_hash, workspace_dir, parent_session_id, agent_role, agent_depth, worktree_path, worktree_branch, project_id, pinned, locked, archived, total_tokens, total_cost_usd, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
                 params![
                     session.id,
                     session.title,
@@ -102,6 +110,10 @@ impl SqliteStore {
                     session.agent_depth as i64,
                     session.worktree_path,
                     session.worktree_branch,
+                    session.project_id,
+                    if session.pinned { 1i64 } else { 0i64 },
+                    if session.locked { 1i64 } else { 0i64 },
+                    if session.archived { 1i64 } else { 0i64 },
                     session.total_tokens as i64,
                     session.total_cost_usd,
                     session.created_at.to_rfc3339(),
@@ -146,20 +158,15 @@ impl SqliteStore {
         title: &str,
         permission_mode: PermissionMode,
     ) -> Result<Session> {
+        let sql = format!(
+            "SELECT {SESSION_SELECT_COLS}
+             FROM sessions s
+             WHERE s.channel = ?1 AND s.external_chat_id = ?2 AND COALESCE(s.external_thread_id, '') = COALESCE(?3, '')
+             ORDER BY s.updated_at DESC LIMIT 1"
+        );
         let existing = self.with_conn(|conn| {
-            conn.query_row(
-                "SELECT s.id, s.title, s.channel, s.external_chat_id, s.external_thread_id, s.model_override,
-                        s.permission_mode, s.status, s.head_event_id, s.frozen_system_hash, s.workspace_dir,
-                        s.parent_session_id, s.agent_role, s.agent_depth, s.worktree_path, s.worktree_branch,
-                        s.total_tokens, s.total_cost_usd, s.created_at, s.updated_at,
-                        (SELECT COUNT(*) FROM subagents sa WHERE sa.parent_session_id = s.id)
-                 FROM sessions s
-                 WHERE s.channel = ?1 AND s.external_chat_id = ?2 AND COALESCE(s.external_thread_id, '') = COALESCE(?3, '')
-                 ORDER BY s.updated_at DESC LIMIT 1",
-                params![channel, chat_id, thread_id],
-                row_to_session,
-            )
-            .optional()
+            conn.query_row(&sql, params![channel, chat_id, thread_id], row_to_session)
+                .optional()
         })?;
         if let Some(s) = existing {
             return Ok(s);
@@ -168,59 +175,223 @@ impl SqliteStore {
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<Session>> {
-        self.with_conn(|conn| {
-            conn.query_row(
-                "SELECT s.id, s.title, s.channel, s.external_chat_id, s.external_thread_id, s.model_override,
-                        s.permission_mode, s.status, s.head_event_id, s.frozen_system_hash, s.workspace_dir,
-                        s.parent_session_id, s.agent_role, s.agent_depth, s.worktree_path, s.worktree_branch,
-                        s.total_tokens, s.total_cost_usd, s.created_at, s.updated_at,
-                        (SELECT COUNT(*) FROM subagents sa WHERE sa.parent_session_id = s.id)
-                 FROM sessions s WHERE s.id = ?1",
-                params![id],
-                row_to_session,
-            )
-            .optional()
-        })
+        let sql = format!("SELECT {SESSION_SELECT_COLS} FROM sessions s WHERE s.id = ?1");
+        self.with_conn(|conn| conn.query_row(&sql, params![id], row_to_session).optional())
     }
 
     pub fn list_sessions(&self, limit: usize) -> Result<Vec<Session>> {
+        let sql = format!(
+            "SELECT {SESSION_SELECT_COLS} FROM sessions s ORDER BY s.archived ASC, s.pinned DESC, s.updated_at DESC LIMIT ?1"
+        );
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT s.id, s.title, s.channel, s.external_chat_id, s.external_thread_id, s.model_override,
-                        s.permission_mode, s.status, s.head_event_id, s.frozen_system_hash, s.workspace_dir,
-                        s.parent_session_id, s.agent_role, s.agent_depth, s.worktree_path, s.worktree_branch,
-                        s.total_tokens, s.total_cost_usd, s.created_at, s.updated_at,
-                        (SELECT COUNT(*) FROM subagents sa WHERE sa.parent_session_id = s.id)
-                 FROM sessions s ORDER BY s.updated_at DESC LIMIT ?1",
-            )?;
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(params![limit as i64], row_to_session)?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })
     }
 
-    /// Lists top-level user/channel root sessions (`parent_session_id IS NULL`) excluding
-    /// ephemeral Temporary Chats, with exact SQL-aggregated `subagent_count` so high subagent
-    /// volume never crowds out root chats.
+    /// Lists top-level user/channel root chats (`parent_session_id IS NULL`) excluding
+    /// ephemeral Temporary Chats, ordered with pinned chats first and archived chats last.
     pub fn list_root_sessions(&self, limit: usize) -> Result<Vec<Session>> {
+        let sql = format!(
+            "SELECT {SESSION_SELECT_COLS}
+             FROM sessions s
+             WHERE s.parent_session_id IS NULL
+               AND s.channel != ?2
+             ORDER BY s.archived ASC, s.pinned DESC, s.updated_at DESC
+             LIMIT ?1"
+        );
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT s.id, s.title, s.channel, s.external_chat_id, s.external_thread_id, s.model_override,
-                        s.permission_mode, s.status, s.head_event_id, s.frozen_system_hash, s.workspace_dir,
-                        s.parent_session_id, s.agent_role, s.agent_depth, s.worktree_path, s.worktree_branch,
-                        s.total_tokens, s.total_cost_usd, s.created_at, s.updated_at,
-                        (SELECT COUNT(*) FROM subagents sa WHERE sa.parent_session_id = s.id)
-                 FROM sessions s
-                 WHERE s.parent_session_id IS NULL
-                   AND s.channel != ?2
-                 ORDER BY s.updated_at DESC
-                 LIMIT ?1",
-            )?;
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(
                 params![limit as i64, zenko_core::SESSION_CHANNEL_EPHEMERAL],
                 row_to_session,
             )?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })
+    }
+
+    /// Updates chat organization fields (`project_id`, `pinned`, `locked`, `archived`).
+    pub fn update_session_organization(
+        &self,
+        id: &str,
+        project_id: Option<Option<&str>>,
+        pinned: Option<bool>,
+        locked: Option<bool>,
+        archived: Option<bool>,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            if let Some(pid) = project_id {
+                conn.execute(
+                    "UPDATE sessions SET project_id = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![pid, now, id],
+                )?;
+            }
+            if let Some(pin) = pinned {
+                conn.execute(
+                    "UPDATE sessions SET pinned = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![if pin { 1i64 } else { 0i64 }, now, id],
+                )?;
+            }
+            if let Some(lock) = locked {
+                conn.execute(
+                    "UPDATE sessions SET locked = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![if lock { 1i64 } else { 0i64 }, now, id],
+                )?;
+            }
+            if let Some(arch) = archived {
+                conn.execute(
+                    "UPDATE sessions SET archived = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![if arch { 1i64 } else { 0i64 }, now, id],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    // ─── Chat Projects / Folders ───────────────────────────────────────────────
+
+    pub fn list_chat_projects(&self) -> Result<Vec<ChatProject>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, name, icon, description, sort_order, created_at, updated_at
+                 FROM chat_projects
+                 ORDER BY sort_order ASC, updated_at DESC",
+            )?;
+            let rows = stmt.query_map([], row_to_chat_project)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+    }
+
+    pub fn get_chat_project(&self, id: &str) -> Result<Option<ChatProject>> {
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT id, name, icon, description, sort_order, created_at, updated_at
+                 FROM chat_projects WHERE id = ?1",
+                params![id],
+                row_to_chat_project,
+            )
+            .optional()
+        })
+    }
+
+    pub fn create_chat_project(
+        &self,
+        name: &str,
+        icon: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<ChatProject> {
+        let clean_name = name.trim();
+        let name_bounded = zenko_core::truncate_utf8_prefix(
+            clean_name,
+            zenko_core::CHAT_PROJECT_MAX_NAME_CHARS,
+        )
+        .trim();
+        if name_bounded.is_empty() {
+            return Err(ZenkoError::Config("project name cannot be empty".into()));
+        }
+        let icon_str = icon
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(zenko_core::CHAT_PROJECT_DEFAULT_ICON);
+        let desc_str = zenko_core::truncate_utf8_prefix(
+            description.unwrap_or("").trim(),
+            zenko_core::CHAT_PROJECT_MAX_DESC_CHARS,
+        );
+        let now = Utc::now();
+        let next_order: i64 = self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM chat_projects",
+                [],
+                |r| r.get(0),
+            )
+        })?;
+        let project = ChatProject {
+            id: new_id(),
+            name: name_bounded.to_string(),
+            icon: icon_str.to_string(),
+            description: desc_str.to_string(),
+            sort_order: next_order,
+            created_at: now,
+            updated_at: now,
+        };
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO chat_projects (id, name, icon, description, sort_order, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    project.id,
+                    project.name,
+                    project.icon,
+                    project.description,
+                    project.sort_order,
+                    project.created_at.to_rfc3339(),
+                    project.updated_at.to_rfc3339(),
+                ],
+            )?;
+            Ok(())
+        })?;
+        Ok(project)
+    }
+
+    pub fn update_chat_project(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        icon: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<Option<ChatProject>> {
+        let Some(existing) = self.get_chat_project(id)? else {
+            return Ok(None);
+        };
+        let next_name = match name {
+            Some(raw) => {
+                let b = zenko_core::truncate_utf8_prefix(
+                    raw.trim(),
+                    zenko_core::CHAT_PROJECT_MAX_NAME_CHARS,
+                )
+                .trim();
+                if b.is_empty() {
+                    return Err(ZenkoError::Config("project name cannot be empty".into()));
+                }
+                b.to_string()
+            }
+            None => existing.name,
+        };
+        let next_icon = icon
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or(existing.icon);
+        let next_desc = description
+            .map(|d| {
+                zenko_core::truncate_utf8_prefix(d.trim(), zenko_core::CHAT_PROJECT_MAX_DESC_CHARS)
+                    .to_string()
+            })
+            .unwrap_or(existing.description);
+        let now = Utc::now();
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE chat_projects SET name = ?1, icon = ?2, description = ?3, updated_at = ?4 WHERE id = ?5",
+                params![next_name, next_icon, next_desc, now.to_rfc3339(), id],
+            )?;
+            Ok(())
+        })?;
+        self.get_chat_project(id)
+    }
+
+    /// Deletes a project folder while preserving all its chats (detaches `project_id = NULL`).
+    pub fn delete_chat_project(&self, id: &str) -> Result<bool> {
+        let now = Utc::now().to_rfc3339();
+        let n = self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE sessions SET project_id = NULL, updated_at = ?1 WHERE project_id = ?2",
+                params![now, id],
+            )?;
+            conn.execute("DELETE FROM chat_projects WHERE id = ?1", params![id])
+        })?;
+        Ok(n > 0)
     }
 
     /// Promotes an ephemeral Temporary Chat session into a saved WebUI session so it appears in sidebar history.
@@ -667,6 +838,68 @@ mod ephemeral_session_tests {
         assert_eq!(roots_after.len(), 2);
         let promoted = store.get_session(&temp.id).expect("get").expect("some");
         assert_eq!(promoted.channel, SESSION_CHANNEL_WEBUI);
+
+        drop(store);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn projects_and_chat_organization_roundtrip() {
+        let db_path = std::env::temp_dir().join(format!(
+            "zenko_projects_org_test_{}.db",
+            new_id()
+        ));
+        let store = SqliteStore::open(&db_path).expect("temp store");
+
+        let proj = store
+            .create_chat_project("Rust Core", Some("code"), Some("Core runtime & tools"))
+            .expect("create project");
+        assert_eq!(proj.name, "Rust Core");
+        assert_eq!(proj.icon, "code");
+
+        let c1 = store
+            .create_session("First Chat", SESSION_CHANNEL_WEBUI, None, None, PermissionMode::Balanced)
+            .expect("c1");
+        let c2 = store
+            .create_session("Pinned Chat", SESSION_CHANNEL_WEBUI, None, None, PermissionMode::Balanced)
+            .expect("c2");
+        let c3 = store
+            .create_session("Archived Chat", SESSION_CHANNEL_WEBUI, None, None, PermissionMode::Balanced)
+            .expect("c3");
+
+        store
+            .update_session_organization(&c1.id, Some(Some(&proj.id)), None, Some(true), None)
+            .expect("assign project + lock");
+        store
+            .update_session_organization(&c2.id, None, Some(true), None, None)
+            .expect("pin c2");
+        store
+            .update_session_organization(&c3.id, None, None, None, Some(true))
+            .expect("archive c3");
+
+        let roots = store.list_root_sessions(20).expect("list roots");
+        assert_eq!(roots.len(), 3);
+        assert_eq!(roots[0].id, c2.id, "pinned chat must sort first");
+        assert!(roots[0].pinned);
+        assert_eq!(roots[2].id, c3.id, "archived chat must sort last");
+        assert!(roots[2].archived);
+
+        let fetched_c1 = store.get_session(&c1.id).expect("get c1").expect("some");
+        assert_eq!(fetched_c1.project_id.as_deref(), Some(proj.id.as_str()));
+        assert!(fetched_c1.locked);
+
+        let updated_proj = store
+            .update_chat_project(&proj.id, Some("Systems"), Some("terminal"), None)
+            .expect("update proj")
+            .expect("some");
+        assert_eq!(updated_proj.name, "Systems");
+        assert_eq!(updated_proj.icon, "terminal");
+
+        assert!(store.delete_chat_project(&proj.id).expect("delete proj"));
+        let detached_c1 = store.get_session(&c1.id).expect("get c1").expect("some");
+        assert!(detached_c1.project_id.is_none(), "deleting project must preserve member chats");
 
         drop(store);
         let _ = std::fs::remove_file(&db_path);

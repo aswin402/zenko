@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use zenko_core::{
     AgentMailMessage, ApprovalDecision, ApprovalRecord, ApprovalStatus, BackgroundJobRecord,
-    BackgroundJobStatus, CheckpointBackend, CronJob, CronKind, DREAM_KV_FTS_BACKFILLED_KEY,
+    BackgroundJobStatus, ChatProject, CheckpointBackend, CronJob, CronKind, DREAM_KV_FTS_BACKFILLED_KEY,
     DREAM_KV_LEASE_KEY, DailyActivityPoint, DashboardCounts, DreamRunRecord,
     EXPORT_MAX_BATCH_LIMIT, EventKind, EventRole, GOAL_LOOP_LIST_DEFAULT_LIMIT,
     GOAL_LOOP_RUNS_DEFAULT_LIMIT, GatewayPeer, GoalLoopRecord, GoalLoopRun, GoalLoopStatus,
@@ -948,6 +948,18 @@ impl SqliteStore {
                     total_tokens INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS chat_projects (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    icon TEXT NOT NULL DEFAULT 'folder',
+                    description TEXT NOT NULL DEFAULT '',
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_chat_projects_order
+                    ON chat_projects(sort_order ASC, updated_at DESC);
                 "#,
             )?;
 
@@ -965,6 +977,10 @@ impl SqliteStore {
                 ("sessions", "agent_depth", "INTEGER NOT NULL DEFAULT 0"),
                 ("sessions", "worktree_path", "TEXT"),
                 ("sessions", "worktree_branch", "TEXT"),
+                ("sessions", "project_id", "TEXT"),
+                ("sessions", "pinned", "INTEGER NOT NULL DEFAULT 0"),
+                ("sessions", "locked", "INTEGER NOT NULL DEFAULT 0"),
+                ("sessions", "archived", "INTEGER NOT NULL DEFAULT 0"),
                 ("memory_entries", "access_count", "INTEGER NOT NULL DEFAULT 0"),
                 ("memory_entries", "last_accessed_at", "TEXT"),
                 ("memory_entries", "updated_at", "TEXT"),
@@ -1012,6 +1028,8 @@ impl SqliteStore {
                     ON sessions(workspace_dir, updated_at DESC);
                  CREATE INDEX IF NOT EXISTS idx_sessions_parent
                     ON sessions(parent_session_id, updated_at DESC);
+                 CREATE INDEX IF NOT EXISTS idx_sessions_org
+                    ON sessions(archived, pinned DESC, project_id, updated_at DESC);
                  CREATE INDEX IF NOT EXISTS idx_economy_ledger_cmd
                     ON economy_ledger(repo_scope, command_family);",
             )?;
@@ -1278,6 +1296,14 @@ fn ensure_column(conn: &Connection, table: &str, col: &str, col_def: &str) -> ru
     Ok(())
 }
 
+const SESSION_SELECT_COLS: &str =
+    "s.id, s.title, s.channel, s.external_chat_id, s.external_thread_id, s.model_override,
+     s.permission_mode, s.status, s.head_event_id, s.frozen_system_hash, s.workspace_dir,
+     s.parent_session_id, s.agent_role, s.agent_depth, s.worktree_path, s.worktree_branch,
+     s.total_tokens, s.total_cost_usd, s.created_at, s.updated_at,
+     s.project_id, s.pinned, s.locked, s.archived,
+     (SELECT COUNT(*) FROM subagents sa WHERE sa.parent_session_id = s.id)";
+
 fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
         id: r.get(0)?,
@@ -1300,7 +1326,23 @@ fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         total_cost_usd: r.get(17)?,
         created_at: parse_dt(&r.get::<_, String>(18)?),
         updated_at: parse_dt(&r.get::<_, String>(19)?),
-        subagent_count: r.get::<_, i64>(20).unwrap_or(0).max(0) as usize,
+        project_id: r.get(20)?,
+        pinned: r.get::<_, Option<i64>>(21)?.unwrap_or(0) != 0,
+        locked: r.get::<_, Option<i64>>(22)?.unwrap_or(0) != 0,
+        archived: r.get::<_, Option<i64>>(23)?.unwrap_or(0) != 0,
+        subagent_count: r.get::<_, i64>(24).unwrap_or(0).max(0) as usize,
+    })
+}
+
+fn row_to_chat_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatProject> {
+    Ok(ChatProject {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        icon: r.get(2)?,
+        description: r.get(3)?,
+        sort_order: r.get(4)?,
+        created_at: parse_dt(&r.get::<_, String>(5)?),
+        updated_at: parse_dt(&r.get::<_, String>(6)?),
     })
 }
 

@@ -1166,16 +1166,12 @@ impl SqliteStore {
         limit: usize,
     ) -> Result<Vec<Session>> {
         self.with_conn(|conn| {
-            let mut sql = String::from(
-                "SELECT s.id, s.title, s.channel, s.external_chat_id, s.external_thread_id,
-                        s.model_override, s.permission_mode, s.status, s.head_event_id,
-                        s.frozen_system_hash, s.workspace_dir, s.parent_session_id, s.agent_role,
-                        s.agent_depth, s.worktree_path, s.worktree_branch, s.total_tokens,
-                        s.total_cost_usd, s.created_at, s.updated_at
+            let mut sql = format!(
+                "SELECT {SESSION_SELECT_COLS}
                  FROM sessions s
                  WHERE s.status = 'idle'
                    AND s.parent_session_id IS NULL
-                   AND (SELECT COUNT(*) FROM session_events e WHERE e.session_id = s.id AND e.role != 'system') >= ?",
+                   AND (SELECT COUNT(*) FROM session_events e WHERE e.session_id = s.id AND e.role != 'system') >= ?"
             );
             let mut binds: Vec<rusqlite::types::Value> =
                 vec![rusqlite::types::Value::Integer(min_events as i64)];

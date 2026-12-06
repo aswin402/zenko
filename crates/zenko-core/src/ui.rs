@@ -786,7 +786,7 @@ fn default_concise_button_style() -> String { "split_pill".into() }
 fn default_concise_button_shape() -> String { "pill".into() }
 fn default_concise_button_chrome() -> String { "bordered_filled".into() }
 fn default_thinking_selector_style() -> String { "grid_pills".into() }
-fn default_connectors_strip_style() -> String { "uistacks_strip".into() }
+fn default_connectors_strip_style() -> String { "hidden".into() }
 fn default_chat_mode_toggle_style() -> String { "uistacks_toggle".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -799,6 +799,10 @@ pub struct LeftMenubarSlotConfig {
     pub session_item_style: String,
     #[serde(default = "default_true_ui")]
     pub show_telemetry_badge: bool,
+    #[serde(default = "default_true_ui")]
+    pub show_search: bool,
+    #[serde(default = "default_true_ui")]
+    pub show_projects: bool,
 }
 
 impl Default for LeftMenubarSlotConfig {
@@ -808,6 +812,8 @@ impl Default for LeftMenubarSlotConfig {
             new_session_style: default_new_session_style(),
             session_item_style: default_session_item_style(),
             show_telemetry_badge: true,
+            show_search: true,
+            show_projects: true,
         }
     }
 }
@@ -822,6 +828,8 @@ pub struct RightMenubarSlotConfig {
     pub dock_style: String,
     #[serde(default = "default_dock_indicator")]
     pub active_indicator: String,
+    #[serde(default = "default_true_ui")]
+    pub show_search_button: bool,
     #[serde(default)]
     pub show_streaming_toggle: bool,
     #[serde(default)]
@@ -835,6 +843,7 @@ impl Default for RightMenubarSlotConfig {
         Self {
             dock_style: default_dock_style(),
             active_indicator: default_dock_indicator(),
+            show_search_button: true,
             show_streaming_toggle: false,
             show_zmode_control: false,
             show_policy_control: false,
@@ -1788,7 +1797,10 @@ mod tests {
         assert!(parsed.components.chat_page.chain_auto_expand_live);
         assert!(!parsed.components.chat_page.chain_default_open);
         assert_eq!(parsed.components.composer.thinking_selector_style, "grid_pills");
-        assert_eq!(parsed.components.composer.connectors_strip_style, "uistacks_strip");
+        assert_eq!(parsed.components.composer.connectors_strip_style, "hidden");
+        assert!(parsed.components.left_menubar.show_search);
+        assert!(parsed.components.left_menubar.show_projects);
+        assert!(parsed.components.right_menubar.show_search_button);
         assert!(parsed.components.composer.show_chat_mode_toggle);
         assert_eq!(parsed.components.composer.chat_mode_toggle_style, "uistacks_toggle");
         assert_eq!(parsed.components.chat_page.restore_points_style, "uistacks_restore_points");

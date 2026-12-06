@@ -1,6 +1,16 @@
 export type PermissionMode = 'plan' | 'strict' | 'balanced' | 'autonomous'
 export type SessionStatus = 'idle' | 'running' | 'waiting_approval' | 'paused' | 'error'
 
+export interface ChatProject {
+  id: string
+  name: string
+  icon: string
+  description: string
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
 export interface Session {
   id: string
   title: string
@@ -12,6 +22,10 @@ export interface Session {
   agent_role?: string | null
   agent_depth?: number
   worktree_branch?: string | null
+  project_id?: string | null
+  pinned?: boolean
+  locked?: boolean
+  archived?: boolean
   subagent_count?: number
   model_override?: string | null
   permission_mode: PermissionMode
@@ -627,6 +641,8 @@ export interface ComponentSlots {
     new_session_style: 'vermilion_soft' | 'solid_primary' | 'outline_minimal' | 'pill_soft'
     session_item_style: 'soft_fill' | 'left_accent_bar' | 'bordered_card' | 'minimal_text'
     show_telemetry_badge: boolean
+    show_search?: boolean
+    show_projects?: boolean
   }
   right_menubar: {
     dock_style:
@@ -637,6 +653,7 @@ export interface ComponentSlots {
       | 'skiper98_vtooltip'
       | 'minimal_strip'
     active_indicator: 'vermilion_pill' | 'solid_accent' | 'side_bar' | 'dot_indicator'
+    show_search_button?: boolean
     show_streaming_toggle?: boolean
     show_zmode_control?: boolean
     show_policy_control?: boolean
@@ -2075,6 +2092,8 @@ export interface BootstrapResponse {
   config?: any
   telemetry?: DaemonTelemetry
   sessions?: Session[]
+  projects?: ChatProject[]
+  project_icons?: StudioOption[]
   active_profile: UiProfile
   profiles?: UiProfile[]
   presets: ThemePresetMeta[]

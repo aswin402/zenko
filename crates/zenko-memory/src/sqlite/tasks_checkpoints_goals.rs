@@ -536,19 +536,15 @@ impl SqliteStore {
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT s.id, s.title, s.channel, s.external_chat_id, s.external_thread_id,
-                        s.model_override, s.permission_mode, s.status, s.head_event_id,
-                        s.frozen_system_hash, s.workspace_dir, s.parent_session_id, s.agent_role,
-                        s.agent_depth, s.worktree_path, s.worktree_branch, s.total_tokens,
-                        s.total_cost_usd, s.created_at, s.updated_at,
-                        (SELECT COUNT(*) FROM subagents a WHERE a.parent_session_id = s.id)
+            let sql = format!(
+                "SELECT {SESSION_SELECT_COLS}
                  FROM sessions s
                  WHERE (?1 IS NULL OR s.updated_at >= ?1)
                    AND (?2 IS NULL OR s.channel = ?2)
                  ORDER BY s.updated_at DESC
-                 LIMIT ?3",
-            )?;
+                 LIMIT ?3"
+            );
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(params![since_iso, chan, cap], row_to_session)?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })

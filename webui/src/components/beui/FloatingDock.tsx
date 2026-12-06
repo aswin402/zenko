@@ -1,5 +1,5 @@
 import { memo, useState } from 'react'
-import { Activity, Check, Shield, Zap } from 'lucide-react'
+import { Check, Search, Shield, Zap } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { SPRING_LAYOUT, SPRING_PRESS } from '@/lib/ease'
 import type {
@@ -78,11 +78,10 @@ export const FloatingDock = memo(function FloatingDock({
   ui,
   onToggleMode,
   onOpenQuickCustomizer,
+  onOpenQuickSearch,
   monitorOpen = false,
   activeBgCount = 0,
   onToggleMonitor,
-  streamingEnabled = true,
-  onToggleStreaming,
   permissionMode = 'autonomous',
   onChangePermission,
   zmodes = [],
@@ -97,6 +96,7 @@ export const FloatingDock = memo(function FloatingDock({
   ui: UiCustomization
   onToggleMode: () => void
   onOpenQuickCustomizer: () => void
+  onOpenQuickSearch?: () => void
   monitorOpen?: boolean
   activeBgCount?: number
   onToggleMonitor?: () => void
@@ -117,10 +117,10 @@ export const FloatingDock = memo(function FloatingDock({
   const [policyOpen, setPolicyOpen] = useState(false)
   const [zmodeOpen, setZmodeOpen] = useState(false)
 
-  const showStreamCtrl = Boolean(slot.show_streaming_toggle)
+  const showSearchBtn = slot.show_search_button !== false
   const showPolicyCtrl = Boolean(slot.show_policy_control)
   const showZmodeCtrl = Boolean(slot.show_zmode_control)
-  const hasQuickControls = showStreamCtrl || showPolicyCtrl || showZmodeCtrl
+  const hasQuickControls = showPolicyCtrl || showZmodeCtrl
   const effectiveZModes = zmodes.length > 0 ? zmodes : FALLBACK_ZMODES
   const activeZModeLabel =
     effectiveZModes.find((m) => m.id === zmode)?.label || zmode
@@ -130,43 +130,6 @@ export const FloatingDock = memo(function FloatingDock({
     return (
       <>
         <div className="my-0.5 h-px w-5 bg-[var(--border)]" />
-        {showStreamCtrl && (
-          <ZenkoTooltip
-            label={`Streaming: ${streamingEnabled ? 'ON' : 'OFF'} (click to toggle)`}
-            side="left"
-            disabled={inlinePreview}
-          >
-            <button
-              type="button"
-              aria-label={`Live streaming ${streamingEnabled ? 'ON' : 'OFF'}`}
-              aria-pressed={streamingEnabled}
-              onClick={() => onToggleStreaming?.()}
-              className={cn(
-                'relative flex h-9 w-9 cursor-pointer items-center justify-center transition-colors',
-                btnRadius,
-                streamingEnabled
-                  ? 'text-[var(--accent)]'
-                  : 'text-[var(--muted)] hover:bg-[var(--card)]/80 hover:text-[var(--fg)]',
-              )}
-              style={
-                streamingEnabled
-                  ? {
-                      backgroundColor: 'color-mix(in srgb, var(--accent) 13%, transparent)',
-                    }
-                  : undefined
-              }
-            >
-              <Activity size={16} />
-              <span
-                aria-hidden="true"
-                className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full"
-                style={{
-                  backgroundColor: streamingEnabled ? 'var(--accent)' : 'var(--border)',
-                }}
-              />
-            </button>
-          </ZenkoTooltip>
-        )}
 
         {showPolicyCtrl && (
           <ZenkoTooltip
@@ -385,6 +348,17 @@ export const FloatingDock = memo(function FloatingDock({
 
   if (slot.dock_style === 'vengeance_glass_dock') {
     const glassItems: GlassDockItem[] = [
+      ...(showSearchBtn
+        ? [
+            {
+              id: 'quick_search',
+              title: 'Quick Search (⌘K)',
+              icon: <Search size={17} />,
+              active: false,
+              onClick: () => onOpenQuickSearch?.(),
+            },
+          ]
+        : []),
       ...DOCK_ITEMS.map((item) => ({
         id: item.id,
         title: item.label,
@@ -458,6 +432,18 @@ export const FloatingDock = memo(function FloatingDock({
 
   if (slot.dock_style === 'skiper98_vtooltip') {
     const skiperItems: Skiper98DockItem[] = [
+      ...(showSearchBtn
+        ? [
+            {
+              id: 'quick_search',
+              label: 'Quick Search',
+              shortcut: '⌘K',
+              icon: <Search size={17} />,
+              active: false,
+              onClick: () => onOpenQuickSearch?.(),
+            },
+          ]
+        : []),
       ...DOCK_ITEMS.map((item) => ({
         id: item.id,
         label: item.label,
@@ -536,6 +522,22 @@ export const FloatingDock = memo(function FloatingDock({
       aria-label="Workspace navigation dock"
       className={cn('flex flex-col items-center gap-1', shellClass)}
     >
+      {showSearchBtn && (
+        <ZenkoTooltip label="Quick Search" shortcut="⌘K" side="left" disabled={inlinePreview}>
+          <motion.button
+            type="button"
+            aria-label="Quick Search"
+            data-dock-search=""
+            whileTap={reduce ? undefined : { scale: 0.93 }}
+            transition={SPRING_PRESS}
+            onClick={() => onOpenQuickSearch?.()}
+            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px] text-[var(--muted)] transition-colors hover:bg-[var(--card)]/80 hover:text-[var(--fg)]"
+          >
+            <Search size={17} />
+          </motion.button>
+        </ZenkoTooltip>
+      )}
+
       {DOCK_ITEMS.map((item) => {
         const isActive = activeView === item.id
         return (
