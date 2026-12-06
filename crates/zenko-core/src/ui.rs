@@ -1384,6 +1384,14 @@ pub struct KnowledgeGraphSlotConfig {
     pub show_arrows: bool,
     #[serde(default = "default_true_ui")]
     pub show_labels: bool,
+    #[serde(default = "default_true_ui")]
+    pub show_glow: bool,
+    #[serde(default = "default_true_ui")]
+    pub show_particles: bool,
+    #[serde(default)]
+    pub curved_links: bool,
+    #[serde(default = "default_true_ui")]
+    pub show_space_field: bool,
 }
 
 impl Default for KnowledgeGraphSlotConfig {
@@ -1395,6 +1403,10 @@ impl Default for KnowledgeGraphSlotConfig {
             show_community_hulls: true,
             show_arrows: true,
             show_labels: true,
+            show_glow: true,
+            show_particles: true,
+            curved_links: false,
+            show_space_field: true,
         }
     }
 }

@@ -975,6 +975,10 @@ export interface ComponentSlots {
     show_community_hulls: boolean
     show_arrows: boolean
     show_labels: boolean
+    show_glow?: boolean
+    show_particles?: boolean
+    curved_links?: boolean
+    show_space_field?: boolean
   }
 }
 

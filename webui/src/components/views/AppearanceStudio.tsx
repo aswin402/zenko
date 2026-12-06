@@ -15,6 +15,8 @@ import {
   Palette,
   PanelLeftOpen,
   PanelTop,
+  Pause,
+  Play,
   Plus,
   RotateCcw,
   Search,
@@ -77,7 +79,13 @@ import { ThemeSelector } from '@/components/ui/ThemeSelector'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
 import { StudioOptionThumbnail } from '@/components/views/StudioOptionThumbnail'
+import {
+  ANIMATED_PREVIEW_KEYS,
+  GALLERY_CONTROL_CONFIG,
+  LiveVariantPreview,
+} from '@/components/views/StudioAnimatedPreviews'
 import { renderStudioPreview } from '@/components/views/StudioPreviews'
+import { VariantPreviewCard } from '@/components/views/VariantPreviewCard'
 
 const CURATED_ACCENT_SWATCHES: ReadonlyArray<{ id: string; label: string; color: string }> = [
   { id: '#ea5829', label: 'Zenko Vermilion', color: '#ea5829' },
@@ -380,16 +388,20 @@ export function AppearanceStudio({
   const [stageLayout, setStageLayout] = useState<'split' | 'stacked'>('split')
   const [previewViewport, setPreviewViewport] = useState<'desktop' | 'mobile'>('desktop')
   const [compareMode, setCompareMode] = useState(false)
+  const [animPlaying, setAnimPlaying] = useState<boolean>(true)
+  const [animReplayTick, setAnimReplayTick] = useState(0)
+  const [showGalleryStage, setShowGalleryStage] = useState<boolean>(false)
   const [profilesOpen, setProfilesOpen] = useState(false)
   const [newProfileName, setNewProfileName] = useState('')
   const [savingProfile, setSavingProfile] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const importFileRef = useRef<HTMLInputElement>(null)
 
-  // Clear hover preview & compare mode when navigating to another page
+  // Clear hover preview, compare mode & optional gallery stage when navigating to another page
   useEffect(() => {
     setHoverPreview(null)
     setCompareMode(false)
+    setShowGalleryStage(false)
   }, [selected])
 
   useEffect(() => {
@@ -619,6 +631,30 @@ export function AppearanceStudio({
     [activeSub],
   )
 
+  const gallerySplit = useMemo(() => {
+    if (!activeSub || activeSub.id === 'chat_style_presets') {
+      return { galleryControls: [] as StudioControl[], toolbarControls: [] as StudioControl[] }
+    }
+    const galleryControls: StudioControl[] = []
+    const toolbarControls: StudioControl[] = []
+    for (const ctrl of activeSub.controls) {
+      if (ctrl.kind === 'cards' && GALLERY_CONTROL_CONFIG[ctrl.path]) {
+        galleryControls.push(ctrl)
+      } else {
+        toolbarControls.push(ctrl)
+      }
+    }
+    return { galleryControls, toolbarControls }
+  }, [activeSub])
+
+  const isGalleryPage = gallerySplit.galleryControls.length > 0
+
+  const pageHasAnimation = useMemo(() => {
+    if (!activeSub) return false
+    if (ANIMATED_PREVIEW_KEYS.has(activeSub.preview)) return true
+    return activeSub.controls.some((c) => Boolean(GALLERY_CONTROL_CONFIG[c.path]?.animated))
+  }, [activeSub])
+
   const activeSubHasModifications = useMemo(
     () => Boolean(activeSub && activeSub.controls.some((c) => isControlModified(ui, c))),
     [activeSub, ui],
@@ -723,6 +759,225 @@ export function AppearanceStudio({
     })
   }
 
+  const applyCardOption = (ctrlPath: string, optValue: string) => {
+    setHoverPreview(null)
+    onPatchUi((draft) => {
+      setByPath(draft, ctrlPath, optValue)
+      if (ctrlPath === 'typography.ui_font') draft.typography.custom_ui_font = ''
+      if (ctrlPath === 'typography.mono_font') draft.typography.custom_mono_font = ''
+      if (ctrlPath === 'components.dashboard.recap_style' && draft.components.dashboard) {
+        draft.components.dashboard.show_recap_card = true
+      }
+      if (
+        ctrlPath === 'components.dashboard.widget_kit' &&
+        (optValue === 'motion_brew' || optValue === 'hybrid') &&
+        draft.components.dashboard
+      ) {
+        draft.components.dashboard.show_recap_card = true
+        draft.components.dashboard.show_quota_gauges = true
+      }
+      if (ctrlPath === 'components.browser.beam_style' && draft.components.browser) {
+        draft.components.browser.beam_enabled = optValue !== 'none'
+      }
+      if (ctrlPath === 'components.browser.cursor_style' && draft.components.browser) {
+        draft.components.browser.cursor_enabled = true
+      }
+    })
+  }
+
+  const renderVariantGalleryControl = (ctrl: StudioControl) => {
+    const meta = GALLERY_CONTROL_CONFIG[ctrl.path]
+    const currentVal = String(getByPath(ui, ctrl.path) ?? '')
+    const defaultVal = String(getByPath(DEFAULT_UI_BASELINE, ctrl.path) ?? '')
+    const isHighlighted = highlightedPath === ctrl.path
+    const modified = isControlModified(ui, ctrl)
+    const gridCls =
+      meta?.cols === 3
+        ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+        : 'grid-cols-1 lg:grid-cols-2'
+
+    return (
+      <section
+        key={ctrl.path}
+        data-studio-control={ctrl.path}
+        className={cn(
+          'flex flex-col gap-3 rounded-2xl transition-shadow',
+          isHighlighted && 'ring-1 ring-[var(--accent)] ring-offset-4 ring-offset-[var(--bg)]',
+        )}
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--fg)]">
+              <span>{ctrl.label}</span>
+              {modified && (
+                <span
+                  title="Customized from default"
+                  className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+                />
+              )}
+            </div>
+            <p className="text-[11.5px] text-[var(--muted)]">{ctrl.description}</p>
+          </div>
+          <span className="shrink-0 font-mono text-[10px] text-[var(--muted)]/80">
+            {ctrl.options.length} variants
+          </span>
+        </div>
+
+        <div className={cn('grid gap-3.5', gridCls)} onMouseLeave={() => setHoverPreview(null)}>
+          {ctrl.options.map((opt) => (
+            <VariantPreviewCard
+              key={opt.value}
+              title={opt.label}
+              description={opt.hint}
+              selected={currentVal === opt.value}
+              isDefault={defaultVal === opt.value}
+              animated={Boolean(meta?.animated)}
+              tall={Boolean(meta?.tall)}
+              onSelect={() => applyCardOption(ctrl.path, opt.value)}
+              onHoverStart={() =>
+                setHoverPreview({
+                  kind: 'option',
+                  path: ctrl.path,
+                  value: opt.value,
+                  label: opt.label,
+                })
+              }
+              onHoverEnd={() => setHoverPreview(null)}
+            >
+              <LiveVariantPreview
+                path={ctrl.path}
+                value={opt.value}
+                ui={ui}
+                activeModel={activeModel}
+                activeMode={activeMode}
+                playing={animPlaying}
+                replayTick={animReplayTick}
+              />
+            </VariantPreviewCard>
+          ))}
+        </div>
+      </section>
+    )
+  }
+
+  const renderCompactToolbarControl = (ctrl: StudioControl) => {
+    const currentVal = getByPath(ui, ctrl.path)
+    const isHighlighted = highlightedPath === ctrl.path
+
+    if (ctrl.kind === 'toggle') {
+      const checked = Boolean(currentVal)
+      return (
+        <label
+          key={ctrl.path}
+          data-studio-control={ctrl.path}
+          className={cn(
+            'inline-flex cursor-pointer items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-[11.5px] text-[var(--fg)] transition-colors hover:border-[var(--border-strong)]',
+            isHighlighted && 'ring-1 ring-[var(--accent)]',
+          )}
+          title={ctrl.description}
+        >
+          <span className="font-medium">{ctrl.label}</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={checked}
+            onClick={() => onPatchUi((draft) => setByPath(draft, ctrl.path, !checked))}
+            className="relative inline-flex h-4.5 w-8 shrink-0 cursor-pointer items-center rounded-full border transition-colors"
+            style={{
+              backgroundColor: checked ? 'var(--accent)' : 'var(--surface)',
+              borderColor: checked ? 'var(--accent)' : 'var(--border)',
+            }}
+          >
+            <span
+              className={cn(
+                'inline-block h-3 w-3 rounded-full bg-white shadow-xs transition-transform',
+                checked ? 'translate-x-4' : 'translate-x-0.5',
+              )}
+            />
+          </button>
+        </label>
+      )
+    }
+
+    if (ctrl.kind === 'cards') {
+      return (
+        <div
+          key={ctrl.path}
+          data-studio-control={ctrl.path}
+          className={cn(
+            'flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border)]/80 bg-[var(--bg)] px-2.5 py-1.5',
+            isHighlighted && 'ring-1 ring-[var(--accent)]',
+          )}
+        >
+          <span className="pr-1 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+            {ctrl.label}
+          </span>
+          <div className="flex flex-wrap items-center gap-1">
+            {ctrl.options.map((opt) => {
+              const active = String(currentVal) === opt.value
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => applyCardOption(ctrl.path, opt.value)}
+                  className={cn(
+                    'cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] transition-colors',
+                    active
+                      ? 'bg-[var(--accent)] font-medium text-[var(--primary-fg)]'
+                      : 'text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]',
+                  )}
+                  title={opt.hint}
+                >
+                  {opt.label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )
+    }
+
+    if (ctrl.kind === 'range') {
+      const numVal = Number(currentVal ?? ctrl.min ?? 0)
+      const step = ctrl.step ?? 1
+      return (
+        <div
+          key={ctrl.path}
+          data-studio-control={ctrl.path}
+          className={cn(
+            'min-w-[220px] flex-1',
+            isHighlighted && 'ring-1 ring-[var(--accent)] rounded-xl',
+          )}
+        >
+          <InlineSlider
+            label={ctrl.label}
+            min={ctrl.min ?? 0}
+            max={ctrl.max ?? 24}
+            step={step}
+            value={numVal}
+            format={(v) =>
+              `${Number.isInteger(step) ? Math.round(v) : step < 0.1 ? v.toFixed(2) : v.toFixed(1)}${ctrl.unit}`
+            }
+            onValueChange={(v) =>
+              onPatchUi((draft) =>
+                setByPath(
+                  draft,
+                  ctrl.path,
+                  Number.isInteger(step)
+                    ? Math.round(v)
+                    : Number(v.toFixed(step < 0.1 ? 2 : 1)),
+                ),
+              )
+            }
+            className="border border-[var(--border)] bg-[var(--bg)]"
+          />
+        </div>
+      )
+    }
+
+    return renderControl(ctrl)
+  }
+
   const renderControl = (ctrl: StudioControl) => {
     const currentVal = getByPath(ui, ctrl.path)
     const isHighlighted = highlightedPath === ctrl.path
@@ -730,10 +985,6 @@ export function AppearanceStudio({
 
     if (ctrl.kind === 'cards') {
       const isIconPackOption = ctrl.path === 'icons.pack'
-      const isUiFontOption = ctrl.path === 'typography.ui_font'
-      const isMonoFontOption = ctrl.path === 'typography.mono_font'
-      const isBibataCursorOption = ctrl.path === 'components.browser.cursor_style'
-      const isBrowserBeamStyleOption = ctrl.path === 'components.browser.beam_style'
 
       const gridCols =
         stageLayout === 'split'
@@ -795,31 +1046,7 @@ export function AppearanceStudio({
                       label: opt.label,
                     })
                   }
-                  onClick={() => {
-                    setHoverPreview(null)
-                    onPatchUi((draft) => {
-                      setByPath(draft, ctrl.path, opt.value)
-                      if (isUiFontOption) draft.typography.custom_ui_font = ''
-                      if (isMonoFontOption) draft.typography.custom_mono_font = ''
-                      if (ctrl.path === 'components.dashboard.recap_style' && draft.components.dashboard) {
-                        draft.components.dashboard.show_recap_card = true
-                      }
-                      if (
-                        ctrl.path === 'components.dashboard.widget_kit' &&
-                        (opt.value === 'motion_brew' || opt.value === 'hybrid') &&
-                        draft.components.dashboard
-                      ) {
-                        draft.components.dashboard.show_recap_card = true
-                        draft.components.dashboard.show_quota_gauges = true
-                      }
-                      if (isBrowserBeamStyleOption && draft.components.browser) {
-                        draft.components.browser.beam_enabled = opt.value !== 'none'
-                      }
-                      if (isBibataCursorOption && draft.components.browser) {
-                        draft.components.browser.cursor_enabled = true
-                      }
-                    })
-                  }}
+                  onClick={() => applyCardOption(ctrl.path, opt.value)}
                   className={cn(
                     'group flex cursor-pointer flex-col gap-2 rounded-xl p-2.5 text-left transition-all',
                     isSelected
@@ -1270,10 +1497,12 @@ export function AppearanceStudio({
     <div
       className={cn(
         'mx-auto flex w-full flex-col gap-6',
-        selected.kind === 'component' && stageLayout === 'split' ? 'max-w-[1380px]' : 'max-w-[1040px]',
+        selected.kind === 'component' && !isGalleryPage && stageLayout === 'split'
+          ? 'max-w-[1380px]'
+          : 'max-w-[1120px]',
       )}
     >
-      {/* Top Header + Breadcrumb Hierarchy + Per-Page Reset & Prev/Next */}
+      {/* Top Header + Breadcrumb Hierarchy + Live Animation Controls + Reset & Prev/Next */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           {selected.kind === 'component' && activeCategory && activeSub && (
@@ -1297,7 +1526,62 @@ export function AppearanceStudio({
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {selected.kind === 'component' && pageHasAnimation && (
+            <>
+              <ZenkoTooltip
+                label={animPlaying ? 'Pause live preview animations' : 'Play live preview animations'}
+                side="bottom"
+              >
+                <button
+                  type="button"
+                  onClick={() => setAnimPlaying((p) => !p)}
+                  className={cn(
+                    'z-btn z-btn-sm',
+                    animPlaying
+                      ? 'border border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_13%,transparent)] text-[var(--accent)]'
+                      : 'z-btn-secondary',
+                  )}
+                >
+                  {animPlaying ? <Pause size={11.5} /> : <Play size={11.5} />}
+                  <span>{animPlaying ? 'Live' : 'Paused'}</span>
+                </button>
+              </ZenkoTooltip>
+              <ZenkoTooltip label="Replay all live animations from start" side="bottom">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAnimPlaying(true)
+                    setAnimReplayTick((t) => t + 1)
+                  }}
+                  aria-label="Replay animations"
+                  className="z-btn z-btn-secondary z-btn-icon h-8 w-8 rounded-lg"
+                >
+                  <RotateCcw size={12.5} />
+                </button>
+              </ZenkoTooltip>
+            </>
+          )}
+          {selected.kind === 'component' && isGalleryPage && (
+            <ZenkoTooltip
+              label={showGalleryStage ? 'Hide composite live stage' : 'Open composite live stage'}
+              side="bottom"
+            >
+              <button
+                type="button"
+                onClick={() => setShowGalleryStage((v) => !v)}
+                className={cn(
+                  'z-btn z-btn-sm',
+                  showGalleryStage
+                    ? 'border border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]'
+                    : 'z-btn-secondary',
+                )}
+              >
+                <Eye size={12} />
+                <span>Stage</span>
+              </button>
+            </ZenkoTooltip>
+          )}
           {selected.kind === 'component' && activeSubHasModifications && (
             <ZenkoTooltip label="Reset only this component page to defaults" side="bottom">
               <button
@@ -1471,108 +1755,114 @@ export function AppearanceStudio({
         </div>
       )}
 
-      {/* COMPONENT PAGE — Sticky Split-Pane Live Preview + Visual Option Controls */}
+      {/* COMPONENT PAGE — Minimal Gallery-First (openz style) OR Full Interactive Composite Stage */}
       {selected.kind === 'component' && activeCategory && activeSub && (
-        <div
-          className={cn(
-            'grid gap-6',
-            stageLayout === 'split'
-              ? 'grid-cols-1 xl:grid-cols-[minmax(0,1fr)_480px] xl:items-start'
-              : 'grid-cols-1',
-          )}
-        >
-          {/* In stacked mode preview sits on top; in split mode preview stays sticky on the right */}
-          {stageLayout === 'stacked' && renderPreviewCard()}
+        isGalleryPage ? (
+          <div className="flex min-w-0 flex-col gap-5">
+            {/* Optional Composite Stage (toggled via Stage button in header) */}
+            {showGalleryStage && renderPreviewCard()}
 
-          <div className="flex min-w-0 flex-col gap-6">
-            {/* Prebuilt Chat UI Styles Gallery on chat_style_presets */}
-            {activeSub.id === 'chat_style_presets' && chatUiPresets.length > 0 && (
-              <div className="flex flex-col gap-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-[13.5px] font-semibold text-[var(--fg)]">
-                      Prebuilt Chat UI Archetypes
-                    </div>
-                    <div className="text-[11.5px] text-[var(--muted)]">
-                      Hover any preset to preview live, click to apply — your global colors and fonts remain untouched.
-                    </div>
-                  </div>
-                  <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[var(--muted)]">
-                    <Eye size={11} /> Hover to preview
-                  </span>
-                </div>
-
-                <div
-                  className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
-                  onMouseLeave={() => setHoverPreview(null)}
-                >
-                  {chatUiPresets.map((preset) => {
-                    const isActive = ui.components.chat_page.chat_style_preset === preset.id
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onMouseEnter={() => setHoverPreview({ kind: 'chat_preset', preset })}
-                        onFocus={() => setHoverPreview({ kind: 'chat_preset', preset })}
-                        onClick={() => {
-                          setHoverPreview(null)
-                          onApplyChatPreset?.(preset)
-                        }}
-                        className={cn(
-                          'flex cursor-pointer flex-col gap-2 rounded-xl p-3 text-left transition-all',
-                          isActive
-                            ? 'border border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_9%,var(--card))] text-[var(--fg)]'
-                            : 'z-card-item text-[var(--fg)]/88 hover:border-[var(--fg)]/25',
-                        )}
-                      >
-                        <StudioOptionThumbnail
-                          path="components.chat_page.execution_flow_mode"
-                          value={preset.execution_flow_mode}
-                          ui={ui}
-                        />
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[13px] font-semibold text-[var(--fg)]">
-                            {preset.label}
-                          </span>
-                          {isActive && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--primary-fg)]">
-                              <Check size={9.5} strokeWidth={2.8} /> Active
-                            </span>
-                          )}
-                        </div>
-                        <span className="font-mono text-[10.5px] text-[var(--accent)]">
-                          {preset.tagline}
-                        </span>
-                        <span className="text-[11px] leading-snug text-[var(--muted)]">
-                          {preset.description}
-                        </span>
-                      </button>
-                    )
-                  })}
-                </div>
+            {/* Compact Minimal Toolbar Strip for Secondary Structural Controls (Borders, Bgs, Toggles, Sliders) */}
+            {gallerySplit.toolbarControls.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-[var(--border)]/80 bg-[var(--surface)]/55 p-3">
+                {gallerySplit.toolbarControls.map((ctrl) => renderCompactToolbarControl(ctrl))}
               </div>
             )}
 
-            {/* Schema Controls */}
-            {activeSub.controls.map((ctrl) => renderControl(ctrl))}
+            {/* Spacious Live Real-Component Variant Galleries */}
+            <div className="flex flex-col gap-7">
+              {gallerySplit.galleryControls.map((ctrl) => renderVariantGalleryControl(ctrl))}
+            </div>
+          </div>
+        ) : (
+          <div
+            className={cn(
+              'grid gap-6',
+              stageLayout === 'split'
+                ? 'grid-cols-1 xl:grid-cols-[minmax(0,1fr)_480px] xl:items-start'
+                : 'grid-cols-1',
+            )}
+          >
+            {/* In stacked mode preview sits on top; in split mode preview stays sticky on the right */}
+            {stageLayout === 'stacked' && renderPreviewCard()}
 
-            {/* Custom Font Upload Studio lives exclusively in Foundation -> Global Typography (UI Typeface) */}
-            {activeSub.id === 'ui_typeface' && (
-              <CustomFontStudio
-                typography={ui.typography}
-                onPatchTypography={(mutator) =>
-                  onPatchUi((draft) => {
-                    mutator(draft.typography)
-                  })
-                }
-              />
+            <div className="flex min-w-0 flex-col gap-6">
+              {/* Prebuilt Chat UI Styles Live Animated Variant Gallery on chat_style_presets */}
+              {activeSub.id === 'chat_style_presets' && chatUiPresets.length > 0 && (
+                <div className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[13.5px] font-semibold text-[var(--fg)]">
+                        Prebuilt Chat UI Archetypes
+                      </div>
+                      <div className="text-[11.5px] text-[var(--muted)]">
+                        Watch each agent workflow animate live, hover to preview full chat, click to apply without touching your global colors or fonts.
+                      </div>
+                    </div>
+                    <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] text-[var(--muted)]">
+                      <Eye size={11} /> Live preview
+                    </span>
+                  </div>
+
+                  <div
+                    className="grid grid-cols-1 gap-3.5 sm:grid-cols-2"
+                    onMouseLeave={() => setHoverPreview(null)}
+                  >
+                    {chatUiPresets.map((preset) => {
+                      const isActive = ui.components.chat_page.chat_style_preset === preset.id
+                      return (
+                        <VariantPreviewCard
+                          key={preset.id}
+                          title={preset.label}
+                          description={preset.tagline}
+                          selected={isActive}
+                          isDefault={preset.id === 'minimal_chain'}
+                          animated={true}
+                          tall={true}
+                          onHoverStart={() => setHoverPreview({ kind: 'chat_preset', preset })}
+                          onHoverEnd={() => setHoverPreview(null)}
+                          onSelect={() => {
+                            setHoverPreview(null)
+                            onApplyChatPreset?.(preset)
+                          }}
+                        >
+                          <LiveVariantPreview
+                            path="components.chat_page.execution_flow_mode"
+                            value={preset.execution_flow_mode}
+                            ui={ui}
+                            activeModel={activeModel}
+                            activeMode={activeMode}
+                            playing={animPlaying}
+                            replayTick={animReplayTick}
+                          />
+                        </VariantPreviewCard>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Schema Controls */}
+              {activeSub.controls.map((ctrl) => renderControl(ctrl))}
+
+              {/* Custom Font Upload Studio lives exclusively in Foundation -> Global Typography (UI Typeface) */}
+              {activeSub.id === 'ui_typeface' && (
+                <CustomFontStudio
+                  typography={ui.typography}
+                  onPatchTypography={(mutator) =>
+                    onPatchUi((draft) => {
+                      mutator(draft.typography)
+                    })
+                  }
+                />
+              )}
+            </div>
+
+            {stageLayout === 'split' && (
+              <div className="order-first xl:order-last xl:sticky xl:top-6">{renderPreviewCard()}</div>
             )}
           </div>
-
-          {stageLayout === 'split' && (
-            <div className="order-first xl:order-last xl:sticky xl:top-6">{renderPreviewCard()}</div>
-          )}
-        </div>
+        )
       )}
     </div>
   )

@@ -9,6 +9,8 @@ import {
   CornerDownLeft,
   FolderSearch,
   Layers,
+  Pause,
+  Play,
   RotateCcw,
   Search,
   Send,
@@ -72,6 +74,12 @@ import { ModelPicker } from '@/components/chat/ModelPicker'
 import { PromptComposer } from '@/components/chat/PromptComposer'
 import { Sidebar } from '@/components/chat/Sidebar'
 import { ZenkoBrowserLivePreview } from '@/components/views/BrowserOverlayStudio'
+import { resolveDomainHex } from '@/components/graph/GraphCanvas'
+import {
+  useSimulatedAgentRun,
+  useSimulatedTicker,
+  useSimulatedTokenStream,
+} from '@/components/views/StudioAnimatedPreviews'
 import { MODEL_BADGE_CLASS, MarkdownProse, USER_BUBBLE_CLASS } from '@/components/chat/ChatStream'
 import {
   AgentExecutionChain,
@@ -351,78 +359,95 @@ const PREVIEW_EXECUTION_TIMELINE: ExecutionTimelineEntry[] = [
 
 function ExecutionChainPreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
-  const [open, setOpen] = useState<boolean>(true)
-  const [simLive, setSimLive] = useState(false)
+  const [playing, setPlaying] = useState<boolean>(true)
+  const [replayTick, setReplayTick] = useState(0)
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
+  const sim = useSimulatedAgentRun(playing, replayTick)
   const mode = chatSlot.execution_flow_mode || 'interleaved_chain'
   const card = chatSlot.chain_card_style || 'subtle_surface'
   const border = chatSlot.chain_border_style || 'hairline'
   const bg = chatSlot.chain_bg_fill || 'surface_tint'
   const connector = chatSlot.chain_connector_style || 'solid_rail'
 
+  const autoOpen = sim.isLive
+    ? chatSlot.chain_auto_expand_live !== false
+    : chatSlot.chain_collapse_on_complete === false || mode === 'split_two_cards'
+  const effectiveOpen = manualOpen !== null ? manualOpen : autoOpen
+
   return (
     <div className="flex w-full max-w-[660px] flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
-        <span className="truncate">
-          {mode} · {card} · {border} · {bg} · {connector}
+        <span className="inline-flex items-center gap-1.5 truncate">
+          <span
+            className={cn(
+              'h-1.5 w-1.5 shrink-0 rounded-full',
+              sim.isLive ? 'bg-[var(--accent)] animate-pulse' : 'bg-[var(--muted)]/60',
+            )}
+          />
+          <span>
+            {mode} · {card} · {border} · {bg} · {connector}
+          </span>
         </span>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setOpen((v) => !v)}
+            onClick={() => {
+              setManualOpen((v) => !(v ?? effectiveOpen))
+            }}
             className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
           >
-            {open ? 'Collapse' : 'Expand'}
+            {effectiveOpen ? 'Collapse' : 'Expand'}
           </button>
           <button
             type="button"
             onClick={() => {
-              const nextLive = !simLive
-              setSimLive(nextLive)
-              if (nextLive && chatSlot.chain_auto_expand_live !== false) setOpen(true)
-              if (!nextLive && chatSlot.chain_collapse_on_complete !== false) setOpen(false)
+              setManualOpen(null)
+              setPlaying((p) => !p)
             }}
             className={cn(
-              'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors',
-              simLive
+              'inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors',
+              playing
                 ? 'border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
                 : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
             )}
           >
-            <span
-              className="h-1.5 w-1.5 rounded-full"
-              style={{ backgroundColor: simLive ? 'var(--accent)' : 'var(--muted)' }}
-            />
-            {simLive ? 'Live Streaming' : 'Completed'}
+            {playing ? <Pause size={10} /> : <Play size={10} />}
+            {playing ? 'Live Loop' : 'Paused'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setManualOpen(null)
+              setPlaying(true)
+              setReplayTick((t) => t + 1)
+            }}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10.5px] text-[var(--muted)] hover:text-[var(--fg)]"
+            title="Replay live sequence"
+          >
+            <RotateCcw size={10} />
           </button>
         </div>
       </div>
       <AgentExecutionChain
-        timeline={PREVIEW_EXECUTION_TIMELINE}
-        isLive={simLive}
-        isRunning={simLive}
-        liveStatusText="Running cargo test --workspace..."
-        elapsedLabel="4s"
-        summaryText="Completed 6 steps"
-        thoughtDurationLabel="4s"
-        thoughtDurationSeconds={4}
-        aggregatedThinking={PREVIEW_EXECUTION_TIMELINE.filter((e) => e.kind === 'thinking')
-          .map((e) => e.text)
-          .join('\n\n')}
-        aggregatedTools={[PREVIEW_READ_TOOL, PREVIEW_SHELL_TOOL, PREVIEW_DIFF_TOOL]}
-        activityItems={[
-          { id: 'a1', type: 'trace', kind: 'thinking', label: 'Thought for 4s', detail: 'Checking crate layout and test matrix' },
-          { id: 'a2', type: 'tool', action: 'read', target: 'crates/zenko-core/src/studio_schema.rs · 8ms' },
-          { id: 'a3', type: 'tool', action: 'run', target: 'cargo test --workspace · ok · 412ms' },
-          { id: 'a4', type: 'tool', action: 'edit', target: 'crates/zenko-core/src/ui.rs', additions: 2, deletions: 0 },
-        ]}
+        timeline={sim.timeline}
+        isLive={sim.isLive}
+        isRunning={sim.isRunning}
+        liveStatusText={sim.liveStatusText}
+        elapsedLabel={`${sim.elapsedSeconds}s`}
+        summaryText={sim.summaryText}
+        thoughtDurationLabel="3s"
+        thoughtDurationSeconds={3}
+        aggregatedThinking={sim.aggregatedThinking}
+        aggregatedTools={sim.tools}
+        activityItems={sim.activityItems}
         chatSlot={chatSlot}
         showThinking={ui.widgets.show_thinking}
-        open={open}
-        onOpenChange={setOpen}
+        open={effectiveOpen}
+        onOpenChange={(next) => setManualOpen(next)}
       />
-      {!simLive && (
+      {!sim.isLive && (
         <div className="rounded-[var(--radius-sm)] border border-[var(--border)]/50 bg-[var(--surface)]/40 px-3 py-2 text-[12.5px] text-[var(--fg)]/88">
-          All 19 workspace tests passed. Updated schema and verified legacy serialization.
+          All 101 workspace tests passed. Updated schema and verified legacy serialization.
         </div>
       )}
     </div>
@@ -741,37 +766,43 @@ function ChatHeaderPreview({ ui }: { ui: UiCustomization }) {
 }
 
 function KnowledgeGraphPreview({ ui }: { ui: UiCustomization }) {
-  const g = ui.components.knowledge_graph || {
-    default_layout: 'force',
-    size_metric: 'degree',
-    hud_style: 'floating_minimal',
-    show_community_hulls: true,
-    show_arrows: true,
-    show_labels: true,
+  const isLight = ui.mode === 'light'
+  const g = {
+    default_layout: ui.components.knowledge_graph?.default_layout || 'force',
+    size_metric: ui.components.knowledge_graph?.size_metric || 'degree',
+    hud_style: ui.components.knowledge_graph?.hud_style || 'floating_minimal',
+    show_community_hulls: ui.components.knowledge_graph?.show_community_hulls ?? true,
+    show_arrows: ui.components.knowledge_graph?.show_arrows ?? true,
+    show_labels: ui.components.knowledge_graph?.show_labels ?? true,
+    show_glow: ui.components.knowledge_graph?.show_glow ?? true,
+    show_particles: ui.components.knowledge_graph?.show_particles ?? true,
+    curved_links: ui.components.knowledge_graph?.curved_links ?? false,
+    show_space_field: ui.components.knowledge_graph?.show_space_field ?? true,
   }
+
   const nodes =
     g.default_layout === 'radial'
       ? [
-          { id: 'core', x: 210, y: 100, r: 14, label: 'zenko-core', hub: true },
-          { id: 'mem', x: 115, y: 55, r: 9, label: 'memory', hub: false },
-          { id: 'ui', x: 305, y: 55, r: 10, label: 'webui', hub: false },
-          { id: 'tools', x: 115, y: 145, r: 8, label: 'tools', hub: false },
-          { id: 'graph', x: 305, y: 145, r: 9, label: 'graph', hub: false },
+          { id: 'core', x: 210, y: 102, r: 12, label: 'zenko-core', domain: 'code_subsystem' as const, hub: true },
+          { id: 'mem', x: 112, y: 54, r: 8, label: 'memory', domain: 'memory' as const, hub: false },
+          { id: 'ui', x: 308, y: 54, r: 9, label: 'webui', domain: 'skill' as const, hub: false },
+          { id: 'tools', x: 112, y: 148, r: 7.5, label: 'concepts', domain: 'concept' as const, hub: false },
+          { id: 'graph', x: 308, y: 148, r: 8.5, label: 'research', domain: 'research' as const, hub: false },
         ]
       : g.default_layout === 'cluster'
         ? [
-            { id: 'core', x: 120, y: 90, r: 13, label: 'zenko-core', hub: true },
-            { id: 'mem', x: 85, y: 135, r: 9, label: 'memory', hub: false },
-            { id: 'tools', x: 160, y: 135, r: 8, label: 'tools', hub: false },
-            { id: 'ui', x: 300, y: 85, r: 11, label: 'webui', hub: true },
-            { id: 'graph', x: 325, y: 135, r: 9, label: 'graph', hub: false },
+            { id: 'core', x: 122, y: 88, r: 11.5, label: 'zenko-core', domain: 'code_subsystem' as const, hub: true },
+            { id: 'mem', x: 82, y: 138, r: 8, label: 'memory', domain: 'memory' as const, hub: false },
+            { id: 'tools', x: 162, y: 140, r: 7.5, label: 'concepts', domain: 'concept' as const, hub: false },
+            { id: 'ui', x: 300, y: 82, r: 10, label: 'webui', domain: 'skill' as const, hub: true },
+            { id: 'graph', x: 326, y: 138, r: 8.5, label: 'research', domain: 'research' as const, hub: false },
           ]
         : [
-            { id: 'core', x: 195, y: 95, r: 13, label: 'zenko-core', hub: true },
-            { id: 'mem', x: 95, y: 70, r: 9, label: 'memory', hub: false },
-            { id: 'ui', x: 315, y: 78, r: 11, label: 'webui', hub: false },
-            { id: 'tools', x: 145, y: 150, r: 8, label: 'tools', hub: false },
-            { id: 'graph', x: 280, y: 148, r: 9, label: 'graph', hub: false },
+            { id: 'core', x: 202, y: 96, r: 11.5, label: 'zenko-core', domain: 'code_subsystem' as const, hub: true },
+            { id: 'mem', x: 96, y: 68, r: 8, label: 'memory', domain: 'memory' as const, hub: false },
+            { id: 'ui', x: 316, y: 74, r: 9.5, label: 'webui', domain: 'skill' as const, hub: false },
+            { id: 'tools', x: 138, y: 152, r: 7.5, label: 'concepts', domain: 'concept' as const, hub: false },
+            { id: 'graph', x: 284, y: 148, r: 8.5, label: 'research', domain: 'research' as const, hub: false },
           ]
 
   const edges: Array<[number, number]> = [
@@ -782,68 +813,145 @@ function KnowledgeGraphPreview({ ui }: { ui: UiCustomization }) {
     [2, 4],
   ]
 
+  const stars = [
+    [28, 34, 0.9], [66, 120, 1.1], [148, 30, 0.8], [244, 28, 1.2],
+    [364, 42, 0.9], [392, 114, 1.1], [352, 174, 0.8], [52, 174, 1.0],
+    [186, 176, 0.7], [262, 178, 0.9], [386, 166, 0.7], [16, 86, 0.8],
+  ]
+
   return (
-    <div className="relative flex h-[230px] w-full max-w-[640px] flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
-      {/* HUD preview bar */}
+    <div className="relative flex h-[244px] w-full max-w-[640px] flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg)]">
+      {/* Minimal Floating Glass HUD Preview */}
       <div
         className={cn(
           'z-10 flex items-center justify-between gap-2 px-3 py-1.5 font-mono text-[10px] text-[var(--muted)]',
           g.hud_style === 'docked_toolbar'
             ? 'border-b border-[var(--border)] bg-[var(--surface)]'
             : g.hud_style === 'compact_strip'
-              ? 'mx-auto mt-2 rounded-full border border-[var(--border)] bg-[var(--surface)]/90 px-3 py-1'
-              : 'mx-3 mt-2.5 rounded-lg border border-[var(--border)]/80 bg-[color-mix(in_srgb,var(--surface)_78%,transparent)] backdrop-blur-md',
+              ? 'mx-auto mt-2.5 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/85 px-3.5 py-1 backdrop-blur-md'
+              : 'mx-3 mt-2.5 rounded-full border border-[var(--border)]/75 bg-[color-mix(in_srgb,var(--surface)_78%,transparent)] backdrop-blur-md',
         )}
       >
         <span className="text-[var(--fg)]">Knowledge Graph · {g.default_layout}</span>
         <span>
-          size: {g.size_metric} · hud: {g.hud_style.replace(/_/g, ' ')}
+          {g.show_glow ? 'glow' : 'flat'} · {g.show_particles ? 'pulses' : 'static'} ·{' '}
+          {g.curved_links ? 'curved' : 'straight'}
         </span>
       </div>
 
-      <svg viewBox="0 0 420 190" className="h-full w-full flex-1">
+      <svg viewBox="0 0 420 194" className="h-full w-full flex-1">
         <defs>
           <marker id="kg-arrow" viewBox="0 0 10 10" refX="14" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted)" opacity="0.65" />
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted)" opacity="0.6" />
           </marker>
+          <radialGradient id="kg-nebula-1" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor={resolveDomainHex('code_subsystem', isLight)} stopOpacity={isLight ? 0.14 : 0.16} />
+            <stop offset="100%" stopColor={resolveDomainHex('code_subsystem', isLight)} stopOpacity="0" />
+          </radialGradient>
+          <radialGradient id="kg-nebula-2" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor={resolveDomainHex('skill', isLight)} stopOpacity={isLight ? 0.12 : 0.15} />
+            <stop offset="100%" stopColor={resolveDomainHex('skill', isLight)} stopOpacity="0" />
+          </radialGradient>
+          {edges.map(([a, b], idx) => (
+            <linearGradient
+              key={`grad-${idx}`}
+              id={`kg-edge-${idx}`}
+              gradientUnits="userSpaceOnUse"
+              x1={nodes[a].x}
+              y1={nodes[a].y}
+              x2={nodes[b].x}
+              y2={nodes[b].y}
+            >
+              <stop offset="0%" stopColor={resolveDomainHex(nodes[a].domain, isLight)} stopOpacity="0.65" />
+              <stop offset="100%" stopColor={resolveDomainHex(nodes[b].domain, isLight)} stopOpacity="0.65" />
+            </linearGradient>
+          ))}
         </defs>
+
+        {/* Subtle Cosmic Starfield */}
+        {g.show_space_field &&
+          stars.map(([sx, sy, sr], idx) => (
+            <circle
+              key={idx}
+              cx={sx}
+              cy={sy}
+              r={sr}
+              fill="var(--fg)"
+              opacity={isLight ? 0.16 : 0.28}
+            />
+          ))}
+
+        {/* Radial Constellation Nebula Washes */}
         {g.show_community_hulls && (
           <>
-            <ellipse cx="140" cy="110" rx="85" ry="62" fill="var(--accent)" fillOpacity="0.06" stroke="var(--accent)" strokeOpacity="0.28" strokeDasharray="4 3" />
-            <ellipse cx="305" cy="110" rx="72" ry="58" fill="var(--fg)" fillOpacity="0.035" stroke="var(--border-strong)" strokeDasharray="4 3" />
+            <ellipse cx="145" cy="108" rx="92" ry="66" fill="url(#kg-nebula-1)" />
+            <ellipse cx="304" cy="108" rx="82" ry="62" fill="url(#kg-nebula-2)" />
           </>
         )}
-        {edges.map(([a, b], idx) => (
-          <line
-            key={idx}
-            x1={nodes[a].x}
-            y1={nodes[a].y}
-            x2={nodes[b].x}
-            y2={nodes[b].y}
-            stroke="var(--border-strong)"
-            strokeWidth="1.2"
-            markerEnd={g.show_arrows ? 'url(#kg-arrow)' : undefined}
-          />
-        ))}
+
+        {/* Source-to-Target Gradient Connections + Flowing Pulse Particles */}
+        {edges.map(([a, b], idx) => {
+          const na = nodes[a]
+          const nb = nodes[b]
+          const mx = (na.x + nb.x) / 2
+          const my = (na.y + nb.y) / 2
+          const dx = nb.x - na.x
+          const dy = nb.y - na.y
+          const len = Math.hypot(dx, dy) || 1
+          const cx = mx - (dy / len) * 20
+          const cy = my + (dx / len) * 20
+          const pathD = g.curved_links
+            ? `M ${na.x} ${na.y} Q ${cx} ${cy} ${nb.x} ${nb.y}`
+            : `M ${na.x} ${na.y} L ${nb.x} ${nb.y}`
+          const pulseColor = resolveDomainHex(na.domain, isLight)
+          return (
+            <g key={idx}>
+              <path
+                d={pathD}
+                fill="none"
+                stroke={`url(#kg-edge-${idx})`}
+                strokeWidth="1.4"
+                markerEnd={g.show_arrows ? 'url(#kg-arrow)' : undefined}
+              />
+              {g.show_particles && (
+                <circle r="2.2" fill={pulseColor} opacity="0.9">
+                  <animateMotion
+                    dur={`${2.4 + idx * 0.35}s`}
+                    repeatCount="indefinite"
+                    path={pathD}
+                  />
+                </circle>
+              )}
+            </g>
+          )
+        })}
+
+        {/* Luminous Domain-Colored Nodes + Stellar Cores */}
         {nodes.map((n) => {
-          const r = g.size_metric === 'uniform' ? 8 : g.size_metric === 'pagerank' ? (n.hub ? 15 : 8) : n.r
+          const r = g.size_metric === 'uniform' ? 7.5 : g.size_metric === 'pagerank' ? (n.hub ? 13 : 7.5) : n.r
+          const color = resolveDomainHex(n.domain, isLight)
           return (
             <g key={n.id}>
+              {g.show_glow && (
+                <circle cx={n.x} cy={n.y} r={r * 2.15} fill={color} opacity={n.hub ? 0.18 : 0.11} />
+              )}
               <circle
                 cx={n.x}
                 cy={n.y}
                 r={r}
-                fill={n.hub ? 'var(--accent)' : 'var(--card)'}
-                stroke={n.hub ? 'var(--accent)' : 'var(--border-strong)'}
-                strokeWidth="1.5"
+                fill={color}
+                fillOpacity={n.hub ? 0.92 : 0.8}
+                stroke={isLight ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.22)'}
+                strokeWidth="1.2"
               />
+              {n.hub && <circle cx={n.x} cy={n.y} r={r * 0.34} fill="#ffffff" opacity="0.92" />}
               {g.show_labels && (
                 <text
                   x={n.x}
-                  y={n.y + r + 12}
+                  y={n.y + r + 13}
                   textAnchor="middle"
                   fill="var(--fg)"
-                  opacity="0.82"
+                  opacity="0.86"
                   fontSize="9.5"
                   fontFamily="var(--font-mono)"
                 >
@@ -1070,6 +1178,7 @@ function IconFamiliesPreview({ ui }: { ui: UiCustomization }) {
 }
 
 function StreamingPreview({ ui }: { ui: UiCustomization }) {
+  const [playing, setPlaying] = useState<boolean>(true)
   const [replayCount, setReplayCount] = useState(0)
   const style = ui.components.chat_page.streaming_style
   const emphasisStyle = ui.components.chat_page.emphasis_style || 'accent'
@@ -1077,71 +1186,304 @@ function StreamingPreview({ ui }: { ui: UiCustomization }) {
   const sample =
     '### Runtime Health\nDaemon is healthy at **28.4 MB VmRSS** with **SQLite WAL mode** and `zero warnings` across all crates.'
   const flatSample =
-    'Runtime Health — Daemon is healthy at **28.4 MB VmRSS** with **SQLite WAL mode** and `zero warnings`.'
+    'Runtime Health — Daemon is healthy at 28.4 MB VmRSS with SQLite WAL mode and zero warnings across all 8 native Rust crates.'
+
+  const mdStream = useSimulatedTokenStream(sample, playing, replayCount, 70, 24)
+  const plainStream = useSimulatedTokenStream(flatSample, playing, replayCount, 68, 24)
   const parsedSegments = splitIntoStreamingSegments(flatSample)
 
   return (
     <div className="flex w-full max-w-[600px] flex-col gap-3">
-      <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
-        <span>
-          stream: {style} · heading: {headingStyle} · emphasis: {emphasisStyle}
+      <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
+        <span className="inline-flex items-center gap-1.5 truncate">
+          <span
+            className={cn(
+              'h-1.5 w-1.5 rounded-full',
+              mdStream.isStreaming ? 'bg-[var(--accent)] animate-pulse' : 'bg-[var(--muted)]/60',
+            )}
+          />
+          <span>
+            stream: {style} · heading: {headingStyle} · emphasis: {emphasisStyle}
+          </span>
         </span>
-        <button
-          type="button"
-          onClick={() => setReplayCount((c) => c + 1)}
-          className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10.5px] hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
-        >
-          <RotateCcw size={10.5} /> Replay
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setPlaying((p) => !p)}
+            className={cn(
+              'inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] transition-colors',
+              playing
+                ? 'border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
+            )}
+          >
+            {playing ? <Pause size={10} /> : <Play size={10} />}
+            {playing ? 'Live' : 'Paused'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPlaying(true)
+              setReplayCount((c) => c + 1)
+            }}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10.5px] hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
+          >
+            <RotateCcw size={10.5} /> Replay
+          </button>
+        </div>
       </div>
-      <div key={replayCount} className="rounded-xl border border-[var(--border)]/70 bg-[var(--surface)]/55 p-4">
+      <div className="rounded-xl border border-[var(--border)]/70 bg-[var(--surface)]/55 p-4">
         {style === 'chatcn_streaming_text' ? (
-          <ChatCnStreamingText streaming={true}>
-            <MarkdownProse text={sample} markdownStyle={ui.components.chat_page.markdown_style} />
+          <ChatCnStreamingText streaming={mdStream.isStreaming}>
+            <MarkdownProse text={mdStream.visibleText} markdownStyle={ui.components.chat_page.markdown_style} />
           </ChatCnStreamingText>
         ) : style === 'interior_stream' ? (
-          <InteriorStreamingText
-            text="Runtime Health — Daemon is healthy at 28.4 MB VmRSS with SQLite WAL mode and zero warnings across all 8 native Rust crates."
-            tokensPerSecond={24}
-            showSkip={true}
-            label="Interior streamed response"
-          />
+          <div key={`${replayCount}-${plainStream.cycle}`}>
+            <InteriorStreamingText
+              text={flatSample}
+              tokensPerSecond={24}
+              showSkip={true}
+              label="Interior streamed response"
+            />
+          </div>
         ) : style === 'kobra_stream' ? (
-          <KobraStreamingText
-            text="Runtime Health — Daemon is healthy at 28.4 MB VmRSS with SQLite WAL mode and zero warnings across all 8 native Rust crates."
-            streaming={true}
-          />
+          <KobraStreamingText text={plainStream.visibleText} streaming={plainStream.isStreaming} />
         ) : style === 'transitions_stream' ? (
-          <TransitionsStreamingText
-            text="Runtime Health — Daemon is healthy at 28.4 MB VmRSS with SQLite WAL mode and zero warnings across all 8 native Rust crates."
-            streaming={true}
-          />
+          <TransitionsStreamingText text={plainStream.visibleText} streaming={plainStream.isStreaming} />
         ) : style === 'aui_streaming_text' ? (
           <StreamingText
             segments={parsedSegments.segments}
-            count={parsedSegments.wordCount}
-            streaming={true}
+            count={Math.min(parsedSegments.wordCount, plainStream.wordCount)}
+            streaming={plainStream.isStreaming}
           />
         ) : style === 'easeui_stream' ? (
-          <EaseStreamingResponse status="complete" copyText={sample} onRetry={() => setReplayCount((c) => c + 1)} showFeedback>
-            <MarkdownProse text={sample} />
+          <EaseStreamingResponse
+            status={mdStream.isStreaming ? 'streaming' : 'complete'}
+            copyText={sample}
+            onRetry={() => setReplayCount((c) => c + 1)}
+            showFeedback
+          >
+            <div>
+              <MarkdownProse text={mdStream.visibleText} />
+              {mdStream.isStreaming && (
+                <span className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-[var(--accent)] align-middle" />
+              )}
+            </div>
           </EaseStreamingResponse>
         ) : style === 'rareui_stream' ? (
-          <RareStreamingResponse
-            text={sample}
-            status="streaming"
-            ink="var(--accent)"
-            actions={true}
-            onRetry={() => setReplayCount((c) => c + 1)}
-          />
+          <div key={`${replayCount}-${mdStream.cycle}`}>
+            <RareStreamingResponse
+              text={sample}
+              status={playing ? 'streaming' : 'done'}
+              ink="var(--accent)"
+              actions={true}
+              onRetry={() => setReplayCount((c) => c + 1)}
+            />
+          </div>
         ) : style === 'beui_stream' ? (
-          <StreamingResponse status="complete" copyText={sample} showActions={false} announce={false}>
-            <MarkdownProse text={sample} />
+          <StreamingResponse
+            status={mdStream.isStreaming ? 'streaming' : 'complete'}
+            copyText={sample}
+            showActions={!mdStream.isStreaming}
+            announce={false}
+          >
+            <div>
+              <MarkdownProse text={mdStream.visibleText} />
+              {mdStream.isStreaming && (
+                <span className="ml-1 inline-block h-3.5 w-[2px] animate-pulse bg-[var(--accent)] align-middle" />
+              )}
+            </div>
           </StreamingResponse>
         ) : (
-          <MarkdownProse text={sample} />
+          <div>
+            <MarkdownProse text={mdStream.visibleText} />
+            {mdStream.isStreaming && (
+              <span className="mt-1 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
+            )}
+          </div>
         )}
       </div>
+    </div>
+  )
+}
+
+function LiveLoadingStagePreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const loaderVariant = (chatSlot.loader_variant || 'dot-matrix') as LoaderVariant
+  const [playing, setPlaying] = useState<boolean>(true)
+  const phrases = [
+    'Thinking & planning next step...',
+    'Inspecting crates/zenko-core...',
+    'Running workspace tests...',
+    'Synthesizing final response...',
+  ]
+  const tick = useSimulatedTicker(1500, phrases.length, playing, 0)
+  return (
+    <div className="flex w-full max-w-[520px] flex-col items-center gap-3">
+      <div className="flex w-full items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
+        <span>
+          {chatSlot.loading_style || 'beui_loader'}
+          {(chatSlot.loading_style || 'beui_loader') === 'beui_loader' ? ` · ${loaderVariant}` : ''}
+        </span>
+        <button
+          type="button"
+          onClick={() => setPlaying((p) => !p)}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10px] hover:text-[var(--fg)]"
+        >
+          {playing ? <Pause size={9.5} /> : <Play size={9.5} />}
+          {playing ? 'Live' : 'Paused'}
+        </button>
+      </div>
+      <div className="flex w-full items-center justify-center rounded-xl border border-[var(--border)]/75 bg-[var(--surface)]/70 px-5 py-6">
+        <LoadingStatusBar
+          loadingStyle={chatSlot.loading_style}
+          loaderVariant={loaderVariant}
+          label={phrases[tick]}
+          elapsedLabel={`${tick + 1}s`}
+          active={playing}
+        />
+      </div>
+    </div>
+  )
+}
+
+function LiveAgentActivityStagePreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const [playing, setPlaying] = useState<boolean>(true)
+  const [replayTick, setReplayTick] = useState(0)
+  const sim = useSimulatedAgentRun(playing, replayTick)
+  return (
+    <div className="flex w-full max-w-[600px] flex-col gap-2.5">
+      <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
+        <span>
+          {sim.isLive ? `Live · ${sim.liveStatusText}` : 'Completed · 3 tool calls'}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setPlaying((p) => !p)}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10px] hover:text-[var(--fg)]"
+          >
+            {playing ? <Pause size={9.5} /> : <Play size={9.5} />}
+            {playing ? 'Live' : 'Paused'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPlaying(true)
+              setReplayTick((t) => t + 1)
+            }}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10px] hover:text-[var(--fg)]"
+          >
+            <RotateCcw size={9.5} />
+          </button>
+        </div>
+      </div>
+      <ActivityDisplay
+        style={chatSlot.activity_style}
+        diffStyle={chatSlot.diff_style}
+        shellStyle={chatSlot.shell_style}
+        fileTreeStyle={chatSlot.file_tree_style}
+        webSearchStyle={chatSlot.web_search_style}
+        status={sim.isLive ? 'working' : 'complete'}
+        statusLabel={sim.isLive ? sim.liveStatusText : 'Completed 3 steps'}
+        durationSeconds={sim.elapsedSeconds}
+        durationLabel={`${sim.elapsedSeconds}s`}
+        defaultOpen={true}
+        tools={sim.tools.length > 0 ? sim.tools : [PREVIEW_READ_TOOL]}
+        items={sim.activityItems}
+      />
+    </div>
+  )
+}
+
+function LiveThinkingStagePreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const [playing, setPlaying] = useState<boolean>(true)
+  const [replayTick, setReplayTick] = useState(0)
+  const fullThought =
+    'Inspecting SQLite WAL page cache and verifying mimalloc allocator footprint. Cross-checking all 8 workspace crates for zero unwrap calls before applying patch.'
+  const stream = useSimulatedTokenStream(fullThought, playing, replayTick, 68, 22)
+
+  return (
+    <div className="flex w-full max-w-[580px] flex-col gap-2.5">
+      <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
+        <span>{stream.isStreaming ? 'Streaming thought...' : 'Thought for 3s'}</span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setPlaying((p) => !p)}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10px] hover:text-[var(--fg)]"
+          >
+            {playing ? <Pause size={9.5} /> : <Play size={9.5} />}
+            {playing ? 'Live' : 'Paused'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPlaying(true)
+              setReplayTick((t) => t + 1)
+            }}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10px] hover:text-[var(--fg)]"
+          >
+            <RotateCcw size={9.5} />
+          </button>
+        </div>
+      </div>
+      {!ui.widgets.show_thinking || chatSlot.thinking_style === 'hidden' ? (
+        <div className="rounded-xl border border-dashed border-[var(--border)] px-4 py-5 text-center font-mono text-[11.5px] text-[var(--muted)]">
+          Reasoning traces hidden in chat.
+        </div>
+      ) : chatSlot.thinking_style === 'aimran_stretchtext' ? (
+        <div className="rounded-xl border border-[var(--border)]/70 bg-[var(--surface)]/55 p-4">
+          <Stretchtext
+            kicker="Click underlined phrases to expand inline"
+            size={14}
+            mainColor="var(--accent)"
+            secondaryColor="color-mix(in srgb, var(--accent) 26%, var(--surface))"
+            segments={[
+              { kind: 'text', text: 'Verified ' },
+              { kind: 'expand', id: 'wal', trigger: 'SQLite WAL memory', detail: ' (28.4 MB VmRSS, zero page leaks)' },
+              { kind: 'text', text: ' and ' },
+              { kind: 'expand', id: 'tests', trigger: '101 workspace tests', detail: ' across all 8 Rust crates' },
+              { kind: 'text', text: ' before emitting the patch.' },
+            ]}
+          />
+        </div>
+      ) : chatSlot.thinking_style === 'chatcn_reasoning' ? (
+        <ChatCnReasoning durationLabel={stream.isStreaming ? 'live' : '3s'} defaultOpen={true} text={stream.visibleText} />
+      ) : chatSlot.thinking_style === 'kobra_reasoning' ? (
+        <KobraReasoningSteps durationLabel={stream.isStreaming ? 'live' : '3s'} defaultOpen={true} thinking={stream.visibleText} />
+      ) : chatSlot.thinking_style === 'transitions_reasoning' ? (
+        <TransitionsReasoningStream height={96} text={stream.visibleText} />
+      ) : chatSlot.thinking_style === 'inline_quote' ? (
+        <div className="border-l-2 border-[var(--accent)]/50 pl-3.5 font-mono text-[12px] leading-relaxed text-[var(--muted)]">
+          {stream.visibleText}
+          {stream.isStreaming && (
+            <span className="ml-1 inline-block h-3 w-1 animate-pulse bg-[var(--accent)] align-middle" />
+          )}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2">
+          <div
+            className={cn(
+              'inline-flex w-fit items-center gap-2 text-[12.5px] text-[var(--muted)]',
+              chatSlot.thinking_style === 'minimal_bar' &&
+                'rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 font-mono text-[11px]',
+            )}
+          >
+            <Clock size={12.5} className={stream.isStreaming ? 'text-[var(--accent)] animate-pulse' : ''} />
+            <span className="font-medium">{stream.isStreaming ? 'Thinking...' : 'Completed 2 steps'}</span>
+            <ChevronDown size={13} className="rotate-180" />
+          </div>
+          <div className="border-l border-[var(--border)] pl-3.5 font-mono text-[11.5px] leading-relaxed text-[var(--muted)]">
+            <div className="mb-1 flex items-center gap-1.5 text-[10.5px] uppercase tracking-wider">
+              <BrainIcon size={12} style={{ color: 'var(--accent)' }} /> Thought for 3s
+            </div>
+            {stream.visibleText}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -2031,7 +2373,6 @@ function AgentBuilderPreview({
 export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContext): ReactNode {
   const { ui, activeModel, activeMode, toggleMode } = ctx
   const chatSlot = ui.components.chat_page
-  const loaderVariant = (chatSlot.loader_variant || 'dot-matrix') as LoaderVariant
   const themeTransition = ui.motion.theme_transition || 'circle-blur'
   const tabsVariant = ui.surface.tabs_variant || 'pill'
 
@@ -2356,131 +2697,11 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
 
     execution_chain: () => <ExecutionChainPreview ui={ui} />,
 
-    loading_state: () => (
-      <div className="flex w-full max-w-[520px] flex-col items-center gap-4">
-        <div className="flex w-full items-center justify-center rounded-xl border border-[var(--border)]/75 bg-[var(--surface)]/70 px-5 py-6">
-          <LoadingStatusBar
-            loadingStyle={chatSlot.loading_style}
-            loaderVariant={loaderVariant}
-            label="Thinking & running tools..."
-            elapsedLabel="4s"
-            active={true}
-          />
-        </div>
-        <span className="font-mono text-[11px] text-[var(--muted)]">
-          {chatSlot.loading_style || 'beui_loader'}
-          {(chatSlot.loading_style || 'beui_loader') === 'beui_loader' ? ` · ${loaderVariant}` : ''}
-        </span>
-      </div>
-    ),
+    loading_state: () => <LiveLoadingStagePreview ui={ui} />,
 
-    agent_activity: () => (
-      <div className="w-full max-w-[600px]">
-        <ActivityDisplay
-          style={chatSlot.activity_style}
-          diffStyle={chatSlot.diff_style}
-          shellStyle={chatSlot.shell_style}
-          fileTreeStyle={chatSlot.file_tree_style}
-          webSearchStyle={chatSlot.web_search_style}
-          status="complete"
-          statusLabel="Completed 3 steps"
-          durationSeconds={3}
-          durationLabel="3s"
-          defaultOpen={true}
-          tools={[PREVIEW_SHELL_TOOL, PREVIEW_READ_TOOL, PREVIEW_DIFF_TOOL]}
-          items={[
-            { id: 'a1', type: 'trace', kind: 'thinking', label: 'Thought for 2s', detail: 'Checking crate layout and test matrix' },
-            { id: 'a2', type: 'tool', action: 'run', target: 'cargo test --workspace · ok · 412ms' },
-            { id: 'a3', type: 'tool', action: 'read', target: 'crates/zenko-core/src/studio_schema.rs · 8ms' },
-            { id: 'a4', type: 'tool', action: 'edit', target: 'crates/zenko-core/src/ui.rs', additions: 2, deletions: 0 },
-          ]}
-        />
-      </div>
-    ),
+    agent_activity: () => <LiveAgentActivityStagePreview ui={ui} />,
 
-    thinking_trace: () => (
-      <div className="flex w-full max-w-[580px] flex-col gap-2.5">
-        {!ui.widgets.show_thinking || chatSlot.thinking_style === 'hidden' ? (
-          <div className="rounded-xl border border-dashed border-[var(--border)] px-4 py-5 text-center font-mono text-[11.5px] text-[var(--muted)]">
-            Reasoning traces hidden in chat.
-          </div>
-        ) : chatSlot.thinking_style === 'aimran_stretchtext' ? (
-          <div className="rounded-xl border border-[var(--border)]/70 bg-[var(--surface)]/55 p-4">
-            <Stretchtext
-              kicker="Click underlined phrases to expand inline"
-              size={14}
-              mainColor="var(--accent)"
-              secondaryColor="color-mix(in srgb, var(--accent) 26%, var(--surface))"
-              segments={[
-                { kind: 'text', text: 'Verified ' },
-                {
-                  kind: 'expand',
-                  id: 'wal',
-                  trigger: 'SQLite WAL memory',
-                  detail: ' (28.4 MB VmRSS, zero page leaks)',
-                },
-                { kind: 'text', text: ' and ' },
-                {
-                  kind: 'expand',
-                  id: 'tests',
-                  trigger: '101 workspace tests',
-                  detail: ' across all 8 Rust crates',
-                },
-                { kind: 'text', text: ' before emitting the patch.' },
-              ]}
-            />
-          </div>
-        ) : chatSlot.thinking_style === 'chatcn_reasoning' ? (
-          <ChatCnReasoning
-            durationLabel="3s"
-            defaultOpen={true}
-            text={
-              'Inspecting SQLite WAL page cache and verifying mimalloc allocator footprint.\nCross-checking all 8 workspace crates for zero unwrap calls before applying patch.'
-            }
-          />
-        ) : chatSlot.thinking_style === 'kobra_reasoning' ? (
-          <KobraReasoningSteps
-            durationLabel="3s"
-            defaultOpen={true}
-            thinking={
-              'Inspecting SQLite WAL page cache and verifying mimalloc allocator footprint.\n\nCross-checking all 8 workspace crates for zero unwrap calls before applying patch.'
-            }
-          />
-        ) : chatSlot.thinking_style === 'transitions_reasoning' ? (
-          <TransitionsReasoningStream
-            height={96}
-            text={
-              'Inspecting SQLite WAL page cache and verifying mimalloc allocator footprint.\nCross-checking all 8 workspace crates for zero unwrap calls.\nChecking prompt KV-cache prefix stability before emitting patch.\nValidating build and unit tests across workspace.'
-            }
-          />
-        ) : chatSlot.thinking_style === 'inline_quote' ? (
-          <div className="border-l-2 border-[var(--accent)]/50 pl-3.5 font-mono text-[12px] leading-relaxed text-[var(--muted)]">
-            Checking SQLite WAL mode and verifying zero-regex path checks before emitting the patch.
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2">
-            <div
-              className={cn(
-                'inline-flex w-fit items-center gap-2 text-[12.5px] text-[var(--muted)]',
-                chatSlot.thinking_style === 'minimal_bar' &&
-                  'rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 font-mono text-[11px]',
-              )}
-            >
-              <Clock size={12.5} />
-              <span className="font-medium">Completed 2 steps</span>
-              <span className="font-mono text-[10.5px] text-[var(--accent)]">Hide</span>
-              <ChevronDown size={13} className="rotate-180" />
-            </div>
-            <div className="border-l border-[var(--border)] pl-3.5 font-mono text-[11.5px] leading-relaxed text-[var(--muted)]">
-              <div className="mb-1 flex items-center gap-1.5 text-[10.5px] uppercase tracking-wider">
-                <BrainIcon size={12} style={{ color: 'var(--accent)' }} /> Thought for 3s
-              </div>
-              Verifying workspace tests and memory RSS before finalizing response.
-            </div>
-          </div>
-        )}
-      </div>
-    ),
+    thinking_trace: () => <LiveThinkingStagePreview ui={ui} />,
 
     streaming_response: () => <StreamingPreview ui={ui} />,
 

@@ -179,6 +179,10 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     show_community_hulls: true,
     show_arrows: true,
     show_labels: true,
+    show_glow: true,
+    show_particles: true,
+    curved_links: false,
+    show_space_field: true,
   },
 }
 

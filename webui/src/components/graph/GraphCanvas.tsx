@@ -1,10 +1,10 @@
 /**
- * High-performance 60 FPS HTML5 Canvas Force-Directed Knowledge Graph Engine
- * (Obsidian Graph View + Graphify Communities + MegaMemory Hierarchy).
+ * High-performance 60 FPS Cosmic HTML5 Canvas Force-Directed Knowledge Graph Engine.
  *
- * Strictly governed by live 60/30/10 CSS theme tokens (`--bg`, `--surface`, `--card`,
- * `--border`, `--fg`, `--muted`, `--accent`, `--primary-fg`) with zero hardcoded colors.
- * Distinct crisp geometric shapes differentiate entity domains cleanly without rainbow clutter.
+ * Synthesizes Zenko's Graphify communities, MegaMemory rationale, and Obsidian local/global depth
+ * with luminous domain colors (dark/light harmonized), radial constellation nebulas, smooth
+ * source-to-target gradient connections, flowing pulse particles, edge hover inspection, and
+ * Zenko's signature geometric node shapes.
  */
 import {
   forwardRef,
@@ -17,6 +17,7 @@ import type {
   KnowledgeGraphCommunity,
   KnowledgeGraphEdge,
   KnowledgeGraphNode,
+  KnowledgeNodeDomain,
 } from '@/lib/types'
 
 export type GraphLayoutMode = 'force' | 'clusters' | 'radial'
@@ -38,6 +39,10 @@ export interface GraphDisplayConfig {
   highlightSurprising: boolean
   labelZoomThreshold: number
   sizeMetric: GraphSizeMetric
+  showGlow: boolean
+  showParticles: boolean
+  curvedLinks: boolean
+  showSpaceField: boolean
 }
 
 export interface GraphCanvasHandle {
@@ -46,6 +51,36 @@ export interface GraphCanvasHandle {
   focusNode: (nodeId: string) => void
   reheat: () => void
   exportPng: (filename?: string) => void
+}
+
+export interface DomainVisualSpec {
+  darkHex: string
+  lightHex: string
+  shortLabel: string
+}
+
+/**
+ * Single declarative domain color registry shared across GraphCanvas, Legend, Search, and Inspector.
+ * Harmonized dark & light palettes preserve clear semantic differentiation without harsh neon clutter.
+ */
+export const ZENKO_DOMAIN_COLORS: Record<KnowledgeNodeDomain, DomainVisualSpec> = {
+  brain: { darkHex: '#ff9f43', lightHex: '#d97706', shortLabel: 'Brain' },
+  skill: { darkHex: '#22d3ee', lightHex: '#0891b2', shortLabel: 'Skills' },
+  concept: { darkHex: '#818cf8', lightHex: '#4f46e5', shortLabel: 'Concepts' },
+  memory: { darkHex: '#facc15', lightHex: '#ca8a04', shortLabel: 'Memory' },
+  code_subsystem: { darkHex: '#34d399', lightHex: '#059669', shortLabel: 'Code' },
+  workflow: { darkHex: '#f472b6', lightHex: '#db2777', shortLabel: 'Workflow' },
+  research: { darkHex: '#a78bfa', lightHex: '#7c3aed', shortLabel: 'Research' },
+  knowledge: { darkHex: '#38bdf8', lightHex: '#0284c7', shortLabel: 'Knowledge' },
+  wiki: { darkHex: '#fb7185', lightHex: '#e11d48', shortLabel: 'Wiki' },
+  resource: { darkHex: '#4ade80', lightHex: '#16a34a', shortLabel: 'Resource' },
+  session: { darkHex: '#94a3b8', lightHex: '#475569', shortLabel: 'Session' },
+  host: { darkHex: '#cbd5e1', lightHex: '#64748b', shortLabel: 'Host' },
+}
+
+export function resolveDomainHex(domain: KnowledgeNodeDomain | string, isLight: boolean): string {
+  const spec = ZENKO_DOMAIN_COLORS[domain as KnowledgeNodeDomain] ?? ZENKO_DOMAIN_COLORS.concept
+  return isLight ? spec.lightHex : spec.darkHex
 }
 
 interface SimNode {
@@ -65,6 +100,7 @@ interface SimEdge {
 }
 
 interface LivePalette {
+  mode: 'dark' | 'light'
   bg: string
   surface: string
   card: string
@@ -77,11 +113,83 @@ interface LivePalette {
   fontMono: string
 }
 
+interface SpaceStar {
+  x: number
+  y: number
+  radius: number
+  alpha: number
+  depth: number
+}
+
+function stableHash(value: string): number {
+  let h = 2166136261
+  for (let i = 0; i < value.length; i += 1) {
+    h ^= value.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return h >>> 0
+}
+
+const SPACE_STARS: SpaceStar[] = Array.from({ length: 144 }, (_, index) => {
+  const h1 = stableHash(`zenko-star:${index}`)
+  const h2 = stableHash(`zenko-star:${index}:y`)
+  const depth = (index % 3) + 1
+  return {
+    x: (h1 % 10000) / 10000,
+    y: (h2 % 10000) / 10000,
+    radius: depth === 3 ? 1.05 : depth === 2 ? 0.72 : 0.45,
+    alpha: depth === 3 ? 0.4 : depth === 2 ? 0.22 : 0.12,
+    depth,
+  }
+})
+
+function parseHexRgb(hex: string): [number, number, number] | null {
+  const raw = hex.trim()
+  if (!raw.startsWith('#') || (raw.length !== 7 && raw.length !== 4)) return null
+  const full =
+    raw.length === 4 ? `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}` : raw
+  const r = parseInt(full.slice(1, 3), 16)
+  const g = parseInt(full.slice(3, 5), 16)
+  const b = parseInt(full.slice(5, 7), 16)
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null
+  return [r, g, b]
+}
+
+function relativeLuminance(hex: string): number {
+  const rgb = parseHexRgb(hex)
+  if (!rgb) return 0.05
+  const [r, g, b] = rgb.map((c) => {
+    const s = c / 255
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+function mixHex(a: string, b: string, ratio: number): string {
+  const ra = parseHexRgb(a)
+  const rb = parseHexRgb(b)
+  if (!ra || !rb) return a
+  const t = Math.min(1, Math.max(0, ratio))
+  const r = Math.round(ra[0] + (rb[0] - ra[0]) * t)
+  const g = Math.round(ra[1] + (rb[1] - ra[1]) * t)
+  const bl = Math.round(ra[2] + (rb[2] - ra[2]) * t)
+  return `rgb(${r}, ${g}, ${bl})`
+}
+
+function colorAlpha(hexOrCss: string, alpha: number): string {
+  const rgb = parseHexRgb(hexOrCss)
+  if (!rgb) return hexOrCss
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`
+}
+
 function readLivePalette(): LivePalette {
   const cs = getComputedStyle(document.documentElement)
   const get = (v: string, fb: string) => cs.getPropertyValue(v).trim() || fb
+  const bg = get('--bg', '#0a0a0b')
+  const mode: 'dark' | 'light' = relativeLuminance(bg) > 0.42 ? 'light' : 'dark'
   return {
-    bg: get('--bg', '#0a0a0b'),
+    mode,
+    bg,
     surface: get('--surface', '#0f0f11'),
     card: get('--card', '#141417'),
     border: get('--border', '#222227'),
@@ -94,31 +202,37 @@ function readLivePalette(): LivePalette {
   }
 }
 
-function colorAlpha(hexOrCss: string, alpha: number): string {
-  const raw = hexOrCss.trim()
-  if (raw.startsWith('#') && (raw.length === 7 || raw.length === 4)) {
-    const full =
-      raw.length === 4
-        ? `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`
-        : raw
-    const r = parseInt(full.slice(1, 3), 16)
-    const g = parseInt(full.slice(3, 5), 16)
-    const b = parseInt(full.slice(5, 7), 16)
-    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
-      return `rgba(${r}, ${g}, ${b}, ${alpha})`
-    }
-  }
-  return raw
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false)
+  )
 }
 
 function computeNodeRadius(node: KnowledgeGraphNode, metric: GraphSizeMetric): number {
   const base =
     metric === 'utility'
-      ? 6 + Math.min(12, Math.max(0, (node.utility_score - 0.6) * 10))
+      ? 5.2 + Math.min(10.5, Math.max(0, (node.utility_score - 0.6) * 9))
       : metric === 'degree'
-        ? 5.5 + Math.min(13, Math.sqrt(node.degree + 1) * 3.1)
-        : 5.5 + Math.min(13, Math.sqrt(node.centrality + 1) * 2.5)
-  return node.is_god_node ? Math.max(base + 2.5, 11.5) : base
+        ? 4.6 + Math.min(11.5, Math.sqrt(node.degree + 1) * 2.55)
+        : 4.8 + Math.min(11.5, Math.sqrt(node.centrality + 1) * 2.2)
+  return node.is_god_node ? Math.max(base + 2.2, 10.5) : base
+}
+
+function distanceToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax
+  const dy = by - ay
+  const len2 = dx * dx + dy * dy
+  if (len2 === 0) return Math.hypot(px - ax, py - ay)
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2))
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy))
 }
 
 function drawPolygon(
@@ -130,7 +244,7 @@ function drawPolygon(
   rotation = -Math.PI / 2,
 ) {
   ctx.beginPath()
-  for (let i = 0; i < sides; i++) {
+  for (let i = 0; i < sides; i += 1) {
     const a = rotation + (i * Math.PI * 2) / sides
     const px = x + Math.cos(a) * r
     const py = y + Math.sin(a) * r
@@ -155,17 +269,17 @@ function drawNodeGlyph(
       drawPolygon(ctx, x, y, r * 1.15, 4, 0)
       break
     case 'octagon':
-      drawPolygon(ctx, x, y, r * 1.08, 8, Math.PI / 8)
+      drawPolygon(ctx, x, y, r * 1.06, 8, Math.PI / 8)
       break
     case 'triangle':
-      drawPolygon(ctx, x, y, r * 1.2, 3, -Math.PI / 2)
+      drawPolygon(ctx, x, y, r * 1.18, 3, -Math.PI / 2)
       break
     case 'pentagon':
-      drawPolygon(ctx, x, y, r * 1.1, 5, -Math.PI / 2)
+      drawPolygon(ctx, x, y, r * 1.08, 5, -Math.PI / 2)
       break
     case 'square':
     case 'rounded_rect': {
-      const s = r * 1.75
+      const s = r * 1.72
       const rr = shape === 'rounded_rect' ? Math.min(5, r * 0.45) : 2
       ctx.beginPath()
       ctx.roundRect(x - s / 2, y - s / 2, s, s, rr)
@@ -173,8 +287,8 @@ function drawNodeGlyph(
       break
     }
     case 'pill': {
-      const w = r * 2.35
-      const h = r * 1.45
+      const w = r * 2.25
+      const h = r * 1.4
       ctx.beginPath()
       ctx.roundRect(x - w / 2, y - h / 2, w, h, h / 2)
       ctx.closePath()
@@ -204,6 +318,7 @@ export const GraphCanvas = forwardRef<
     themeKey: string
     onSelectNode: (node: KnowledgeGraphNode | null) => void
     onDoubleClickNode: (node: KnowledgeGraphNode) => void
+    onHoverEdgeChange?: (edge: KnowledgeGraphEdge | null) => void
   }
 >(function GraphCanvas(
   {
@@ -220,6 +335,7 @@ export const GraphCanvas = forwardRef<
     themeKey,
     onSelectNode,
     onDoubleClickNode,
+    onHoverEdgeChange,
   },
   ref,
 ) {
@@ -234,6 +350,7 @@ export const GraphCanvas = forwardRef<
   const sizeRef = useRef({ w: 960, h: 640 })
   const paletteRef = useRef<LivePalette>(readLivePalette())
   const hoverNodeIdRef = useRef<string | null>(null)
+  const hoverEdgeIdRef = useRef<string | null>(null)
   const dragRef = useRef<{
     mode: 'none' | 'pan' | 'node'
     nodeIdx: number
@@ -248,7 +365,6 @@ export const GraphCanvas = forwardRef<
     y: number
   } | null>(null)
 
-  // Keep latest props available inside rAF loop cleanly via refs
   const propsRef = useRef({
     communities,
     layoutMode,
@@ -270,7 +386,6 @@ export const GraphCanvas = forwardRef<
     pathEdgeKeys,
   }
 
-  // Refresh palette whenever theme polarity or customization changes
   useEffect(() => {
     const id = window.requestAnimationFrame(() => {
       paletteRef.current = readLivePalette()
@@ -278,7 +393,6 @@ export const GraphCanvas = forwardRef<
     return () => window.cancelAnimationFrame(id)
   }, [themeKey])
 
-  // Rebuild simulation graph when visible nodes/edges or layout mode change
   useEffect(() => {
     const prevPos = new Map<string, { x: number; y: number }>()
     for (const sn of simNodesRef.current) {
@@ -294,7 +408,7 @@ export const GraphCanvas = forwardRef<
       const ci = commIndexMap.get(n.community_id) ?? 0
       const commAngle = (ci / commCount) * Math.PI * 2
       const commRingR = commCount <= 1 ? 0 : Math.min(280, 120 + commCount * 16)
-      const localAngle = idx * 2.399963229728653 // Golden angle
+      const localAngle = idx * 2.399963229728653
       const localR = 24 + Math.sqrt((idx % 24) + 1) * 18
 
       let x = existing?.x ?? Math.cos(commAngle) * commRingR + Math.cos(localAngle) * localR
@@ -340,7 +454,6 @@ export const GraphCanvas = forwardRef<
     alphaRef.current = 1.0
   }, [nodes, edges, communities, layoutMode, display.sizeMetric])
 
-  // Reheat gently when force parameters change
   useEffect(() => {
     alphaRef.current = Math.max(alphaRef.current, 0.55)
   }, [
@@ -363,14 +476,14 @@ export const GraphCanvas = forwardRef<
       minY = Infinity,
       maxY = -Infinity
     for (const n of sn) {
-      minX = Math.min(minX, n.x - 40)
-      maxX = Math.max(maxX, n.x + 40)
-      minY = Math.min(minY, n.y - 40)
-      maxY = Math.max(maxY, n.y + 40)
+      minX = Math.min(minX, n.x - 42)
+      maxX = Math.max(maxX, n.x + 42)
+      minY = Math.min(minY, n.y - 42)
+      maxY = Math.max(maxY, n.y + 42)
     }
     const bw = Math.max(120, maxX - minX)
     const bh = Math.max(120, maxY - minY)
-    const k = Math.min(Math.max(Math.min((w - 110) / bw, (h - 110) / bh), 0.25), 1.65)
+    const k = Math.min(Math.max(Math.min((w - 130) / bw, (h - 130) / bh), 0.25), 1.65)
     cameraRef.current = {
       x: w * 0.5 - ((minX + maxX) * 0.5) * k,
       y: h * 0.5 - ((minY + maxY) * 0.5) * k,
@@ -414,7 +527,6 @@ export const GraphCanvas = forwardRef<
     },
   }))
 
-  // ResizeObserver & main 60fps simulation/render loop
   useEffect(() => {
     const container = containerRef.current
     const canvas = canvasRef.current
@@ -452,7 +564,6 @@ export const GraphCanvas = forwardRef<
       const n = sn.length
       const repel = f.repelForce * 16
 
-      // Compute community target centroids for cluster/constellation pull
       const commCenters = new Map<number, { x: number; y: number }>()
       const commCount = Math.max(1, comms.length)
       if (mode === 'clusters') {
@@ -475,10 +586,9 @@ export const GraphCanvas = forwardRef<
         })
       }
 
-      // 1. Pairwise repulsion (capped cleanly for <= 500 nodes)
-      for (let i = 0; i < n; i++) {
+      for (let i = 0; i < n; i += 1) {
         const a = sn[i]
-        for (let j = i + 1; j < n; j++) {
+        for (let j = i + 1; j < n; j += 1) {
           const b = sn[j]
           let dx = b.x - a.x
           let dy = b.y - a.y
@@ -488,12 +598,10 @@ export const GraphCanvas = forwardRef<
             dy = (j % 2 === 0 ? 1 : -1) * 0.7
             dist2 = 1
           }
-          const minSep = a.radius + b.radius + 14
+          const minSep = a.radius + b.radius + 16
           const dist = Math.sqrt(dist2)
           let force = (repel / dist2) * alpha
-          if (dist < minSep) {
-            force += (minSep - dist) * 0.35
-          }
+          if (dist < minSep) force += (minSep - dist) * 0.35
           const fx = (dx / dist) * Math.min(force, 22)
           const fy = (dy / dist) * Math.min(force, 22)
           if (!a.pinned) {
@@ -507,7 +615,6 @@ export const GraphCanvas = forwardRef<
         }
       }
 
-      // 2. Spring link attraction
       for (const edge of se) {
         const a = sn[edge.src]
         const b = sn[edge.dst]
@@ -530,7 +637,6 @@ export const GraphCanvas = forwardRef<
         }
       }
 
-      // 3. Center gravity + community cohesion / radial shell pull + velocity damping
       const centerK = f.centerForce * 0.045 * alpha
       const clusterK =
         (mode === 'clusters' ? Math.max(f.clusterForce, 0.22) : f.clusterForce) * 0.06 * alpha
@@ -566,6 +672,7 @@ export const GraphCanvas = forwardRef<
       const { w, h } = sizeRef.current
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
       const p = paletteRef.current
+      const isLight = p.mode === 'light'
       const cam = cameraRef.current
       const {
         display: disp,
@@ -578,9 +685,12 @@ export const GraphCanvas = forwardRef<
       const sn = simNodesRef.current
       const se = simEdgesRef.current
       const hoverId = hoverNodeIdRef.current
+      const hoverEdgeId = hoverEdgeIdRef.current
       const focusId = hoverId || selId
       const hasPath = pNodes.size > 0
       const hasSpotlight = spotIds.size > 0
+      const now = performance.now()
+      const particlesOn = disp.showParticles && !prefersReducedMotion()
 
       let activeNeighborSet: Set<string> | null = null
       if (focusId) {
@@ -591,27 +701,45 @@ export const GraphCanvas = forwardRef<
       ctx.save()
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-      // 60% dominant background
-      ctx.fillStyle = p.bg
+      // 1. Deep Cosmic Theme-Harmonized Backdrop
+      const deepBase = isLight ? p.bg : mixHex(p.bg, '#05060b', 0.45)
+      const coreNebula = isLight
+        ? mixHex(p.card, p.accent, 0.03)
+        : mixHex(p.bg, p.accent, 0.065)
+      const outerVoid = isLight ? mixHex(p.bg, p.surface, 0.65) : mixHex(p.bg, '#030306', 0.5)
+      const bgGrad = ctx.createRadialGradient(
+        w * 0.5,
+        h * 0.46,
+        16,
+        w * 0.5,
+        h * 0.46,
+        Math.max(w, h) * 0.88,
+      )
+      bgGrad.addColorStop(0, coreNebula)
+      bgGrad.addColorStop(0.55, deepBase)
+      bgGrad.addColorStop(1, outerVoid)
+      ctx.fillStyle = bgGrad
       ctx.fillRect(0, 0, w, h)
 
-      // Subtle Obsidian architectural dot grid aligned to camera
-      const gridStep = 28 * cam.k
-      if (gridStep >= 10) {
-        const offX = ((cam.x % gridStep) + gridStep) % gridStep
-        const offY = ((cam.y % gridStep) + gridStep) % gridStep
-        ctx.fillStyle = colorAlpha(p.border, 0.55)
-        for (let gx = offX; gx < w; gx += gridStep) {
-          for (let gy = offY; gy < h; gy += gridStep) {
-            ctx.fillRect(gx, gy, 1.2, 1.2)
-          }
+      // 2. Ambient Parallax Depth Starfield
+      if (disp.showSpaceField) {
+        const starColor = isLight ? p.muted : '#cbd5e1'
+        const starMult = isLight ? 0.4 : 1.0
+        for (const star of SPACE_STARS) {
+          const parallax = star.depth * 0.035
+          const sx = (((star.x * w + cam.x * parallax) % w) + w) % w
+          const sy = (((star.y * h + cam.y * parallax) % h) + h) % h
+          ctx.beginPath()
+          ctx.arc(sx, sy, star.radius, 0, Math.PI * 2)
+          ctx.fillStyle = colorAlpha(starColor, star.alpha * starMult)
+          ctx.fill()
         }
       }
 
       ctx.translate(cam.x, cam.y)
       ctx.scale(cam.k, cam.k)
 
-      // 1. Optional Community Constellation Hulls
+      // 3. Soft Constellation Nebula Washes behind Leiden/Louvain Communities
       if (disp.showCommunityHulls && comms.length > 0 && sn.length > 0) {
         const byComm = new Map<number, SimNode[]>()
         for (const node of sn) {
@@ -624,47 +752,61 @@ export const GraphCanvas = forwardRef<
 
         byComm.forEach((members, cid) => {
           if (members.length < 2) return
-          let cx = 0,
-            cy = 0
+          let cx = 0
+          let cy = 0
+          const domainCounts = new Map<string, number>()
           for (const m of members) {
             cx += m.x
             cy += m.y
+            domainCounts.set(m.data.domain, (domainCounts.get(m.data.domain) ?? 0) + 1)
           }
           cx /= members.length
           cy /= members.length
-          let maxR = 26
+          let maxR = 32
           for (const m of members) {
-            const d = Math.hypot(m.x - cx, m.y - cy) + m.radius + 22
+            const d = Math.hypot(m.x - cx, m.y - cy) + m.radius + 26
             if (d > maxR) maxR = d
           }
+          let topDomain = members[0].data.domain
+          let topCount = 0
+          domainCounts.forEach((count, dom) => {
+            if (count > topCount) {
+              topCount = count
+              topDomain = dom as KnowledgeNodeDomain
+            }
+          })
+          const commHex = resolveDomainHex(topDomain, isLight)
+
           ctx.save()
+          const halo = ctx.createRadialGradient(cx, cy, maxR * 0.05, cx, cy, maxR * 1.15)
+          halo.addColorStop(0, colorAlpha(commHex, isLight ? 0.055 : 0.075))
+          halo.addColorStop(0.58, colorAlpha(commHex, isLight ? 0.018 : 0.024))
+          halo.addColorStop(1, colorAlpha(commHex, 0))
           ctx.beginPath()
-          ctx.arc(cx, cy, maxR, 0, Math.PI * 2)
-          ctx.fillStyle = colorAlpha(p.surface, 0.34)
+          ctx.arc(cx, cy, maxR * 1.15, 0, Math.PI * 2)
+          ctx.fillStyle = halo
           ctx.fill()
-          ctx.setLineDash([5 / cam.k, 5 / cam.k])
-          ctx.strokeStyle = colorAlpha(p.border, 0.72)
-          ctx.lineWidth = 1 / cam.k
-          ctx.stroke()
-          ctx.setLineDash([])
-          if (cam.k >= 0.42) {
+
+          if (cam.k < 0.82) {
             const label = commLabelMap.get(cid) ?? `Cluster #${cid}`
-            ctx.font = `600 ${Math.max(9.5, 11 / Math.sqrt(cam.k))}px ${p.fontMono}`
-            ctx.fillStyle = colorAlpha(p.muted, 0.72)
+            ctx.font = `600 ${Math.max(9.5, 10.5 / Math.sqrt(cam.k))}px ${p.fontMono}`
+            ctx.fillStyle = colorAlpha(commHex, 0.72)
             ctx.textAlign = 'center'
-            ctx.fillText(label, cx, cy - maxR - 6 / cam.k)
+            ctx.fillText(`${label} · ${members.length}`, cx, cy + maxR + 10 / cam.k)
           }
           ctx.restore()
         })
       }
 
-      // 2. Edges layer (encoding EXTRACTED / INFERRED / AMBIGUOUS + Surprising + Shortest Path)
-      for (const edge of se) {
+      // 4. Source-to-Target Gradient Connections + Flowing Pulse Particles
+      for (let edgeIndex = 0; edgeIndex < se.length; edgeIndex += 1) {
+        const edge = se[edgeIndex]
         const a = sn[edge.src]
         const b = sn[edge.dst]
         const eKey1 = `${edge.data.from}|${edge.data.to}`
         const eKey2 = `${edge.data.to}|${edge.data.from}`
         const onPath = hasPath && (pEdges.has(eKey1) || pEdges.has(eKey2))
+        const edgeIsHovered = hoverEdgeId === edge.data.id
         const onFocus =
           activeNeighborSet !== null &&
           (edge.data.from === focusId || edge.data.to === focusId)
@@ -675,7 +817,48 @@ export const GraphCanvas = forwardRef<
         const dimmed =
           (hasPath && !onPath) ||
           (!hasPath && hasSpotlight && !onSpot) ||
-          (!hasPath && !hasSpotlight && activeNeighborSet !== null && !onFocus)
+          (!hasPath && !hasSpotlight && activeNeighborSet !== null && !onFocus && !edgeIsHovered)
+
+        const srcHex = resolveDomainHex(a.data.domain, isLight)
+        const dstHex = resolveDomainHex(b.data.domain, isLight)
+        const connected = onPath || onFocus || onSpot || edgeIsHovered
+
+        const baseAlpha = dimmed
+          ? 0.045
+          : onPath
+            ? 0.96
+            : connected
+              ? 0.82
+              : isSurprisingAccent
+                ? 0.52
+                : edge.data.confidence === 'extracted'
+                  ? isLight
+                    ? 0.34
+                    : 0.28
+                  : edge.data.confidence === 'inferred'
+                    ? isLight
+                      ? 0.24
+                      : 0.19
+                    : 0.12
+
+        let strokeStyle: string | CanvasGradient
+        if (edgeIsHovered) {
+          strokeStyle = p.fg
+        } else if (onPath || isSurprisingAccent) {
+          strokeStyle = colorAlpha(p.accent, baseAlpha)
+        } else if (!dimmed && srcHex !== dstHex) {
+          const grad = ctx.createLinearGradient(a.x, a.y, b.x, b.y)
+          grad.addColorStop(0, colorAlpha(srcHex, connected ? 0.88 : baseAlpha))
+          grad.addColorStop(1, colorAlpha(dstHex, connected ? 0.88 : baseAlpha))
+          strokeStyle = grad
+        } else {
+          strokeStyle = colorAlpha(srcHex, baseAlpha)
+        }
+
+        const dx = b.x - a.x
+        const dy = b.y - a.y
+        const midX = (a.x + b.x) * 0.5 + (disp.curvedLinks ? dy * 0.11 : 0)
+        const midY = (a.y + b.y) * 0.5 - (disp.curvedLinks ? dx * 0.11 : 0)
 
         ctx.save()
         if (edge.data.confidence === 'inferred') {
@@ -685,43 +868,36 @@ export const GraphCanvas = forwardRef<
         }
         if (onPath) {
           ctx.setLineDash([8 / cam.k, 4 / cam.k])
-          ctx.lineDashOffset = -(frameTick * 0.65) / cam.k
+          ctx.lineDashOffset = -(frameTick * 0.7) / cam.k
         }
 
-        const useAccent = onPath || onFocus || onSpot || isSurprisingAccent
-        ctx.strokeStyle = useAccent
-          ? colorAlpha(p.accent, dimmed ? 0.14 : onPath ? 0.95 : 0.78)
-          : colorAlpha(
-              p.fg,
-              dimmed
-                ? 0.055
-                : edge.data.confidence === 'extracted'
-                  ? 0.24
-                  : edge.data.confidence === 'inferred'
-                    ? 0.16
-                    : 0.11,
-            )
-        ctx.lineWidth = (onPath ? 2.6 : onFocus || onSpot ? 1.85 : 1.05) / cam.k
+        ctx.strokeStyle = strokeStyle
+        ctx.lineWidth =
+          (onPath ? 2.4 : edgeIsHovered ? 2.0 : connected ? 1.45 : dimmed ? 0.5 : 0.88) /
+          Math.max(cam.k, 0.45)
 
         ctx.beginPath()
         ctx.moveTo(a.x, a.y)
-        ctx.lineTo(b.x, b.y)
+        if (disp.curvedLinks) ctx.quadraticCurveTo(midX, midY, b.x, b.y)
+        else ctx.lineTo(b.x, b.y)
         ctx.stroke()
 
-        // Optional directional arrowhead cleanly parked outside target node glyph
-        if (disp.showArrows && !dimmed) {
-          const dx = b.x - a.x
-          const dy = b.y - a.y
+        // Directional arrowhead on focused/hovered/path links (or all when showArrows enabled & zoomed)
+        if (disp.showArrows && !dimmed && (connected || cam.k > 0.72)) {
           const dist = Math.hypot(dx, dy)
           if (dist > a.radius + b.radius + 8) {
             const ux = dx / dist
             const uy = dy / dist
             const tipX = b.x - ux * (b.radius + 3.5)
             const tipY = b.y - uy * (b.radius + 3.5)
-            const headLen = Math.min(7.5, 6.5 / Math.sqrt(cam.k))
+            const headLen = Math.min(6.5, 5.2 / Math.sqrt(Math.max(cam.k, 0.4)))
             const angle = Math.atan2(uy, ux)
             ctx.setLineDash([])
-            ctx.fillStyle = ctx.strokeStyle
+            ctx.fillStyle = edgeIsHovered
+              ? p.fg
+              : onPath || isSurprisingAccent
+                ? p.accent
+                : colorAlpha(dstHex, connected ? 0.9 : 0.55)
             ctx.beginPath()
             ctx.moveTo(tipX, tipY)
             ctx.lineTo(
@@ -736,10 +912,46 @@ export const GraphCanvas = forwardRef<
             ctx.fill()
           }
         }
+
+        // Subtle midpoint relation label when edge hovered or zoomed in on active neighborhood
+        if (edgeIsHovered || (onFocus && cam.k >= 1.2)) {
+          ctx.setLineDash([])
+          ctx.font = `500 ${Math.max(8.5, 9 / Math.sqrt(Math.max(cam.k, 0.6)))}px ${p.fontMono}`
+          ctx.fillStyle = edgeIsHovered ? p.fg : colorAlpha(p.muted, 0.92)
+          ctx.textAlign = 'center'
+          ctx.shadowColor = colorAlpha(p.bg, 0.95)
+          ctx.shadowBlur = 4
+          ctx.fillText(edge.data.kind, midX, midY - 4 / cam.k)
+        }
+
+        // Flowing Relation Pulse Particles gliding along connections
+        if (
+          particlesOn &&
+          !dimmed &&
+          edgeIndex < 220 &&
+          (connected || isSurprisingAccent || (!focusId && edgeIndex % 2 === 0))
+        ) {
+          const speedMs = onPath ? 1500 : 2800
+          const pulse = (now / speedMs + (stableHash(`${a.data.id}:${b.data.id}`) % 1000) / 1000) % 1
+          let px = a.x + dx * pulse
+          let py = a.y + dy * pulse
+          if (disp.curvedLinks) {
+            const inv = 1 - pulse
+            px = inv * inv * a.x + 2 * inv * pulse * midX + pulse * pulse * b.x
+            py = inv * inv * a.y + 2 * inv * pulse * midY + pulse * pulse * b.y
+          }
+          ctx.setLineDash([])
+          ctx.beginPath()
+          ctx.arc(px, py, (connected || onPath ? 1.85 : 1.1) / Math.max(Math.sqrt(cam.k), 0.7), 0, Math.PI * 2)
+          ctx.fillStyle = onPath || isSurprisingAccent ? p.accent : connected ? dstHex : srcHex
+          ctx.globalAlpha = connected || onPath ? 0.94 : 0.45
+          ctx.fill()
+        }
+
         ctx.restore()
       }
 
-      // 3. Nodes layer (60/30/10 geometric shapes + God Node halos + crisp labels)
+      // 5. Luminous Celestial Nodes with Zenko's Geometric Domain Shapes
       for (const node of sn) {
         const isSelected = node.data.id === selId
         const isHovered = node.data.id === hoverId
@@ -751,74 +963,78 @@ export const GraphCanvas = forwardRef<
           (!hasPath && hasSpotlight && !isSpotlight) ||
           (!hasPath && !hasSpotlight && activeNeighborSet !== null && !isNeighbor)
 
+        const nodeHex = resolveDomainHex(node.data.domain, isLight)
+        const emphasized = isSelected || isHovered || isOnPath || isSpotlight
+        const r = node.radius + (emphasized ? 1.15 : 0)
+
         ctx.save()
-        ctx.globalAlpha = dimmed ? 0.14 : 1.0
+        ctx.globalAlpha = dimmed ? 0.13 : 0.94
 
-        // God Node or Active outer halo ring
-        if (node.data.is_god_node || isSelected || isHovered || isOnPath) {
+        // 5a. Celestial Corona Halo
+        if (disp.showGlow && !dimmed && (emphasized || node.data.is_god_node || (focusId && isNeighbor))) {
+          const mult = isSelected || isOnPath ? 4.2 : isHovered ? 3.5 : node.data.is_god_node ? 2.7 : 2.1
+          const glowR = r * mult
+          const glow = ctx.createRadialGradient(node.x, node.y, r * 0.2, node.x, node.y, glowR)
+          const haloColor = isOnPath ? p.accent : nodeHex
+          glow.addColorStop(0, colorAlpha(haloColor, emphasized ? 0.54 : 0.3))
+          glow.addColorStop(0.45, colorAlpha(haloColor, 0.11))
+          glow.addColorStop(1, colorAlpha(haloColor, 0))
+          ctx.fillStyle = glow
           ctx.beginPath()
-          ctx.arc(node.x, node.y, node.radius + 4.5, 0, Math.PI * 2)
+          ctx.arc(node.x, node.y, glowR, 0, Math.PI * 2)
+          ctx.fill()
+        }
+
+        // 5b. Active / God-Node Orbit Ring
+        if (emphasized || (node.data.is_god_node && !dimmed)) {
+          ctx.beginPath()
+          ctx.arc(node.x, node.y, r + 4.2, 0, Math.PI * 2)
           ctx.strokeStyle = colorAlpha(
-            p.accent,
-            isSelected || isOnPath ? 0.85 : isHovered ? 0.65 : 0.34,
+            isOnPath ? p.accent : nodeHex,
+            emphasized ? 0.85 : 0.34,
           )
-          ctx.lineWidth = (isSelected || isOnPath ? 1.8 : 1.1) / cam.k
+          ctx.lineWidth = (emphasized ? 1.45 : 0.95) / Math.max(cam.k, 0.5)
           ctx.stroke()
         }
 
-        // Primary geometric glyph
-        drawNodeGlyph(ctx, node.data.shape, node.x, node.y, node.radius)
-        if (isSelected || isOnPath) {
-          ctx.fillStyle = p.accent
-          ctx.fill()
-          ctx.strokeStyle = p.primaryFg
-          ctx.lineWidth = 1.6 / cam.k
-          ctx.stroke()
-        } else if (isHovered || isSpotlight || node.data.is_god_node) {
-          ctx.fillStyle = p.card
-          ctx.fill()
-          ctx.strokeStyle = p.accent
-          ctx.lineWidth = 1.75 / cam.k
-          ctx.stroke()
-        } else {
-          ctx.fillStyle = p.card
-          ctx.fill()
-          ctx.strokeStyle = colorAlpha(p.fg, node.data.is_orphan ? 0.25 : 0.45)
-          ctx.lineWidth = 1.2 / cam.k
-          ctx.stroke()
-        }
+        // 5c. Crisp Luminous Geometric Glyph
+        drawNodeGlyph(ctx, node.data.shape, node.x, node.y, r)
+        ctx.fillStyle = isOnPath ? p.accent : nodeHex
+        ctx.fill()
+        ctx.lineWidth = (emphasized ? 1.55 : 0.85) / Math.max(cam.k, 0.5)
+        ctx.strokeStyle = emphasized ? p.fg : colorAlpha(p.bg, 0.8)
+        ctx.stroke()
 
-        // Double-ring inner stroke for live Code Subsystems
-        if (node.data.shape === 'double_ring') {
+        // 5d. Bright Stellar Core on God Nodes & Active Hubs
+        if (node.data.is_god_node || emphasized) {
           ctx.beginPath()
-          ctx.arc(node.x, node.y, Math.max(2.5, node.radius * 0.54), 0, Math.PI * 2)
-          ctx.strokeStyle =
-            isSelected || isOnPath ? p.primaryFg : colorAlpha(p.accent, 0.7)
-          ctx.lineWidth = 1.1 / cam.k
-          ctx.stroke()
+          ctx.arc(node.x, node.y, Math.max(1.4, r * 0.34), 0, Math.PI * 2)
+          ctx.fillStyle = isLight ? '#fffbeb' : '#ffffff'
+          ctx.globalAlpha = (dimmed ? 0.13 : 1) * (emphasized ? 0.92 : 0.68)
+          ctx.fill()
         }
 
-        // Crisp zoom-adaptive label
+        // 5e. Clean Floating Label with Halo Backdrop
         const showLabel =
           disp.showLabels &&
-          (isSelected ||
-            isHovered ||
-            isOnPath ||
-            isSpotlight ||
+          (emphasized ||
             node.data.is_god_node ||
             isNeighbor ||
             cam.k >= disp.labelZoomThreshold)
         if (showLabel) {
           const text =
-            node.data.label.length > 26
-              ? `${node.data.label.slice(0, 24)}…`
+            node.data.label.length > 28
+              ? `${node.data.label.slice(0, 26)}…`
               : node.data.label
-          const fontSize = Math.max(9.5, Math.min(13, 11 / Math.sqrt(cam.k)))
-          ctx.font = `${isSelected || isHovered || node.data.is_god_node ? 600 : 400} ${fontSize}px ${p.fontSans}`
+          const fontSize = Math.max(9.5, Math.min(12.5, (emphasized ? 11.2 : 10) / Math.sqrt(Math.max(cam.k, 0.45))))
+          ctx.globalAlpha = dimmed ? 0.12 : emphasized || node.data.is_god_node ? 0.98 : 0.84
+          ctx.font = `${emphasized || node.data.is_god_node ? 600 : 500} ${fontSize}px ${p.fontSans}`
           ctx.textAlign = 'center'
           ctx.textBaseline = 'top'
-          ctx.fillStyle = isSelected || isHovered || isOnPath ? p.fg : colorAlpha(p.fg, 0.84)
-          ctx.fillText(text, node.x, node.y + node.radius + 5 / cam.k)
+          ctx.shadowColor = colorAlpha(p.bg, 0.96)
+          ctx.shadowBlur = 5
+          ctx.fillStyle = emphasized || node.data.is_god_node ? p.fg : mixHex(p.fg, p.muted, 0.32)
+          ctx.fillText(text, node.x, node.y + r + 5 / cam.k)
         }
 
         ctx.restore()
@@ -841,7 +1057,6 @@ export const GraphCanvas = forwardRef<
     }
   }, [])
 
-  // Pointer & wheel interaction helpers
   const screenToWorld = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current
     if (!canvas) return { wx: 0, wy: 0, sx: 0, sy: 0 }
@@ -859,7 +1074,7 @@ export const GraphCanvas = forwardRef<
 
   const hitTestNode = (wx: number, wy: number): number => {
     const sn = simNodesRef.current
-    for (let i = sn.length - 1; i >= 0; i--) {
+    for (let i = sn.length - 1; i >= 0; i -= 1) {
       const n = sn[i]
       const hitR = n.radius + 6 / cameraRef.current.k
       const dx = wx - n.x
@@ -867,6 +1082,24 @@ export const GraphCanvas = forwardRef<
       if (dx * dx + dy * dy <= hitR * hitR) return i
     }
     return -1
+  }
+
+  const hitTestEdge = (wx: number, wy: number): KnowledgeGraphEdge | null => {
+    const sn = simNodesRef.current
+    const se = simEdgesRef.current
+    const threshold = 7 / Math.max(cameraRef.current.k, 0.35)
+    let best: KnowledgeGraphEdge | null = null
+    let bestDist = threshold
+    for (const e of se) {
+      const a = sn[e.src]
+      const b = sn[e.dst]
+      const d = distanceToSegment(wx, wy, a.x, a.y, b.x, b.y)
+      if (d < bestDist) {
+        bestDist = d
+        best = e.data
+      }
+    }
+    return best
   }
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
@@ -934,10 +1167,24 @@ export const GraphCanvas = forwardRef<
     if (hitIdx >= 0) {
       const n = simNodesRef.current[hitIdx]
       hoverNodeIdRef.current = n.data.id
+      if (hoverEdgeIdRef.current !== null) {
+        hoverEdgeIdRef.current = null
+        onHoverEdgeChange?.(null)
+      }
       setHoveredTip({ node: n.data, x: sx, y: sy })
-    } else if (hoverNodeIdRef.current !== null) {
+      return
+    }
+
+    if (hoverNodeIdRef.current !== null) {
       hoverNodeIdRef.current = null
       setHoveredTip(null)
+    }
+
+    const edge = hitTestEdge(wx, wy)
+    const nextEdgeId = edge?.id ?? null
+    if (nextEdgeId !== hoverEdgeIdRef.current) {
+      hoverEdgeIdRef.current = nextEdgeId
+      onHoverEdgeChange?.(edge)
     }
   }
 
@@ -958,7 +1205,7 @@ export const GraphCanvas = forwardRef<
     try {
       e.currentTarget.releasePointerCapture(e.pointerId)
     } catch {
-      // ignore if capture already released
+      // ignore if already released
     }
   }
 
@@ -970,6 +1217,8 @@ export const GraphCanvas = forwardRef<
     }
   }
 
+  const isLightMode = paletteRef.current.mode === 'light'
+
   return (
     <div ref={containerRef} className="relative h-full w-full select-none overflow-hidden">
       <canvas
@@ -980,6 +1229,8 @@ export const GraphCanvas = forwardRef<
         onPointerUp={handlePointerUp}
         onPointerLeave={() => {
           hoverNodeIdRef.current = null
+          hoverEdgeIdRef.current = null
+          onHoverEdgeChange?.(null)
           setHoveredTip(null)
         }}
         onDoubleClick={handleDoubleClick}
@@ -988,14 +1239,18 @@ export const GraphCanvas = forwardRef<
 
       {hoveredTip && (
         <div
-          className="pointer-events-none absolute z-20 max-w-[280px] rounded-[10px] border border-[var(--border)] bg-[var(--card)]/96 px-3 py-2 shadow-[0_10px_28px_rgba(0,0,0,0.42)]"
+          className="pointer-events-none absolute z-20 max-w-[270px] rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--card)_94%,transparent)] px-3 py-2 shadow-[0_12px_32px_rgba(0,0,0,0.42)] backdrop-blur-md"
           style={{
-            left: Math.min(hoveredTip.x + 14, Math.max(12, sizeRef.current.w - 296)),
+            left: Math.min(hoveredTip.x + 14, Math.max(12, sizeRef.current.w - 284)),
             top: Math.min(hoveredTip.y + 14, Math.max(12, sizeRef.current.h - 110)),
           }}
         >
           <div className="flex items-center gap-1.5">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--accent)]">
+            <span
+              className="h-2 w-2 shrink-0 rounded-full"
+              style={{ backgroundColor: resolveDomainHex(hoveredTip.node.domain, isLightMode) }}
+            />
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--fg)]/80">
               {hoveredTip.node.domain.replace('_', ' ')}
             </span>
             <span className="text-[10px] text-[var(--muted)]">·</span>
@@ -1015,11 +1270,9 @@ export const GraphCanvas = forwardRef<
             {hoveredTip.node.summary_l0}
           </div>
           <div className="mt-1.5 flex items-center gap-2 font-mono text-[10px] text-[var(--muted)]">
-            <span>deg {hoveredTip.node.degree}</span>
+            <span>{hoveredTip.node.degree} links</span>
             <span>·</span>
-            <span>util {hoveredTip.node.utility_score.toFixed(2)}x</span>
-            <span>·</span>
-            <span>double-click local</span>
+            <span>{hoveredTip.node.utility_score.toFixed(2)}x util</span>
           </div>
         </div>
       )}
