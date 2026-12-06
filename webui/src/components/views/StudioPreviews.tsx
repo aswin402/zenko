@@ -9,9 +9,6 @@ import {
   CornerDownLeft,
   FolderSearch,
   Layers,
-  Pause,
-  Play,
-  RotateCcw,
   Search,
   Send,
   Settings,
@@ -19,7 +16,6 @@ import {
 } from 'lucide-react'
 import { formatTokenCount } from '@/lib/api'
 import { splitIntoStreamingSegments, type ZenkoVaultBadge } from '@/lib/elements'
-import { ICON_PACK_META_MAP } from '@/lib/icon-packs'
 import type {
   ActiveView,
   CronJob,
@@ -76,15 +72,12 @@ import { Sidebar } from '@/components/chat/Sidebar'
 import { ZenkoBrowserLivePreview } from '@/components/views/BrowserOverlayStudio'
 import { resolveDomainHex } from '@/components/graph/GraphCanvas'
 import {
-  useSimulatedAgentRun,
-  useSimulatedTicker,
-  useSimulatedTokenStream,
+  usePlayOnceAgentRun,
+  usePlayOnceBurst,
+  usePlayOnceTokenStream,
 } from '@/components/views/StudioAnimatedPreviews'
 import { MODEL_BADGE_CLASS, MarkdownProse, USER_BUBBLE_CLASS } from '@/components/chat/ChatStream'
-import {
-  AgentExecutionChain,
-  type ExecutionTimelineEntry,
-} from '@/components/chat/AgentExecutionChain'
+import { AgentExecutionChain } from '@/components/chat/AgentExecutionChain'
 import {
   ActivityDisplay,
   ApprovalElement,
@@ -209,6 +202,7 @@ export interface StudioPreviewContext {
   setPreviewTab: (v: string) => void
   previewAlertOpen: boolean
   setPreviewAlertOpen: (v: boolean) => void
+  replayTick?: number
   onTestToast?: (msg: string, kind?: 'info' | 'success' | 'error') => void
 }
 
@@ -327,47 +321,12 @@ const PREVIEW_APPROVAL = {
   created_at: new Date().toISOString(),
 }
 
-const PREVIEW_EXECUTION_TIMELINE: ExecutionTimelineEntry[] = [
-  {
-    id: 'pv-think-1',
-    kind: 'thinking',
-    durationMs: 2400,
-    text: 'The user wants to verify the workspace build and play their playlist pattern. First I will read the saved host pattern and inspect crate tests.',
-  },
-  {
-    id: 'pv-tools-1',
-    kind: 'tools',
-    tools: [PREVIEW_READ_TOOL],
-  },
-  {
-    id: 'pv-note-1',
-    kind: 'note',
-    text: 'Found the saved configuration — running the workspace test suite and applying the schema update next.',
-  },
-  {
-    id: 'pv-think-2',
-    kind: 'thinking',
-    durationMs: 1600,
-    text: 'Read succeeded cleanly. Now running cargo test and patching ui.rs with zero hardcoding.',
-  },
-  {
-    id: 'pv-tools-2',
-    kind: 'tools',
-    tools: [PREVIEW_SHELL_TOOL, PREVIEW_DIFF_TOOL],
-  },
-]
-
-function ExecutionChainPreview({ ui }: { ui: UiCustomization }) {
+function ExecutionChainPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
   const chatSlot = ui.components.chat_page
-  const [playing, setPlaying] = useState<boolean>(true)
-  const [replayTick, setReplayTick] = useState(0)
-  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
-  const sim = useSimulatedAgentRun(playing, replayTick)
   const mode = chatSlot.execution_flow_mode || 'interleaved_chain'
-  const card = chatSlot.chain_card_style || 'subtle_surface'
-  const border = chatSlot.chain_border_style || 'hairline'
-  const bg = chatSlot.chain_bg_fill || 'surface_tint'
-  const connector = chatSlot.chain_connector_style || 'solid_rail'
+  const triggerKey = `${mode}-${replayTick}`
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
+  const sim = usePlayOnceAgentRun(triggerKey)
 
   const autoOpen = sim.isLive
     ? chatSlot.chain_auto_expand_live !== false
@@ -375,59 +334,7 @@ function ExecutionChainPreview({ ui }: { ui: UiCustomization }) {
   const effectiveOpen = manualOpen !== null ? manualOpen : autoOpen
 
   return (
-    <div className="flex w-full max-w-[660px] flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
-        <span className="inline-flex items-center gap-1.5 truncate">
-          <span
-            className={cn(
-              'h-1.5 w-1.5 shrink-0 rounded-full',
-              sim.isLive ? 'bg-[var(--accent)] animate-pulse' : 'bg-[var(--muted)]/60',
-            )}
-          />
-          <span>
-            {mode} · {card} · {border} · {bg} · {connector}
-          </span>
-        </span>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              setManualOpen((v) => !(v ?? effectiveOpen))
-            }}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
-          >
-            {effectiveOpen ? 'Collapse' : 'Expand'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setManualOpen(null)
-              setPlaying((p) => !p)
-            }}
-            className={cn(
-              'inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors',
-              playing
-                ? 'border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
-                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
-            )}
-          >
-            {playing ? <Pause size={10} /> : <Play size={10} />}
-            {playing ? 'Live Loop' : 'Paused'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setManualOpen(null)
-              setPlaying(true)
-              setReplayTick((t) => t + 1)
-            }}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10.5px] text-[var(--muted)] hover:text-[var(--fg)]"
-            title="Replay live sequence"
-          >
-            <RotateCcw size={10} />
-          </button>
-        </div>
-      </div>
+    <div className="flex w-full max-w-[600px] flex-col gap-3">
       <AgentExecutionChain
         timeline={sim.timeline}
         isLive={sim.isLive}
@@ -446,7 +353,7 @@ function ExecutionChainPreview({ ui }: { ui: UiCustomization }) {
         onOpenChange={(next) => setManualOpen(next)}
       />
       {!sim.isLive && (
-        <div className="rounded-[var(--radius-sm)] border border-[var(--border)]/50 bg-[var(--surface)]/40 px-3 py-2 text-[12.5px] text-[var(--fg)]/88">
+        <div className="rounded-[var(--radius-sm)] border border-[var(--border)]/45 bg-[var(--bg)]/55 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[var(--fg)]/88">
           All 101 workspace tests passed. Updated schema and verified legacy serialization.
         </div>
       )}
@@ -455,11 +362,16 @@ function ExecutionChainPreview({ ui }: { ui: UiCustomization }) {
 }
 
 function ChatStylePresetPreview({ ctx }: { ctx: StudioPreviewContext }) {
-  const { ui, activeModel } = ctx
+  const { ui, activeModel, replayTick = 0 } = ctx
   const chatSlot = ui.components.chat_page
-  const [simLive, setSimLive] = useState(false)
-  const [chainOpen, setChainOpen] = useState(() => chatSlot.chain_collapse_on_complete === false)
-  const effectiveOpen = simLive ? true : chainOpen
+  const presetKey = `${chatSlot.chat_style_preset || 'custom'}-${chatSlot.execution_flow_mode || 'interleaved_chain'}-${replayTick}`
+  const sim = usePlayOnceAgentRun(presetKey)
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
+  const autoOpen = sim.isLive
+    ? chatSlot.chain_auto_expand_live !== false
+    : chatSlot.chain_collapse_on_complete === false ||
+      chatSlot.execution_flow_mode === 'split_two_cards'
+  const effectiveOpen = manualOpen !== null ? manualOpen : autoOpen
 
   const assistantBorderMap: Record<string, string> = {
     inherit: '',
@@ -480,7 +392,7 @@ function ChatStylePresetPreview({ ctx }: { ctx: StudioPreviewContext }) {
     <div
       data-chat-bg={chatSlot.background}
       className={cn(
-        'zenko-chat-bg flex w-full max-w-[680px] flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]',
+        'zenko-chat-bg flex w-full max-w-[640px] flex-col overflow-hidden rounded-xl border border-[var(--border)]/80 bg-[var(--bg)]',
         ui.layout.chat_layout === 'terminal_stream' && 'font-mono',
       )}
     >
@@ -490,7 +402,7 @@ function ChatStylePresetPreview({ ctx }: { ctx: StudioPreviewContext }) {
           title: 'Refactor WebUI Appearance Studio',
           channel: 'webui',
           permission_mode: 'balanced',
-          status: simLive ? 'running' : 'idle',
+          status: sim.isLive ? 'running' : 'idle',
           total_tokens: 18400,
           total_cost_usd: 0.012,
           created_at: new Date().toISOString(),
@@ -509,33 +421,11 @@ function ChatStylePresetPreview({ ctx }: { ctx: StudioPreviewContext }) {
         isTemporary={false}
         isSubagent={false}
         permissionMode="balanced"
-        isRunning={simLive}
+        isRunning={sim.isLive}
         chatSlot={chatSlot}
       />
 
       <div className="flex flex-col gap-4 p-4">
-        <div className="flex items-center justify-between font-mono text-[10px] text-[var(--muted)]">
-          <span>
-            preset: {chatSlot.chat_style_preset || 'custom'} · flow: {chatSlot.execution_flow_mode || 'interleaved_chain'}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              const next = !simLive
-              setSimLive(next)
-              if (!next && chatSlot.chain_collapse_on_complete !== false) setChainOpen(false)
-            }}
-            className={cn(
-              'cursor-pointer rounded-full border px-2 py-0.5 text-[10px] transition-colors',
-              simLive
-                ? 'border-[var(--accent)]/60 bg-[var(--accent)]/12 text-[var(--accent)]'
-                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
-            )}
-          >
-            {simLive ? 'Live Turn' : 'Completed Turn'}
-          </button>
-        </div>
-
         {/* User Message */}
         <div className={cn('flex flex-col', ui.layout.chat_layout === 'uistacks_ai_column' ? 'items-start' : 'items-end')}>
           {chatSlot.show_user_label && (
@@ -572,25 +462,28 @@ function ChatStylePresetPreview({ ctx }: { ctx: StudioPreviewContext }) {
           </div>
 
           <AgentExecutionChain
-            timeline={PREVIEW_EXECUTION_TIMELINE}
-            isLive={simLive}
-            isRunning={simLive}
-            liveStatusText="Running cargo test --workspace..."
-            elapsedLabel="3s"
-            summaryText="Completed 6 steps"
+            timeline={sim.timeline}
+            isLive={sim.isLive}
+            isRunning={sim.isRunning}
+            liveStatusText={sim.liveStatusText}
+            elapsedLabel={`${sim.elapsedSeconds}s`}
+            summaryText={sim.summaryText}
             thoughtDurationLabel="3s"
             thoughtDurationSeconds={3}
-            aggregatedThinking={PREVIEW_EXECUTION_TIMELINE.filter((e) => e.kind === 'thinking').map((e) => e.text).join('\n')}
-            aggregatedTools={[PREVIEW_READ_TOOL, PREVIEW_SHELL_TOOL, PREVIEW_DIFF_TOOL]}
+            aggregatedThinking={sim.aggregatedThinking}
+            aggregatedTools={sim.tools}
+            activityItems={sim.activityItems}
             chatSlot={chatSlot}
             showThinking={ui.widgets.show_thinking}
             open={effectiveOpen}
-            onOpenChange={setChainOpen}
+            onOpenChange={(next) => setManualOpen(next)}
           />
 
-          <p className="text-[12.5px] leading-relaxed text-[var(--fg)]/90">
-            Upgraded the Chat Page and Appearance Studio with live visual previews, full structural controls, and strict global theme inheritance.
-          </p>
+          {!sim.isLive && (
+            <p className="mt-2 text-[12.5px] leading-relaxed text-[var(--fg)]/90">
+              Upgraded the Chat Page and Appearance Studio with full structural controls and strict global theme inheritance.
+            </p>
+          )}
         </div>
       </div>
     </div>
@@ -765,8 +658,10 @@ function ChatHeaderPreview({ ui }: { ui: UiCustomization }) {
   )
 }
 
-function KnowledgeGraphPreview({ ui }: { ui: UiCustomization }) {
+function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
   const isLight = ui.mode === 'light'
+  const [hovered, setHovered] = useState(false)
+  const burst = usePlayOnceBurst(`${ui.components.knowledge_graph?.default_layout || 'force'}-${replayTick}`, 3600)
   const g = {
     default_layout: ui.components.knowledge_graph?.default_layout || 'force',
     size_metric: ui.components.knowledge_graph?.size_metric || 'degree',
@@ -779,6 +674,7 @@ function KnowledgeGraphPreview({ ui }: { ui: UiCustomization }) {
     curved_links: ui.components.knowledge_graph?.curved_links ?? false,
     show_space_field: ui.components.knowledge_graph?.show_space_field ?? true,
   }
+  const animatePulses = g.show_particles && (burst.active || hovered)
 
   const nodes =
     g.default_layout === 'radial'
@@ -820,7 +716,11 @@ function KnowledgeGraphPreview({ ui }: { ui: UiCustomization }) {
   ]
 
   return (
-    <div className="relative flex h-[244px] w-full max-w-[640px] flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg)]">
+    <div
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      className="relative flex h-[244px] w-full max-w-[640px] flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg)]"
+    >
       {/* Minimal Floating Glass HUD Preview */}
       <div
         className={cn(
@@ -913,10 +813,10 @@ function KnowledgeGraphPreview({ ui }: { ui: UiCustomization }) {
                 strokeWidth="1.4"
                 markerEnd={g.show_arrows ? 'url(#kg-arrow)' : undefined}
               />
-              {g.show_particles && (
+              {animatePulses && (
                 <circle r="2.2" fill={pulseColor} opacity="0.9">
                   <animateMotion
-                    dur={`${2.4 + idx * 0.35}s`}
+                    dur={`${2.2 + idx * 0.35}s`}
                     repeatCount="indefinite"
                     path={pathD}
                   />
@@ -1126,259 +1026,142 @@ function ToastPreview({ ctx }: { ctx: StudioPreviewContext }) {
 }
 
 function IconFamiliesPreview({ ui }: { ui: UiCustomization }) {
-  const packMeta = ICON_PACK_META_MAP[ui.icons.pack] || ICON_PACK_META_MAP.lucide
-  const [pulseAll, setPulseAll] = useState(false)
-
   return (
-    <div className="flex w-full max-w-[660px] flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="text-[13.5px] font-semibold text-[var(--fg)]">{packMeta.label}</span>
-          {packMeta.animated && (
-            <span className="rounded-full bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)]">
-              Hover Animated
-            </span>
-          )}
-          <span className="font-mono text-[11px] text-[var(--muted)]">
-            {ui.icons.style} · {ui.icons.stroke_width}px · {ui.icons.size_px}px
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            setPulseAll(true)
-            window.setTimeout(() => setPulseAll(false), 500)
-          }}
-          className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 font-mono text-[10.5px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
+    <div className="grid w-full max-w-[580px] grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-6">
+      {ICON_GALLERY_SLOTS.map(({ slot, label }) => (
+        <div
+          key={`${ui.icons.pack}-${slot}`}
+          className="group flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-[var(--border)]/65 bg-[var(--bg)]/60 px-2 py-3.5 transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--accent)]/45 hover:bg-[var(--card)]"
         >
-          <RotateCcw size={11} />
-          <span>{packMeta.animated ? 'Play Hover Motion' : packMeta.source}</span>
-        </button>
-      </div>
-
-      <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-6">
-        {ICON_GALLERY_SLOTS.map(({ slot, label }) => (
-          <div
-            key={`${ui.icons.pack}-${slot}`}
-            className="group flex flex-col items-center justify-center gap-2 rounded-xl border border-[var(--border)]/75 bg-[var(--surface)]/75 px-2 py-3.5 transition-colors hover:border-[var(--accent)]/45 hover:bg-[var(--card)]"
-          >
-            <ZenkoIcon
-              slot={slot}
-              icons={ui.icons}
-              size={Math.max(18, ui.icons.size_px + 2)}
-              animateAlways={pulseAll}
-              className="text-[var(--fg)] transition-colors group-hover:text-[var(--accent)]"
-            />
-            <span className="font-mono text-[10px] text-[var(--muted)]">{label}</span>
-          </div>
-        ))}
-      </div>
+          <ZenkoIcon
+            slot={slot}
+            icons={ui.icons}
+            size={Math.max(18, ui.icons.size_px + 2)}
+            className="text-[var(--fg)] transition-colors group-hover:text-[var(--accent)]"
+          />
+          <span className="font-mono text-[10px] text-[var(--muted)]">{label}</span>
+        </div>
+      ))}
     </div>
   )
 }
 
-function StreamingPreview({ ui }: { ui: UiCustomization }) {
-  const [playing, setPlaying] = useState<boolean>(true)
-  const [replayCount, setReplayCount] = useState(0)
+function StreamingPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
   const style = ui.components.chat_page.streaming_style
-  const emphasisStyle = ui.components.chat_page.emphasis_style || 'accent'
-  const headingStyle = ui.components.chat_page.heading_style || 'accent'
+  const triggerKey = `${style}-${replayTick}`
   const sample =
     '### Runtime Health\nDaemon is healthy at **28.4 MB VmRSS** with **SQLite WAL mode** and `zero warnings` across all crates.'
   const flatSample =
     'Runtime Health — Daemon is healthy at 28.4 MB VmRSS with SQLite WAL mode and zero warnings across all 8 native Rust crates.'
 
-  const mdStream = useSimulatedTokenStream(sample, playing, replayCount, 70, 24)
-  const plainStream = useSimulatedTokenStream(flatSample, playing, replayCount, 68, 24)
+  const mdStream = usePlayOnceTokenStream(sample, triggerKey, 52)
+  const plainStream = usePlayOnceTokenStream(flatSample, triggerKey, 50)
   const parsedSegments = splitIntoStreamingSegments(flatSample)
 
   return (
-    <div className="flex w-full max-w-[600px] flex-col gap-3">
-      <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
-        <span className="inline-flex items-center gap-1.5 truncate">
-          <span
-            className={cn(
-              'h-1.5 w-1.5 rounded-full',
-              mdStream.isStreaming ? 'bg-[var(--accent)] animate-pulse' : 'bg-[var(--muted)]/60',
-            )}
+    <div className="w-full max-w-[580px] rounded-xl border border-[var(--border)]/60 bg-[var(--bg)]/70 p-5">
+      {style === 'chatcn_streaming_text' ? (
+        <ChatCnStreamingText streaming={mdStream.isStreaming}>
+          <MarkdownProse text={mdStream.visibleText} markdownStyle={ui.components.chat_page.markdown_style} />
+        </ChatCnStreamingText>
+      ) : style === 'interior_stream' ? (
+        <div key={triggerKey}>
+          <InteriorStreamingText
+            text={flatSample}
+            tokensPerSecond={26}
+            showSkip={false}
+            label="Interior streamed response"
           />
-          <span>
-            stream: {style} · heading: {headingStyle} · emphasis: {emphasisStyle}
-          </span>
-        </span>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setPlaying((p) => !p)}
-            className={cn(
-              'inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] transition-colors',
-              playing
-                ? 'border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
-                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
-            )}
-          >
-            {playing ? <Pause size={10} /> : <Play size={10} />}
-            {playing ? 'Live' : 'Paused'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPlaying(true)
-              setReplayCount((c) => c + 1)
-            }}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10.5px] hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
-          >
-            <RotateCcw size={10.5} /> Replay
-          </button>
         </div>
-      </div>
-      <div className="rounded-xl border border-[var(--border)]/70 bg-[var(--surface)]/55 p-4">
-        {style === 'chatcn_streaming_text' ? (
-          <ChatCnStreamingText streaming={mdStream.isStreaming}>
-            <MarkdownProse text={mdStream.visibleText} markdownStyle={ui.components.chat_page.markdown_style} />
-          </ChatCnStreamingText>
-        ) : style === 'interior_stream' ? (
-          <div key={`${replayCount}-${plainStream.cycle}`}>
-            <InteriorStreamingText
-              text={flatSample}
-              tokensPerSecond={24}
-              showSkip={true}
-              label="Interior streamed response"
-            />
-          </div>
-        ) : style === 'kobra_stream' ? (
-          <KobraStreamingText text={plainStream.visibleText} streaming={plainStream.isStreaming} />
-        ) : style === 'transitions_stream' ? (
-          <TransitionsStreamingText text={plainStream.visibleText} streaming={plainStream.isStreaming} />
-        ) : style === 'aui_streaming_text' ? (
-          <StreamingText
-            segments={parsedSegments.segments}
-            count={Math.min(parsedSegments.wordCount, plainStream.wordCount)}
-            streaming={plainStream.isStreaming}
-          />
-        ) : style === 'easeui_stream' ? (
-          <EaseStreamingResponse
-            status={mdStream.isStreaming ? 'streaming' : 'complete'}
-            copyText={sample}
-            onRetry={() => setReplayCount((c) => c + 1)}
-            showFeedback
-          >
-            <div>
-              <MarkdownProse text={mdStream.visibleText} />
-              {mdStream.isStreaming && (
-                <span className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-[var(--accent)] align-middle" />
-              )}
-            </div>
-          </EaseStreamingResponse>
-        ) : style === 'rareui_stream' ? (
-          <div key={`${replayCount}-${mdStream.cycle}`}>
-            <RareStreamingResponse
-              text={sample}
-              status={playing ? 'streaming' : 'done'}
-              ink="var(--accent)"
-              actions={true}
-              onRetry={() => setReplayCount((c) => c + 1)}
-            />
-          </div>
-        ) : style === 'beui_stream' ? (
-          <StreamingResponse
-            status={mdStream.isStreaming ? 'streaming' : 'complete'}
-            copyText={sample}
-            showActions={!mdStream.isStreaming}
-            announce={false}
-          >
-            <div>
-              <MarkdownProse text={mdStream.visibleText} />
-              {mdStream.isStreaming && (
-                <span className="ml-1 inline-block h-3.5 w-[2px] animate-pulse bg-[var(--accent)] align-middle" />
-              )}
-            </div>
-          </StreamingResponse>
-        ) : (
+      ) : style === 'kobra_stream' ? (
+        <KobraStreamingText text={plainStream.visibleText} streaming={plainStream.isStreaming} />
+      ) : style === 'transitions_stream' ? (
+        <TransitionsStreamingText text={plainStream.visibleText} streaming={plainStream.isStreaming} />
+      ) : style === 'aui_streaming_text' ? (
+        <StreamingText
+          segments={parsedSegments.segments}
+          count={Math.min(parsedSegments.wordCount, plainStream.wordCount)}
+          streaming={plainStream.isStreaming}
+        />
+      ) : style === 'easeui_stream' ? (
+        <EaseStreamingResponse
+          status={mdStream.isStreaming ? 'streaming' : 'complete'}
+          copyText={sample}
+          showFeedback
+        >
           <div>
             <MarkdownProse text={mdStream.visibleText} />
             {mdStream.isStreaming && (
-              <span className="mt-1 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
+              <span className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-[var(--accent)] align-middle" />
             )}
           </div>
-        )}
-      </div>
+        </EaseStreamingResponse>
+      ) : style === 'rareui_stream' ? (
+        <div key={triggerKey}>
+          <RareStreamingResponse
+            text={sample}
+            status={mdStream.isStreaming ? 'streaming' : 'done'}
+            ink="var(--accent)"
+            actions={!mdStream.isStreaming}
+          />
+        </div>
+      ) : style === 'beui_stream' ? (
+        <StreamingResponse
+          status={mdStream.isStreaming ? 'streaming' : 'complete'}
+          copyText={sample}
+          showActions={!mdStream.isStreaming}
+          announce={false}
+        >
+          <div>
+            <MarkdownProse text={mdStream.visibleText} />
+            {mdStream.isStreaming && (
+              <span className="ml-1 inline-block h-3.5 w-[2px] animate-pulse bg-[var(--accent)] align-middle" />
+            )}
+          </div>
+        </StreamingResponse>
+      ) : (
+        <div>
+          <MarkdownProse text={mdStream.visibleText} />
+          {mdStream.isStreaming && (
+            <span className="mt-1 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
+          )}
+        </div>
+      )}
     </div>
   )
 }
 
-function LiveLoadingStagePreview({ ui }: { ui: UiCustomization }) {
+function LiveLoadingStagePreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
   const chatSlot = ui.components.chat_page
   const loaderVariant = (chatSlot.loader_variant || 'dot-matrix') as LoaderVariant
-  const [playing, setPlaying] = useState<boolean>(true)
-  const phrases = [
-    'Thinking & planning next step...',
-    'Inspecting crates/zenko-core...',
-    'Running workspace tests...',
-    'Synthesizing final response...',
-  ]
-  const tick = useSimulatedTicker(1500, phrases.length, playing, 0)
+  const [hovered, setHovered] = useState(false)
+  const triggerKey = `${chatSlot.loading_style}-${loaderVariant}-${replayTick}`
+  const burst = usePlayOnceBurst(triggerKey, 3400)
+  const active = burst.active || hovered
+
   return (
-    <div className="flex w-full max-w-[520px] flex-col items-center gap-3">
-      <div className="flex w-full items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
-        <span>
-          {chatSlot.loading_style || 'beui_loader'}
-          {(chatSlot.loading_style || 'beui_loader') === 'beui_loader' ? ` · ${loaderVariant}` : ''}
-        </span>
-        <button
-          type="button"
-          onClick={() => setPlaying((p) => !p)}
-          className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10px] hover:text-[var(--fg)]"
-        >
-          {playing ? <Pause size={9.5} /> : <Play size={9.5} />}
-          {playing ? 'Live' : 'Paused'}
-        </button>
-      </div>
-      <div className="flex w-full items-center justify-center rounded-xl border border-[var(--border)]/75 bg-[var(--surface)]/70 px-5 py-6">
-        <LoadingStatusBar
-          loadingStyle={chatSlot.loading_style}
-          loaderVariant={loaderVariant}
-          label={phrases[tick]}
-          elapsedLabel={`${tick + 1}s`}
-          active={playing}
-        />
-      </div>
+    <div
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      className="flex w-full max-w-[460px] flex-col items-center justify-center gap-3 rounded-xl border border-[var(--border)]/65 bg-[var(--bg)]/70 px-6 py-8 transition-colors hover:border-[var(--accent)]/40"
+    >
+      <LoadingStatusBar
+        loadingStyle={chatSlot.loading_style}
+        loaderVariant={loaderVariant}
+        label={active ? 'Thinking & running tools...' : 'Hover or click Replay to animate'}
+        elapsedLabel={`${burst.elapsedSeconds}s`}
+        active={active}
+      />
     </div>
   )
 }
 
-function LiveAgentActivityStagePreview({ ui }: { ui: UiCustomization }) {
+function LiveAgentActivityStagePreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
   const chatSlot = ui.components.chat_page
-  const [playing, setPlaying] = useState<boolean>(true)
-  const [replayTick, setReplayTick] = useState(0)
-  const sim = useSimulatedAgentRun(playing, replayTick)
+  const triggerKey = `${chatSlot.activity_style}-${replayTick}`
+  const sim = usePlayOnceAgentRun(triggerKey)
   return (
-    <div className="flex w-full max-w-[600px] flex-col gap-2.5">
-      <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
-        <span>
-          {sim.isLive ? `Live · ${sim.liveStatusText}` : 'Completed · 3 tool calls'}
-        </span>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setPlaying((p) => !p)}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10px] hover:text-[var(--fg)]"
-          >
-            {playing ? <Pause size={9.5} /> : <Play size={9.5} />}
-            {playing ? 'Live' : 'Paused'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPlaying(true)
-              setReplayTick((t) => t + 1)
-            }}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10px] hover:text-[var(--fg)]"
-          >
-            <RotateCcw size={9.5} />
-          </button>
-        </div>
-      </div>
+    <div className="w-full max-w-[580px]">
       <ActivityDisplay
         style={chatSlot.activity_style}
         diffStyle={chatSlot.diff_style}
@@ -1397,45 +1180,21 @@ function LiveAgentActivityStagePreview({ ui }: { ui: UiCustomization }) {
   )
 }
 
-function LiveThinkingStagePreview({ ui }: { ui: UiCustomization }) {
+function LiveThinkingStagePreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
   const chatSlot = ui.components.chat_page
-  const [playing, setPlaying] = useState<boolean>(true)
-  const [replayTick, setReplayTick] = useState(0)
+  const triggerKey = `${chatSlot.thinking_style}-${replayTick}`
   const fullThought =
     'Inspecting SQLite WAL page cache and verifying mimalloc allocator footprint. Cross-checking all 8 workspace crates for zero unwrap calls before applying patch.'
-  const stream = useSimulatedTokenStream(fullThought, playing, replayTick, 68, 22)
+  const stream = usePlayOnceTokenStream(fullThought, triggerKey, 48)
 
   return (
-    <div className="flex w-full max-w-[580px] flex-col gap-2.5">
-      <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
-        <span>{stream.isStreaming ? 'Streaming thought...' : 'Thought for 3s'}</span>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setPlaying((p) => !p)}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10px] hover:text-[var(--fg)]"
-          >
-            {playing ? <Pause size={9.5} /> : <Play size={9.5} />}
-            {playing ? 'Live' : 'Paused'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPlaying(true)
-              setReplayTick((t) => t + 1)
-            }}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10px] hover:text-[var(--fg)]"
-          >
-            <RotateCcw size={9.5} />
-          </button>
-        </div>
-      </div>
+    <div className="flex w-full max-w-[560px] flex-col gap-2.5">
       {!ui.widgets.show_thinking || chatSlot.thinking_style === 'hidden' ? (
-        <div className="rounded-xl border border-dashed border-[var(--border)] px-4 py-5 text-center font-mono text-[11.5px] text-[var(--muted)]">
+        <div className="rounded-xl border border-dashed border-[var(--border)] px-4 py-6 text-center font-mono text-[11.5px] text-[var(--muted)]">
           Reasoning traces hidden in chat.
         </div>
       ) : chatSlot.thinking_style === 'aimran_stretchtext' ? (
-        <div className="rounded-xl border border-[var(--border)]/70 bg-[var(--surface)]/55 p-4">
+        <div className="rounded-xl border border-[var(--border)]/65 bg-[var(--bg)]/70 p-4">
           <Stretchtext
             kicker="Click underlined phrases to expand inline"
             size={14}
@@ -1469,7 +1228,7 @@ function LiveThinkingStagePreview({ ui }: { ui: UiCustomization }) {
             className={cn(
               'inline-flex w-fit items-center gap-2 text-[12.5px] text-[var(--muted)]',
               chatSlot.thinking_style === 'minimal_bar' &&
-                'rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 font-mono text-[11px]',
+                'rounded-full border border-[var(--border)] bg-[var(--bg)] px-3 py-1 font-mono text-[11px]',
             )}
           >
             <Clock size={12.5} className={stream.isStreaming ? 'text-[var(--accent)] animate-pulse' : ''} />
@@ -1489,41 +1248,25 @@ function LiveThinkingStagePreview({ ui }: { ui: UiCustomization }) {
 }
 
 function ComposerAnimationPreview({ ctx }: { ctx: StudioPreviewContext }) {
-  const { ui, activeModel, activeMode } = ctx
-  const [simWorking, setSimWorking] = useState(true)
+  const { ui, activeModel, activeMode, replayTick = 0 } = ctx
+  const [hovered, setHovered] = useState(false)
   const anim = ui.components.composer.border_animation || 'border_beam_md'
-  const trigger = ui.components.composer.animation_trigger || 'while_working'
+  const burst = usePlayOnceBurst(`${anim}-${replayTick}`, 3600)
+  const isWorking = burst.active || hovered
 
   return (
-    <div className="flex w-full max-w-[660px] flex-col gap-3.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
-        <span>
-          {anim} · {trigger} · global theme accent
-        </span>
-        <button
-          type="button"
-          onClick={() => setSimWorking((v) => !v)}
-          className={cn(
-            'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors',
-            simWorking
-              ? 'border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
-              : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
-          )}
-        >
-          <span
-            className="h-1.5 w-1.5 rounded-full"
-            style={{ backgroundColor: simWorking ? 'var(--accent)' : 'var(--muted)' }}
-          />
-          {simWorking ? 'Simulating Agent Working' : 'Idle (Click to Simulate Task)'}
-        </button>
-      </div>
+    <div
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      className="w-full max-w-[620px]"
+    >
       <PromptComposer
         compactWrapper
         value={ctx.previewPrompt}
         onChange={ctx.setPreviewPrompt}
         onSend={() => {}}
-        onStop={() => setSimWorking(false)}
-        isRunning={simWorking}
+        onStop={() => {}}
+        isRunning={isWorking}
         themeMode={activeMode}
         activeProvider={ctx.activeProvider}
         activeModel={activeModel}
@@ -2381,7 +2124,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     welcome_screen: () => <WelcomeScreenPreview ui={ui} />,
     chat_header: () => <ChatHeaderPreview ui={ui} />,
     assistant_surface: () => <ChatStylePresetPreview ctx={ctx} />,
-    knowledge_graph: () => <KnowledgeGraphPreview ui={ui} />,
+    knowledge_graph: () => <KnowledgeGraphPreview ui={ui} replayTick={ctx.replayTick} />,
     send_button_focus: () => {
       const shape = ui.components.composer.send_button_shape || 'rounded_square'
       const iconKey = ui.components.composer.send_button_icon || 'arrow_up'
@@ -2695,15 +2438,15 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       </div>
     ),
 
-    execution_chain: () => <ExecutionChainPreview ui={ui} />,
+    execution_chain: () => <ExecutionChainPreview ui={ui} replayTick={ctx.replayTick} />,
 
-    loading_state: () => <LiveLoadingStagePreview ui={ui} />,
+    loading_state: () => <LiveLoadingStagePreview ui={ui} replayTick={ctx.replayTick} />,
 
-    agent_activity: () => <LiveAgentActivityStagePreview ui={ui} />,
+    agent_activity: () => <LiveAgentActivityStagePreview ui={ui} replayTick={ctx.replayTick} />,
 
-    thinking_trace: () => <LiveThinkingStagePreview ui={ui} />,
+    thinking_trace: () => <LiveThinkingStagePreview ui={ui} replayTick={ctx.replayTick} />,
 
-    streaming_response: () => <StreamingPreview ui={ui} />,
+    streaming_response: () => <StreamingPreview ui={ui} replayTick={ctx.replayTick} />,
 
     message_actions: () => {
       const citationsStyle = chatSlot.citations_style || 'beui_citations'
@@ -3052,14 +2795,14 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     chat_metadata: () => {
       const badgeStyle = chatSlot.model_badge_style || 'bordered_chip'
       return (
-        <div className="flex w-full max-w-[600px] flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-5">
+        <div className="flex w-full max-w-[560px] flex-col gap-3 rounded-xl border border-[var(--border)]/65 bg-[var(--bg)]/70 p-5">
           {chatSlot.show_day_separators !== false && <DayDivider label="Today" />}
           <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
             <span className="font-semibold text-[var(--fg)]">Zenko</span>
             {badgeStyle !== 'hidden' && (
               <span
                 className={cn(
-                  'rounded-md px-1.5 py-0.5 font-mono text-[10.5px]',
+                  'cursor-default rounded-md px-1.5 py-0.5 font-mono text-[10.5px] transition-all duration-150 hover:-translate-y-px hover:border-[var(--accent)]/60 hover:text-[var(--fg)]',
                   MODEL_BADGE_CLASS[badgeStyle] || MODEL_BADGE_CLASS.bordered_chip,
                 )}
               >
@@ -3076,7 +2819,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           {ui.widgets.show_cost_badges && (
             <span
               title={`${formatTokenCount(417340, 'grouped')} tokens · ${formatTokenCount(363520, 'grouped')} cached · $0.0192`}
-              className="font-mono text-[11px] tabular-nums text-[var(--muted)]"
+              className="w-fit cursor-default font-mono text-[11px] tabular-nums text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
             >
               {formatTokenCount(417340, chatSlot.token_format || 'compact_whole')} tok ·{' '}
               {formatTokenCount(363520, chatSlot.token_format || 'compact_whole')} cached · $0.0192
@@ -3383,37 +3126,47 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     ),
 
     buttons: () => (
-      <div className="flex flex-col items-center gap-3.5">
-        <div className="flex flex-wrap items-center justify-center gap-2.5">
-          {ui.buttons.style === 'vengeance_liquid' ? (
-            <LiquidButton>
-              <ZenkoIcon slot="sparkle" icons={ui.icons} size={14} /> Primary Liquid
-            </LiquidButton>
-          ) : ui.buttons.style === 'vengeance_animated' ? (
-            <AnimatedButton>
-              <ZenkoIcon slot="sparkle" icons={ui.icons} size={14} /> Primary Animated
-            </AnimatedButton>
-          ) : (
-            <button type="button" className="z-btn z-btn-primary">
-              <ZenkoIcon slot="sparkle" icons={ui.icons} size={14} /> Primary
-            </button>
-          )}
-          <button type="button" className="z-btn z-btn-vermilion-soft">
-            <ZenkoIcon slot="plus" icons={ui.icons} size={14} /> Accent Soft
+      <div className="flex flex-wrap items-center justify-center gap-3 py-2">
+        {ui.buttons.style === 'vengeance_liquid' ? (
+          <LiquidButton>
+            <ZenkoIcon slot="sparkle" icons={ui.icons} size={14} /> Primary Liquid
+          </LiquidButton>
+        ) : ui.buttons.style === 'vengeance_animated' ? (
+          <AnimatedButton>
+            <ZenkoIcon slot="sparkle" icons={ui.icons} size={14} /> Primary Animated
+          </AnimatedButton>
+        ) : (
+          <button
+            type="button"
+            className="z-btn z-btn-primary transition-transform duration-150 hover:-translate-y-0.5 active:scale-95"
+          >
+            <ZenkoIcon slot="sparkle" icons={ui.icons} size={14} /> Primary
           </button>
-          <button type="button" className="z-btn z-btn-secondary">
-            <ZenkoIcon slot="terminal" icons={ui.icons} size={14} /> Secondary
-          </button>
-          <button type="button" className="z-btn z-btn-ghost">
-            Ghost
-          </button>
-          <button type="button" className="z-btn z-btn-danger">
-            Danger
-          </button>
-        </div>
-        <span className="font-mono text-[10.5px] text-[var(--muted)]">
-          style:{ui.buttons.style} · shape:{ui.buttons.shape} · size:{ui.buttons.size} · motion:{ui.buttons.motion}
-        </span>
+        )}
+        <button
+          type="button"
+          className="z-btn z-btn-vermilion-soft transition-transform duration-150 hover:-translate-y-0.5 active:scale-95"
+        >
+          <ZenkoIcon slot="plus" icons={ui.icons} size={14} /> Accent Soft
+        </button>
+        <button
+          type="button"
+          className="z-btn z-btn-secondary transition-transform duration-150 hover:-translate-y-0.5 active:scale-95"
+        >
+          <ZenkoIcon slot="terminal" icons={ui.icons} size={14} /> Secondary
+        </button>
+        <button
+          type="button"
+          className="z-btn z-btn-ghost transition-transform duration-150 hover:-translate-y-0.5 active:scale-95"
+        >
+          Ghost
+        </button>
+        <button
+          type="button"
+          className="z-btn z-btn-danger transition-transform duration-150 hover:-translate-y-0.5 active:scale-95"
+        >
+          Danger
+        </button>
       </div>
     ),
 

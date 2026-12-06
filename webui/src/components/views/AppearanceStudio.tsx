@@ -7,22 +7,16 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Columns2,
   Download,
-  Eye,
-  LayoutGrid,
-  Monitor,
+  Moon,
   Palette,
   PanelLeftOpen,
-  PanelTop,
-  Pause,
-  Play,
   Plus,
   RotateCcw,
   Search,
   Sliders,
-  Smartphone,
   Sparkles,
+  Sun,
   Upload,
   X,
 } from 'lucide-react'
@@ -34,7 +28,6 @@ import {
   setByPath,
 } from '@/lib/api'
 import { EASE_OUT } from '@/lib/ease'
-import { ICON_PACK_META_MAP } from '@/lib/icon-packs'
 import type {
   ActiveView,
   ChatUiStylePreset,
@@ -78,14 +71,11 @@ import { CustomFontStudio } from '@/components/ui/CustomFontStudio'
 import { ThemeSelector } from '@/components/ui/ThemeSelector'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
-import { StudioOptionThumbnail } from '@/components/views/StudioOptionThumbnail'
 import {
-  ANIMATED_PREVIEW_KEYS,
-  GALLERY_CONTROL_CONFIG,
-  LiveVariantPreview,
+  HOVER_INTERACTIVE_PREVIEW_KEYS,
+  REPLAYABLE_PREVIEW_KEYS,
 } from '@/components/views/StudioAnimatedPreviews'
 import { renderStudioPreview } from '@/components/views/StudioPreviews'
-import { VariantPreviewCard } from '@/components/views/VariantPreviewCard'
 
 const CURATED_ACCENT_SWATCHES: ReadonlyArray<{ id: string; label: string; color: string }> = [
   { id: '#ea5829', label: 'Zenko Vermilion', color: '#ea5829' },
@@ -111,20 +101,20 @@ const CUSTOM_COLOR_SLOTS: ReadonlyArray<CustomColorSlot> = [
   {
     key: 'accent',
     label: 'Accent (10%)',
-    hint: 'Primary buttons, active indicators & scrollbars',
+    hint: 'Primary actions, active indicators & focus',
     syncPrimaryAccent: true,
     presets: ['#ea5829', '#ff5a26', '#f59e0b', '#10b981', '#06b6d4', '#818cf8', '#e11d48'],
   },
   {
     key: 'background',
     label: 'Canvas Background (60%)',
-    hint: 'Main matte workspace background',
+    hint: 'Main matte workspace canvas',
     presets: ['#0a0a0b', '#000000', '#0e0c0a', '#0a0c14', '#fafafa', '#f7f5f0'],
   },
   {
     key: 'surface',
     label: 'Secondary Surface (30%)',
-    hint: 'Sidebars, docks & popovers',
+    hint: 'Sidebars, showcases & popovers',
     presets: ['#0f0f11', '#08080a', '#15120f', '#0f121d', '#f1f1f4', '#ede9e0'],
   },
   {
@@ -212,6 +202,45 @@ const DEFAULT_UI_BASELINE: Record<string, any> = {
   components: DEFAULT_COMPONENT_SLOTS,
 }
 
+/**
+ * Context-aware progressive visibility rules: only show structural/sub-options that actually
+ * apply to the user's selected component style so every page stays calm and minimal.
+ */
+const CONTROL_VISIBILITY_RULES: Readonly<Record<string, (ui: UiCustomization) => boolean>> = {
+  'components.chat_page.split_cards_layout': (ui) =>
+    ui.components.chat_page.execution_flow_mode === 'split_two_cards',
+  'components.chat_page.chain_connector_style': (ui) => {
+    const mode = ui.components.chat_page.execution_flow_mode || 'interleaved_chain'
+    return mode !== 'split_two_cards' && mode !== 'live_summary_bar' && mode !== 'grouped_legacy'
+  },
+  'components.chat_page.loader_variant': (ui) =>
+    (ui.components.chat_page.loading_style || 'beui_loader') === 'beui_loader',
+  'components.chat_page.citations_style': (ui) =>
+    ui.components.chat_page.show_citations !== false,
+  'components.chat_page.thinking_style': (ui) => ui.widgets.show_thinking !== false,
+  'components.chat_page.agent_avatar_frame': (ui) =>
+    ui.components.chat_page.show_avatars !== false && ui.motion.orb_style !== 'hidden',
+  'components.chat_page.user_avatar_frame': (ui) =>
+    ui.components.chat_page.show_avatars !== false &&
+    ui.components.chat_page.user_avatar !== 'hidden',
+  'components.chat_page.assistant_surface_radius': (ui) =>
+    (ui.components.chat_page.assistant_surface_border || 'inherit') !== 'none' ||
+    (ui.components.chat_page.assistant_surface_bg || 'inherit') !== 'transparent',
+  'components.composer.animation_trigger': (ui) =>
+    (ui.components.composer.border_animation || 'border_beam_md') !== 'none',
+  'components.composer.beam_strength': (ui) =>
+    (ui.components.composer.border_animation || 'border_beam_md') !== 'none',
+  'components.browser.beam_strength': (ui) =>
+    (ui.components.browser?.beam_style || 'md') !== 'none',
+  'components.browser.cursor_size_px': (ui) =>
+    ui.components.browser?.cursor_enabled !== false,
+}
+
+function isControlVisibleForUi(ctrl: StudioControl, ui: UiCustomization): boolean {
+  const pred = CONTROL_VISIBILITY_RULES[ctrl.path]
+  return pred ? pred(ui) : true
+}
+
 type NavNode =
   | { kind: 'global_theme' }
   | { kind: 'component'; categoryId: string; subId: string }
@@ -221,7 +250,7 @@ type GroupedSubEntry =
   | { kind: 'group'; name: string; items: StudioSubComponent[] }
 
 type HoverPreviewState =
-  | { kind: 'option'; path: string; value: string; label: string }
+  | { kind: 'option'; path: string; value: string; label: string; hint?: string }
   | { kind: 'chat_preset'; preset: ChatUiStylePreset }
   | null
 
@@ -254,7 +283,6 @@ function resolveTargetNode(
   if (exactCat && exactCat.sub_components.some((s) => s.id === target.subId)) {
     return { kind: 'component', categoryId: exactCat.id, subId: target.subId }
   }
-  // Fallback lookup by subId across all categories (keeps legacy deep links working cleanly)
   for (const cat of schema) {
     if (cat.sub_components.some((s) => s.id === target.subId)) {
       return { kind: 'component', categoryId: cat.id, subId: target.subId }
@@ -277,11 +305,14 @@ function isControlModified(ui: UiCustomization, ctrl: StudioControl): boolean {
 }
 
 /**
- * Full-page Hierarchical Appearance & Component Studio.
+ * Serene, single-stage Appearance & Component Studio.
+ *
+ * Design architecture:
+ * - One calm full-component showcase stage at top (zero noisy multi-card loops or mini-wireframes)
+ * - Play-once + quiet Replay for animated flows; hover/click-only motion for interactive elements
+ * - Clean minimal Style selector directly below the showcase
+ * - Context-aware flat Customize property rows (borders, backgrounds, radius, toggles, sliders)
  * - Strict 60/30/10 global theme & typography discipline (zero per-component color/font overrides)
- * - Sticky split-pane or top-pinned Live Preview Stage with Hover-to-Preview & Compare Variants matrix
- * - Visual mini-thumbnails on every Cards option card
- * - Prebuilt Chat UI Styles gallery + Saved Profiles & JSON Export/Import
  */
 export function AppearanceStudio({
   ui,
@@ -361,10 +392,12 @@ export function AppearanceStudio({
     'chat_page::Prebuilt Chat Styles': true,
     'chat_page::Canvas, Welcome & Header': true,
     'chat_page::Messages & Identity': true,
-    'chat_page::Agent Activity & Execution Chain': true,
-    'chat_page::Responses & Embedded Elements': true,
-    'chat_input::Shell, Borders & Motion': true,
-    'chat_input::Controls & Meters': true,
+    'chat_page::Agent Activity & Chain': true,
+    'chat_page::Responses & Actions': true,
+    'chat_page::Embedded Chat Elements': true,
+    'chat_page::Planning, Safety & States': true,
+    'chat_input::Container & Motion': true,
+    'chat_input::Toolbar & Controls': true,
     'navigation::Left Sidebar': true,
     'navigation::Right Floating Dock': true,
     'foundation::Surfaces, Borders & Backgrounds': true,
@@ -385,30 +418,27 @@ export function AppearanceStudio({
   const [searchQuery, setSearchQuery] = useState('')
   const [highlightedPath, setHighlightedPath] = useState<string | null>(null)
   const [hoverPreview, setHoverPreview] = useState<HoverPreviewState>(null)
-  const [stageLayout, setStageLayout] = useState<'split' | 'stacked'>('split')
-  const [previewViewport, setPreviewViewport] = useState<'desktop' | 'mobile'>('desktop')
-  const [compareMode, setCompareMode] = useState(false)
-  const [animPlaying, setAnimPlaying] = useState<boolean>(true)
-  const [animReplayTick, setAnimReplayTick] = useState(0)
-  const [showGalleryStage, setShowGalleryStage] = useState<boolean>(false)
+  const [replayTick, setReplayTick] = useState(0)
   const [profilesOpen, setProfilesOpen] = useState(false)
   const [newProfileName, setNewProfileName] = useState('')
   const [savingProfile, setSavingProfile] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const importFileRef = useRef<HTMLInputElement>(null)
 
-  // Clear hover preview, compare mode & optional gallery stage when navigating to another page
   useEffect(() => {
     setHoverPreview(null)
-    setCompareMode(false)
-    setShowGalleryStage(false)
+    setReplayTick((t) => t + 1)
   }, [selected])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         const tag = (e.target as HTMLElement | null)?.tagName
-        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !(e.target as HTMLElement | null)?.isContentEditable) {
+        if (
+          tag !== 'INPUT' &&
+          tag !== 'TEXTAREA' &&
+          !(e.target as HTMLElement | null)?.isContentEditable
+        ) {
           e.preventDefault()
           searchInputRef.current?.focus()
         }
@@ -436,7 +466,6 @@ export function AppearanceStudio({
     }
   }, [highlightedPath, selected])
 
-  // Construct effective UI for Live Preview (applies hovered option or hovered Chat Preset transiently!)
   const previewUi = useMemo<UiCustomization>(() => {
     if (!hoverPreview) return ui
     const clone: UiCustomization = structuredClone(ui)
@@ -453,7 +482,6 @@ export function AppearanceStudio({
     return clone
   }, [ui, hoverPreview])
 
-  // Compute modified indicators per sub-component and category
   const modifiedMaps = useMemo(() => {
     const subMod = new Set<string>()
     const catMod = new Set<string>()
@@ -626,38 +654,35 @@ export function AppearanceStudio({
         activeCategory.sub_components[0]
       : null
 
-  const primaryCompareControl = useMemo(
-    () => activeSub?.controls.find((c) => c.kind === 'cards' && c.options.length > 1) ?? null,
-    [activeSub],
-  )
-
-  const gallerySplit = useMemo(() => {
-    if (!activeSub || activeSub.id === 'chat_style_presets') {
-      return { galleryControls: [] as StudioControl[], toolbarControls: [] as StudioControl[] }
-    }
-    const galleryControls: StudioControl[] = []
-    const toolbarControls: StudioControl[] = []
-    for (const ctrl of activeSub.controls) {
-      if (ctrl.kind === 'cards' && GALLERY_CONTROL_CONFIG[ctrl.path]) {
-        galleryControls.push(ctrl)
-      } else {
-        toolbarControls.push(ctrl)
-      }
-    }
-    return { galleryControls, toolbarControls }
-  }, [activeSub])
-
-  const isGalleryPage = gallerySplit.galleryControls.length > 0
-
-  const pageHasAnimation = useMemo(() => {
-    if (!activeSub) return false
-    if (ANIMATED_PREVIEW_KEYS.has(activeSub.preview)) return true
-    return activeSub.controls.some((c) => Boolean(GALLERY_CONTROL_CONFIG[c.path]?.animated))
-  }, [activeSub])
-
   const activeSubHasModifications = useMemo(
     () => Boolean(activeSub && activeSub.controls.some((c) => isControlModified(ui, c))),
     [activeSub, ui],
+  )
+
+  // Split visible controls into:
+  // 1) Primary Style Selector (the first `cards` control, unless `chat_style_presets` already owns it)
+  // 2) Secondary Customize Properties (borders, backgrounds, radius, toggles, sliders)
+  const { primaryStyleControl, customizeControls } = useMemo(() => {
+    if (!activeSub) {
+      return { primaryStyleControl: null as StudioControl | null, customizeControls: [] as StudioControl[] }
+    }
+    const visible = activeSub.controls.filter((c) => isControlVisibleForUi(c, ui))
+    if (activeSub.id === 'chat_style_presets') {
+      return { primaryStyleControl: null, customizeControls: visible }
+    }
+    const firstCardsIdx = visible.findIndex((c) => c.kind === 'cards' && c.options.length > 1)
+    if (firstCardsIdx === -1) {
+      return { primaryStyleControl: null, customizeControls: visible }
+    }
+    return {
+      primaryStyleControl: visible[firstCardsIdx],
+      customizeControls: visible.filter((_, i) => i !== firstCardsIdx),
+    }
+  }, [activeSub, ui])
+
+  const isReplayable = Boolean(activeSub && REPLAYABLE_PREVIEW_KEYS.has(activeSub.preview))
+  const isHoverInteractive = Boolean(
+    activeSub && HOVER_INTERACTIVE_PREVIEW_KEYS.has(activeSub.preview),
   )
 
   const resetActivePage = () => {
@@ -674,6 +699,7 @@ export function AppearanceStudio({
         }
       }
     })
+    setReplayTick((t) => t + 1)
     onTestToast?.(`Reset "${activeSub.label}" to defaults`, 'info')
   }
 
@@ -783,307 +809,14 @@ export function AppearanceStudio({
         draft.components.browser.cursor_enabled = true
       }
     })
+    setReplayTick((t) => t + 1)
   }
 
-  const renderVariantGalleryControl = (ctrl: StudioControl) => {
-    const meta = GALLERY_CONTROL_CONFIG[ctrl.path]
-    const currentVal = String(getByPath(ui, ctrl.path) ?? '')
-    const defaultVal = String(getByPath(DEFAULT_UI_BASELINE, ctrl.path) ?? '')
-    const isHighlighted = highlightedPath === ctrl.path
-    const modified = isControlModified(ui, ctrl)
-    const gridCls =
-      meta?.cols === 3
-        ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
-        : 'grid-cols-1 lg:grid-cols-2'
-
-    return (
-      <section
-        key={ctrl.path}
-        data-studio-control={ctrl.path}
-        className={cn(
-          'flex flex-col gap-3 rounded-2xl transition-shadow',
-          isHighlighted && 'ring-1 ring-[var(--accent)] ring-offset-4 ring-offset-[var(--bg)]',
-        )}
-      >
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div>
-            <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--fg)]">
-              <span>{ctrl.label}</span>
-              {modified && (
-                <span
-                  title="Customized from default"
-                  className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
-                />
-              )}
-            </div>
-            <p className="text-[11.5px] text-[var(--muted)]">{ctrl.description}</p>
-          </div>
-          <span className="shrink-0 font-mono text-[10px] text-[var(--muted)]/80">
-            {ctrl.options.length} variants
-          </span>
-        </div>
-
-        <div className={cn('grid gap-3.5', gridCls)} onMouseLeave={() => setHoverPreview(null)}>
-          {ctrl.options.map((opt) => (
-            <VariantPreviewCard
-              key={opt.value}
-              title={opt.label}
-              description={opt.hint}
-              selected={currentVal === opt.value}
-              isDefault={defaultVal === opt.value}
-              animated={Boolean(meta?.animated)}
-              tall={Boolean(meta?.tall)}
-              onSelect={() => applyCardOption(ctrl.path, opt.value)}
-              onHoverStart={() =>
-                setHoverPreview({
-                  kind: 'option',
-                  path: ctrl.path,
-                  value: opt.value,
-                  label: opt.label,
-                })
-              }
-              onHoverEnd={() => setHoverPreview(null)}
-            >
-              <LiveVariantPreview
-                path={ctrl.path}
-                value={opt.value}
-                ui={ui}
-                activeModel={activeModel}
-                activeMode={activeMode}
-                playing={animPlaying}
-                replayTick={animReplayTick}
-              />
-            </VariantPreviewCard>
-          ))}
-        </div>
-      </section>
-    )
-  }
-
-  const renderCompactToolbarControl = (ctrl: StudioControl) => {
-    const currentVal = getByPath(ui, ctrl.path)
-    const isHighlighted = highlightedPath === ctrl.path
-
-    if (ctrl.kind === 'toggle') {
-      const checked = Boolean(currentVal)
-      return (
-        <label
-          key={ctrl.path}
-          data-studio-control={ctrl.path}
-          className={cn(
-            'inline-flex cursor-pointer items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-[11.5px] text-[var(--fg)] transition-colors hover:border-[var(--border-strong)]',
-            isHighlighted && 'ring-1 ring-[var(--accent)]',
-          )}
-          title={ctrl.description}
-        >
-          <span className="font-medium">{ctrl.label}</span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={checked}
-            onClick={() => onPatchUi((draft) => setByPath(draft, ctrl.path, !checked))}
-            className="relative inline-flex h-4.5 w-8 shrink-0 cursor-pointer items-center rounded-full border transition-colors"
-            style={{
-              backgroundColor: checked ? 'var(--accent)' : 'var(--surface)',
-              borderColor: checked ? 'var(--accent)' : 'var(--border)',
-            }}
-          >
-            <span
-              className={cn(
-                'inline-block h-3 w-3 rounded-full bg-white shadow-xs transition-transform',
-                checked ? 'translate-x-4' : 'translate-x-0.5',
-              )}
-            />
-          </button>
-        </label>
-      )
-    }
-
-    if (ctrl.kind === 'cards') {
-      return (
-        <div
-          key={ctrl.path}
-          data-studio-control={ctrl.path}
-          className={cn(
-            'flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border)]/80 bg-[var(--bg)] px-2.5 py-1.5',
-            isHighlighted && 'ring-1 ring-[var(--accent)]',
-          )}
-        >
-          <span className="pr-1 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
-            {ctrl.label}
-          </span>
-          <div className="flex flex-wrap items-center gap-1">
-            {ctrl.options.map((opt) => {
-              const active = String(currentVal) === opt.value
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => applyCardOption(ctrl.path, opt.value)}
-                  className={cn(
-                    'cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] transition-colors',
-                    active
-                      ? 'bg-[var(--accent)] font-medium text-[var(--primary-fg)]'
-                      : 'text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]',
-                  )}
-                  title={opt.hint}
-                >
-                  {opt.label}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )
-    }
-
-    if (ctrl.kind === 'range') {
-      const numVal = Number(currentVal ?? ctrl.min ?? 0)
-      const step = ctrl.step ?? 1
-      return (
-        <div
-          key={ctrl.path}
-          data-studio-control={ctrl.path}
-          className={cn(
-            'min-w-[220px] flex-1',
-            isHighlighted && 'ring-1 ring-[var(--accent)] rounded-xl',
-          )}
-        >
-          <InlineSlider
-            label={ctrl.label}
-            min={ctrl.min ?? 0}
-            max={ctrl.max ?? 24}
-            step={step}
-            value={numVal}
-            format={(v) =>
-              `${Number.isInteger(step) ? Math.round(v) : step < 0.1 ? v.toFixed(2) : v.toFixed(1)}${ctrl.unit}`
-            }
-            onValueChange={(v) =>
-              onPatchUi((draft) =>
-                setByPath(
-                  draft,
-                  ctrl.path,
-                  Number.isInteger(step)
-                    ? Math.round(v)
-                    : Number(v.toFixed(step < 0.1 ? 2 : 1)),
-                ),
-              )
-            }
-            className="border border-[var(--border)] bg-[var(--bg)]"
-          />
-        </div>
-      )
-    }
-
-    return renderControl(ctrl)
-  }
-
-  const renderControl = (ctrl: StudioControl) => {
+  /** Renders a calm, flat Linear/Apple-Settings style row inside the Customize inspector. */
+  const renderCustomizeRow = (ctrl: StudioControl) => {
     const currentVal = getByPath(ui, ctrl.path)
     const isHighlighted = highlightedPath === ctrl.path
     const modified = isControlModified(ui, ctrl)
-
-    if (ctrl.kind === 'cards') {
-      const isIconPackOption = ctrl.path === 'icons.pack'
-
-      const gridCols =
-        stageLayout === 'split'
-          ? 'grid-cols-2 sm:grid-cols-2 lg:grid-cols-3'
-          : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4'
-
-      return (
-        <div
-          key={ctrl.path}
-          data-studio-control={ctrl.path}
-          className={cn(
-            'flex flex-col gap-2.5 rounded-2xl transition-shadow',
-            isHighlighted && 'ring-1 ring-[var(--accent)] ring-offset-4 ring-offset-[var(--bg)]',
-          )}
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--fg)]">
-                <span>{ctrl.label}</span>
-                {modified && (
-                  <span
-                    title="Customized from default"
-                    className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
-                  />
-                )}
-              </div>
-              <div className="text-[11.5px] text-[var(--muted)]">{ctrl.description}</div>
-            </div>
-            <span className="shrink-0 font-mono text-[10px] text-[var(--muted)]/80">
-              {ctrl.options.length} variants
-            </span>
-          </div>
-
-          <div
-            className={cn('grid gap-2', gridCols)}
-            onMouseLeave={() => setHoverPreview(null)}
-          >
-            {ctrl.options.map((opt) => {
-              const isSelected = String(currentVal) === opt.value
-              const packMeta = isIconPackOption ? ICON_PACK_META_MAP[opt.value] : undefined
-
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onMouseEnter={() =>
-                    setHoverPreview({
-                      kind: 'option',
-                      path: ctrl.path,
-                      value: opt.value,
-                      label: opt.label,
-                    })
-                  }
-                  onFocus={() =>
-                    setHoverPreview({
-                      kind: 'option',
-                      path: ctrl.path,
-                      value: opt.value,
-                      label: opt.label,
-                    })
-                  }
-                  onClick={() => applyCardOption(ctrl.path, opt.value)}
-                  className={cn(
-                    'group flex cursor-pointer flex-col gap-2 rounded-xl p-2.5 text-left transition-all',
-                    isSelected
-                      ? 'border border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_9%,var(--card))] text-[var(--fg)]'
-                      : 'z-card-item text-[var(--fg)]/85 hover:border-[var(--fg)]/25 hover:text-[var(--fg)]',
-                  )}
-                >
-                  <StudioOptionThumbnail path={ctrl.path} value={opt.value} ui={ui} />
-
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="truncate text-[12px] font-semibold">{opt.label}</span>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {packMeta?.animated && !isSelected && (
-                        <span className="rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-px font-mono text-[9px] text-[var(--accent)]">
-                          anim
-                        </span>
-                      )}
-                      {isSelected && (
-                        <span
-                          className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--primary-fg)]"
-                          style={{ backgroundColor: 'var(--accent)' }}
-                        >
-                          <Check size={9.5} strokeWidth={2.8} />
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <span className="line-clamp-2 text-[10.5px] leading-snug text-[var(--muted)]">
-                    {opt.hint}
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )
-    }
 
     if (ctrl.kind === 'toggle') {
       const checked = Boolean(currentVal)
@@ -1092,23 +825,25 @@ export function AppearanceStudio({
           key={ctrl.path}
           data-studio-control={ctrl.path}
           className={cn(
-            'z-card-item flex items-center justify-between gap-4 px-4 py-3',
-            isHighlighted && 'ring-1 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg)]',
+            'flex items-center justify-between gap-4 px-4 py-3.5 transition-colors',
+            isHighlighted && 'bg-[color-mix(in_srgb,var(--accent)_7%,transparent)]',
           )}
         >
-          <div>
-            <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--fg)]">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--fg)]">
               <span>{ctrl.label}</span>
               {modified && <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />}
             </div>
-            <div className="text-[11.5px] text-[var(--muted)]">{ctrl.description}</div>
+            <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--muted)]">
+              {ctrl.description}
+            </p>
           </div>
           <button
             type="button"
             role="switch"
             aria-checked={checked}
             onClick={() => onPatchUi((draft) => setByPath(draft, ctrl.path, !checked))}
-            className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors"
+            className="relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full border transition-colors"
             style={{
               backgroundColor: checked ? 'var(--accent)' : 'var(--bg)',
               borderColor: checked ? 'var(--accent)' : 'var(--border)',
@@ -1116,11 +851,80 @@ export function AppearanceStudio({
           >
             <span
               className={cn(
-                'inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform',
-                checked ? 'translate-x-5.5' : 'translate-x-1',
+                'inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform',
+                checked ? 'translate-x-5' : 'translate-x-1',
               )}
             />
           </button>
+        </div>
+      )
+    }
+
+    if (ctrl.kind === 'cards') {
+      const useDropdown = ctrl.options.length > 6
+      return (
+        <div
+          key={ctrl.path}
+          data-studio-control={ctrl.path}
+          className={cn(
+            'flex flex-col gap-2.5 px-4 py-3.5 transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-4',
+            isHighlighted && 'bg-[color-mix(in_srgb,var(--accent)_7%,transparent)]',
+          )}
+        >
+          <div className="min-w-0 sm:max-w-[44%]">
+            <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--fg)]">
+              <span>{ctrl.label}</span>
+              {modified && <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />}
+            </div>
+            <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--muted)]">
+              {ctrl.description}
+            </p>
+          </div>
+
+          {useDropdown ? (
+            <div className="w-full shrink-0 sm:w-56">
+              <ZenkoSelect
+                ariaLabel={ctrl.label}
+                value={String(currentVal ?? '')}
+                options={ctrl.options.map((o) => ({ value: o.value, label: o.label }))}
+                onChange={(val) => applyCardOption(ctrl.path, val)}
+              />
+            </div>
+          ) : (
+            <div
+              className="flex flex-wrap items-center gap-1 sm:justify-end"
+              onMouseLeave={() => setHoverPreview(null)}
+            >
+              {ctrl.options.map((opt) => {
+                const active = String(currentVal) === opt.value
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    title={opt.hint}
+                    onMouseEnter={() =>
+                      setHoverPreview({
+                        kind: 'option',
+                        path: ctrl.path,
+                        value: opt.value,
+                        label: opt.label,
+                        hint: opt.hint,
+                      })
+                    }
+                    onClick={() => applyCardOption(ctrl.path, opt.value)}
+                    className={cn(
+                      'cursor-pointer rounded-full border px-2.5 py-1 text-[11.5px] transition-all duration-150',
+                      active
+                        ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_13%,var(--bg))] font-medium text-[var(--fg)]'
+                        : 'border-transparent bg-transparent text-[var(--muted)] hover:border-[var(--border)] hover:bg-[var(--bg)]/80 hover:text-[var(--fg)]',
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+          )}
         </div>
       )
     }
@@ -1133,11 +937,11 @@ export function AppearanceStudio({
           key={ctrl.path}
           data-studio-control={ctrl.path}
           className={cn(
-            'z-card-item flex flex-col gap-2 p-3.5',
-            isHighlighted && 'ring-1 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg)]',
+            'flex flex-col gap-2 px-4 py-3.5',
+            isHighlighted && 'bg-[color-mix(in_srgb,var(--accent)_7%,transparent)]',
           )}
         >
-          <div className="text-[11.5px] text-[var(--muted)]">{ctrl.description}</div>
+          <p className="text-[11.5px] text-[var(--muted)]">{ctrl.description}</p>
           <InlineSlider
             label={ctrl.label}
             min={ctrl.min ?? 0}
@@ -1158,7 +962,7 @@ export function AppearanceStudio({
                 ),
               )
             }
-            className="border border-[var(--border)] bg-[var(--surface)]"
+            className="border border-[var(--border)]/75 bg-[var(--bg)]"
           />
         </div>
       )
@@ -1171,19 +975,19 @@ export function AppearanceStudio({
         icon: <ZenkoIcon slot={opt} icons={{ ...ui.icons, overrides: {} }} size={14} />,
       }))
       return (
-        <div key={ctrl.path} className="flex flex-col gap-2.5">
+        <div key={ctrl.path} className="flex flex-col gap-3 px-4 py-3.5">
           <div>
-            <div className="text-[13px] font-semibold text-[var(--fg)]">{ctrl.label}</div>
-            <div className="text-[11.5px] text-[var(--muted)]">{ctrl.description}</div>
+            <div className="text-[13px] font-medium text-[var(--fg)]">{ctrl.label}</div>
+            <p className="text-[11.5px] text-[var(--muted)]">{ctrl.description}</p>
           </div>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {(['grid', 'chat', 'terminal', 'palette'] as const).map((slot) => (
               <div
                 key={slot}
-                className="z-card-item flex flex-col gap-1.5 p-3 text-[11.5px] text-[var(--muted)]"
+                className="flex flex-col gap-1.5 rounded-xl border border-[var(--border)]/70 bg-[var(--bg)]/70 p-2.5 text-[11.5px]"
               >
                 <span className="flex items-center gap-1.5 font-medium capitalize text-[var(--fg)]">
-                  <ZenkoIcon slot={slot} icons={ui.icons} size={14} /> {slot} slot
+                  <ZenkoIcon slot={slot} icons={ui.icons} size={13.5} /> {slot} slot
                 </span>
                 <ZenkoSelect
                   mono
@@ -1206,7 +1010,8 @@ export function AppearanceStudio({
     return null
   }
 
-  const renderPreviewCard = () => {
+  /** Renders the serene single Hero Showcase Canvas (inspired by ultra-minimal dark-room stages). */
+  const renderHeroShowcase = () => {
     if (!activeCategory || !activeSub) return null
 
     const previewContext = {
@@ -1227,180 +1032,66 @@ export function AppearanceStudio({
       setPreviewTab,
       previewAlertOpen,
       setPreviewAlertOpen,
+      replayTick,
       onTestToast,
     }
 
     return (
-      <div className="relative flex flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg)]">
-        {/* Live Preview Stage Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)]/75 bg-[var(--surface)]/55 px-3.5 py-2 font-mono text-[10.5px] text-[var(--muted)]">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
-            <span className="truncate font-medium text-[var(--fg)]/88">
-              {hoverPreview
-                ? hoverPreview.kind === 'chat_preset'
-                  ? `Previewing: ${hoverPreview.preset.label}`
-                  : `Previewing: ${hoverPreview.label}`
-                : `Live · ${activeSub.label}`}
+      <div className="relative flex min-h-[280px] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border border-[var(--border)]/55 bg-[var(--surface)]/72 px-6 py-10 sm:min-h-[320px] sm:px-10 sm:py-12">
+        {/* Quiet top-left whisper badge ONLY while hovering an option below */}
+        {hoverPreview && (
+          <div className="pointer-events-none absolute left-4 top-3.5 z-10 flex items-center gap-1.5 rounded-full border border-[var(--border)]/70 bg-[var(--bg)]/85 px-2.5 py-0.5 font-mono text-[10px] text-[var(--muted)] backdrop-blur-sm">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+            <span>
+              {hoverPreview.kind === 'chat_preset'
+                ? hoverPreview.preset.label
+                : hoverPreview.label}
             </span>
           </div>
+        )}
 
-          <div className="flex shrink-0 items-center gap-1">
-            {primaryCompareControl && (
-              <ZenkoTooltip label="Compare all variants side by side" side="bottom">
-                <button
-                  type="button"
-                  onClick={() => setCompareMode((v) => !v)}
-                  className={cn(
-                    'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border px-2 text-[10px] transition-colors',
-                    compareMode
-                      ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
-                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
-                  )}
-                >
-                  <LayoutGrid size={11} />
-                  <span>{compareMode ? 'Single' : 'Compare'}</span>
-                </button>
-              </ZenkoTooltip>
-            )}
+        {/* Quiet floating Replay pill ONLY for play-once animated components */}
+        {isReplayable && (
+          <button
+            type="button"
+            onClick={() => setReplayTick((t) => t + 1)}
+            className="absolute right-3.5 top-3.5 z-10 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)]/70 bg-[var(--bg)]/80 px-2.5 py-1 font-mono text-[10.5px] text-[var(--muted)] backdrop-blur-sm transition-all duration-150 hover:border-[var(--accent)]/55 hover:text-[var(--fg)] active:scale-95"
+            title="Replay component animation"
+          >
+            <RotateCcw size={11} />
+            <span>Replay</span>
+          </button>
+        )}
 
-            <ZenkoTooltip
-              label={previewViewport === 'desktop' ? 'Switch to Mobile (390px) preview' : 'Switch to Desktop preview'}
-              side="bottom"
-            >
-              <button
-                type="button"
-                aria-label="Toggle preview viewport"
-                onClick={() => setPreviewViewport((v) => (v === 'desktop' ? 'mobile' : 'desktop'))}
-                className={cn(
-                  'grid h-6 w-6 cursor-pointer place-items-center rounded-md border transition-colors',
-                  previewViewport === 'mobile'
-                    ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent)]/10'
-                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
-                )}
-              >
-                {previewViewport === 'mobile' ? <Smartphone size={11.5} /> : <Monitor size={11.5} />}
-              </button>
-            </ZenkoTooltip>
+        {/* Full Real Component Stage */}
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={previewAnimKey}
+            initial={reduce ? { opacity: 1 } : { opacity: 0, y: 5 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: reduce ? 0 : 0.16, ease: EASE_OUT }}
+            className="flex w-full items-center justify-center"
+          >
+            {renderStudioPreview(activeSub.preview, previewContext)}
+          </motion.div>
+        </AnimatePresence>
 
-            <ZenkoTooltip
-              label={stageLayout === 'split' ? 'Stack preview on top' : 'Pin preview side-by-side'}
-              side="bottom"
-            >
-              <button
-                type="button"
-                aria-label="Toggle split or stacked preview layout"
-                onClick={() => setStageLayout((v) => (v === 'split' ? 'stacked' : 'split'))}
-                className="hidden h-6 w-6 cursor-pointer place-items-center rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] transition-colors hover:text-[var(--fg)] xl:grid"
-              >
-                {stageLayout === 'split' ? <PanelTop size={11.5} /> : <Columns2 size={11.5} />}
-              </button>
-            </ZenkoTooltip>
-
-            <ZenkoTooltip
-              label={ui.mode === 'light' ? 'Preview in Dark' : 'Preview in Light'}
-              side="bottom"
-            >
-              <ThemeToggle
-                mode={activeMode}
-                variant={themeTransition}
-                start="top-right"
-                onToggle={toggleMode}
-                className="h-6 w-6 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]"
-                iconClassName="size-3"
-              />
-            </ZenkoTooltip>
-          </div>
-        </div>
-
-        {/* Preview Body — Single Live Stage OR Compare All Variants Matrix */}
-        {compareMode && primaryCompareControl ? (
-          <CompactScrollArea autoHeight viewportClassName="max-h-[540px] p-4">
-            <div className="mb-2.5 flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
-              <span>Comparing: {primaryCompareControl.label}</span>
-              <span>Click any card to apply</span>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {primaryCompareControl.options.slice(0, 8).map((opt) => {
-                const isSelected = String(getByPath(ui, primaryCompareControl.path)) === opt.value
-                const variantUi = structuredClone(ui)
-                setByPath(variantUi, primaryCompareControl.path, opt.value)
-                return (
-                  <div
-                    key={opt.value}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => {
-                      onPatchUi((draft) => setByPath(draft, primaryCompareControl.path, opt.value))
-                      setCompareMode(false)
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        onPatchUi((draft) => setByPath(draft, primaryCompareControl.path, opt.value))
-                        setCompareMode(false)
-                      }
-                    }}
-                    className={cn(
-                      'flex cursor-pointer flex-col gap-2 rounded-xl border p-3 transition-colors',
-                      isSelected
-                        ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_7%,var(--surface))]'
-                        : 'border-[var(--border)] bg-[var(--surface)]/45 hover:border-[var(--fg)]/30',
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-semibold text-[var(--fg)]">{opt.label}</span>
-                      {isSelected && (
-                        <span className="rounded-full bg-[var(--accent)] px-1.5 py-px font-mono text-[9px] text-[var(--primary-fg)]">
-                          Active
-                        </span>
-                      )}
-                    </div>
-                    <div className="pointer-events-none flex items-center justify-center overflow-hidden rounded-lg border border-[var(--border)]/60 bg-[var(--bg)] p-2.5">
-                      <div className="w-full origin-top scale-[0.88]">
-                        {renderStudioPreview(activeSub.preview, {
-                          ...previewContext,
-                          ui: variantUi,
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </CompactScrollArea>
-        ) : (
-          <div className="flex min-h-[260px] items-center justify-center p-4 sm:p-6">
-            <div
-              className={cn(
-                'flex w-full items-center justify-center transition-all duration-200',
-                previewViewport === 'mobile' &&
-                  'max-w-[390px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg)] p-3 shadow-xl',
-              )}
-            >
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.div
-                  key={previewAnimKey}
-                  initial={reduce ? { opacity: 1 } : { opacity: 0, y: 6, scale: 0.99 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.99 }}
-                  transition={{ duration: reduce ? 0 : 0.18, ease: EASE_OUT }}
-                  className="flex w-full items-center justify-center"
-                >
-                  {renderStudioPreview(activeSub.preview, previewContext)}
-                </motion.div>
-              </AnimatePresence>
-            </div>
+        {/* Quiet micro-caption for hover-only interactive components */}
+        {isHoverInteractive && (
+          <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 font-mono text-[10px] text-[var(--muted)]/55">
+            Hover or click to test motion
           </div>
         )}
       </div>
     )
   }
 
-  /** Renders a category's multi-level hierarchical children inside the Left Menubar. */
+  /** Renders a category's hierarchical tree in the quiet left navigation rail. */
   const renderCategoryTree = (cat: StudioCategory) => {
     const entries = buildCategoryHierarchy(cat.sub_components)
     return (
-      <div className="flex flex-col gap-0.5 border-l border-[var(--border)] pl-2.5">
+      <div className="flex flex-col gap-0.5 border-l border-[var(--border)]/65 pl-2.5">
         {entries.map((entry) => {
           if (entry.kind === 'leaf') {
             const sub = entry.sub
@@ -1417,7 +1108,7 @@ export function AppearanceStudio({
                 className={cn(
                   'flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-md px-2 py-1 text-left text-[12px] transition-colors',
                   isSubActive
-                    ? 'bg-[var(--bg)] font-medium text-[var(--accent)]'
+                    ? 'bg-[var(--surface)] font-medium text-[var(--fg)]'
                     : 'text-[var(--muted)] hover:text-[var(--fg)]',
                 )}
               >
@@ -1442,15 +1133,15 @@ export function AppearanceStudio({
                   setExpandedGroups((prev) => ({ ...prev, [groupKey]: !isGroupOpen }))
                 }
                 className={cn(
-                  'flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1 text-left text-[11.5px] font-medium transition-colors',
+                  'flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1 text-left text-[11px] font-medium transition-colors',
                   groupHasActive
                     ? 'text-[var(--fg)]'
-                    : 'text-[var(--muted)]/85 hover:text-[var(--fg)]',
+                    : 'text-[var(--muted)]/75 hover:text-[var(--fg)]',
                 )}
               >
                 <span className="truncate">{entry.name}</span>
                 <ChevronRight
-                  size={11.5}
+                  size={11}
                   className={cn(
                     'shrink-0 text-[var(--muted)] transition-transform duration-150',
                     isGroupOpen && 'rotate-90',
@@ -1458,7 +1149,7 @@ export function AppearanceStudio({
                 />
               </button>
               {isGroupOpen && (
-                <div className="ml-2 mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border)]/70 pl-2">
+                <div className="ml-2 mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border)]/55 pl-2">
                   {entry.items.map((sub) => {
                     const isSubActive =
                       selected.kind === 'component' &&
@@ -1473,7 +1164,7 @@ export function AppearanceStudio({
                         className={cn(
                           'flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-md px-2 py-1 text-left text-[11.5px] transition-colors',
                           isSubActive
-                            ? 'bg-[var(--bg)] font-medium text-[var(--accent)]'
+                            ? 'bg-[var(--surface)] font-medium text-[var(--accent)]'
                             : 'text-[var(--muted)] hover:text-[var(--fg)]',
                         )}
                       >
@@ -1493,103 +1184,61 @@ export function AppearanceStudio({
     )
   }
 
+  // Active option hint beneath the primary Style selector pills
+  const activeStyleHint = useMemo(() => {
+    if (!primaryStyleControl) return ''
+    if (hoverPreview?.kind === 'option' && hoverPreview.path === primaryStyleControl.path) {
+      return hoverPreview.hint || ''
+    }
+    const cur = String(getByPath(ui, primaryStyleControl.path) ?? '')
+    return primaryStyleControl.options.find((o) => o.value === cur)?.hint || ''
+  }, [primaryStyleControl, hoverPreview, ui])
+
+  const activePresetHint = useMemo(() => {
+    if (hoverPreview?.kind === 'chat_preset') {
+      return `${hoverPreview.preset.tagline} — ${hoverPreview.preset.description}`
+    }
+    const active = chatUiPresets.find(
+      (p) => p.id === ui.components.chat_page.chat_style_preset,
+    )
+    return active ? `${active.tagline} — ${active.description}` : ''
+  }, [hoverPreview, chatUiPresets, ui.components.chat_page.chat_style_preset])
+
   const stageBody = (
-    <div
-      className={cn(
-        'mx-auto flex w-full flex-col gap-6',
-        selected.kind === 'component' && !isGalleryPage && stageLayout === 'split'
-          ? 'max-w-[1380px]'
-          : 'max-w-[1120px]',
-      )}
-    >
-      {/* Top Header + Breadcrumb Hierarchy + Live Animation Controls + Reset & Prev/Next */}
+    <div className="mx-auto flex w-full max-w-[780px] flex-col gap-7">
+      {/* Quiet Minimal Page Header (matches clean editorial showcase rhythm) */}
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           {selected.kind === 'component' && activeCategory && activeSub && (
-            <div className="mb-1 font-mono text-[11px] text-[var(--muted)]">
-              Studio / {activeCategory.label}
+            <div className="mb-1.5 font-mono text-[10.5px] text-[var(--muted)]/75">
+              {activeCategory.label}
               {activeSub.group ? ` / ${activeSub.group}` : ''}
             </div>
           )}
           <h1
-            className="text-[26px] font-semibold tracking-[-0.03em] text-[var(--fg)] sm:text-[28px]"
+            className="text-[24px] font-semibold tracking-[-0.03em] text-[var(--fg)] sm:text-[26px]"
             style={{ fontFamily: 'var(--font-display)' }}
           >
             {selected.kind === 'global_theme'
-              ? 'Global Theme & Palette'
+              ? 'Global Theme'
               : activeSub?.label || activeCategory?.label || 'Component'}
           </h1>
-          <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-[var(--muted)]">
+          <p className="mt-1 max-w-xl text-[13.5px] leading-relaxed text-[var(--muted)]">
             {selected.kind === 'global_theme'
-              ? 'All components across Zenko strictly inherit these global 60/30/10 colors. Fonts are configured globally under Foundation → Global Typography.'
+              ? 'One global 60/30/10 palette inherited cleanly by every component across Zenko.'
               : activeSub?.description || activeCategory?.description}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {selected.kind === 'component' && pageHasAnimation && (
-            <>
-              <ZenkoTooltip
-                label={animPlaying ? 'Pause live preview animations' : 'Play live preview animations'}
-                side="bottom"
-              >
-                <button
-                  type="button"
-                  onClick={() => setAnimPlaying((p) => !p)}
-                  className={cn(
-                    'z-btn z-btn-sm',
-                    animPlaying
-                      ? 'border border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_13%,transparent)] text-[var(--accent)]'
-                      : 'z-btn-secondary',
-                  )}
-                >
-                  {animPlaying ? <Pause size={11.5} /> : <Play size={11.5} />}
-                  <span>{animPlaying ? 'Live' : 'Paused'}</span>
-                </button>
-              </ZenkoTooltip>
-              <ZenkoTooltip label="Replay all live animations from start" side="bottom">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAnimPlaying(true)
-                    setAnimReplayTick((t) => t + 1)
-                  }}
-                  aria-label="Replay animations"
-                  className="z-btn z-btn-secondary z-btn-icon h-8 w-8 rounded-lg"
-                >
-                  <RotateCcw size={12.5} />
-                </button>
-              </ZenkoTooltip>
-            </>
-          )}
-          {selected.kind === 'component' && isGalleryPage && (
-            <ZenkoTooltip
-              label={showGalleryStage ? 'Hide composite live stage' : 'Open composite live stage'}
-              side="bottom"
-            >
-              <button
-                type="button"
-                onClick={() => setShowGalleryStage((v) => !v)}
-                className={cn(
-                  'z-btn z-btn-sm',
-                  showGalleryStage
-                    ? 'border border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]'
-                    : 'z-btn-secondary',
-                )}
-              >
-                <Eye size={12} />
-                <span>Stage</span>
-              </button>
-            </ZenkoTooltip>
-          )}
+        <div className="flex items-center gap-1">
           {selected.kind === 'component' && activeSubHasModifications && (
-            <ZenkoTooltip label="Reset only this component page to defaults" side="bottom">
+            <ZenkoTooltip label="Reset this component to defaults" side="bottom">
               <button
                 type="button"
                 onClick={resetActivePage}
-                className="z-btn z-btn-secondary z-btn-sm"
+                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/70 px-3 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]"
               >
-                <RotateCcw size={12} /> Reset Page
+                <RotateCcw size={11.5} /> Reset
               </button>
             </ZenkoTooltip>
           )}
@@ -1598,28 +1247,28 @@ export function AppearanceStudio({
               <button
                 type="button"
                 onClick={() => onSelectPreset('zenko_vermilion', 'dark')}
-                className="z-btn z-btn-secondary z-btn-sm"
+                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/70 px-3 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]"
               >
-                <RotateCcw size={12} /> Reset Theme
+                <RotateCcw size={11.5} /> Reset
               </button>
             </ZenkoTooltip>
           )}
-          <ZenkoTooltip label="Previous page" side="bottom">
+          <ZenkoTooltip label="Previous component" side="bottom">
             <button
               type="button"
               onClick={() => goStep(-1)}
               aria-label="Previous component"
-              className="z-btn z-btn-secondary z-btn-icon h-8 w-8 rounded-lg"
+              className="grid h-8 w-8 cursor-pointer place-items-center rounded-full border border-transparent text-[var(--muted)] transition-colors hover:border-[var(--border)] hover:bg-[var(--surface)] hover:text-[var(--fg)]"
             >
               <ArrowLeft size={13.5} />
             </button>
           </ZenkoTooltip>
-          <ZenkoTooltip label="Next page" side="bottom">
+          <ZenkoTooltip label="Next component" side="bottom">
             <button
               type="button"
               onClick={() => goStep(1)}
               aria-label="Next component"
-              className="z-btn z-btn-secondary z-btn-icon h-8 w-8 rounded-lg"
+              className="grid h-8 w-8 cursor-pointer place-items-center rounded-full border border-transparent text-[var(--muted)] transition-colors hover:border-[var(--border)] hover:bg-[var(--surface)] hover:text-[var(--fg)]"
             >
               <ArrowRight size={13.5} />
             </button>
@@ -1627,40 +1276,33 @@ export function AppearanceStudio({
         </div>
       </div>
 
-      {/* GLOBAL THEME PAGE — Curated 60/30/10 Presets + Custom Palette Studio (Fonts live in Foundation -> Global Typography) */}
+      {/* GLOBAL THEME PAGE */}
       {selected.kind === 'global_theme' && (
         <div className="flex flex-col gap-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
-            <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-[12px] text-[var(--muted)]">
               <ThemeToggle
                 mode={activeMode}
                 variant={themeTransition}
                 start="top-left"
                 onToggle={toggleMode}
-                className="h-8 w-8 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--fg)] hover:border-[var(--accent)]/50"
-                iconClassName="size-4"
+                className="h-8 w-8 rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--fg)] hover:border-[var(--accent)]/50"
+                iconClassName="size-3.5"
               />
-              <span className="text-[12.5px] font-medium text-[var(--fg)]">
-                {activeMode === 'dark' ? 'Dark Mode' : 'Light Mode'}
-              </span>
-              <span className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--muted)]">
-                60 / 30 / 10 global tokens
-              </span>
+              <span>{activeMode === 'dark' ? 'Dark Mode' : 'Light Mode'}</span>
             </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const cat = studioSchema.find((c) => c.id === 'chat_page')
-                  const sub = cat?.sub_components.find((s) => s.id === 'chat_style_presets')
-                  if (cat && sub) selectSubComponent(cat.id, sub)
-                }}
-                className="z-btn z-btn-secondary z-btn-sm"
-              >
-                <Sparkles size={12} /> Prebuilt Chat UI Styles
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const cat = studioSchema.find((c) => c.id === 'chat_page')
+                const sub = cat?.sub_components.find((s) => s.id === 'chat_style_presets')
+                if (cat && sub) selectSubComponent(cat.id, sub)
+              }}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/75 px-3 py-1 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
+            >
+              <Sparkles size={11.5} className="text-[var(--accent)]" />
+              <span>Chat UI Presets</span>
+            </button>
           </div>
 
           <ThemeSelector
@@ -1670,24 +1312,23 @@ export function AppearanceStudio({
             onChange={onSelectPreset}
           />
 
-          {/* Custom Colors Section */}
-          <div className="z-surface-card flex flex-col gap-5 p-5">
+          <div className="flex flex-col gap-5 rounded-2xl border border-[var(--border)]/65 bg-[var(--surface)]/45 p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <div className="flex items-center gap-2 text-[15px] font-semibold text-[var(--fg)]">
-                  <Sliders size={15} style={{ color: 'var(--accent)' }} />
+                <div className="flex items-center gap-2 text-[14px] font-semibold text-[var(--fg)]">
+                  <Sliders size={14} style={{ color: 'var(--accent)' }} />
                   <span>Custom 60/30/10 Palette</span>
                 </div>
                 <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-                  Swap your single 10% accent or fine-tune canvas &amp; surface tokens — every component inherits these automatically.
+                  Fine-tune your single accent or canvas tokens — all components inherit automatically.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => onSelectPreset(ui.preset_id || 'zenko_vermilion', activeMode)}
-                className="z-btn z-btn-secondary z-btn-sm"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] text-[var(--muted)] hover:text-[var(--fg)]"
               >
-                <RotateCcw size={12} /> Restore Preset Colors
+                <RotateCcw size={11} /> Restore
               </button>
             </div>
 
@@ -1700,31 +1341,31 @@ export function AppearanceStudio({
                 })
               }
             >
-              <ColorSelectorLabel className="mb-2 text-[12px] text-[var(--muted)]">
-                Quick Accent Swatches
+              <ColorSelectorLabel className="mb-2 text-[11.5px] text-[var(--muted)]">
+                Quick Accent
               </ColorSelectorLabel>
-              <ColorSelectorList className="gap-2.5">
+              <ColorSelectorList className="gap-2">
                 {CURATED_ACCENT_SWATCHES.map((swatch) => (
                   <ColorSelectorItem
                     key={swatch.id}
                     value={swatch.id}
                     color={swatch.color}
                     label={swatch.label}
-                    className="size-9 border-[var(--border)] bg-[var(--card)]"
+                    className="size-8 border-[var(--border)] bg-[var(--card)]"
                   />
                 ))}
               </ColorSelectorList>
             </ColorSelector>
 
-            <div className="grid grid-cols-1 gap-3 border-t border-[var(--border)]/70 pt-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-2.5 border-t border-[var(--border)]/55 pt-4 sm:grid-cols-2 lg:grid-cols-4">
               {CUSTOM_COLOR_SLOTS.map((slot) => (
                 <div
                   key={slot.key}
-                  className="z-card-item relative flex flex-col gap-2 p-3 focus-within:z-30"
+                  className="relative flex flex-col gap-1.5 rounded-xl border border-[var(--border)]/65 bg-[var(--bg)]/70 p-2.5 focus-within:z-30"
                 >
                   <div>
-                    <div className="text-[12px] font-medium text-[var(--fg)]">{slot.label}</div>
-                    <div className="text-[10.5px] text-[var(--muted)]">{slot.hint}</div>
+                    <div className="text-[11.5px] font-medium text-[var(--fg)]">{slot.label}</div>
+                    <div className="text-[10px] text-[var(--muted)]">{slot.hint}</div>
                   </div>
                   <ColorPicker
                     value={ui.colors[slot.key]}
@@ -1732,7 +1373,7 @@ export function AppearanceStudio({
                     onValueChange={(hex) => applyColorToken(slot, hex)}
                     aria-label={slot.label}
                   >
-                    <ColorPickerTrigger className="h-9 w-full justify-start border-[var(--border)] bg-[var(--bg)] text-[12px]" />
+                    <ColorPickerTrigger className="h-8 w-full justify-start border-[var(--border)] bg-[var(--surface)] text-[11.5px]" />
                     <ColorPickerContent side="right-up">
                       <ColorPickerArea />
                       <ColorPickerHue />
@@ -1755,114 +1396,145 @@ export function AppearanceStudio({
         </div>
       )}
 
-      {/* COMPONENT PAGE — Minimal Gallery-First (openz style) OR Full Interactive Composite Stage */}
+      {/* COMPONENT SHOWCASE PAGE — 1) Full Hero Showcase -> 2) Minimal Style Selector -> 3) Context-Aware Customize Rows */}
       {selected.kind === 'component' && activeCategory && activeSub && (
-        isGalleryPage ? (
-          <div className="flex min-w-0 flex-col gap-5">
-            {/* Optional Composite Stage (toggled via Stage button in header) */}
-            {showGalleryStage && renderPreviewCard()}
+        <div className="flex flex-col gap-6">
+          {/* 1. Full-Component Hero Showcase Canvas */}
+          {renderHeroShowcase()}
 
-            {/* Compact Minimal Toolbar Strip for Secondary Structural Controls (Borders, Bgs, Toggles, Sliders) */}
-            {gallerySplit.toolbarControls.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-[var(--border)]/80 bg-[var(--surface)]/55 p-3">
-                {gallerySplit.toolbarControls.map((ctrl) => renderCompactToolbarControl(ctrl))}
+          {/* 2A. Prebuilt Chat UI Archetypes Selector (on chat_style_presets) */}
+          {activeSub.id === 'chat_style_presets' && chatUiPresets.length > 0 && (
+            <section className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-medium text-[var(--muted)]">
+                  Chat UI Archetype
+                </span>
+                <span className="font-mono text-[10.5px] text-[var(--muted)]/65">
+                  Hover to preview · click to apply
+                </span>
               </div>
-            )}
+              <div
+                className="flex flex-wrap gap-2"
+                onMouseLeave={() => setHoverPreview(null)}
+              >
+                {chatUiPresets.map((preset) => {
+                  const isActive = ui.components.chat_page.chat_style_preset === preset.id
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onMouseEnter={() => setHoverPreview({ kind: 'chat_preset', preset })}
+                      onFocus={() => setHoverPreview({ kind: 'chat_preset', preset })}
+                      onClick={() => {
+                        setHoverPreview(null)
+                        onApplyChatPreset?.(preset)
+                        setReplayTick((t) => t + 1)
+                      }}
+                      className={cn(
+                        'cursor-pointer rounded-full border px-3.5 py-1.5 text-[12.5px] transition-all duration-150',
+                        isActive
+                          ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_13%,var(--surface))] font-medium text-[var(--fg)]'
+                          : 'border-[var(--border)]/80 bg-transparent text-[var(--muted)] hover:border-[var(--border-strong)] hover:bg-[var(--surface)]/60 hover:text-[var(--fg)]',
+                      )}
+                    >
+                      {preset.label}
+                    </button>
+                  )
+                })}
+              </div>
+              {activePresetHint && (
+                <p className="text-[12px] text-[var(--muted)]/85">{activePresetHint}</p>
+              )}
+            </section>
+          )}
 
-            {/* Spacious Live Real-Component Variant Galleries */}
-            <div className="flex flex-col gap-7">
-              {gallerySplit.galleryControls.map((ctrl) => renderVariantGalleryControl(ctrl))}
-            </div>
-          </div>
-        ) : (
-          <div
-            className={cn(
-              'grid gap-6',
-              stageLayout === 'split'
-                ? 'grid-cols-1 xl:grid-cols-[minmax(0,1fr)_480px] xl:items-start'
-                : 'grid-cols-1',
-            )}
-          >
-            {/* In stacked mode preview sits on top; in split mode preview stays sticky on the right */}
-            {stageLayout === 'stacked' && renderPreviewCard()}
-
-            <div className="flex min-w-0 flex-col gap-6">
-              {/* Prebuilt Chat UI Styles Live Animated Variant Gallery on chat_style_presets */}
-              {activeSub.id === 'chat_style_presets' && chatUiPresets.length > 0 && (
-                <div className="flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-[13.5px] font-semibold text-[var(--fg)]">
-                        Prebuilt Chat UI Archetypes
-                      </div>
-                      <div className="text-[11.5px] text-[var(--muted)]">
-                        Watch each agent workflow animate live, hover to preview full chat, click to apply without touching your global colors or fonts.
-                      </div>
-                    </div>
-                    <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] text-[var(--muted)]">
-                      <Eye size={11} /> Live preview
-                    </span>
-                  </div>
-
-                  <div
-                    className="grid grid-cols-1 gap-3.5 sm:grid-cols-2"
-                    onMouseLeave={() => setHoverPreview(null)}
-                  >
-                    {chatUiPresets.map((preset) => {
-                      const isActive = ui.components.chat_page.chat_style_preset === preset.id
-                      return (
-                        <VariantPreviewCard
-                          key={preset.id}
-                          title={preset.label}
-                          description={preset.tagline}
-                          selected={isActive}
-                          isDefault={preset.id === 'minimal_chain'}
-                          animated={true}
-                          tall={true}
-                          onHoverStart={() => setHoverPreview({ kind: 'chat_preset', preset })}
-                          onHoverEnd={() => setHoverPreview(null)}
-                          onSelect={() => {
-                            setHoverPreview(null)
-                            onApplyChatPreset?.(preset)
-                          }}
-                        >
-                          <LiveVariantPreview
-                            path="components.chat_page.execution_flow_mode"
-                            value={preset.execution_flow_mode}
-                            ui={ui}
-                            activeModel={activeModel}
-                            activeMode={activeMode}
-                            playing={animPlaying}
-                            replayTick={animReplayTick}
-                          />
-                        </VariantPreviewCard>
-                      )
-                    })}
-                  </div>
+          {/* 2B. Clean Minimal Primary Style Selector */}
+          {primaryStyleControl && (
+            <section
+              data-studio-control={primaryStyleControl.path}
+              className="flex flex-col gap-2.5"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--muted)]">
+                  <span>{primaryStyleControl.label}</span>
+                  {isControlModified(ui, primaryStyleControl) && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                  )}
                 </div>
+                <span className="font-mono text-[10.5px] text-[var(--muted)]/60">
+                  {primaryStyleControl.options.length} styles
+                </span>
+              </div>
+              <div
+                className="flex flex-wrap gap-2"
+                onMouseLeave={() => setHoverPreview(null)}
+              >
+                {primaryStyleControl.options.map((opt) => {
+                  const isActive =
+                    String(getByPath(ui, primaryStyleControl.path)) === opt.value
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onMouseEnter={() =>
+                        setHoverPreview({
+                          kind: 'option',
+                          path: primaryStyleControl.path,
+                          value: opt.value,
+                          label: opt.label,
+                          hint: opt.hint,
+                        })
+                      }
+                      onFocus={() =>
+                        setHoverPreview({
+                          kind: 'option',
+                          path: primaryStyleControl.path,
+                          value: opt.value,
+                          label: opt.label,
+                          hint: opt.hint,
+                        })
+                      }
+                      onClick={() => applyCardOption(primaryStyleControl.path, opt.value)}
+                      className={cn(
+                        'cursor-pointer rounded-full border px-3.5 py-1.5 text-[12.5px] transition-all duration-150',
+                        isActive
+                          ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_13%,var(--surface))] font-medium text-[var(--fg)]'
+                          : 'border-[var(--border)]/80 bg-transparent text-[var(--muted)] hover:border-[var(--border-strong)] hover:bg-[var(--surface)]/60 hover:text-[var(--fg)]',
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
+              {activeStyleHint && (
+                <p className="text-[12px] text-[var(--muted)]/85">{activeStyleHint}</p>
               )}
+            </section>
+          )}
 
-              {/* Schema Controls */}
-              {activeSub.controls.map((ctrl) => renderControl(ctrl))}
+          {/* 3. Context-Aware Component Customization Inspector (Borders, Backgrounds, Radius, Behavior) */}
+          {customizeControls.length > 0 && (
+            <section className="flex flex-col gap-2">
+              <div className="text-[12px] font-medium text-[var(--muted)]">Customize</div>
+              <div className="divide-y divide-[var(--border)]/50 overflow-hidden rounded-2xl border border-[var(--border)]/65 bg-[var(--surface)]/35">
+                {customizeControls.map((ctrl) => renderCustomizeRow(ctrl))}
+              </div>
+            </section>
+          )}
 
-              {/* Custom Font Upload Studio lives exclusively in Foundation -> Global Typography (UI Typeface) */}
-              {activeSub.id === 'ui_typeface' && (
-                <CustomFontStudio
-                  typography={ui.typography}
-                  onPatchTypography={(mutator) =>
-                    onPatchUi((draft) => {
-                      mutator(draft.typography)
-                    })
-                  }
-                />
-              )}
-            </div>
-
-            {stageLayout === 'split' && (
-              <div className="order-first xl:order-last xl:sticky xl:top-6">{renderPreviewCard()}</div>
-            )}
-          </div>
-        )
+          {/* Custom Font Upload Studio (Foundation -> Global Typography) */}
+          {activeSub.id === 'ui_typeface' && (
+            <CustomFontStudio
+              typography={ui.typography}
+              onPatchTypography={(mutator) =>
+                onPatchUi((draft) => {
+                  mutator(draft.typography)
+                })
+              }
+            />
+          )}
+        </div>
       )}
     </div>
   )
@@ -1879,43 +1551,29 @@ export function AppearanceStudio({
         />
       )}
 
-      {/* Left Hierarchical Component Tree Sidebar */}
+      {/* Quiet Left Hierarchical Component Navigation */}
       <aside
         className={cn(
-          'fixed inset-y-0 left-0 z-40 flex w-[274px] max-w-[85vw] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg)] transition-transform duration-200 md:static md:translate-x-0',
+          'fixed inset-y-0 left-0 z-40 flex w-[262px] max-w-[85vw] shrink-0 flex-col border-r border-[var(--border)]/65 bg-[var(--bg)] transition-transform duration-200 md:static md:translate-x-0',
           mobileNavOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full',
         )}
       >
-        <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3.5">
+        <div className="flex items-center justify-between px-4 py-3.5">
           <button
             type="button"
             onClick={onBackToChat}
             className="inline-flex cursor-pointer items-center gap-1.5 text-[12.5px] font-medium text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
           >
-            <ArrowLeft size={14} />
+            <ArrowLeft size={13.5} />
             <span>Back to Chat</span>
           </button>
-          <ZenkoTooltip
-            label={ui.mode === 'light' ? 'Switch to Dark mode' : 'Switch to Light mode'}
-            side="bottom"
-          >
-            <ThemeToggle
-              mode={activeMode}
-              variant={themeTransition}
-              start="top-left"
-              onToggle={toggleMode}
-              aria-label="Switch global Dark / Light theme"
-              className="h-7 w-7 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]"
-              iconClassName="size-3.5"
-            />
-          </ZenkoTooltip>
         </div>
 
-        <div className="border-b border-[var(--border)]/70 px-3 py-2.5">
+        <div className="px-3 pb-2.5">
           <div className="relative flex items-center">
             <Search
-              size={13}
-              className="pointer-events-none absolute left-2.5 z-10 text-[var(--muted)]"
+              size={12.5}
+              className="pointer-events-none absolute left-2.5 z-10 text-[var(--muted)]/80"
             />
             <SmoothCaretInput
               ref={searchInputRef}
@@ -1935,9 +1593,9 @@ export function AppearanceStudio({
                   if (first.controlPath) setHighlightedPath(first.controlPath)
                 }
               }}
-              placeholder="Search settings... (/)"
+              placeholder="Search... (/)"
               aria-label="Search Theme Studio settings"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)]/80 py-1.5 pl-8 pr-7 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)]/70 transition-colors focus:border-[var(--accent)] focus:outline-none"
+              className="w-full rounded-lg border border-[var(--border)]/70 bg-[var(--surface)]/65 py-1.5 pl-8 pr-7 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)]/65 transition-colors focus:border-[var(--accent)] focus:outline-none"
             />
             {searchQuery && (
               <button
@@ -1952,23 +1610,23 @@ export function AppearanceStudio({
           </div>
         </div>
 
-        <CompactScrollArea className="flex-1" viewportClassName="px-3 py-4 pr-3.5">
+        <CompactScrollArea className="flex-1" viewportClassName="px-3 py-2 pr-3.5">
           <nav>
             {searchQuery.trim() ? (
-              <div className="flex flex-col gap-1.5">
-                <div className="mb-1 flex items-center justify-between px-2 font-mono text-[10.5px] text-[var(--muted)]">
+              <div className="flex flex-col gap-1">
+                <div className="mb-1 flex items-center justify-between px-2 font-mono text-[10px] text-[var(--muted)]">
                   <span>Results ({searchResults.length})</span>
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
                     className="cursor-pointer text-[var(--accent)] hover:underline"
                   >
-                    Reset
+                    Clear
                   </button>
                 </div>
                 {searchResults.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-[var(--border)] px-3 py-4 text-center text-[11.5px] text-[var(--muted)]">
-                    No customization controls match &ldquo;{searchQuery.trim()}&rdquo;.
+                    No matching controls.
                   </div>
                 ) : (
                   searchResults.map((hit) => (
@@ -1986,24 +1644,17 @@ export function AppearanceStudio({
                         }
                         if (hit.controlPath) setHighlightedPath(hit.controlPath)
                       }}
-                      className="flex w-full cursor-pointer flex-col gap-0.5 rounded-lg border border-transparent px-2.5 py-2 text-left transition-colors hover:border-[var(--border)] hover:bg-[var(--surface)]"
+                      className="flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--surface)]"
                     >
                       <span className="text-[12.5px] font-medium text-[var(--fg)]">{hit.title}</span>
                       <span className="font-mono text-[10px] text-[var(--muted)]">{hit.breadcrumb}</span>
-                      <span className="truncate text-[11px] text-[var(--accent)]/90">
-                        {hit.matchedHint}
-                      </span>
                     </button>
                   ))
                 )}
               </div>
             ) : (
               <>
-                {/* Section 1: Global Theme */}
-                <div className="mb-5">
-                  <div className="mb-1.5 px-2.5 text-[11px] font-medium text-[var(--muted)]">
-                    Global Theme
-                  </div>
+                <div className="mb-4">
                   <button
                     type="button"
                     onClick={() => {
@@ -2013,8 +1664,8 @@ export function AppearanceStudio({
                     className={cn(
                       'flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors',
                       selected.kind === 'global_theme'
-                        ? 'bg-[var(--card)] font-medium text-[var(--fg)]'
-                        : 'text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--fg)]',
+                        ? 'bg-[var(--surface)] font-medium text-[var(--fg)]'
+                        : 'text-[var(--muted)] hover:bg-[var(--surface)]/60 hover:text-[var(--fg)]',
                     )}
                   >
                     <span className="inline-flex items-center gap-2">
@@ -2027,9 +1678,8 @@ export function AppearanceStudio({
                   </button>
                 </div>
 
-                {/* Section 2: 6-Domain Hierarchical Components Tree */}
                 <div>
-                  <div className="mb-1.5 px-2.5 text-[11px] font-medium text-[var(--muted)]">
+                  <div className="mb-1 px-2.5 text-[10.5px] font-medium text-[var(--muted)]/75">
                     Components
                   </div>
                   {ui.surface.accordion_style !== 'compact' ? (
@@ -2057,10 +1707,10 @@ export function AppearanceStudio({
                           title: (
                             <span
                               className={cn(
-                                'inline-flex items-center gap-1.5 text-[13px]',
+                                'inline-flex items-center gap-1.5 text-[12.5px]',
                                 isCatActive
                                   ? 'font-semibold text-[var(--fg)]'
-                                  : 'font-medium text-[var(--fg)]/85',
+                                  : 'font-medium text-[var(--fg)]/80',
                               )}
                             >
                               <span>{cat.label}</span>
@@ -2074,9 +1724,9 @@ export function AppearanceStudio({
                       })}
                       classNames={{
                         root: 'gap-0',
-                        item: 'rounded-none border-0 border-b border-[var(--border)]/55 bg-transparent shadow-none last:border-b-0',
-                        trigger: 'min-h-[38px] gap-2 px-1.5',
-                        chevron: 'h-4 w-4',
+                        item: 'rounded-none border-0 border-b border-[var(--border)]/45 bg-transparent shadow-none last:border-b-0',
+                        trigger: 'min-h-[36px] gap-2 px-1.5',
+                        chevron: 'h-3.5 w-3.5',
                         content: 'px-0',
                         contentInner: 'px-1.5 pb-2.5 pt-0.5',
                         description: 'text-[12px]',
@@ -2092,7 +1742,7 @@ export function AppearanceStudio({
                         return (
                           <div
                             key={cat.id}
-                            className="flex flex-col border-b border-[var(--border)]/55 py-1 last:border-b-0"
+                            className="flex flex-col border-b border-[var(--border)]/45 py-1 last:border-b-0"
                           >
                             <button
                               type="button"
@@ -2104,10 +1754,10 @@ export function AppearanceStudio({
                                 }
                               }}
                               className={cn(
-                                'flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors',
+                                'flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors',
                                 isCatActive
-                                  ? 'bg-[var(--card)] font-medium text-[var(--fg)]'
-                                  : 'text-[var(--fg)]/80 hover:bg-[var(--surface)] hover:text-[var(--fg)]',
+                                  ? 'bg-[var(--surface)] font-medium text-[var(--fg)]'
+                                  : 'text-[var(--fg)]/80 hover:bg-[var(--surface)]/60 hover:text-[var(--fg)]',
                               )}
                             >
                               <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -2117,7 +1767,7 @@ export function AppearanceStudio({
                                 )}
                               </span>
                               <ChevronDown
-                                size={12.5}
+                                size={12}
                                 className={cn(
                                   'shrink-0 text-[var(--muted)] transition-transform duration-150',
                                   isExpanded && 'rotate-180',
@@ -2137,16 +1787,16 @@ export function AppearanceStudio({
           </nav>
         </CompactScrollArea>
 
-        {/* Saved Profiles & JSON Import/Export Footer */}
-        <div className="border-t border-[var(--border)] px-3 py-2.5">
+        {/* Quiet Saved Profiles & JSON Import/Export Footer */}
+        <div className="border-t border-[var(--border)]/60 px-3 py-2.5">
           <button
             type="button"
             onClick={() => setProfilesOpen((v) => !v)}
             className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)]"
           >
             <span className="inline-flex items-center gap-2">
-              <Bookmark size={13} style={{ color: 'var(--accent)' }} />
-              <span>Saved Profiles ({profiles.length})</span>
+              <Bookmark size={12.5} style={{ color: 'var(--accent)' }} />
+              <span>Profiles ({profiles.length})</span>
             </span>
             <ChevronDown
               size={12}
@@ -2155,7 +1805,7 @@ export function AppearanceStudio({
           </button>
 
           {profilesOpen && (
-            <div className="mt-2 flex flex-col gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2.5">
+            <div className="mt-2 flex flex-col gap-2 rounded-xl border border-[var(--border)]/75 bg-[var(--surface)]/80 p-2.5">
               <div className="flex max-h-28 flex-col gap-1 overflow-y-auto">
                 {profiles.map((p) => (
                   <button
@@ -2198,20 +1848,20 @@ export function AppearanceStudio({
                 </button>
               </form>
 
-              <div className="grid grid-cols-2 gap-1.5 border-t border-[var(--border)]/70 pt-2">
+              <div className="grid grid-cols-2 gap-1.5 border-t border-[var(--border)]/65 pt-2">
                 <button
                   type="button"
                   onClick={handleExportJson}
-                  className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[10.5px] text-[var(--fg)] hover:border-[var(--fg)]/25"
+                  className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[10.5px] text-[var(--fg)] hover:border-[var(--fg)]/25"
                 >
-                  <Download size={11} /> Export JSON
+                  <Download size={11} /> Export
                 </button>
                 <button
                   type="button"
                   onClick={() => importFileRef.current?.click()}
-                  className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[10.5px] text-[var(--fg)] hover:border-[var(--fg)]/25"
+                  className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[10.5px] text-[var(--fg)] hover:border-[var(--fg)]/25"
                 >
-                  <Upload size={11} /> Import JSON
+                  <Upload size={11} /> Import
                 </button>
                 <input
                   ref={importFileRef}
@@ -2230,21 +1880,52 @@ export function AppearanceStudio({
         </div>
       </aside>
 
-      {/* Right Full Studio Stage */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {/* Right Calm Showcase Viewport */}
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* Subtle Floating Sun / Moon Pill (top-right, desktop) */}
+        <div className="pointer-events-none absolute right-5 top-4 z-20 hidden md:flex">
+          <button
+            type="button"
+            onClick={toggleMode}
+            aria-label={activeMode === 'light' ? 'Switch to Dark mode' : 'Switch to Light mode'}
+            className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)]/75 bg-[var(--surface)]/80 p-1 backdrop-blur-md transition-colors hover:border-[var(--border-strong)]"
+          >
+            <span
+              className={cn(
+                'grid h-6 w-6 place-items-center rounded-full transition-colors',
+                activeMode === 'light'
+                  ? 'bg-[var(--card)] text-[var(--fg)] shadow-xs'
+                  : 'text-[var(--muted)]/65',
+              )}
+            >
+              <Sun size={12} />
+            </span>
+            <span
+              className={cn(
+                'grid h-6 w-6 place-items-center rounded-full transition-colors',
+                activeMode === 'dark'
+                  ? 'bg-[var(--card)] text-[var(--fg)] shadow-xs'
+                  : 'text-[var(--muted)]/65',
+              )}
+            >
+              <Moon size={12} />
+            </span>
+          </button>
+        </div>
+
         {/* Compact Mobile Top Bar (<md) */}
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg)] px-4 py-2.5 md:hidden">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/65 bg-[var(--bg)] px-4 py-2.5 md:hidden">
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
               aria-label="Open Studio sections"
-              className="z-btn z-btn-secondary z-btn-icon h-8 w-8 rounded-lg"
+              className="grid h-8 w-8 cursor-pointer place-items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--fg)]"
             >
-              <PanelLeftOpen size={15} />
+              <PanelLeftOpen size={14.5} />
             </button>
             <span className="truncate text-[13px] font-medium text-[var(--fg)]">
-              {selected.kind === 'global_theme' ? 'Color Themes' : activeSub?.label || 'Appearance Studio'}
+              {selected.kind === 'global_theme' ? 'Color Themes' : activeSub?.label || 'Appearance'}
             </span>
           </div>
           <button
@@ -2259,7 +1940,7 @@ export function AppearanceStudio({
         <CompactScrollArea
           smooth={ui.motion.smooth_scroll !== false}
           className="min-h-0 min-w-0 flex-1"
-          viewportClassName="px-4 py-6 sm:px-8 sm:py-8 lg:px-10"
+          viewportClassName="px-5 py-9 sm:px-10 sm:py-12"
         >
           {stageBody}
         </CompactScrollArea>

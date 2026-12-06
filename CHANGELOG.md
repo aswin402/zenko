@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.136] - 2026-12-06
+
+Refined Zenko's **Appearance Studio** into a calm, single-stage showcase layout — eliminating simultaneous looping multi-card galleries and miniature thumbnail walls in favor of one spacious full-component hero stage with **play-once + Replay** and **hover-triggered** animations, clean minimal style pills directly underneath, and context-aware customization rows.
+
+### Refined & Simplified
+- **Serene Single-Stage Showcase Layout (`webui/src/components/views/AppearanceStudio.tsx`):**
+  - Replaced the busy split-pane and multi-card preview wall with one centered editorial column (`max-w-[780px]`): subtle breadcrumb, clean Title + 1-line subtitle, quiet top-right floating Sun/Moon capsule, and one generous rounded full-component showcase stage (`min-h-[320px]`) with zero cluttered toolbar chrome.
+  - Placed clean, typography-only **Style Selector pills** directly beneath the showcase (hover previews transiently inside the hero stage; click applies cleanly) paired with a single quiet active-style hint line — removing `VariantPreviewCard.tsx` and `StudioOptionThumbnail.tsx` (-79 kB bundle reduction).
+  - Grouped structural customization controls (Borders, Backgrounds, Radius, Padding, Behavior Toggles, Sliders) into a clean, flat hairline **Customize** property list with declarative context-aware visibility (`CONTROL_VISIBILITY_RULES`) so only options relevant to the currently selected style are shown.
+- **Play-Once + Replay & Hover-Only Motion Discipline (`webui/src/components/views/{StudioAnimatedPreviews,StudioPreviews}.tsx`):**
+  - Replaced infinite continuous preview loops with clean **play-once** hooks (`usePlayOnceTokenStream`, `usePlayOnceAgentRun`, `usePlayOnceBurst`) so animated flows (Streaming, Execution Chain, Agent Activity, Thinking Trace, Chat Style Presets, Loaders, Composer Beams, Knowledge Graph pulses) play through ONCE cleanly and settle to rest — with a single quiet floating **`Replay`** button in the showcase corner so you can tweak options and replay on demand.
+  - Interactive elements (Buttons, Model & Skill Badges, Icons, Links, Tooltips, Avatars, Send Button, Loaders, Composer Beams) stay calm at rest and animate purely on **hover or click** (`Hover or click to test motion`), eliminating visual distraction and idle animation overhead.
+
 ## [0.1.135] - 2026-12-06
 
 Upgraded Zenko's **Appearance Studio** with **real live continuously looping animations** and a minimal **VariantPreviewCard gallery** architecture (inspired by clean real-component variant stages), and redesigned the **Knowledge Graph** into a minimal, full-bleed cosmic constellation canvas with floating glass HUD controls, theme-harmonized per-domain colors, gradient relation beams, and flowing pulse particles.
