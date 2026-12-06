@@ -66,6 +66,7 @@ const OPT_COMPOSER_SHELL: &[StudioOption] = &[
 
 const OPT_MODEL_PICKER: &[StudioOption] = &[
     StudioOption { value: "drilldown", label: "Provider Drilldown", hint: "Providers list -> click for live models" },
+    StudioOption { value: "chatcn_model_picker", label: "ChatCN Model Picker", hint: "Grouped searchable model selector with provider chips, pricing & effort footer" },
     StudioOption { value: "split_pane", label: "Split Pane", hint: "Side-by-side providers & live models" },
     StudioOption { value: "compact_inline", label: "Compact Tabs", hint: "Provider tabs above searchable models" },
     StudioOption { value: "rareui_picker", label: "RareUI Morph Picker", hint: "Spring clip-path expanding model picker with rolling labels" },
@@ -81,6 +82,7 @@ const OPT_MODEL_TRIGGER_CHROME: &[StudioOption] = &[
 
 const OPT_SEND_SHAPE: &[StudioOption] = &[
     StudioOption { value: "rounded_square", label: "Rounded Square", hint: "Crisp 10px square action button" },
+    StudioOption { value: "chatcn_send", label: "ChatCN Send Button", hint: "Tactile ChatCN submit/stop morph button with keycap hint" },
     StudioOption { value: "circle", label: "Circle Orb", hint: "Full circular send button" },
     StudioOption { value: "pill_label", label: "Labeled Pill", hint: "Pill button with Send label" },
 ];
@@ -94,6 +96,7 @@ const OPT_SEND_ICON: &[StudioOption] = &[
 
 const OPT_CONTEXT_METER: &[StudioOption] = &[
     StudioOption { value: "progress_ring", label: "Progress Ring", hint: "Circular ring + exact token ratio" },
+    StudioOption { value: "chatcn_context_meter", label: "ChatCN Context Meter", hint: "Segmented ChatCN context bar with percentage readout & hover breakdown" },
     StudioOption { value: "uistacks_meter", label: "UIStacks Context Meter", hint: "Crisp segmented capacity pill with tabular headroom, hover tiers & compaction mark" },
     StudioOption { value: "smoothui_meter", label: "SmoothUI AI Meter", hint: "SmoothUI threshold ring with hover context breakdown" },
     StudioOption { value: "kokonut_meter", label: "KokonutUI Bayer Meter", hint: "4×4 Bayer-dithered segmented breakdown bar with live tier inspection" },
@@ -106,6 +109,7 @@ const OPT_CONTEXT_METER: &[StudioOption] = &[
 
 const OPT_THINKING_SELECTOR_STYLE: &[StudioOption] = &[
     StudioOption { value: "grid_pills", label: "Signal Grid Pills (Default)", hint: "5-column Auto / Fast / Balanced / Deep / Max selector with signal bars" },
+    StudioOption { value: "chatcn_reasoning_effort", label: "ChatCN Reasoning Effort", hint: "Crisp segmented effort bar with active accent pill & token-depth bars" },
     StudioOption { value: "uistacks_effort_slider", label: "UIStacks Effort Slider", hint: "Tactile spring-snapping effort slider with detents & live depth readout" },
     StudioOption { value: "uistacks_effort_heat", label: "UIStacks Effort Heat", hint: "Graduated thermal intensity cells visualizing reasoning depth & token budget" },
 ];
@@ -198,6 +202,7 @@ const OPT_CHAT_BACKGROUND: &[StudioOption] = &[
 
 const OPT_CHAT_LAYOUT: &[StudioOption] = &[
     StudioOption { value: "editorial", label: "Editorial Stream", hint: "Borderless prose + right user cards" },
+    StudioOption { value: "chatcn_conversation", label: "ChatCN Conversation", hint: "Structured ChatCN Conversation, Message & MessageParts turn framing" },
     StudioOption { value: "bubble_split", label: "Bubble Split", hint: "Framed cards for both user & agent" },
     StudioOption { value: "terminal_stream", label: "Terminal Stream", hint: "Monospace compact developer stream" },
     StudioOption { value: "uistacks_ai_column", label: "UIStacks AI Column", hint: "Structured single-column workspace stream with turn headers, rail dividers & hairline cards" },
@@ -212,6 +217,7 @@ const OPT_CONTENT_WIDTH: &[StudioOption] = &[
 
 const OPT_USER_BUBBLE: &[StudioOption] = &[
     StudioOption { value: "soft_card", label: "Soft Card (Border + Fill)", hint: "Matte card with crisp hairline border (Default)" },
+    StudioOption { value: "chatcn_message", label: "ChatCN Message", hint: "Structured ChatCN message surface with crisp role header & hairline border" },
     StudioOption { value: "easeui_bubble", label: "EaseUI Message Bubble", hint: "Speech-tail bubble with directional spring pop-in" },
     StudioOption { value: "accent_tint", label: "Accent Tint", hint: "Subtle global accent wash + hairline border" },
     StudioOption { value: "solid_accent", label: "Solid Accent", hint: "High-contrast filled primary accent bubble" },
@@ -232,6 +238,7 @@ const OPT_MODEL_BADGE_STYLE: &[StudioOption] = &[
 
 const OPT_THINKING_STYLE: &[StudioOption] = &[
     StudioOption { value: "collapsible_steps", label: "Collapsible Steps", hint: "Compact 'Completed N steps' disclosure" },
+    StudioOption { value: "chatcn_reasoning", label: "ChatCN Reasoning", hint: "Trace-backed collapsible reasoning card with live duration pill & thought rail" },
     StudioOption { value: "kobra_reasoning", label: "Kobra Reasoning Steps", hint: "Structured vertical step timeline with duration chips & live thought rail" },
     StudioOption { value: "transitions_reasoning", label: "Transitions.dev Reasoning Stream", hint: "Masked viewport stepping reasoning lines vertically with smooth edge fades" },
     StudioOption { value: "aimran_stretchtext", label: "AIMRAN Stretchtext", hint: "Inline dotted-underlined words expand reasoning inside the sentence (no popups)" },
@@ -249,6 +256,7 @@ const OPT_SCROLLER_STYLE: &[StudioOption] = &[
 
 const OPT_STREAMING_STYLE: &[StudioOption] = &[
     StudioOption { value: "beui_stream", label: "BeUI Streaming", hint: "Smooth markdown streaming container with citations" },
+    StudioOption { value: "chatcn_streaming_text", label: "ChatCN Streaming Text", hint: "Crisp ChatCN streaming prose paired with animated StreamingCaret cursor" },
     StudioOption { value: "interior_stream", label: "Interior Caret Stream", hint: "Zero-shift token reveal with collapsed inline accent caret & skip/replay" },
     StudioOption { value: "kobra_stream", label: "Kobra Streaming Text", hint: "Smooth token-flow reveal with pulsing accent bar cursor & clean prose" },
     StudioOption { value: "transitions_stream", label: "Transitions.dev Cross-Blur", hint: "Words condense into focus one by one through a subtle cross-blur" },
@@ -282,6 +290,7 @@ const OPT_MESSAGE_ACTIONS_STYLE: &[StudioOption] = &[
 
 const OPT_CITATIONS_STYLE: &[StudioOption] = &[
     StudioOption { value: "beui_citations", label: "BeUI Sources Drawer", hint: "Compact source badges & expandable drawer (Default)" },
+    StudioOption { value: "chatcn_source_document", label: "ChatCN Source & Doc Viewer", hint: "Grounded SourceDocument chips expanding into an inline DocumentViewer reader" },
     StudioOption { value: "uistacks_citation_row", label: "UIStacks Citation Row", hint: "Stacked favicon discs & source count expanding into linked cards with Show all" },
     StudioOption { value: "kokonut_citations", label: "KokonutUI Citations", hint: "Stacked site monograms & animated source list with hover highlights" },
     StudioOption { value: "minimal_pills", label: "Minimal Pills", hint: "Quiet inline link chips with host domains" },
@@ -298,6 +307,8 @@ const OPT_APPROVAL_STYLE: &[StudioOption] = &[
 
 const OPT_ACTIVITY_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_tool_call_icon", label: "Collapsible+", hint: "Default: Collapsible tool rows with semantic icons from your active icon family" },
+    StudioOption { value: "chatcn_tool_call", label: "ChatCN Tool Cards", hint: "Smart specialized ChatCN cards for WebFetch, FileRead, SearchCode, CodeExec & Fallback" },
+    StudioOption { value: "chatcn_run_status", label: "ChatCN Run Status", hint: "Compact lifecycle RunStatus bar with step counts, elapsed timer & collapsible tool trace" },
     StudioOption { value: "kokonut_tool_calls", label: "KokonutUI Tool Calls", hint: "Overlapping icon stack, folding tool rail & live step durations" },
     StudioOption { value: "aui_tool_call", label: "Collapsible ToolCall", hint: "Minimal assistant-ui expandable chevron request/result rows" },
     StudioOption { value: "aui_smart", label: "Smart Elements", hint: "Auto-dispatches Terminal, CodeRunner, Diff, FileTree, WebSearch & ToolError" },
@@ -376,6 +387,7 @@ const OPT_DASHBOARD_HEATMAP_RANGE: &[StudioOption] = &[
 
 const OPT_LOADING_STYLE: &[StudioOption] = &[
     StudioOption { value: "beui_loader", label: "BeUI Motion Loader", hint: "Animated motion glyph + shimmer status" },
+    StudioOption { value: "chatcn_thinking_indicator", label: "ChatCN Thinking Indicator", hint: "Minimal ChatCN pulsing shimmer indicator with live elapsed clock" },
     StudioOption { value: "uistacks_thinking_state", label: "UIStacks Thinking State", hint: "Editorial pulsing phase pill with smooth vertical crossfade & live clock" },
     StudioOption { value: "uistacks_typing_indicator", label: "UIStacks Typing Indicator", hint: "Tactile three-dot wave capsule with spring bounce & active status label" },
     StudioOption { value: "uistacks_generation_progress", label: "UIStacks Generation Progress", hint: "Staged rail with breathing dot, shimmer bar, rolling % & elapsed clock" },
@@ -401,6 +413,7 @@ const OPT_DIFF_STYLE: &[StudioOption] = &[
 
 const OPT_SHELL_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_terminal_block", label: "Terminal Block", hint: "ANSI color terminal with exit code & copy (Default)" },
+    StudioOption { value: "chatcn_terminal", label: "ChatCN Terminal", hint: "ChatCN shell frame with ANSI SGR output parser, cwd badge & exit status" },
     StudioOption { value: "aimran_copy_cmd", label: "AIMRAN Copy Command", hint: "Sweep highlight command bar with self-drawing SVG checkmark" },
     StudioOption { value: "aui_code_runner", label: "Code Runner", hint: "Structured command + output runner card" },
     StudioOption { value: "minimal_mono", label: "Minimal Output", hint: "Borderless quiet monospace block" },
@@ -408,6 +421,8 @@ const OPT_SHELL_STYLE: &[StudioOption] = &[
 
 const OPT_CODE_BLOCK_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_code_runner", label: "Code Runner", hint: "Clean code runner surface with language & copy (Default)" },
+    StudioOption { value: "chatcn_code_block", label: "ChatCN Code Block", hint: "ChatCN code frame with language tag, line-number toggle, wrap & copy" },
+    StudioOption { value: "chatcn_snippet", label: "ChatCN Snippet", hint: "Compact ChatCN single-bar snippet card for CLI commands & short code" },
     StudioOption { value: "kobra_code", label: "Kobra Code Block", hint: "Minimal dark/light Kobra code frame with language tag, line gutter & copy" },
     StudioOption { value: "easeui_code", label: "EaseUI Code Block", hint: "Zero-overhead EaseUI figure with syntax tokens & copy button" },
     StudioOption { value: "rareui_code", label: "RareUI Prism Code", hint: "Accent-tinted Prism syntax highlighting with animated copy" },
@@ -418,6 +433,9 @@ const OPT_CODE_BLOCK_STYLE: &[StudioOption] = &[
 
 const OPT_TASK_LIST_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_todo_list", label: "Assistant-UI Todo List", hint: "Structured live-synced SQLite Task DAG checklist (Default)" },
+    StudioOption { value: "chatcn_plan", label: "ChatCN Plan", hint: "Collapsible ChatCN execution plan card with progress rail & phase steps" },
+    StudioOption { value: "chatcn_todo_list", label: "ChatCN Todo List", hint: "Clean ChatCN interactive checklist with live done/active/pending counters" },
+    StudioOption { value: "chatcn_task", label: "ChatCN Task Cards", hint: "Individual ChatCN task cards with status badge, step index & verification note" },
     StudioOption { value: "uistacks_plan_card", label: "UIStacks Plan Card", hint: "Collapsible milestone plan card with progress meter, step badges & status chips" },
     StudioOption { value: "uistacks_checks_list", label: "UIStacks Checks List", hint: "Verification checklist with drawn SVG pass/fail marks & live running spinner" },
     StudioOption { value: "interior_task_steps", label: "Interior TaskSteps", hint: "Zero-shift pre-mounted step list with active shimmer & spring pop checks" },
@@ -428,6 +446,7 @@ const OPT_TASK_LIST_STYLE: &[StudioOption] = &[
 
 const OPT_QUESTION_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_question_flow", label: "Assistant-UI Prompt", hint: "Clean inline option list, recommendation & guided flow (Default)" },
+    StudioOption { value: "chatcn_questionnaire", label: "ChatCN Questionnaire", hint: "Structured ChatCN multi-step questionnaire with crisp option cards & progress" },
     StudioOption { value: "uistacks_clarifying_question", label: "UIStacks Clarifying Question", hint: "Tactile numbered option cards with keyboard selection, custom reply & spring settle" },
     StudioOption { value: "beui_pro_questionnaire", label: "BeUI Pro Questionnaire", hint: "Numbered interactive questionnaire card with 1-9 keycaps & progress meter" },
     StudioOption { value: "kobra_question_card", label: "Kobra Question Card", hint: "Structured Kobra decision card with A/B/C lettered tiles & recommended tag" },
@@ -435,12 +454,14 @@ const OPT_QUESTION_STYLE: &[StudioOption] = &[
 
 const OPT_RESTORE_POINTS_STYLE: &[StudioOption] = &[
     StudioOption { value: "uistacks_restore_points", label: "UIStacks Restore Points", hint: "Timeline checkpoint list with file diff summary, scope selector & one-click Rewind (Default)" },
+    StudioOption { value: "chatcn_checkpoint", label: "ChatCN Checkpoint", hint: "Inline ChatCN checkpoint cards with turn anchor, changed-file pill & instant restore" },
     StudioOption { value: "classic_popover", label: "Classic Checkpoint Popover", hint: "Original compact checkpoint popover menu with expandable diffs" },
     StudioOption { value: "compact_list", label: "Compact Monospace List", hint: "Minimal dense checkpoint rows for fast keyboard scanning" },
 ];
 
 const OPT_ERROR_STATE_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_error_card", label: "Assistant-UI Error Card", hint: "Soft destructive tinted card with icon & pill Retry button (Default)" },
+    StudioOption { value: "chatcn_notice_cards", label: "ChatCN Rate-Limit & Safety Notices", hint: "Auto-dispatches ChatCN RateLimitBanner (429), SafetyNotice (policy) & SystemNotice" },
     StudioOption { value: "easeui_alert", label: "EaseUI Stripe Alert", hint: "High-contrast neutral surface with destructive left stripe & Retry action" },
     StudioOption { value: "beui_alert", label: "BeUI Motion Alert", hint: "Animated spring error alert with structured message & Retry action" },
     StudioOption { value: "compact_bar", label: "Compact Strip", hint: "Single-row low-profile error strip with inline Retry" },
@@ -463,6 +484,7 @@ const OPT_FILE_TREE_STYLE: &[StudioOption] = &[
 
 const OPT_WEB_SEARCH_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_web_search", label: "Assistant-UI Search", hint: "Compact query pill & collapsible source domain list (Default)" },
+    StudioOption { value: "chatcn_web_fetch", label: "ChatCN Tool Web Fetch", hint: "ChatCN structured web-fetch & search card with URL domain chips & snippet preview" },
     StudioOption { value: "uistacks_web_search_progress", label: "UIStacks Web Search Progress", hint: "Staged query -> scanning -> synthesizing rail with stacked domain favicons" },
     StudioOption { value: "rareui_web_search", label: "RareUI Web Search", hint: "Animated globe progress ring, favicon stack & expandable source cards" },
     StudioOption { value: "compact_cards", label: "Compact Source Cards", hint: "Clean 2-column source cards with host domain badges" },
@@ -477,6 +499,7 @@ const OPT_ELEMENT_CHROME: &[StudioOption] = &[
 
 const OPT_TABLE_STYLE: &[StudioOption] = &[
     StudioOption { value: "borderless", label: "Borderless", hint: "Zero borders, airy spacing & hover highlight (Default)" },
+    StudioOption { value: "chatcn_table", label: "ChatCN Table", hint: "ChatCN sortable data table with quick filter, row count & one-click CSV copy" },
     StudioOption { value: "uistacks_streaming_table", label: "UIStacks Streaming Table", hint: "Staggered row reveal table with sticky header, row count & quick filter" },
     StudioOption { value: "minimal", label: "Minimal Hairlines", hint: "Quiet header divider only, no outer box" },
     StudioOption { value: "striped", label: "Soft Striped", hint: "Alternating subtle surface rows, borderless edges" },
@@ -534,6 +557,7 @@ const OPT_SCROLL_INDICATOR: &[StudioOption] = &[
 
 const OPT_INPUT_CARET_STYLE: &[StudioOption] = &[
     StudioOption { value: "skiper106_smooth", label: "Smooth Accent Beam", hint: "Spring-gliding 2px glowing vertical accent caret (Default)" },
+    StudioOption { value: "chatcn_streaming_caret", label: "ChatCN Streaming Caret", hint: "ChatCN crisp pulsing accent caret bar matching live generation streams" },
     StudioOption { value: "glow_beam", label: "Luminous Halo Beam", hint: "Spring-gliding beam with soft radiant accent halo glow" },
     StudioOption { value: "terminal_block", label: "Terminal Solid Block", hint: "Classic retro translucent block cursor spanning the active cell" },
     StudioOption { value: "hollow_block", label: "Hollow Frame Block", hint: "Architectural 1.5px accent outline box cursor" },
@@ -589,6 +613,7 @@ const OPT_ACCORDION_STYLE: &[StudioOption] = &[
 
 const OPT_ALERT_STYLE: &[StudioOption] = &[
     StudioOption { value: "beui_alert", label: "BeUI Animated Alert", hint: "Spring-entering semantic alerts with dismiss" },
+    StudioOption { value: "chatcn_system_notice", label: "ChatCN System Notice", hint: "Clean ChatCN inline system notice bar with icon badge & quick action" },
     StudioOption { value: "easeui_alert", label: "EaseUI Stripe Alert", hint: "Accent-striped EaseUI alert with high-contrast neutral body" },
     StudioOption { value: "compact", label: "Compact Strip", hint: "Quiet single-line status strips" },
 ];
@@ -600,6 +625,7 @@ const OPT_COMMAND_PALETTE_STYLE: &[StudioOption] = &[
 
 const OPT_TOAST_STYLE: &[StudioOption] = &[
     StudioOption { value: "default", label: "Zenko Alert Card", hint: "Clean theme-aware toast card with subtle status indicator (Default)" },
+    StudioOption { value: "chatcn_agent_notification", label: "ChatCN Agent Notification", hint: "Structured ChatCN agent notification with status pill, timestamp & dismiss" },
     StudioOption { value: "uistacks_memory_toast", label: "UIStacks Memory Toast", hint: "Crisp spring pill notification with semantic icon badge & tabular meta" },
     StudioOption { value: "easeui_toast", label: "EaseUI Swipe Stack", hint: "Hover-expanding & swipe-to-dismiss stacked EaseUI toaster" },
     StudioOption { value: "minimal_pill", label: "Minimal Pill", hint: "Compact rounded-full capsule toast with crisp legibility" },
@@ -653,6 +679,7 @@ const OPT_TOKEN_FORMAT: &[StudioOption] = &[
 
 const OPT_SKILL_BADGE_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_memory_chips", label: "Vault & Skill Chips", hint: "Compact monochrome + accent chips for loaded skills & vaults (Default)" },
+    StudioOption { value: "chatcn_memory_chip", label: "ChatCN Memory Chip", hint: "ChatCN self-improvement & memory chip with View/Inspect disclosure pill" },
     StudioOption { value: "pill_glow", label: "Soft Pill", hint: "Accent-tinted pill badge with source icon & name" },
     StudioOption { value: "minimal_outline", label: "Hairline Outline", hint: "Crisp hairline border matching the model badge" },
     StudioOption { value: "segmented_tag", label: "Split Kind Tag", hint: "Two-part `SKILL | name` & `VAULT | topic` tag badge" },
@@ -900,6 +927,11 @@ const OPT_EXECUTION_FLOW_MODE: &[StudioOption] = &[
         hint: "Unified chronological hierarchy: thinking -> tool calls -> agent commentary -> next thinking -> tools",
     },
     StudioOption {
+        value: "chatcn_trace_group",
+        label: "ChatCN Trace Group",
+        hint: "ChatCN Trace & TraceGroup collapsible execution tree with Handoff markers & specialized tool rows",
+    },
+    StudioOption {
         value: "uistacks_agent_thread",
         label: "UIStacks Agent Thread",
         hint: "Threaded vertical rail with round step avatars, collapsible sub-steps & inline duration stamps",
@@ -934,8 +966,39 @@ const OPT_CRON_CARD_STYLE: &[StudioOption] = &[
 
 const OPT_AGENT_ROSTER_STYLE: &[StudioOption] = &[
     StudioOption { value: "uistacks_agent_roster", label: "UIStacks Agent Roster", hint: "Structured agent cards with role badge, live state pulse, model tag & token budget (Default)" },
+    StudioOption { value: "chatcn_subagent", label: "ChatCN Subagent & Handoff", hint: "ChatCN subagent delegation cards with Handoff transition pills & workspace status" },
     StudioOption { value: "compact_cards", label: "Compact Cards", hint: "Tight 2-column subagent summary tiles" },
     StudioOption { value: "minimal_rows", label: "Minimal Rows", hint: "Monospace status rows without outer card frames" },
+];
+
+const OPT_DIVIDER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "classic_line", label: "Classic Hairline (Default)", hint: "Quiet horizontal divider line with centered label" },
+    StudioOption { value: "chatcn_divider", label: "ChatCN Conversation Divider", hint: "Centered pill badge divider with icon & timestamp framing day/compaction boundaries" },
+    StudioOption { value: "dotted_label", label: "Dotted Editorial", hint: "Subtle dotted rule with monospace uppercase separator tag" },
+];
+
+const OPT_MARKDOWN_STYLE: &[StudioOption] = &[
+    StudioOption { value: "default", label: "Zenko Editorial (Default)", hint: "Clean prose spacing with crisp inline code badges" },
+    StudioOption { value: "chatcn_markdown", label: "ChatCN Markdown + Inline Code", hint: "ChatCN structured prose with interactive copy-on-click inline code pills" },
+    StudioOption { value: "compact_docs", label: "Compact Technical Docs", hint: "Tighter line height and dense code-first typography" },
+];
+
+const OPT_NOTICE_BANNER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "chatcn_banners", label: "ChatCN Notices & Banners (Default)", hint: "Dedicated RateLimitBanner (429), SafetyNotice (policy) & SystemNotice cards" },
+    StudioOption { value: "compact_strip", label: "Compact Notice Strip", hint: "Low-profile single-row notice banners above composer and inside chat" },
+    StudioOption { value: "minimal_inline", label: "Minimal Inline Notice", hint: "Quiet borderless status text with inline action link" },
+];
+
+const OPT_SELECTION_TOOLBAR_STYLE: &[StudioOption] = &[
+    StudioOption { value: "chatcn_floating", label: "ChatCN Selection Toolbar (Default)", hint: "Floating action bar on highlighted assistant text: Quote, Explain, Follow-up, Copy" },
+    StudioOption { value: "compact_pill", label: "Compact Pill Bar", hint: "Minimal icon-first floating selection toolbar" },
+    StudioOption { value: "hidden", label: "Disabled", hint: "Hide floating toolbar when highlighting message text" },
+];
+
+const OPT_RICH_BLOCKS_STYLE: &[StudioOption] = &[
+    StudioOption { value: "chatcn_rich", label: "ChatCN Rich Artifacts & GenUI (Default)", hint: "Auto-renders Math, Mermaid, JSON Viewer, ANSI, Commit, Tests, Package, Schema, Deploy & GenUI" },
+    StudioOption { value: "compact_cards", label: "Compact Cards", hint: "Condensed monochrome cards for structured blocks & tool artifacts" },
+    StudioOption { value: "raw_code", label: "Plain Code Blocks", hint: "Render structured blocks as standard fenced code blocks" },
 ];
 
 const OPT_MODEL_FALLBACK_STYLE: &[StudioOption] = &[
@@ -1981,7 +2044,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 controls: &[StudioControl {
                     path: "components.chat_page.restore_points_style",
                     label: "Restore Points Style",
-                    description: "Choose UIStacks Restore Points timeline, Classic Popover, or Compact Monospace List.",
+                    description: "Choose UIStacks Restore Points timeline, ChatCN Checkpoint, Classic Popover, or Compact Monospace List.",
                     kind: ControlKind::Cards,
                     options: OPT_RESTORE_POINTS_STYLE,
                     min: None,
@@ -1989,6 +2052,79 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     step: None,
                     unit: "",
                 }],
+            },
+            StudioSubComponent {
+                id: "notices_banners",
+                group: "Responses & Elements",
+                label: "Notices & Banners",
+                description: "ChatCN Rate-Limit Banner (429), Safety Notice (guardrails), System Notice, and Conversation Dividers.",
+                preview: "notices_banners",
+                controls: &[
+                    StudioControl {
+                        path: "components.chat_page.notice_banner_style",
+                        label: "Rate-Limit, Safety & System Notices",
+                        description: "Visual style for API rate-limit banners, policy safety notices, and inline system notices.",
+                        kind: ControlKind::Cards,
+                        options: OPT_NOTICE_BANNER_STYLE,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.chat_page.divider_style",
+                        label: "Conversation Divider",
+                        description: "How day boundaries, compaction checkpoints, and section dividers separate chat turns.",
+                        kind: ControlKind::Cards,
+                        options: OPT_DIVIDER_STYLE,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                ],
+            },
+            StudioSubComponent {
+                id: "rich_blocks",
+                group: "Responses & Elements",
+                label: "Rich Artifacts & GenUI",
+                description: "ChatCN Math, Mermaid, JSON Viewer, ANSI Output, Commit Card, Test Results, Package Info, Schema Display, Deploy Status, Document Viewer, GenUI & Selection Toolbar.",
+                preview: "rich_blocks",
+                controls: &[
+                    StudioControl {
+                        path: "components.chat_page.rich_blocks_style",
+                        label: "Rich Artifacts & GenUI Renderer",
+                        description: "Render structured developer artifacts, diagrams, math, JSON trees, and chatcn-genui cards inline.",
+                        kind: ControlKind::Cards,
+                        options: OPT_RICH_BLOCKS_STYLE,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.chat_page.markdown_style",
+                        label: "Markdown & Inline Code Style",
+                        description: "Controls markdown prose rhythm and click-to-copy ChatCN inline code chips.",
+                        kind: ControlKind::Cards,
+                        options: OPT_MARKDOWN_STYLE,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    StudioControl {
+                        path: "components.chat_page.selection_toolbar_style",
+                        label: "Text Selection Toolbar",
+                        description: "Floating action toolbar (Quote, Explain, Follow-up, Copy) when highlighting assistant replies.",
+                        kind: ControlKind::Cards,
+                        options: OPT_SELECTION_TOOLBAR_STYLE,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                ],
             },
         ],
     },

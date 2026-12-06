@@ -1,5 +1,6 @@
-import { memo, useMemo } from 'react'
-import { FolderKanban } from 'lucide-react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { FolderKanban, FolderPlus, MessageSquare, Search } from 'lucide-react'
 import { motion, AnimatePresence } from 'motion/react'
 import { EASE_DRAWER, SPRING_PRESS } from '@/lib/ease'
 import type {
@@ -17,7 +18,11 @@ import { SidebarNav, type SidebarSection } from '@/components/motion-brew/sideba
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ResponsiveSidebar } from '@/components/ui/responsive-sidebar'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
-import { SidebarChatExplorer, type ChatActionHandlers } from './SidebarChatExplorer'
+import {
+  ProjectIconGlyph,
+  SidebarChatExplorer,
+  type ChatActionHandlers,
+} from './SidebarChatExplorer'
 
 const FRAME_WIDTH: Record<ComponentSlots['left_menubar']['frame_style'], number> = {
   flush_border: 258,
@@ -59,29 +64,268 @@ const COLLAPSED_RAIL_FRAME: Record<ComponentSlots['left_menubar']['frame_style']
 }
 
 /**
+ * Reusable collapsed-rail quick navigation icons (Search, Projects popover, Chats)
+ * rendered inside CollapsedSidebarRail, SidebarNav (when folded), and ResponsiveSidebar (when collapsed).
+ */
+function CollapsedRailNavItems({
+  chatCount,
+  projects,
+  projectChatCounts,
+  activeView,
+  showSearch = true,
+  showProjects = true,
+  inlinePreview = false,
+  onExpandToSearch,
+  onExpandToProject,
+  onExpandToNewProject,
+  onExpandToChats,
+}: {
+  chatCount: number
+  projects: readonly ChatProject[]
+  projectChatCounts: Readonly<Record<string, number>>
+  activeView: ActiveView
+  showSearch?: boolean
+  showProjects?: boolean
+  inlinePreview?: boolean
+  onExpandToSearch: () => void
+  onExpandToProject: (projectId: string) => void
+  onExpandToNewProject: () => void
+  onExpandToChats: () => void
+}) {
+  const [projectsAnchor, setProjectsAnchor] = useState<{ x: number; y: number } | null>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (!projectsAnchor) return
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (popoverRef.current?.contains(target) || triggerRef.current?.contains(target)) return
+      setProjectsAnchor(null)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setProjectsAnchor(null)
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [projectsAnchor])
+
+  return (
+    <div className="flex flex-col items-center gap-1.5" data-collapsed-rail-actions="">
+      <div aria-hidden="true" className="my-1.5 h-px w-5 bg-[var(--border)]/85" />
+
+      {showSearch && (
+        <ZenkoTooltip label="Search chats" side="right" disabled={inlinePreview}>
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.92 }}
+            transition={SPRING_PRESS}
+            onClick={() => {
+              setProjectsAnchor(null)
+              onExpandToSearch()
+            }}
+            aria-label="Search chats"
+            data-collapsed-rail-search=""
+            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-[13px] text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+          >
+            <Search size={16.5} strokeWidth={1.85} />
+          </motion.button>
+        </ZenkoTooltip>
+      )}
+
+      {showProjects && (
+        <ZenkoTooltip
+          label={projects.length > 0 ? `Projects (${projects.length})` : 'Projects · create folder'}
+          side="right"
+          disabled={inlinePreview || Boolean(projectsAnchor)}
+        >
+          <motion.button
+            ref={triggerRef}
+            type="button"
+            whileTap={{ scale: 0.92 }}
+            transition={SPRING_PRESS}
+            onClick={(e) => {
+              if (inlinePreview) return
+              if (projectsAnchor) {
+                setProjectsAnchor(null)
+                return
+              }
+              const rect = e.currentTarget.getBoundingClientRect()
+              setProjectsAnchor({
+                x: rect.right + 10,
+                y: Math.min(window.innerHeight - 240, Math.max(12, rect.top - 4)),
+              })
+            }}
+            aria-label={`Projects (${projects.length})`}
+            aria-expanded={Boolean(projectsAnchor)}
+            data-collapsed-rail-projects=""
+            className={cn(
+              'relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-[13px] transition-colors',
+              projectsAnchor
+                ? 'bg-[var(--card)] text-[var(--accent)] shadow-[inset_0_0_0_1px_var(--border)]'
+                : 'text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]',
+            )}
+          >
+            <FolderKanban size={16.5} strokeWidth={1.85} />
+            {projects.length > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ring-[var(--surface)]"
+                style={{ backgroundColor: 'var(--accent)' }}
+              />
+            )}
+          </motion.button>
+        </ZenkoTooltip>
+      )}
+
+      <ZenkoTooltip
+        label={chatCount > 0 ? `Chats (${chatCount}) · click to expand` : 'Chats · click to expand'}
+        side="right"
+        disabled={inlinePreview}
+      >
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.92 }}
+          transition={SPRING_PRESS}
+          onClick={() => {
+            setProjectsAnchor(null)
+            onExpandToChats()
+          }}
+          aria-label={`Open chats (${chatCount})`}
+          data-collapsed-rail-chats=""
+          className={cn(
+            'relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-[13px] transition-colors',
+            activeView === 'chat'
+              ? 'bg-[var(--card)] text-[var(--accent)] shadow-[inset_0_0_0_1px_var(--border)]'
+              : 'text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]',
+          )}
+        >
+          <MessageSquare size={16.5} strokeWidth={1.85} />
+          {chatCount > 0 && (
+            <span
+              aria-hidden="true"
+              className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--surface)]"
+              style={{ backgroundColor: 'var(--accent)' }}
+            />
+          )}
+        </motion.button>
+      </ZenkoTooltip>
+
+      {projectsAnchor &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            role="menu"
+            data-collapsed-projects-popover=""
+            style={{ top: projectsAnchor.y, left: projectsAnchor.x }}
+            className="fixed z-50 w-[224px] rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-1.5 text-[12.5px] text-[var(--fg)] shadow-[0_18px_46px_rgba(0,0,0,0.52)]"
+          >
+            <div className="flex items-center justify-between px-2.5 py-1.5">
+              <span className="font-mono text-[10px] font-medium uppercase tracking-[0.09em] text-[var(--muted)]">
+                Projects
+              </span>
+              <span className="font-mono text-[10px] tabular-nums text-[var(--muted)]">
+                {projects.length}
+              </span>
+            </div>
+
+            {projects.length === 0 ? (
+              <div className="px-2.5 py-2 text-[12px] text-[var(--muted)]">
+                Group related chats into project folders.
+              </div>
+            ) : (
+              <div className="flex max-h-[210px] flex-col gap-0.5 overflow-y-auto">
+                {projects.map((p) => {
+                  const count = projectChatCounts[p.id] || 0
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProjectsAnchor(null)
+                        onExpandToProject(p.id)
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--card)]"
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-2">
+                        <ProjectIconGlyph
+                          icon={p.icon}
+                          size={13}
+                          className="shrink-0 text-[var(--muted)]"
+                        />
+                        <span className="truncate font-medium">{p.name}</span>
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--muted)]">
+                        {count}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            <div className="my-1 h-px bg-[var(--border)]/75" />
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setProjectsAnchor(null)
+                onExpandToNewProject()
+              }}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] px-2.5 py-1.5 text-left font-medium text-[var(--accent)] transition-colors hover:bg-[var(--card)]"
+            >
+              <FolderPlus size={13} />
+              <span>New project</span>
+            </button>
+          </div>,
+          document.body,
+        )}
+    </div>
+  )
+}
+
+/**
  * Collapsed vertical icon rail rendered across ALL left menubar frame styles
  * whenever the sidebar is hidden/collapsed.
  */
 function CollapsedSidebarRail({
   frameStyle,
   chatCount,
+  projects,
+  projectChatCounts,
   activeView,
   ui,
   onToggle,
   onNewChat,
+  onExpandToSearch,
+  onExpandToProject,
+  onExpandToNewProject,
   onOpenSettings,
   onClearActiveChat,
 }: {
   frameStyle: ComponentSlots['left_menubar']['frame_style']
   chatCount: number
+  projects: readonly ChatProject[]
+  projectChatCounts: Readonly<Record<string, number>>
   activeView: ActiveView
   ui: UiCustomization
   onToggle: () => void
   onNewChat: () => void
+  onExpandToSearch: () => void
+  onExpandToProject: (projectId: string) => void
+  onExpandToNewProject: () => void
   onOpenSettings: () => void
   onClearActiveChat: () => void
 }) {
   const railFrame = COLLAPSED_RAIL_FRAME[frameStyle] || COLLAPSED_RAIL_FRAME.motion_brew_nav
+  const slot = ui.components.left_menubar
   return (
     <motion.aside
       key="collapsed-rail"
@@ -134,35 +378,18 @@ function CollapsedSidebarRail({
         </motion.button>
       </ZenkoTooltip>
 
-      <div aria-hidden="true" className="my-3 h-px w-5 bg-[var(--border)]/85" />
-
-      <ZenkoTooltip
-        label={chatCount > 0 ? `Chats (${chatCount}) · click to expand` : 'Chats · click to expand'}
-        side="right"
-      >
-        <motion.button
-          type="button"
-          whileTap={{ scale: 0.92 }}
-          transition={SPRING_PRESS}
-          onClick={onToggle}
-          aria-label={`Open chats (${chatCount})`}
-          className={cn(
-            'relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-[13px] transition-colors',
-            activeView === 'chat'
-              ? 'bg-[var(--card)] text-[var(--accent)] shadow-[inset_0_0_0_1px_var(--border)]'
-              : 'text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]',
-          )}
-        >
-          <FolderKanban size={17} strokeWidth={1.85} />
-          {chatCount > 0 && (
-            <span
-              aria-hidden="true"
-              className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--surface)]"
-              style={{ backgroundColor: 'var(--accent)' }}
-            />
-          )}
-        </motion.button>
-      </ZenkoTooltip>
+      <CollapsedRailNavItems
+        chatCount={chatCount}
+        projects={projects}
+        projectChatCounts={projectChatCounts}
+        activeView={activeView}
+        showSearch={slot.show_search !== false}
+        showProjects={slot.show_projects !== false}
+        onExpandToSearch={onExpandToSearch}
+        onExpandToProject={onExpandToProject}
+        onExpandToNewProject={onExpandToNewProject}
+        onExpandToChats={onToggle}
+      />
 
       <div className="mt-auto flex w-full flex-col items-center gap-2 border-t border-[var(--border)]/80 pt-3">
         <ZenkoTooltip label="Settings" side="right">
@@ -216,10 +443,7 @@ export const Sidebar = memo(function Sidebar({
   onDeleteSession,
   onPinChat,
   onRenameChat,
-  onShareChat,
-  onLockChat,
   onMoveChatToProject,
-  onArchiveChat,
   onCreateProject,
   onUpdateProject,
   onDeleteProject,
@@ -241,10 +465,7 @@ export const Sidebar = memo(function Sidebar({
   onDeleteSession: (id: string) => void
   onPinChat?: (id: string, pinned: boolean) => void
   onRenameChat?: (id: string, title: string) => void
-  onShareChat?: (id: string, title: string) => void
-  onLockChat?: (id: string, locked: boolean) => void
   onMoveChatToProject?: (id: string, projectId: string | null) => void
-  onArchiveChat?: (id: string, archived: boolean) => void
   onCreateProject?: (name: string, icon: string) => Promise<ChatProject | null> | void
   onUpdateProject?: (id: string, patch: { name?: string; icon?: string }) => void
   onDeleteProject?: (id: string) => void
@@ -255,6 +476,13 @@ export const Sidebar = memo(function Sidebar({
   const frameWidth = FRAME_WIDTH[slot.frame_style] || 258
   const frameClass = FRAME_CLASS[slot.frame_style] || FRAME_CLASS.flush_border
   const newChatClass = NEW_CHAT_CLASS[slot.new_session_style] || NEW_CHAT_CLASS.vermilion_soft
+
+  const [focusSearchNonce, setFocusSearchNonce] = useState(0)
+  const [expandProjectRequest, setExpandProjectRequest] = useState<{
+    id: string
+    nonce: number
+  } | null>(null)
+  const [startCreateProjectNonce, setStartCreateProjectNonce] = useState(0)
 
   const childCounts = useMemo(() => {
     const counts: Record<string, number> = {}
@@ -268,16 +496,21 @@ export const Sidebar = memo(function Sidebar({
 
   const rootSessions = useMemo(() => sessions.filter((s) => !s.parent_session_id), [sessions])
 
+  const projectChatCounts = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const s of rootSessions) {
+      if (s.project_id) counts[s.project_id] = (counts[s.project_id] || 0) + 1
+    }
+    return counts
+  }, [rootSessions])
+
   const chatHandlers = useMemo<ChatActionHandlers>(
     () => ({
       onSelectChat: onSelectSession,
       onNewChatInProject,
       onPinChat,
       onRenameChat,
-      onShareChat,
-      onLockChat,
       onMoveChatToProject,
-      onArchiveChat,
       onDeleteChat: onDeleteSession,
       onCreateProject,
       onUpdateProject,
@@ -288,15 +521,37 @@ export const Sidebar = memo(function Sidebar({
       onNewChatInProject,
       onPinChat,
       onRenameChat,
-      onShareChat,
-      onLockChat,
       onMoveChatToProject,
-      onArchiveChat,
       onDeleteSession,
       onCreateProject,
       onUpdateProject,
       onDeleteProject,
     ],
+  )
+
+  const renderCollapsedItems = (expandFn: () => void) => (
+    <CollapsedRailNavItems
+      chatCount={rootSessions.length}
+      projects={projects}
+      projectChatCounts={projectChatCounts}
+      activeView={activeView}
+      showSearch={slot.show_search !== false}
+      showProjects={slot.show_projects !== false}
+      inlinePreview={inlinePreview}
+      onExpandToSearch={() => {
+        expandFn()
+        setFocusSearchNonce((n) => n + 1)
+      }}
+      onExpandToProject={(projectId) => {
+        expandFn()
+        setExpandProjectRequest({ id: projectId, nonce: Date.now() })
+      }}
+      onExpandToNewProject={() => {
+        expandFn()
+        setStartCreateProjectNonce((n) => n + 1)
+      }}
+      onExpandToChats={expandFn}
+    />
   )
 
   const explorerNode = (
@@ -310,6 +565,9 @@ export const Sidebar = memo(function Sidebar({
       showSearch={slot.show_search !== false}
       showProjects={slot.show_projects !== false}
       inlinePreview={inlinePreview}
+      focusSearchNonce={focusSearchNonce}
+      expandProjectRequest={expandProjectRequest}
+      startCreateProjectNonce={startCreateProjectNonce}
       childCounts={childCounts}
       handlers={chatHandlers}
     />
@@ -366,6 +624,7 @@ export const Sidebar = memo(function Sidebar({
         onSelectItem={onSelectSession}
         onDeleteItem={!inlinePreview ? onDeleteSession : undefined}
         customBody={() => explorerNode}
+        collapsedBody={(expand) => renderCollapsedItems(expand)}
         headerAction={(isCollapsed) =>
           isCollapsed ? (
             <ZenkoTooltip label="New Chat" side="right" disabled={inlinePreview}>
@@ -475,10 +734,24 @@ export const Sidebar = memo(function Sidebar({
           <CollapsedSidebarRail
             frameStyle={slot.frame_style}
             chatCount={rootSessions.length}
+            projects={projects}
+            projectChatCounts={projectChatCounts}
             activeView={activeView}
             ui={ui}
             onToggle={onToggle}
             onNewChat={onNewSession}
+            onExpandToSearch={() => {
+              onToggle()
+              setFocusSearchNonce((n) => n + 1)
+            }}
+            onExpandToProject={(projectId) => {
+              onToggle()
+              setExpandProjectRequest({ id: projectId, nonce: Date.now() })
+            }}
+            onExpandToNewProject={() => {
+              onToggle()
+              setStartCreateProjectNonce((n) => n + 1)
+            }}
             onOpenSettings={onOpenSettings}
             onClearActiveChat={onClearActiveSession}
           />
@@ -504,6 +777,7 @@ export const Sidebar = memo(function Sidebar({
           onSelectSession(id)
         }}
         customBody={() => explorerNode}
+        collapsedBody={(expand) => renderCollapsedItems(expand)}
         headerAction={(isCollapsed) =>
           isCollapsed ? (
             <ZenkoTooltip label="New Chat" side="right" disabled={inlinePreview}>
@@ -613,10 +887,24 @@ export const Sidebar = memo(function Sidebar({
           <CollapsedSidebarRail
             frameStyle={slot.frame_style}
             chatCount={rootSessions.length}
+            projects={projects}
+            projectChatCounts={projectChatCounts}
             activeView={activeView}
             ui={ui}
             onToggle={onToggle}
             onNewChat={onNewSession}
+            onExpandToSearch={() => {
+              onToggle()
+              setFocusSearchNonce((n) => n + 1)
+            }}
+            onExpandToProject={(projectId) => {
+              onToggle()
+              setExpandProjectRequest({ id: projectId, nonce: Date.now() })
+            }}
+            onExpandToNewProject={() => {
+              onToggle()
+              setStartCreateProjectNonce((n) => n + 1)
+            }}
             onOpenSettings={onOpenSettings}
             onClearActiveChat={onClearActiveSession}
           />
@@ -727,10 +1015,24 @@ export const Sidebar = memo(function Sidebar({
         <CollapsedSidebarRail
           frameStyle={slot.frame_style}
           chatCount={rootSessions.length}
+          projects={projects}
+          projectChatCounts={projectChatCounts}
           activeView={activeView}
           ui={ui}
           onToggle={onToggle}
           onNewChat={onNewSession}
+          onExpandToSearch={() => {
+            onToggle()
+            setFocusSearchNonce((n) => n + 1)
+          }}
+          onExpandToProject={(projectId) => {
+            onToggle()
+            setExpandProjectRequest({ id: projectId, nonce: Date.now() })
+          }}
+          onExpandToNewProject={() => {
+            onToggle()
+            setStartCreateProjectNonce((n) => n + 1)
+          }}
           onOpenSettings={onOpenSettings}
           onClearActiveChat={onClearActiveSession}
         />

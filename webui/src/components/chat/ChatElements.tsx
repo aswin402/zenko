@@ -88,6 +88,25 @@ import {
   UiStacksWebSearchProgress,
 } from '@/components/uistacks'
 import {
+  ChatCnCodeBlock,
+  ChatCnGenUi,
+  ChatCnJsonViewer,
+  ChatCnMath,
+  ChatCnMemoryChip,
+  ChatCnMermaid,
+  ChatCnRateLimitBanner,
+  ChatCnRunStatus,
+  ChatCnSafetyNotice,
+  ChatCnSnippet,
+  ChatCnSourceDocument,
+  ChatCnSystemNotice,
+  ChatCnTable,
+  ChatCnTerminal,
+  ChatCnThinkingIndicator,
+  ChatCnToolCall,
+  ChatCnToolWebFetch,
+} from '@/components/chatcn'
+import {
   TransitionsMatrixLoader,
   TransitionsThinkingStates,
 } from '@/components/transitions/TransitionsPack'
@@ -222,6 +241,16 @@ export function LoadingStatusBar({
     const id = window.setInterval(() => setTick((t) => t + 1), 110)
     return () => window.clearInterval(id)
   }, [active, genVariant])
+
+  if (loadingStyle === 'chatcn_thinking_indicator') {
+    return (
+      <ChatCnThinkingIndicator
+        label={label}
+        elapsedLabel={elapsedLabel}
+        active={active}
+      />
+    )
+  }
 
   if (loadingStyle === 'uistacks_thinking_state') {
     return (
@@ -562,6 +591,59 @@ export function ActivityDisplay({
   }
 
   const ACTIVITY_RENDERERS: Partial<Record<typeof style, () => ReactNode>> = {
+    chatcn_tool_call: () =>
+      tools.length === 0
+        ? null
+        : wrapActivityBox(
+            <div className="flex flex-col gap-1.5">
+              {tools.map((tool) => (
+                <ChatCnToolCall
+                  key={tool.id}
+                  tool={{
+                    id: tool.id,
+                    name: tool.name,
+                    args_preview: tool.args_preview,
+                    status: tool.status,
+                    duration_ms: tool.duration_ms,
+                    content: tool.diff || tool.content,
+                  }}
+                />
+              ))}
+            </div>,
+          ),
+    chatcn_run_status: () => {
+      const doneTools = tools.filter((t) => t.status !== 'running').length
+      const hasError = tools.some((t) => t.status === 'error')
+      return (
+        <div className="flex flex-col gap-2">
+          <ChatCnRunStatus
+            status={status === 'working' ? 'running' : hasError ? 'error' : 'completed'}
+            label={statusLabel}
+            completedSteps={doneTools}
+            totalSteps={tools.length}
+            durationLabel={durationLabel}
+          />
+          {tools.length > 0 &&
+            wrapActivityBox(
+              <div className="flex flex-col gap-1.5">
+                {tools.map((tool) => (
+                  <ChatCnToolCall
+                    key={tool.id}
+                    tool={{
+                      id: tool.id,
+                      name: tool.name,
+                      args_preview: tool.args_preview,
+                      status: tool.status,
+                      duration_ms: tool.duration_ms,
+                      content: tool.diff || tool.content,
+                    }}
+                  />
+                ))}
+              </div>,
+            )}
+        </div>
+      )
+    },
     kokonut_tool_calls: () =>
       tools.length === 0
         ? null
@@ -931,6 +1013,18 @@ export function SmartToolElement({
       }
       case 'shell': {
         const sh = parseShellOrCodeTool(tool.name, tool.args_preview, tool.content, false)
+        if (shellStyle === 'chatcn_terminal') {
+          const combined = [...sh.stdoutLines, ...sh.stderrLines].join('\n')
+          return (
+            <ChatCnTerminal
+              command={sh.command}
+              cwd={sh.cwd}
+              output={combined}
+              exitCode={tool.status === 'error' ? 1 : 0}
+              durationLabel={tool.duration_ms ? `${tool.duration_ms}ms` : undefined}
+            />
+          )
+        }
         if (shellStyle === 'aimran_copy_cmd') {
           return (
             <div className="flex flex-col gap-2">
@@ -1118,7 +1212,7 @@ function formatBadgeActionCue(badge: ZenkoVaultBadge): string {
 }
 
 const SKILL_PILL_CLASS: Record<
-  Exclude<SkillBadgeStyle, 'hidden' | 'aui_memory_chips' | 'segmented_tag'>,
+  Exclude<SkillBadgeStyle, 'hidden' | 'aui_memory_chips' | 'chatcn_memory_chip' | 'segmented_tag'>,
   string
 > = {
   pill_glow:
@@ -1192,6 +1286,23 @@ export function SkillAndMemoryBadges({
     overflowCount > 0
       ? hiddenBadges.map((b) => `${b.prefix}: ${b.label}`).join(' · ')
       : ''
+
+  if (style === 'chatcn_memory_chip') {
+    return (
+      <div className={cn(inline ? 'inline-flex flex-wrap items-center' : 'mb-2')}>
+        <ChatCnMemoryChip
+          compact={inline}
+          entries={resolved.map((b) => ({
+            id: b.id,
+            label: b.label,
+            kind: b.kind,
+            detail: formatBadgeTooltip(b),
+          }))}
+          onInspect={onToggleSteps ? () => onToggleSteps() : undefined}
+        />
+      </div>
+    )
+  }
 
   if (style === 'aui_memory_chips') {
     const visibleChips: MemoryChip[] = visible.map((b, idx) => {
@@ -1360,6 +1471,20 @@ export function CitationsDisplay({
   style?: CitationsStyle
 }) {
   if (citations.length === 0) return null
+
+  if (style === 'chatcn_source_document') {
+    return (
+      <ChatCnSourceDocument
+        sources={citations.map((c) => ({
+          id: c.id,
+          title: typeof c.title === 'string' ? c.title : c.url || c.id,
+          url: c.url,
+          domain: typeof c.domain === 'string' ? c.domain : undefined,
+          excerpt: typeof (c as { excerpt?: unknown }).excerpt === 'string' ? (c as { excerpt?: string }).excerpt : undefined,
+        }))}
+      />
+    )
+  }
 
   if (style === 'uistacks_citation_row') {
     return (
@@ -1693,19 +1818,84 @@ export function ApprovalElement({
   )
 }
 
-/** 7. Markdown Code Block Element (CodeRunner default | EaseUI CodeBlock | RareUI CodeBlock | Borderless Minimal | Classic Bordered) */
+/** 7. Markdown Code Block Element (CodeRunner | ChatCN Rich Artifacts/GenUI/Code/Snippet | Kobra | EaseUI | RareUI | Minimal | Bordered) */
+const GENUI_FENCE_TYPE_MAP: Readonly<Record<string, string>> = {
+  'chatcn-genui': '',
+  genui: '',
+  commit: 'commit',
+  'commit-card': 'commit',
+  'test-results': 'test_results',
+  'package-info': 'package',
+  'schema-display': 'schema',
+  schema: 'schema',
+  'deploy-status': 'deploy',
+  deploy: 'deploy',
+  'document-viewer': 'document',
+}
+
 export function MarkdownCodeBlock({
   children,
   className,
   style = 'aui_code_runner',
+  richBlocksStyle = 'chatcn_rich',
 }: {
   children: ReactNode
   className?: string
   style?: CodeBlockStyle
+  richBlocksStyle?: NonNullable<ComponentSlots['chat_page']['rich_blocks_style']>
 }) {
   const [copied, setCopied] = useState(false)
   const raw = String(children).endsWith('\n') ? String(children).slice(0, -1) : String(children)
   const lang = className?.startsWith('language-') ? className.slice('language-'.length) : 'code'
+  const langLower = lang.toLowerCase()
+
+  if (richBlocksStyle !== 'raw_code') {
+    if (langLower === 'math' || langLower === 'latex' || langLower === 'tex') {
+      return <ChatCnMath expression={raw} />
+    }
+    if (langLower === 'mermaid') {
+      return <ChatCnMermaid code={raw} />
+    }
+    if (langLower === 'ansi' || langLower === 'terminal' || langLower === 'console') {
+      return <ChatCnTerminal output={raw} />
+    }
+    if (langLower in GENUI_FENCE_TYPE_MAP) {
+      try {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const inferred = GENUI_FENCE_TYPE_MAP[langLower]
+          const spec = inferred && !parsed.type ? { type: inferred, ...parsed } : parsed
+          return <ChatCnGenUi spec={spec} />
+        }
+      } catch {
+        // Fallback to standard code block while streaming incomplete JSON
+      }
+    }
+    if (richBlocksStyle === 'chatcn_rich' && langLower === 'json' && raw.length <= 8000) {
+      try {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object') {
+          return <ChatCnJsonViewer data={parsed} title="JSON" />
+        }
+      } catch {
+        // Fallback to code block for partial JSON while streaming
+      }
+    }
+  }
+
+  if (style === 'chatcn_code_block') {
+    return <ChatCnCodeBlock code={raw} language={lang === 'code' ? 'text' : lang} />
+  }
+
+  if (style === 'chatcn_snippet') {
+    const firstLine = raw.split('\n').find((l) => l.trim().length > 0) || raw
+    return (
+      <ChatCnSnippet
+        command={firstLine}
+        label={lang === 'bash' || lang === 'sh' || lang === 'shell' ? undefined : lang}
+      />
+    )
+  }
 
   if (style === 'aimran_copy_cmd') {
     const firstLine = raw.split('\n').find((l) => l.trim().length > 0) || raw
@@ -1815,6 +2005,15 @@ export function MarkdownDataTable({
       </div>
     )
   }
+  if (tableStyle === 'chatcn_table') {
+    return (
+      <ChatCnTable
+        headers={extracted.columns.map((c) => c.label)}
+        rows={extracted.rows.map((r) => extracted.columns.map((c) => String(r[c.key] ?? '')))}
+      />
+    )
+  }
+
   if (tableStyle === 'uistacks_streaming_table') {
     return (
       <UiStacksStreamingTable
@@ -1865,6 +2064,31 @@ export function ErrorStateDisplay({
     aui_error_card: () => (
       <ErrorState title={title} detail={detail} retrying={retrying} onRetry={onRetry} />
     ),
+    chatcn_notice_cards: () => {
+      const hay = `${title} ${detail}`.toLowerCase()
+      if (hay.includes('429') || hay.includes('rate limit') || hay.includes('quota') || hay.includes('too many requests')) {
+        return <ChatCnRateLimitBanner title={title} detail={detail} onRetry={onRetry} />
+      }
+      if (hay.includes('policy') || hay.includes('safety') || hay.includes('guard') || hay.includes('blocked') || hay.includes('denied')) {
+        return (
+          <ChatCnSafetyNotice
+            title={title}
+            description={detail}
+            actionLabel={retrying ? 'Retrying…' : 'Retry'}
+            onAction={onRetry}
+          />
+        )
+      }
+      return (
+        <ChatCnSystemNotice
+          title={title}
+          message={detail}
+          tone="warning"
+          actionLabel={retrying ? 'Retrying…' : 'Retry'}
+          onAction={onRetry}
+        />
+      )
+    },
     easeui_alert: () => (
       <EaseAlert variant="destructive">
         <div className="flex flex-1 flex-wrap items-center justify-between gap-2.5">
@@ -2217,6 +2441,18 @@ export function WebSearchDisplay({
         visibleResults={results.length}
         searching={searching}
         cycle={cycle}
+      />
+    ),
+    chatcn_web_fetch: () => (
+      <ChatCnToolWebFetch
+        defaultOpen
+        tool={{
+          id: idPrefix,
+          name: 'web_fetch',
+          args_preview: JSON.stringify({ query }),
+          status: searching ? 'running' : 'ok',
+          content: results.map((r) => `• ${r.title} (${r.domain})\n  ${r.url || ''}`).join('\n'),
+        }}
       />
     ),
     uistacks_web_search_progress: () => (

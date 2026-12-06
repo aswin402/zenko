@@ -119,6 +119,37 @@ import { FALLBACK_THINKING_LEVELS } from '@/components/chat/ThinkingControl'
 import { ZenkoTooltip, ZenkoTooltipBadge } from '@/components/ui/Tooltip'
 import { DashboardMiniPreview } from '@/components/views/DashboardView'
 import {
+  ChatCnAgentNotification,
+  ChatCnAnsiOutput,
+  ChatCnCheckpoint,
+  ChatCnCommitCard,
+  ChatCnConversationDivider,
+  ChatCnDeployStatus,
+  ChatCnDocumentViewer,
+  ChatCnGenUi,
+  ChatCnHandoff,
+  ChatCnInlineCode,
+  ChatCnJsonViewer,
+  ChatCnMath,
+  ChatCnMermaid,
+  ChatCnMessage,
+  ChatCnPackageInfo,
+  ChatCnPlan,
+  ChatCnQuestionnaire,
+  ChatCnRateLimitBanner,
+  ChatCnReasoning,
+  ChatCnSafetyNotice,
+  ChatCnSchemaDisplay,
+  ChatCnSelectionToolbar,
+  ChatCnStreamingText,
+  ChatCnSubagent,
+  ChatCnSystemNotice,
+  ChatCnTable,
+  ChatCnTask,
+  ChatCnTestResults,
+  ChatCnTodoList,
+} from '@/components/chatcn'
+import {
   UiStacksAgentBuilder,
   UiStacksAgentRoster,
   UiStacksChatModeToggle,
@@ -368,6 +399,13 @@ function renderUserBubblePreview(
   text: string,
   extraClass?: string,
 ): ReactNode {
+  if (style === 'chatcn_message') {
+    return (
+      <ChatCnMessage role="user" authorLabel="You" timestamp="16:04" className={extraClass}>
+        {text}
+      </ChatCnMessage>
+    )
+  }
   if (style === 'easeui_bubble') {
     return (
       <EaseMessageBubble align="end" tone="neutral" className={extraClass}>
@@ -400,6 +438,8 @@ const TOAST_STYLE_PREVIEW_CLASS: Record<
 > = {
   default:
     'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-lg',
+  chatcn_agent_notification:
+    'rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-3 shadow-lg',
   uistacks_memory_toast:
     'rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-1.5 shadow-lg',
   easeui_toast:
@@ -451,7 +491,15 @@ function ToastPreview({ ctx }: { ctx: StudioPreviewContext }) {
 
       {/* Static live-style toast sample */}
       <div className="flex justify-center">
-        {toastStyle === 'uistacks_memory_toast' ? (
+        {toastStyle === 'chatcn_agent_notification' ? (
+          <ChatCnAgentNotification
+            title="Self-improvement skill synced cleanly"
+            description="Saved workspace build verification pattern to skills/"
+            tone="success"
+            agentName="Zenko"
+            timestamp="now"
+          />
+        ) : toastStyle === 'uistacks_memory_toast' ? (
           <UiStacksMemoryToast
             message="Remembered workspace build preference"
             meta="MEMORY.md · synced"
@@ -583,7 +631,11 @@ function StreamingPreview({ ui }: { ui: UiCustomization }) {
         </button>
       </div>
       <div key={replayCount} className="rounded-xl border border-[var(--border)]/70 bg-[var(--surface)]/55 p-4">
-        {style === 'interior_stream' ? (
+        {style === 'chatcn_streaming_text' ? (
+          <ChatCnStreamingText streaming={true}>
+            <MarkdownProse text={sample} markdownStyle={ui.components.chat_page.markdown_style} />
+          </ChatCnStreamingText>
+        ) : style === 'interior_stream' ? (
           <InteriorStreamingText
             text="Runtime Health — Daemon is healthy at 28.4 MB VmRSS with SQLite WAL mode and zero warnings across all 8 native Rust crates."
             tokensPerSecond={24}
@@ -1017,7 +1069,15 @@ function OverlaysPreview({
         ))}
 
       {showAlerts &&
-        (ui.surface.alert_style === 'easeui_alert' ? (
+        (ui.surface.alert_style === 'chatcn_system_notice' ? (
+          <ChatCnSystemNotice
+            title="Workspace Synced"
+            message="Active profile tokens and SQLite WAL cache updated cleanly."
+            tone="accent"
+            actionLabel="Inspect"
+            onAction={() => ctx.onTestToast?.('ChatCN SystemNotice action', 'info')}
+          />
+        ) : ui.surface.alert_style === 'easeui_alert' ? (
           <EaseAlert variant="success">
             <div>
               <EaseAlertTitle>EaseUI Accent Stripe Alert</EaseAlertTitle>
@@ -1288,7 +1348,9 @@ function RestorePointsPreview({ ui }: { ui: UiCustomization }) {
         <span>Workspace Checkpoints</span>
         <span style={{ color: 'var(--accent)' }}>{style}</span>
       </div>
-      {style === 'compact_list' ? (
+      {style === 'chatcn_checkpoint' ? (
+        <ChatCnCheckpoint checkpoints={PREVIEW_CHECKPOINTS} onRestore={() => {}} />
+      ) : style === 'compact_list' ? (
         <div className="flex flex-col divide-y divide-[var(--border)]/60 font-mono text-[11.5px]">
           {PREVIEW_CHECKPOINTS.map((cp) => (
             <div key={cp.id} className="flex items-center justify-between gap-2 py-2">
@@ -1802,6 +1864,14 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
               ]}
             />
           </div>
+        ) : chatSlot.thinking_style === 'chatcn_reasoning' ? (
+          <ChatCnReasoning
+            durationLabel="3s"
+            defaultOpen={true}
+            text={
+              'Inspecting SQLite WAL page cache and verifying mimalloc allocator footprint.\nCross-checking all 8 workspace crates for zero unwrap calls before applying patch.'
+            }
+          />
         ) : chatSlot.thinking_style === 'kobra_reasoning' ? (
           <KobraReasoningSteps
             durationLabel="3s"
@@ -2056,7 +2126,15 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
 
     data_tables: () => (
       <div className="w-full max-w-[620px]">
-        {ui.surface.table_style === 'uistacks_streaming_table' ? (
+        {ui.surface.table_style === 'chatcn_table' ? (
+          <ChatCnTable
+            title="Workspace Crate Metrics"
+            headers={PREVIEW_TABLE_COLUMNS.map((c) => c.label)}
+            rows={PREVIEW_TABLE_ROWS.map((r) =>
+              PREVIEW_TABLE_COLUMNS.map((c) => String((r as Record<string, unknown>)[c.key] ?? '')),
+            )}
+          />
+        ) : ui.surface.table_style === 'uistacks_streaming_table' ? (
           <UiStacksStreamingTable
             title="Workspace Crate Metrics"
             columns={PREVIEW_TABLE_COLUMNS.map((c) => c.label)}
@@ -2149,14 +2227,29 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
 
     cron_cards: () => <CronCardsPreview ui={ui} onToast={ctx.onTestToast} />,
 
-    agent_roster: () => (
-      <div className="w-full max-w-[620px]">
-        <UiStacksAgentRoster
-          subagents={PREVIEW_SUBAGENTS}
-          style={ui.components.workspace_views?.agent_roster_style || 'uistacks_agent_roster'}
-        />
-      </div>
-    ),
+    agent_roster: () => {
+      const rosterStyle = ui.components.workspace_views?.agent_roster_style || 'uistacks_agent_roster'
+      return (
+        <div className="w-full max-w-[620px]">
+          {rosterStyle === 'chatcn_subagent' ? (
+            <div className="flex flex-col gap-2">
+              <ChatCnHandoff
+                fromAgent="Zenko Lead"
+                toAgent={PREVIEW_SUBAGENTS[0].role}
+                reason="Delegated workspace architecture verification"
+              />
+              <div className="grid gap-2 sm:grid-cols-2">
+                {PREVIEW_SUBAGENTS.map((sa) => (
+                  <ChatCnSubagent key={sa.id} agent={sa} />
+                ))}
+              </div>
+            </div>
+          ) : (
+            <UiStacksAgentRoster subagents={PREVIEW_SUBAGENTS} style={rosterStyle} />
+          )}
+        </div>
+      )
+    },
 
     model_fallback: () => <ModelFallbackPreview ui={ui} activeModel={activeModel} />,
 
@@ -2744,7 +2837,38 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       }))
       return (
         <div className="w-full max-w-[560px]">
-          {taskStyle === 'uistacks_plan_card' ? (
+          {taskStyle === 'chatcn_plan' ? (
+            <ChatCnPlan
+              title="Release Plan"
+              summary="Live synchronized SQLite Task DAG"
+              steps={sampleTasks.map((t) => ({
+                id: t.id,
+                label: t.text,
+                status: t.status,
+                detail: t.description,
+              }))}
+            />
+          ) : taskStyle === 'chatcn_todo_list' ? (
+            <ChatCnTodoList
+              title="Release Checklist"
+              steps={sampleTasks.map((t) => ({
+                id: t.id,
+                label: t.text,
+                status: t.status,
+                detail: t.description,
+              }))}
+            />
+          ) : taskStyle === 'chatcn_task' ? (
+            <div className="flex flex-col gap-1.5">
+              {sampleTasks.map((t, idx) => (
+                <ChatCnTask
+                  key={t.id}
+                  index={idx}
+                  step={{ id: t.id, label: t.text, status: t.status, detail: t.description }}
+                />
+              ))}
+            </div>
+          ) : taskStyle === 'uistacks_plan_card' ? (
             <UiStacksPlanCard title="Release Plan" tasks={previewSessionTasks} />
           ) : taskStyle === 'uistacks_checks_list' ? (
             <UiStacksChecksList title="Verification Checks" tasks={previewSessionTasks} />
@@ -2785,7 +2909,28 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       ]
       return (
         <div className="w-full max-w-[560px]">
-          {qStyle === 'uistacks_clarifying_question' ? (
+          {qStyle === 'chatcn_questionnaire' ? (
+            <ChatCnQuestionnaire
+              item={{
+                id: 'preview-q',
+                session_id: 'preview',
+                kind: 'option_list',
+                title: 'Workspace Preference',
+                question: 'Which default thinking depth should this workspace use?',
+                context: 'You can override thinking depth per turn from the composer.',
+                options: sampleOpts.map((o) => ({
+                  id: o.id,
+                  label: o.label,
+                  description: o.description,
+                  recommended: Boolean(o.recommended),
+                })),
+                recommended_option_id: 'balanced',
+                status: 'pending',
+                created_at: new Date().toISOString(),
+              }}
+              onResolve={() => ctx.onTestToast?.('Submitted ChatCN Questionnaire preview', 'success')}
+            />
+          ) : qStyle === 'uistacks_clarifying_question' ? (
             <UiStacksClarifyingQuestion
               overline="Clarification needed"
               question="Which default thinking depth should this workspace use?"
@@ -2977,6 +3122,165 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     overlays: () => <OverlaysPreview ctx={ctx} />,
 
     toasts: () => <ToastPreview ctx={ctx} />,
+
+    notices_banners: () => {
+      const noticeStyle = chatSlot.notice_banner_style || 'chatcn_banners'
+      const dividerStyle = chatSlot.divider_style || 'classic_line'
+      return (
+        <div className="flex w-full max-w-[620px] flex-col gap-3">
+          <ChatCnRateLimitBanner
+            title="Provider rate limit (HTTP 429)"
+            detail="OpenRouter burst ceiling hit — automatic backoff active or switch to your fallback model."
+            retryAfterSeconds={18}
+            variant={noticeStyle}
+            onRetry={() => ctx.onTestToast?.('Retrying turn...', 'info')}
+            onSwitchModel={() => ctx.onTestToast?.('Opening model switcher...', 'info')}
+          />
+          <ChatCnSafetyNotice
+            title="Workspace safety policy active"
+            description="Destructive shell commands require explicit confirmation in Balanced mode."
+            category="Balanced Policy"
+            variant={noticeStyle}
+            actionLabel="Review Policy"
+            onAction={() => ctx.onTestToast?.('Policy settings preview', 'info')}
+          />
+          <ChatCnSystemNotice
+            title="Temporary Chat"
+            message="This conversation stays out of sidebar history until saved."
+            tone="accent"
+          />
+          {dividerStyle === 'classic_line' ? (
+            <DayDivider label="Today · 14 messages compacted" />
+          ) : (
+            <ChatCnConversationDivider
+              label="Today"
+              meta="14 messages compacted"
+              styleVariant={dividerStyle}
+            />
+          )}
+        </div>
+      )
+    },
+
+    rich_blocks: () => (
+      <div className="flex w-full max-w-[640px] flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[12px]">
+          <span className="text-[var(--muted)]">
+            Inline code:{' '}
+            <ChatCnInlineCode copyable={chatSlot.markdown_style === 'chatcn_markdown'}>
+              just verify
+            </ChatCnInlineCode>
+          </span>
+          <ChatCnSelectionToolbar
+            variant={chatSlot.selection_toolbar_style || 'chatcn_floating'}
+            previewText="SQLite WAL mode keeps Zenko under 28 MB RSS"
+            onQuote={() => ctx.onTestToast?.('Quoted selection into composer', 'info')}
+            onExplain={() => ctx.onTestToast?.('Explaining selected text', 'info')}
+            onFollowUp={() => ctx.onTestToast?.('Started follow-up prompt', 'info')}
+          />
+        </div>
+
+        <ChatCnCommitCard
+          commit={{
+            sha: '4c99bce8a1',
+            message: 'feat(webui): chat projects, fuzzy quick search & ChatCN pack',
+            author: 'zenko-bot',
+            branch: 'main',
+            timestamp: 'just now',
+            filesChanged: 14,
+            additions: 642,
+            deletions: 88,
+          }}
+        />
+
+        <div className="grid gap-3 md:grid-cols-2">
+          <ChatCnPackageInfo
+            pkg={{
+              name: 'zenko-core',
+              previousVersion: '0.1.127',
+              version: '0.1.128',
+              registry: 'cargo',
+              license: 'MIT',
+              description: 'Declarative Studio schema & zero-hardcoding runtime core.',
+            }}
+          />
+          <ChatCnDeployStatus
+            deploy={{
+              target: 'zenko-webui (embedded)',
+              status: 'ready',
+              branch: 'main',
+              durationLabel: '3.2s',
+              url: 'http://127.0.0.1:4190',
+            }}
+          />
+        </div>
+
+        <ChatCnTestResults
+          report={{
+            suite: 'cargo test --workspace',
+            passed: 184,
+            failed: 0,
+            durationLabel: '2.1s',
+            cases: [
+              { name: 'ui::legacy_ui_customization_deserializes_with_beui_defaults', status: 'passed', durationMs: 4 },
+              { name: 'sqlite::projects_and_session_organization_roundtrip', status: 'passed', durationMs: 11 },
+            ],
+          }}
+        />
+
+        <ChatCnSchemaDisplay
+          schema={{
+            method: 'PATCH',
+            path: '/api/sessions/{id}',
+            summary: 'Update chat title, pin state, or project folder assignment.',
+            fields: [
+              { name: 'title', type: 'string', description: 'Optional renamed chat title' },
+              { name: 'pinned', type: 'boolean', description: 'Pin conversation to top of list' },
+              { name: 'project_id', type: 'string | null', description: 'Target project folder ID' },
+            ],
+          }}
+        />
+
+        <div className="grid gap-3 md:grid-cols-2">
+          <ChatCnMath expression="E[T] = \frac{\sum_{i=1}^{n} t_i}{n} \pm \sigma" />
+          <ChatCnJsonViewer
+            title="Runtime Snapshot"
+            data={{ rss_mb: 28.4, wal_mode: true, crates: 8, streaming: 'sse' }}
+          />
+        </div>
+
+        <ChatCnMermaid code={'flowchart LR\n  User[Prompt] --> Plan[Reasoning]\n  Plan --> Tools[Tool Batch]\n  Tools --> Out[Response]'} />
+
+        <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
+          <div className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+            ANSI Terminal Output
+          </div>
+          <ChatCnAnsiOutput text={'\x1b[1;32m✓ Finished\x1b[0m release profile in \x1b[33m4.8s\x1b[0m · 0 warnings'} />
+        </div>
+
+        <ChatCnGenUi
+          spec={{
+            title: 'Zenko Performance Summary',
+            subtitle: 'Live GenUI metrics widget rendered from structured JSON',
+            metrics: [
+              { label: 'Idle RAM', value: '28 MB', delta: '-12%' },
+              { label: 'Cold Boot', value: '140ms', delta: 'fast' },
+              { label: 'Pass Rate', value: '100%', delta: '184/184' },
+            ],
+          }}
+        />
+
+        <ChatCnDocumentViewer
+          doc={{
+            id: 'arch-doc',
+            title: 'Zenko Architecture Spec',
+            page: 'Section 4.2',
+            excerpt:
+              'All UI component catalogs, theme palettes, and Studio options are served declaratively from zenko-core with zero frontend hardcoding.',
+          }}
+        />
+      </div>
+    ),
 
     browser_chrome: () => {
       const b = ui.components.browser || {

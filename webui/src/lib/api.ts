@@ -95,6 +95,11 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     show_intermediate_notes: true,
     chain_auto_expand_live: true,
     chain_default_open: false,
+    divider_style: 'classic_line',
+    markdown_style: 'default',
+    notice_banner_style: 'chatcn_banners',
+    selection_toolbar_style: 'chatcn_floating',
+    rich_blocks_style: 'chatcn_rich',
   },
   dashboard: {
     layout: 'bento_grid',

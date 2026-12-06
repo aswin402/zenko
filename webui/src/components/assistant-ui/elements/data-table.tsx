@@ -102,6 +102,7 @@ export interface DataTableProps extends Omit<
     | "bordered"
     | "easeui_table"
     | "uistacks_streaming_table"
+    | "chatcn_table"
     | undefined;
 }
 

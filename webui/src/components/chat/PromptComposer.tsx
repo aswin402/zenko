@@ -45,6 +45,7 @@ import {
   UiStacksContextMeter,
   type UiStacksConnectorItem,
 } from '@/components/uistacks'
+import { ChatCnContextMeter, ChatCnSendButton } from '@/components/chatcn'
 
 const SHELL_VARIANT_CLASS: Record<ComponentSlots['composer']['shell_variant'], string> = {
   floating_card:
@@ -105,6 +106,7 @@ const SEND_ICON_MAP: Record<ComponentSlots['composer']['send_button_icon'], Luci
 
 const SEND_SHAPE_CLASS: Record<ComponentSlots['composer']['send_button_shape'], string> = {
   rounded_square: 'z-btn-icon h-8 w-8 rounded-[10px]',
+  chatcn_send: 'h-8 rounded-[10px] px-2.5 text-[11.5px] font-medium',
   circle: 'z-btn-icon h-8 w-8 rounded-full',
   pill_label: 'h-8 rounded-full px-3 text-[12px] font-medium',
 }
@@ -502,6 +504,14 @@ export const PromptComposer = memo(function PromptComposer({
         </motion.button>
       </ZenkoTooltip>
     </div>
+  ) : composerStyle.send_button_shape === 'chatcn_send' ? (
+    <ChatCnSendButton
+      isRunning={isRunning}
+      canSend={Boolean(value.trim())}
+      onSend={onSend}
+      onStop={onStop}
+      label="Send"
+    />
   ) : (
     <ZenkoTooltip label="Send prompt" shortcut="⏎" side="top">
       <motion.button
@@ -535,7 +545,13 @@ export const PromptComposer = memo(function PromptComposer({
 
   const contextMeterControl =
     composerStyle.context_meter === 'hidden' ? null : composerStyle.context_meter ===
-      'kokonut_meter' ? (
+      'chatcn_context_meter' ? (
+      <ChatCnContextMeter
+        usedTokens={activeContextTokens}
+        maxTokens={contextLimit ?? 128000}
+        breakdown={contextData}
+      />
+    ) : composerStyle.context_meter === 'kokonut_meter' ? (
       <div className="inline-flex">
         <KokonutContextMeter
           compact

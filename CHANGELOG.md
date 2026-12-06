@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.128] - 2026-12-06
+
+Streamlined the **Left Sidebar** per-chat menu & collapsed rail with **Search** and **Projects** access, fixed the **Pin** icon across all icon packs, and integrated the full **52-component ChatCN AI component pack** as native, theme-token-governed **Appearance Studio** options across Zenko's WebUI.
+
+### Added & Refined
+- **Cleaner Chat Action Menu & True Push-Pin Icon (`webui/src/components/chat/SidebarChatExplorer.tsx`, `webui/src/lib/themed-lucide.tsx`, `webui/src/components/beui/ZenkoIcon.tsx`, `webui/src/App.tsx`):**
+  - Removed **Share**, **Lock**, and **Archive** (plus `A` shortcut, lock badge, and collapsible `Archived` group) from the per-chat floating menu, keeping only **Pin (`P`)**, **Rename (`R`)**, **Move to project (`>`)**, and **Delete**.
+  - Added dedicated `pin`, `pinOff`, `folderPlus`, and `folderKanban` icon slots in `themed-lucide.tsx` and `ZenkoIcon.tsx` so **Pin** always renders a crisp push-pin icon (never a star or sparkle) across every icon pack including `pulsoicon`.
+- **Collapsed Left Sidebar Rail Search & Projects (`webui/src/components/chat/Sidebar.tsx`, `webui/src/components/motion-brew/sidebar-nav.tsx`, `webui/src/components/ui/responsive-sidebar.tsx`):**
+  - Added **Search** (expands sidebar and auto-focuses `Search chats...`) and **Projects** (opens a portaled popover listing projects with chat counts plus `+ New project` and instant expand-to-project navigation) alongside **Chats** on the collapsed left rail across all 5 sidebar frame styles (`classic`, `minimal_rail`, `motion_brew_nav`, `responsive_sidebar`, `floating_drawer`).
+- **Full 52-Component ChatCN AI Pack & Appearance Studio Integration (`crates/zenko-core/src/{ui,studio_schema}.rs`, `webui/src/components/chatcn/`, `webui/src/components/views/StudioPreviews.tsx`):**
+  - Implemented all 52 ChatCN components modularly under `webui/src/components/chatcn/` (`notices-and-chips.tsx`, `conversation-and-markdown.tsx`, `tools-and-traces.tsx`, `ops-and-genui.tsx`, `index.ts`) strictly adhering to Zenko's 60/30/10 CSS variable tokens.
+  - Added **`ChatCN Memory Chip`** (`chatcn_memory_chip`) as an Appearance Studio option for Zenko's self-improvement / memory & skills badges (`chat_page.skill_badge_style`).
+  - Added **`ChatCN Conversation`**, **`Message`**, **`Message Parts`**, **`Thinking Indicator`**, **`Streaming Caret`**, **`Conversation Divider`**, **`Checkpoint`**, **`Send Button`**, **`Model Picker`**, **`Reasoning Effort`**, **`Markdown`**, **`Streaming Text`**, **`Code Block`**, **`Inline Code`**, **`Table`**, **`Math`**, **`Mermaid`**, **`JSON Viewer`**, **`ANSI Output`**, **`Snippet`**, **`Tool Call`**, **`Trace`**, **`Trace Group`**, **`Reasoning`**, **`Run Status`**, specialized tool cards (**`Web Fetch`**, **`File Read`**, **`Search Code`**, **`Code Exec`**, **`Tool Fallback`**), **`Plan`**, **`Todo List`**, **`Task`**, **`Subagent`**, **`Handoff`**, **`Context Meter`**, **`Questionnaire`**, **`Agent Notification`**, **`Rate-Limit Banner`**, **`Safety Notice`**, **`System Notice`**, **`Selection Toolbar`**, plus ops/artifact & generative UI cards (**`Terminal`**, **`Commit Card`**, **`Test Results`**, **`Package Info`**, **`Schema Display`**, **`Deploy Status`**, **`Document Viewer`**, **`Source Document`**, **`ChatCN GenUI`**).
+  - Extended `ChatPageSlotConfig` (`divider_style`, `markdown_style`, `notice_banner_style`, `selection_toolbar_style`, `rich_blocks_style`) and `ChatLayout::ChatcnConversation` with backwards-compatible serde defaults and two new Appearance Studio sub-pages (**Notices & Banners** and **Rich Artifacts & GenUI**) with live previews.
+  - Verified with `just verify` (workspace build + unit tests) and headless Chrome CDP E2E audits (`0` console/page errors, `0px` horizontal overflow across `1440px` desktop and `390px` mobile).
+
 ## [0.1.127] - 2026-12-06
 
 Refined the **Chat Composer**, rebuilt the **Left Sidebar** with native **Projects (Folders)**, **Chat Search**, and **Per-Chat Actions (Pin, Rename, Share, Lock, Move to Project, Archive, Delete)**, renamed all UI **Session** labels to **Chat / Chats / New Chat**, moved **Live Response Streaming** cleanly into **Settings**, and added a **Global Fuzzy Quick Search** button in the **Right Dock**.

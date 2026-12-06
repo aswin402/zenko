@@ -2484,6 +2484,8 @@ export interface SidebarNavProps {
   headerAction?: (collapsed: boolean) => React.ReactNode;
   /** Optional custom scrollable body replacing sections when expanded. */
   customBody?: (collapsed: boolean) => React.ReactNode;
+  /** Optional custom icon rail body rendered when collapsed. */
+  collapsedBody?: (expand: () => void) => React.ReactNode;
   /** Optional custom footer slot replacing the default account footer. */
   footer?: (collapsed: boolean) => React.ReactNode;
   /** Active highlight style applied to session/child items from Theme Studio. */
@@ -2754,6 +2756,7 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
       onSettings,
       headerAction,
       customBody,
+      collapsedBody,
       footer,
       sessionItemStyle = "soft_fill",
       onDeleteChild,
@@ -2978,10 +2981,14 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
           <CompactScrollArea
             smooth={smoothScroll}
             className="mt-1 min-h-0 flex-1"
-            viewportClassName="px-3 pb-2 pr-3.5"
+            viewportClassName={collapsed && collapsedBody ? "px-2 pb-2" : "px-3 pb-2 pr-3.5"}
           >
             {customBody && !collapsed ? (
               <div className="pt-2">{customBody(collapsed)}</div>
+            ) : collapsed && collapsedBody ? (
+              <div className="flex flex-col items-center pt-1">
+                {collapsedBody(() => setCollapsed(false))}
+              </div>
             ) : (
             <nav
               aria-label="Main"

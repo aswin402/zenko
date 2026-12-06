@@ -15,6 +15,7 @@ import { cn } from '@/lib/utils'
 
 export type InputCaretMode =
   | 'skiper106_smooth'
+  | 'chatcn_streaming_caret'
   | 'glow_beam'
   | 'terminal_block'
   | 'hollow_block'
@@ -43,6 +44,14 @@ const CUSTOM_CARET_SPECS: Record<CustomCaretMode, CaretGeometrySpec> = {
     radius: '9999px',
     bg: 'var(--accent)',
     shadow: '0 0 8px color-mix(in srgb, var(--accent) 55%, transparent)',
+  },
+  chatcn_streaming_caret: {
+    width: () => 2.5,
+    height: (h) => Math.max(14, Math.round(h * 1.05)),
+    yOffset: () => 0,
+    radius: '9999px',
+    bg: 'var(--accent)',
+    shadow: '0 0 9px color-mix(in srgb, var(--accent) 62%, transparent)',
   },
   glow_beam: {
     width: () => 2.5,

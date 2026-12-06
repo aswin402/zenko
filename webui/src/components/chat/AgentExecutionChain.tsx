@@ -20,6 +20,13 @@ import { AgentDisclosure } from '@/components/beui/AgentDisclosure'
 import type { LoaderVariant } from '@/components/motion/loader'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { KobraReasoningSteps } from '@/components/kobra'
+import {
+  ChatCnHandoff,
+  ChatCnReasoning,
+  ChatCnToolCall,
+  ChatCnTrace,
+  ChatCnTraceGroup,
+} from '@/components/chatcn'
 import { TransitionsReasoningStream } from '@/components/transitions/TransitionsPack'
 import {
   ActivityDisplay,
@@ -153,6 +160,17 @@ function ChainThoughtNode({
     if (!line) return 'Reasoning step'
     return line.length > 92 ? `${line.slice(0, 92)}…` : line
   }, [entry.text])
+
+  if (chatSlot.thinking_style === 'chatcn_reasoning' && !compact) {
+    return (
+      <ChatCnReasoning
+        text={entry.text}
+        durationLabel={durationStr || undefined}
+        active={Boolean(entry.active)}
+        defaultOpen={defaultExpanded}
+      />
+    )
+  }
 
   if (chatSlot.thinking_style === 'kobra_reasoning' && !compact) {
     return (
@@ -1126,6 +1144,72 @@ export function AgentExecutionChain({
               />
             </div>
           )}
+      </div>
+    ),
+    chatcn_trace_group: () => (
+      <div className="mt-2 flex flex-col gap-2">
+        <ChatCnTraceGroup
+          title={summaryText}
+          stepCount={visibleTimeline.length}
+          status={isLive && isRunning ? 'running' : 'ok'}
+          durationLabel={thoughtDurationLabel || elapsedLabel}
+          defaultOpen
+        >
+          {visibleTimeline.map((entry) => {
+            if (entry.kind === 'thinking') {
+              return (
+                <ChatCnReasoning
+                  key={entry.id}
+                  text={entry.text}
+                  durationLabel={formatShortMs(entry.durationMs) || undefined}
+                  active={Boolean(entry.active)}
+                  defaultOpen={Boolean(entry.active)}
+                />
+              )
+            }
+            if (entry.kind === 'note') {
+              return (
+                <ChatCnTrace
+                  key={entry.id}
+                  title="Agent commentary"
+                  subtitle={entry.text.slice(0, 68)}
+                  defaultOpen
+                >
+                  <p className="whitespace-pre-wrap text-[12px] text-[var(--fg)]/90">{entry.text}</p>
+                </ChatCnTrace>
+              )
+            }
+            return (
+              <div key={entry.id} className="flex flex-col gap-1.5">
+                {entry.tools.map((t) => {
+                  const isDelegate = t.name.toLowerCase().includes('subagent') || t.name.toLowerCase().includes('delegate')
+                  return (
+                    <div key={t.id} className="flex flex-col gap-1">
+                      {isDelegate && (
+                        <ChatCnHandoff
+                          fromAgent="Zenko Lead"
+                          toAgent={extractJsonField(t.args_preview, ['role', 'agent']) || 'Subagent'}
+                          reason={extractJsonField(t.args_preview, ['goal', 'task']) || undefined}
+                        />
+                      )}
+                      <ChatCnToolCall
+                        tool={{
+                          id: t.id,
+                          name: t.name,
+                          args_preview: t.args_preview,
+                          status: t.status,
+                          duration_ms: t.duration_ms,
+                          content: t.diff || t.content,
+                        }}
+                      />
+                    </div>
+                  )
+                })}
+              </div>
+            )
+          })}
+        </ChatCnTraceGroup>
+        {extraSections}
       </div>
     ),
   }

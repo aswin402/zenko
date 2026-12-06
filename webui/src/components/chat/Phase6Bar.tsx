@@ -6,6 +6,7 @@ import { DissolveTaskList } from '@/components/dissolve/task-check'
 import { InteriorTaskSteps } from '@/components/interior/task-steps'
 import { KobraPlanCard, KobraTaskList } from '@/components/kobra'
 import { UiStacksChecksList, UiStacksPlanCard, UiStacksRestorePoints } from '@/components/uistacks'
+import { ChatCnCheckpoint, ChatCnPlan, ChatCnTask, ChatCnTodoList } from '@/components/chatcn'
 import { Alert, AlertContent, AlertDescription, AlertIcon } from '@/components/motion/alert'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/motion/popover'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
@@ -125,7 +126,11 @@ export function CheckpointMenuButton({
   checkpoints: WorkspaceCheckpoint[]
   turnCheckpointId?: string | null
   popoverStyle?: 'gooey' | 'crisp'
-  restorePointsStyle?: 'uistacks_restore_points' | 'classic_popover' | 'compact_list'
+  restorePointsStyle?:
+    | 'uistacks_restore_points'
+    | 'chatcn_checkpoint'
+    | 'classic_popover'
+    | 'compact_list'
   showCount?: boolean
   minimalTrigger?: boolean
   onRewind: (
@@ -245,7 +250,26 @@ export function CheckpointMenuButton({
           </div>
 
           {/* Recessed Segmented Mode Switcher + Theme-Native Force Toggle */}
-          {restorePointsStyle === 'uistacks_restore_points' ? (
+          {restorePointsStyle === 'chatcn_checkpoint' ? (
+            <CompactScrollArea autoHeight viewportClassName="max-h-72 pr-2">
+              <ChatCnCheckpoint
+                checkpoints={orderedCheckpoints}
+                restoringId={rewinding ? selectedCpId : null}
+                onRestore={async (cpId) => {
+                  setSelectedCpId(cpId)
+                  setRewinding(true)
+                  try {
+                    await onRewind(cpId, rewindMode, overwriteManual)
+                    setSelectedCpId(null)
+                    setDiffReport(null)
+                    setOpen(false)
+                  } finally {
+                    setRewinding(false)
+                  }
+                }}
+              />
+            </CompactScrollArea>
+          ) : restorePointsStyle === 'uistacks_restore_points' ? (
             <CompactScrollArea autoHeight viewportClassName="max-h-72 pr-2">
               <UiStacksRestorePoints
                 checkpoints={orderedCheckpoints}
@@ -490,6 +514,9 @@ export function WorkspaceToolsPopovers({
   popoverStyle?: 'gooey' | 'crisp'
   taskListStyle?:
     | 'aui_todo_list'
+    | 'chatcn_plan'
+    | 'chatcn_todo_list'
+    | 'chatcn_task'
     | 'interior_task_steps'
     | 'dissolve_task_check'
     | 'kobra_task_list'
@@ -733,6 +760,71 @@ export function WorkspaceToolsPopovers({
                       (t.owner_agent ? `owner: ${t.owner_agent.slice(0, 12)}` : t.description || undefined),
                     reason: t.status === 'failed' ? t.notes || t.verification_evidence || undefined : undefined,
                   }))
+                  if (taskListStyle === 'chatcn_plan') {
+                    return (
+                      <ChatCnPlan
+                        title="Tracked Plan"
+                        steps={mapped.map((m) => ({
+                          id: m.id,
+                          label: m.text,
+                          status:
+                            m.status === 'done'
+                              ? 'done'
+                              : m.status === 'failed'
+                                ? 'failed'
+                                : m.status === 'active'
+                                  ? 'active'
+                                  : 'pending',
+                          detail: m.description,
+                        }))}
+                      />
+                    )
+                  }
+                  if (taskListStyle === 'chatcn_todo_list') {
+                    return (
+                      <ChatCnTodoList
+                        title="Tracked Tasks"
+                        steps={mapped.map((m) => ({
+                          id: m.id,
+                          label: m.text,
+                          status:
+                            m.status === 'done'
+                              ? 'done'
+                              : m.status === 'failed'
+                                ? 'failed'
+                                : m.status === 'active'
+                                  ? 'active'
+                                  : 'pending',
+                          detail: m.description,
+                        }))}
+                      />
+                    )
+                  }
+                  if (taskListStyle === 'chatcn_task') {
+                    return (
+                      <div className="flex flex-col gap-1.5">
+                        {mapped.map((m, idx) => (
+                          <ChatCnTask
+                            key={m.id}
+                            index={idx}
+                            step={{
+                              id: m.id,
+                              label: m.text,
+                              status:
+                                m.status === 'done'
+                                  ? 'done'
+                                  : m.status === 'failed'
+                                    ? 'failed'
+                                    : m.status === 'active'
+                                      ? 'active'
+                                      : 'pending',
+                              detail: m.description,
+                            }}
+                          />
+                        ))}
+                      </div>
+                    )
+                  }
                   if (taskListStyle === 'uistacks_plan_card') {
                     return <UiStacksPlanCard title="Tracked Plan" tasks={tasks} />
                   }

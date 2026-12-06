@@ -8,6 +8,7 @@ import { field as fieldSurface, inkButton, mono } from '@/components/assistant-u
 import { BeuiProQuestionnaire } from '@/components/beui-pro'
 import { KobraQuestionCard } from '@/components/kobra'
 import { UiStacksClarifyingQuestion } from '@/components/uistacks'
+import { ChatCnQuestionnaire } from '@/components/chatcn'
 import { cn } from '@/lib/utils'
 import type {
   AskUserKind,
@@ -619,6 +620,10 @@ export function AskUserCard({
   onResolve: (id: string, resolution: AskUserResolution) => void | Promise<void>
 }) {
   const kind: AskUserKind = item.kind || 'option_list'
+
+  if (questionStyle === 'chatcn_questionnaire' && (kind === 'option_list' || kind === 'question_flow')) {
+    return <ChatCnQuestionnaire item={item} onResolve={onResolve} />
+  }
 
   if (
     kind === 'option_list' &&

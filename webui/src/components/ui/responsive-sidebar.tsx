@@ -50,6 +50,8 @@ export interface ResponsiveSidebarProps {
   headerAction?: (collapsed: boolean) => ReactNode
   /** Optional custom scrollable body rendered when expanded. */
   customBody?: (collapsed: boolean) => ReactNode
+  /** Optional custom icon rail body rendered when collapsed. */
+  collapsedBody?: (expand: () => void) => ReactNode
   /** Optional footer slot (e.g. Settings & Clear Chat) receiving collapsed flag. */
   footer?: (collapsed: boolean) => ReactNode
   /** Active row highlight style matching Zenko's Left Menubar customization. */
@@ -94,6 +96,7 @@ export function ResponsiveSidebar({
   onDeleteItem,
   headerAction,
   customBody,
+  collapsedBody,
   footer,
   sessionItemStyle = 'soft_fill',
   smoothScroll = true,
@@ -192,6 +195,10 @@ export function ResponsiveSidebar({
       >
         {customBody && !isCollapsed ? (
           customBody(isCollapsed)
+        ) : isCollapsed && collapsedBody ? (
+          <div className="flex flex-col items-center">
+            {collapsedBody(() => setCollapsed(false))}
+          </div>
         ) : (
         <nav aria-label={ariaLabel} className="flex flex-col gap-0.5">
           {items.map((item) => {

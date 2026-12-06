@@ -29,6 +29,7 @@ import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ModelPicker as RareModelPicker, type PickerModel } from '@/components/rareui/model-picker'
+import { ChatCnModelPickerPanel } from '@/components/chatcn'
 
 function formatModelPrice(m: ModelInfo): string {
   if (m.is_free) return 'FREE'
@@ -60,7 +61,12 @@ interface ModelPickerProps {
   providers: ProviderDescriptor[]
   configuredProviders: Record<string, boolean>
   activeModels: ModelInfo[]
-  pickerStyle: 'drilldown' | 'split_pane' | 'compact_inline' | 'rareui_picker'
+  pickerStyle:
+    | 'drilldown'
+    | 'chatcn_model_picker'
+    | 'split_pane'
+    | 'compact_inline'
+    | 'rareui_picker'
   triggerChrome?: ModelTriggerChrome
   pillClass: string
   open: boolean
@@ -555,7 +561,30 @@ export function ModelPicker({
     ? effectiveThinkingLevels.find((l) => l.id === thinkingEffort)
     : null
 
-  const popoverBody = (
+  const popoverBody =
+    pickerStyle === 'chatcn_model_picker' ? (
+      <ChatCnModelPickerPanel
+        activeProvider={activeProvider}
+        activeModel={activeModel}
+        providers={providers}
+        configuredProviders={configuredProviders}
+        models={cache[browsingProvider] || activeModels}
+        browsingProvider={browsingProvider}
+        onBrowseProvider={enterProvider}
+        onSelect={pickModel}
+        loading={loading}
+        footer={
+          showThinkingControl ? (
+            <ThinkingDepthInlineSection
+              levels={thinkingLevels}
+              value={thinkingEffort}
+              onChange={onSelectThinkingEffort}
+              selectorStyle={thinkingSelectorStyle}
+            />
+          ) : undefined
+        }
+      />
+    ) : (
     <div
       className={cn(
         'rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-2.5 shadow-[0_18px_48px_rgba(0,0,0,0.45)]',

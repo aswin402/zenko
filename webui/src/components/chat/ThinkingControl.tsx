@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/motion/popover";
 import { ZenkoTooltip } from "@/components/ui/Tooltip";
 import { UiStacksEffortHeat, UiStacksEffortSlider } from "@/components/uistacks";
+import { ChatCnReasoningEffort } from "@/components/chatcn";
 
 export const FALLBACK_THINKING_LEVELS: readonly ThinkingLevelDescriptor[] = [
   {
@@ -99,6 +100,17 @@ export const ThinkingDepthInlineSection = memo(function ThinkingDepthInlineSecti
   selectorStyle?: ComponentSlots["composer"]["thinking_selector_style"];
 }) {
   const list = levels.length > 0 ? levels : FALLBACK_THINKING_LEVELS;
+
+  if (selectorStyle === "chatcn_reasoning_effort") {
+    return (
+      <ChatCnReasoningEffort
+        levels={list}
+        value={value}
+        onChange={onChange}
+        compact={compact}
+      />
+    );
+  }
 
   if (selectorStyle === "uistacks_effort_slider") {
     return (

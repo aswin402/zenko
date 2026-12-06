@@ -22,6 +22,8 @@ import CpuRaw from 'lucide-react/dist/esm/icons/cpu.js'
 import DownloadRaw from 'lucide-react/dist/esm/icons/download.js'
 import FileCode2Raw from 'lucide-react/dist/esm/icons/file-code-2.js'
 import FileTextRaw from 'lucide-react/dist/esm/icons/file-text.js'
+import FolderKanbanRaw from 'lucide-react/dist/esm/icons/folder-kanban.js'
+import FolderPlusRaw from 'lucide-react/dist/esm/icons/folder-plus.js'
 import FolderSearchRaw from 'lucide-react/dist/esm/icons/folder-search.js'
 import GitBranchRaw from 'lucide-react/dist/esm/icons/git-branch.js'
 import GlobeRaw from 'lucide-react/dist/esm/icons/globe.js'
@@ -36,6 +38,8 @@ import PanelRightCloseRaw from 'lucide-react/dist/esm/icons/panel-right-close.js
 import PanelRightOpenRaw from 'lucide-react/dist/esm/icons/panel-right-open.js'
 import PaperclipRaw from 'lucide-react/dist/esm/icons/paperclip.js'
 import PenLineRaw from 'lucide-react/dist/esm/icons/pen-line.js'
+import PinRaw from 'lucide-react/dist/esm/icons/pin.js'
+import PinOffRaw from 'lucide-react/dist/esm/icons/pin-off.js'
 import PlusRaw from 'lucide-react/dist/esm/icons/plus.js'
 import SearchRaw from 'lucide-react/dist/esm/icons/search.js'
 import SendRaw from 'lucide-react/dist/esm/icons/send.js'
@@ -99,7 +103,11 @@ const LUCIDE_SLOT_FALLBACK: Readonly<Record<string, LucideIcon>> = {
   panelRightClose: PanelRightCloseRaw,
   panelRightOpen: PanelRightOpenRaw,
   globe: GlobeRaw,
+  folderKanban: FolderKanbanRaw,
+  folderPlus: FolderPlusRaw,
   folderSearch: FolderSearchRaw,
+  pin: PinRaw,
+  pinOff: PinOffRaw,
   fileCode: FileCode2Raw,
   fileText: FileTextRaw,
   braces: BracesRaw,

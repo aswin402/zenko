@@ -46,6 +46,7 @@ import { Faq as RareFaq, type FaqItem } from '@/components/rareui/faq'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { UiStacksAgentRoster } from '@/components/uistacks'
+import { ChatCnHandoff, ChatCnSubagent } from '@/components/chatcn'
 
 function formatUptime(secs: number): string {
   if (secs < 60) return `${secs}s`
@@ -1931,10 +1932,29 @@ export function DashboardView({
                 </button>
               )}
             </div>
-            <UiStacksAgentRoster
-              subagents={subagents}
-              style={ui.components.workspace_views?.agent_roster_style || 'uistacks_agent_roster'}
-            />
+            {(() => {
+              const rosterStyle =
+                ui.components.workspace_views?.agent_roster_style || 'uistacks_agent_roster'
+              if (rosterStyle === 'chatcn_subagent') {
+                return (
+                  <div className="flex flex-col gap-2">
+                    {subagents.length > 0 && (
+                      <ChatCnHandoff
+                        fromAgent="Zenko Lead"
+                        toAgent={subagents[0].role}
+                        reason={`${subagents.length} delegated subagent${subagents.length === 1 ? '' : 's'}`}
+                      />
+                    )}
+                    <div className="grid gap-2 md:grid-cols-2">
+                      {subagents.map((sa) => (
+                        <ChatCnSubagent key={sa.id} agent={sa} />
+                      ))}
+                    </div>
+                  </div>
+                )
+              }
+              return <UiStacksAgentRoster subagents={subagents} style={rosterStyle} />
+            })()}
           </div>
         )}
 

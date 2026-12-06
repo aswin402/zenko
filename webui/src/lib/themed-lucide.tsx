@@ -21,6 +21,7 @@ import ArchiveRestoreRaw from 'lucide-react/dist/esm/icons/archive-restore.js'
 import ArrowDownToLineRaw from 'lucide-react/dist/esm/icons/arrow-down-to-line.js'
 import ArrowLeftRaw from 'lucide-react/dist/esm/icons/arrow-left.js'
 import ArrowRightRaw from 'lucide-react/dist/esm/icons/arrow-right.js'
+import ArrowRightLeftRaw from 'lucide-react/dist/esm/icons/arrow-right-left.js'
 import ArrowUpRaw from 'lucide-react/dist/esm/icons/arrow-up.js'
 import ArrowUpRightRaw from 'lucide-react/dist/esm/icons/arrow-up-right.js'
 import BanRaw from 'lucide-react/dist/esm/icons/ban.js'
@@ -68,7 +69,9 @@ import FolderOpenRaw from 'lucide-react/dist/esm/icons/folder-open.js'
 import FolderPlusRaw from 'lucide-react/dist/esm/icons/folder-plus.js'
 import FolderRaw from 'lucide-react/dist/esm/icons/folder.js'
 import FolderSearchRaw from 'lucide-react/dist/esm/icons/folder-search.js'
+import GaugeRaw from 'lucide-react/dist/esm/icons/gauge.js'
 import GitBranchRaw from 'lucide-react/dist/esm/icons/git-branch.js'
+import GitCommitHorizontalRaw from 'lucide-react/dist/esm/icons/git-commit-horizontal.js'
 import GlobeRaw from 'lucide-react/dist/esm/icons/globe.js'
 import GripHorizontalRaw from 'lucide-react/dist/esm/icons/grip-horizontal.js'
 import HistoryRaw from 'lucide-react/dist/esm/icons/history.js'
@@ -78,12 +81,14 @@ import KeyRoundRaw from 'lucide-react/dist/esm/icons/key-round.js'
 import LayersRaw from 'lucide-react/dist/esm/icons/layers.js'
 import LayoutGridRaw from 'lucide-react/dist/esm/icons/layout-grid.js'
 import ListChecksRaw from 'lucide-react/dist/esm/icons/list-checks.js'
+import ListTodoRaw from 'lucide-react/dist/esm/icons/list-todo.js'
 import LoaderCircleRaw from 'lucide-react/dist/esm/icons/loader-circle.js'
 import LockRaw from 'lucide-react/dist/esm/icons/lock.js'
 import LockOpenRaw from 'lucide-react/dist/esm/icons/lock-open.js'
 import MessageSquareRaw from 'lucide-react/dist/esm/icons/message-square.js'
 import MinusRaw from 'lucide-react/dist/esm/icons/minus.js'
 import MoonRaw from 'lucide-react/dist/esm/icons/moon.js'
+import PackageRaw from 'lucide-react/dist/esm/icons/package.js'
 import PaletteRaw from 'lucide-react/dist/esm/icons/palette.js'
 import PanelLeftCloseRaw from 'lucide-react/dist/esm/icons/panel-left-close.js'
 import PanelLeftOpenRaw from 'lucide-react/dist/esm/icons/panel-left-open.js'
@@ -98,6 +103,7 @@ import PinOffRaw from 'lucide-react/dist/esm/icons/pin-off.js'
 import PipetteRaw from 'lucide-react/dist/esm/icons/pipette.js'
 import PlayRaw from 'lucide-react/dist/esm/icons/play.js'
 import PlusRaw from 'lucide-react/dist/esm/icons/plus.js'
+import QuoteRaw from 'lucide-react/dist/esm/icons/quote.js'
 import RefreshCwRaw from 'lucide-react/dist/esm/icons/refresh-cw.js'
 import RocketRaw from 'lucide-react/dist/esm/icons/rocket.js'
 import RotateCcwRaw from 'lucide-react/dist/esm/icons/rotate-ccw.js'
@@ -109,11 +115,13 @@ import Share2Raw from 'lucide-react/dist/esm/icons/share-2.js'
 import ShieldAlertRaw from 'lucide-react/dist/esm/icons/shield-alert.js'
 import ShieldCheckRaw from 'lucide-react/dist/esm/icons/shield-check.js'
 import ShieldRaw from 'lucide-react/dist/esm/icons/shield.js'
+import SigmaRaw from 'lucide-react/dist/esm/icons/sigma.js'
 import SlidersVerticalRaw from 'lucide-react/dist/esm/icons/sliders-vertical.js'
 import SparklesRaw from 'lucide-react/dist/esm/icons/sparkles.js'
 import SquarePenRaw from 'lucide-react/dist/esm/icons/square-pen.js'
 import SquareRaw from 'lucide-react/dist/esm/icons/square.js'
 import SquareTerminalRaw from 'lucide-react/dist/esm/icons/square-terminal.js'
+import Table2Raw from 'lucide-react/dist/esm/icons/table-2.js'
 import SunRaw from 'lucide-react/dist/esm/icons/sun.js'
 import TerminalRaw from 'lucide-react/dist/esm/icons/terminal.js'
 import ThumbsDownRaw from 'lucide-react/dist/esm/icons/thumbs-down.js'
@@ -124,6 +132,7 @@ import TypeRaw from 'lucide-react/dist/esm/icons/type.js'
 import Undo2Raw from 'lucide-react/dist/esm/icons/undo-2.js'
 import UploadRaw from 'lucide-react/dist/esm/icons/upload.js'
 import UserRaw from 'lucide-react/dist/esm/icons/user.js'
+import WorkflowRaw from 'lucide-react/dist/esm/icons/workflow.js'
 import WrapTextRaw from 'lucide-react/dist/esm/icons/wrap-text.js'
 import WrenchRaw from 'lucide-react/dist/esm/icons/wrench.js'
 import XRaw from 'lucide-react/dist/esm/icons/x.js'
@@ -191,6 +200,7 @@ export const ArrowDownToLine = createThemedIcon('arrowDownToLine', ArrowDownToLi
 export const ArrowLeft = createThemedIcon('arrowLeft', ArrowLeftRaw)
 export const ArrowRight = createThemedIcon('arrowRight', ArrowRightRaw)
 export const ArrowRightIcon = ArrowRight
+export const ArrowRightLeft = createThemedIcon('arrowRightLeft', ArrowRightLeftRaw)
 export const ArrowUp = createThemedIcon('arrowUp', ArrowUpRaw)
 export const ArrowUpRight = createThemedIcon('arrowUpRight', ArrowUpRightRaw)
 export const Ban = createThemedIcon('ban', BanRaw)
@@ -243,11 +253,13 @@ export const FlaskConical = createThemedIcon('sparkle', FlaskConicalRaw)
 export const Scissors = createThemedIcon('edit', ScissorsRaw)
 export const Folder = createThemedIcon('folder', FolderRaw)
 export const FolderIcon = Folder
-export const FolderKanban = createThemedIcon('folder', FolderKanbanRaw)
+export const FolderKanban = createThemedIcon('folderKanban', FolderKanbanRaw)
 export const FolderOpen = createThemedIcon('folder', FolderOpenRaw)
-export const FolderPlus = createThemedIcon('plus', FolderPlusRaw)
+export const FolderPlus = createThemedIcon('folderPlus', FolderPlusRaw)
 export const FolderSearch = createThemedIcon('folderSearch', FolderSearchRaw)
+export const Gauge = createThemedIcon('gauge', GaugeRaw)
 export const GitBranch = createThemedIcon('branch', GitBranchRaw)
+export const GitCommitHorizontal = createThemedIcon('gitCommit', GitCommitHorizontalRaw)
 export const Globe = createThemedIcon('globe', GlobeRaw)
 export const Globe2 = createThemedIcon('globe', EarthRaw)
 export const GripHorizontal = createThemedIcon('gripHorizontal', GripHorizontalRaw)
@@ -259,6 +271,7 @@ export const KeyRoundIcon = KeyRound
 export const Layers = createThemedIcon('grid', LayersRaw)
 export const LayoutGrid = createThemedIcon('grid', LayoutGridRaw)
 export const ListChecks = createThemedIcon('listChecks', ListChecksRaw)
+export const ListTodo = createThemedIcon('listTodo', ListTodoRaw)
 export const LoaderCircle = createThemedIcon('loader', LoaderCircleRaw)
 export const Loader2 = LoaderCircle
 export const Loader2Icon = LoaderCircle
@@ -270,17 +283,19 @@ export const MessageSquare = createThemedIcon('chat', MessageSquareRaw)
 export const Minus = createThemedIcon('minus', MinusRaw)
 export const MinusIcon = Minus
 export const Moon = createThemedIcon('moon', MoonRaw)
+export const Package = createThemedIcon('package', PackageRaw)
 export const Palette = createThemedIcon('palette', PaletteRaw)
 export const PanelLeftClose = createThemedIcon('panelLeftClose', PanelLeftCloseRaw)
 export const PanelLeftOpen = createThemedIcon('panelLeftOpen', PanelLeftOpenRaw)
 export const PanelRightClose = createThemedIcon('panelRightClose', PanelRightCloseRaw)
 export const PanelRightOpen = createThemedIcon('panelRightOpen', PanelRightOpenRaw)
 export const Paperclip = createThemedIcon('attach', PaperclipRaw)
-export const Pin = createThemedIcon('sparkle', PinRaw)
-export const PinOff = createThemedIcon('x', PinOffRaw)
+export const Pin = createThemedIcon('pin', PinRaw)
+export const PinOff = createThemedIcon('pinOff', PinOffRaw)
 export const Pipette = createThemedIcon('pipette', PipetteRaw)
 export const PlayIcon = createThemedIcon('play', PlayRaw)
 export const Plus = createThemedIcon('plus', PlusRaw)
+export const Quote = createThemedIcon('quote', QuoteRaw)
 export const RefreshCw = createThemedIcon('refreshCw', RefreshCwRaw)
 export const RefreshCwIcon = RefreshCw
 export const Rocket = createThemedIcon('zap', RocketRaw)
@@ -294,12 +309,14 @@ export const Share2 = createThemedIcon('externalLink', Share2Raw)
 export const Shield = createThemedIcon('shield', ShieldRaw)
 export const ShieldAlert = createThemedIcon('shieldAlert', ShieldAlertRaw)
 export const ShieldCheck = createThemedIcon('shieldCheck', ShieldCheckRaw)
+export const Sigma = createThemedIcon('sigma', SigmaRaw)
 export const Sliders = createThemedIcon('sliders', SlidersVerticalRaw)
 export const Sparkles = createThemedIcon('sparkle', SparklesRaw)
 export const Square = createThemedIcon('stop', SquareRaw)
 export const SquareIcon = Square
 export const SquarePen = createThemedIcon('edit', SquarePenRaw)
 export const SquareTerminal = createThemedIcon('terminal', SquareTerminalRaw)
+export const Table2 = createThemedIcon('table', Table2Raw)
 export const Terminal = createThemedIcon('terminal', TerminalRaw)
 export const Sun = createThemedIcon('sun', SunRaw)
 export const ThumbsDown = createThemedIcon('thumbsDown', ThumbsDownRaw)
@@ -311,6 +328,7 @@ export const Type = createThemedIcon('type', TypeRaw)
 export const Undo2 = createThemedIcon('rotateCcw', Undo2Raw)
 export const Upload = createThemedIcon('upload', UploadRaw)
 export const User = createThemedIcon('user', UserRaw)
+export const Workflow = createThemedIcon('workflow', WorkflowRaw)
 export const WrapText = createThemedIcon('wrapText', WrapTextRaw)
 export const Wrench = createThemedIcon('wrench', WrenchRaw)
 export const X = createThemedIcon('x', XRaw)

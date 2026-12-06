@@ -1,13 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Archive,
-  ArchiveRestore,
   BookOpen,
   Bookmark,
   Briefcase,
   Check,
-  ChevronDown,
   ChevronRight,
   Code,
   Database,
@@ -17,8 +14,6 @@ import {
   FolderPlus,
   Globe,
   Layers,
-  Lock,
-  LockOpen,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -29,7 +24,6 @@ import {
   Sparkles,
   Terminal,
   Trash2,
-  Upload,
   X,
   type LucideIcon,
 } from 'lucide-react'
@@ -92,10 +86,7 @@ export interface ChatActionHandlers {
   onNewChatInProject?: (projectId: string) => void
   onPinChat?: (id: string, pinned: boolean) => void
   onRenameChat?: (id: string, title: string) => void
-  onShareChat?: (id: string, title: string) => void
-  onLockChat?: (id: string, locked: boolean) => void
   onMoveChatToProject?: (id: string, projectId: string | null) => void
-  onArchiveChat?: (id: string, archived: boolean) => void
   onDeleteChat?: (id: string) => void
   onCreateProject?: (name: string, icon: string) => Promise<ChatProject | null> | void
   onUpdateProject?: (id: string, patch: { name?: string; icon?: string }) => void
@@ -159,6 +150,9 @@ export function SidebarChatExplorer({
   showSearch = true,
   showProjects = true,
   inlinePreview = false,
+  focusSearchNonce = 0,
+  expandProjectRequest = null,
+  startCreateProjectNonce = 0,
   childCounts,
   handlers,
 }: {
@@ -171,6 +165,9 @@ export function SidebarChatExplorer({
   showSearch?: boolean
   showProjects?: boolean
   inlinePreview?: boolean
+  focusSearchNonce?: number
+  expandProjectRequest?: { id: string; nonce: number } | null
+  startCreateProjectNonce?: number
   childCounts: Readonly<Record<string, number>>
   handlers: ChatActionHandlers
 }) {
@@ -180,7 +177,27 @@ export function SidebarChatExplorer({
   const [query, setQuery] = useState('')
   const [contentSnippets, setContentSnippets] = useState<Record<string, string>>({})
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({})
-  const [archivedOpen, setArchivedOpen] = useState(false)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!focusSearchNonce || inlinePreview) return
+    const timer = window.setTimeout(() => {
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    }, 90)
+    return () => window.clearTimeout(timer)
+  }, [focusSearchNonce, inlinePreview])
+
+  useEffect(() => {
+    if (!expandProjectRequest || inlinePreview) return
+    setExpandedProjects((prev) => ({ ...prev, [expandProjectRequest.id]: true }))
+  }, [expandProjectRequest, inlinePreview])
+
+  useEffect(() => {
+    if (!startCreateProjectNonce || inlinePreview) return
+    setCreatingForChatId(null)
+    setCreatingProject(true)
+  }, [startCreateProjectNonce, inlinePreview])
 
   // Inline create / edit project state
   const [creatingProject, setCreatingProject] = useState(false)
@@ -259,10 +276,6 @@ export function SidebarChatExplorer({
         setRenamingChatId(s.id)
         setRenameDraft(s.title)
         setChatMenu(null)
-      } else if (key === 'a') {
-        e.preventDefault()
-        handlers.onArchiveChat?.(s.id, !s.archived)
-        setChatMenu(null)
       }
     }
     window.addEventListener('mousedown', onPointerDown)
@@ -282,9 +295,8 @@ export function SidebarChatExplorer({
   const trimmedQuery = query.trim()
 
   // Filter + rank chats with fuzzy matcher + FTS snippet hits
-  const filteredWithMatches = useMemo(() => {
-    const active: Array<{ session: Session; indices: number[]; snippet?: string }> = []
-    const archived: Array<{ session: Session; indices: number[]; snippet?: string }> = []
+  const filteredEntries = useMemo(() => {
+    const list: Array<{ session: Session; indices: number[]; snippet?: string }> = []
 
     for (const s of sessions) {
       const projName = s.project_id ? projectById.get(s.project_id)?.name || '' : ''
@@ -292,24 +304,20 @@ export function SidebarChatExplorer({
         const hit = fuzzyMatch(trimmedQuery, s.title, projName ? [projName] : [])
         const snippet = contentSnippets[s.id]
         if (!hit && !snippet) continue
-        const entry = { session: s, indices: hit?.indices ?? [], snippet }
-        if (s.archived) archived.push(entry)
-        else active.push(entry)
+        list.push({ session: s, indices: hit?.indices ?? [], snippet })
       } else {
-        const entry = { session: s, indices: [] as number[] }
-        if (s.archived) archived.push(entry)
-        else active.push(entry)
+        list.push({ session: s, indices: [] as number[] })
       }
     }
-    return { active, archived }
+    return list
   }, [sessions, projectById, trimmedQuery, contentSnippets])
 
-  // Group active chats into project folders vs general Chats list (pinned first)
+  // Group chats into project folders vs general Chats list (pinned first)
   const { byProject, generalChats } = useMemo(() => {
     const grouped = new Map<string, Array<{ session: Session; indices: number[]; snippet?: string }>>()
     const general: Array<{ session: Session; indices: number[]; snippet?: string }> = []
 
-    for (const item of filteredWithMatches.active) {
+    for (const item of filteredEntries) {
       const pid = item.session.project_id
       if (showProjects && pid && projectById.has(pid)) {
         const arr = grouped.get(pid) || []
@@ -332,12 +340,12 @@ export function SidebarChatExplorer({
     sortEntries(general)
     for (const list of grouped.values()) sortEntries(list)
     return { byProject: grouped, generalChats: general }
-  }, [filteredWithMatches.active, projectById, showProjects])
+  }, [filteredEntries, projectById, showProjects])
 
   const openChatActionMenu = (e: React.MouseEvent<HTMLButtonElement>, session: Session) => {
     e.stopPropagation()
     const rect = e.currentTarget.getBoundingClientRect()
-    const menuHeight = 278
+    const menuHeight = 196
     const spaceBelow = window.innerHeight - rect.bottom
     const y = spaceBelow < menuHeight ? Math.max(12, rect.top - menuHeight + 28) : rect.bottom + 6
     const x = Math.min(window.innerWidth - 230, Math.max(12, rect.left - 12))
@@ -421,13 +429,6 @@ export function SidebarChatExplorer({
               size={11}
               aria-label="Pinned chat"
               className="shrink-0 text-[var(--accent)]"
-            />
-          )}
-          {s.locked && (
-            <Lock
-              size={10.5}
-              aria-label="Locked chat"
-              className="shrink-0 text-[var(--muted)]"
             />
           )}
 
@@ -529,6 +530,7 @@ export function SidebarChatExplorer({
             className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--muted)]"
           />
           <input
+            ref={searchInputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -806,32 +808,7 @@ export function SidebarChatExplorer({
         )}
       </div>
 
-      {/* Collapsible Archived Chats (shown only when archived chats exist) */}
-      {filteredWithMatches.archived.length > 0 && (
-        <div className="flex flex-col gap-1 border-t border-[var(--border)]/60 pt-2">
-          <button
-            type="button"
-            onClick={() => setArchivedOpen((v) => !v)}
-            className="flex cursor-pointer items-center justify-between rounded-[var(--radius-sm)] px-1.5 py-1 text-[11px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
-          >
-            <span className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.08em]">
-              <Archive size={11.5} />
-              Archived ({filteredWithMatches.archived.length})
-            </span>
-            <ChevronDown
-              size={12}
-              className={cn('transition-transform', !archivedOpen && '-rotate-90')}
-            />
-          </button>
-          {(archivedOpen || Boolean(trimmedQuery)) && (
-            <div className="flex flex-col gap-0.5 opacity-85">
-              {filteredWithMatches.archived.map((entry) => renderChatRow(entry))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Image-3 Portaled Per-Chat Floating Menu */}
+      {/* Per-Chat Floating Menu (Pin, Rename, Move to project, Delete) */}
       {chatMenu &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -877,40 +854,6 @@ export function SidebarChatExplorer({
                 <span>Rename</span>
               </span>
               <span className="font-mono text-[11px] text-[var(--muted)]">R</span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                handlers.onShareChat?.(chatMenu.session.id, chatMenu.session.title)
-                setChatMenu(null)
-              }}
-              className="flex w-full cursor-pointer items-center justify-between rounded-[9px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--card)]"
-            >
-              <span className="inline-flex items-center gap-2.5">
-                <Upload size={14} className="text-[var(--muted)]" />
-                <span>Share</span>
-              </span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                handlers.onLockChat?.(chatMenu.session.id, !chatMenu.session.locked)
-                setChatMenu(null)
-              }}
-              className="flex w-full cursor-pointer items-center justify-between rounded-[9px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--card)]"
-            >
-              <span className="inline-flex items-center gap-2.5">
-                {chatMenu.session.locked ? (
-                  <LockOpen size={14} className="text-[var(--muted)]" />
-                ) : (
-                  <Lock size={14} className="text-[var(--muted)]" />
-                )}
-                <span>{chatMenu.session.locked ? 'Unlock' : 'Lock'}</span>
-              </span>
             </button>
 
             <div className="relative">
@@ -990,42 +933,20 @@ export function SidebarChatExplorer({
               )}
             </div>
 
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                handlers.onArchiveChat?.(chatMenu.session.id, !chatMenu.session.archived)
-                setChatMenu(null)
-              }}
-              className="flex w-full cursor-pointer items-center justify-between rounded-[9px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--card)]"
-            >
-              <span className="inline-flex items-center gap-2.5">
-                {chatMenu.session.archived ? (
-                  <ArchiveRestore size={14} className="text-[var(--muted)]" />
-                ) : (
-                  <Archive size={14} className="text-[var(--muted)]" />
-                )}
-                <span>{chatMenu.session.archived ? 'Unarchive' : 'Archive'}</span>
-              </span>
-              <span className="font-mono text-[11px] text-[var(--muted)]">A</span>
-            </button>
-
             <div className="my-1 h-px bg-[var(--border)]/75" />
 
             <button
               type="button"
               role="menuitem"
-              disabled={Boolean(chatMenu.session.locked)}
-              title={chatMenu.session.locked ? 'Unlock chat before deleting' : 'Delete chat'}
+              title="Delete chat"
               onClick={() => {
-                if (chatMenu.session.locked) return
                 handlers.onDeleteChat?.(chatMenu.session.id)
                 setChatMenu(null)
               }}
-              className="flex w-full cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left text-[var(--destructive)] transition-colors hover:bg-[color-mix(in_srgb,var(--destructive)_10%,transparent)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex w-full cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left text-[var(--destructive)] transition-colors hover:bg-[color-mix(in_srgb,var(--destructive)_10%,transparent)]"
             >
               <Trash2 size={14} />
-              <span>{chatMenu.session.locked ? 'Locked (cannot delete)' : 'Delete'}</span>
+              <span>Delete</span>
             </button>
           </div>,
           document.body,

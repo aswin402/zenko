@@ -85,6 +85,17 @@ import {
   KobraTaskList,
 } from '@/components/kobra'
 import { UiStacksChecksList, UiStacksPlanCard } from '@/components/uistacks'
+import {
+  ChatCnConversationDivider,
+  ChatCnInlineCode,
+  ChatCnMarkdown,
+  ChatCnMessage,
+  ChatCnPlan,
+  ChatCnSelectionToolbar,
+  ChatCnStreamingText,
+  ChatCnTask,
+  ChatCnTodoList,
+} from '@/components/chatcn'
 import { TransitionsStreamingText } from '@/components/transitions/TransitionsPack'
 import {
   ApprovalElement,
@@ -112,6 +123,7 @@ export const CHAT_WIDTH_CLASS: Record<ComponentSlots['chat_page']['content_width
 export const USER_BUBBLE_CLASS: Record<ComponentSlots['chat_page']['user_bubble'], string> = {
   soft_card:
     'rounded-[15px] border border-[var(--border)] bg-[var(--card)] px-4 py-2.5 text-[var(--fg)]',
+  chatcn_message: '',
   easeui_bubble: '',
   accent_tint:
     'rounded-[15px] border border-[var(--accent)]/35 bg-[var(--accent)]/12 px-4 py-2.5 text-[var(--fg)]',
@@ -604,11 +616,15 @@ export const MarkdownProse = memo(function MarkdownProse({
   codeBlockStyle = 'aui_code_runner',
   tableStyle,
   linkHoverStyle = 'zenko_underline',
+  markdownStyle = 'default',
+  richBlocksStyle = 'chatcn_rich',
 }: {
   text: string
   codeBlockStyle?: ComponentSlots['chat_page']['code_block_style']
   tableStyle?: UiCustomization['surface']['table_style']
   linkHoverStyle?: UiCustomization['surface']['link_hover_style']
+  markdownStyle?: ComponentSlots['chat_page']['markdown_style']
+  richBlocksStyle?: ComponentSlots['chat_page']['rich_blocks_style']
 }) {
   const markdownComponents = useMemo(
     () => ({
@@ -619,10 +635,17 @@ export const MarkdownProse = memo(function MarkdownProse({
         const isBlock = Boolean(className) || String(children).includes('\n')
         if (isBlock) {
           return (
-            <MarkdownCodeBlock className={className} style={codeBlockStyle}>
+            <MarkdownCodeBlock
+              className={className}
+              style={codeBlockStyle}
+              richBlocksStyle={richBlocksStyle}
+            >
               {children}
             </MarkdownCodeBlock>
           )
+        }
+        if (markdownStyle === 'chatcn_markdown') {
+          return <ChatCnInlineCode>{children}</ChatCnInlineCode>
         }
         return <code>{children}</code>
       },
@@ -680,16 +703,21 @@ export const MarkdownProse = memo(function MarkdownProse({
         )
       },
     }),
-    [codeBlockStyle, tableStyle, linkHoverStyle],
+    [codeBlockStyle, tableStyle, linkHoverStyle, markdownStyle, richBlocksStyle],
   )
 
-  return (
-    <div className="zenko-prose" data-slot="message-content">
+  const body = (
+    <div className="zenko-prose" data-slot="message-content" data-assistant-selectable="">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
         {text}
       </ReactMarkdown>
     </div>
   )
+
+  if (markdownStyle && markdownStyle !== 'default') {
+    return <ChatCnMarkdown variant={markdownStyle}>{body}</ChatCnMarkdown>
+  }
+  return body
 })
 
 const CompactionCheckpointPill = memo(function CompactionCheckpointPill({
@@ -978,6 +1006,8 @@ const AssistantTurnView = memo(function AssistantTurnView({
             'rounded-2xl border border-[var(--border)] bg-[var(--surface)]/80 p-4',
           ui.layout.chat_layout === 'uistacks_ai_column' &&
             'rounded-[16px] border border-[var(--border)]/80 bg-[var(--surface)]/60 p-4',
+          ui.layout.chat_layout === 'chatcn_conversation' &&
+            'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/80 p-4',
         )}
       >
         {/* Meta row: Zenko + customizable model badge + optional inline skills/vault badges + quiet time */}
@@ -1094,6 +1124,8 @@ const AssistantTurnView = memo(function AssistantTurnView({
                   codeBlockStyle={codeBlockStyle}
                   tableStyle={ui.surface.table_style}
                   linkHoverStyle={ui.surface.link_hover_style}
+                  markdownStyle={chatSlot.markdown_style}
+                  richBlocksStyle={chatSlot.rich_blocks_style}
                 />
               </EaseStreamingResponse>
               {(citations.length > 0 || footerExtraActions || tokenMetaNode) && (
@@ -1143,6 +1175,8 @@ const AssistantTurnView = memo(function AssistantTurnView({
                   codeBlockStyle={codeBlockStyle}
                   tableStyle={ui.surface.table_style}
                   linkHoverStyle={ui.surface.link_hover_style}
+                  markdownStyle={chatSlot.markdown_style}
+                  richBlocksStyle={chatSlot.rich_blocks_style}
                 />
               </StreamingResponse>
               {citations.length > 0 &&
@@ -1153,6 +1187,29 @@ const AssistantTurnView = memo(function AssistantTurnView({
                   </div>
                 )}
             </>
+          ) : chatSlot.streaming_style === 'chatcn_streaming_text' ? (
+            <>
+              <ChatCnStreamingText streaming={false}>
+                <MarkdownProse
+                  text={displayResponseText}
+                  codeBlockStyle={codeBlockStyle}
+                  tableStyle={ui.surface.table_style}
+                  linkHoverStyle={ui.surface.link_hover_style}
+                  markdownStyle={chatSlot.markdown_style}
+                  richBlocksStyle={chatSlot.rich_blocks_style}
+                />
+              </ChatCnStreamingText>
+              <AssistantMessageFooter
+                style={actionsStyle}
+                citationsStyle={chatSlot.citations_style}
+                text={displayResponseText}
+                citations={citations}
+                extraActions={footerExtraActions}
+                tokenMeta={tokenMetaNode}
+                onRegenerate={handleRegenerate}
+                onToggleSteps={stepCount > 0 ? () => setStepsOpen((v) => !v) : undefined}
+              />
+            </>
           ) : (
             <>
               <MarkdownProse
@@ -1160,6 +1217,8 @@ const AssistantTurnView = memo(function AssistantTurnView({
                 codeBlockStyle={codeBlockStyle}
                 tableStyle={ui.surface.table_style}
                 linkHoverStyle={ui.surface.link_hover_style}
+                markdownStyle={chatSlot.markdown_style}
+                richBlocksStyle={chatSlot.rich_blocks_style}
               />
               <AssistantMessageFooter
                 style={actionsStyle}
@@ -1318,6 +1377,68 @@ function InlinePlanActivity({
           }))
 
     switch (taskListStyle) {
+      case 'chatcn_plan':
+        return (
+          <ChatCnPlan
+            title={title}
+            steps={todoItems.map((i) => ({
+              id: i.id,
+              label: i.text,
+              status:
+                i.status === 'done'
+                  ? 'done'
+                  : i.status === 'failed'
+                    ? 'failed'
+                    : i.status === 'active'
+                      ? 'active'
+                      : 'pending',
+              detail: i.description,
+            }))}
+          />
+        )
+      case 'chatcn_todo_list':
+        return (
+          <ChatCnTodoList
+            title={title}
+            steps={todoItems.map((i) => ({
+              id: i.id,
+              label: i.text,
+              status:
+                i.status === 'done'
+                  ? 'done'
+                  : i.status === 'failed'
+                    ? 'failed'
+                    : i.status === 'active'
+                      ? 'active'
+                      : 'pending',
+              detail: i.description,
+            }))}
+          />
+        )
+      case 'chatcn_task':
+        return (
+          <div className="flex flex-col gap-1.5">
+            {todoItems.map((i, idx) => (
+              <ChatCnTask
+                key={i.id}
+                index={idx}
+                step={{
+                  id: i.id,
+                  label: i.text,
+                  status:
+                    i.status === 'done'
+                      ? 'done'
+                      : i.status === 'failed'
+                        ? 'failed'
+                        : i.status === 'active'
+                          ? 'active'
+                          : 'pending',
+                  detail: i.description,
+                }}
+              />
+            ))}
+          </div>
+        )
       case 'uistacks_plan_card':
         return <UiStacksPlanCard title={title} tasks={asSessionTasks} />
       case 'uistacks_checks_list':
@@ -1761,9 +1882,20 @@ function LiveAssistantTurn({
           />
         )}
 
-        {/* Live Streaming Response Words (Interior | Kobra | Transitions | StreamingText | BeUI | EaseUI | RareUI | Editorial) */}
+        {/* Live Streaming Response Words (ChatCN | Interior | Kobra | Transitions | StreamingText | BeUI | EaseUI | RareUI | Editorial) */}
         {mergedText &&
-          (chatSlot.streaming_style === 'interior_stream' ? (
+          (chatSlot.streaming_style === 'chatcn_streaming_text' ? (
+            <ChatCnStreamingText streaming={isRunning}>
+              <MarkdownProse
+                text={mergedText}
+                codeBlockStyle={chatSlot.code_block_style || 'aui_code_runner'}
+                tableStyle={ui.surface.table_style}
+                linkHoverStyle={ui.surface.link_hover_style}
+                markdownStyle={chatSlot.markdown_style}
+                richBlocksStyle={chatSlot.rich_blocks_style}
+              />
+            </ChatCnStreamingText>
+          ) : chatSlot.streaming_style === 'interior_stream' ? (
             <InteriorStreamingText
               text={mergedText}
               liveAppend={true}
@@ -1883,6 +2015,7 @@ export function ChatStream({
   onRetryTool,
   onRewindCheckpoint,
   onOpenSetup,
+  onInjectPrompt,
   onEditBranch,
   onSwitchBranch,
   onResolveApproval,
@@ -1921,12 +2054,14 @@ export function ChatStream({
     overwriteManual: boolean,
   ) => Promise<void>
   onOpenSetup: () => void
+  onInjectPrompt?: (text: string) => void
   onEditBranch: (parentId: string | null, text: string) => void
   onSwitchBranch: (eventId: string) => void
   onResolveApproval: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
   onResolveClarification?: (id: string, resolution: AskUserResolution) => void | Promise<void>
 }) {
   const bottomRef = useRef<HTMLDivElement>(null)
+  const streamContainerRef = useRef<HTMLDivElement>(null)
   const blocks = useMemo(() => groupEvents(events), [events])
   const chatSlot = ui.components.chat_page
   const scrollerStyle = chatSlot.scroller_style || 'beui_rail'
@@ -1961,6 +2096,7 @@ export function ChatStream({
 
   const streamContent = (
     <div
+      ref={streamContainerRef}
       className={cn(
         'mx-auto flex w-full flex-col gap-7',
         widthClass,
@@ -2112,8 +2248,17 @@ export function ChatStream({
           const renderDay = Boolean(dayLabel && dayLabel !== prevDay)
           if (dayLabel) prevDay = dayLabel
 
+          const dividerStyle = chatSlot.divider_style || 'classic_line'
           const dayNode = renderDay ? (
-            <DayDivider key={`day-${block.kind}-${blockIso}`} label={dayLabel} />
+            dividerStyle === 'chatcn_divider' || dividerStyle === 'dotted_label' ? (
+              <ChatCnConversationDivider
+                key={`day-${block.kind}-${blockIso}`}
+                label={dayLabel}
+                styleVariant={dividerStyle}
+              />
+            ) : (
+              <DayDivider key={`day-${block.kind}-${blockIso}`} label={dayLabel} />
+            )
           ) : null
 
           if (block.kind === 'compaction_checkpoint') {
@@ -2158,7 +2303,16 @@ export function ChatStream({
                     )}
                   </div>
                   <div className={cn('relative flex items-start gap-2.5 sm:block', isAiColumn ? 'w-full max-w-none' : 'max-w-[82%]')}>
-                    {chatSlot.user_bubble === 'easeui_bubble' ? (
+                    {chatSlot.user_bubble === 'chatcn_message' ? (
+                      <ChatCnMessage
+                        role="user"
+                        authorLabel="You"
+                        timestamp={ui.widgets.show_timestamps ? formatTimeShort(ev.created_at) : undefined}
+                        className="whitespace-pre-wrap text-[14px] leading-relaxed"
+                      >
+                        {text}
+                      </ChatCnMessage>
+                    ) : chatSlot.user_bubble === 'easeui_bubble' ? (
                       <EaseMessageBubble align={isAiColumn ? 'start' : 'end'} tone="neutral" className="whitespace-pre-wrap">
                         {text}
                       </EaseMessageBubble>
@@ -2316,6 +2470,14 @@ export function ChatStream({
           onResolve={onResolveApproval}
         />
       ))}
+
+      <ChatCnSelectionToolbar
+        containerRef={streamContainerRef}
+        variant={chatSlot.selection_toolbar_style || 'chatcn_floating'}
+        onQuote={(txt) => onInjectPrompt?.(`> ${txt.replace(/\n/g, '\n> ')}\n\n`)}
+        onExplain={(txt) => onQuickPrompt(`Explain this in detail:\n\n> ${txt}`)}
+        onFollowUp={(txt) => onInjectPrompt?.(`Regarding "${txt.slice(0, 160)}": `)}
+      />
 
       <div ref={bottomRef} />
     </div>

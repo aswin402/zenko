@@ -78,6 +78,11 @@ import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionCha
 import { Phase6Bar } from '@/components/chat/Phase6Bar'
 import { PromptComposer } from '@/components/chat/PromptComposer'
 import { UiStacksMemoryToast, type UiStacksConnectorItem } from '@/components/uistacks'
+import {
+  ChatCnAgentNotification,
+  ChatCnRateLimitBanner,
+  ChatCnSystemNotice,
+} from '@/components/chatcn'
 import { LoginGate } from '@/components/views/LoginGate'
 
 const AppearanceStudio = lazy(() =>
@@ -1072,35 +1077,6 @@ export default function App() {
     [toast],
   )
 
-  const handleShareChat = useCallback(
-    async (id: string, title: string) => {
-      try {
-        const res = await fetch(
-          `/api/sessions/${encodeURIComponent(id)}/export?format=markdown`,
-          { credentials: 'same-origin' },
-        )
-        if (!res.ok) throw new Error('Unable to export chat')
-        const markdown = await res.text()
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(markdown)
-          toast(`Copied "${title}" as Markdown`, 'success')
-        } else {
-          const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
-          const url = URL.createObjectURL(blob)
-          const a = document.createElement('a')
-          a.href = url
-          a.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'chat'}.md`
-          a.click()
-          URL.revokeObjectURL(url)
-          toast(`Exported "${title}" as Markdown`, 'success')
-        }
-      } catch (e: any) {
-        toast(e?.message || 'Failed to share chat', 'error')
-      }
-    },
-    [toast],
-  )
-
   const handleCreateProject = useCallback(
     async (name: string, icon: string): Promise<ChatProject | null> => {
       try {
@@ -1484,10 +1460,6 @@ export default function App() {
           onNewChatInProject={(projectId) => void handleNewChatInProject(projectId)}
           onClearActiveSession={() => {
             if (!activeSessionId) return
-            if (activeSession?.locked) {
-              toast('Chat is locked — unlock it before clearing', 'info')
-              return
-            }
             setClearConfirmOpen(true)
           }}
           onPinChat={(id, pinned) =>
@@ -1496,22 +1468,11 @@ export default function App() {
           onRenameChat={(id, title) =>
             void patchChatOrganization(id, { title }, 'Chat renamed')
           }
-          onShareChat={(id, title) => void handleShareChat(id, title)}
-          onLockChat={(id, locked) =>
-            void patchChatOrganization(id, { locked }, locked ? 'Chat locked' : 'Chat unlocked')
-          }
           onMoveChatToProject={(id, projectId) =>
             void patchChatOrganization(
               id,
               projectId ? { project_id: projectId } : { clear_project: true },
               projectId ? 'Moved chat to project' : 'Removed chat from project',
-            )
-          }
-          onArchiveChat={(id, archived) =>
-            void patchChatOrganization(
-              id,
-              { archived },
-              archived ? 'Chat archived' : 'Chat restored from archive',
             )
           }
           onCreateProject={handleCreateProject}
@@ -1704,6 +1665,9 @@ export default function App() {
                 )
               }
               onOpenSetup={() => setActiveView('setup')}
+              onInjectPrompt={(snippet) =>
+                setComposerText((cur) => (cur.trim() ? `${cur}\n${snippet}` : snippet))
+              }
               onEditBranch={(parentId, text) => {
                 setBranchParent(parentId)
                 setComposerText(text)
@@ -1743,6 +1707,26 @@ export default function App() {
                 }
               }}
             />
+
+            {liveTurnError &&
+              `${liveTurnError.title} ${liveTurnError.detail}`
+                .toLowerCase()
+                .match(/429|rate limit|quota|too many requests/) && (
+                <div className="mx-auto w-full max-w-[780px] px-5 pb-2">
+                  <ChatCnRateLimitBanner
+                    title={liveTurnError.title}
+                    detail={liveTurnError.detail}
+                    variant={ui.components.chat_page.notice_banner_style || 'chatcn_banners'}
+                    onRetry={() => {
+                      const retryText = lastPromptRef.current || 'Please retry the previous step.'
+                      setLiveTurnError((prev) => (prev ? { ...prev, retrying: true } : null))
+                      sendMessage(String(retryText))
+                    }}
+                    onSwitchModel={() => setActiveView('setup')}
+                    onDismiss={() => setLiveTurnError(null)}
+                  />
+                </div>
+              )}
 
             <PromptComposer
               value={composerText}
@@ -2437,6 +2421,18 @@ export default function App() {
                         ? 'var(--success)'
                         : 'var(--accent)'
 
+                  if (toastStyle === 'chatcn_agent_notification') {
+                    return (
+                      <div key={t.id} className="pointer-events-auto">
+                        <ChatCnAgentNotification
+                          title={t.message}
+                          tone={t.kind}
+                          onDismiss={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
+                        />
+                      </div>
+                    )
+                  }
+
                   if (toastStyle === 'uistacks_memory_toast') {
                     return (
                       <div key={t.id} className="pointer-events-auto">
@@ -2502,6 +2498,18 @@ export default function App() {
                         />
                         <span className="min-w-0 flex-1">{t.message}</span>
                       </motion.div>
+                    )
+                  }
+
+                  if (ui.surface.alert_style === 'chatcn_system_notice') {
+                    return (
+                      <div key={t.id} className="pointer-events-auto w-full">
+                        <ChatCnSystemNotice
+                          message={t.message}
+                          tone={t.kind === 'error' ? 'warning' : t.kind === 'success' ? 'accent' : 'info'}
+                          onDismiss={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
+                        />
+                      </div>
                     )
                   }
 

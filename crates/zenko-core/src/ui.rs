@@ -515,6 +515,7 @@ pub enum ChatLayout {
     BubbleSplit,
     TerminalStream,
     UiStacksAiColumn,
+    ChatcnConversation,
 }
 
 impl ChatLayout {
@@ -524,6 +525,7 @@ impl ChatLayout {
             Self::BubbleSplit => "bubble_split",
             Self::TerminalStream => "terminal_stream",
             Self::UiStacksAiColumn => "uistacks_ai_column",
+            Self::ChatcnConversation => "chatcn_conversation",
         }
     }
 }
@@ -946,6 +948,16 @@ pub struct ChatPageSlotConfig {
     pub chain_auto_expand_live: bool,
     #[serde(default)]
     pub chain_default_open: bool,
+    #[serde(default = "default_divider_style")]
+    pub divider_style: String,
+    #[serde(default = "default_markdown_style")]
+    pub markdown_style: String,
+    #[serde(default = "default_notice_banner_style")]
+    pub notice_banner_style: String,
+    #[serde(default = "default_selection_toolbar_style")]
+    pub selection_toolbar_style: String,
+    #[serde(default = "default_rich_blocks_style")]
+    pub rich_blocks_style: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -996,6 +1008,11 @@ impl Default for ChatPageSlotConfig {
             show_intermediate_notes: true,
             chain_auto_expand_live: true,
             chain_default_open: false,
+            divider_style: default_divider_style(),
+            markdown_style: default_markdown_style(),
+            notice_banner_style: default_notice_banner_style(),
+            selection_toolbar_style: default_selection_toolbar_style(),
+            rich_blocks_style: default_rich_blocks_style(),
         }
     }
 }
@@ -1037,6 +1054,11 @@ fn default_chain_card_style() -> String { "subtle_surface".into() }
 fn default_chain_border_style() -> String { "hairline".into() }
 fn default_chain_bg_fill() -> String { "surface_tint".into() }
 fn default_chain_connector_style() -> String { "solid_rail".into() }
+fn default_divider_style() -> String { "classic_line".into() }
+fn default_markdown_style() -> String { "default".into() }
+fn default_notice_banner_style() -> String { "chatcn_banners".into() }
+fn default_selection_toolbar_style() -> String { "chatcn_floating".into() }
+fn default_rich_blocks_style() -> String { "chatcn_rich".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardSlotConfig {
@@ -1809,5 +1831,10 @@ mod tests {
         assert_eq!(parsed.components.workspace_views.model_fallback_style, "uistacks_model_fallback");
         assert_eq!(parsed.components.workspace_views.mcp_servers_style, "uistacks_mcp_servers");
         assert_eq!(parsed.components.workspace_views.agent_builder_style, "uistacks_agent_builder");
+        assert_eq!(parsed.components.chat_page.divider_style, "classic_line");
+        assert_eq!(parsed.components.chat_page.markdown_style, "default");
+        assert_eq!(parsed.components.chat_page.notice_banner_style, "chatcn_banners");
+        assert_eq!(parsed.components.chat_page.selection_toolbar_style, "chatcn_floating");
+        assert_eq!(parsed.components.chat_page.rich_blocks_style, "chatcn_rich");
     }
 }
