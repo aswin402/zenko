@@ -19,7 +19,7 @@ use crate::{
     TOOL_PLAN_UPDATE, TOOL_PROJECT_BRAIN, TOOL_READ_FILE, TOOL_RECORD_BRAINSTORM,
     TOOL_RESEARCH_VAULT, TOOL_SCRIPT_BLOCK,
     TOOL_SESSION_SEARCH, TOOL_SESSION_TASK, TOOL_SHELL_EXEC, TOOL_SKILL_COMPILE, TOOL_SKILL_EVAL,
-    TOOL_ARCH_MAP,
+    TOOL_ARCH_MAP, TOOL_KNOWLEDGE_GRAPH,
     TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW,
     TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_TOOL_SEARCH, TOOL_WEB_FETCH, TOOL_WEB_SEARCH,
     TOOL_WRITE_FILE, TOOL_ZBROWSER, TOOL_ZCRAWL, TOOL_ZPOWERS, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL,
@@ -326,6 +326,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_SKILL_VIEW,
             TOOL_SKILL_EVAL,
             TOOL_ARCH_MAP,
+            TOOL_KNOWLEDGE_GRAPH,
             TOOL_TOOL_SEARCH,
             TOOL_CONTEXT_INSPECT,
             TOOL_CODE_MINIMALISM,
@@ -381,6 +382,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_SKILL_VIEW,
             TOOL_SKILL_EVAL,
             TOOL_ARCH_MAP,
+            TOOL_KNOWLEDGE_GRAPH,
             TOOL_TOOL_SEARCH,
             TOOL_CONTEXT_INSPECT,
             TOOL_TOKEN_ECONOMY,
@@ -534,6 +536,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_SKILL_VIEW,
             TOOL_SKILL_EVAL,
             TOOL_ARCH_MAP,
+            TOOL_KNOWLEDGE_GRAPH,
             TOOL_TOOL_SEARCH,
             TOOL_CONTEXT_INSPECT,
             TOOL_TOKEN_ECONOMY,
@@ -583,6 +586,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_SKILL_VIEW,
             TOOL_SKILL_EVAL,
             TOOL_ARCH_MAP,
+            TOOL_KNOWLEDGE_GRAPH,
             TOOL_READ_FILE,
             TOOL_LIST_DIR,
             TOOL_CODE_SEARCH,
@@ -3439,6 +3443,114 @@ pub fn find_diagram_kind_descriptor(kind: crate::DiagramKind) -> &'static Diagra
         .iter()
         .find(|d| d.kind == kind)
         .unwrap_or(&DIAGRAM_KIND_REGISTRY[0])
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct KnowledgeGraphDomainDescriptor {
+    pub domain: crate::KnowledgeNodeDomain,
+    pub id: &'static str,
+    pub label: &'static str,
+    pub shape: &'static str,
+    pub default_visible: bool,
+}
+
+/// Declarative visual & semantic domain table for Zenko's Unified Knowledge Graph.
+/// Under strict 60/30/10 theming, distinct crisp geometric shapes differentiate every entity
+/// family cleanly without competing rainbow colors.
+pub const KNOWLEDGE_GRAPH_DOMAIN_TABLE: &[KnowledgeGraphDomainDescriptor] = &[
+    KnowledgeGraphDomainDescriptor {
+        domain: crate::KnowledgeNodeDomain::Skill,
+        id: "skill",
+        label: "Skills",
+        shape: "hexagon",
+        default_visible: true,
+    },
+    KnowledgeGraphDomainDescriptor {
+        domain: crate::KnowledgeNodeDomain::Concept,
+        id: "concept",
+        label: "Concepts",
+        shape: "diamond",
+        default_visible: true,
+    },
+    KnowledgeGraphDomainDescriptor {
+        domain: crate::KnowledgeNodeDomain::Memory,
+        id: "memory",
+        label: "Memories",
+        shape: "circle",
+        default_visible: true,
+    },
+    KnowledgeGraphDomainDescriptor {
+        domain: crate::KnowledgeNodeDomain::Brain,
+        id: "brain",
+        label: "Project Brain",
+        shape: "octagon",
+        default_visible: true,
+    },
+    KnowledgeGraphDomainDescriptor {
+        domain: crate::KnowledgeNodeDomain::Workflow,
+        id: "workflow",
+        label: "Workflows",
+        shape: "rounded_rect",
+        default_visible: true,
+    },
+    KnowledgeGraphDomainDescriptor {
+        domain: crate::KnowledgeNodeDomain::CodeSubsystem,
+        id: "code_subsystem",
+        label: "Code Subsystems",
+        shape: "double_ring",
+        default_visible: true,
+    },
+    KnowledgeGraphDomainDescriptor {
+        domain: crate::KnowledgeNodeDomain::Research,
+        id: "research",
+        label: "Research",
+        shape: "triangle",
+        default_visible: true,
+    },
+    KnowledgeGraphDomainDescriptor {
+        domain: crate::KnowledgeNodeDomain::Knowledge,
+        id: "knowledge",
+        label: "Knowledge (OKF)",
+        shape: "pentagon",
+        default_visible: true,
+    },
+    KnowledgeGraphDomainDescriptor {
+        domain: crate::KnowledgeNodeDomain::Resource,
+        id: "resource",
+        label: "Resources",
+        shape: "square",
+        default_visible: true,
+    },
+    KnowledgeGraphDomainDescriptor {
+        domain: crate::KnowledgeNodeDomain::Wiki,
+        id: "wiki",
+        label: "Hub Wiki",
+        shape: "diamond",
+        default_visible: true,
+    },
+    KnowledgeGraphDomainDescriptor {
+        domain: crate::KnowledgeNodeDomain::Session,
+        id: "session",
+        label: "Chats",
+        shape: "pill",
+        default_visible: false,
+    },
+    KnowledgeGraphDomainDescriptor {
+        domain: crate::KnowledgeNodeDomain::Host,
+        id: "host",
+        label: "Host Env",
+        shape: "pentagon",
+        default_visible: false,
+    },
+];
+
+pub fn find_knowledge_domain_descriptor(
+    domain: crate::KnowledgeNodeDomain,
+) -> &'static KnowledgeGraphDomainDescriptor {
+    KNOWLEDGE_GRAPH_DOMAIN_TABLE
+        .iter()
+        .find(|d| d.domain == domain)
+        .unwrap_or(&KNOWLEDGE_GRAPH_DOMAIN_TABLE[0])
 }
 
 #[cfg(test)]

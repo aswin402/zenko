@@ -939,6 +939,15 @@ fn evaluate_plan_mode_policy(spec: &ToolSpec, args: &Value) -> PolicyVerdict {
                     .into(),
             ),
         },
+        zenko_core::TOOL_KNOWLEDGE_GRAPH => {
+            match zenko_core::is_knowledge_graph_args_mutating(args) {
+                false => PolicyVerdict::Allow,
+                true => PolicyVerdict::Deny(
+                    "Read-only Plan Mode only permits read-only `knowledge_graph` queries (`overview`, `query`, `explain`, `neighbors`, `shortest_path`, `god_nodes`, `communities`, `surprising`, `report`). Approve the plan before mutating concepts or relations."
+                        .into(),
+                ),
+            }
+        }
         TOOL_GOAL_LOOP => match is_goal_loop_args_mutating(args) {
             false => PolicyVerdict::Allow,
             true => PolicyVerdict::Deny(

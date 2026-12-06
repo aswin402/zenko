@@ -5,6 +5,7 @@ pub mod compress;
 pub mod context_fs;
 pub mod context_tiers;
 pub mod host_probe;
+pub mod knowledge_graph;
 pub mod okf;
 pub mod packs;
 pub mod research_dossier;

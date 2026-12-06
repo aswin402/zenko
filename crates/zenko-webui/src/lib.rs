@@ -362,6 +362,16 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/context/browse", get(api::api_context_browse))
         .route("/api/context/retrieve", get(api::api_context_retrieve))
         .route("/api/context/manifest", get(api::api_context_manifest))
+        // Unified Knowledge Graph (MegaMemory + Graphify + Obsidian)
+        .route("/api/graph", get(api::api_get_knowledge_graph))
+        .route("/api/graph/explain", get(api::api_explain_knowledge_node))
+        .route("/api/graph/path", get(api::api_knowledge_graph_path))
+        .route("/api/graph/query", get(api::api_query_knowledge_graph))
+        .route(
+            "/api/graph/link",
+            post(api::api_create_graph_link).delete(api::api_delete_graph_link),
+        )
+        .route("/api/graph/concepts", post(api::api_create_graph_concept))
         .route(
             "/api/context/aliases",
             get(api::api_context_aliases).post(api::api_upsert_context_alias),

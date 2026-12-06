@@ -4,6 +4,26 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.133] - 2026-12-06
+
+Built Zenko's **Unified Knowledge Graph Engine & Obsidian-Grade Right-Dock Knowledge Graph Workbench** (synthesizing **Obsidian Graph View**, **MegaMemory** typed concepts & rationale, and **Graphify** epistemic edge provenance, modularity communities, God Nodes, and surprising bridges) so both humans and AI agents inspect and evolve the exact same live graph across every entity in Zenko — 100% pure Rust + HTML5 Canvas, zero hardcoded colors, zero `if/else` ladders, zero regex, and zero `/commands`.
+
+### Added & Refined
+- **Declarative Knowledge Graph Schema, Domains & Tier-1 Policy (`crates/zenko-core/src/{constants,registry,types}.rs`):**
+  - Added `TOOL_KNOWLEDGE_GRAPH`, `KNOWLEDGE_GRAPH_ENVIRONMENT_POLICY`, `KNOWLEDGE_GRAPH_ACTIONS` (12 actions), `KNOWLEDGE_GRAPH_CONCEPT_KINDS` (`feature`, `module`, `pattern`, `config`, `decision`, `component`), `KnowledgeNodeDomain` (all 12 domains: `Skill`, `Memory`, `Concept`, `Brain`, `Wiki`, `Workflow`, `Research`, `Knowledge`, `Resource`, `Session`, `Host`, `CodeSubsystem`), `KNOWLEDGE_GRAPH_DOMAIN_TABLE` with geometric shapes, `GraphEdgeConfidence` (`Extracted`, `Inferred`, `Ambiguous`), and `KnowledgeGraphSnapshot` / `KnowledgeGraphNode` / `KnowledgeGraphEdge` / `KnowledgeGraphCommunity` / `KnowledgeGraphSurprisingBridge` / `KnowledgeGraphPathResult` / `KnowledgeGraphExplainResult` / `KnowledgeGraphQueryResult`.
+  - Registered `TOOL_KNOWLEDGE_GRAPH` in `PLAN_MODE_SCOPED_TOOLS`, `COMPACTION_PROTECTED_TOOLS`, and read-only subagent roles (`explorer`, `architect`, `critic`, `researcher`) with `is_knowledge_graph_args_mutating` enforcing read-only Plan Mode safety.
+- **Pure-Rust Unified Knowledge Graph Engine (`crates/zenko-memory/src/{knowledge_graph,lib,snapshot}.rs`):**
+  - Harvests every live entity across all 10 `zenko://` stores plus optional live `code://<subsystem>` topology; extracts deterministic `EXTRACTED` edges (`context_relations`, `[[wikilinks]]`, `zenko://` links, memory→session, workflow→skill, OKF outbound links) and infers TurboQuant cross-domain `INFERRED`/`AMBIGUOUS` bridges.
+  - Runs deterministic Newman-Girvan modularity community detection, structural **God Node** centrality ranking, **Surprising Cross-Community / Cross-Domain Bridge** discovery, unweighted BFS `shortest_knowledge_path`, semantic `query_knowledge_graph`, `explain_knowledge_node` (with L1 overview & inbound/outbound edges), `upsert_knowledge_concept` (persisting `why_exists` & `parent_uri` cleanly inside existing SQLite memory & relation tables), and `GRAPH_REPORT.md` generation.
+  - Injected `KNOWLEDGE_GRAPH_ENVIRONMENT_POLICY` into Tier-1 `<environment>`.
+- **Deferred AI `knowledge_graph` Tool, Code Subsystem Fusion & WebUI REST APIs (`crates/zenko-tools/src/knowledge_graph_tool.rs`, `crates/zenko-runtime/src/{runtime/mod,policy,orchestrator/guard}.rs`, `crates/zenko-webui/src/api/knowledge_graph.rs`):**
+  - Added vault-backed `KnowledgeGraphTool` (`ToolSet::Memory`, `ToolExposure::Deferred`) fused with Phase 2 `arch_graph` via `extract_code_subsystem_graph_extras`.
+  - Exposed live WebUI endpoints: `GET /api/graph`, `GET /api/graph/explain`, `GET /api/graph/path`, `GET /api/graph/query`, `POST/DELETE /api/graph/link`, and `POST /api/graph/concepts`.
+- **Obsidian-Grade Right-Dock Knowledge Graph Page (`webui/src/components/graph/GraphCanvas.tsx`, `webui/src/components/views/KnowledgeGraphView.tsx`, `webui/src/components/beui/{FloatingDock,ZenkoIcon}.tsx`, `webui/src/lib/themed-lucide.tsx`, `webui/src/components/ui/GlobalQuickSearch.tsx`, `webui/src/App.tsx`):**
+  - Added **Knowledge Graph** directly to the Right Dock (`DOCK_ITEMS` across all 6 dock styles) and Global Quick Search (`⌘K`).
+  - Built a DPR-sharp 60 FPS HTML5 Canvas force-directed physics engine strictly reading live 60/30/10 CSS theme tokens (`--bg`, `--surface`, `--card`, `--border`, `--fg`, `--muted`, `--accent`, `--primary-fg`) with 10 crisp geometric domain shapes, community dashed hulls & labels, epistemic edge styles (`EXTRACTED` solid / `INFERRED` dashed / `AMBIGUOUS` dotted), animated BFS shortest-path highlight, hover adjacency dimming, drag-to-pin nodes, wheel zoom, double-click local graph mode, and PNG export.
+  - Added collapsible `Filters & Forces` (Domain filters, Edge Confidence toggles, Global vs. Local 1h/2h/3h depth, Force/Clusters/Radial layouts, live Center/Repel/Link/Distance/Cluster sliders, Orphan & Arrow toggles) + `Graphify Insights` (God Nodes, Communities, Surprising Bridges), Right Slide-Over Inspector (metrics, `why_exists`, live L0/L1/L2 progressive reader, Shortest Path picker, inline `+ Add Explicit Link` & `Unlink`), `+ Concept` modal, and `GRAPH_REPORT.md` export.
+
 ## [0.1.132] - 2026-12-06
 
 Completed Zenko's native Rust **Archify-Grade Typed `DiagramIr` Compiler, 4-Gate Geometric & Evidence Pre-Delivery Validator, and Interactive 60/30/10 HTML/SVG Generator** — 100% pure Rust, zero Node.js/Python runtime dependencies, zero hardcoded colors, zero `if/else` ladders, zero regex, and zero `/commands`.

@@ -44,6 +44,7 @@ import PlusRaw from 'lucide-react/dist/esm/icons/plus.js'
 import SearchRaw from 'lucide-react/dist/esm/icons/search.js'
 import SendRaw from 'lucide-react/dist/esm/icons/send.js'
 import SettingsRaw from 'lucide-react/dist/esm/icons/settings.js'
+import Share2Raw from 'lucide-react/dist/esm/icons/share-2.js'
 import ShieldRaw from 'lucide-react/dist/esm/icons/shield.js'
 import SlidersHorizontalRaw from 'lucide-react/dist/esm/icons/sliders-horizontal.js'
 import SparklesRaw from 'lucide-react/dist/esm/icons/sparkles.js'
@@ -69,6 +70,7 @@ export function useZenkoIcons(): UiCustomization['icons'] | undefined {
 const LUCIDE_SLOT_FALLBACK: Readonly<Record<string, LucideIcon>> = {
   chat: MessageSquareRaw,
   grid: LayoutGridRaw,
+  graph: Share2Raw,
   plus: PlusRaw,
   send: SendRaw,
   stop: SquareRaw,
@@ -162,6 +164,7 @@ const PULSO_HOVER_RECIPES: Readonly<Record<string, TargetAndTransition>> = {
   skills: { scale: [1, 1.2, 1.06], rotate: [0, 14, 0], transition: { duration: 0.4 } },
   zap: { scale: 1.15, rotate: -8, transition: { type: 'spring', stiffness: 420, damping: 15 } },
   search: { scale: 1.12, rotate: -10, transition: { type: 'spring', stiffness: 360, damping: 16 } },
+  graph: { scale: 1.14, rotate: 8, transition: { type: 'spring', stiffness: 340, damping: 16 } },
   plus: { rotate: 90, transition: { type: 'spring', stiffness: 340, damping: 18 } },
 }
 

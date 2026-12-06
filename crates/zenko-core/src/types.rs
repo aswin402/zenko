@@ -10698,3 +10698,287 @@ pub struct DiagramRenderResult {
     pub validation: DiagramValidationReport,
     pub mermaid_summary: String,
 }
+
+// ─── Unified Knowledge Graph (MegaMemory + Graphify + Obsidian) Types ────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeGraphAction {
+    Overview,
+    Query,
+    Explain,
+    Neighbors,
+    ShortestPath,
+    GodNodes,
+    Communities,
+    Surprising,
+    Report,
+    UpsertConcept,
+    Link,
+    Unlink,
+}
+
+impl KnowledgeGraphAction {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "overview" | "summary" | "status" => Some(Self::Overview),
+            "query" | "understand" | "search" => Some(Self::Query),
+            "explain" | "inspect" | "get" => Some(Self::Explain),
+            "neighbors" | "adjacent" | "local" => Some(Self::Neighbors),
+            "shortest_path" | "path" | "trace" => Some(Self::ShortestPath),
+            "god_nodes" | "hubs" | "central" => Some(Self::GodNodes),
+            "communities" | "clusters" => Some(Self::Communities),
+            "surprising" | "bridges" => Some(Self::Surprising),
+            "report" | "graph_report" => Some(Self::Report),
+            "upsert_concept" | "create_concept" | "concept" => Some(Self::UpsertConcept),
+            "link" | "connect" => Some(Self::Link),
+            "unlink" | "disconnect" => Some(Self::Unlink),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Overview => "overview",
+            Self::Query => "query",
+            Self::Explain => "explain",
+            Self::Neighbors => "neighbors",
+            Self::ShortestPath => "shortest_path",
+            Self::GodNodes => "god_nodes",
+            Self::Communities => "communities",
+            Self::Surprising => "surprising",
+            Self::Report => "report",
+            Self::UpsertConcept => "upsert_concept",
+            Self::Link => "link",
+            Self::Unlink => "unlink",
+        }
+    }
+
+    pub fn is_mutating(self) -> bool {
+        matches!(self, Self::UpsertConcept | Self::Link | Self::Unlink)
+    }
+}
+
+pub fn is_knowledge_graph_args_mutating(args: &serde_json::Value) -> bool {
+    args.get("action")
+        .and_then(serde_json::Value::as_str)
+        .and_then(KnowledgeGraphAction::parse)
+        .map(KnowledgeGraphAction::is_mutating)
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeNodeDomain {
+    Skill,
+    Memory,
+    Concept,
+    Brain,
+    Wiki,
+    Workflow,
+    Research,
+    Knowledge,
+    Resource,
+    Session,
+    Host,
+    CodeSubsystem,
+}
+
+impl KnowledgeNodeDomain {
+    pub const ALL: &'static [Self] = &[
+        Self::Skill,
+        Self::Memory,
+        Self::Concept,
+        Self::Brain,
+        Self::Wiki,
+        Self::Workflow,
+        Self::Research,
+        Self::Knowledge,
+        Self::Resource,
+        Self::Session,
+        Self::Host,
+        Self::CodeSubsystem,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Skill => "skill",
+            Self::Memory => "memory",
+            Self::Concept => "concept",
+            Self::Brain => "brain",
+            Self::Wiki => "wiki",
+            Self::Workflow => "workflow",
+            Self::Research => "research",
+            Self::Knowledge => "knowledge",
+            Self::Resource => "resource",
+            Self::Session => "session",
+            Self::Host => "host",
+            Self::CodeSubsystem => "code_subsystem",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "skill" | "skills" => Some(Self::Skill),
+            "memory" | "memories" => Some(Self::Memory),
+            "concept" | "concepts" => Some(Self::Concept),
+            "brain" | "adr" => Some(Self::Brain),
+            "wiki" => Some(Self::Wiki),
+            "workflow" | "workflows" => Some(Self::Workflow),
+            "research" | "dossier" => Some(Self::Research),
+            "knowledge" | "okf" => Some(Self::Knowledge),
+            "resource" | "resources" => Some(Self::Resource),
+            "session" | "sessions" => Some(Self::Session),
+            "host" => Some(Self::Host),
+            "code" | "code_subsystem" | "subsystem" => Some(Self::CodeSubsystem),
+            _ => None,
+        }
+    }
+}
+
+/// Epistemic provenance & confidence tag for every Knowledge Graph edge (inspired by Graphify).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphEdgeConfidence {
+    #[default]
+    Extracted,
+    Inferred,
+    Ambiguous,
+}
+
+impl GraphEdgeConfidence {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Extracted => "extracted",
+            Self::Inferred => "inferred",
+            Self::Ambiguous => "ambiguous",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KnowledgeGraphNode {
+    pub id: String,
+    pub label: String,
+    pub domain: KnowledgeNodeDomain,
+    pub subtype: String,
+    pub shape: String,
+    pub summary_l0: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why_exists: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    pub community_id: usize,
+    pub degree: usize,
+    pub in_degree: usize,
+    pub out_degree: usize,
+    pub centrality: f64,
+    pub utility_score: f64,
+    pub is_god_node: bool,
+    pub is_orphan: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KnowledgeGraphEdge {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+    pub confidence: GraphEdgeConfidence,
+    pub weight: f64,
+    pub reason: String,
+    pub is_surprising: bool,
+    pub persisted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KnowledgeGraphCommunity {
+    pub id: usize,
+    pub label: String,
+    pub node_count: usize,
+    pub internal_edges: usize,
+    pub cohesion: f64,
+    pub dominant_domain: String,
+    #[serde(default)]
+    pub top_nodes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KnowledgeGraphSurprisingBridge {
+    pub from: String,
+    pub to: String,
+    pub from_label: String,
+    pub to_label: String,
+    pub from_domain: String,
+    pub to_domain: String,
+    pub from_community: usize,
+    pub to_community: usize,
+    pub kind: String,
+    pub confidence: GraphEdgeConfidence,
+    pub reason: String,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KnowledgeGraphDomainCount {
+    pub id: String,
+    pub label: String,
+    pub shape: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KnowledgeGraphSnapshot {
+    pub generated_at: DateTime<Utc>,
+    pub node_count: usize,
+    pub edge_count: usize,
+    pub community_count: usize,
+    pub orphan_count: usize,
+    pub extracted_edges: usize,
+    pub inferred_edges: usize,
+    pub ambiguous_edges: usize,
+    pub domains: Vec<KnowledgeGraphDomainCount>,
+    pub nodes: Vec<KnowledgeGraphNode>,
+    pub edges: Vec<KnowledgeGraphEdge>,
+    pub communities: Vec<KnowledgeGraphCommunity>,
+    pub god_nodes: Vec<String>,
+    pub surprising_bridges: Vec<KnowledgeGraphSurprisingBridge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KnowledgeGraphPathResult {
+    pub from: String,
+    pub to: String,
+    pub found: bool,
+    pub hops: usize,
+    #[serde(default)]
+    pub node_ids: Vec<String>,
+    #[serde(default)]
+    pub edges: Vec<KnowledgeGraphEdge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KnowledgeGraphExplainResult {
+    pub node: KnowledgeGraphNode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub community: Option<KnowledgeGraphCommunity>,
+    pub body_l1: String,
+    #[serde(default)]
+    pub inbound: Vec<KnowledgeGraphEdge>,
+    #[serde(default)]
+    pub outbound: Vec<KnowledgeGraphEdge>,
+    #[serde(default)]
+    pub neighbors: Vec<KnowledgeGraphNode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KnowledgeGraphQueryResult {
+    pub query: String,
+    pub total_matches: usize,
+    pub matches: Vec<KnowledgeGraphNode>,
+    pub related_edges: Vec<KnowledgeGraphEdge>,
+}

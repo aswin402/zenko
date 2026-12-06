@@ -33,6 +33,7 @@ interface DockEntry {
 const DOCK_ITEMS: DockEntry[] = [
   { id: 'telemetry', label: 'Dashboard', icon: 'grid' },
   { id: 'chat', label: 'Chat Workbench', icon: 'chat' },
+  { id: 'graph', label: 'Knowledge Graph', icon: 'graph' },
 ]
 
 const DOCK_SHELL_CLASS: Record<ComponentSlots['right_menubar']['dock_style'], string> = {

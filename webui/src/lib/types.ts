@@ -2780,9 +2780,117 @@ export interface StarterPackRecommendationReport {
   packs: StarterPackSummary[]
 }
 
+export type KnowledgeNodeDomain =
+  | 'skill'
+  | 'memory'
+  | 'concept'
+  | 'brain'
+  | 'wiki'
+  | 'workflow'
+  | 'research'
+  | 'knowledge'
+  | 'resource'
+  | 'session'
+  | 'host'
+  | 'code_subsystem'
+
+export type GraphEdgeConfidence = 'extracted' | 'inferred' | 'ambiguous'
+
+export interface KnowledgeGraphNode {
+  id: string
+  label: string
+  domain: KnowledgeNodeDomain
+  subtype: string
+  shape: string
+  summary_l0: string
+  why_exists?: string | null
+  parent_id?: string | null
+  community_id: number
+  degree: number
+  in_degree: number
+  out_degree: number
+  centrality: number
+  utility_score: number
+  is_god_node: boolean
+  is_orphan: boolean
+  tags: string[]
+  updated_at?: string | null
+}
+
+export interface KnowledgeGraphEdge {
+  id: string
+  from: string
+  to: string
+  kind: string
+  confidence: GraphEdgeConfidence
+  weight: number
+  reason: string
+  is_surprising: boolean
+  persisted: boolean
+}
+
+export interface KnowledgeGraphCommunity {
+  id: number
+  label: string
+  node_count: number
+  internal_edges: number
+  cohesion: number
+  dominant_domain: string
+  top_nodes: string[]
+}
+
+export interface KnowledgeGraphSurprisingBridge {
+  from: string
+  to: string
+  from_label: string
+  to_label: string
+  from_domain: string
+  to_domain: string
+  from_community: number
+  to_community: number
+  kind: string
+  confidence: GraphEdgeConfidence
+  reason: string
+  score: number
+}
+
+export interface KnowledgeGraphDomainCount {
+  id: KnowledgeNodeDomain
+  label: string
+  shape: string
+  count: number
+}
+
+export interface KnowledgeGraphSnapshot {
+  generated_at: string
+  node_count: number
+  edge_count: number
+  community_count: number
+  orphan_count: number
+  extracted_edges: number
+  inferred_edges: number
+  ambiguous_edges: number
+  domains: KnowledgeGraphDomainCount[]
+  nodes: KnowledgeGraphNode[]
+  edges: KnowledgeGraphEdge[]
+  communities: KnowledgeGraphCommunity[]
+  god_nodes: string[]
+  surprising_bridges: KnowledgeGraphSurprisingBridge[]
+}
+
+export interface KnowledgeGraphPathResult {
+  from: string
+  to: string
+  found: boolean
+  hops: number
+  node_ids: string[]
+  edges: KnowledgeGraphEdge[]
+}
+
 export type ActiveView =
   | 'chat'
   | 'telemetry'
+  | 'graph'
   | 'gateways'
   | 'memory'
   | 'automation'

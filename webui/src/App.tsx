@@ -91,6 +91,11 @@ const AppearanceStudio = lazy(() =>
 const DashboardView = lazy(() =>
   import('@/components/views/DashboardView').then((m) => ({ default: m.DashboardView })),
 )
+const KnowledgeGraphView = lazy(() =>
+  import('@/components/views/KnowledgeGraphView').then((m) => ({
+    default: m.KnowledgeGraphView,
+  })),
+)
 const SetupView = lazy(() =>
   import('@/components/views/SetupView').then((m) => ({ default: m.SetupView })),
 )
@@ -1882,6 +1887,12 @@ export default function App() {
             toast={toast}
             tabsVariant={ui.surface.tabs_variant || 'pill'}
             smoothScroll={ui.motion.smooth_scroll !== false}
+          />
+        )}
+        {activeView === 'graph' && (
+          <KnowledgeGraphView
+            themeKey={`${ui.preset_id}-${ui.mode}-${ui.colors.primary}-${ui.colors.background}`}
+            toast={toast}
           />
         )}
         {activeView === 'automation' && (

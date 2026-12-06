@@ -20,6 +20,7 @@ pub mod host_tools;
 pub mod html_md;
 pub mod jail;
 pub mod jobs;
+pub mod knowledge_graph_tool;
 pub mod lsp;
 pub mod mcp_client;
 pub mod mcp_security;
@@ -103,6 +104,10 @@ impl ToolRegistry {
         ))));
         reg.register(Arc::new(web::WebFetchTool::new(http)));
         reg.register(Arc::new(memory_cron::MemoryTool::new(
+            store.clone(),
+            snapshots.clone(),
+        )));
+        reg.register(Arc::new(knowledge_graph_tool::KnowledgeGraphTool::new(
             store.clone(),
             snapshots.clone(),
         )));

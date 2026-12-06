@@ -1894,6 +1894,7 @@ pub const TOOL_SKILL_MANAGE: &str = "skill_manage";
 pub const TOOL_SKILL_COMPILE: &str = "skill_compile";
 pub const TOOL_SKILL_EVAL: &str = "skill_eval";
 pub const TOOL_ARCH_MAP: &str = "arch_map";
+pub const TOOL_KNOWLEDGE_GRAPH: &str = "knowledge_graph";
 pub const TOOL_GOAL_LOOP: &str = "goal_loop";
 pub const TOOL_WORKFLOW: &str = "workflow_tool";
 pub const WORKFLOWS_DIR_NAME: &str = "workflows";
@@ -2892,6 +2893,7 @@ pub const PLAN_MODE_SCOPED_TOOLS: &[&str] = &[
     TOOL_SKILL_COMPILE,
     TOOL_SKILL_EVAL,
     TOOL_ARCH_MAP,
+    TOOL_KNOWLEDGE_GRAPH,
     TOOL_GOAL_LOOP,
     TOOL_WORKFLOW,
     TOOL_HOST_ENV,
@@ -2942,6 +2944,7 @@ pub const COMPACTION_PROTECTED_TOOLS: &[&str] = &[
     TOOL_SKILL_COMPILE,
     TOOL_SKILL_EVAL,
     TOOL_ARCH_MAP,
+    TOOL_KNOWLEDGE_GRAPH,
     TOOL_GOAL_LOOP,
     TOOL_WORKFLOW,
     TOOL_HOST_ENV,
@@ -5080,6 +5083,41 @@ pub const DIAGRAM_MAX_NODES: usize = 120;
 pub const DIAGRAM_MAX_EDGES: usize = 360;
 pub const DIAGRAM_MAX_ACCEPTABLE_CROSSINGS: usize = 24;
 pub const DIAGRAM_MAX_LABEL_CHARS: usize = 72;
+
+// ─── Unified Knowledge Graph (MegaMemory + Graphify + Obsidian) Constants ────
+
+pub const KNOWLEDGE_GRAPH_ENVIRONMENT_POLICY: &str = "knowledge_graph_policy: Zenko maintains a live unified Knowledge Graph connecting every entity across all 10 `zenko://` stores (skills, memories, MegaMemory-style typed concepts, Project Brain ADRs, Hub Wiki, workflows, research dossiers, OKF knowledge, mounted resources, sessions, host patterns) plus live codebase subsystems — shared identically between AI and the WebUI Knowledge Graph page (zero slash commands). Invoke `knowledge_graph(action=\"overview\"|\"query\"|\"explain\"|\"shortest_path\"|\"god_nodes\"|\"communities\"|\"surprising\"|\"report\")` to orient across communities, structural hubs, and surprising cross-domain connections before scanning raw files, and use `knowledge_graph(action=\"upsert_concept\"|\"link\"|\"unlink\")` to record architectural concepts (`why_exists`, `parent_uri`) and explicit `EXTRACTED` relations so both AI and human see the evolving system graph.";
+
+pub const KNOWLEDGE_GRAPH_ACTIONS: &[&str] = &[
+    "overview",
+    "query",
+    "explain",
+    "neighbors",
+    "shortest_path",
+    "god_nodes",
+    "communities",
+    "surprising",
+    "report",
+    "upsert_concept",
+    "link",
+    "unlink",
+];
+pub const KNOWLEDGE_GRAPH_CONCEPT_KINDS: &[&str] = &[
+    "feature",
+    "module",
+    "pattern",
+    "config",
+    "decision",
+    "component",
+];
+pub const KNOWLEDGE_GRAPH_DEFAULT_MAX_NODES: usize = 240;
+pub const KNOWLEDGE_GRAPH_MAX_NODES: usize = 500;
+pub const KNOWLEDGE_GRAPH_INFERRED_MIN_COSINE: f32 = 0.56;
+pub const KNOWLEDGE_GRAPH_AMBIGUOUS_MIN_COSINE: f32 = 0.45;
+pub const KNOWLEDGE_GRAPH_MAX_INFERRED_PER_NODE: usize = 2;
+pub const KNOWLEDGE_GRAPH_GOD_NODES_LIMIT: usize = 10;
+pub const KNOWLEDGE_GRAPH_SURPRISING_LIMIT: usize = 14;
+pub const KNOWLEDGE_GRAPH_COMMUNITY_MAX_ITERS: usize = 14;
 pub const ARCH_SKIP_DIRS: &[&str] = &[
     ".git",
     "target",

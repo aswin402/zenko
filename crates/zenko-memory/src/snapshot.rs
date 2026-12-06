@@ -1495,6 +1495,8 @@ impl SnapshotManager {
         tier1.push('\n');
         tier1.push_str(zenko_core::ARCH_INTELLIGENCE_ENVIRONMENT_POLICY);
         tier1.push('\n');
+        tier1.push_str(zenko_core::KNOWLEDGE_GRAPH_ENVIRONMENT_POLICY);
+        tier1.push('\n');
         tier1.push_str(&crate::host_probe::format_compact_machine_fingerprint());
         tier1.push('\n');
         tier1.push_str(zenko_core::HOST_ENV_ENVIRONMENT_POLICY);

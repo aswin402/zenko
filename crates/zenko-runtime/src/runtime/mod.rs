@@ -679,6 +679,14 @@ impl AgentRuntime {
         tool_reg.register(Arc::new(
             zenko_tools::arch_map_tool::ArchMapTool::new().with_vault(vault.clone()),
         ));
+        tool_reg.register(Arc::new(
+            zenko_tools::knowledge_graph_tool::KnowledgeGraphTool::new(
+                store.clone(),
+                snapshots.clone(),
+            )
+            .with_vault(vault.clone())
+            .with_skills_cfg(skills_cfg.clone()),
+        ));
         mcp_clients.hydrate_cached_tools(&tool_reg);
         let tools = Arc::new(tool_reg);
 
@@ -1814,6 +1822,128 @@ impl AgentRuntime {
     ) -> Result<zenko_core::ContextNodeView> {
         let cfg = self.config();
         zenko_memory::resolve_context_uri(&self.store, &self.snapshots, &cfg.skills, uri, tier)
+    }
+
+    /// Builds the unified Zenko Knowledge Graph (all 10 `zenko://` roots + optional live code
+    /// subsystems from `arch_graph`) plus a Graphify-style `GRAPH_REPORT.md` markdown briefing.
+    pub fn build_knowledge_graph_snapshot(
+        &self,
+        domains: Option<std::collections::BTreeSet<zenko_core::KnowledgeNodeDomain>>,
+        include_inferred: bool,
+        include_orphans: bool,
+        include_code: bool,
+        max_nodes: usize,
+    ) -> Result<(zenko_core::KnowledgeGraphSnapshot, String)> {
+        let cfg = self.config();
+        let ws = self.snapshots.workspace_dir();
+        let (extra_nodes, extra_edges) = match include_code {
+            true => zenko_tools::knowledge_graph_tool::extract_code_subsystem_graph_extras(&ws, 220),
+            false => (Vec::new(), Vec::new()),
+        };
+        let snap = zenko_memory::knowledge_graph::build_unified_knowledge_graph(
+            &self.store,
+            &self.snapshots,
+            &cfg.skills,
+            zenko_memory::knowledge_graph::KnowledgeGraphBuildOptions {
+                max_nodes,
+                domains,
+                include_inferred,
+                include_orphans,
+                extra_nodes,
+                extra_edges,
+            },
+        )?;
+        let report_md = zenko_memory::knowledge_graph::render_graph_report_markdown(&snap);
+        Ok((snap, report_md))
+    }
+
+    pub fn explain_knowledge_graph_node(
+        &self,
+        uri: &str,
+        include_code: bool,
+    ) -> Result<zenko_core::KnowledgeGraphExplainResult> {
+        let cfg = self.config();
+        let (snap, _) = self.build_knowledge_graph_snapshot(
+            None,
+            true,
+            true,
+            include_code,
+            zenko_core::KNOWLEDGE_GRAPH_DEFAULT_MAX_NODES,
+        )?;
+        zenko_memory::knowledge_graph::explain_knowledge_node(
+            &self.store,
+            &self.snapshots,
+            &cfg.skills,
+            &snap,
+            uri,
+        )
+    }
+
+    pub fn shortest_knowledge_graph_path(
+        &self,
+        from: &str,
+        to: &str,
+        include_code: bool,
+    ) -> Result<zenko_core::KnowledgeGraphPathResult> {
+        let (snap, _) = self.build_knowledge_graph_snapshot(
+            None,
+            true,
+            true,
+            include_code,
+            zenko_core::KNOWLEDGE_GRAPH_DEFAULT_MAX_NODES,
+        )?;
+        Ok(zenko_memory::knowledge_graph::shortest_knowledge_path(
+            &snap, from, to,
+        ))
+    }
+
+    pub fn query_knowledge_graph_nodes(
+        &self,
+        query: &str,
+        domain: Option<zenko_core::KnowledgeNodeDomain>,
+        limit: usize,
+        include_code: bool,
+    ) -> Result<zenko_core::KnowledgeGraphQueryResult> {
+        let (snap, _) = self.build_knowledge_graph_snapshot(
+            None,
+            true,
+            true,
+            include_code,
+            zenko_core::KNOWLEDGE_GRAPH_DEFAULT_MAX_NODES,
+        )?;
+        Ok(zenko_memory::knowledge_graph::query_knowledge_graph(
+            &snap, query, domain, limit,
+        ))
+    }
+
+    pub fn upsert_knowledge_graph_concept(
+        &self,
+        scope_opt: Option<&str>,
+        title: &str,
+        concept_kind: &str,
+        summary: &str,
+        why_exists: Option<&str>,
+        parent_uri: Option<&str>,
+    ) -> Result<String> {
+        let proj_scope = zenko_memory::project_scope_for_workspace(&self.snapshots.workspace_dir());
+        let scope = match scope_opt.map(str::trim) {
+            Some("global") => zenko_core::MEMORY_SCOPE_GLOBAL.to_string(),
+            Some("project") | None | Some("") => proj_scope,
+            Some(custom) => custom.to_string(),
+        };
+        let secrets = self.vault.all_values();
+        zenko_memory::knowledge_graph::upsert_knowledge_concept(
+            &self.store,
+            &scope,
+            title,
+            concept_kind,
+            summary,
+            why_exists,
+            parent_uri,
+            &[],
+            None,
+            &secrets,
+        )
     }
 
     /// Runs best-first hierarchical cross-store retrieval across `zenko://` with trajectory receipts.
