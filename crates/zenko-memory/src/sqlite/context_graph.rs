@@ -807,6 +807,386 @@ impl SqliteStore {
             Ok(deleted)
         })
     }
+
+    // ─── Persisted L0/L1 Directory Tier Cache (`context_tier_cache`) ─────────
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_context_tier_node(
+        &self,
+        uri: &str,
+        parent_uri: &str,
+        root: &str,
+        title: &str,
+        is_dir: bool,
+        content_sha256: &str,
+        l0_abstract: &str,
+        l1_overview: &str,
+        child_count: usize,
+    ) -> Result<()> {
+        let now_str = Utc::now().to_rfc3339();
+        let norm_uri = normalize_uri(uri);
+        let norm_parent = normalize_uri(parent_uri);
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO context_tier_cache
+                 (uri, parent_uri, root, title, is_dir, content_sha256, l0_abstract, l1_overview, child_count, dirty, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)
+                 ON CONFLICT(uri) DO UPDATE SET
+                    parent_uri = excluded.parent_uri,
+                    root = excluded.root,
+                    title = excluded.title,
+                    is_dir = excluded.is_dir,
+                    content_sha256 = excluded.content_sha256,
+                    l0_abstract = excluded.l0_abstract,
+                    l1_overview = excluded.l1_overview,
+                    child_count = excluded.child_count,
+                    dirty = 0,
+                    updated_at = excluded.updated_at",
+                params![
+                    norm_uri,
+                    norm_parent,
+                    root,
+                    title,
+                    match is_dir {
+                        true => 1i64,
+                        false => 0i64,
+                    },
+                    content_sha256,
+                    l0_abstract,
+                    l1_overview,
+                    child_count as i64,
+                    now_str
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Marks every ancestor directory URI along `uri` as `dirty = 1` for bottom-up L0/L1 refresh.
+    pub fn mark_tier_ancestors_dirty(&self, uri: &str) -> Result<usize> {
+        let mut cur = normalize_uri(uri);
+        let mut ancestors = Vec::new();
+        while let Some(pos) = cur.rfind('/') {
+            if pos <= zenko_core::CONTEXT_URI_SCHEME.len() {
+                break;
+            }
+            cur.truncate(pos);
+            ancestors.push(cur.clone());
+        }
+        if ancestors.is_empty() {
+            return Ok(0);
+        }
+        self.with_conn(|conn| {
+            let mut updated = 0usize;
+            for anc in &ancestors {
+                updated += conn.execute(
+                    "UPDATE context_tier_cache SET dirty = 1 WHERE uri = ?1",
+                    params![anc],
+                )?;
+            }
+            Ok(updated)
+        })
+    }
+
+    pub fn get_context_tier_node(
+        &self,
+        uri: &str,
+    ) -> Result<Option<zenko_core::ContextTierCacheEntry>> {
+        let norm = normalize_uri(uri);
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT uri, parent_uri, root, title, is_dir, content_sha256,
+                        l0_abstract, l1_overview, child_count, dirty, updated_at
+                 FROM context_tier_cache WHERE uri = ?1",
+                params![norm],
+                |r| {
+                    Ok(zenko_core::ContextTierCacheEntry {
+                        uri: r.get(0)?,
+                        parent_uri: r.get(1)?,
+                        root: r.get(2)?,
+                        title: r.get(3)?,
+                        is_dir: r.get::<_, i64>(4)? != 0,
+                        content_sha256: r.get(5)?,
+                        l0_abstract: r.get(6)?,
+                        l1_overview: r.get(7)?,
+                        child_count: r.get::<_, i64>(8)?.max(0) as usize,
+                        dirty: r.get::<_, i64>(9)? != 0,
+                        updated_at: parse_dt(&r.get::<_, String>(10)?),
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    pub fn list_context_tier_children(
+        &self,
+        parent_uri: &str,
+        limit: usize,
+    ) -> Result<Vec<zenko_core::ContextTierCacheEntry>> {
+        let norm = normalize_uri(parent_uri);
+        let cap = limit.clamp(1, 512) as i64;
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT uri, parent_uri, root, title, is_dir, content_sha256,
+                        l0_abstract, l1_overview, child_count, dirty, updated_at
+                 FROM context_tier_cache
+                 WHERE parent_uri = ?1
+                 ORDER BY is_dir DESC, uri ASC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt
+                .query_map(params![norm, cap], |r| {
+                    Ok(zenko_core::ContextTierCacheEntry {
+                        uri: r.get(0)?,
+                        parent_uri: r.get(1)?,
+                        root: r.get(2)?,
+                        title: r.get(3)?,
+                        is_dir: r.get::<_, i64>(4)? != 0,
+                        content_sha256: r.get(5)?,
+                        l0_abstract: r.get(6)?,
+                        l1_overview: r.get(7)?,
+                        child_count: r.get::<_, i64>(8)?.max(0) as usize,
+                        dirty: r.get::<_, i64>(9)? != 0,
+                        updated_at: parse_dt(&r.get::<_, String>(10)?),
+                    })
+                })?
+                .filter_map(std::result::Result::ok)
+                .collect();
+            Ok(rows)
+        })
+    }
+
+    pub fn delete_context_tier_subtree(&self, uri_prefix: &str) -> Result<usize> {
+        let norm = normalize_uri(uri_prefix);
+        let like_pat = format!("{norm}/%");
+        self.with_conn(|conn| {
+            let deleted = conn.execute(
+                "DELETE FROM context_tier_cache WHERE uri = ?1 OR uri LIKE ?2",
+                params![norm, like_pat],
+            )?;
+            Ok(deleted)
+        })
+    }
+
+    // ─── Mounted `zenko://resources/` Registry ───────────────────────────────
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_mounted_resource(
+        &self,
+        slug: &str,
+        title: &str,
+        source_path: &str,
+        kind: &str,
+        file_count: usize,
+        total_bytes: u64,
+        l0_abstract: &str,
+        l1_overview: &str,
+    ) -> Result<zenko_core::MountedResourceRecord> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let clean_slug = slug.trim().to_ascii_lowercase();
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO mounted_resources
+                 (slug, title, source_path, kind, file_count, total_bytes, l0_abstract, l1_overview, mounted_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
+                 ON CONFLICT(slug) DO UPDATE SET
+                    title = excluded.title,
+                    source_path = excluded.source_path,
+                    kind = excluded.kind,
+                    file_count = excluded.file_count,
+                    total_bytes = excluded.total_bytes,
+                    l0_abstract = excluded.l0_abstract,
+                    l1_overview = excluded.l1_overview,
+                    updated_at = excluded.updated_at",
+                params![
+                    clean_slug,
+                    title,
+                    source_path,
+                    kind,
+                    file_count as i64,
+                    total_bytes as i64,
+                    l0_abstract,
+                    l1_overview,
+                    now_str
+                ],
+            )?;
+            Ok(zenko_core::MountedResourceRecord {
+                slug: clean_slug,
+                title: title.to_string(),
+                source_path: source_path.to_string(),
+                kind: kind.to_string(),
+                file_count,
+                total_bytes,
+                l0_abstract: l0_abstract.to_string(),
+                l1_overview: l1_overview.to_string(),
+                mounted_at: now,
+                updated_at: now,
+            })
+        })
+    }
+
+    pub fn list_mounted_resources(&self) -> Result<Vec<zenko_core::MountedResourceRecord>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT slug, title, source_path, kind, file_count, total_bytes,
+                        l0_abstract, l1_overview, mounted_at, updated_at
+                 FROM mounted_resources
+                 ORDER BY updated_at DESC, slug ASC
+                 LIMIT 128",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(zenko_core::MountedResourceRecord {
+                        slug: r.get(0)?,
+                        title: r.get(1)?,
+                        source_path: r.get(2)?,
+                        kind: r.get(3)?,
+                        file_count: r.get::<_, i64>(4)?.max(0) as usize,
+                        total_bytes: r.get::<_, i64>(5)?.max(0) as u64,
+                        l0_abstract: r.get(6)?,
+                        l1_overview: r.get(7)?,
+                        mounted_at: parse_dt(&r.get::<_, String>(8)?),
+                        updated_at: parse_dt(&r.get::<_, String>(9)?),
+                    })
+                })?
+                .filter_map(std::result::Result::ok)
+                .collect();
+            Ok(rows)
+        })
+    }
+
+    pub fn get_mounted_resource(
+        &self,
+        slug: &str,
+    ) -> Result<Option<zenko_core::MountedResourceRecord>> {
+        let clean = slug.trim().to_ascii_lowercase();
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT slug, title, source_path, kind, file_count, total_bytes,
+                        l0_abstract, l1_overview, mounted_at, updated_at
+                 FROM mounted_resources WHERE slug = ?1",
+                params![clean],
+                |r| {
+                    Ok(zenko_core::MountedResourceRecord {
+                        slug: r.get(0)?,
+                        title: r.get(1)?,
+                        source_path: r.get(2)?,
+                        kind: r.get(3)?,
+                        file_count: r.get::<_, i64>(4)?.max(0) as usize,
+                        total_bytes: r.get::<_, i64>(5)?.max(0) as u64,
+                        l0_abstract: r.get(6)?,
+                        l1_overview: r.get(7)?,
+                        mounted_at: parse_dt(&r.get::<_, String>(8)?),
+                        updated_at: parse_dt(&r.get::<_, String>(9)?),
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    pub fn remove_mounted_resource(&self, slug: &str) -> Result<bool> {
+        let clean = slug.trim().to_ascii_lowercase();
+        let prefix = format!("{}resources/{clean}", zenko_core::CONTEXT_URI_SCHEME);
+        let _ = self.delete_context_tier_subtree(&prefix);
+        self.with_conn(|conn| {
+            let deleted = conn.execute(
+                "DELETE FROM mounted_resources WHERE slug = ?1",
+                params![clean],
+            )?;
+            Ok(deleted > 0)
+        })
+    }
+
+    // ─── Committed Session Archives (`session_archives`) ─────────────────────
+
+    pub fn insert_session_archive(
+        &self,
+        session_id: &str,
+        event_count: usize,
+        l0_abstract: &str,
+        l1_overview: &str,
+        body: &str,
+        extracted_memory_ids: &[String],
+    ) -> Result<zenko_core::SessionArchiveRecord> {
+        let id = format!("sarc_{}", new_id());
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let mem_json =
+            serde_json::to_string(extracted_memory_ids).unwrap_or_else(|_| "[]".into());
+        self.with_conn(|conn| {
+            let next_idx: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(archive_index), 0) + 1 FROM session_archives WHERE session_id = ?1",
+                    params![session_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(1);
+            conn.execute(
+                "INSERT INTO session_archives
+                 (id, session_id, archive_index, event_count, l0_abstract, l1_overview, body, extracted_memory_ids_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    id,
+                    session_id,
+                    next_idx,
+                    event_count as i64,
+                    l0_abstract,
+                    l1_overview,
+                    body,
+                    mem_json,
+                    now_str
+                ],
+            )?;
+            Ok(zenko_core::SessionArchiveRecord {
+                id,
+                session_id: session_id.to_string(),
+                archive_index: next_idx.max(1) as u32,
+                event_count,
+                l0_abstract: l0_abstract.to_string(),
+                l1_overview: l1_overview.to_string(),
+                body: body.to_string(),
+                extracted_memory_ids: extracted_memory_ids.to_vec(),
+                created_at: now,
+            })
+        })
+    }
+
+    pub fn list_session_archives(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<zenko_core::SessionArchiveRecord>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, session_id, archive_index, event_count, l0_abstract, l1_overview,
+                        body, extracted_memory_ids_json, created_at
+                 FROM session_archives
+                 WHERE session_id = ?1
+                 ORDER BY archive_index DESC
+                 LIMIT 32",
+            )?;
+            let rows = stmt
+                .query_map(params![session_id], |r| {
+                    let raw_ids: String = r.get(7)?;
+                    Ok(zenko_core::SessionArchiveRecord {
+                        id: r.get(0)?,
+                        session_id: r.get(1)?,
+                        archive_index: r.get::<_, i64>(2)?.max(1) as u32,
+                        event_count: r.get::<_, i64>(3)?.max(0) as usize,
+                        l0_abstract: r.get(4)?,
+                        l1_overview: r.get(5)?,
+                        body: r.get(6)?,
+                        extracted_memory_ids: serde_json::from_str(&raw_ids).unwrap_or_default(),
+                        created_at: parse_dt(&r.get::<_, String>(8)?),
+                    })
+                })?
+                .filter_map(std::result::Result::ok)
+                .collect();
+            Ok(rows)
+        })
+    }
 }
 
 #[cfg(test)]

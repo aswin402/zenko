@@ -2035,6 +2035,9 @@ pub const MEMORY_MUTATING_ACTIONS: &[&str] = &[
     "link",
     "unlink",
     "consolidate",
+    "mount_resource",
+    "unmount_resource",
+    "session_commit",
 ];
 
 pub fn is_memory_mutating_action(action: &str) -> bool {
@@ -2341,6 +2344,9 @@ pub const MEMORY_TOOL_ACTIONS: &[&str] = &[
     "link",
     "unlink",
     "consolidate",
+    "mount_resource",
+    "unmount_resource",
+    "session_commit",
 ];
 pub const TOOL_COERCE_MAX_DEPTH: usize = 8;
 pub const TOOL_COERCE_MAX_JSON_REPAIR_BYTES: usize = 256 * 1024;
@@ -3828,7 +3834,7 @@ pub const CAPABILITY_PACK_FILE_EXT: &str = ".zenko-pack.json";
 pub const CAPABILITY_PACK_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const IPC_METHOD_PACK_EXPORT: &str = "pack.export";
 pub const IPC_METHOD_PACK_IMPORT: &str = "pack.import";
-pub const CONTEXT_FS_ENVIRONMENT_POLICY: &str = "context_fs_policy: All Zenko knowledge stores are navigable as one virtual filesystem under `zenko://` (`memories/`, `skills/`, `brain/`, `wiki/`, `research/`, `knowledge/`, `sessions/`, plus rename-proof `zenko://id/<stable_id>` aliases) with zero-LLM L0/L1/L2 tiered loading. Use `read_file(path=\"zenko://...\", mode=\"l0\"|\"l1\"|\"l2\")` or `list_dir(path=\"zenko://...\")` to browse progressively, `memory_tool(action=\"manifest\", scope=\"zenko://...\", max_tokens=1200)` for a token-budgeted broad orientation briefing, and `memory_tool(action=\"retrieve\", query=\"...\", scope=\"zenko://...\", mode=\"quick\"|\"deep\")` for targeted hierarchical search with parent-to-child score propagation, 1-hop relation boosts, and an observable retrieval trajectory.";
+pub const CONTEXT_FS_ENVIRONMENT_POLICY: &str = "context_fs_policy: All Zenko knowledge stores are navigable as one virtual filesystem under `zenko://` (`memories/`, `resources/`, `skills/`, `workflows/`, `brain/`, `wiki/`, `research/`, `knowledge/`, `sessions/`, `host/`, plus rename-proof `zenko://id/<stable_id>` aliases) backed by persisted bottom-up L0/L1 directory summaries (`context_tier_cache`). Use `read_file(path=\"zenko://...\", mode=\"l0\"|\"l1\"|\"l2\")` or `list_dir(path=\"zenko://...\")` to browse progressively, `memory_tool(action=\"mount_resource\", path=\"...\", slug=\"...\")` to mount external docs/repos into `zenko://resources/<slug>/`, `memory_tool(action=\"manifest\", scope=\"zenko://...\", max_tokens=1200)` for a token-budgeted broad orientation briefing, `memory_tool(action=\"retrieve\", query=\"...\", scope=\"zenko://...\", retrieve_mode=\"quick\"|\"deep\")` for recursive multi-depth directory retrieval with typed query decomposition & observable trajectory, and `memory_tool(action=\"session_commit\")` after major milestones to archive the session window and immediately extract category-typed memories.";
 pub const READ_FILE_CONTEXT_DIET_HINT_MIN_LINES: usize = 300;
 pub const READ_FILE_MAX_SYMBOL_QUERIES: usize = 8;
 pub const READ_FILE_SYMBOL_NOT_FOUND_PREVIEW: usize = 20;
@@ -5020,3 +5026,25 @@ pub const SKILL_OPT_VALID_SELECT_PCT: u64 = 20;
 pub const SKILL_OPT_VALID_UNSEEN_PCT: u64 = 20;
 pub const SKILL_OPT_CONTRASTIVE_MAX_PAIRS: usize = 6;
 pub const SKILL_OPT_VERIFY_TIMEOUT_SECS: u64 = 45;
+
+// ─── OpenViking Recursive Context OS & Typed Memory Lifecycle Constants ──────
+
+pub const CONTEXT_TIER_CACHE_MAX_DEPTH: usize = 6;
+pub const CONTEXT_RECURSIVE_CONVERGENCE_GAP: f64 = 0.24;
+pub const CONTEXT_RESOURCE_MAX_FILES: usize = 256;
+pub const CONTEXT_RESOURCE_MAX_FILE_BYTES: usize = 256 * 1024;
+pub const MEMORY_OWNER_SCOPE_USER: &str = "user";
+pub const MEMORY_OWNER_SCOPE_AGENT_PREFIX: &str = "agent:";
+pub const SESSION_COMMIT_MAX_EVENTS: usize = 64;
+/// Declarative contradiction / replacement markers triggering `Supersede` instead of blind merge.
+pub const MEMORY_SUPERSEDE_CONTRADICTION_MARKERS: &[&str] = &[
+    "no longer",
+    "instead of",
+    "replaced",
+    "switched to",
+    "migrated from",
+    "deprecated",
+    "never use",
+    "stop using",
+    "moved to",
+];

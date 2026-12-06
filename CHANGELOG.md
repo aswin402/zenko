@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.130] - 2026-12-06
+
+Upgraded Zenko's unified `zenko://` Context OS and persistent memory engine with **OpenViking-inspired Recursive Context Retrieval, Persisted Bottom-Up L0/L1 Tier Caching, Mounted Resource Trees, Typed 6-Category Memory Lifecycles, and Incremental Session Commits** — 100% native Rust, zero hardcoding, zero `if/else` ladders, zero regex, and zero `/commands`.
+
+### Added & Refined
+- **Mounted `zenko://resources/` & Persisted Bottom-Up L0/L1 DAG Cache (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-memory/src/{resources,sqlite/mod,sqlite/context_graph}.rs`):**
+  - Added `ContextRoot::Resources` (10th unified `zenko://` root) backed by SQLite `context_tier_cache` and `mounted_resources` tables with incremental dirty-ancestor propagation.
+  - Added pure-Rust `mount_resource_tree` (`SemanticProcessor` DAG analogue) walking readable files/directories once, extracting heading-enriched L0 abstracts and L1 overviews bottom-up from leaves through every intermediate directory to root, and serving L2 lazily inside strict canonical path jails.
+- **True Multi-Depth Recursive PQ Retrieval & Typed Query Decomposition (`crates/zenko-memory/src/context_fs.rs`):**
+  - Replaced the static `ROOT_INTENT_SIGNALS` keyword table with deterministic `decompose_typed_queries` (`TypedQueryKind`: `Resource`, `Memory`, `Skill`, `Architecture`, `Session`, `Host`) scoring against live `ContextRoot::description()` semantics and structural path signals.
+  - Upgraded `hierarchical_retrieve` to perform true multi-depth priority-queue descent over `context_tier_cache` subdirectories (bounded by `CONTEXT_TIER_CACHE_MAX_DEPTH` with `CONTEXT_RECURSIVE_CONVERGENCE_GAP` pruning), emitting full `typed_queries`, `trajectory`, and `pruned_scopes` telemetry.
+- **Typed 6-Category Write-Time Memory Lifecycle & Incremental `session_commit` (`crates/zenko-core/src/registry.rs`, `crates/zenko-memory/src/sqlite/memories.rs`, `crates/zenko-memory/src/resources.rs`):**
+  - Added declarative `MEMORY_CATEGORY_POLICY_TABLE` (`profile`, `preference`, `entity`, `event`, `case`, `pattern`) with `MemoryDedupVerdict` (`Create`, `Merge`, `Skip`, `Supersede`) and `owner_scope` isolation: immutable `event` records preserve chronological history, `preference`/`profile` updates supersede outdated rules with `Supersedes` edges and alias repointing, and `entity`/`case`/`pattern` entries merge non-duplicate lines cleanly.
+  - Added `commit_session_window` and SQLite `session_archives`, exposing committed session rollouts at `zenko://sessions/<id>/archives/<n>` (L0/L1/L2), extracting durable typed memories automatically, and linking `DerivedFrom` provenance edges.
+- **Organic Orchestrator Tool Actions & Built-In `context-navigator` Skill (`crates/zenko-tools/src/memory_cron.rs`, `crates/zenko-memory/src/builtin_skills.rs`, `crates/zenko-core/src/constants.rs`):**
+  - Wired `mount_resource`, `unmount_resource`, `session_commit`, and typed `category` support into `memory_tool` (Plan-Mode guarded via `MEMORY_MUTATING_ACTIONS`), updated Tier-1 `CONTEXT_FS_ENVIRONMENT_POLICY`, and added the compiled-in `context-navigator` skill (13 built-in skills total).
+
 ## [0.1.129] - 2026-12-06
 
 Built Zenko's native Rust **SkillOpt Validated Self-Evolution Engine** and **Multi-Source Skill Compiler** (inspired by `microsoft/SkillOpt` and `yusufkaraaslan/Skill_Seekers`) — 100% pure Rust, zero hardcoding, zero `if/else` ladders, zero regex, and zero `/commands` so Zenko's sovereign orchestrator invokes every capability organically whenever needed.

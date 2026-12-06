@@ -7,17 +7,19 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
     CONCISE_MODES, CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS, CONTEXT_RELATION_MAX_PER_URI,
-    CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_URI_SCHEME, ConciseMode, ContextRelationKind,
-    ContextRetrieveMode, ContextTier, CronJob, CronKind, MEMORY_DEFAULT_SEARCH_LIMIT, MEMORY_KINDS,
-    MEMORY_SCOPE_GLOBAL, MEMORY_TOOL_ACTIONS, MemoryKind, PROJECT_MEMORY_DOC_NAME, Result,
-    RiskLevel, SESSION_CONTEXT_DEFAULT_WINDOW, SESSION_CONTEXT_MAX_WINDOW,
-    SESSION_SEARCH_DEFAULT_LIMIT, SESSION_SEARCH_MAX_LIMIT, SecretVault, SessionSearchFilter,
-    SkillsConfig, TOOL_CRON, TOOL_MEMORY, TOOL_SESSION_SEARCH, Tool, ToolConcurrency, ToolContext,
-    ToolExposure, ToolOutput, ToolSpec, ZenkoError, new_id,
+    CONTEXT_RESOURCE_MAX_FILES, CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_URI_SCHEME, ConciseMode,
+    ContextRelationKind, ContextRetrieveMode, ContextTier, CronJob, CronKind,
+    MEMORY_DEFAULT_SEARCH_LIMIT, MEMORY_KINDS, MEMORY_SCOPE_GLOBAL, MEMORY_TOOL_ACTIONS,
+    MemoryDedupVerdict, MemoryKind, PROJECT_MEMORY_DOC_NAME, Result, RiskLevel,
+    SESSION_CONTEXT_DEFAULT_WINDOW, SESSION_CONTEXT_MAX_WINDOW, SESSION_SEARCH_DEFAULT_LIMIT,
+    SESSION_SEARCH_MAX_LIMIT, SecretVault, SessionSearchFilter, SkillsConfig, TOOL_CRON,
+    TOOL_MEMORY, TOOL_SESSION_SEARCH, Tool, ToolConcurrency, ToolContext, ToolExposure,
+    ToolOutput, ToolSpec, ZenkoError, new_id,
 };
 use zenko_memory::{
-    SnapshotManager, SqliteStore, build_context_manifest, hierarchical_retrieve, parse_since_window,
-    project_scope_for_workspace, resolve_context_uri, resolve_git_root,
+    SnapshotManager, SqliteStore, build_context_manifest, commit_session_window,
+    hierarchical_retrieve, mount_resource_tree, parse_since_window, project_scope_for_workspace,
+    resolve_context_uri, resolve_git_root, sanitize_resource_slug,
 };
 
 pub struct MemoryTool {
@@ -119,9 +121,13 @@ impl Tool for MemoryTool {
 
     fn spec(&self) -> ToolSpec {
         let kinds: Vec<&str> = MEMORY_KINDS.iter().map(|k| k.id).collect();
+        let categories: Vec<&str> = zenko_core::MEMORY_CATEGORY_POLICY_TABLE
+            .iter()
+            .map(|p| p.category.as_str())
+            .collect();
         ToolSpec {
             name: TOOL_MEMORY.into(),
-            description: "Manage Zenko's unified `zenko://` context graph & scoped persistent memory: token-budgeted broad orientation `manifest`, best-first hierarchical cross-store `retrieve` (with trajectory + 1-hop relation boosts), progressive L0/L1/L2 `browse`, typed cross-store `relations`/`link`/`unlink`, deterministic in-place `consolidate` deduplication, troubleshooting `case` memories, session scratchpad (`set_var`/`get_var`/`list_vars`/`delete_var`), and doc patching/compression.".into(),
+            description: "Manage Zenko's unified `zenko://` context graph & typed persistent memory: token-budgeted broad orientation `manifest`, recursive hierarchical cross-store `retrieve` (with typed queries, trajectory & relation boosts), progressive L0/L1/L2 `browse`, external doc/repo tree indexing (`mount_resource`/`unmount_resource` into `zenko://resources/`), incremental `session_commit` archival & extraction, typed cross-store `relations`/`link`/`unlink`, deterministic `consolidate` deduplication, 6-category memories (`profile`/`preference`/`entity`/`event`/`case`/`pattern`), session scratchpad (`set_var`/`get_var`/`list_vars`/`delete_var`), and doc patching/compression.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -145,6 +151,7 @@ impl Tool for MemoryTool {
                     "query": { "type": "string", "description": "Search query (for `search` / `retrieve`) or optional focus topic (for `manifest`)" },
                     "scope": { "type": "string", "description": "For `search`/`consolidate`: project | global | all; for `retrieve`/`manifest`: optional `zenko://...` scope URI (default `zenko://`)" },
                     "kind": { "type": "string", "enum": kinds },
+                    "category": { "type": "string", "enum": categories, "description": "Optional OpenViking typed memory lifecycle category (`event` immutable, `preference`/`profile` topic-supersede, `entity`/`case`/`pattern` additive merge)" },
                     "title": { "type": "string" },
                     "content": { "type": "string" },
                     "salience": { "type": "number", "description": "Importance weight 0.1..3.0 (default 1.0)" },
@@ -154,7 +161,10 @@ impl Tool for MemoryTool {
                     "old_text": { "type": "string", "description": "Exact unique substring to replace (for patch_doc)" },
                     "new_text": { "type": "string", "description": "Replacement text (for patch_doc)" },
                     "snapshot_id": { "type": "string", "description": "History snapshot ID (for rollback_doc)" },
-                    "limit": { "type": "integer", "description": "Max entries to return (default 10)" }
+                    "path": { "type": "string", "description": "Readable local file or directory path to index under `zenko://resources/<slug>` (for `mount_resource`)" },
+                    "slug": { "type": "string", "description": "Resource mount slug (for `mount_resource` / `unmount_resource`)" },
+                    "notes": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit durable takeaways to extract during `session_commit`" },
+                    "limit": { "type": "integer", "description": "Max entries to return (default 10; for `mount_resource`: max files to index)" }
                 },
                 "required": ["action"]
             }),
@@ -248,8 +258,13 @@ impl Tool for MemoryTool {
                     .get("content")
                     .and_then(Value::as_str)
                     .ok_or_else(|| ZenkoError::Tool("missing `content`".into()))?;
-                let kind_raw = args.get("kind").and_then(Value::as_str).unwrap_or("project");
+                let kind_raw = args
+                    .get("category")
+                    .or_else(|| args.get("kind"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("project");
                 let kind = MemoryKind::from_str_loose(kind_raw);
+                let policy_kind = zenko_core::MemoryCategory::from_kind_or_category(kind_raw).as_str();
                 let scope = match args.get("scope").and_then(Value::as_str).map(str::trim) {
                     Some("global") => MEMORY_SCOPE_GLOBAL.to_string(),
                     Some("project") => proj_scope,
@@ -263,7 +278,7 @@ impl Tool for MemoryTool {
                 let secrets = self.known_secrets();
                 let res = self.store.upsert_memory_dedup_with_secrets(
                     &scope,
-                    kind.as_str(),
+                    policy_kind,
                     title,
                     content,
                     salience,
@@ -285,16 +300,39 @@ impl Tool for MemoryTool {
                         None,
                     );
                 }
-                let verb = match res.merged {
-                    true => format!(
-                        "Merged with existing near-duplicate entry {} (similarity={:.0}%, scope={})",
+                let cat_label = res
+                    .entry
+                    .category
+                    .as_deref()
+                    .unwrap_or(&res.entry.kind);
+                let verb = match res.verdict {
+                    MemoryDedupVerdict::Merge => format!(
+                        "Merged with existing entry {} (category={}, similarity={:.0}%, scope={})",
                         res.entry.id,
+                        cat_label,
                         res.similarity * 100.0,
                         res.entry.scope
                     ),
-                    false => format!(
-                        "Saved memory entry {} (scope={}, kind={})",
-                        res.entry.id, res.entry.scope, res.entry.kind
+                    MemoryDedupVerdict::Skip => format!(
+                        "Skipped near-exact duplicate of entry {} (category={}, similarity={:.0}%, scope={})",
+                        res.entry.id,
+                        cat_label,
+                        res.similarity * 100.0,
+                        res.entry.scope
+                    ),
+                    MemoryDedupVerdict::Supersede => format!(
+                        "Superseded prior entry {} with {} (category={}, scope={})",
+                        res.superseded_id.as_deref().unwrap_or("previous"),
+                        res.entry.id,
+                        cat_label,
+                        res.entry.scope
+                    ),
+                    MemoryDedupVerdict::Create => format!(
+                        "Saved memory entry {} (scope={}, kind={}, category={})",
+                        res.entry.id,
+                        res.entry.scope,
+                        res.entry.kind,
+                        cat_label
                     ),
                 };
                 Ok(ToolOutput {
@@ -691,6 +729,14 @@ impl Tool for MemoryTool {
                         }
                     }
                 }
+                if !res.typed_queries.is_empty() {
+                    let tqs: Vec<String> = res
+                        .typed_queries
+                        .iter()
+                        .map(|q| format!("{}({:.2})", q.kind.as_str(), q.weight))
+                        .collect();
+                    out.push_str(&format!("\nTypedQueries: {}\n", tqs.join(", ")));
+                }
                 if !res.trajectory.is_empty() {
                     let steps: Vec<String> = res
                         .trajectory
@@ -838,6 +884,121 @@ impl Tool for MemoryTool {
                 );
                 Ok(ToolOutput {
                     content: summary,
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&report).ok(),
+                })
+            }
+            "mount_resource" => {
+                let raw_path = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`mount_resource` requires `path`".into()))?;
+                let resolved = crate::jail::resolve_readable_path(
+                    &ctx.workspace_dir,
+                    &ctx.hub_dir,
+                    &ctx.data_dir,
+                    raw_path,
+                    true,
+                )?;
+                let derived_slug = resolved
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("resource")
+                    .to_string();
+                let slug = args
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&derived_slug);
+                let clean_slug = sanitize_resource_slug(slug)?;
+                let title = args.get("title").and_then(Value::as_str);
+                let max_files = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(CONTEXT_RESOURCE_MAX_FILES as u64) as usize;
+                let secrets = self.known_secrets();
+                let mounted = mount_resource_tree(
+                    &self.store,
+                    &clean_slug,
+                    title,
+                    &resolved,
+                    max_files,
+                    &secrets,
+                )?;
+                Ok(ToolOutput {
+                    content: format!(
+                        "Mounted `{}` at `{}resources/{}` ({} files, {} bytes).\nL0: {}",
+                        mounted.title,
+                        CONTEXT_URI_SCHEME,
+                        mounted.slug,
+                        mounted.file_count,
+                        mounted.total_bytes,
+                        mounted.l0_abstract
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&mounted).ok(),
+                })
+            }
+            "unmount_resource" => {
+                let slug = args
+                    .get("slug")
+                    .or_else(|| args.get("id"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`unmount_resource` requires `slug`".into()))?;
+                let removed = self.store.remove_mounted_resource(slug)?;
+                Ok(ToolOutput::ok(match removed {
+                    true => format!(
+                        "Unmounted resource `{}resources/{}` and cleared its cached L0/L1 tree.",
+                        CONTEXT_URI_SCHEME,
+                        slug.trim().to_ascii_lowercase()
+                    ),
+                    false => format!("Mounted resource `{slug}` not found."),
+                }))
+            }
+            "session_commit" => {
+                let target_session = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&ctx.session_id);
+                let scope = match args.get("scope").and_then(Value::as_str).map(str::trim) {
+                    Some("global") => MEMORY_SCOPE_GLOBAL.to_string(),
+                    Some("project") => proj_scope,
+                    Some(custom) if !custom.is_empty() => custom.to_string(),
+                    _ => proj_scope,
+                };
+                let notes: Vec<String> = args
+                    .get("notes")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let secrets = self.known_secrets();
+                let report = commit_session_window(
+                    &self.store,
+                    target_session,
+                    &scope,
+                    &notes,
+                    &secrets,
+                )?;
+                Ok(ToolOutput {
+                    content: format!(
+                        "Committed session archive `{}` ({} events archived; memories: {} created, {} merged, {} superseded).\nL0: {}",
+                        report.archive_uri,
+                        report.events_archived,
+                        report.memories_created,
+                        report.memories_merged,
+                        report.memories_superseded,
+                        report.l0_abstract
+                    ),
                     is_error: false,
                     diff: None,
                     metadata: serde_json::to_value(&report).ok(),

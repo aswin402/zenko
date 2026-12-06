@@ -474,6 +474,40 @@ Treat `SKILL.md` and `<!-- zenko:learned:start -->` memory blocks as trainable t
    - Present exact `baseline -> candidate` score deltas and diffs before recommending adoption; roll back regressed skills immediately via `skill_eval(action="rollback_regressed")`.
 "#,
     },
+    BuiltinSkillSpec {
+        slug: "context-navigator",
+        name: "Context Filesystem Navigator (`zenko://` L0/L1/L2)",
+        description: "Navigate Zenko's unified `zenko://` Context OS cleanly with progressive L0->L1->L2 disclosure, mounted `zenko://resources/` trees, recursive trajectory-backed retrieval, typed 6-category memory lifecycle, and `session_commit` archival.",
+        triggers: &[
+            "zenko://",
+            "mount docs",
+            "mount resource",
+            "context navigator",
+            "context filesystem",
+            "session commit",
+            "archive session",
+            "recursive retrieval",
+            "retrieval trajectory",
+        ],
+        allowed_tools: &["memory_tool", "session_search", "read_file", "glob_find"],
+        content: r#"# Context Filesystem Navigator (`zenko://` L0 / L1 / L2)
+
+Manage long-horizon context like a structured filesystem instead of dumping raw files or flat memory blobs into the prompt window.
+
+## Progressive L0 -> L1 -> L2 Discipline
+1. **Orient Cheaply First (`manifest` / `browse(tier="l0")`):**
+   - Call `memory_tool(action="manifest", scope="zenko://", query="...")` for a token-budgeted overview across all 10 roots (`memories`, `resources`, `skills`, `workflows`, `brain`, `wiki`, `research`, `knowledge`, `sessions`, `host`).
+   - Mount external documentation trees or local reference folders once via `memory_tool(action="mount_resource", path="...", slug="...")` to pre-index bottom-up L0 abstracts and L1 overviews into `zenko://resources/<slug>/`.
+2. **Recursive Retrieval with Observable Trajectory (`retrieve`):**
+   - Use `memory_tool(action="retrieve", query="...", retrieve_mode="deep")` for multi-depth priority-queue descent with `typed_queries`, directory score propagation, and 1-hop/2-hop cross-store relation expansion.
+   - Inspect the returned `Trajectory:` and `Pruned:` lines to verify which subtrees were explored before fetching full files.
+3. **Escalate to L2 Only on Final Targets:**
+   - Open `memory_tool(action="browse", uri="zenko://...", tier="l1")` for structure, and only request `tier="l2"` for the 1–3 exact items you need verbatim.
+4. **Typed Memory Lifecycle & Session Commits:**
+   - Save durable facts with accurate categories (`profile`, `preference`, `entity`, `event`, `case`, `pattern`): immutable `event` records preserve chronological history, whereas updated `preference`/`profile` rules automatically supersede stale values with `Supersedes` provenance edges.
+   - After major milestones or before long context switches, run `memory_tool(action="session_commit", notes=[...])` to archive the turn window under `zenko://sessions/<id>/archives/<n>` and extract durable typed memories automatically.
+"#,
+    },
 ];
 
 fn spec_to_doc(spec: &BuiltinSkillSpec) -> SkillDoc {
@@ -516,7 +550,7 @@ mod tests {
     #[test]
     fn builtin_skills_have_unique_slugs_and_non_empty_specs() {
         let skills = builtin_skills();
-        assert_eq!(skills.len(), 12);
+        assert_eq!(skills.len(), 13);
         let mut slugs = std::collections::HashSet::new();
         for s in &skills {
             assert!(slugs.insert(s.slug.as_str()), "duplicate builtin slug {}", s.slug);
@@ -539,6 +573,7 @@ mod tests {
             "skill-doctor",
             "skill-architect",
             "skill-optimizer",
+            "context-navigator",
         ] {
             assert!(slugs.contains(required), "missing builtin skill {required}");
         }

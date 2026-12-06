@@ -1,5 +1,44 @@
 use super::*;
 
+/// Additive line-preserving merge used by category policies (`Profile`, `Entity`, `Case`, `Pattern`):
+/// retains all existing lines and appends genuinely new non-duplicate lines (`shingle_jaccard < 0.80`)
+/// so shorter follow-up details are never silently dropped.
+fn merge_non_duplicate_lines(existing: &str, incoming: &str) -> String {
+    let base = existing.trim();
+    let inc = incoming.trim();
+    if base.is_empty() {
+        return inc.to_string();
+    }
+    if inc.is_empty() {
+        return base.to_string();
+    }
+    let existing_lines: Vec<&str> = base
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut additions = Vec::new();
+    for raw in inc.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let dup = existing_lines.iter().any(|old| {
+            old.eq_ignore_ascii_case(line) || shingle_jaccard(old, line) >= 0.80
+        });
+        if !dup {
+            additions.push(line);
+        }
+    }
+    match additions.is_empty() {
+        true => match inc.len() > base.len() {
+            true => inc.to_string(),
+            false => base.to_string(),
+        },
+        false => format!("{base}\n{}", additions.join("\n")),
+    }
+}
+
 impl SqliteStore {
     // ─── Episodic Memory (Scoped FTS5 + SimHash/Jaccard Dedup + RRF Hybrid) ────
 
@@ -61,17 +100,26 @@ impl SqliteStore {
             true => MEMORY_SCOPE_GLOBAL.to_string(),
             false => scope.trim().to_string(),
         };
+        let policy = zenko_core::memory_category_policy(kind);
+        let category_str = policy.category.as_str().to_string();
+        let owner_scope_str = policy.default_owner_scope.to_string();
         let norm_kind = MemoryKind::from_str_loose(kind).as_str().to_string();
         let clamped_salience = salience.clamp(0.1, 3.0);
         let combined = format!("{clean_title} {clean_content}");
         let simhash = compute_simhash64(&combined);
         let now = Utc::now();
         let now_str = now.to_rfc3339();
+        let lower_content = clean_content.to_ascii_lowercase();
+        let has_contradiction_cue = zenko_core::MEMORY_SUPERSEDE_CONTRADICTION_MARKERS
+            .iter()
+            .any(|m| lower_content.contains(m));
+
+        let mut superseded_prev_id: Option<String> = None;
 
         if dedup_enabled {
             let existing: Vec<MemoryEntry> = self.with_conn(|conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at
+                    "SELECT id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at, category, owner_scope
                      FROM memory_entries
                      WHERE scope = ?1 AND archived = 0
                      ORDER BY created_at DESC LIMIT 200",
@@ -81,19 +129,24 @@ impl SqliteStore {
             })?;
 
             let mut best_match: Option<(MemoryEntry, f64)> = None;
+            let dedup_floor = policy
+                .dedup_jaccard_threshold
+                .min(MEMORY_DEDUP_JACCARD_THRESHOLD);
             for cand in existing {
                 let cand_text = format!("{} {}", cand.title, cand.content);
                 let cand_hash = match cand.content_simhash {
                     0 => compute_simhash64(&cand_text),
                     h => h,
                 };
+                let title_match = !clean_title.is_empty()
+                    && cand.title.eq_ignore_ascii_case(&clean_title);
                 if hamming_distance(simhash, cand_hash) > MEMORY_DEDUP_SIMHASH_MAX_HAMMING
-                    && !cand.title.eq_ignore_ascii_case(&clean_title)
+                    && !title_match
                 {
                     continue;
                 }
                 let sim = shingle_jaccard(&combined, &cand_text);
-                if sim >= MEMORY_DEDUP_JACCARD_THRESHOLD
+                if (sim >= dedup_floor || title_match)
                     && best_match.as_ref().is_none_or(|(_, s)| sim > *s)
                 {
                     best_match = Some((cand, sim));
@@ -101,77 +154,119 @@ impl SqliteStore {
             }
 
             if let Some((mut prev, sim)) = best_match {
-                let merged_salience = prev.salience.max(clamped_salience).min(3.0) + 0.05;
-                let merged_salience = merged_salience.min(3.0);
-                let merged_content = match clean_content.len() >= prev.content.len() {
-                    true => clean_content,
-                    false => prev.content.clone(),
-                };
-                let merged_title = match clean_title.is_empty() {
-                    true => prev.title.clone(),
-                    false => clean_title,
-                };
-                let merged_text = format!("{merged_title} {merged_content}");
-                let merged_hash = compute_simhash64(&merged_text);
-                let merged_tq = TurboQuantCodec::default_memory_codec().encode_text(&merged_text);
-                let merged_tq_blob = merged_tq.to_bytes();
-                let merged_sid = source_session_id
-                    .map(String::from)
-                    .or_else(|| prev.source_session_id.clone());
-                let merged_eid = source_event_id
-                    .map(String::from)
-                    .or_else(|| prev.source_event_id.clone());
+                // 1. Near-exact duplicate -> Skip (zero churn, preserves existing timestamp & links)
+                if sim >= policy.skip_jaccard_threshold
+                    && !has_contradiction_cue
+                {
+                    return Ok(MemoryUpsertResult {
+                        entry: prev,
+                        merged: true,
+                        similarity: sim,
+                        verdict: zenko_core::MemoryDedupVerdict::Skip,
+                        superseded_id: None,
+                    });
+                }
 
-                self.with_conn(|conn| {
-                    conn.execute(
-                        "UPDATE memory_entries
-                         SET kind = ?1, title = ?2, content = ?3, salience = ?4, updated_at = ?5,
-                             content_simhash = ?6, source_session_id = ?7, source_event_id = ?8
-                         WHERE id = ?9",
-                        params![
-                            norm_kind,
-                            merged_title,
-                            merged_content,
-                            merged_salience,
-                            now_str,
-                            merged_hash as i64,
-                            merged_sid,
-                            merged_eid,
-                            prev.id,
-                        ],
-                    )?;
-                    conn.execute("DELETE FROM memory_fts WHERE entry_id = ?1", params![prev.id])?;
-                    conn.execute(
-                        "INSERT INTO memory_fts (entry_id, title, content) VALUES (?1, ?2, ?3)",
-                        params![prev.id, merged_title, merged_content],
-                    )?;
-                    conn.execute(
-                        "INSERT OR REPLACE INTO memory_vectors (entry_id, dim, bits, vec_blob, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![
-                            prev.id,
-                            merged_tq.dim as i64,
-                            merged_tq.bits.bits_per_coord() as i64,
-                            merged_tq_blob,
-                            now_str,
-                        ],
-                    )?;
-                    Ok(())
-                })?;
+                // 2. Dispatch declaratively on `policy.merge_strategy` (zero if/else chains!)
+                match policy.merge_strategy {
+                    zenko_core::MemoryMergeStrategy::AppendImmutable => {
+                        // Chronological `Event` milestones are never overwritten once recorded.
+                    }
+                    zenko_core::MemoryMergeStrategy::TopicSupersede
+                        if has_contradiction_cue
+                            || (!clean_title.is_empty()
+                                && prev.title.eq_ignore_ascii_case(&clean_title)) =>
+                    {
+                        // Archive old preference/rule and fall through to create the new superseding entry.
+                        let _ = self.with_conn(|conn| {
+                            conn.execute(
+                                "UPDATE memory_entries SET archived = 1, updated_at = ?1 WHERE id = ?2",
+                                params![now_str, prev.id],
+                            )?;
+                            Ok(())
+                        });
+                        superseded_prev_id = Some(prev.id);
+                    }
+                    _ => {
+                        // Line-preserving additive merge (never silently drops shorter new details!)
+                        let merged_salience =
+                            (prev.salience.max(clamped_salience).min(3.0) + 0.05).min(3.0);
+                        let merged_content = merge_non_duplicate_lines(&prev.content, &clean_content);
+                        let merged_title = match clean_title.is_empty() {
+                            true => prev.title.clone(),
+                            false => clean_title,
+                        };
+                        let merged_text = format!("{merged_title} {merged_content}");
+                        let merged_hash = compute_simhash64(&merged_text);
+                        let merged_tq =
+                            TurboQuantCodec::default_memory_codec().encode_text(&merged_text);
+                        let merged_tq_blob = merged_tq.to_bytes();
+                        let merged_sid = source_session_id
+                            .map(String::from)
+                            .or_else(|| prev.source_session_id.clone());
+                        let merged_eid = source_event_id
+                            .map(String::from)
+                            .or_else(|| prev.source_event_id.clone());
 
-                prev.kind = norm_kind;
-                prev.title = merged_title;
-                prev.content = merged_content;
-                prev.salience = merged_salience;
-                prev.updated_at = Some(now);
-                prev.content_simhash = merged_hash;
-                prev.source_session_id = merged_sid;
-                prev.source_event_id = merged_eid;
-                return Ok(MemoryUpsertResult {
-                    entry: prev,
-                    merged: true,
-                    similarity: sim,
-                });
+                        self.with_conn(|conn| {
+                            conn.execute(
+                                "UPDATE memory_entries
+                                 SET kind = ?1, category = ?2, owner_scope = ?3, title = ?4, content = ?5,
+                                     salience = ?6, updated_at = ?7, content_simhash = ?8,
+                                     source_session_id = ?9, source_event_id = ?10
+                                 WHERE id = ?11",
+                                params![
+                                    norm_kind,
+                                    category_str,
+                                    owner_scope_str,
+                                    merged_title,
+                                    merged_content,
+                                    merged_salience,
+                                    now_str,
+                                    merged_hash as i64,
+                                    merged_sid,
+                                    merged_eid,
+                                    prev.id,
+                                ],
+                            )?;
+                            conn.execute("DELETE FROM memory_fts WHERE entry_id = ?1", params![prev.id])?;
+                            conn.execute(
+                                "INSERT INTO memory_fts (entry_id, title, content) VALUES (?1, ?2, ?3)",
+                                params![prev.id, merged_title, merged_content],
+                            )?;
+                            conn.execute(
+                                "INSERT OR REPLACE INTO memory_vectors (entry_id, dim, bits, vec_blob, updated_at)
+                                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                                params![
+                                    prev.id,
+                                    merged_tq.dim as i64,
+                                    merged_tq.bits.bits_per_coord() as i64,
+                                    merged_tq_blob,
+                                    now_str,
+                                ],
+                            )?;
+                            Ok(())
+                        })?;
+
+                        prev.kind = norm_kind;
+                        prev.category = Some(category_str);
+                        prev.owner_scope = Some(owner_scope_str);
+                        prev.title = merged_title;
+                        prev.content = merged_content;
+                        prev.salience = merged_salience;
+                        prev.updated_at = Some(now);
+                        prev.content_simhash = merged_hash;
+                        prev.source_session_id = merged_sid;
+                        prev.source_event_id = merged_eid;
+                        return Ok(MemoryUpsertResult {
+                            entry: prev,
+                            merged: true,
+                            similarity: sim,
+                            verdict: zenko_core::MemoryDedupVerdict::Merge,
+                            superseded_id: None,
+                        });
+                    }
+                }
             }
         }
 
@@ -179,6 +274,8 @@ impl SqliteStore {
             id: new_id(),
             scope: norm_scope,
             kind: norm_kind,
+            category: Some(category_str.clone()),
+            owner_scope: Some(owner_scope_str.clone()),
             title: clean_title,
             content: clean_content,
             salience: clamped_salience,
@@ -196,12 +293,14 @@ impl SqliteStore {
         self.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO memory_entries
-                 (id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, NULL, ?7, ?8, ?9, ?10, 0, ?11)",
+                 (id, scope, kind, category, owner_scope, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, NULL, ?9, ?10, ?11, ?12, 0, ?13)",
                 params![
                     entry.id,
                     entry.scope,
                     entry.kind,
+                    category_str,
+                    owner_scope_str,
                     entry.title,
                     entry.content,
                     entry.salience,
@@ -229,10 +328,32 @@ impl SqliteStore {
             )?;
             Ok(())
         })?;
+        if let Some(ref old_id) = superseded_prev_id {
+            let new_uri = format!("{}memories/{}", zenko_core::CONTEXT_URI_SCHEME, entry.id);
+            let old_uri = format!("{}memories/{old_id}", zenko_core::CONTEXT_URI_SCHEME);
+            let _ = self.upsert_context_relation(
+                &new_uri,
+                &old_uri,
+                zenko_core::ContextRelationKind::Supersedes,
+                "Category policy superseded older preference/rule on write",
+                None,
+            );
+            let _ = self.repoint_context_aliases(
+                &old_uri,
+                &new_uri,
+                "Superseded by newer typed memory",
+            );
+        }
+        let verdict = match superseded_prev_id.is_some() {
+            true => zenko_core::MemoryDedupVerdict::Supersede,
+            false => zenko_core::MemoryDedupVerdict::Create,
+        };
         Ok(MemoryUpsertResult {
             entry,
             merged: false,
             similarity: 0.0,
+            verdict,
+            superseded_id: superseded_prev_id,
         })
     }
 

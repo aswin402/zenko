@@ -30,15 +30,17 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::time::Instant;
 use zenko_core::{
     BrainScope, CONTEXT_ID_PREFIX, CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS,
-    CONTEXT_MANIFEST_MAX_ENTRIES, CONTEXT_MANIFEST_MAX_TOKENS_CAP, CONTEXT_RELATION_MAX_PER_URI,
-    CONTEXT_RETRIEVE_ALPHA, CONTEXT_RETRIEVE_DEFAULT_LIMIT, CONTEXT_RETRIEVE_HOP2_DECAY,
-    CONTEXT_RETRIEVE_MAX_HOP2_DISCOVERED, CONTEXT_RETRIEVE_MAX_LIMIT,
-    CONTEXT_RETRIEVE_MAX_VISITED_SCOPES, CONTEXT_RETRIEVE_MIN_SCORE,
-    CONTEXT_RETRIEVE_RELATION_BOOST, CONTEXT_URI_SCHEME, ContextChildEntry, ContextManifest,
-    ContextManifestEntry, ContextNodeView, ContextRelation, ContextRetrieveMode, ContextRoot,
-    ContextTier, HierarchicalRetrievalResult, MemoryEntry, MemoryKind, PROJECT_MEMORY_DOC_NAME,
-    Result, RetrievalTrajectoryStep, RetrievedContextHit, SessionSearchFilter, SkillStatus,
-    SkillsConfig, TURBOQUANT_MIN_COSINE, ZenkoError, compact_preview,
+    CONTEXT_MANIFEST_MAX_ENTRIES, CONTEXT_MANIFEST_MAX_TOKENS_CAP,
+    CONTEXT_RECURSIVE_CONVERGENCE_GAP, CONTEXT_RELATION_MAX_PER_URI,
+    CONTEXT_RESOURCE_MAX_FILE_BYTES, CONTEXT_RETRIEVE_ALPHA, CONTEXT_RETRIEVE_DEFAULT_LIMIT,
+    CONTEXT_RETRIEVE_HOP2_DECAY, CONTEXT_RETRIEVE_MAX_HOP2_DISCOVERED,
+    CONTEXT_RETRIEVE_MAX_LIMIT, CONTEXT_RETRIEVE_MAX_VISITED_SCOPES, CONTEXT_RETRIEVE_MIN_SCORE,
+    CONTEXT_RETRIEVE_RELATION_BOOST, CONTEXT_TIER_CACHE_MAX_DEPTH, CONTEXT_URI_SCHEME,
+    ContextChildEntry, ContextManifest, ContextManifestEntry, ContextNodeView, ContextRelation,
+    ContextRetrieveMode, ContextRoot, ContextTier, HierarchicalRetrievalResult, MemoryEntry,
+    MemoryKind, PROJECT_MEMORY_DOC_NAME, Result, RetrievalTrajectoryStep, RetrievedContextHit,
+    SessionSearchFilter, SkillStatus, SkillsConfig, TURBOQUANT_MIN_COSINE, TypedQueryKind,
+    TypedRetrievalQuery, ZenkoError, compact_preview,
 };
 
 const CURATED_MEMORY_DOCS: &[&str] = &[
@@ -48,149 +50,31 @@ const CURATED_MEMORY_DOCS: &[&str] = &[
     PROJECT_MEMORY_DOC_NAME,
 ];
 
-/// Declarative lightweight domain-intent signal table per root for L0 directory prioritization.
-const ROOT_INTENT_SIGNALS: &[(ContextRoot, &[&str])] = &[
+/// Declarative facet-to-root topology table for OpenViking-style typed query decomposition.
+/// Root scoring compares live `ContextRoot::description()` & directory L0 previews via hybrid
+/// lexical + TurboQuant similarity rather than maintaining hardcoded keyword checklists.
+const TYPED_QUERY_FACETS: &[(TypedQueryKind, &[ContextRoot])] = &[
     (
-        ContextRoot::Memories,
-        &[
-            "memory",
-            "preference",
-            "convention",
-            "case",
-            "bug",
-            "fix",
-            "error",
-            "workaround",
-            "symptom",
-            "lesson",
-            "remember",
-        ],
+        TypedQueryKind::Resource,
+        &[ContextRoot::Resources, ContextRoot::Knowledge, ContextRoot::Research],
     ),
     (
-        ContextRoot::Skills,
-        &[
-            "skill",
-            "playbook",
-            "procedure",
-            "checklist",
-            "guide",
-            "template",
-            "recipe",
-            "design",
-            "browser",
-        ],
+        TypedQueryKind::Memory,
+        &[ContextRoot::Memories, ContextRoot::Wiki],
     ),
     (
-        ContextRoot::Workflows,
-        &[
-            "workflow",
-            "pipeline",
-            "dag",
-            "stage",
-            "verify",
-            "bugfix",
-            "review",
-            "release",
-            "preflight",
-            "ship",
-            "automate",
-        ],
+        TypedQueryKind::Skill,
+        &[ContextRoot::Skills, ContextRoot::Workflows],
     ),
     (
-        ContextRoot::Brain,
-        &[
-            "architecture",
-            "decision",
-            "brain",
-            "design",
-            "tradeoff",
-            "invariant",
-            "module",
-            "contract",
-            "reversal",
-        ],
+        TypedQueryKind::Architecture,
+        &[ContextRoot::Brain, ContextRoot::Resources, ContextRoot::Knowledge],
     ),
     (
-        ContextRoot::Wiki,
-        &["wiki", "notes", "personal", "study", "synthesis", "overview"],
+        TypedQueryKind::Session,
+        &[ContextRoot::Sessions, ContextRoot::Memories],
     ),
-    (
-        ContextRoot::Research,
-        &[
-            "research",
-            "benchmark",
-            "paper",
-            "docs",
-            "comparison",
-            "library",
-            "api",
-            "spec",
-            "dossier",
-            "release",
-        ],
-    ),
-    (
-        ContextRoot::Knowledge,
-        &[
-            "knowledge",
-            "concept",
-            "okf",
-            "runbook",
-            "standard",
-            "glossary",
-            "policy",
-        ],
-    ),
-    (
-        ContextRoot::Sessions,
-        &[
-            "session",
-            "earlier",
-            "previously",
-            "yesterday",
-            "conversation",
-            "discussed",
-            "chat",
-            "transcript",
-        ],
-    ),
-    (
-        ContextRoot::Host,
-        &[
-            "host",
-            "system",
-            "machine",
-            "app",
-            "apps",
-            "open",
-            "launch",
-            "music",
-            "song",
-            "songs",
-            "audio",
-            "play",
-            "player",
-            "image",
-            "picture",
-            "pictures",
-            "photo",
-            "screenshot",
-            "screenshots",
-            "viewer",
-            "video",
-            "folder",
-            "dir",
-            "directory",
-            "downloads",
-            "documents",
-            "desktop",
-            "gui",
-            "gpu",
-            "specs",
-            "hardware",
-            "bookmark",
-        ],
-    ),
+    (TypedQueryKind::Host, &[ContextRoot::Host]),
 ];
 
 /// Returns `true` when `raw` starts with the `zenko://` virtual context scheme (ASCII case-insensitive).
@@ -252,6 +136,10 @@ fn memory_uri(id: &str) -> String {
 
 fn memory_doc_uri(doc_name: &str) -> String {
     format_context_uri(Some(ContextRoot::Memories), &format!("docs/{doc_name}"))
+}
+
+fn resource_uri(subpath: &str) -> String {
+    format_context_uri(Some(ContextRoot::Resources), subpath)
 }
 
 fn skill_uri(slug: &str, subfile: Option<&str>) -> String {
@@ -414,6 +302,19 @@ fn count_root_entries(
                 false => format!("{} — e.g. {}", root.description(), sample_titles.join("; ")),
             };
             (entries.len() + CURATED_MEMORY_DOCS.len(), preview)
+        }
+        ContextRoot::Resources => {
+            let mounted = store.list_mounted_resources().unwrap_or_default();
+            let sample: Vec<String> = mounted
+                .iter()
+                .take(5)
+                .map(|m| format!("{}: {}", m.slug, compact_preview(&m.l0_abstract, 64)))
+                .collect();
+            let preview = match sample.is_empty() {
+                true => root.description().to_string(),
+                false => format!("{} — {}", root.description(), sample.join("; ")),
+            };
+            (mounted.len(), preview)
         }
         ContextRoot::Skills => {
             let skills: Vec<_> = snapshots
@@ -675,6 +576,7 @@ pub fn resolve_context_uri(
             ))
         }
         Some(ContextRoot::Memories) => resolve_memories_node(store, snapshots, &subpath, tier),
+        Some(ContextRoot::Resources) => resolve_resources_node(store, &subpath, tier),
         Some(ContextRoot::Skills) => resolve_skills_node(store, snapshots, skills_cfg, &subpath, tier),
         Some(ContextRoot::Workflows) => {
             resolve_workflows_node(store, &data_dir, &ws, &subpath, tier)
@@ -853,6 +755,143 @@ fn resolve_memories_node(
             ))
         }
     }
+}
+
+fn resolve_resources_node(
+    store: &SqliteStore,
+    subpath: &str,
+    tier: ContextTier,
+) -> Result<ContextNodeView> {
+    let trimmed = subpath.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        let mounted = store.list_mounted_resources()?;
+        let mut children = Vec::with_capacity(mounted.len());
+        let mut raw = String::from("# Mounted Resources (`zenko://resources/`)\n\n");
+        for m in mounted {
+            let uri = resource_uri(&m.slug);
+            children.push(ContextChildEntry {
+                uri: uri.clone(),
+                title: format!("{} ({} files)", m.title, m.file_count),
+                is_dir: m.kind == "directory",
+                summary_l0: m.l0_abstract.clone(),
+            });
+            raw.push_str(&format!(
+                "- `{uri}` [{} | {} files]: {}\n",
+                m.kind,
+                m.file_count,
+                compact_preview(&m.l0_abstract, 120)
+            ));
+        }
+        return Ok(build_node_view(
+            store,
+            resource_uri(""),
+            "Mounted Resources".to_string(),
+            Some(ContextRoot::Resources),
+            true,
+            tier,
+            &raw,
+            children,
+        ));
+    }
+
+    let (slug, rel_opt) = match trimmed.split_once('/') {
+        Some((s, rest)) if !rest.trim().is_empty() => (s.trim(), Some(rest.trim())),
+        _ => (trimmed, None),
+    };
+    let Some(mounted) = store.get_mounted_resource(slug)? else {
+        return Err(ZenkoError::NotFound(format!(
+            "mounted resource `{slug}` not found under zenko://resources/"
+        )));
+    };
+    let target_uri = resource_uri(trimmed);
+    let cached = store.get_context_tier_node(&target_uri)?;
+    if cached.is_none() && rel_opt.is_some() {
+        return Err(ZenkoError::NotFound(format!(
+            "resource node `{target_uri}` not found in context_tier_cache"
+        )));
+    }
+    let cached_children = store
+        .list_context_tier_children(&target_uri, 128)
+        .unwrap_or_default();
+    let children: Vec<ContextChildEntry> = cached_children
+        .into_iter()
+        .map(|c| ContextChildEntry {
+            uri: c.uri,
+            title: c.title,
+            is_dir: c.is_dir,
+            summary_l0: c.l0_abstract,
+        })
+        .collect();
+
+    let (title, is_dir, l0, l1) = match cached {
+        Some(node) => (node.title, node.is_dir, node.l0_abstract, node.l1_overview),
+        None => (
+            mounted.title.clone(),
+            mounted.kind == "directory",
+            mounted.l0_abstract.clone(),
+            mounted.l1_overview.clone(),
+        ),
+    };
+
+    let body = match tier {
+        ContextTier::L0 => l0.clone(),
+        ContextTier::L1 => l1.clone(),
+        ContextTier::L2 => match is_dir {
+            true => l1.clone(),
+            false => read_mounted_resource_l2(&mounted.source_path, &mounted.kind, rel_opt)
+                .unwrap_or_else(|| l1.clone()),
+        },
+    };
+
+    let relations = store
+        .list_context_relations_for_uri(&target_uri, CONTEXT_RELATION_MAX_PER_URI)
+        .unwrap_or_default();
+    let stable_id = store.find_stable_id_for_uri(&target_uri).ok().flatten();
+    let token_estimate = estimate_tokens(&body);
+    Ok(ContextNodeView {
+        uri: target_uri,
+        stable_id,
+        title,
+        root: Some(ContextRoot::Resources),
+        is_dir,
+        tier,
+        summary_l0: l0,
+        body,
+        children,
+        relations,
+        token_estimate,
+    })
+}
+
+fn read_mounted_resource_l2(
+    source_path: &str,
+    mounted_kind: &str,
+    rel_opt: Option<&str>,
+) -> Option<String> {
+    let base = std::fs::canonicalize(source_path).ok()?;
+    let candidate = match (mounted_kind == "directory", rel_opt) {
+        (true, Some(rel)) => {
+            if rel.split(['/', '\\']).any(|seg| seg == "..") {
+                return None;
+            }
+            base.join(rel)
+        }
+        (false, _) => base.clone(),
+        (true, None) => return None,
+    };
+    let canon = std::fs::canonicalize(&candidate).ok()?;
+    if !canon.starts_with(&base) {
+        return None;
+    }
+    let meta = std::fs::metadata(&canon).ok()?;
+    if meta.len() as usize > CONTEXT_RESOURCE_MAX_FILE_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(&canon).ok()?;
+    if bytes.iter().take(1024).any(|&b| b == 0) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn resolve_skills_node(
@@ -1235,19 +1274,94 @@ fn resolve_sessions_node(
         ));
     }
 
-    let Some(session) = store.get_session(subpath)? else {
+    let trimmed = subpath.trim().trim_matches('/');
+    if let Some((sid, rest)) = trimmed.split_once('/') {
+        let rest_clean = rest.trim().trim_matches('/');
+        if rest_clean.eq_ignore_ascii_case("archives") {
+            let archives = store.list_session_archives(sid)?;
+            let mut children = Vec::with_capacity(archives.len());
+            let mut raw = format!("# Committed Archives for Session `{sid}`\n\n");
+            for a in archives {
+                let uri = session_uri(&format!("{sid}/archives/{}", a.archive_index));
+                children.push(ContextChildEntry {
+                    uri: uri.clone(),
+                    title: format!("Archive #{} ({} msgs)", a.archive_index, a.event_count),
+                    is_dir: false,
+                    summary_l0: a.l0_abstract.clone(),
+                });
+                raw.push_str(&format!(
+                    "- `{uri}` ({} msgs, {} extracted memories): {}\n",
+                    a.event_count,
+                    a.extracted_memory_ids.len(),
+                    compact_preview(&a.l0_abstract, 120)
+                ));
+            }
+            return Ok(build_node_view(
+                store,
+                session_uri(&format!("{sid}/archives")),
+                format!("Session Archives ({sid})"),
+                Some(ContextRoot::Sessions),
+                true,
+                tier,
+                &raw,
+                children,
+            ));
+        }
+        if let Some(idx_str) = rest_clean
+            .strip_prefix("archives/")
+            .or_else(|| rest_clean.strip_prefix("archive/"))
+        {
+            let target_idx: u32 = idx_str.trim().parse().map_err(|_| {
+                ZenkoError::NotFound(format!("invalid session archive index `{idx_str}`"))
+            })?;
+            let archives = store.list_session_archives(sid)?;
+            let Some(archive) = archives.into_iter().find(|a| a.archive_index == target_idx) else {
+                return Err(ZenkoError::NotFound(format!(
+                    "session archive `{sid}/archives/{target_idx}` not found"
+                )));
+            };
+            let uri = session_uri(&format!("{sid}/archives/{}", archive.archive_index));
+            let body = match tier {
+                ContextTier::L0 => archive.l0_abstract.clone(),
+                ContextTier::L1 => archive.l1_overview.clone(),
+                ContextTier::L2 => archive.body.clone(),
+            };
+            let relations = store
+                .list_context_relations_for_uri(&uri, CONTEXT_RELATION_MAX_PER_URI)
+                .unwrap_or_default();
+            let stable_id = store.find_stable_id_for_uri(&uri).ok().flatten();
+            let token_estimate = estimate_tokens(&body);
+            return Ok(ContextNodeView {
+                uri,
+                stable_id,
+                title: format!("Session `{sid}` Archive #{}", archive.archive_index),
+                root: Some(ContextRoot::Sessions),
+                is_dir: false,
+                tier,
+                summary_l0: archive.l0_abstract,
+                body,
+                children: Vec::new(),
+                relations,
+                token_estimate,
+            });
+        }
+    }
+
+    let Some(session) = store.get_session(trimmed)? else {
         return Err(ZenkoError::NotFound(format!(
-            "session `{subpath}` not found under zenko://sessions/"
+            "session `{trimmed}` not found under zenko://sessions/"
         )));
     };
     let branch = store.get_active_branch(&session.id).unwrap_or_default();
+    let archives = store.list_session_archives(&session.id).unwrap_or_default();
     let start_idx = branch.len().saturating_sub(40);
     let mut raw = format!(
-        "# Session: {}\n\nChannel: {} | Status: {} | Tokens: {}\n\n## Recent Transcript\n",
+        "# Session: {}\n\nChannel: {} | Status: {} | Tokens: {} | Archives: {}\n\n## Recent Transcript\n",
         session.title,
         session.channel,
         session.status.as_str(),
-        session.total_tokens
+        session.total_tokens,
+        archives.len()
     );
     for ev in branch.iter().skip(start_idx) {
         let text = extract_searchable_event_text(ev.role, ev.kind, &ev.content_json);
@@ -1261,15 +1375,29 @@ fn resolve_sessions_node(
             compact_preview(&text, 220)
         ));
     }
+    let mut children = Vec::new();
+    if !archives.is_empty() {
+        children.push(ContextChildEntry {
+            uri: session_uri(&format!("{}/archives", session.id)),
+            title: format!("Committed Archives ({})", archives.len()),
+            is_dir: true,
+            summary_l0: format!(
+                "{} committed session archive(s); latest: {}",
+                archives.len(),
+                compact_preview(&archives[0].l0_abstract, 96)
+            ),
+        });
+    }
+    let is_dir = !children.is_empty();
     Ok(build_node_view(
         store,
         session_uri(&session.id),
         session.title,
         Some(ContextRoot::Sessions),
-        false,
+        is_dir,
         tier,
         &raw,
-        Vec::new(),
+        children,
     ))
 }
 
@@ -1668,6 +1796,7 @@ struct ScoredScope {
     root: ContextRoot,
     subpath: String,
     scope_uri: String,
+    depth: usize,
     local_score: f64,
     propagated_score: f64,
 }
@@ -1728,17 +1857,109 @@ fn score_text_hybrid(
     (lex_ratio * 0.68 + vec_sim * 0.32).clamp(0.0, 1.0)
 }
 
-fn root_intent_bonus(root: ContextRoot, q_terms: &BTreeSet<String>) -> f64 {
-    let signals = ROOT_INTENT_SIGNALS
+/// Deterministic zero-LLM OpenViking-style typed query decomposer:
+/// splits compound queries along structural clause boundaries and scores each `TypedQueryKind`
+/// facet against live `ContextRoot::description()` semantics + structural URI/path markers
+/// (zero hardcoded keyword dictionaries, zero regex).
+fn decompose_typed_queries(
+    query: &str,
+    scope_root: Option<ContextRoot>,
+    tq_codec: &TurboQuantCodec,
+) -> Vec<TypedRetrievalQuery> {
+    let mut clauses: Vec<String> = Vec::new();
+    for part in query.split([';', '\n']) {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((a, b)) = trimmed
+            .split_once(" + ")
+            .or_else(|| trimmed.split_once(" vs "))
+        {
+            if !a.trim().is_empty() {
+                clauses.push(a.trim().to_string());
+            }
+            if !b.trim().is_empty() {
+                clauses.push(b.trim().to_string());
+            }
+        } else {
+            clauses.push(trimmed.to_string());
+        }
+        if clauses.len() >= 4 {
+            break;
+        }
+    }
+    if clauses.is_empty() {
+        clauses.push(query.trim().to_string());
+    }
+
+    let has_path_shape = query.contains('/')
+        || query
+            .split_whitespace()
+            .any(|tok| tok.contains('.') && tok.len() >= 4 && !tok.ends_with('.'));
+
+    let mut facet_scores: Vec<(TypedQueryKind, &[ContextRoot], String, f64)> = Vec::new();
+    for &(kind, roots) in TYPED_QUERY_FACETS {
+        let facet_desc: String = roots
+            .iter()
+            .map(|r| format!("{} {}", r.as_str(), r.description()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut best_clause = query.trim().to_string();
+        let mut best_score = 0.0f64;
+        for clause in &clauses {
+            let c_terms: BTreeSet<String> = tokenize_terms(clause)
+                .into_iter()
+                .filter(|t| !is_stopword(t))
+                .collect();
+            let c_tq = tq_codec.prepare_text_query(clause);
+            let mut s = score_text_hybrid(&c_terms, tq_codec, &c_tq, &facet_desc);
+            if let Some(sr) = scope_root
+                && roots.contains(&sr)
+            {
+                s += 0.35;
+            }
+            if has_path_shape
+                && matches!(kind, TypedQueryKind::Resource | TypedQueryKind::Architecture)
+            {
+                s += 0.12;
+            }
+            if s > best_score {
+                best_score = s;
+                best_clause = clause.clone();
+            }
+        }
+        facet_scores.push((kind, roots, best_clause, best_score));
+    }
+
+    facet_scores.sort_by(|a, b| b.3.total_cmp(&a.3).then_with(|| a.0.as_str().cmp(b.0.as_str())));
+    let top_score = facet_scores.first().map(|x| x.3).unwrap_or(0.0).max(0.01);
+
+    let mut out = Vec::new();
+    for (idx, (kind, roots, clause, score)) in facet_scores.into_iter().enumerate() {
+        if idx >= 3 {
+            break;
+        }
+        if idx > 0 && score < (top_score * 0.55).max(0.08) {
+            continue;
+        }
+        out.push(TypedRetrievalQuery {
+            kind,
+            query: clause,
+            target_roots: roots.to_vec(),
+            weight: (score / top_score).clamp(0.25, 1.0),
+        });
+    }
+    out
+}
+
+fn typed_query_root_bonus(root: ContextRoot, typed_queries: &[TypedRetrievalQuery]) -> f64 {
+    let total: f64 = typed_queries
         .iter()
-        .find(|(r, _)| *r == root)
-        .map(|(_, s)| *s)
-        .unwrap_or(&[]);
-    let hits = signals
-        .iter()
-        .filter(|sig| q_terms.contains(**sig))
-        .count();
-    ((hits as f64) * 0.14).min(0.28)
+        .filter(|tq| tq.target_roots.contains(&root))
+        .map(|tq| tq.weight * 0.18)
+        .sum();
+    total.min(0.28)
 }
 
 fn propagate_score(local_score: f64, parent_score: f64, alpha: f64) -> f64 {
@@ -1820,6 +2041,7 @@ pub fn hierarchical_retrieve(
             scope_uri: format_context_uri(start_root, &start_subpath),
             mode,
             alpha,
+            typed_queries: Vec::new(),
             hits: Vec::new(),
             trajectory: Vec::new(),
             pruned_scopes: Vec::new(),
@@ -1833,6 +2055,7 @@ pub fn hierarchical_retrieve(
         .collect();
     let tq_codec = TurboQuantCodec::default_memory_codec();
     let tq_query = tq_codec.prepare_text_query(trimmed_query);
+    let typed_queries = decompose_typed_queries(trimmed_query, start_root, &tq_codec);
 
     let mut pq: BinaryHeap<ScoredScope> = BinaryHeap::new();
     let mut pruned_scopes: Vec<String> = Vec::new();
@@ -1849,15 +2072,16 @@ pub fn hierarchical_retrieve(
                     continue;
                 }
                 let raw_sim = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &preview);
-                let bonus = root_intent_bonus(root, &q_terms);
+                let bonus = typed_query_root_bonus(root, &typed_queries);
                 // Baseline 0.12 guarantees active non-empty stores stay inspectable even when their
-                // top-4 title sample doesn't overlap exact query terms, while strongly prioritizing
-                // matching L0 directory summaries.
+                // top sample doesn't overlap exact query terms, while strongly prioritizing
+                // matching L0 directory summaries and typed query facets.
                 let local = (0.12 + raw_sim * 0.65 + bonus).clamp(0.0, 1.0);
                 pq.push(ScoredScope {
                     root,
                     subpath: String::new(),
                     scope_uri: uri,
+                    depth: 0,
                     local_score: local,
                     propagated_score: local,
                 });
@@ -1869,6 +2093,7 @@ pub fn hierarchical_retrieve(
                 root,
                 subpath: start_subpath.clone(),
                 scope_uri: uri,
+                depth: 0,
                 local_score: 1.0,
                 propagated_score: 1.0,
             });
@@ -1978,6 +2203,68 @@ pub fn hierarchical_retrieve(
                                 );
                             }
                         }
+                    }
+                }
+            }
+            ContextRoot::Resources => {
+                let parent_uri = format_context_uri(Some(ContextRoot::Resources), &scope.subpath);
+                let children = store
+                    .list_context_tier_children(&parent_uri, 128)
+                    .unwrap_or_default();
+                let mut scored_dirs: Vec<(String, String, f64, f64)> = Vec::new();
+                let res_prefix = ContextRoot::Resources.uri_prefix();
+
+                for child in children {
+                    children_scored += 1;
+                    let hay = format!("{} {} {}", child.title, child.l0_abstract, child.l1_overview);
+                    let local = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &hay);
+                    if child.is_dir {
+                        let prop = propagate_score(local, scope.propagated_score, alpha);
+                        let child_sub = child
+                            .uri
+                            .strip_prefix(&res_prefix)
+                            .unwrap_or(&child.title)
+                            .to_string();
+                        scored_dirs.push((child.uri, child_sub, local, prop));
+                    } else if local >= 0.10 {
+                        insert_or_merge_hit(
+                            &mut candidates,
+                            child.uri,
+                            child.title,
+                            ContextRoot::Resources,
+                            local,
+                            scope.propagated_score,
+                            alpha,
+                            child.l0_abstract,
+                            format!("resources:recursive(d={})", scope.depth),
+                        );
+                    }
+                }
+
+                // True OpenViking recursive PQ descent with convergence-gap pruning!
+                scored_dirs.sort_by(|a, b| b.3.total_cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
+                let best_dir_prop = scored_dirs.first().map(|d| d.3).unwrap_or(0.0);
+                let branch_cap = match mode {
+                    ContextRetrieveMode::Quick => 3usize,
+                    ContextRetrieveMode::Deep => 6usize,
+                };
+                for (idx, (dir_uri, dir_sub, local, prop)) in scored_dirs.into_iter().enumerate() {
+                    if scope.depth >= CONTEXT_TIER_CACHE_MAX_DEPTH {
+                        pruned_scopes.push(format!("{dir_uri} (max_depth)"));
+                        continue;
+                    }
+                    let within_gap = (best_dir_prop - prop) <= CONTEXT_RECURSIVE_CONVERGENCE_GAP;
+                    if idx < branch_cap && prop >= CONTEXT_RETRIEVE_MIN_SCORE && within_gap {
+                        pq.push(ScoredScope {
+                            root: ContextRoot::Resources,
+                            subpath: dir_sub,
+                            scope_uri: dir_uri,
+                            depth: scope.depth + 1,
+                            local_score: local,
+                            propagated_score: prop,
+                        });
+                    } else {
+                        pruned_scopes.push(format!("{dir_uri} (convergence_pruned)"));
                     }
                 }
             }
@@ -2220,6 +2507,32 @@ pub fn hierarchical_retrieve(
                             synthesize_l0_abstract(&title, &snippet, 0),
                             "sessions:fts5".to_string(),
                         );
+                        if mode == ContextRetrieveMode::Deep
+                            && let Ok(archives) = store.list_session_archives(&sid)
+                        {
+                            for arc in archives.into_iter().take(4) {
+                                let arc_hay = format!("{} {}", arc.l0_abstract, arc.l1_overview);
+                                let arc_sim =
+                                    score_text_hybrid(&q_terms, &tq_codec, &tq_query, &arc_hay);
+                                if arc_sim >= 0.14 {
+                                    children_scored += 1;
+                                    insert_or_merge_hit(
+                                        &mut candidates,
+                                        session_uri(&format!(
+                                            "{sid}/archives/{}",
+                                            arc.archive_index
+                                        )),
+                                        format!("{} (Archive #{})", title, arc.archive_index),
+                                        ContextRoot::Sessions,
+                                        arc_sim,
+                                        scope.propagated_score,
+                                        alpha,
+                                        arc.l0_abstract,
+                                        "sessions:archive".to_string(),
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2586,6 +2899,7 @@ pub fn hierarchical_retrieve(
         scope_uri: format_context_uri(start_root, &start_subpath),
         mode,
         alpha,
+        typed_queries,
         hits: ranked,
         trajectory,
         pruned_scopes,
@@ -2693,6 +3007,22 @@ pub fn build_context_manifest(
                         focus_haystack: format!("{} {} {}", m.kind, m.title, summary),
                         summary_l0: summary,
                         base_value: m.salience.clamp(0.3, 3.0) * decay * case_bonus,
+                    });
+                }
+            }
+            ContextRoot::Resources => {
+                for m in store.list_mounted_resources().unwrap_or_default() {
+                    if !sub_lower.is_empty() && !m.slug.to_ascii_lowercase().starts_with(&sub_lower)
+                    {
+                        continue;
+                    }
+                    raw_candidates.push(RawManifestCandidate {
+                        uri: resource_uri(&m.slug),
+                        root: ContextRoot::Resources,
+                        title: format!("{} [{} files]", m.title, m.file_count),
+                        focus_haystack: format!("{} {} {}", m.slug, m.title, m.l0_abstract),
+                        summary_l0: m.l0_abstract,
+                        base_value: 1.18,
                     });
                 }
             }
@@ -3544,5 +3874,121 @@ mod tests {
         let mg = manifest.entries.iter().position(|e| e.uri == good_uri).expect("manifest good");
         let mb = manifest.entries.iter().position(|e| e.uri == bad_uri).expect("manifest bad");
         assert!(mg < mb, "manifest must rank proven high-utility memory ahead of friction memory");
+    }
+
+    #[test]
+    fn mounted_resource_supports_recursive_pq_descent_l0_l1_l2_and_session_commit() {
+        let (dir, store, snapshots, cfg) = test_env();
+        let docs_root = dir.0.join("ext_docs");
+        let auth_dir = docs_root.join("security").join("oauth");
+        let misc_dir = docs_root.join("misc");
+        std::fs::create_dir_all(&auth_dir).expect("mkdir auth");
+        std::fs::create_dir_all(&misc_dir).expect("mkdir misc");
+        std::fs::write(
+            auth_dir.join("pkce.md"),
+            "# OAuth2 PKCE Handshake\nGenerate high-entropy S256 code_verifier and exchange authorization_code safely.\n",
+        )
+        .expect("write pkce");
+        std::fs::write(
+            misc_dir.join("changelog.md"),
+            "# Changelog\nMinor formatting updates.\n",
+        )
+        .expect("write changelog");
+
+        let mounted = crate::resources::mount_resource_tree(
+            &store,
+            "auth-docs",
+            Some("Auth Documentation"),
+            &docs_root,
+            32,
+            &[],
+        )
+        .expect("mount resource");
+        assert_eq!(mounted.slug, "auth-docs");
+        assert_eq!(mounted.file_count, 2);
+
+        // Recursive PQ retrieval descends zenko://resources -> auth-docs -> security -> oauth -> pkce.md
+        let res = hierarchical_retrieve(
+            &store,
+            &snapshots,
+            &cfg,
+            "OAuth2 PKCE S256 code_verifier handshake",
+            "zenko://resources",
+            ContextRetrieveMode::Deep,
+            6,
+        )
+        .expect("recursive retrieve");
+        assert!(!res.typed_queries.is_empty());
+        assert!(
+            res.hits
+                .iter()
+                .any(|h| h.uri == "zenko://resources/auth-docs/security/oauth/pkce.md"),
+            "recursive PQ descent must locate deeply nested leaf file: {:?}",
+            res.hits
+        );
+        assert!(
+            res.trajectory.len() >= 3,
+            "trajectory must record multi-depth directory traversal: {:?}",
+            res.trajectory
+        );
+
+        // Progressive L0 -> L1 -> L2 browsing on mounted file
+        let l0 = resolve_context_uri(
+            &store,
+            &snapshots,
+            &cfg,
+            "zenko://resources/auth-docs/security/oauth/pkce.md",
+            ContextTier::L0,
+        )
+        .expect("l0");
+        let l2 = resolve_context_uri(
+            &store,
+            &snapshots,
+            &cfg,
+            "zenko://resources/auth-docs/security/oauth/pkce.md",
+            ContextTier::L2,
+        )
+        .expect("l2");
+        assert!(l0.body.contains("OAuth2 PKCE"));
+        assert!(l2.body.contains("code_verifier"));
+
+        // Session commit archives transcript + extracts durable preference memory + browsable URI
+        let sess = store
+            .create_session(
+                "cli",
+                "Auth migration session",
+                None,
+                None,
+                zenko_core::PermissionMode::default(),
+            )
+            .expect("create session");
+        let _ = store.append_event(
+            &sess.id,
+            None,
+            zenko_core::EventRole::User,
+            zenko_core::EventKind::Message,
+            serde_json::json!({ "text": "Always use S256 PKCE instead of plain code challenge for OAuth." }),
+            &zenko_core::UsageStats::default(),
+        );
+        let commit = crate::resources::commit_session_window(
+            &store,
+            &sess.id,
+            "global",
+            &[],
+            &[],
+        )
+        .expect("commit session");
+        assert_eq!(commit.archive_index, 1);
+        assert!(commit.memories_created >= 1);
+
+        let arc_view = resolve_context_uri(
+            &store,
+            &snapshots,
+            &cfg,
+            &commit.archive_uri,
+            ContextTier::L2,
+        )
+        .expect("browse session archive");
+        assert!(arc_view.body.contains("S256 PKCE"));
     }
 }

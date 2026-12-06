@@ -3210,6 +3210,83 @@ pub fn default_conflict_severity(kind: crate::SkillConflictKind) -> crate::Skill
         .unwrap_or(crate::SkillConflictSeverity::Medium)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct MemoryCategoryPolicy {
+    pub category: crate::MemoryCategory,
+    pub merge_strategy: crate::MemoryMergeStrategy,
+    pub immutable: bool,
+    pub dedup_jaccard_threshold: f64,
+    pub skip_jaccard_threshold: f64,
+    pub half_life_days: u32,
+    pub default_owner_scope: &'static str,
+}
+
+/// Declarative OpenViking 6-category memory write/merge/immutability policy table.
+pub const MEMORY_CATEGORY_POLICY_TABLE: &[MemoryCategoryPolicy] = &[
+    MemoryCategoryPolicy {
+        category: crate::MemoryCategory::Profile,
+        merge_strategy: crate::MemoryMergeStrategy::SingletonReconcile,
+        immutable: false,
+        dedup_jaccard_threshold: 0.45,
+        skip_jaccard_threshold: 0.88,
+        half_life_days: 180,
+        default_owner_scope: crate::MEMORY_OWNER_SCOPE_USER,
+    },
+    MemoryCategoryPolicy {
+        category: crate::MemoryCategory::Preference,
+        merge_strategy: crate::MemoryMergeStrategy::TopicSupersede,
+        immutable: false,
+        dedup_jaccard_threshold: 0.55,
+        skip_jaccard_threshold: 0.90,
+        half_life_days: 120,
+        default_owner_scope: crate::MEMORY_OWNER_SCOPE_USER,
+    },
+    MemoryCategoryPolicy {
+        category: crate::MemoryCategory::Entity,
+        merge_strategy: crate::MemoryMergeStrategy::AttributeMerge,
+        immutable: false,
+        dedup_jaccard_threshold: 0.62,
+        skip_jaccard_threshold: 0.90,
+        half_life_days: 60,
+        default_owner_scope: crate::MEMORY_OWNER_SCOPE_USER,
+    },
+    MemoryCategoryPolicy {
+        category: crate::MemoryCategory::Event,
+        merge_strategy: crate::MemoryMergeStrategy::AppendImmutable,
+        immutable: true,
+        dedup_jaccard_threshold: 0.92,
+        skip_jaccard_threshold: 0.92,
+        half_life_days: 90,
+        default_owner_scope: crate::MEMORY_OWNER_SCOPE_USER,
+    },
+    MemoryCategoryPolicy {
+        category: crate::MemoryCategory::Case,
+        merge_strategy: crate::MemoryMergeStrategy::CaseMerge,
+        immutable: false,
+        dedup_jaccard_threshold: 0.64,
+        skip_jaccard_threshold: 0.90,
+        half_life_days: 90,
+        default_owner_scope: crate::MEMORY_OWNER_SCOPE_USER,
+    },
+    MemoryCategoryPolicy {
+        category: crate::MemoryCategory::Pattern,
+        merge_strategy: crate::MemoryMergeStrategy::PatternConsolidate,
+        immutable: false,
+        dedup_jaccard_threshold: 0.60,
+        skip_jaccard_threshold: 0.88,
+        half_life_days: 75,
+        default_owner_scope: crate::MEMORY_OWNER_SCOPE_USER,
+    },
+];
+
+pub fn memory_category_policy(kind_or_category: &str) -> &'static MemoryCategoryPolicy {
+    let cat = crate::MemoryCategory::from_kind_or_category(kind_or_category);
+    MEMORY_CATEGORY_POLICY_TABLE
+        .iter()
+        .find(|p| p.category == cat)
+        .unwrap_or(&MEMORY_CATEGORY_POLICY_TABLE[2])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

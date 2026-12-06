@@ -1050,12 +1050,13 @@ impl MemoryKind {
 
     pub fn from_str_loose(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
-            "user" | "preference" | "preferences" => Self::User,
+            "user" | "profile" | "preference" | "preferences" => Self::User,
             "feedback" | "rule" | "correction" => Self::Feedback,
-            "project" | "architecture" | "decision" => Self::Project,
+            "project" | "architecture" | "decision" | "entity" | "entities" => Self::Project,
             "reference" | "pointer" | "link" => Self::Reference,
-            "lesson" | "episode" | "bug" => Self::Lesson,
+            "lesson" | "episode" | "bug" | "pattern" | "patterns" => Self::Lesson,
             "case" | "cases" | "troubleshooting" | "runbook" => Self::Case,
+            "event" | "events" | "milestone" => Self::Fact,
             _ => Self::Fact,
         }
     }
@@ -1126,11 +1127,86 @@ pub const MEMORY_KINDS: &[MemoryKindMeta] = &[
     },
 ];
 
+/// OpenViking-inspired 6-category typed memory taxonomy governing write-time dedup & merge semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryCategory {
+    Profile,
+    Preference,
+    #[default]
+    Entity,
+    Event,
+    Case,
+    Pattern,
+}
+
+impl MemoryCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Profile => "profile",
+            Self::Preference => "preference",
+            Self::Entity => "entity",
+            Self::Event => "event",
+            Self::Case => "case",
+            Self::Pattern => "pattern",
+        }
+    }
+
+    pub fn from_kind_or_category(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "profile" | "identity" => Self::Profile,
+            "preference" | "preferences" | "user" | "feedback" | "rule" | "correction" => {
+                Self::Preference
+            }
+            "event" | "events" | "milestone" => Self::Event,
+            "case" | "cases" | "troubleshooting" | "runbook" => Self::Case,
+            "pattern" | "patterns" | "lesson" | "heuristic" => Self::Pattern,
+            _ => Self::Entity,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryMergeStrategy {
+    SingletonReconcile,
+    TopicSupersede,
+    AttributeMerge,
+    AppendImmutable,
+    CaseMerge,
+    PatternConsolidate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryDedupVerdict {
+    #[default]
+    Create,
+    Merge,
+    Skip,
+    Supersede,
+}
+
+impl MemoryDedupVerdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Merge => "merge",
+            Self::Skip => "skip",
+            Self::Supersede => "supersede",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryEntry {
     pub id: String,
     pub scope: String,
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_scope: Option<String>,
     pub title: String,
     pub content: String,
     pub salience: f64,
@@ -1160,12 +1236,16 @@ pub struct ScoredMemoryHit {
     pub stale_paths: Vec<String>,
 }
 
-/// Outcome of `upsert_memory_dedup` indicating whether an entry was newly inserted or merged.
+/// Outcome of `upsert_memory_dedup` indicating the category-governed dedup verdict.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryUpsertResult {
     pub entry: MemoryEntry,
     pub merged: bool,
     pub similarity: f64,
+    #[serde(default)]
+    pub verdict: MemoryDedupVerdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_id: Option<String>,
 }
 
 /// Summary of a zero-LLM Stage-0 memory hygiene sweep.
@@ -4955,6 +5035,7 @@ impl ContextTier {
 #[serde(rename_all = "snake_case")]
 pub enum ContextRoot {
     Memories,
+    Resources,
     Skills,
     Workflows,
     Brain,
@@ -4968,6 +5049,7 @@ pub enum ContextRoot {
 impl ContextRoot {
     pub const ALL: &'static [Self] = &[
         Self::Memories,
+        Self::Resources,
         Self::Skills,
         Self::Workflows,
         Self::Brain,
@@ -4981,6 +5063,7 @@ impl ContextRoot {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "memories" | "memory" => Some(Self::Memories),
+            "resources" | "resource" | "docs" => Some(Self::Resources),
             "skills" | "skill" => Some(Self::Skills),
             "workflows" | "workflow" => Some(Self::Workflows),
             "brain" | "project_brain" => Some(Self::Brain),
@@ -4996,6 +5079,7 @@ impl ContextRoot {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Memories => "memories",
+            Self::Resources => "resources",
             Self::Skills => "skills",
             Self::Workflows => "workflows",
             Self::Brain => "brain",
@@ -5009,14 +5093,15 @@ impl ContextRoot {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Memories => "Persistent user/project memories, troubleshooting cases & curated docs (USER.md, MEMORY.md, PROJECT_MEMORY.md)",
+            Self::Memories => "Persistent user/project memories, typed categories (profile/preference/entity/event/case/pattern) & curated docs",
+            Self::Resources => "Mounted external repositories, documentation trees, and local structured documents indexed with bottom-up L0/L1 summaries",
             Self::Skills => "Procedural skills (builtin, global, workspace) and Level-2 reference subfiles",
             Self::Workflows => "Declarative executable multi-stage DAG workflows (deterministic checks, fan-out, bounded agent loops & verify gates)",
             Self::Brain => "Git-tracked repository Project Brain architecture decisions, truth & timeline",
             Self::Wiki => "Personal compounding Hub Wiki pages and raw ingested sources",
             Self::Research => "Persistent Research Vault dossiers, verified claims & tracked URL diffs",
             Self::Knowledge => "Repository Open Knowledge Format (OKF) concepts and trust tiers",
-            Self::Sessions => "Recent session rollout digests and friction recovery signals",
+            Self::Sessions => "Recent session rollout digests, committed archives & friction recovery signals",
             Self::Host => "Machine-local system specs, discovered GUI/CLI apps, verified directory bookmarks & learned app-task patterns",
         }
     }
@@ -5193,6 +5278,93 @@ pub struct RetrievedContextHit {
     pub matched_via: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypedQueryKind {
+    Resource,
+    Memory,
+    Skill,
+    Architecture,
+    Session,
+    Host,
+}
+
+impl TypedQueryKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Resource => "resource",
+            Self::Memory => "memory",
+            Self::Skill => "skill",
+            Self::Architecture => "architecture",
+            Self::Session => "session",
+            Self::Host => "host",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TypedRetrievalQuery {
+    pub kind: TypedQueryKind,
+    pub query: String,
+    pub target_roots: Vec<ContextRoot>,
+    pub weight: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextTierCacheEntry {
+    pub uri: String,
+    pub parent_uri: String,
+    pub root: String,
+    pub title: String,
+    pub is_dir: bool,
+    pub content_sha256: String,
+    pub l0_abstract: String,
+    pub l1_overview: String,
+    pub child_count: usize,
+    pub dirty: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MountedResourceRecord {
+    pub slug: String,
+    pub title: String,
+    pub source_path: String,
+    pub kind: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub l0_abstract: String,
+    pub l1_overview: String,
+    pub mounted_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionArchiveRecord {
+    pub id: String,
+    pub session_id: String,
+    pub archive_index: u32,
+    pub event_count: usize,
+    pub l0_abstract: String,
+    pub l1_overview: String,
+    pub body: String,
+    #[serde(default)]
+    pub extracted_memory_ids: Vec<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionCommitReport {
+    pub session_id: String,
+    pub archive_uri: String,
+    pub archive_index: u32,
+    pub events_archived: usize,
+    pub memories_created: usize,
+    pub memories_merged: usize,
+    pub memories_superseded: usize,
+    pub l0_abstract: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HierarchicalRetrievalResult {
     pub query: String,
@@ -5202,6 +5374,8 @@ pub struct HierarchicalRetrievalResult {
     pub hits: Vec<RetrievedContextHit>,
     pub trajectory: Vec<RetrievalTrajectoryStep>,
     pub pruned_scopes: Vec<String>,
+    #[serde(default)]
+    pub typed_queries: Vec<TypedRetrievalQuery>,
     pub elapsed_ms: u64,
 }
 

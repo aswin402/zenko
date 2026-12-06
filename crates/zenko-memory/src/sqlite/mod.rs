@@ -992,6 +992,52 @@ impl SqliteStore {
                 );
                 CREATE INDEX IF NOT EXISTS idx_skill_eval_tasks_slug_split
                     ON skill_eval_tasks(slug, split, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS context_tier_cache (
+                    uri TEXT PRIMARY KEY,
+                    parent_uri TEXT NOT NULL,
+                    root TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    is_dir INTEGER NOT NULL DEFAULT 0,
+                    content_sha256 TEXT NOT NULL DEFAULT '',
+                    l0_abstract TEXT NOT NULL DEFAULT '',
+                    l1_overview TEXT NOT NULL DEFAULT '',
+                    child_count INTEGER NOT NULL DEFAULT 0,
+                    dirty INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_context_tier_parent
+                    ON context_tier_cache(parent_uri, is_dir DESC, uri ASC);
+                CREATE INDEX IF NOT EXISTS idx_context_tier_root_dirty
+                    ON context_tier_cache(root, dirty);
+
+                CREATE TABLE IF NOT EXISTS mounted_resources (
+                    slug TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    source_path TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'directory',
+                    file_count INTEGER NOT NULL DEFAULT 0,
+                    total_bytes INTEGER NOT NULL DEFAULT 0,
+                    l0_abstract TEXT NOT NULL DEFAULT '',
+                    l1_overview TEXT NOT NULL DEFAULT '',
+                    mounted_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS session_archives (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    archive_index INTEGER NOT NULL,
+                    event_count INTEGER NOT NULL DEFAULT 0,
+                    l0_abstract TEXT NOT NULL DEFAULT '',
+                    l1_overview TEXT NOT NULL DEFAULT '',
+                    body TEXT NOT NULL DEFAULT '',
+                    extracted_memory_ids_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    UNIQUE(session_id, archive_index)
+                );
+                CREATE INDEX IF NOT EXISTS idx_session_archives_session
+                    ON session_archives(session_id, archive_index DESC);
                 "#,
             )?;
 
@@ -1012,6 +1058,8 @@ impl SqliteStore {
                 ("sessions", "project_id", "TEXT"),
                 ("skill_patch_proposals", "rollback_snapshot_id", "TEXT"),
                 ("skill_patch_proposals", "evidence_json", "TEXT"),
+                ("memory_entries", "category", "TEXT"),
+                ("memory_entries", "owner_scope", "TEXT"),
                 ("sessions", "pinned", "INTEGER NOT NULL DEFAULT 0"),
                 ("sessions", "locked", "INTEGER NOT NULL DEFAULT 0"),
                 ("sessions", "archived", "INTEGER NOT NULL DEFAULT 0"),
@@ -1436,6 +1484,8 @@ fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryEntry> {
         id: r.get(0)?,
         scope: r.get(1)?,
         kind: r.get(2)?,
+        category: r.get::<_, Option<String>>(14).unwrap_or(None),
+        owner_scope: r.get::<_, Option<String>>(15).unwrap_or(None),
         title: r.get(3)?,
         content: r.get(4)?,
         salience: r.get(5)?,

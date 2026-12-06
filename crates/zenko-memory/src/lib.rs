@@ -8,6 +8,7 @@ pub mod host_probe;
 pub mod okf;
 pub mod packs;
 pub mod research_dossier;
+pub mod resources;
 pub mod skill_conflict;
 pub mod skill_lint;
 pub mod skill_overlap;
@@ -44,6 +45,7 @@ pub use host_probe::{
 pub use packs::{
     export_capability_pack, export_skill_with_adapter, import_capability_pack,
 };
+pub use resources::{commit_session_window, mount_resource_tree, sanitize_resource_slug};
 pub use skill_conflict::{
     CodeSymbolDef, detect_skill_code_conflicts, extract_workspace_code_symbols,
 };
