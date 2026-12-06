@@ -17,7 +17,9 @@ export const REPLAYABLE_PREVIEW_KEYS: ReadonlySet<string> = new Set([
   'composer_animation',
   'input_cursor',
   'knowledge_graph',
+  'browser_chrome',
   'browser_beam',
+  'browser_cursor',
   'motion_speed',
 ])
 

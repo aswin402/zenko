@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.137] - 2026-12-06
+
+Fixed the Appearance Studio hover-triggered layout glitch, eliminated all remaining infinite top-preview animations, and removed the orange modified status dots from the customization sidebar.
+
+### Fixed & Polished
+- **Eliminated Option-Hover Layout Glitch & Sidebar Dots (`webui/src/components/views/AppearanceStudio.tsx`):**
+  - Removed transient hover stage-swapping (`hoverPreview`) from Style Selector, Chat UI Preset, and Customize pills so moving the pointer across options never restarts animations or shifts hero showcase height beneath the cursor.
+  - Restricted automatic animation replays strictly to explicit **`Replay`** clicks or primary style/preset selections — structural tweaks (borders, backgrounds, radius, toggles) now apply instantaneously in-place without jolting the showcase.
+  - Removed all orange modified dots from the left customization menu categories, sub-items, and section labels for a clean, distraction-free navigation rail.
+- **Zero Infinite Animations in Top Showcase (`webui/src/components/views/{StudioPreviews,BrowserOverlayStudio,StudioAnimatedPreviews}.tsx`):**
+  - Stopped `LiveLoadingStagePreview` cleanly into a settled `"Ready"` state after its single play-once burst (animates again on hover or `Replay`).
+  - Stopped `ComposerAnimationPreview` cleanly after its single play-once beam burst even when `animation_trigger` is set to `always` (re-triggers on hover or `Replay`).
+  - Converted `KnowledgeGraphPreview` SVG edge pulses from `repeatCount="indefinite"` to single-pass `repeatCount="1"` glides triggered on mount, hover, or `Replay`.
+  - Converted `ZenkoBrowserLivePreview` from an infinite 2.3s `setInterval` + always-on beam to a clean play-once cursor glide + beam burst re-triggered on hover or `Replay`.
+
 ## [0.1.136] - 2026-12-06
 
 Refined Zenko's **Appearance Studio** into a calm, single-stage showcase layout — eliminating simultaneous looping multi-card galleries and miniature thumbnail walls in favor of one spacious full-component hero stage with **play-once + Replay** and **hover-triggered** animations, clean minimal style pills directly underneath, and context-aware customization rows.

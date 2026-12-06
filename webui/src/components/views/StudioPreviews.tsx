@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ArrowUpRight,
   BrainIcon,
+  Check,
   ChevronDown,
   Clock,
   CornerDownLeft,
@@ -660,8 +661,9 @@ function ChatHeaderPreview({ ui }: { ui: UiCustomization }) {
 
 function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
   const isLight = ui.mode === 'light'
-  const [hovered, setHovered] = useState(false)
-  const burst = usePlayOnceBurst(`${ui.components.knowledge_graph?.default_layout || 'force'}-${replayTick}`, 3600)
+  const [hoverTick, setHoverTick] = useState(0)
+  const triggerKey = `${ui.components.knowledge_graph?.default_layout || 'force'}-${replayTick}-${hoverTick}`
+  const burst = usePlayOnceBurst(triggerKey, 2800)
   const g = {
     default_layout: ui.components.knowledge_graph?.default_layout || 'force',
     size_metric: ui.components.knowledge_graph?.size_metric || 'degree',
@@ -674,7 +676,7 @@ function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; re
     curved_links: ui.components.knowledge_graph?.curved_links ?? false,
     show_space_field: ui.components.knowledge_graph?.show_space_field ?? true,
   }
-  const animatePulses = g.show_particles && (burst.active || hovered)
+  const animatePulses = g.show_particles && burst.active
 
   const nodes =
     g.default_layout === 'radial'
@@ -717,8 +719,7 @@ function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; re
 
   return (
     <div
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={() => setHoverTick((t) => t + 1)}
       className="relative flex h-[244px] w-full max-w-[640px] flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg)]"
     >
       {/* Minimal Floating Glass HUD Preview */}
@@ -814,10 +815,11 @@ function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; re
                 markerEnd={g.show_arrows ? 'url(#kg-arrow)' : undefined}
               />
               {animatePulses && (
-                <circle r="2.2" fill={pulseColor} opacity="0.9">
+                <circle key={`${triggerKey}-${idx}`} r="2.2" fill={pulseColor} opacity="0.9">
                   <animateMotion
-                    dur={`${2.2 + idx * 0.35}s`}
-                    repeatCount="indefinite"
+                    dur={`${1.6 + idx * 0.22}s`}
+                    repeatCount="1"
+                    fill="remove"
                     path={pathD}
                   />
                 </circle>
@@ -1136,22 +1138,29 @@ function LiveLoadingStagePreview({ ui, replayTick = 0 }: { ui: UiCustomization; 
   const loaderVariant = (chatSlot.loader_variant || 'dot-matrix') as LoaderVariant
   const [hovered, setHovered] = useState(false)
   const triggerKey = `${chatSlot.loading_style}-${loaderVariant}-${replayTick}`
-  const burst = usePlayOnceBurst(triggerKey, 3400)
+  const burst = usePlayOnceBurst(triggerKey, 3000)
   const active = burst.active || hovered
 
   return (
     <div
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      className="flex w-full max-w-[460px] flex-col items-center justify-center gap-3 rounded-xl border border-[var(--border)]/65 bg-[var(--bg)]/70 px-6 py-8 transition-colors hover:border-[var(--accent)]/40"
+      className="flex min-h-[92px] w-full max-w-[460px] flex-col items-center justify-center gap-2 rounded-xl border border-[var(--border)]/65 bg-[var(--bg)]/70 px-6 py-7 transition-colors hover:border-[var(--accent)]/40"
     >
-      <LoadingStatusBar
-        loadingStyle={chatSlot.loading_style}
-        loaderVariant={loaderVariant}
-        label={active ? 'Thinking & running tools...' : 'Hover or click Replay to animate'}
-        elapsedLabel={`${burst.elapsedSeconds}s`}
-        active={active}
-      />
+      {active ? (
+        <LoadingStatusBar
+          loadingStyle={chatSlot.loading_style}
+          loaderVariant={loaderVariant}
+          label="Thinking & running tools..."
+          elapsedLabel={`${burst.elapsedSeconds}s`}
+          active={true}
+        />
+      ) : (
+        <div className="inline-flex items-center gap-2 text-[12.5px] text-[var(--muted)]">
+          <Check size={14} className="text-[var(--accent)]" />
+          <span>Ready — hover here or click Replay to preview</span>
+        </div>
+      )}
     </div>
   )
 }
@@ -1251,7 +1260,7 @@ function ComposerAnimationPreview({ ctx }: { ctx: StudioPreviewContext }) {
   const { ui, activeModel, activeMode, replayTick = 0 } = ctx
   const [hovered, setHovered] = useState(false)
   const anim = ui.components.composer.border_animation || 'border_beam_md'
-  const burst = usePlayOnceBurst(`${anim}-${replayTick}`, 3600)
+  const burst = usePlayOnceBurst(`${anim}-${replayTick}`, 3200)
   const isWorking = burst.active || hovered
 
   return (
@@ -1287,7 +1296,7 @@ function ComposerAnimationPreview({ ctx }: { ctx: StudioPreviewContext }) {
         totalTokens={10300}
         branchEditBanner={false}
         onCancelBranchEdit={() => {}}
-        composerStyle={ui.components.composer}
+        composerStyle={{ ...ui.components.composer, animation_trigger: 'while_working' }}
         popoverStyle={ui.surface.popover_style || 'gooey'}
       />
     </div>
@@ -3837,7 +3846,12 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       }
       return (
         <div className="w-full max-w-[660px]">
-          <ZenkoBrowserLivePreview overlay={b} themeMode={activeMode} tall />
+          <ZenkoBrowserLivePreview
+            overlay={b}
+            themeMode={activeMode}
+            replayTick={ctx.replayTick}
+            tall
+          />
         </div>
       )
     },
@@ -3859,7 +3873,12 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       }
       return (
         <div className="w-full max-w-[660px]">
-          <ZenkoBrowserLivePreview overlay={b} themeMode={activeMode} tall />
+          <ZenkoBrowserLivePreview
+            overlay={b}
+            themeMode={activeMode}
+            replayTick={ctx.replayTick}
+            tall
+          />
         </div>
       )
     },
@@ -3881,7 +3900,12 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       }
       return (
         <div className="w-full max-w-[660px]">
-          <ZenkoBrowserLivePreview overlay={b} themeMode={activeMode} tall />
+          <ZenkoBrowserLivePreview
+            overlay={b}
+            themeMode={activeMode}
+            replayTick={ctx.replayTick}
+            tall
+          />
         </div>
       )
     },

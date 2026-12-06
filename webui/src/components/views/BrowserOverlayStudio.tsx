@@ -231,18 +231,29 @@ export function ZenkoBrowserLivePreview({
   overlay,
   cursorStyles = FALLBACK_BIBATA_PRESETS,
   themeMode = 'dark',
+  replayTick = 0,
   tall = false,
 }: {
   overlay: BrowserOverlayConfig
   cursorStyles?: ReadonlyArray<BrowserCursorStyleDescriptor>
   themeMode?: 'dark' | 'light'
+  replayTick?: number
   tall?: boolean
 }) {
   const [step, setStep] = useState(0)
+  const [beamBurstActive, setBeamBurstActive] = useState(true)
+  const [hovered, setHovered] = useState(false)
+
   useEffect(() => {
-    const id = window.setInterval(() => setStep((s) => (s + 1) % 2), 2300)
-    return () => window.clearInterval(id)
-  }, [])
+    setStep(0)
+    setBeamBurstActive(true)
+    const glideTimer = window.setTimeout(() => setStep(1), 900)
+    const settleTimer = window.setTimeout(() => setBeamBurstActive(false), 2800)
+    return () => {
+      window.clearTimeout(glideTimer)
+      window.clearTimeout(settleTimer)
+    }
+  }, [replayTick, overlay.beam_style, overlay.cursor_style])
 
   const activeCursor =
     cursorStyles.find((c) => c.id === overlay.cursor_style) ||
@@ -267,7 +278,19 @@ export function ZenkoBrowserLivePreview({
     : { left: tall ? 305 : 230, top: tall ? 78 : 54, label: 'Click "Play Official"' }
 
   return (
-    <BrowserBeamFrame overlay={overlay} active={true} borderRadius={10} themeMode={themeMode}>
+    <div
+      onMouseEnter={() => {
+        setHovered(true)
+        setStep((s) => (s === 0 ? 1 : 0))
+      }}
+      onMouseLeave={() => setHovered(false)}
+    >
+      <BrowserBeamFrame
+        overlay={overlay}
+        active={beamBurstActive || hovered}
+        borderRadius={10}
+        themeMode={themeMode}
+      >
       <div
         className={cn(
           'relative w-full overflow-hidden rounded-[10px] border border-[var(--border)] bg-[var(--bg)]',
@@ -405,7 +428,8 @@ export function ZenkoBrowserLivePreview({
           )}
         </div>
       </div>
-    </BrowserBeamFrame>
+      </BrowserBeamFrame>
+    </div>
   )
 }
 

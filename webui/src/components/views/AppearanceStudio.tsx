@@ -249,11 +249,6 @@ type GroupedSubEntry =
   | { kind: 'leaf'; sub: StudioSubComponent }
   | { kind: 'group'; name: string; items: StudioSubComponent[] }
 
-type HoverPreviewState =
-  | { kind: 'option'; path: string; value: string; label: string; hint?: string }
-  | { kind: 'chat_preset'; preset: ChatUiStylePreset }
-  | null
-
 function buildCategoryHierarchy(subs: readonly StudioSubComponent[]): GroupedSubEntry[] {
   const out: GroupedSubEntry[] = []
   const groupBuckets = new Map<string, StudioSubComponent[]>()
@@ -417,7 +412,6 @@ export function AppearanceStudio({
   const [previewAlertOpen, setPreviewAlertOpen] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
   const [highlightedPath, setHighlightedPath] = useState<string | null>(null)
-  const [hoverPreview, setHoverPreview] = useState<HoverPreviewState>(null)
   const [replayTick, setReplayTick] = useState(0)
   const [profilesOpen, setProfilesOpen] = useState(false)
   const [newProfileName, setNewProfileName] = useState('')
@@ -426,7 +420,6 @@ export function AppearanceStudio({
   const importFileRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    setHoverPreview(null)
     setReplayTick((t) => t + 1)
   }, [selected])
 
@@ -465,36 +458,6 @@ export function AppearanceStudio({
       window.clearTimeout(clear)
     }
   }, [highlightedPath, selected])
-
-  const previewUi = useMemo<UiCustomization>(() => {
-    if (!hoverPreview) return ui
-    const clone: UiCustomization = structuredClone(ui)
-    if (hoverPreview.kind === 'option') {
-      setByPath(clone, hoverPreview.path, hoverPreview.value)
-    } else if (hoverPreview.kind === 'chat_preset') {
-      for (const entry of hoverPreview.preset.entries) {
-        setByPath(clone, entry.path, entry.value)
-      }
-      for (const toggle of hoverPreview.preset.toggles) {
-        setByPath(clone, toggle.path, toggle.value)
-      }
-    }
-    return clone
-  }, [ui, hoverPreview])
-
-  const modifiedMaps = useMemo(() => {
-    const subMod = new Set<string>()
-    const catMod = new Set<string>()
-    for (const cat of studioSchema) {
-      for (const sub of cat.sub_components) {
-        if (sub.controls.some((c) => isControlModified(ui, c))) {
-          subMod.add(`${cat.id}::${sub.id}`)
-          catMod.add(cat.id)
-        }
-      }
-    }
-    return { subMod, catMod }
-  }, [studioSchema, ui])
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -785,8 +748,7 @@ export function AppearanceStudio({
     })
   }
 
-  const applyCardOption = (ctrlPath: string, optValue: string) => {
-    setHoverPreview(null)
+  const applyCardOption = (ctrlPath: string, optValue: string, shouldReplay = false) => {
     onPatchUi((draft) => {
       setByPath(draft, ctrlPath, optValue)
       if (ctrlPath === 'typography.ui_font') draft.typography.custom_ui_font = ''
@@ -809,14 +771,13 @@ export function AppearanceStudio({
         draft.components.browser.cursor_enabled = true
       }
     })
-    setReplayTick((t) => t + 1)
+    if (shouldReplay) setReplayTick((t) => t + 1)
   }
 
   /** Renders a calm, flat Linear/Apple-Settings style row inside the Customize inspector. */
   const renderCustomizeRow = (ctrl: StudioControl) => {
     const currentVal = getByPath(ui, ctrl.path)
     const isHighlighted = highlightedPath === ctrl.path
-    const modified = isControlModified(ui, ctrl)
 
     if (ctrl.kind === 'toggle') {
       const checked = Boolean(currentVal)
@@ -830,10 +791,7 @@ export function AppearanceStudio({
           )}
         >
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--fg)]">
-              <span>{ctrl.label}</span>
-              {modified && <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />}
-            </div>
+            <div className="text-[13px] font-medium text-[var(--fg)]">{ctrl.label}</div>
             <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--muted)]">
               {ctrl.description}
             </p>
@@ -872,10 +830,7 @@ export function AppearanceStudio({
           )}
         >
           <div className="min-w-0 sm:max-w-[44%]">
-            <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--fg)]">
-              <span>{ctrl.label}</span>
-              {modified && <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />}
-            </div>
+            <div className="text-[13px] font-medium text-[var(--fg)]">{ctrl.label}</div>
             <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--muted)]">
               {ctrl.description}
             </p>
@@ -891,10 +846,7 @@ export function AppearanceStudio({
               />
             </div>
           ) : (
-            <div
-              className="flex flex-wrap items-center gap-1 sm:justify-end"
-              onMouseLeave={() => setHoverPreview(null)}
-            >
+            <div className="flex flex-wrap items-center gap-1 sm:justify-end">
               {ctrl.options.map((opt) => {
                 const active = String(currentVal) === opt.value
                 return (
@@ -902,18 +854,9 @@ export function AppearanceStudio({
                     key={opt.value}
                     type="button"
                     title={opt.hint}
-                    onMouseEnter={() =>
-                      setHoverPreview({
-                        kind: 'option',
-                        path: ctrl.path,
-                        value: opt.value,
-                        label: opt.label,
-                        hint: opt.hint,
-                      })
-                    }
                     onClick={() => applyCardOption(ctrl.path, opt.value)}
                     className={cn(
-                      'cursor-pointer rounded-full border px-2.5 py-1 text-[11.5px] transition-all duration-150',
+                      'cursor-pointer rounded-full border px-2.5 py-1 text-[11.5px] transition-colors duration-150',
                       active
                         ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_13%,var(--bg))] font-medium text-[var(--fg)]'
                         : 'border-transparent bg-transparent text-[var(--muted)] hover:border-[var(--border)] hover:bg-[var(--bg)]/80 hover:text-[var(--fg)]',
@@ -1015,7 +958,7 @@ export function AppearanceStudio({
     if (!activeCategory || !activeSub) return null
 
     const previewContext = {
-      ui: previewUi,
+      ui,
       providers,
       zmodes,
       configuredProviders,
@@ -1038,18 +981,6 @@ export function AppearanceStudio({
 
     return (
       <div className="relative flex min-h-[280px] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border border-[var(--border)]/55 bg-[var(--surface)]/72 px-6 py-10 sm:min-h-[320px] sm:px-10 sm:py-12">
-        {/* Quiet top-left whisper badge ONLY while hovering an option below */}
-        {hoverPreview && (
-          <div className="pointer-events-none absolute left-4 top-3.5 z-10 flex items-center gap-1.5 rounded-full border border-[var(--border)]/70 bg-[var(--bg)]/85 px-2.5 py-0.5 font-mono text-[10px] text-[var(--muted)] backdrop-blur-sm">
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-            <span>
-              {hoverPreview.kind === 'chat_preset'
-                ? hoverPreview.preset.label
-                : hoverPreview.label}
-            </span>
-          </div>
-        )}
-
         {/* Quiet floating Replay pill ONLY for play-once animated components */}
         {isReplayable && (
           <button
@@ -1099,7 +1030,6 @@ export function AppearanceStudio({
               selected.kind === 'component' &&
               selected.categoryId === cat.id &&
               selected.subId === sub.id
-            const isMod = modifiedMaps.subMod.has(`${cat.id}::${sub.id}`)
             return (
               <button
                 key={sub.id}
@@ -1113,7 +1043,6 @@ export function AppearanceStudio({
                 )}
               >
                 <span className="truncate">{sub.label}</span>
-                {isMod && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />}
               </button>
             )
           }
@@ -1155,7 +1084,6 @@ export function AppearanceStudio({
                       selected.kind === 'component' &&
                       selected.categoryId === cat.id &&
                       selected.subId === sub.id
-                    const isMod = modifiedMaps.subMod.has(`${cat.id}::${sub.id}`)
                     return (
                       <button
                         key={sub.id}
@@ -1169,9 +1097,6 @@ export function AppearanceStudio({
                         )}
                       >
                         <span className="truncate">{sub.label}</span>
-                        {isMod && (
-                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
-                        )}
                       </button>
                     )
                   })}
@@ -1187,22 +1112,16 @@ export function AppearanceStudio({
   // Active option hint beneath the primary Style selector pills
   const activeStyleHint = useMemo(() => {
     if (!primaryStyleControl) return ''
-    if (hoverPreview?.kind === 'option' && hoverPreview.path === primaryStyleControl.path) {
-      return hoverPreview.hint || ''
-    }
     const cur = String(getByPath(ui, primaryStyleControl.path) ?? '')
     return primaryStyleControl.options.find((o) => o.value === cur)?.hint || ''
-  }, [primaryStyleControl, hoverPreview, ui])
+  }, [primaryStyleControl, ui])
 
   const activePresetHint = useMemo(() => {
-    if (hoverPreview?.kind === 'chat_preset') {
-      return `${hoverPreview.preset.tagline} — ${hoverPreview.preset.description}`
-    }
     const active = chatUiPresets.find(
       (p) => p.id === ui.components.chat_page.chat_style_preset,
     )
     return active ? `${active.tagline} — ${active.description}` : ''
-  }, [hoverPreview, chatUiPresets, ui.components.chat_page.chat_style_preset])
+  }, [chatUiPresets, ui.components.chat_page.chat_style_preset])
 
   const stageBody = (
     <div className="mx-auto flex w-full max-w-[780px] flex-col gap-7">
@@ -1409,29 +1328,23 @@ export function AppearanceStudio({
                 <span className="text-[12px] font-medium text-[var(--muted)]">
                   Chat UI Archetype
                 </span>
-                <span className="font-mono text-[10.5px] text-[var(--muted)]/65">
-                  Hover to preview · click to apply
+                <span className="font-mono text-[10.5px] text-[var(--muted)]/60">
+                  {chatUiPresets.length} presets
                 </span>
               </div>
-              <div
-                className="flex flex-wrap gap-2"
-                onMouseLeave={() => setHoverPreview(null)}
-              >
+              <div className="flex flex-wrap gap-2">
                 {chatUiPresets.map((preset) => {
                   const isActive = ui.components.chat_page.chat_style_preset === preset.id
                   return (
                     <button
                       key={preset.id}
                       type="button"
-                      onMouseEnter={() => setHoverPreview({ kind: 'chat_preset', preset })}
-                      onFocus={() => setHoverPreview({ kind: 'chat_preset', preset })}
                       onClick={() => {
-                        setHoverPreview(null)
                         onApplyChatPreset?.(preset)
                         setReplayTick((t) => t + 1)
                       }}
                       className={cn(
-                        'cursor-pointer rounded-full border px-3.5 py-1.5 text-[12.5px] transition-all duration-150',
+                        'cursor-pointer rounded-full border px-3.5 py-1.5 text-[12.5px] transition-colors duration-150',
                         isActive
                           ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_13%,var(--surface))] font-medium text-[var(--fg)]'
                           : 'border-[var(--border)]/80 bg-transparent text-[var(--muted)] hover:border-[var(--border-strong)] hover:bg-[var(--surface)]/60 hover:text-[var(--fg)]',
@@ -1455,20 +1368,14 @@ export function AppearanceStudio({
               className="flex flex-col gap-2.5"
             >
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--muted)]">
-                  <span>{primaryStyleControl.label}</span>
-                  {isControlModified(ui, primaryStyleControl) && (
-                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                  )}
-                </div>
+                <span className="text-[12px] font-medium text-[var(--muted)]">
+                  {primaryStyleControl.label}
+                </span>
                 <span className="font-mono text-[10.5px] text-[var(--muted)]/60">
                   {primaryStyleControl.options.length} styles
                 </span>
               </div>
-              <div
-                className="flex flex-wrap gap-2"
-                onMouseLeave={() => setHoverPreview(null)}
-              >
+              <div className="flex flex-wrap gap-2">
                 {primaryStyleControl.options.map((opt) => {
                   const isActive =
                     String(getByPath(ui, primaryStyleControl.path)) === opt.value
@@ -1476,27 +1383,9 @@ export function AppearanceStudio({
                     <button
                       key={opt.value}
                       type="button"
-                      onMouseEnter={() =>
-                        setHoverPreview({
-                          kind: 'option',
-                          path: primaryStyleControl.path,
-                          value: opt.value,
-                          label: opt.label,
-                          hint: opt.hint,
-                        })
-                      }
-                      onFocus={() =>
-                        setHoverPreview({
-                          kind: 'option',
-                          path: primaryStyleControl.path,
-                          value: opt.value,
-                          label: opt.label,
-                          hint: opt.hint,
-                        })
-                      }
-                      onClick={() => applyCardOption(primaryStyleControl.path, opt.value)}
+                      onClick={() => applyCardOption(primaryStyleControl.path, opt.value, true)}
                       className={cn(
-                        'cursor-pointer rounded-full border px-3.5 py-1.5 text-[12.5px] transition-all duration-150',
+                        'cursor-pointer rounded-full border px-3.5 py-1.5 text-[12.5px] transition-colors duration-150',
                         isActive
                           ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_13%,var(--surface))] font-medium text-[var(--fg)]'
                           : 'border-[var(--border)]/80 bg-transparent text-[var(--muted)] hover:border-[var(--border-strong)] hover:bg-[var(--surface)]/60 hover:text-[var(--fg)]',
@@ -1701,22 +1590,18 @@ export function AppearanceStudio({
                       items={studioSchema.map((cat) => {
                         const isCatActive =
                           selected.kind === 'component' && selected.categoryId === cat.id
-                        const hasMod = modifiedMaps.catMod.has(cat.id)
                         return {
                           id: cat.id,
                           title: (
                             <span
                               className={cn(
-                                'inline-flex items-center gap-1.5 text-[12.5px]',
+                                'text-[12.5px]',
                                 isCatActive
                                   ? 'font-semibold text-[var(--fg)]'
                                   : 'font-medium text-[var(--fg)]/80',
                               )}
                             >
-                              <span>{cat.label}</span>
-                              {hasMod && (
-                                <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                              )}
+                              {cat.label}
                             </span>
                           ),
                           description: renderCategoryTree(cat),
@@ -1738,7 +1623,6 @@ export function AppearanceStudio({
                         const isCatActive =
                           selected.kind === 'component' && selected.categoryId === cat.id
                         const isExpanded = Boolean(expandedCategories[cat.id])
-                        const hasMod = modifiedMaps.catMod.has(cat.id)
                         return (
                           <div
                             key={cat.id}
@@ -1760,12 +1644,7 @@ export function AppearanceStudio({
                                   : 'text-[var(--fg)]/80 hover:bg-[var(--surface)]/60 hover:text-[var(--fg)]',
                               )}
                             >
-                              <span className="inline-flex min-w-0 items-center gap-1.5">
-                                <span className="truncate">{cat.label}</span>
-                                {hasMod && (
-                                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
-                                )}
-                              </span>
+                              <span className="truncate">{cat.label}</span>
                               <ChevronDown
                                 size={12}
                                 className={cn(
