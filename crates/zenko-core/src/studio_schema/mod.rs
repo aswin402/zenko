@@ -99,7 +99,7 @@ pub const CHAT_UI_STYLE_PRESETS: &[ChatUiStylePreset] = &[
             ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "comfortable" },
             ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "centered_composer" },
             ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "minimal_chips" },
-            ChatUiPresetEntry { path: "components.chat_page.chat_header_style", value: "auto_minimal" },
+            ChatUiPresetEntry { path: "components.chat_page.agent_flow_pillar", value: "chain" },
             ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "soft_card" },
             ChatUiPresetEntry { path: "components.chat_page.user_bubble_border", value: "inherit" },
             ChatUiPresetEntry { path: "components.chat_page.user_bubble_bg", value: "inherit" },
@@ -138,7 +138,7 @@ pub const CHAT_UI_STYLE_PRESETS: &[ChatUiStylePreset] = &[
             ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "comfortable" },
             ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "centered_composer" },
             ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "hairline_cards" },
-            ChatUiPresetEntry { path: "components.chat_page.chat_header_style", value: "auto_minimal" },
+            ChatUiPresetEntry { path: "components.chat_page.agent_flow_pillar", value: "parallel_cards" },
             ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "soft_card" },
             ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "hairline" },
             ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "surface_tint" },
@@ -173,7 +173,7 @@ pub const CHAT_UI_STYLE_PRESETS: &[ChatUiStylePreset] = &[
             ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "compact" },
             ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "compact_greeting" },
             ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "prompt_list" },
-            ChatUiPresetEntry { path: "components.chat_page.chat_header_style", value: "always_bar" },
+            ChatUiPresetEntry { path: "components.chat_page.agent_flow_pillar", value: "chain" },
             ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "minimal_border" },
             ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "accent_left" },
             ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "transparent" },
@@ -195,36 +195,35 @@ pub const CHAT_UI_STYLE_PRESETS: &[ChatUiStylePreset] = &[
     },
     ChatUiStylePreset {
         id: "editorial_focus",
-        label: "Editorial Focus",
-        tagline: "Narrow calm prose · borderless whisper chrome",
-        description: "Distraction-free reading canvas with narrow measure, airy turn spacing, borderless surfaces, and a quiet single-line summary strip for completed agent work.",
-        execution_flow_mode: "live_summary_bar",
+        label: "Calm Thinking (ChatGPT Style)",
+        tagline: "Unified Thinking animation + status words · zero tool clutter",
+        description: "Distraction-free ChatGPT-style conversation with narrow editorial measure, airy turn rhythm, and a single unified Thinking/Working animation (hiding tool call cards cleanly).",
+        execution_flow_mode: "unified_thinking",
         chat_layout: "editorial",
         entries: &[
             ChatUiPresetEntry { path: "components.chat_page.chat_style_preset", value: "editorial_focus" },
+            ChatUiPresetEntry { path: "components.chat_page.agent_flow_pillar", value: "unified_thinking" },
             ChatUiPresetEntry { path: "layout.chat_layout", value: "editorial" },
             ChatUiPresetEntry { path: "components.chat_page.content_width", value: "narrow" },
             ChatUiPresetEntry { path: "components.chat_page.turn_spacing", value: "airy" },
             ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "editorial" },
             ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "centered_composer" },
             ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "minimal_chips" },
-            ChatUiPresetEntry { path: "components.chat_page.chat_header_style", value: "floating_pill" },
             ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "background_only" },
             ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "none" },
             ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "transparent" },
-            ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "live_summary_bar" },
+            ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "unified_thinking" },
             ChatUiPresetEntry { path: "components.chat_page.chain_card_style", value: "transparent" },
             ChatUiPresetEntry { path: "components.chat_page.chain_border_style", value: "none" },
             ChatUiPresetEntry { path: "components.chat_page.chain_bg_fill", value: "transparent" },
             ChatUiPresetEntry { path: "components.chat_page.chain_connector_style", value: "none" },
-            ChatUiPresetEntry { path: "components.chat_page.activity_style", value: "minimal_pills" },
             ChatUiPresetEntry { path: "components.composer.shell_variant", value: "pill_capsule" },
         ],
         toggles: &[
             ChatUiPresetToggle { path: "components.chat_page.chain_auto_expand_live", value: false },
             ChatUiPresetToggle { path: "components.chat_page.chain_collapse_on_complete", value: true },
             ChatUiPresetToggle { path: "components.chat_page.chain_default_open", value: false },
-            ChatUiPresetToggle { path: "components.chat_page.show_intermediate_notes", value: false },
+            ChatUiPresetToggle { path: "components.chat_page.show_intermediate_notes", value: true },
             ChatUiPresetToggle { path: "components.chat_page.show_user_label", value: false },
         ],
     },
@@ -243,7 +242,7 @@ pub const CHAT_UI_STYLE_PRESETS: &[ChatUiStylePreset] = &[
             ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "comfortable" },
             ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "top_hero" },
             ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "hairline_cards" },
-            ChatUiPresetEntry { path: "components.chat_page.chat_header_style", value: "auto_minimal" },
+            ChatUiPresetEntry { path: "components.chat_page.agent_flow_pillar", value: "chain" },
             ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "accent_tint" },
             ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "hairline" },
             ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "surface_tint" },
@@ -278,7 +277,7 @@ pub const CHAT_UI_STYLE_PRESETS: &[ChatUiStylePreset] = &[
             ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "compact" },
             ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "compact_greeting" },
             ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "minimal_chips" },
-            ChatUiPresetEntry { path: "components.chat_page.chat_header_style", value: "always_bar" },
+            ChatUiPresetEntry { path: "components.chat_page.agent_flow_pillar", value: "chain" },
             ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "chatcn_message" },
             ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "top_rule" },
             ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "transparent" },
@@ -1141,11 +1140,34 @@ pub(crate) const OPT_BROWSER_MENU_POS: &[StudioOption] = &[
     StudioOption { value: "top-right", label: "Top Right", hint: "Floating pill under the top-right window controls" },
 ];
 
+pub(crate) const OPT_AGENT_FLOW_PILLAR: &[StudioOption] = &[
+    StudioOption {
+        value: "chain",
+        label: "Sequential Chain (Claude Code)",
+        hint: "Interleaved Thinking -> Tool Calls -> Interim Words collapsing into Completed N steps",
+    },
+    StudioOption {
+        value: "parallel_cards",
+        label: "Parallel Cards (Thinking + Tools)",
+        hint: "Two dedicated Thinking & Tool Calls cards side-by-side or stacked cleanly",
+    },
+    StudioOption {
+        value: "unified_thinking",
+        label: "Unified Calm Thinking (ChatGPT)",
+        hint: "Single animated Thinking / Working status + brief updates with zero tool call clutter",
+    },
+];
+
 pub(crate) const OPT_EXECUTION_FLOW_MODE: &[StudioOption] = &[
     StudioOption {
         value: "interleaved_chain",
         label: "Chronological Chain (Default)",
         hint: "Thinking -> tool calls -> interim notes -> next thinking; auto-collapses into Completed N steps on finish",
+    },
+    StudioOption {
+        value: "unified_thinking",
+        label: "Unified Thinking Only (ChatGPT)",
+        hint: "Single calm Thinking/Working animation + optional interim words with tool calls hidden cleanly",
     },
     StudioOption {
         value: "split_two_cards",
@@ -1189,6 +1211,77 @@ pub(crate) const OPT_EXECUTION_FLOW_MODE: &[StudioOption] = &[
     },
 ];
 
+pub(crate) const OPT_MODE_INDICATOR_STYLE: &[StudioOption] = &[
+    StudioOption { value: "subtle_tint", label: "Incognito Canvas Tint (Default)", hint: "Subtle browser-Incognito matte tint + edge frame around the chat canvas when Temporary or Plan mode is active" },
+    StudioOption { value: "top_hairline", label: "Top Accent Horizon", hint: "Ultra-thin 2px theme-accent line along the top edge of the canvas" },
+    StudioOption { value: "corner_watermark", label: "Corner Watermark", hint: "Quiet floating watermark glyph in the background with zero border" },
+    StudioOption { value: "none", label: "None", hint: "Show only the floating mode menu without altering the canvas backdrop" },
+];
+
+pub(crate) const OPT_MODE_FLOAT_MENU_STYLE: &[StudioOption] = &[
+    StudioOption { value: "floating_pill", label: "Floating Capsule (Default)", hint: "Zenko-style floating pill with mode indicator, Save/Approve & Exit controls" },
+    StudioOption { value: "glass_bar", label: "Frosted Glass Bar", hint: "Translucent blurred glass floating toolbar matching Zenko Browser HUD" },
+    StudioOption { value: "minimal_chip", label: "Minimal Chip", hint: "Compact low-profile floating tag with quick action icons" },
+    StudioOption { value: "compact_badge", label: "Quiet Corner Badge", hint: "Smallest discreet floating badge showing active mode only" },
+];
+
+pub(crate) const OPT_MODE_FLOAT_MENU_POSITION: &[StudioOption] = &[
+    StudioOption { value: "top_center", label: "Top Center (Default)", hint: "Floats cleanly near the top center of the chat canvas" },
+    StudioOption { value: "bottom_above_composer", label: "Above Composer", hint: "Floats directly above your chat input box like Zenko Task" },
+    StudioOption { value: "top_right", label: "Top Right", hint: "Tucked quietly near the top-right edge clear of the Right Dock" },
+    StudioOption { value: "bottom_right", label: "Bottom Right", hint: "Tucked near the bottom-right corner above the dock area" },
+];
+
+pub(crate) const OPT_TIMESTAMP_FORMAT: &[StudioOption] = &[
+    StudioOption { value: "time_12h", label: "12-Hour (04:39 PM)", hint: "Clean 12-hour clock timestamp (Default)" },
+    StudioOption { value: "time_24h", label: "24-Hour (16:39)", hint: "Compact monospace 24-hour timestamp" },
+    StudioOption { value: "relative", label: "Relative (2m ago)", hint: "Human-friendly elapsed time since each message" },
+];
+
+pub(crate) const OPT_MEMORY_BADGE_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Skill Badges (Default)", hint: "Follows your Skill Badges visual style automatically" },
+    StudioOption { value: "aui_memory_chips", label: "Memory Chips", hint: "Clean semantic chips with diff/change badges" },
+    StudioOption { value: "chatcn_memory_chip", label: "ChatCN Memory Chips", hint: "Structured pill chips with accent dot indicators" },
+    StudioOption { value: "compact_pills", label: "Compact Pills", hint: "Low-profile hairline pills for Research, Brain, Wiki & Memory" },
+    StudioOption { value: "minimal_text", label: "Minimal Text", hint: "Quiet inline monospace labels without pill chrome" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide Memory & Vault context badges in chat" },
+];
+
+pub(crate) const OPT_MEMORY_BADGE_PLACEMENT: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Skill Badges (Default)", hint: "Follows Skill Badges placement automatically" },
+    StudioOption { value: "header_inline", label: "Header Inline", hint: "Inline beside Zenko & model badge" },
+    StudioOption { value: "below_header", label: "Below Header", hint: "Dedicated quiet row right below message header" },
+    StudioOption { value: "steps_row", label: "Beside Completed Steps", hint: "Aligned with Completed N steps summary row" },
+];
+
+pub(crate) const OPT_ARTIFACT_DISPLAY_STYLE: &[StudioOption] = &[
+    StudioOption { value: "rich", label: "Rich Interactive (Default)", hint: "Full interactive Zenko / ChatCN structured artifact renderer" },
+    StudioOption { value: "compact", label: "Compact Card", hint: "Tight condensed monochrome card with minimal vertical footprint" },
+    StudioOption { value: "raw", label: "Plain Code Block", hint: "Render as a standard monospace code block" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide this artifact renderer inline" },
+];
+
+/// Canonical universal border override table shared across all independently customizable components.
+pub(crate) const OPT_CHROME_BORDER: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Default", hint: "Follow the component style's built-in border" },
+    StudioOption { value: "hairline", label: "Hairline 1px", hint: "Crisp 1px neutral border using global border token" },
+    StudioOption { value: "accent_edge", label: "Accent Hairline", hint: "Subtle theme-accent hairline outline" },
+    StudioOption { value: "accent_left", label: "Accent Left Rail", hint: "2px global accent edge along the left side" },
+    StudioOption { value: "dashed", label: "Dashed", hint: "Technical dashed structural hairline" },
+    StudioOption { value: "none", label: "Borderless", hint: "Remove outer border completely" },
+];
+
+/// Canonical universal background override table (strictly inheriting global 60/30/10 theme tokens).
+pub(crate) const OPT_CHROME_BG: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Default", hint: "Follow the component style's built-in surface fill" },
+    StudioOption { value: "transparent", label: "Transparent", hint: "Clear background revealing the canvas beneath" },
+    StudioOption { value: "canvas", label: "Canvas", hint: "Matches main workspace canvas background" },
+    StudioOption { value: "surface", label: "Surface", hint: "Secondary matte surface fill" },
+    StudioOption { value: "card", label: "Card", hint: "Elevated card surface fill" },
+    StudioOption { value: "accent_tint", label: "Accent Tint", hint: "Soft global accent wash over surface" },
+    StudioOption { value: "accent_solid", label: "Solid Accent", hint: "High-contrast filled primary accent surface" },
+];
+
 pub(crate) const OPT_SPLIT_CARDS_LAYOUT: &[StudioOption] = &[
     StudioOption { value: "side_by_side", label: "Side by Side (2 Columns)", hint: "Thinking Card on the left and Tool Calls Card on the right on desktop (Default)" },
     StudioOption { value: "stacked", label: "Stacked Vertical", hint: "Full-width Thinking Card stacked cleanly above the Tool Calls Card" },
@@ -1219,26 +1312,6 @@ pub(crate) const OPT_WELCOME_STARTER_STYLE: &[StudioOption] = &[
     StudioOption { value: "hairline_cards", label: "3-Column Hairline Cards", hint: "Structured starter cards with icon, title, and subtitle" },
     StudioOption { value: "prompt_list", label: "Compact Prompt List", hint: "Minimal borderless vertical suggestion rows" },
     StudioOption { value: "hidden", label: "Hidden", hint: "Hide starter suggestions on empty chats" },
-];
-
-pub(crate) const OPT_CHAT_HEADER_STYLE: &[StudioOption] = &[
-    StudioOption { value: "auto_minimal", label: "Auto-Minimal Bar (Default)", hint: "Quiet 40px header on active chats (hidden on empty chats) with title, badges & quick actions" },
-    StudioOption { value: "floating_pill", label: "Floating Title Pill", hint: "Compact floating capsule centered above the stream" },
-    StudioOption { value: "always_bar", label: "Always Visible Bar", hint: "Persistent slim top bar across both empty and active chats" },
-    StudioOption { value: "hidden", label: "Hidden (Zero Top Chrome)", hint: "Hide the chat header completely (only show transient Plan/Temp strips when active)" },
-];
-
-pub(crate) const OPT_CHAT_HEADER_BORDER: &[StudioOption] = &[
-    StudioOption { value: "hairline", label: "Bottom Hairline (Default)", hint: "Subtle 1px structural divider beneath the header" },
-    StudioOption { value: "accent_bottom", label: "Accent Hairline", hint: "Whisper-thin global accent divider rule" },
-    StudioOption { value: "none", label: "Borderless", hint: "Seamless blend into the chat canvas" },
-];
-
-pub(crate) const OPT_CHAT_HEADER_BG: &[StudioOption] = &[
-    StudioOption { value: "transparent", label: "Transparent Canvas (Default)", hint: "Zero background box — pure floating typography" },
-    StudioOption { value: "surface", label: "Secondary Surface", hint: "Subtle matte surface header bar" },
-    StudioOption { value: "canvas", label: "Solid Canvas", hint: "Opaque background matching main canvas" },
-    StudioOption { value: "glass", label: "Frosted Glass", hint: "Translucent blurred header backdrop" },
 ];
 
 pub(crate) const OPT_TURN_SPACING: &[StudioOption] = &[
@@ -1418,12 +1491,6 @@ pub(crate) const OPT_SELECTION_TOOLBAR_STYLE: &[StudioOption] = &[
     StudioOption { value: "chatcn_floating", label: "ChatCN Selection Toolbar (Default)", hint: "Floating action bar on highlighted assistant text: Quote, Explain, Follow-up, Copy" },
     StudioOption { value: "compact_pill", label: "Compact Pill Bar", hint: "Minimal icon-first floating selection toolbar" },
     StudioOption { value: "hidden", label: "Disabled", hint: "Hide floating toolbar when highlighting message text" },
-];
-
-pub(crate) const OPT_RICH_BLOCKS_STYLE: &[StudioOption] = &[
-    StudioOption { value: "chatcn_rich", label: "ChatCN Rich Artifacts & GenUI (Default)", hint: "Auto-renders Math, Mermaid, JSON Viewer, ANSI, Commit, Tests, Package, Schema, Deploy & GenUI" },
-    StudioOption { value: "compact_cards", label: "Compact Cards", hint: "Condensed monochrome cards for structured blocks & tool artifacts" },
-    StudioOption { value: "raw_code", label: "Plain Code Blocks", hint: "Render structured blocks as standard fenced code blocks" },
 ];
 
 pub(crate) const OPT_MODEL_FALLBACK_STYLE: &[StudioOption] = &[

@@ -1,5 +1,5 @@
 import { memo, useState } from 'react'
-import { Check, Search, Shield, Zap } from 'lucide-react'
+import { Check, EyeOff, Search, Shield, Zap } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { SPRING_LAYOUT, SPRING_PRESS } from '@/lib/ease'
 import type {
@@ -101,6 +101,8 @@ export const FloatingDock = memo(function FloatingDock({
   onToggleMode,
   onOpenQuickCustomizer,
   onOpenQuickSearch,
+  isTemporaryChat = false,
+  onToggleTemporaryChat,
   monitorOpen = false,
   activeBgCount = 0,
   onToggleMonitor,
@@ -119,6 +121,8 @@ export const FloatingDock = memo(function FloatingDock({
   onToggleMode: () => void
   onOpenQuickCustomizer: () => void
   onOpenQuickSearch?: () => void
+  isTemporaryChat?: boolean
+  onToggleTemporaryChat?: () => void
   monitorOpen?: boolean
   activeBgCount?: number
   onToggleMonitor?: () => void
@@ -139,6 +143,7 @@ export const FloatingDock = memo(function FloatingDock({
   const [policyOpen, setPolicyOpen] = useState(false)
   const [zmodeOpen, setZmodeOpen] = useState(false)
 
+  const showModeToggle = slot.show_mode_toggle !== false
   const showSearchBtn = slot.show_search_button !== false
   const showPolicyCtrl = Boolean(slot.show_policy_control)
   const showZmodeCtrl = Boolean(slot.show_zmode_control)
@@ -389,6 +394,17 @@ export const FloatingDock = memo(function FloatingDock({
             },
           ]
         : []),
+      ...(showModeToggle
+        ? [
+            {
+              id: 'temp_chat',
+              title: isTemporaryChat ? 'Exit Temporary Chat' : 'Temporary Chat (Incognito)',
+              icon: <EyeOff size={17} />,
+              active: isTemporaryChat,
+              onClick: () => onToggleTemporaryChat?.(),
+            },
+          ]
+        : []),
       ...DOCK_ITEMS.map((item) => ({
         id: item.id,
         title: item.label,
@@ -471,6 +487,17 @@ export const FloatingDock = memo(function FloatingDock({
               icon: <Search size={17} />,
               active: false,
               onClick: () => onOpenQuickSearch?.(),
+            },
+          ]
+        : []),
+      ...(showModeToggle
+        ? [
+            {
+              id: 'temp_chat',
+              label: isTemporaryChat ? 'Exit Temporary Chat' : 'Temporary Chat',
+              icon: <EyeOff size={17} />,
+              active: isTemporaryChat,
+              onClick: () => onToggleTemporaryChat?.(),
             },
           ]
         : []),
@@ -564,6 +591,40 @@ export const FloatingDock = memo(function FloatingDock({
             className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px] text-[var(--muted)] transition-colors hover:bg-[var(--card)]/80 hover:text-[var(--fg)]"
           >
             <Search size={17} />
+          </motion.button>
+        </ZenkoTooltip>
+      )}
+
+      {showModeToggle && (
+        <ZenkoTooltip
+          label={isTemporaryChat ? 'Exit Temporary Chat' : 'Temporary Chat (Incognito)'}
+          side="left"
+          disabled={inlinePreview}
+        >
+          <motion.button
+            type="button"
+            aria-label={isTemporaryChat ? 'Exit Temporary Chat' : 'Temporary Chat (Incognito)'}
+            aria-pressed={isTemporaryChat}
+            data-dock-incognito=""
+            whileTap={reduce ? undefined : { scale: 0.93 }}
+            transition={SPRING_PRESS}
+            onClick={() => onToggleTemporaryChat?.()}
+            className={cn(
+              'relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px] transition-colors',
+              isTemporaryChat
+                ? 'text-[var(--accent)]'
+                : 'text-[var(--muted)] hover:bg-[var(--card)]/80 hover:text-[var(--fg)]',
+            )}
+            style={
+              isTemporaryChat
+                ? {
+                    backgroundColor: 'color-mix(in srgb, var(--accent) 14%, transparent)',
+                    boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 48%, transparent)',
+                  }
+                : undefined
+            }
+          >
+            <EyeOff size={17} />
           </motion.button>
         </ZenkoTooltip>
       )}

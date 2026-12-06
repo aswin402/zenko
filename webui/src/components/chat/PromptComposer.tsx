@@ -88,6 +88,7 @@ const SHELL_BG_OVERRIDE: Record<
   card: '!bg-[var(--card)]',
   surface: '!bg-[var(--surface)]',
   glass: '!bg-[color-mix(in_srgb,var(--card)_72%,transparent)] backdrop-blur-md',
+  canvas: '!bg-[var(--bg)]',
   transparent: '!bg-transparent !shadow-none',
 }
 

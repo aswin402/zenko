@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react'
+import { motion } from 'motion/react'
 import {
   Activity,
+  ArrowDown,
   ArrowUp,
   ArrowUpRight,
   BrainIcon,
@@ -16,9 +18,19 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { formatTokenCount } from '@/lib/api'
+import {
+  formatTurnTimestamp,
+  resolveArtifactDisplayStyle,
+  resolveBgClass,
+  resolveBorderClass,
+  resolveComponentChrome,
+} from '@/lib/chrome'
+import { EASE_OUT } from '@/lib/ease'
 import { splitIntoStreamingSegments, type ZenkoVaultBadge } from '@/lib/elements'
 import type {
   ActiveView,
+  ArtifactKindKey,
+  ComponentSlots,
   CronJob,
   McpServerStatus,
   ModelInfo,
@@ -65,7 +77,7 @@ import {
 } from '@/components/vengeanceui/line-hover-link'
 import { LiquidButton } from '@/components/vengeanceui/liquid-button'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
-import { ChatHeader } from '@/components/chat/ChatHeader'
+import { FloatingModeMenu } from '@/components/chat/FloatingModeMenu'
 import { ZModeControl } from '@/components/chat/ZModeControl'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { PromptComposer } from '@/components/chat/PromptComposer'
@@ -109,7 +121,7 @@ import {
   CenterMorphModalContent,
   CenterMorphModalTrigger,
 } from '@/components/motion/center-morph-modal'
-import type { LoaderVariant } from '@/components/motion/loader'
+import { Loader, type LoaderVariant } from '@/components/motion/loader'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/motion/popover'
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs'
 import { ThemeToggle } from '@/components/motion/theme-toggle'
@@ -378,6 +390,7 @@ function ChatStylePresetPreview({ ctx }: { ctx: StudioPreviewContext }) {
     inherit: '',
     hairline: 'rounded-[var(--radius)] border border-[var(--border)] p-3.5',
     accent_left: 'border-l-2 border-l-[var(--accent)] pl-3.5 py-0.5',
+    top_rule: 'border-t border-[var(--border)] pt-3.5',
     dashed: 'rounded-[var(--radius)] border border-dashed border-[var(--border-strong)] p-3.5',
     none: '!border-0',
   }
@@ -386,6 +399,7 @@ function ChatStylePresetPreview({ ctx }: { ctx: StudioPreviewContext }) {
     transparent: '!bg-transparent',
     surface_tint: 'rounded-[var(--radius)] !bg-[color-mix(in_srgb,var(--surface)_72%,transparent)] p-3.5',
     card_solid: 'rounded-[var(--radius)] !bg-[var(--card)] p-3.5',
+    canvas_match: 'rounded-[var(--radius)] !bg-[var(--bg)] p-3.5',
     glass: 'rounded-[var(--radius)] !bg-[color-mix(in_srgb,var(--surface)_68%,transparent)] backdrop-blur-md p-3.5',
   }
 
@@ -397,42 +411,13 @@ function ChatStylePresetPreview({ ctx }: { ctx: StudioPreviewContext }) {
         ui.layout.chat_layout === 'terminal_stream' && 'font-mono',
       )}
     >
-      <ChatHeader
-        session={{
-          id: 'preview',
-          title: 'Refactor WebUI Appearance Studio',
-          channel: 'webui',
-          permission_mode: 'balanced',
-          status: sim.isLive ? 'running' : 'idle',
-          total_tokens: 18400,
-          total_cost_usd: 0.012,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        }}
-        project={{
-          id: 'p1',
-          name: 'zenko-core',
-          icon: 'folder',
-          description: '',
-          sort_order: 0,
-          created_at: '',
-          updated_at: '',
-        }}
-        hasMessages={true}
-        isTemporary={false}
-        isSubagent={false}
-        permissionMode="balanced"
-        isRunning={sim.isLive}
-        chatSlot={chatSlot}
-      />
-
       <div className="flex flex-col gap-4 p-4">
         {/* User Message */}
         <div className={cn('flex flex-col', ui.layout.chat_layout === 'uistacks_ai_column' ? 'items-start' : 'items-end')}>
           {chatSlot.show_user_label && (
             <span className="mb-1 text-[10.5px] font-medium text-[var(--muted)]">You</span>
           )}
-          {renderUserBubblePreview(chatSlot.user_bubble, 'Audit WebUI customization and verify tests', 'text-[12.5px]')}
+          {renderUserBubblePreview(chatSlot, 'Audit WebUI customization and verify tests', 'text-[12.5px]')}
         </div>
 
         {/* Assistant Message + Agent Execution Chain */}
@@ -456,7 +441,16 @@ function ChatStylePresetPreview({ ctx }: { ctx: StudioPreviewContext }) {
             )}
             <span className="font-medium text-[var(--fg)]">Zenko</span>
             {chatSlot.model_badge_style !== 'hidden' && (
-              <span className={MODEL_BADGE_CLASS[chatSlot.model_badge_style || 'bordered_chip'] || MODEL_BADGE_CLASS.bordered_chip}>
+              <span
+                className={cn(
+                  MODEL_BADGE_CLASS[chatSlot.model_badge_style || 'bordered_chip'] ||
+                    MODEL_BADGE_CLASS.bordered_chip,
+                  resolveComponentChrome(chatSlot, 'model_badge', {
+                    padIfStyled: 'px-2 py-0.5',
+                    radiusClass: 'rounded-md',
+                  }),
+                )}
+              >
                 {activeModel.split('/').pop()}
               </span>
             )}
@@ -580,81 +574,112 @@ function WelcomeScreenPreview({ ui }: { ui: UiCustomization }) {
   )
 }
 
-function ChatHeaderPreview({ ui }: { ui: UiCustomization }) {
-  const [simTemp, setSimTemp] = useState(false)
-  const [simPlan, setSimPlan] = useState(true)
+function ModeFloatMenuPreview({ ui }: { ui: UiCustomization }) {
+  const [simMode, setSimMode] = useState<'temp' | 'plan' | 'subagent'>('temp')
+  const chatSlot = ui.components.chat_page
   return (
-    <div className="flex w-full max-w-[660px] flex-col gap-3">
+    <div className="flex w-full max-w-[640px] flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
-        <span>
-          style: {ui.components.chat_page.chat_header_style || 'auto_minimal'} · border:{' '}
-          {ui.components.chat_page.chat_header_border || 'hairline'} · bg:{' '}
-          {ui.components.chat_page.chat_header_bg || 'surface_blur'}
-        </span>
+        <span>Preview active mode:</span>
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setSimTemp((v) => !v)}
-            className={cn(
-              'cursor-pointer rounded-full border px-2 py-0.5 text-[10px]',
-              simTemp ? 'border-[var(--accent)] text-[var(--accent)]' : 'border-[var(--border)] text-[var(--muted)]',
-            )}
-          >
-            Temp chip
-          </button>
-          <button
-            type="button"
-            onClick={() => setSimPlan((v) => !v)}
-            className={cn(
-              'cursor-pointer rounded-full border px-2 py-0.5 text-[10px]',
-              simPlan ? 'border-[var(--accent)] text-[var(--accent)]' : 'border-[var(--border)] text-[var(--muted)]',
-            )}
-          >
-            Plan chip
-          </button>
+          {([
+            ['temp', 'Temporary / Incognito'],
+            ['plan', 'Plan Mode'],
+            ['subagent', 'Subagent'],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setSimMode(id)}
+              className={cn(
+                'cursor-pointer rounded-full border px-2.5 py-0.5 text-[10.5px] transition-colors',
+                simMode === id
+                  ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_13%,var(--bg))] text-[var(--fg)]'
+                  : 'border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)]',
+              )}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       </div>
-      <div className="min-h-[120px] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
-        <ChatHeader
-          session={{
-            id: 'preview-hdr',
-            title: 'Build Appearance Studio Previews',
-            channel: 'webui',
-            pinned: true,
-            permission_mode: simPlan ? 'plan' : 'balanced',
-            status: 'idle',
-            total_tokens: 9200,
-            total_cost_usd: 0.005,
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          }}
-          project={{
-            id: 'p1',
-            name: 'zenko',
-            icon: 'folder',
-            description: '',
-            sort_order: 0,
-            created_at: '',
-            updated_at: '',
-          }}
-          hasMessages={true}
-          isTemporary={simTemp}
-          isSubagent={false}
-          permissionMode={simPlan ? 'plan' : 'balanced'}
+      <div
+        data-chat-bg={chatSlot.background}
+        className="zenko-chat-bg relative flex h-[220px] w-full flex-col justify-center overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)] px-6 py-12"
+      >
+        <FloatingModeMenu
+          inlinePreview
+          isTemporary={simMode === 'temp'}
+          isSubagent={simMode === 'subagent'}
+          permissionMode={simMode === 'plan' ? 'plan' : 'balanced'}
           isRunning={false}
-          chatSlot={ui.components.chat_page}
-          onRenameSession={() => {}}
-          onTogglePin={() => {}}
-          onExportMarkdown={() => {}}
-          onOpenCustomize={() => {}}
-          onPromoteTemporary={() => setSimTemp(false)}
-          onExitTemporary={() => setSimTemp(false)}
-          onApprovePlan={() => setSimPlan(false)}
+          chatSlot={chatSlot}
+          onPromoteTemporary={() => {}}
+          onExitTemporary={() => {}}
+          onApprovePlan={() => {}}
+          onReturnToParent={() => {}}
         />
-        <div className="px-5 py-4 text-[12px] text-[var(--muted)]">
-          Conversation canvas sits cleanly below with zero stacked warning banners.
+        <div className="mx-auto flex w-full max-w-[420px] flex-col gap-2 opacity-75">
+          <div className="ml-auto rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-[12px] text-[var(--fg)]">
+            {simMode === 'temp'
+              ? 'Draft an architectural brainstorm privately.'
+              : simMode === 'plan'
+                ? 'Propose a safe migration plan before editing.'
+                : 'Audit crate dependencies in isolated worker.'}
+          </div>
+          <div className="text-[12px] text-[var(--muted)]">
+            Zero permanent top header chrome — floating controls appear only while this mode is active.
+          </div>
         </div>
       </div>
+    </div>
+  )
+}
+
+function ArtifactPreviewStage({
+  chatSlot,
+  artifactKey,
+  rawFallback,
+  children,
+}: {
+  chatSlot: ComponentSlots['chat_page']
+  artifactKey: ArtifactKindKey
+  rawFallback: string
+  children: ReactNode
+}) {
+  const mode = resolveArtifactDisplayStyle(chatSlot, artifactKey)
+  const chrome = resolveComponentChrome(chatSlot, `artifact_${artifactKey}`, {
+    padIfStyled: 'p-2.5',
+    radiusClass: 'rounded-[var(--radius)]',
+  })
+  if (mode === 'hidden') {
+    return (
+      <div className="w-full max-w-[580px] rounded-xl border border-dashed border-[var(--border)] px-5 py-7 text-center font-mono text-[11.5px] text-[var(--muted)]">
+        This artifact renderer is hidden inline (select Rich Interactive or Compact Card to show).
+      </div>
+    )
+  }
+  if (mode === 'raw') {
+    return (
+      <pre
+        className={cn(
+          'w-full max-w-[600px] overflow-x-auto rounded-[var(--radius)] border border-[var(--border)] bg-[var(--bg)] p-3.5 font-mono text-[11.5px] leading-relaxed text-[var(--fg)]/90',
+          chrome,
+        )}
+      >
+        <code>{rawFallback}</code>
+      </pre>
+    )
+  }
+  return (
+    <div
+      className={cn(
+        'w-full max-w-[600px] min-w-0',
+        mode === 'compact' && 'scale-[0.96] origin-top opacity-95',
+        chrome,
+      )}
+    >
+      {children}
     </div>
   )
 }
@@ -869,26 +894,42 @@ function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; re
 }
 
 function renderUserBubblePreview(
-  style: UiCustomization['components']['chat_page']['user_bubble'],
+  chatSlot: ComponentSlots['chat_page'],
   text: string,
   extraClass?: string,
 ): ReactNode {
+  const style = chatSlot.user_bubble
+  const chromeOverride = cn(
+    resolveBorderClass(chatSlot.user_bubble_border),
+    resolveBgClass(chatSlot.user_bubble_bg),
+  )
   if (style === 'chatcn_message') {
     return (
-      <ChatCnMessage role="user" authorLabel="You" timestamp="16:04" className={extraClass}>
+      <ChatCnMessage
+        role="user"
+        authorLabel={chatSlot.show_user_label ? 'You' : undefined}
+        timestamp={formatTurnTimestamp(new Date().toISOString(), chatSlot.timestamp_format)}
+        className={cn(extraClass, chromeOverride)}
+      >
         {text}
       </ChatCnMessage>
     )
   }
   if (style === 'easeui_bubble') {
     return (
-      <EaseMessageBubble align="end" tone="neutral" className={extraClass}>
+      <EaseMessageBubble align="end" tone="neutral" className={cn(extraClass, chromeOverride)}>
         {text}
       </EaseMessageBubble>
     )
   }
   return (
-    <div className={cn(extraClass, USER_BUBBLE_CLASS[style] || USER_BUBBLE_CLASS.soft_card)}>
+    <div
+      className={cn(
+        extraClass,
+        USER_BUBBLE_CLASS[style] || USER_BUBBLE_CLASS.soft_card,
+        chromeOverride,
+      )}
+    >
       {text}
     </div>
   )
@@ -1140,23 +1181,38 @@ function LiveLoadingStagePreview({ ui, replayTick = 0 }: { ui: UiCustomization; 
   const triggerKey = `${chatSlot.loading_style}-${loaderVariant}-${replayTick}`
   const burst = usePlayOnceBurst(triggerKey, 3000)
   const active = burst.active || hovered
+  const statusChrome = resolveComponentChrome(chatSlot, 'loading_status', {
+    padIfStyled: 'px-3 py-1.5',
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
+  const glyphChrome = resolveComponentChrome(chatSlot, 'loader_glyph', {
+    padIfStyled: 'p-1',
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
 
   return (
     <div
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      className="flex min-h-[92px] w-full max-w-[460px] flex-col items-center justify-center gap-2 rounded-xl border border-[var(--border)]/65 bg-[var(--bg)]/70 px-6 py-7 transition-colors hover:border-[var(--accent)]/40"
+      className="flex min-h-[96px] w-full max-w-[460px] flex-col items-center justify-center gap-2 rounded-xl border border-[var(--border)]/65 bg-[var(--bg)]/70 px-6 py-7 transition-colors hover:border-[var(--accent)]/40"
     >
       {active ? (
         <LoadingStatusBar
           loadingStyle={chatSlot.loading_style}
           loaderVariant={loaderVariant}
-          label="Thinking & running tools..."
+          label="Thinking & working..."
           elapsedLabel={`${burst.elapsedSeconds}s`}
           active={true}
+          chromeClass={statusChrome}
+          loaderChromeClass={glyphChrome}
         />
       ) : (
-        <div className="inline-flex items-center gap-2 text-[12.5px] text-[var(--muted)]">
+        <div
+          className={cn(
+            'inline-flex items-center gap-2 text-[12.5px] text-[var(--muted)]',
+            statusChrome,
+          )}
+        >
           <Check size={14} className="text-[var(--accent)]" />
           <span>Ready — hover here or click Replay to preview</span>
         </div>
@@ -1165,12 +1221,52 @@ function LiveLoadingStagePreview({ ui, replayTick = 0 }: { ui: UiCustomization; 
   )
 }
 
+function LoaderGlyphStagePreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
+  const chatSlot = ui.components.chat_page
+  const loaderVariant = (chatSlot.loader_variant || 'dot-matrix') as LoaderVariant
+  const [hovered, setHovered] = useState(false)
+  const burst = usePlayOnceBurst(`${loaderVariant}-${replayTick}`, 3000)
+  const active = burst.active || hovered
+  const glyphChrome = resolveComponentChrome(chatSlot, 'loader_glyph', {
+    padIfStyled: 'p-3.5',
+    radiusClass: 'rounded-xl',
+  })
+
+  return (
+    <div
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      className="flex min-h-[120px] w-full max-w-[420px] flex-col items-center justify-center gap-3 rounded-xl border border-[var(--border)]/65 bg-[var(--bg)]/70 px-6 py-7 transition-colors hover:border-[var(--accent)]/40"
+    >
+      <div
+        className={cn(
+          'inline-flex items-center justify-center rounded-xl border border-[var(--border)]/70 bg-[var(--surface)]/75 p-3.5 text-[var(--accent)]',
+          glyphChrome,
+        )}
+      >
+        {active ? (
+          <Loader variant={loaderVariant} size={24} label={loaderVariant} />
+        ) : (
+          <Check size={20} />
+        )}
+      </div>
+      <span className="font-mono text-[11px] text-[var(--muted)]">
+        {active ? `glyph: ${loaderVariant}` : `${loaderVariant} · hover or Replay to animate`}
+      </span>
+    </div>
+  )
+}
+
 function LiveAgentActivityStagePreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
   const chatSlot = ui.components.chat_page
   const triggerKey = `${chatSlot.activity_style}-${replayTick}`
   const sim = usePlayOnceAgentRun(triggerKey)
+  const toolChrome = resolveComponentChrome(chatSlot, 'tool_cards', {
+    padIfStyled: 'p-2.5',
+    radiusClass: 'rounded-[var(--radius)]',
+  })
   return (
-    <div className="w-full max-w-[580px]">
+    <div className={cn('w-full max-w-[580px]', toolChrome)}>
       <ActivityDisplay
         style={chatSlot.activity_style}
         diffStyle={chatSlot.diff_style}
@@ -1195,9 +1291,13 @@ function LiveThinkingStagePreview({ ui, replayTick = 0 }: { ui: UiCustomization;
   const fullThought =
     'Inspecting SQLite WAL page cache and verifying mimalloc allocator footprint. Cross-checking all 8 workspace crates for zero unwrap calls before applying patch.'
   const stream = usePlayOnceTokenStream(fullThought, triggerKey, 48)
+  const reasoningChrome = resolveComponentChrome(chatSlot, 'reasoning_blocks', {
+    padIfStyled: 'p-3',
+    radiusClass: 'rounded-[var(--radius)]',
+  })
 
   return (
-    <div className="flex w-full max-w-[560px] flex-col gap-2.5">
+    <div className={cn('flex w-full max-w-[560px] flex-col gap-2.5', reasoningChrome)}>
       {!ui.widgets.show_thinking || chatSlot.thinking_style === 'hidden' ? (
         <div className="rounded-xl border border-dashed border-[var(--border)] px-4 py-6 text-center font-mono text-[11.5px] text-[var(--muted)]">
           Reasoning traces hidden in chat.
@@ -1420,8 +1520,12 @@ function ElementChromePreview({ ui }: { ui: UiCustomization }) {
 
 function ErrorStatePreview({ ui }: { ui: UiCustomization }) {
   const [retrying, setRetrying] = useState(false)
+  const errChrome = resolveComponentChrome(ui.components.chat_page, 'error_state', {
+    padIfStyled: 'p-2.5',
+    radiusClass: 'rounded-[var(--radius)]',
+  })
   return (
-    <div className="flex w-full max-w-[580px] flex-col gap-2.5">
+    <div className={cn('flex w-full max-w-[580px] flex-col gap-3', errChrome)}>
       <ErrorStateDisplay
         style={ui.components.chat_page.error_state_style}
         title="Provider request timed out"
@@ -1432,9 +1536,13 @@ function ErrorStatePreview({ ui }: { ui: UiCustomization }) {
           window.setTimeout(() => setRetrying(false), 1100)
         }}
       />
-      <span className="font-mono text-[10.5px] text-[var(--muted)]">
-        style: {ui.components.chat_page.error_state_style || 'aui_error_card'}
-      </span>
+      <StoppedRunDisplay
+        style={ui.components.chat_page.stopped_run_style}
+        words={['Analyzing', 'workspace', 'crates', 'and', 'compiling', 'the', 'release...']}
+        reason="Stopped by user"
+        onContinue={() => {}}
+        onDiscard={() => {}}
+      />
     </div>
   )
 }
@@ -1457,8 +1565,12 @@ function StoppedRunPreview({ ui }: { ui: UiCustomization }) {
 }
 
 function FileTreePreview({ ui }: { ui: UiCustomization }) {
+  const chrome = resolveComponentChrome(ui.components.chat_page, 'file_tree', {
+    padIfStyled: 'p-2.5',
+    radiusClass: 'rounded-[var(--radius)]',
+  })
   return (
-    <div className="flex w-full max-w-[580px] flex-col gap-2.5">
+    <div className={cn('flex w-full max-w-[580px] flex-col gap-2.5', chrome)}>
       <FileTreeDisplay
         style={ui.components.chat_page.file_tree_style}
         title="crates/zenko-core · 2 files"
@@ -1475,8 +1587,12 @@ function FileTreePreview({ ui }: { ui: UiCustomization }) {
 }
 
 function WebSearchPreview({ ui }: { ui: UiCustomization }) {
+  const chrome = resolveComponentChrome(ui.components.chat_page, 'web_search', {
+    padIfStyled: 'p-2.5',
+    radiusClass: 'rounded-[var(--radius)]',
+  })
   return (
-    <div className="flex w-full max-w-[580px] flex-col gap-2.5">
+    <div className={cn('flex w-full max-w-[580px] flex-col gap-2.5', chrome)}>
       <WebSearchDisplay
         style={ui.components.chat_page.web_search_style}
         query="zenko rust agent architecture"
@@ -1898,8 +2014,11 @@ function RestorePointsPreview({ ui }: { ui: UiCustomization }) {
   const [force, setForce] = useState(false)
   const [sel, setSel] = useState<string | null>('cp-1')
   const style = ui.components.chat_page.restore_points_style || 'uistacks_restore_points'
+  const chrome = resolveComponentChrome(ui.components.chat_page, 'restore_points', {
+    radiusClass: 'rounded-xl',
+  })
   return (
-    <div className="w-full max-w-[520px] rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+    <div className={cn('w-full max-w-[520px] rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4', chrome)}>
       <div className="mb-2.5 flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
         <span>Workspace Checkpoints</span>
         <span style={{ color: 'var(--accent)' }}>{style}</span>
@@ -2131,7 +2250,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
   const MAP: Record<string, () => ReactNode> = {
     chat_style_presets: () => <ChatStylePresetPreview ctx={ctx} />,
     welcome_screen: () => <WelcomeScreenPreview ui={ui} />,
-    chat_header: () => <ChatHeaderPreview ui={ui} />,
+    mode_float_menu: () => <ModeFloatMenuPreview ui={ui} />,
     assistant_surface: () => <ChatStylePresetPreview ctx={ctx} />,
     knowledge_graph: () => <KnowledgeGraphPreview ui={ui} replayTick={ctx.replayTick} />,
     send_button_focus: () => {
@@ -2265,19 +2384,39 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     chat_layout: () => {
       const badgeStyle = chatSlot.model_badge_style || 'bordered_chip'
       const isAiCol = ui.layout.chat_layout === 'uistacks_ai_column'
+      const spacingCls =
+        chatSlot.turn_spacing === 'compact'
+          ? 'gap-2.5'
+          : chatSlot.turn_spacing === 'airy'
+            ? 'gap-6'
+            : 'gap-4'
+      const proseCls =
+        chatSlot.prose_density === 'compact'
+          ? 'leading-snug text-[12.5px]'
+          : chatSlot.prose_density === 'editorial'
+            ? 'leading-loose text-[13.5px]'
+            : 'leading-relaxed text-[13px]'
+      const animKey = `${ui.layout.chat_layout}-${chatSlot.turn_spacing || 'balanced'}-${chatSlot.content_width}-${ctx.replayTick || 0}`
       return (
         <div
+          key={animKey}
           data-chat-bg={chatSlot.background}
           className={cn(
-            'zenko-chat-bg flex w-full max-w-[640px] flex-col gap-3.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-5 py-5 sm:px-12',
+            'zenko-chat-bg flex w-full max-w-[640px] flex-col rounded-xl border border-[var(--border)] bg-[var(--bg)] px-5 py-5 sm:px-12',
+            spacingCls,
             ui.layout.chat_layout === 'terminal_stream' && 'font-mono',
           )}
         >
           {chatSlot.show_day_separators !== false && <DayDivider label="Today" />}
-          <div className={cn('relative flex flex-col', isAiCol ? 'items-start' : 'items-end')}>
+          <motion.div
+            initial={{ opacity: 0, y: 7 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.24, ease: EASE_OUT }}
+            className={cn('relative flex flex-col', isAiCol ? 'items-start' : 'items-end')}
+          >
             <div className={cn('relative flex items-start gap-2.5 sm:block', isAiCol ? 'w-full' : 'justify-end')}>
               {renderUserBubblePreview(
-                chatSlot.user_bubble,
+                chatSlot,
                 'Audit runtime memory and check tests',
                 'text-[13px]',
               )}
@@ -2297,8 +2436,13 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
                 </div>
               )}
             </div>
-          </div>
-          <div className="relative flex items-start gap-3 sm:block">
+          </motion.div>
+          <motion.div
+            initial={{ opacity: 0, y: 9 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.28, delay: 0.14, ease: EASE_OUT }}
+            className="relative flex items-start gap-3 sm:block"
+          >
             {chatSlot.show_avatars && ui.motion.orb_style !== 'hidden' && (
               <div className="mt-0.5 shrink-0 sm:absolute sm:right-full sm:top-0.5 sm:mr-2.5 sm:mt-0">
                 <AgentAvatar
@@ -2326,50 +2470,113 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
                       MODEL_BADGE_CLASS[badgeStyle] || MODEL_BADGE_CLASS.bordered_chip
                     }
                   >
-                    {activeModel || 'live-model'}
+                    {activeModel.split('/').pop() || 'live-model'}
                   </span>
                 )}
                 {ui.widgets.show_timestamps && (
-                  <span className="text-[10.5px] text-[var(--muted)]">16:04</span>
+                  <span className="text-[10.5px] text-[var(--muted)]">
+                    {formatTurnTimestamp(new Date().toISOString(), chatSlot.timestamp_format)}
+                  </span>
                 )}
               </div>
-              <p className="text-[13px] leading-relaxed text-[var(--fg)]/90">
-                All 101 Rust tests pass at 28.4 MB VmRSS.
+              <p className={cn('text-[var(--fg)]/90', proseCls)}>
+                All 101 Rust tests pass at 28.4 MB VmRSS. Zero warnings across all 8 workspace crates.
               </p>
-              {ui.widgets.show_cost_badges && (
-                <div className="mt-1.5 font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
-                  {formatTokenCount(417340, chatSlot.token_format || 'compact_whole')} tok ·{' '}
-                  {formatTokenCount(363520, chatSlot.token_format || 'compact_whole')} cached · $0.0192
-                </div>
-              )}
+              <div className="mt-2 font-mono text-[10px] text-[var(--muted)]/75">
+                width: {chatSlot.content_width} · spacing: {chatSlot.turn_spacing || 'balanced'} · prose: {chatSlot.prose_density || 'comfortable'}
+              </div>
             </div>
-          </div>
+          </motion.div>
         </div>
       )
     },
 
-    user_bubble: () => (
-      <div className="flex w-full max-w-[540px] flex-col items-end gap-1.5 sm:pr-10">
-        <span className="mr-10 font-mono text-[10.5px] text-[var(--muted)] sm:mr-0">You · 16:04</span>
-        <div className="relative flex items-start gap-2.5 sm:block">
-          {renderUserBubblePreview(
-            chatSlot.user_bubble,
-            'Refactor the streaming parser to zero-regex deterministic byte scanning.',
-            'text-[14px] leading-relaxed',
-          )}
-          {chatSlot.show_avatars && chatSlot.user_avatar !== 'hidden' && (
-            <div className="mt-0.5 shrink-0 sm:absolute sm:left-full sm:top-0.5 sm:ml-3 sm:mt-0">
-              <UserAvatar
-                variant={chatSlot.user_avatar || 'icon_user'}
-                frame={chatSlot.user_avatar_frame || 'circle'}
-                icons={ui.icons}
-                size={28}
-              />
+    chat_scroller: () => {
+      const scroller = chatSlot.scroller_style || 'beui_rail'
+      const pillChrome = resolveComponentChrome(chatSlot, 'chat_scroller', {
+        radiusClass: 'rounded-full',
+      })
+      return (
+        <div className="relative flex w-full max-w-[580px] items-stretch gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4">
+          <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+            <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
+              <span>Chat Scroller Preview</span>
+              <span style={{ color: 'var(--accent)' }}>{scroller}</span>
+            </div>
+            <CompactScrollArea
+              autoHeight
+              smooth={scroller === 'smooth'}
+              className="rounded-lg border border-[var(--border)]/65 bg-[var(--surface)]/55"
+              viewportClassName="max-h-36 p-3.5 text-[12px] leading-relaxed text-[var(--fg)]/85"
+            >
+              <p className="mb-2">Turn 1 — Inspect SQLite WAL memory cache and workspace schema.</p>
+              <p className="mb-2 text-[var(--muted)]">Turn 2 — Verified 19 core unit tests and zero clippy warnings.</p>
+              <p className="mb-2">Turn 3 — Applied modular chrome resolver across chat components.</p>
+              <p className="text-[var(--muted)]">Turn 4 — Ready to ship with automatic follow-output scroll locking.</p>
+            </CompactScrollArea>
+            <div className="flex justify-center">
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 font-mono text-[10.5px] text-[var(--fg)] shadow-sm',
+                  pillChrome,
+                )}
+              >
+                <ArrowDown size={11} style={{ color: 'var(--accent)' }} />
+                Jump to latest
+              </span>
+            </div>
+          </div>
+          {scroller === 'beui_rail' && (
+            <div className="flex flex-col items-center justify-center gap-1.5 pl-1">
+              {[10, 16, 12, 22, 14].map((w, i) => (
+                <span
+                  key={i}
+                  className="block h-[2.5px] rounded-full transition-colors"
+                  style={{
+                    width: `${w}px`,
+                    backgroundColor: i === 3 ? 'var(--accent)' : 'var(--border-strong)',
+                  }}
+                />
+              ))}
             </div>
           )}
         </div>
-      </div>
-    ),
+      )
+    },
+
+    user_bubble: () => {
+      const showLabel = Boolean(chatSlot.show_user_label)
+      const showTime = Boolean(ui.widgets.show_timestamps)
+      return (
+        <div className="flex w-full max-w-[540px] flex-col items-end gap-1.5 sm:pr-10">
+          {(showLabel || showTime) && (
+            <div className="mr-10 flex items-center gap-2 font-mono text-[10.5px] text-[var(--muted)] sm:mr-0">
+              {showLabel && <span className="font-medium text-[var(--fg)]/80">You</span>}
+              {showTime && (
+                <span>{formatTurnTimestamp(new Date().toISOString(), chatSlot.timestamp_format)}</span>
+              )}
+            </div>
+          )}
+          <div className="relative flex items-start gap-2.5 sm:block">
+            {renderUserBubblePreview(
+              chatSlot,
+              'Refactor the streaming parser to zero-regex deterministic byte scanning.',
+              'text-[14px] leading-relaxed',
+            )}
+            {chatSlot.show_avatars && chatSlot.user_avatar !== 'hidden' && (
+              <div className="mt-0.5 shrink-0 sm:absolute sm:left-full sm:top-0.5 sm:ml-3 sm:mt-0">
+                <UserAvatar
+                  variant={chatSlot.user_avatar || 'icon_user'}
+                  frame={chatSlot.user_avatar_frame || 'circle'}
+                  icons={ui.icons}
+                  size={28}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )
+    },
 
     avatars: () => (
       <div className="flex w-full max-w-[620px] flex-col gap-5">
@@ -2410,7 +2617,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         <div className="flex flex-col gap-3.5 px-1">
           <div className="flex items-start justify-end gap-2.5">
             {renderUserBubblePreview(
-              chatSlot.user_bubble,
+              chatSlot,
               'Run the workspace build in zenko_task and check RSS.',
               'text-[13px]',
             )}
@@ -2450,6 +2657,8 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     execution_chain: () => <ExecutionChainPreview ui={ui} replayTick={ctx.replayTick} />,
 
     loading_state: () => <LiveLoadingStagePreview ui={ui} replayTick={ctx.replayTick} />,
+    loading_status: () => <LiveLoadingStagePreview ui={ui} replayTick={ctx.replayTick} />,
+    loader_glyph: () => <LoaderGlyphStagePreview ui={ui} replayTick={ctx.replayTick} />,
 
     agent_activity: () => <LiveAgentActivityStagePreview ui={ui} replayTick={ctx.replayTick} />,
 
@@ -2458,50 +2667,60 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     streaming_response: () => <StreamingPreview ui={ui} replayTick={ctx.replayTick} />,
 
     message_actions: () => {
-      const citationsStyle = chatSlot.citations_style || 'beui_citations'
-      const useBeuiSources = chatSlot.show_citations && citationsStyle === 'beui_citations'
+      const actionsChrome = resolveComponentChrome(chatSlot, 'message_actions', {
+        padIfStyled: 'px-3 py-1.5',
+        radiusClass: 'rounded-[var(--radius-sm)]',
+      })
       return (
-        <div className="flex w-full max-w-[600px] flex-col gap-2 rounded-xl border border-[var(--border)]/70 bg-[var(--surface)]/55 p-4">
+        <div className="flex w-full max-w-[600px] flex-col gap-2.5 rounded-xl border border-[var(--border)]/70 bg-[var(--surface)]/55 p-4">
           <p className="text-[13.5px] leading-relaxed text-[var(--fg)]/90">
             Daemon is healthy at 28.4 MB VmRSS with WAL mode enabled and zero active warnings.
           </p>
           {chatSlot.message_actions_style === 'beui_inline' ? (
-            <>
+            <div className={cn(actionsChrome)}>
               <StreamingResponse
                 status="complete"
                 copyText="Daemon is healthy at 28.4 MB VmRSS."
                 onRetry={() => {}}
-                sources={useBeuiSources ? PREVIEW_CITATIONS : []}
+                sources={[]}
                 announce={false}
-                footerMeta={
-                  <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/80">
-                    {formatTokenCount(417340, chatSlot.token_format || 'compact_whole')} tok ·{' '}
-                    {formatTokenCount(363520, chatSlot.token_format || 'compact_whole')} cached · $0.0192
-                  </span>
-                }
               >
                 {null}
               </StreamingResponse>
-              {chatSlot.show_citations && !useBeuiSources && (
-                <CitationsDisplay
-                  citations={PREVIEW_CITATIONS}
-                  style={citationsStyle}
-                />
-              )}
-            </>
+            </div>
           ) : (
             <AssistantMessageFooter
               style={chatSlot.message_actions_style}
+              chromeClass={actionsChrome}
               text="Daemon is healthy at 28.4 MB VmRSS."
-              citations={chatSlot.show_citations ? PREVIEW_CITATIONS : []}
-              citationsStyle={citationsStyle}
+              citations={[]}
               onRegenerate={() => {}}
-              tokenMeta={
-                <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/80">
-                  {formatTokenCount(417340, chatSlot.token_format || 'compact_whole')} tok ·{' '}
-                  {formatTokenCount(363520, chatSlot.token_format || 'compact_whole')} cached · $0.0192
-                </span>
-              }
+            />
+          )}
+        </div>
+      )
+    },
+
+    citations: () => {
+      const citationsStyle = chatSlot.citations_style || 'beui_citations'
+      const citationsChrome = resolveComponentChrome(chatSlot, 'citations', {
+        padIfStyled: 'p-2.5',
+        radiusClass: 'rounded-[var(--radius)]',
+      })
+      return (
+        <div className="flex w-full max-w-[580px] flex-col gap-3 rounded-xl border border-[var(--border)]/70 bg-[var(--bg)]/75 p-4">
+          <p className="text-[13px] leading-relaxed text-[var(--fg)]/88">
+            Grounded citations expand cleanly inline without crowding the response text.
+          </p>
+          {chatSlot.show_citations === false ? (
+            <span className="font-mono text-[11px] text-[var(--muted)]">
+              Source citations are hidden (toggle Show Source Citations below).
+            </span>
+          ) : (
+            <CitationsDisplay
+              citations={PREVIEW_CITATIONS}
+              style={citationsStyle}
+              chromeClass={citationsChrome}
             />
           )}
         </div>
@@ -2532,7 +2751,15 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     },
 
     terminal_block: () => (
-      <div className="w-full max-w-[600px]">
+      <div
+        className={cn(
+          'w-full max-w-[600px]',
+          resolveComponentChrome(chatSlot, 'terminal_shell', {
+            padIfStyled: 'p-2',
+            radiusClass: 'rounded-[var(--radius)]',
+          }),
+        )}
+      >
         <SmartToolElement
           tool={PREVIEW_SHELL_TOOL}
           toolCardStyle="aui_smart"
@@ -2544,13 +2771,14 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     code_blocks: () => (
       <div className="w-full max-w-[600px]">
         {chatSlot.code_block_style === 'aimran_copy_cmd' ? (
-          <MarkdownCodeBlock className="language-bash" style="aimran_copy_cmd">
+          <MarkdownCodeBlock className="language-bash" style="aimran_copy_cmd" chatSlot={chatSlot}>
             {'cargo test --workspace --offline'}
           </MarkdownCodeBlock>
         ) : (
           <MarkdownCodeBlock
             className="language-rust"
             style={chatSlot.code_block_style || 'aui_code_runner'}
+            chatSlot={chatSlot}
           >
             {'pub fn resolve_auto_send_mode(bg_active: bool) -> SendMode {\n    if bg_active { SendMode::Steer } else { SendMode::Queue }\n}'}
           </MarkdownCodeBlock>
@@ -2559,7 +2787,15 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     ),
 
     code_diffs: () => (
-      <div className="w-full max-w-[600px]">
+      <div
+        className={cn(
+          'w-full max-w-[600px]',
+          resolveComponentChrome(chatSlot, 'code_diffs', {
+            padIfStyled: 'p-2',
+            radiusClass: 'rounded-[var(--radius)]',
+          }),
+        )}
+      >
         <SmartToolElement
           tool={PREVIEW_DIFF_TOOL}
           toolCardStyle="aui_smart"
@@ -2569,7 +2805,15 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     ),
 
     permission_approvals: () => (
-      <div className="w-full max-w-[540px]">
+      <div
+        className={cn(
+          'w-full max-w-[540px]',
+          resolveComponentChrome(chatSlot, 'permission_approvals', {
+            padIfStyled: 'p-2',
+            radiusClass: 'rounded-[var(--radius)]',
+          }),
+        )}
+      >
         <ApprovalElement
           approval={PREVIEW_APPROVAL}
           style={chatSlot.approval_style}
@@ -2578,36 +2822,31 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       </div>
     ),
 
-    memory_badges: () => {
+    skill_badges: () => {
       const badgeStyle = chatSlot.skill_badge_style || 'aui_memory_chips'
       const placement = chatSlot.skill_badge_placement || 'header_inline'
-      const previewBadges: ZenkoVaultBadge[] = [
-        { id: 'p-skill', kind: 'skill', prefix: 'skill', label: 'rust-review', change: 'updated', actionLabel: 'patched' },
-        { id: 'p-wf', kind: 'workflow', prefix: 'workflow', label: 'ci-verify', change: 'updated', actionLabel: 'ran' },
-        { id: 'p-host', kind: 'host', prefix: 'host', label: 'zuno', change: 'updated', actionLabel: 'launched' },
-        { id: 'p-graph', kind: 'graph', prefix: 'graph', label: 'host', change: 'existing', actionLabel: 'read' },
-        { id: 'p-mem', kind: 'memory', prefix: 'memory', label: 'MEMORY.md', change: 'added', actionLabel: 'saved' },
+      const skillChrome = resolveComponentChrome(chatSlot, 'skill_badges', {
+        radiusClass: 'rounded-[var(--radius-sm)]',
+      })
+      const skillOnlyBadges: ZenkoVaultBadge[] = [
+        { id: 'p-skill-1', kind: 'skill', prefix: 'skill', label: 'rust-review', change: 'updated', actionLabel: 'patched' },
+        { id: 'p-skill-2', kind: 'skill', prefix: 'skill', label: 'tdd-workflow', change: 'existing', actionLabel: 'loaded' },
       ]
-      const previewChips = previewBadges.map((b) => ({
+      const skillChips = skillOnlyBadges.map((b) => ({
         id: b.id,
-        text: b.change !== 'existing' && b.actionLabel ? `${b.prefix}: ${b.label} · ${b.actionLabel}` : `${b.prefix}: ${b.label}`,
+        text: `${b.prefix}: ${b.label}`,
         change: b.change,
       }))
-      const previewSkills = ['rust-review']
+      const shortModel = activeModel.includes('/') ? activeModel.split('/').pop() : activeModel || 'MiniMax-M3.1-Flash'
       const modelBadgeStyle = chatSlot.model_badge_style || 'bordered_chip'
-      const shortModel = activeModel.includes('/')
-        ? activeModel.split('/').pop()
-        : activeModel || 'MiniMax-M3.1-Flash'
       return (
-        <div className="flex w-full max-w-[600px] items-start gap-3 rounded-xl border border-[var(--border)]/70 bg-[var(--bg)] p-4">
-          <div className="mt-0.5 shrink-0">
-            <AgentAvatar
-              variant={ui.motion.orb_style === 'hidden' ? 'zenko_fox' : ui.motion.orb_style}
-              frame={chatSlot.agent_avatar_frame || 'squircle'}
-              icons={ui.icons}
-              size={28}
-            />
-          </div>
+        <div className="flex w-full max-w-[580px] items-start gap-3 rounded-xl border border-[var(--border)]/70 bg-[var(--bg)] p-4">
+          <AgentAvatar
+            variant={ui.motion.orb_style === 'hidden' ? 'zenko_fox' : ui.motion.orb_style}
+            frame={chatSlot.agent_avatar_frame || 'squircle'}
+            icons={ui.icons}
+            size={28}
+          />
           <div className="min-w-0 flex-1">
             <div className="mb-2 flex flex-wrap items-center gap-2 text-[12.5px]">
               <span className="font-medium text-[var(--fg)]/85">Zenko</span>
@@ -2619,34 +2858,120 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
               {placement === 'header_inline' && badgeStyle !== 'hidden' && (
                 <SkillAndMemoryBadges
                   inline
+                  kindFilter="skills"
                   style={badgeStyle}
-                  skills={previewSkills}
+                  chromeClass={skillChrome}
+                  skills={['rust-review', 'tdd-workflow']}
+                  chips={skillChips}
+                  badges={skillOnlyBadges}
+                />
+              )}
+            </div>
+            {placement === 'below_header' && badgeStyle !== 'hidden' && (
+              <SkillAndMemoryBadges
+                kindFilter="skills"
+                style={badgeStyle}
+                chromeClass={skillChrome}
+                skills={['rust-review', 'tdd-workflow']}
+                chips={skillChips}
+                badges={skillOnlyBadges}
+              />
+            )}
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--muted)]">
+              <span>Completed 6 steps</span>
+              {placement === 'steps_row' && badgeStyle !== 'hidden' && (
+                <SkillAndMemoryBadges
+                  inline
+                  kindFilter="skills"
+                  style={badgeStyle}
+                  chromeClass={skillChrome}
+                  skills={['rust-review', 'tdd-workflow']}
+                  chips={skillChips}
+                  badges={skillOnlyBadges}
+                />
+              )}
+            </div>
+            {badgeStyle === 'hidden' && (
+              <span className="mt-2 block font-mono text-[11px] text-[var(--muted)]">
+                Skill badges hidden in chat.
+              </span>
+            )}
+          </div>
+        </div>
+      )
+    },
+
+    memory_badges: () => {
+      const badgeStyle =
+        !chatSlot.memory_badge_style || chatSlot.memory_badge_style === 'inherit'
+          ? chatSlot.skill_badge_style || 'aui_memory_chips'
+          : chatSlot.memory_badge_style
+      const placement =
+        !chatSlot.memory_badge_placement || chatSlot.memory_badge_placement === 'inherit'
+          ? chatSlot.skill_badge_placement || 'header_inline'
+          : chatSlot.memory_badge_placement
+      const memChrome = resolveComponentChrome(chatSlot, 'memory_badges', {
+        radiusClass: 'rounded-[var(--radius-sm)]',
+      })
+      const previewBadges: ZenkoVaultBadge[] = [
+        { id: 'p-mem', kind: 'memory', prefix: 'memory', label: 'MEMORY.md', change: 'added', actionLabel: 'saved' },
+        { id: 'p-graph', kind: 'graph', prefix: 'graph', label: 'zenko-core', change: 'existing', actionLabel: 'read' },
+        { id: 'p-wf', kind: 'workflow', prefix: 'wiki', label: 'architecture.md', change: 'updated', actionLabel: 'synced' },
+      ]
+      const previewChips = previewBadges.map((b) => ({
+        id: b.id,
+        text: b.change !== 'existing' && b.actionLabel ? `${b.prefix}: ${b.label} · ${b.actionLabel}` : `${b.prefix}: ${b.label}`,
+        change: b.change,
+      }))
+      const shortModel = activeModel.includes('/') ? activeModel.split('/').pop() : activeModel || 'MiniMax-M3.1-Flash'
+      const modelBadgeStyle = chatSlot.model_badge_style || 'bordered_chip'
+      return (
+        <div className="flex w-full max-w-[580px] items-start gap-3 rounded-xl border border-[var(--border)]/70 bg-[var(--bg)] p-4">
+          <AgentAvatar
+            variant={ui.motion.orb_style === 'hidden' ? 'zenko_fox' : ui.motion.orb_style}
+            frame={chatSlot.agent_avatar_frame || 'squircle'}
+            icons={ui.icons}
+            size={28}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-[12.5px]">
+              <span className="font-medium text-[var(--fg)]/85">Zenko</span>
+              {modelBadgeStyle !== 'hidden' && (
+                <span className={MODEL_BADGE_CLASS[modelBadgeStyle] || MODEL_BADGE_CLASS.bordered_chip}>
+                  {shortModel}
+                </span>
+              )}
+              {placement === 'header_inline' && badgeStyle !== 'hidden' && (
+                <SkillAndMemoryBadges
+                  inline
+                  kindFilter="memory"
+                  style={badgeStyle}
+                  chromeClass={memChrome}
+                  skills={[]}
                   chips={previewChips}
                   badges={previewBadges}
                 />
               )}
-              <span className="text-[11.5px] text-[var(--muted)]/75">04:39 PM</span>
             </div>
             {placement === 'below_header' && badgeStyle !== 'hidden' && (
               <SkillAndMemoryBadges
+                kindFilter="memory"
                 style={badgeStyle}
-                skills={previewSkills}
+                chromeClass={memChrome}
+                skills={[]}
                 chips={previewChips}
                 badges={previewBadges}
               />
             )}
-            <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--muted)]">
-              <span className="inline-flex items-center gap-1.5">
-                <Clock size={12.5} className="opacity-75" />
-                <span className="font-medium tabular-nums">Completed 19 steps</span>
-                <span className="font-mono text-[10.5px] text-[var(--muted)]/65">Show</span>
-                <ChevronDown size={13} />
-              </span>
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--muted)]">
+              <span>Completed 6 steps</span>
               {placement === 'steps_row' && badgeStyle !== 'hidden' && (
                 <SkillAndMemoryBadges
                   inline
+                  kindFilter="memory"
                   style={badgeStyle}
-                  skills={previewSkills}
+                  chromeClass={memChrome}
+                  skills={[]}
                   chips={previewChips}
                   badges={previewBadges}
                 />
@@ -2654,7 +2979,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
             </div>
             {badgeStyle === 'hidden' && (
               <span className="mt-2 block font-mono text-[11px] text-[var(--muted)]">
-                Zenko internal skills &amp; vault badges hidden
+                Memory &amp; Vault badges hidden in chat.
               </span>
             )}
           </div>
@@ -2663,7 +2988,15 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     },
 
     data_tables: () => (
-      <div className="w-full max-w-[620px]">
+      <div
+        className={cn(
+          'w-full max-w-[620px]',
+          resolveComponentChrome(chatSlot, 'data_tables', {
+            padIfStyled: 'p-2',
+            radiusClass: 'rounded-[var(--radius)]',
+          }),
+        )}
+      >
         {ui.surface.table_style === 'chatcn_table' ? (
           <ChatCnTable
             title="Workspace Crate Metrics"
@@ -2800,6 +3133,131 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     composer_animation: () => <ComposerAnimationPreview ctx={ctx} />,
 
     input_cursor: () => <InputCursorPreview ui={ui} />,
+
+    model_badge: () => {
+      const badgeStyle = chatSlot.model_badge_style || 'bordered_chip'
+      const badgeChrome = resolveComponentChrome(chatSlot, 'model_badge', {
+        padIfStyled: 'px-2 py-0.5',
+        radiusClass: 'rounded-md',
+      })
+      const shortModel = activeModel.includes('/')
+        ? activeModel.split('/').pop()
+        : activeModel || 'MiniMax-M3.1-Flash'
+      return (
+        <div className="flex w-full max-w-[520px] flex-col items-center gap-3 rounded-xl border border-[var(--border)]/65 bg-[var(--bg)]/75 px-6 py-7">
+          <div className="flex flex-wrap items-center justify-center gap-2.5 text-[13px]">
+            <AgentAvatar
+              variant={ui.motion.orb_style === 'hidden' ? 'zenko_fox' : ui.motion.orb_style}
+              frame={chatSlot.agent_avatar_frame || 'squircle'}
+              icons={ui.icons}
+              size={24}
+            />
+            <span className="font-semibold text-[var(--fg)]">Zenko</span>
+            {badgeStyle !== 'hidden' ? (
+              <span
+                className={cn(
+                  'cursor-default transition-transform duration-150 hover:-translate-y-px',
+                  MODEL_BADGE_CLASS[badgeStyle] || MODEL_BADGE_CLASS.bordered_chip,
+                  badgeChrome,
+                )}
+              >
+                {shortModel}
+              </span>
+            ) : (
+              <span className="font-mono text-[11px] text-[var(--muted)]">(model badge hidden)</span>
+            )}
+          </div>
+        </div>
+      )
+    },
+
+    timestamps: () => {
+      const tsChrome = resolveComponentChrome(chatSlot, 'timestamps', {
+        padIfStyled: 'px-2 py-0.5',
+        radiusClass: 'rounded-[var(--radius-sm)]',
+      })
+      const sampleIso = new Date(Date.now() - 120_000).toISOString()
+      const formatted = formatTurnTimestamp(sampleIso, chatSlot.timestamp_format || 'time_12h')
+      return (
+        <div className="flex w-full max-w-[520px] flex-col gap-3 rounded-xl border border-[var(--border)]/65 bg-[var(--bg)]/75 p-5">
+          <div className="flex items-center justify-between text-[12.5px]">
+            <span className="font-medium text-[var(--fg)]">Zenko</span>
+            {ui.widgets.show_timestamps ? (
+              <span className={cn('font-mono text-[11px] tabular-nums text-[var(--muted)]', tsChrome)}>
+                {formatted}
+              </span>
+            ) : (
+              <span className="font-mono text-[11px] text-[var(--muted)]/60">
+                Timestamps hidden (toggle below)
+              </span>
+            )}
+          </div>
+          <p className="text-[13px] text-[var(--fg)]/85">
+            Workspace checks passed across all 8 crates cleanly.
+          </p>
+        </div>
+      )
+    },
+
+    day_dividers: () => {
+      const dividerStyle = chatSlot.divider_style || 'classic_line'
+      const divChrome = resolveComponentChrome(chatSlot, 'day_dividers', {
+        padIfStyled: 'px-3 py-1.5',
+        radiusClass: 'rounded-[var(--radius-sm)]',
+      })
+      return (
+        <div className="flex w-full max-w-[540px] flex-col gap-4 rounded-xl border border-[var(--border)]/65 bg-[var(--bg)]/75 p-5">
+          {chatSlot.show_day_separators === false ? (
+            <span className="text-center font-mono text-[11.5px] text-[var(--muted)]">
+              Day &amp; compaction dividers hidden.
+            </span>
+          ) : (
+            <div className={cn('flex flex-col gap-4', divChrome)}>
+              {dividerStyle === 'classic_line' ? (
+                <DayDivider label="Today" />
+              ) : (
+                <ChatCnConversationDivider label="Today" meta="4 turns" styleVariant={dividerStyle} />
+              )}
+              {dividerStyle === 'classic_line' ? (
+                <DayDivider label="Context compacted · 14 messages" />
+              ) : (
+                <ChatCnConversationDivider
+                  label="Context compacted"
+                  meta="14 messages · 62% saved"
+                  styleVariant={dividerStyle}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      )
+    },
+
+    token_cost: () => {
+      const tokenChrome = resolveComponentChrome(chatSlot, 'token_cost', {
+        padIfStyled: 'px-2.5 py-1',
+        radiusClass: 'rounded-[var(--radius-sm)]',
+      })
+      const fmt = chatSlot.token_format || 'compact_whole'
+      return (
+        <div className="flex w-full max-w-[520px] flex-col items-center gap-3 rounded-xl border border-[var(--border)]/65 bg-[var(--bg)]/75 px-6 py-7">
+          {ui.widgets.show_cost_badges === false ? (
+            <span className="font-mono text-[11.5px] text-[var(--muted)]">
+              Token &amp; cost badges hidden in message footers.
+            </span>
+          ) : (
+            <span
+              className={cn(
+                'inline-flex items-center font-mono text-[11.5px] tabular-nums text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+                tokenChrome,
+              )}
+            >
+              {formatTokenCount(417340, fmt)} tok · {formatTokenCount(363520, fmt)} cached · $0.0192
+            </span>
+          )}
+        </div>
+      )
+    },
 
     chat_metadata: () => {
       const badgeStyle = chatSlot.model_badge_style || 'bordered_chip'
@@ -3382,8 +3840,12 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         created_at: '',
         updated_at: '',
       }))
+      const taskChrome = resolveComponentChrome(chatSlot, 'tasks_plans', {
+        padIfStyled: 'p-2.5',
+        radiusClass: 'rounded-[var(--radius)]',
+      })
       return (
-        <div className="w-full max-w-[560px]">
+        <div className={cn('w-full max-w-[560px]', taskChrome)}>
           {taskStyle === 'chatcn_plan' ? (
             <ChatCnPlan
               title="Release Plan"
@@ -3454,8 +3916,12 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         { id: 'deep', label: 'Deep Reasoning', description: 'Extended multi-step thinking for hard architecture edits.' },
         { id: 'max', label: 'Max Reasoning', description: 'Full reasoning budget for complex debugging.' },
       ]
+      const qChrome = resolveComponentChrome(chatSlot, 'questionnaires', {
+        padIfStyled: 'p-2.5',
+        radiusClass: 'rounded-[var(--radius)]',
+      })
       return (
-        <div className="w-full max-w-[560px]">
+        <div className={cn('w-full max-w-[560px]', qChrome)}>
           {qStyle === 'chatcn_questionnaire' ? (
             <ChatCnQuestionnaire
               item={{
@@ -3672,9 +4138,12 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
 
     notices_banners: () => {
       const noticeStyle = chatSlot.notice_banner_style || 'chatcn_banners'
-      const dividerStyle = chatSlot.divider_style || 'classic_line'
+      const noticeChrome = resolveComponentChrome(chatSlot, 'notices_banners', {
+        padIfStyled: 'p-2.5',
+        radiusClass: 'rounded-[var(--radius)]',
+      })
       return (
-        <div className="flex w-full max-w-[620px] flex-col gap-3">
+        <div className={cn('flex w-full max-w-[620px] flex-col gap-3', noticeChrome)}>
           <ChatCnRateLimitBanner
             title="Provider rate limit (HTTP 429)"
             detail="OpenRouter burst ceiling hit — automatic backoff active or switch to your fallback model."
@@ -3692,22 +4161,194 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
             onAction={() => ctx.onTestToast?.('Policy settings preview', 'info')}
           />
           <ChatCnSystemNotice
-            title="Temporary Chat"
-            message="This conversation stays out of sidebar history until saved."
+            title="Notice Banner"
+            message="Inline status notices strictly inherit your global 60/30/10 theme palette."
             tone="accent"
           />
-          {dividerStyle === 'classic_line' ? (
-            <DayDivider label="Today · 14 messages compacted" />
-          ) : (
-            <ChatCnConversationDivider
-              label="Today"
-              meta="14 messages compacted"
-              styleVariant={dividerStyle}
-            />
-          )}
         </div>
       )
     },
+
+    artifact_math: () => (
+      <ArtifactPreviewStage
+        chatSlot={chatSlot}
+        artifactKey="math"
+        rawFallback={'$$ E[T] = \\frac{\\sum_{i=1}^{n} t_i}{n} \\pm \\sigma $$'}
+      >
+        <ChatCnMath expression="E[T] = \frac{\sum_{i=1}^{n} t_i}{n} \pm \sigma" />
+      </ArtifactPreviewStage>
+    ),
+
+    artifact_mermaid: () => (
+      <ArtifactPreviewStage
+        chatSlot={chatSlot}
+        artifactKey="mermaid"
+        rawFallback={'flowchart LR\n  User[Prompt] --> Plan[Reasoning]\n  Plan --> Tools[Tool Batch]\n  Tools --> Out[Response]'}
+      >
+        <ChatCnMermaid
+          code={'flowchart LR\n  User[Prompt] --> Plan[Reasoning]\n  Plan --> Tools[Tool Batch]\n  Tools --> Out[Response]'}
+        />
+      </ArtifactPreviewStage>
+    ),
+
+    artifact_json: () => (
+      <ArtifactPreviewStage
+        chatSlot={chatSlot}
+        artifactKey="json"
+        rawFallback={'{\n  "rss_mb": 28.4,\n  "wal_mode": true,\n  "crates": 8,\n  "streaming": "sse"\n}'}
+      >
+        <ChatCnJsonViewer
+          title="Runtime Snapshot"
+          data={{ rss_mb: 28.4, wal_mode: true, crates: 8, streaming: 'sse' }}
+        />
+      </ArtifactPreviewStage>
+    ),
+
+    artifact_ansi: () => (
+      <ArtifactPreviewStage
+        chatSlot={chatSlot}
+        artifactKey="ansi"
+        rawFallback={'✓ Finished release profile in 4.8s · 0 warnings'}
+      >
+        <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3.5">
+          <div className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+            ANSI Terminal Output
+          </div>
+          <ChatCnAnsiOutput text={'\x1b[1;32m✓ Finished\x1b[0m release profile in \x1b[33m4.8s\x1b[0m · 0 warnings'} />
+        </div>
+      </ArtifactPreviewStage>
+    ),
+
+    artifact_commit: () => (
+      <ArtifactPreviewStage
+        chatSlot={chatSlot}
+        artifactKey="commit"
+        rawFallback={'{"sha":"4c99bce8a1","branch":"main","filesChanged":14,"additions":642,"deletions":88}'}
+      >
+        <ChatCnCommitCard
+          commit={{
+            sha: '4c99bce8a1',
+            message: 'feat(webui): pillar-aware customization studio & floating mode menu',
+            author: 'zenko-bot',
+            branch: 'main',
+            timestamp: 'just now',
+            filesChanged: 14,
+            additions: 642,
+            deletions: 88,
+          }}
+        />
+      </ArtifactPreviewStage>
+    ),
+
+    artifact_tests: () => (
+      <ArtifactPreviewStage
+        chatSlot={chatSlot}
+        artifactKey="tests"
+        rawFallback={'running 184 tests\ntest result: ok. 184 passed; 0 failed; finished in 2.1s'}
+      >
+        <ChatCnTestResults
+          report={{
+            suite: 'cargo test --workspace',
+            passed: 184,
+            failed: 0,
+            durationLabel: '2.1s',
+            cases: [
+              { name: 'ui::legacy_ui_customization_deserializes_with_beui_defaults', status: 'passed', durationMs: 4 },
+              { name: 'studio_schema::enforces_global_theme_colors_and_fonts_only', status: 'passed', durationMs: 2 },
+            ],
+          }}
+        />
+      </ArtifactPreviewStage>
+    ),
+
+    artifact_package: () => (
+      <ArtifactPreviewStage
+        chatSlot={chatSlot}
+        artifactKey="package"
+        rawFallback={'{"name":"zenko-core","version":"0.1.138","registry":"cargo","license":"MIT"}'}
+      >
+        <ChatCnPackageInfo
+          pkg={{
+            name: 'zenko-core',
+            previousVersion: '0.1.137',
+            version: '0.1.138',
+            registry: 'cargo',
+            license: 'MIT',
+            description: 'Declarative Studio schema & zero-hardcoding runtime core.',
+          }}
+        />
+      </ArtifactPreviewStage>
+    ),
+
+    artifact_schema: () => (
+      <ArtifactPreviewStage
+        chatSlot={chatSlot}
+        artifactKey="schema"
+        rawFallback={'PATCH /api/sessions/{id}\n{ title?: string, pinned?: boolean, project_id?: string | null }'}
+      >
+        <ChatCnSchemaDisplay
+          schema={{
+            method: 'PATCH',
+            path: '/api/sessions/{id}',
+            summary: 'Update chat title, pin state, or project folder assignment.',
+            fields: [
+              { name: 'title', type: 'string', description: 'Optional renamed chat title' },
+              { name: 'pinned', type: 'boolean', description: 'Pin conversation to top of list' },
+              { name: 'project_id', type: 'string | null', description: 'Target project folder ID' },
+            ],
+          }}
+        />
+      </ArtifactPreviewStage>
+    ),
+
+    artifact_deploy: () => (
+      <ArtifactPreviewStage
+        chatSlot={chatSlot}
+        artifactKey="deploy"
+        rawFallback={'{"target":"zenko-webui (embedded)","status":"ready","branch":"main","duration":"3.2s"}'}
+      >
+        <ChatCnDeployStatus
+          deploy={{
+            target: 'zenko-webui (embedded)',
+            status: 'ready',
+            branch: 'main',
+            durationLabel: '3.2s',
+            url: 'http://127.0.0.1:4190',
+          }}
+        />
+      </ArtifactPreviewStage>
+    ),
+
+    artifact_genui: () => (
+      <ArtifactPreviewStage
+        chatSlot={chatSlot}
+        artifactKey="genui"
+        rawFallback={'{"type":"metrics","title":"Zenko Performance Summary","metrics":[{"label":"Idle RAM","value":"28 MB"}]}'}
+      >
+        <div className="flex flex-col gap-3">
+          <ChatCnGenUi
+            spec={{
+              title: 'Zenko Performance Summary',
+              subtitle: 'Live GenUI metrics widget rendered from structured JSON',
+              metrics: [
+                { label: 'Idle RAM', value: '28 MB', delta: '-12%' },
+                { label: 'Cold Boot', value: '140ms', delta: 'fast' },
+                { label: 'Pass Rate', value: '100%', delta: '184/184' },
+              ],
+            }}
+          />
+          <ChatCnDocumentViewer
+            doc={{
+              id: 'arch-doc',
+              title: 'Zenko Architecture Spec',
+              page: 'Section 4.2',
+              excerpt:
+                'All UI component catalogs, theme palettes, and Studio options are served declaratively from zenko-core with zero frontend hardcoding.',
+            }}
+          />
+        </div>
+      </ArtifactPreviewStage>
+    ),
 
     rich_blocks: () => (
       <div className="flex w-full max-w-[640px] flex-col gap-3">
@@ -3726,106 +4367,6 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
             onFollowUp={() => ctx.onTestToast?.('Started follow-up prompt', 'info')}
           />
         </div>
-
-        <ChatCnCommitCard
-          commit={{
-            sha: '4c99bce8a1',
-            message: 'feat(webui): chat projects, fuzzy quick search & ChatCN pack',
-            author: 'zenko-bot',
-            branch: 'main',
-            timestamp: 'just now',
-            filesChanged: 14,
-            additions: 642,
-            deletions: 88,
-          }}
-        />
-
-        <div className="grid gap-3 md:grid-cols-2">
-          <ChatCnPackageInfo
-            pkg={{
-              name: 'zenko-core',
-              previousVersion: '0.1.127',
-              version: '0.1.128',
-              registry: 'cargo',
-              license: 'MIT',
-              description: 'Declarative Studio schema & zero-hardcoding runtime core.',
-            }}
-          />
-          <ChatCnDeployStatus
-            deploy={{
-              target: 'zenko-webui (embedded)',
-              status: 'ready',
-              branch: 'main',
-              durationLabel: '3.2s',
-              url: 'http://127.0.0.1:4190',
-            }}
-          />
-        </div>
-
-        <ChatCnTestResults
-          report={{
-            suite: 'cargo test --workspace',
-            passed: 184,
-            failed: 0,
-            durationLabel: '2.1s',
-            cases: [
-              { name: 'ui::legacy_ui_customization_deserializes_with_beui_defaults', status: 'passed', durationMs: 4 },
-              { name: 'sqlite::projects_and_session_organization_roundtrip', status: 'passed', durationMs: 11 },
-            ],
-          }}
-        />
-
-        <ChatCnSchemaDisplay
-          schema={{
-            method: 'PATCH',
-            path: '/api/sessions/{id}',
-            summary: 'Update chat title, pin state, or project folder assignment.',
-            fields: [
-              { name: 'title', type: 'string', description: 'Optional renamed chat title' },
-              { name: 'pinned', type: 'boolean', description: 'Pin conversation to top of list' },
-              { name: 'project_id', type: 'string | null', description: 'Target project folder ID' },
-            ],
-          }}
-        />
-
-        <div className="grid gap-3 md:grid-cols-2">
-          <ChatCnMath expression="E[T] = \frac{\sum_{i=1}^{n} t_i}{n} \pm \sigma" />
-          <ChatCnJsonViewer
-            title="Runtime Snapshot"
-            data={{ rss_mb: 28.4, wal_mode: true, crates: 8, streaming: 'sse' }}
-          />
-        </div>
-
-        <ChatCnMermaid code={'flowchart LR\n  User[Prompt] --> Plan[Reasoning]\n  Plan --> Tools[Tool Batch]\n  Tools --> Out[Response]'} />
-
-        <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
-          <div className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
-            ANSI Terminal Output
-          </div>
-          <ChatCnAnsiOutput text={'\x1b[1;32m✓ Finished\x1b[0m release profile in \x1b[33m4.8s\x1b[0m · 0 warnings'} />
-        </div>
-
-        <ChatCnGenUi
-          spec={{
-            title: 'Zenko Performance Summary',
-            subtitle: 'Live GenUI metrics widget rendered from structured JSON',
-            metrics: [
-              { label: 'Idle RAM', value: '28 MB', delta: '-12%' },
-              { label: 'Cold Boot', value: '140ms', delta: 'fast' },
-              { label: 'Pass Rate', value: '100%', delta: '184/184' },
-            ],
-          }}
-        />
-
-        <ChatCnDocumentViewer
-          doc={{
-            id: 'arch-doc',
-            title: 'Zenko Architecture Spec',
-            page: 'Section 4.2',
-            excerpt:
-              'All UI component catalogs, theme palettes, and Studio options are served declaratively from zenko-core with zero frontend hardcoding.',
-          }}
-        />
       </div>
     ),
 

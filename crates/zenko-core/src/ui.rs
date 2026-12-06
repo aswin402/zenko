@@ -848,6 +848,23 @@ fn default_new_session_style() -> String { "vermilion_soft".into() }
 fn default_session_item_style() -> String { "soft_fill".into() }
 fn default_collapsed_rail_style() -> String { "floating_pill".into() }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurfaceChromeOverride {
+    #[serde(default = "default_inherit_str")]
+    pub border: String,
+    #[serde(default = "default_inherit_str")]
+    pub bg: String,
+}
+
+impl Default for SurfaceChromeOverride {
+    fn default() -> Self {
+        Self {
+            border: default_inherit_str(),
+            bg: default_inherit_str(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RightMenubarSlotConfig {
     #[serde(default = "default_dock_style")]
@@ -856,6 +873,8 @@ pub struct RightMenubarSlotConfig {
     pub active_indicator: String,
     #[serde(default = "default_true_ui")]
     pub show_search_button: bool,
+    #[serde(default = "default_true_ui")]
+    pub show_mode_toggle: bool,
     #[serde(default)]
     pub show_streaming_toggle: bool,
     #[serde(default)]
@@ -874,6 +893,7 @@ impl Default for RightMenubarSlotConfig {
             dock_style: default_dock_style(),
             active_indicator: default_dock_indicator(),
             show_search_button: true,
+            show_mode_toggle: true,
             show_streaming_toggle: false,
             show_zmode_control: false,
             show_policy_control: false,
@@ -1032,6 +1052,24 @@ pub struct ChatPageSlotConfig {
     pub element_bg_style: String,
     #[serde(default)]
     pub code_wrap_lines: bool,
+    #[serde(default = "default_agent_flow_pillar")]
+    pub agent_flow_pillar: String,
+    #[serde(default = "default_mode_indicator_style")]
+    pub mode_indicator_style: String,
+    #[serde(default = "default_mode_float_menu_style")]
+    pub mode_float_menu_style: String,
+    #[serde(default = "default_mode_float_menu_position")]
+    pub mode_float_menu_position: String,
+    #[serde(default = "default_inherit_str")]
+    pub memory_badge_style: String,
+    #[serde(default = "default_inherit_str")]
+    pub memory_badge_placement: String,
+    #[serde(default = "default_timestamp_format")]
+    pub timestamp_format: String,
+    #[serde(default)]
+    pub artifact_styles: BTreeMap<String, String>,
+    #[serde(default)]
+    pub component_chrome: BTreeMap<String, SurfaceChromeOverride>,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1109,6 +1147,15 @@ impl Default for ChatPageSlotConfig {
             element_border_style: default_inherit_str(),
             element_bg_style: default_inherit_str(),
             code_wrap_lines: false,
+            agent_flow_pillar: default_agent_flow_pillar(),
+            mode_indicator_style: default_mode_indicator_style(),
+            mode_float_menu_style: default_mode_float_menu_style(),
+            mode_float_menu_position: default_mode_float_menu_position(),
+            memory_badge_style: default_inherit_str(),
+            memory_badge_placement: default_inherit_str(),
+            timestamp_format: default_timestamp_format(),
+            artifact_styles: BTreeMap::new(),
+            component_chrome: BTreeMap::new(),
         }
     }
 }
@@ -1116,12 +1163,17 @@ impl Default for ChatPageSlotConfig {
 fn default_chat_style_preset() -> String { "zenko_minimal".into() }
 fn default_welcome_layout() -> String { "centered_composer".into() }
 fn default_welcome_starter_style() -> String { "minimal_chips".into() }
-fn default_chat_header_style() -> String { "auto_minimal".into() }
+fn default_chat_header_style() -> String { "hidden".into() }
 fn default_chat_header_border() -> String { "hairline".into() }
 fn default_chat_header_bg() -> String { "transparent".into() }
 fn default_turn_spacing() -> String { "balanced".into() }
 fn default_prose_density() -> String { "comfortable".into() }
 fn default_split_cards_layout() -> String { "side_by_side".into() }
+fn default_agent_flow_pillar() -> String { "chain".into() }
+fn default_mode_indicator_style() -> String { "subtle_tint".into() }
+fn default_mode_float_menu_style() -> String { "floating_pill".into() }
+fn default_mode_float_menu_position() -> String { "top_center".into() }
+fn default_timestamp_format() -> String { "time_12h".into() }
 
 fn default_chat_background() -> String { "clean".into() }
 fn default_content_width() -> String { "balanced".into() }
@@ -1994,7 +2046,13 @@ mod tests {
         assert_eq!(parsed.components.chat_page.welcome_layout, "centered_composer");
         assert_eq!(parsed.components.chat_page.welcome_starter_style, "minimal_chips");
         assert!(parsed.components.chat_page.welcome_show_glow);
-        assert_eq!(parsed.components.chat_page.chat_header_style, "auto_minimal");
+        assert_eq!(parsed.components.chat_page.chat_header_style, "hidden");
+        assert_eq!(parsed.components.chat_page.agent_flow_pillar, "chain");
+        assert_eq!(parsed.components.chat_page.mode_indicator_style, "subtle_tint");
+        assert_eq!(parsed.components.chat_page.mode_float_menu_style, "floating_pill");
+        assert_eq!(parsed.components.chat_page.mode_float_menu_position, "top_center");
+        assert!(parsed.components.right_menubar.show_mode_toggle);
+        assert!(parsed.components.chat_page.component_chrome.is_empty());
         assert_eq!(parsed.components.chat_page.chat_header_border, "hairline");
         assert_eq!(parsed.components.chat_page.chat_header_bg, "transparent");
         assert_eq!(parsed.components.chat_page.turn_spacing, "balanced");

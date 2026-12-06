@@ -74,7 +74,7 @@ import { GlobalQuickSearch } from '@/components/ui/GlobalQuickSearch'
 import { ThemeSelector } from '@/components/ui/ThemeSelector'
 import { ZenkoTooltipProvider } from '@/components/ui/Tooltip'
 import { Sidebar } from '@/components/chat/Sidebar'
-import { ChatHeader } from '@/components/chat/ChatHeader'
+import { FloatingModeMenu } from '@/components/chat/FloatingModeMenu'
 import { ChatStream, type LiveToolItem } from '@/components/chat/ChatStream'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { PromptComposer } from '@/components/chat/PromptComposer'
@@ -1537,41 +1537,14 @@ export default function App() {
         />
       )}
 
-      {/* Main Open Canvas — unified auto-minimal ChatHeader + clean ChatStream */}
+      {/* Main Open Canvas — zero top header chrome, optional Incognito/Plan FloatingModeMenu + clean ChatStream */}
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         {activeView === 'chat' && (() => {
-          const activeProject =
-            activeSession?.project_id
-              ? projects.find((p) => p.id === activeSession.project_id) ?? null
-              : null
           const isEmptyChat =
             events.length === 0 && !isRunning && !liveText && !liveThinking && liveTools.length === 0
           const useCenteredEmptyComposer =
             isEmptyChat &&
             (ui.components.chat_page.welcome_layout || 'centered_composer') === 'centered_composer'
-
-          const handleExportMarkdown = () => {
-            const lines: string[] = [`# ${activeSession?.title || 'Zenko Chat'}`, '']
-            for (const ev of events) {
-              if (ev.kind === 'message') {
-                const text = String(ev.content_json?.text || '').trim()
-                if (!text) continue
-                lines.push(ev.role === 'user' ? '## User' : '## Zenko', '', text, '')
-              }
-            }
-            const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
-            const url = URL.createObjectURL(blob)
-            const a = document.createElement('a')
-            a.href = url
-            const safeSlug = (activeSession?.title || 'zenko-chat')
-              .toLowerCase()
-              .replace(/[^a-z0-9]+/g, '-')
-              .replace(/^-|-$/g, '')
-            a.download = `${safeSlug || 'zenko-chat'}.md`
-            a.click()
-            URL.revokeObjectURL(url)
-            toast('Exported chat as Markdown', 'success')
-          }
 
           const promptComposerNode = (
             <PromptComposer
@@ -1692,37 +1665,14 @@ export default function App() {
           return (
           <div
             data-chat-bg={ui.components.chat_page.background}
-            className="zenko-chat-bg flex min-h-0 flex-1 flex-col overflow-hidden"
+            className="zenko-chat-bg relative flex min-h-0 flex-1 flex-col overflow-hidden"
           >
-            <ChatHeader
-              session={activeSession}
-              project={activeProject}
-              hasMessages={!isEmptyChat}
+            <FloatingModeMenu
               isTemporary={isTemporaryChat}
               isSubagent={Boolean(activeSession?.parent_session_id)}
               permissionMode={activePolicy}
               isRunning={isRunning}
               chatSlot={ui.components.chat_page}
-              onRenameSession={(title) => {
-                if (activeSessionId) {
-                  void patchChatOrganization(activeSessionId, { title }, 'Chat renamed')
-                }
-              }}
-              onTogglePin={() => {
-                if (activeSession) {
-                  const nextPinned = !activeSession.pinned
-                  void patchChatOrganization(
-                    activeSession.id,
-                    { pinned: nextPinned },
-                    nextPinned ? 'Chat pinned' : 'Chat unpinned',
-                  )
-                }
-              }}
-              onExportMarkdown={handleExportMarkdown}
-              onOpenCustomize={() => {
-                setStudioJumpTarget({ categoryId: 'chat_page', subId: 'chat_style_presets' })
-                setActiveView('appearance')
-              }}
               onPromoteTemporary={activeSessionId ? () => void handlePromoteTemporaryChat() : undefined}
               onExitTemporary={() => void handleToggleTemporaryChat(false)}
               onReturnToParent={
@@ -2184,6 +2134,11 @@ export default function App() {
           }
           onOpenQuickCustomizer={() => setQuickCustomizerOpen((o) => !o)}
           onOpenQuickSearch={() => setCmdKOpen(true)}
+          isTemporaryChat={isTemporaryChat}
+          onToggleTemporaryChat={() => {
+            setActiveView('chat')
+            void handleToggleTemporaryChat(!isTemporaryChat)
+          }}
           monitorOpen={monitorOpen}
           activeBgCount={activeBgCount}
           onToggleMonitor={() => setMonitorOpen((o) => !o)}

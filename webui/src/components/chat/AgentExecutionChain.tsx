@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react'
 import type { ComponentSlots, UiCustomization } from '@/lib/types'
+import { deriveAgentFlowPillar, resolveComponentChrome } from '@/lib/chrome'
 import { extractJsonField } from '@/lib/elements'
 import { cn } from '@/lib/utils'
 import type { AgentActivityItem } from '@/components/agents/agent-activity'
@@ -82,6 +83,7 @@ const CHAIN_RADIUS_CLASS: Record<ChainRadiusStyle, string> = {
 
 const CHAIN_PADDING_CLASS: Record<ChainPaddingStyle, string> = {
   compact: 'px-2.5 py-1.5',
+  balanced: 'p-2.5 sm:p-3',
   comfortable: 'p-2.5 sm:p-3',
   spacious: 'p-3.5 sm:p-4',
 }
@@ -178,41 +180,53 @@ function ChainThoughtNode({
     return line.length > 92 ? `${line.slice(0, 92)}…` : line
   }, [entry.text])
 
+  const reasoningChrome = resolveComponentChrome(chatSlot, 'reasoning_blocks', {
+    padIfStyled: 'px-3 py-2',
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
+  const wrapReasoning = (node: ReactNode) =>
+    reasoningChrome ? <div className={cn('min-w-0', reasoningChrome)}>{node}</div> : node
+
   if (chatSlot.thinking_style === 'chatcn_reasoning' && !compact) {
-    return (
+    return wrapReasoning(
       <ChatCnReasoning
         text={entry.text}
         durationLabel={durationStr || undefined}
         active={Boolean(entry.active)}
         defaultOpen={defaultExpanded}
-      />
+      />,
     )
   }
 
   if (chatSlot.thinking_style === 'kobra_reasoning' && !compact) {
-    return (
+    return wrapReasoning(
       <KobraReasoningSteps
         thinking={entry.text}
         durationLabel={durationStr || undefined}
         defaultOpen={defaultExpanded}
-      />
+      />,
     )
   }
 
   if (chatSlot.thinking_style === 'transitions_reasoning' && !compact) {
-    return <TransitionsReasoningStream text={entry.text} height={88} />
+    return wrapReasoning(<TransitionsReasoningStream text={entry.text} height={88} />)
   }
 
   if (chatSlot.thinking_style === 'inline_quote' && !compact) {
     return (
-      <div className="border-l-2 border-[var(--accent)]/45 pl-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-[var(--muted)]">
+      <div
+        className={cn(
+          'border-l-2 border-[var(--accent)]/45 pl-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-[var(--muted)]',
+          reasoningChrome,
+        )}
+      >
         {entry.text}
       </div>
     )
   }
 
   return (
-    <div className="min-w-0 flex flex-col gap-1">
+    <div className={cn('min-w-0 flex flex-col gap-1', reasoningChrome)}>
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
@@ -296,10 +310,15 @@ function ChainToolsNode({
 }) {
   if (chatSlot.activity_style === 'hidden' || tools.length === 0) return null
 
+  const toolChrome = resolveComponentChrome(chatSlot, 'tool_cards', {
+    padIfStyled: 'p-2',
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
+
   const useDirectCards = TOOL_CARD_ACTIVITY_STYLES.has(chatSlot.activity_style)
   if (useDirectCards) {
     return (
-      <div className="min-w-0 flex flex-col gap-1.5">
+      <div className={cn('min-w-0 flex flex-col gap-1.5', toolChrome)}>
         {tools.map((tool) => (
           <SmartToolElement
             key={tool.id}
@@ -324,19 +343,21 @@ function ChainToolsNode({
   }))
 
   return (
-    <ActivityDisplay
-      style={chatSlot.activity_style}
-      items={batchItems}
-      tools={tools}
-      status={isLive && tools.some((t) => t.status === 'running') ? 'working' : 'complete'}
-      statusLabel={`${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}`}
-      defaultOpen={true}
-      diffStyle={chatSlot.diff_style}
-      shellStyle={chatSlot.shell_style}
-      fileTreeStyle={chatSlot.file_tree_style}
-      webSearchStyle={chatSlot.web_search_style}
-      onRetryTool={onRetryTool}
-    />
+    <div className={cn('min-w-0', toolChrome)}>
+      <ActivityDisplay
+        style={chatSlot.activity_style}
+        items={batchItems}
+        tools={tools}
+        status={isLive && tools.some((t) => t.status === 'running') ? 'working' : 'complete'}
+        statusLabel={`${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}`}
+        defaultOpen={true}
+        diffStyle={chatSlot.diff_style}
+        shellStyle={chatSlot.shell_style}
+        fileTreeStyle={chatSlot.file_tree_style}
+        webSearchStyle={chatSlot.web_search_style}
+        onRetryTool={onRetryTool}
+      />
+    </div>
   )
 }
 
@@ -948,15 +969,25 @@ export function AgentExecutionChain({
   extraSections?: ReactNode
   onRetryTool?: (toolName: string, argsPreview?: string) => void
 }) {
-  const flowMode: ExecutionFlowMode = chatSlot.execution_flow_mode || 'interleaved_chain'
+  const pillar = deriveAgentFlowPillar(chatSlot)
+  const rawFlowMode: ExecutionFlowMode = chatSlot.execution_flow_mode || 'interleaved_chain'
+  const flowMode: ExecutionFlowMode = pillar === 'unified_thinking' ? 'unified_thinking' : rawFlowMode
   const cardStyle: ChainCardStyle = chatSlot.chain_card_style || 'subtle_surface'
   const borderStyle: ChainBorderStyle = chatSlot.chain_border_style || 'hairline'
   const bgFill: ChainBgFill = chatSlot.chain_bg_fill || 'surface_tint'
   const connectorStyle: ChainConnectorStyle = chatSlot.chain_connector_style || 'solid_rail'
   const radiusStyle: ChainRadiusStyle = chatSlot.chain_radius_style || 'inherit'
-  const paddingStyle: ChainPaddingStyle = chatSlot.chain_padding_style || 'comfortable'
+  const paddingStyle: ChainPaddingStyle = chatSlot.chain_padding_style || 'balanced'
   const showNotes = chatSlot.show_intermediate_notes !== false
   const loaderVariant = (chatSlot.loader_variant || 'dot-matrix') as LoaderVariant
+  const loadingStatusChrome = resolveComponentChrome(chatSlot, 'loading_status', {
+    padIfStyled: 'px-2.5 py-1',
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
+  const loaderGlyphChrome = resolveComponentChrome(chatSlot, 'loader_glyph', {
+    padIfStyled: 'p-1',
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
 
   const visibleTimeline = useMemo(
     () =>
@@ -994,6 +1025,92 @@ export function AgentExecutionChain({
 
   if (chatSlot.thinking_style === 'hidden') return null
   if (!isLive && !hasBody) return null
+
+  // Pillar 3: Unified Calm Thinking (ChatGPT-style) — single Thinking/Working animation + optional interim words, ZERO tool call clutter
+  if (flowMode === 'unified_thinking') {
+    const latestNote = showNotes
+      ? [...timeline].reverse().find((e) => e.kind === 'note' && e.text.trim())
+      : undefined
+    const hasUnifiedReasoning = showThinking && Boolean(aggregatedThinking.trim())
+    const thoughtHeading = thoughtDurationLabel
+      ? `Thought for ${thoughtDurationLabel}`
+      : 'Thought'
+
+    if (isLive && isRunning) {
+      return (
+        <div className="mb-3 flex min-w-0 flex-col gap-2" data-execution-flow="unified_thinking">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <LoadingStatusBar
+              loadingStyle={chatSlot.loading_style}
+              loaderVariant={loaderVariant}
+              label={liveStatusText}
+              elapsedLabel={elapsedLabel}
+              active={true}
+              chromeClass={loadingStatusChrome}
+              loaderChromeClass={loaderGlyphChrome}
+            />
+            {headerBadges}
+          </div>
+          {latestNote && latestNote.kind === 'note' && (
+            <p className="text-[12.5px] leading-relaxed text-[var(--muted)]">
+              {latestNote.text}
+            </p>
+          )}
+          {extraSections}
+        </div>
+      )
+    }
+
+    if (!hasUnifiedReasoning && !extraSections && !headerBadges) return null
+
+    return (
+      <div className="mb-2.5 flex min-w-0 flex-col gap-2" data-execution-flow="unified_thinking">
+        {(hasUnifiedReasoning || headerBadges) && (
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            {hasUnifiedReasoning ? (
+              <button
+                type="button"
+                aria-expanded={open}
+                onClick={() => onOpenChange(!open)}
+                className={cn(
+                  'group/unified inline-flex cursor-pointer items-center gap-1.5 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+                  loadingStatusChrome,
+                )}
+              >
+                <BrainIcon size={12.5} className="shrink-0 opacity-75" style={{ color: 'var(--accent)' }} />
+                <span className="font-medium text-[var(--fg)]/80">{thoughtHeading}</span>
+                <ChevronDown
+                  size={12.5}
+                  className={cn('opacity-60 transition-transform duration-200', open && 'rotate-180')}
+                />
+              </button>
+            ) : (
+              <span />
+            )}
+            {headerBadges}
+          </div>
+        )}
+        {hasUnifiedReasoning && (
+          <AgentDisclosure open={open}>
+            <div className="pt-1">
+              <ChainThoughtNode
+                entry={{
+                  id: 'unified-thought',
+                  kind: 'thinking',
+                  text: aggregatedThinking,
+                  durationMs: thoughtDurationSeconds ? thoughtDurationSeconds * 1000 : undefined,
+                  active: false,
+                }}
+                chatSlot={chatSlot}
+                defaultExpanded={true}
+              />
+            </div>
+          </AgentDisclosure>
+        )}
+        {extraSections}
+      </div>
+    )
+  }
 
   // Dedicated Stretchtext compact presentation (preserved cleanly for completed single-summary turns)
   if (!isLive && chatSlot.thinking_style === 'aimran_stretchtext' && flowMode === 'grouped_legacy') {
@@ -1128,6 +1245,8 @@ export function AgentExecutionChain({
   }
 
   const FLOW_BODY_RENDERERS: Record<ExecutionFlowMode, () => ReactNode> = {
+    unified_thinking: () => null,
+
     split_two_cards: () => (
       <SplitTwoCardsBody
         entries={visibleTimeline}
@@ -1492,6 +1611,8 @@ export function AgentExecutionChain({
               label={liveStatusText}
               elapsedLabel={elapsedLabel}
               active={true}
+              chromeClass={loadingStatusChrome}
+              loaderChromeClass={loaderGlyphChrome}
             />
           ) : (
             <>

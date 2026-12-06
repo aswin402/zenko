@@ -27,9 +27,16 @@ import {
   normalizeUiCustomization,
   setByPath,
 } from '@/lib/api'
+import {
+  deriveAgentFlowPillar,
+  derivePillarFromFlowMode,
+  PILLAR_DEFAULT_MODE,
+  PILLAR_FLOW_MODES,
+} from '@/lib/chrome'
 import { EASE_OUT } from '@/lib/ease'
 import type {
   ActiveView,
+  AgentFlowPillar,
   ChatUiStylePreset,
   ColorTokens,
   ModelInfo,
@@ -203,21 +210,49 @@ const DEFAULT_UI_BASELINE: Record<string, any> = {
 }
 
 /**
+ * Dynamic pillar-aware sidebar visibility: hide sub-components that are completely
+ * unused by the user's chosen Agent Flow Pillar or Loading style so the sidebar stays focused.
+ */
+const SUB_VISIBILITY_RULES: Readonly<Record<string, (ui: UiCustomization) => boolean>> = {
+  agent_activity: (ui) => deriveAgentFlowPillar(ui.components.chat_page) !== 'unified_thinking',
+  chain_chrome: (ui) => deriveAgentFlowPillar(ui.components.chat_page) !== 'unified_thinking',
+  loader_glyph: (ui) => (ui.components.chat_page.loading_style || 'beui_loader') === 'beui_loader',
+}
+
+function isSubVisibleForUi(sub: StudioSubComponent, ui: UiCustomization): boolean {
+  const pred = SUB_VISIBILITY_RULES[sub.id]
+  return pred ? pred(ui) : true
+}
+
+/**
  * Context-aware progressive visibility rules: only show structural/sub-options that actually
  * apply to the user's selected component style so every page stays calm and minimal.
  */
 const CONTROL_VISIBILITY_RULES: Readonly<Record<string, (ui: UiCustomization) => boolean>> = {
+  'components.chat_page.execution_flow_mode': (ui) =>
+    deriveAgentFlowPillar(ui.components.chat_page) !== 'unified_thinking',
   'components.chat_page.split_cards_layout': (ui) =>
     ui.components.chat_page.execution_flow_mode === 'split_two_cards',
   'components.chat_page.chain_connector_style': (ui) => {
+    const pillar = deriveAgentFlowPillar(ui.components.chat_page)
     const mode = ui.components.chat_page.execution_flow_mode || 'interleaved_chain'
-    return mode !== 'split_two_cards' && mode !== 'live_summary_bar' && mode !== 'grouped_legacy'
+    return pillar === 'chain' && mode !== 'live_summary_bar'
   },
+  'components.chat_page.chain_auto_expand_live': (ui) =>
+    deriveAgentFlowPillar(ui.components.chat_page) !== 'unified_thinking',
+  'components.chat_page.chain_collapse_on_complete': (ui) =>
+    deriveAgentFlowPillar(ui.components.chat_page) !== 'unified_thinking',
+  'components.chat_page.chain_default_open': (ui) =>
+    deriveAgentFlowPillar(ui.components.chat_page) !== 'unified_thinking',
   'components.chat_page.loader_variant': (ui) =>
     (ui.components.chat_page.loading_style || 'beui_loader') === 'beui_loader',
   'components.chat_page.citations_style': (ui) =>
     ui.components.chat_page.show_citations !== false,
   'components.chat_page.thinking_style': (ui) => ui.widgets.show_thinking !== false,
+  'components.chat_page.timestamp_format': (ui) => Boolean(ui.widgets.show_timestamps),
+  'components.chat_page.divider_style': (ui) =>
+    ui.components.chat_page.show_day_separators !== false,
+  'components.chat_page.token_format': (ui) => ui.widgets.show_cost_badges !== false,
   'components.chat_page.agent_avatar_frame': (ui) =>
     ui.components.chat_page.show_avatars !== false && ui.motion.orb_style !== 'hidden',
   'components.chat_page.user_avatar_frame': (ui) =>
@@ -239,6 +274,33 @@ const CONTROL_VISIBILITY_RULES: Readonly<Record<string, (ui: UiCustomization) =>
 function isControlVisibleForUi(ctrl: StudioControl, ui: UiCustomization): boolean {
   const pred = CONTROL_VISIBILITY_RULES[ctrl.path]
   return pred ? pred(ui) : true
+}
+
+function getDefaultControlValue(path: string): any {
+  const fromBaseline = getByPath(DEFAULT_UI_BASELINE, path)
+  if (fromBaseline !== undefined) return fromBaseline
+  if (path.startsWith('components.chat_page.component_chrome.')) return 'inherit'
+  if (path.startsWith('components.chat_page.artifact_styles.')) return 'rich'
+  return undefined
+}
+
+function getEffectiveControlValue(ui: UiCustomization, path: string): any {
+  if (path === 'components.chat_page.agent_flow_pillar') {
+    return deriveAgentFlowPillar(ui.components.chat_page)
+  }
+  const cur = getByPath(ui, path)
+  if (cur !== undefined && cur !== '') return cur
+  return getDefaultControlValue(path)
+}
+
+function filterControlOptionsForUi(ctrl: StudioControl, ui: UiCustomization) {
+  if (ctrl.path === 'components.chat_page.execution_flow_mode') {
+    const pillar = deriveAgentFlowPillar(ui.components.chat_page)
+    const allowed = PILLAR_FLOW_MODES[pillar]
+    const filtered = ctrl.options.filter((o) => allowed.includes(o.value))
+    return filtered.length > 0 ? filtered : ctrl.options
+  }
+  return ctrl.options
 }
 
 type NavNode =
@@ -293,8 +355,8 @@ function isControlModified(ui: UiCustomization, ctrl: StudioControl): boolean {
   if (ctrl.kind === 'icon_overrides') {
     return Object.keys(ui.icons.overrides || {}).length > 0
   }
-  const cur = getByPath(ui, ctrl.path)
-  const base = getByPath(DEFAULT_UI_BASELINE, ctrl.path)
+  const cur = getEffectiveControlValue(ui, ctrl.path)
+  const base = getDefaultControlValue(ctrl.path)
   if (base === undefined || cur === undefined) return false
   return String(cur) !== String(base)
 }
@@ -385,24 +447,28 @@ export function AppearanceStudio({
 
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
     'chat_page::Prebuilt Chat Styles': true,
-    'chat_page::Canvas, Welcome & Header': true,
+    'chat_page::Canvas & Mode': true,
     'chat_page::Messages & Identity': true,
     'chat_page::Agent Activity & Chain': true,
     'chat_page::Responses & Actions': true,
     'chat_page::Embedded Chat Elements': true,
+    'chat_page::Rich Artifacts & GenUI': true,
     'chat_page::Planning, Safety & States': true,
     'chat_input::Container & Motion': true,
-    'chat_input::Toolbar & Controls': true,
+    'chat_input::Toolbar Controls': true,
     'navigation::Left Sidebar': true,
     'navigation::Right Floating Dock': true,
-    'foundation::Surfaces, Borders & Backgrounds': true,
+    'foundation::Surfaces, Borders & Spacing': true,
     'foundation::Global Typography': true,
-    'foundation::Icons & Buttons': true,
-    'foundation::Overlays, Feedback & Motion': true,
+    'foundation::Icons & Glyphs': true,
+    'foundation::Controls & Disclosure': true,
+    'foundation::Motion & Theme Switch': true,
+    'foundation::Overlays & Feedback': true,
     'workspace_views::Dashboard': true,
     'workspace_views::Knowledge Graph': true,
-    'workspace_views::Automation, Agents & Integrations': true,
-    'zenko_browser::Window & Chrome': true,
+    'workspace_views::Automation & Agents': true,
+    'workspace_views::Settings Cards': true,
+    'zenko_browser::Window & Overlays': true,
   })
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -517,6 +583,7 @@ export function AppearanceStudio({
 
     for (const cat of studioSchema) {
       for (const sub of cat.sub_components) {
+        if (!isSubVisibleForUi(sub, ui)) continue
         const subBread = `${cat.label}${sub.group ? ` / ${sub.group}` : ''}`
         const subHay = `${cat.label} ${sub.group || ''} ${sub.label} ${sub.description}`.toLowerCase()
         let bestControl: { label: string; path: string; score: number } | null = null
@@ -563,7 +630,7 @@ export function AppearanceStudio({
     }
 
     return hits.sort((a, b) => b.score - a.score).slice(0, 18)
-  }, [searchQuery, studioSchema, presets, chatUiPresets])
+  }, [searchQuery, studioSchema, presets, chatUiPresets, ui])
 
   const activeMode: 'dark' | 'light' = ui.mode === 'light' ? 'light' : 'dark'
   const themeTransition = ui.motion.theme_transition || 'circle-blur'
@@ -572,11 +639,12 @@ export function AppearanceStudio({
     const pages: NavNode[] = [{ kind: 'global_theme' }]
     for (const cat of studioSchema) {
       for (const sub of cat.sub_components) {
+        if (!isSubVisibleForUi(sub, ui)) continue
         pages.push({ kind: 'component', categoryId: cat.id, subId: sub.id })
       }
     }
     return pages
-  }, [studioSchema])
+  }, [studioSchema, ui])
 
   const currentIdx = flatPages.findIndex((p) => {
     if (p.kind !== selected.kind) return false
@@ -613,7 +681,8 @@ export function AppearanceStudio({
       : null
   const activeSub =
     selected.kind === 'component' && activeCategory
-      ? activeCategory.sub_components.find((s) => s.id === selected.subId) ||
+      ? activeCategory.sub_components.find((s) => s.id === selected.subId && isSubVisibleForUi(s, ui)) ||
+        activeCategory.sub_components.find((s) => isSubVisibleForUi(s, ui)) ||
         activeCategory.sub_components[0]
       : null
 
@@ -656,7 +725,7 @@ export function AppearanceStudio({
           draft.icons.overrides = {}
           continue
         }
-        const defVal = getByPath(DEFAULT_UI_BASELINE, ctrl.path)
+        const defVal = getDefaultControlValue(ctrl.path)
         if (defVal !== undefined) {
           setByPath(draft, ctrl.path, structuredClone(defVal))
         }
@@ -751,6 +820,18 @@ export function AppearanceStudio({
   const applyCardOption = (ctrlPath: string, optValue: string, shouldReplay = false) => {
     onPatchUi((draft) => {
       setByPath(draft, ctrlPath, optValue)
+      if (ctrlPath === 'components.chat_page.agent_flow_pillar') {
+        const pillar = optValue as AgentFlowPillar
+        const allowed = PILLAR_FLOW_MODES[pillar] || PILLAR_FLOW_MODES.chain
+        const curFlow = draft.components.chat_page.execution_flow_mode || 'interleaved_chain'
+        if (!allowed.includes(curFlow)) {
+          draft.components.chat_page.execution_flow_mode =
+            PILLAR_DEFAULT_MODE[pillar] || 'interleaved_chain'
+        }
+      }
+      if (ctrlPath === 'components.chat_page.execution_flow_mode') {
+        draft.components.chat_page.agent_flow_pillar = derivePillarFromFlowMode(optValue)
+      }
       if (ctrlPath === 'typography.ui_font') draft.typography.custom_ui_font = ''
       if (ctrlPath === 'typography.mono_font') draft.typography.custom_mono_font = ''
       if (ctrlPath === 'components.dashboard.recap_style' && draft.components.dashboard) {
@@ -776,7 +857,7 @@ export function AppearanceStudio({
 
   /** Renders a calm, flat Linear/Apple-Settings style row inside the Customize inspector. */
   const renderCustomizeRow = (ctrl: StudioControl) => {
-    const currentVal = getByPath(ui, ctrl.path)
+    const currentVal = getEffectiveControlValue(ui, ctrl.path)
     const isHighlighted = highlightedPath === ctrl.path
 
     if (ctrl.kind === 'toggle') {
@@ -819,7 +900,8 @@ export function AppearanceStudio({
     }
 
     if (ctrl.kind === 'cards') {
-      const useDropdown = ctrl.options.length > 6
+      const options = filterControlOptionsForUi(ctrl, ui)
+      const useDropdown = options.length > 6
       return (
         <div
           key={ctrl.path}
@@ -841,13 +923,13 @@ export function AppearanceStudio({
               <ZenkoSelect
                 ariaLabel={ctrl.label}
                 value={String(currentVal ?? '')}
-                options={ctrl.options.map((o) => ({ value: o.value, label: o.label }))}
+                options={options.map((o) => ({ value: o.value, label: o.label }))}
                 onChange={(val) => applyCardOption(ctrl.path, val)}
               />
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-1 sm:justify-end">
-              {ctrl.options.map((opt) => {
+              {options.map((opt) => {
                 const active = String(currentVal) === opt.value
                 return (
                   <button
@@ -1018,9 +1100,10 @@ export function AppearanceStudio({
     )
   }
 
-  /** Renders a category's hierarchical tree in the quiet left navigation rail. */
+  /** Renders a category's hierarchical tree in the quiet left navigation rail (pillar-aware). */
   const renderCategoryTree = (cat: StudioCategory) => {
-    const entries = buildCategoryHierarchy(cat.sub_components)
+    const visibleSubs = cat.sub_components.filter((sub) => isSubVisibleForUi(sub, ui))
+    const entries = buildCategoryHierarchy(visibleSubs)
     return (
       <div className="flex flex-col gap-0.5 border-l border-[var(--border)]/65 pl-2.5">
         {entries.map((entry) => {
@@ -1110,11 +1193,15 @@ export function AppearanceStudio({
   }
 
   // Active option hint beneath the primary Style selector pills
+  const primaryStyleOptions = useMemo(
+    () => (primaryStyleControl ? filterControlOptionsForUi(primaryStyleControl, ui) : []),
+    [primaryStyleControl, ui],
+  )
   const activeStyleHint = useMemo(() => {
     if (!primaryStyleControl) return ''
-    const cur = String(getByPath(ui, primaryStyleControl.path) ?? '')
-    return primaryStyleControl.options.find((o) => o.value === cur)?.hint || ''
-  }, [primaryStyleControl, ui])
+    const cur = String(getEffectiveControlValue(ui, primaryStyleControl.path) ?? '')
+    return primaryStyleOptions.find((o) => o.value === cur)?.hint || ''
+  }, [primaryStyleControl, primaryStyleOptions, ui])
 
   const activePresetHint = useMemo(() => {
     const active = chatUiPresets.find(
@@ -1372,13 +1459,13 @@ export function AppearanceStudio({
                   {primaryStyleControl.label}
                 </span>
                 <span className="font-mono text-[10.5px] text-[var(--muted)]/60">
-                  {primaryStyleControl.options.length} styles
+                  {primaryStyleOptions.length} styles
                 </span>
               </div>
               <div className="flex flex-wrap gap-2">
-                {primaryStyleControl.options.map((opt) => {
+                {primaryStyleOptions.map((opt) => {
                   const isActive =
-                    String(getByPath(ui, primaryStyleControl.path)) === opt.value
+                    String(getEffectiveControlValue(ui, primaryStyleControl.path)) === opt.value
                   return (
                     <button
                       key={opt.value}

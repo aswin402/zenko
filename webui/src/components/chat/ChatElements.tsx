@@ -32,6 +32,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { resolveArtifactDisplayStyle, resolveComponentChrome } from '@/lib/chrome'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import {
   classifySmartTool,
@@ -226,12 +227,16 @@ export function LoadingStatusBar({
   label,
   elapsedLabel,
   active = true,
+  chromeClass,
+  loaderChromeClass,
 }: {
   loadingStyle?: LoadingStyle
   loaderVariant?: LoaderVariant
   label: string
   elapsedLabel?: string
   active?: boolean
+  chromeClass?: string
+  loaderChromeClass?: string
 }) {
   const [tick, setTick] = useState(0)
   const genVariant = GENERATION_VARIANT_MAP[loadingStyle]
@@ -242,32 +247,39 @@ export function LoadingStatusBar({
     return () => window.clearInterval(id)
   }, [active, genVariant])
 
+  const wrap = (node: ReactNode) =>
+    chromeClass ? (
+      <span className={cn('inline-flex items-center', chromeClass)}>{node}</span>
+    ) : (
+      node
+    )
+
   if (loadingStyle === 'chatcn_thinking_indicator') {
-    return (
+    return wrap(
       <ChatCnThinkingIndicator
         label={label}
         elapsedLabel={elapsedLabel}
         active={active}
-      />
+      />,
     )
   }
 
   if (loadingStyle === 'uistacks_thinking_state') {
-    return (
+    return wrap(
       <UiStacksThinkingState
         label={label}
         elapsedLabel={elapsedLabel}
         active={active}
-      />
+      />,
     )
   }
 
   if (loadingStyle === 'uistacks_typing_indicator') {
-    return (
+    return wrap(
       <UiStacksTypingIndicator
         label={label}
         elapsedLabel={elapsedLabel}
-      />
+      />,
     )
   }
 
@@ -280,38 +292,38 @@ export function LoadingStatusBar({
         : lower.includes('tool') || lower.includes('run') || lower.includes('search')
           ? 1
           : 0
-    return (
+    return wrap(
       <UiStacksGenerationProgress
         title={label}
         status={active ? 'generating' : 'done'}
         stage={stageIdx}
         progress={active ? Math.min(0.92, 0.25 + stageIdx * 0.22) : 1}
         elapsedLabel={elapsedLabel}
-      />
+      />,
     )
   }
 
   if (loadingStyle === 'beui_pro_thinking') {
-    return (
+    return wrap(
       <BeuiProThinkingLoader
         label={label}
         elapsedLabel={elapsedLabel}
         active={active}
-      />
+      />,
     )
   }
 
   if (loadingStyle === 'transitions_thinking') {
-    return (
+    return wrap(
       <TransitionsThinkingStates
         label={label}
         elapsedLabel={elapsedLabel}
-      />
+      />,
     )
   }
 
   if (loadingStyle === 'transitions_matrix') {
-    return (
+    return wrap(
       <div className="inline-flex items-center gap-2.5">
         <TransitionsMatrixLoader variant="scan" rounded />
         <ThinkingShimmer>{label}</ThinkingShimmer>
@@ -320,22 +332,22 @@ export function LoadingStatusBar({
             {elapsedLabel}
           </span>
         )}
-      </div>
+      </div>,
     )
   }
 
   if (loadingStyle === 'kokonut_loading') {
-    return (
+    return wrap(
       <KokonutAILoading
         label={label}
         elapsedLabel={elapsedLabel}
         active={active}
-      />
+      />,
     )
   }
 
   if (loadingStyle === 'easeui_pixel_loader') {
-    return (
+    return wrap(
       <div className="inline-flex items-center gap-2.5">
         <EasePixelLoader label={label} showElapsed={false} className="text-[13px]" />
         {elapsedLabel && (
@@ -343,13 +355,13 @@ export function LoadingStatusBar({
             {elapsedLabel}
           </span>
         )}
-      </div>
+      </div>,
     )
   }
 
   if (loadingStyle === 'rareui_ai_status') {
     const elapsedSecs = parseElapsedSeconds(elapsedLabel)
-    return (
+    return wrap(
       <RareAiStatus
         state={resolveRareAiStatusState(label, active)}
         label={label}
@@ -357,16 +369,16 @@ export function LoadingStatusBar({
         timer={elapsedSecs !== undefined}
         shimmer={active}
         className="text-[13px]"
-      />
+      />,
     )
   }
 
   if (loadingStyle === 'aui_thinking_indicator') {
-    return <ThinkingIndicator label={label} elapsed={elapsedLabel} className="text-[13px]" />
+    return wrap(<ThinkingIndicator label={label} elapsed={elapsedLabel} className="text-[13px]" />)
   }
 
   if (genVariant) {
-    return (
+    return wrap(
       <div className="inline-flex items-center gap-2.5">
         <GenerationLoader inline label={label} tick={tick} variant={genVariant} />
         {elapsedLabel && (
@@ -374,25 +386,27 @@ export function LoadingStatusBar({
             {elapsedLabel}
           </span>
         )}
-      </div>
+      </div>,
     )
   }
 
-  return (
+  return wrap(
     <div className="inline-flex items-center gap-2.5">
-      <Loader
-        variant={loaderVariant}
-        size={16}
-        className="shrink-0 text-[var(--accent)]"
-        label={label}
-      />
+      <span className={cn('inline-flex shrink-0 items-center justify-center', loaderChromeClass)}>
+        <Loader
+          variant={loaderVariant}
+          size={16}
+          className="shrink-0 text-[var(--accent)]"
+          label={label}
+        />
+      </span>
       <ThinkingShimmer>{label}</ThinkingShimmer>
       {elapsedLabel && (
         <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/80">
           {elapsedLabel}
         </span>
       )}
-    </div>
+    </div>,
   )
 }
 
@@ -1265,19 +1279,38 @@ export function SkillAndMemoryBadges({
   skills,
   badges,
   inline = false,
+  kindFilter = 'all',
+  chromeClass,
   onToggleSteps,
 }: {
-  style?: SkillBadgeStyle
+  style?: SkillBadgeStyle | 'compact_pills' | 'minimal_text' | 'inherit'
   chips: readonly MemoryChip[]
   skills: readonly string[]
   badges?: readonly ZenkoVaultBadge[]
   inline?: boolean
+  kindFilter?: 'all' | 'skills' | 'memory'
+  chromeClass?: string
   onToggleSteps?: () => void
 }) {
   if (style === 'hidden') return null
 
-  const resolved = resolveBadgesList(badges, skills, chips)
+  const allResolved = resolveBadgesList(badges, skills, chips)
+  const resolved =
+    kindFilter === 'skills'
+      ? allResolved.filter((b) => b.kind === 'skill')
+      : kindFilter === 'memory'
+        ? allResolved.filter((b) => b.kind !== 'skill')
+        : allResolved
   if (resolved.length === 0) return null
+
+  const normalizedStyle: SkillBadgeStyle =
+    style === 'compact_pills'
+      ? 'compact_chip'
+      : style === 'minimal_text'
+        ? 'minimal_outline'
+        : style === 'inherit'
+          ? 'aui_memory_chips'
+          : style
 
   const visible = resolved.slice(0, MAX_VISIBLE_VAULT_BADGES)
   const hiddenBadges = resolved.slice(MAX_VISIBLE_VAULT_BADGES)
@@ -1287,9 +1320,33 @@ export function SkillAndMemoryBadges({
       ? hiddenBadges.map((b) => `${b.prefix}: ${b.label}`).join(' · ')
       : ''
 
-  if (style === 'chatcn_memory_chip') {
+  if (style === 'minimal_text') {
     return (
-      <div className={cn(inline ? 'inline-flex flex-wrap items-center' : 'mb-2')}>
+      <div
+        className={cn(
+          inline ? 'inline-flex flex-wrap items-center gap-2' : 'mb-2 flex flex-wrap items-center gap-2',
+          chromeClass,
+        )}
+      >
+        {visible.map((badge) => (
+          <ZenkoTooltip key={badge.id} label={formatBadgeTooltip(badge)} side="top">
+            <button
+              type="button"
+              onClick={onToggleSteps}
+              className="inline-flex cursor-pointer items-center gap-1 font-mono text-[10.5px] text-[var(--muted)] hover:text-[var(--fg)]"
+            >
+              <span className="opacity-70">{badge.prefix}:</span>
+              <span className="max-w-[150px] truncate text-[var(--fg)]/85">{badge.label}</span>
+            </button>
+          </ZenkoTooltip>
+        ))}
+      </div>
+    )
+  }
+
+  if (normalizedStyle === 'chatcn_memory_chip') {
+    return (
+      <div className={cn(inline ? 'inline-flex flex-wrap items-center' : 'mb-2', chromeClass)}>
         <ChatCnMemoryChip
           compact={inline}
           entries={resolved.map((b) => ({
@@ -1304,7 +1361,7 @@ export function SkillAndMemoryBadges({
     )
   }
 
-  if (style === 'aui_memory_chips') {
+  if (normalizedStyle === 'aui_memory_chips') {
     const visibleChips: MemoryChip[] = visible.map((b, idx) => {
       const base = chips[idx]
       const cue = formatBadgeActionCue(b)
@@ -1317,12 +1374,12 @@ export function SkillAndMemoryBadges({
     })
     return (
       <div
-        className={cn(inline ? 'inline-flex flex-wrap items-center gap-1.5' : 'mb-2')}
+        className={cn(inline ? 'inline-flex flex-wrap items-center gap-1.5' : 'mb-2', chromeClass)}
         onClick={onToggleSteps}
       >
         <MemoryChips
           compact
-          label={inline ? 'zenko' : buildVaultChipsHeading(resolved)}
+          label={inline ? (kindFilter === 'skills' ? 'skills' : 'zenko') : buildVaultChipsHeading(resolved)}
           chips={visibleChips}
           className={cn(onToggleSteps && 'cursor-pointer')}
         />
@@ -1341,7 +1398,7 @@ export function SkillAndMemoryBadges({
     ? 'inline-flex flex-wrap items-center gap-1.5'
     : 'mb-2 flex flex-wrap items-center gap-1.5'
 
-  if (style === 'segmented_tag') {
+  if (normalizedStyle === 'segmented_tag') {
     return (
       <div className={containerClass}>
         {visible.map((badge) => {
@@ -1358,6 +1415,7 @@ export function SkillAndMemoryBadges({
                 className={cn(
                   'inline-flex w-fit cursor-pointer items-center overflow-hidden rounded-md border bg-[var(--surface)]/80 font-mono text-[10.5px] transition-colors hover:border-[var(--accent)]/55',
                   isUpdated ? 'border-[var(--accent)]/45' : 'border-[var(--border)]',
+                  chromeClass,
                 )}
               >
                 <span
@@ -1399,7 +1457,7 @@ export function SkillAndMemoryBadges({
     )
   }
 
-  const pillClass = SKILL_PILL_CLASS[style] || SKILL_PILL_CLASS.pill_glow
+  const pillClass = SKILL_PILL_CLASS[normalizedStyle] || SKILL_PILL_CLASS.pill_glow
 
   return (
     <div className={containerClass}>
@@ -1409,7 +1467,7 @@ export function SkillAndMemoryBadges({
         const cue = formatBadgeActionCue(badge)
         const isUpdated = badge.change !== 'existing'
         const iconColor =
-          style === 'accent_solid'
+          normalizedStyle === 'accent_solid'
             ? 'var(--primary-fg)'
             : isUpdated
               ? 'var(--accent)'
@@ -1423,8 +1481,9 @@ export function SkillAndMemoryBadges({
               className={cn(
                 pillClass,
                 isUpdated &&
-                  style !== 'accent_solid' &&
+                  normalizedStyle !== 'accent_solid' &&
                   'border-[var(--accent)]/45 bg-[color-mix(in_srgb,var(--accent)_11%,var(--surface))] text-[var(--fg)]',
+                chromeClass,
               )}
             >
               <Icon size={11.5} style={{ color: iconColor }} />
@@ -1466,14 +1525,23 @@ export function SkillAndMemoryBadges({
 export function CitationsDisplay({
   citations,
   style = 'beui_citations',
+  chromeClass,
 }: {
   citations: CitationItem[]
   style?: CitationsStyle
+  chromeClass?: string
 }) {
   if (citations.length === 0) return null
 
+  const wrap = (node: ReactNode) =>
+    chromeClass ? (
+      <div className={cn('inline-flex max-w-full', chromeClass)}>{node}</div>
+    ) : (
+      node
+    )
+
   if (style === 'chatcn_source_document') {
-    return (
+    return wrap(
       <ChatCnSourceDocument
         sources={citations.map((c) => ({
           id: c.id,
@@ -1482,12 +1550,12 @@ export function CitationsDisplay({
           domain: typeof c.domain === 'string' ? c.domain : undefined,
           excerpt: typeof (c as { excerpt?: unknown }).excerpt === 'string' ? (c as { excerpt?: string }).excerpt : undefined,
         }))}
-      />
+      />,
     )
   }
 
   if (style === 'uistacks_citation_row') {
-    return (
+    return wrap(
       <UiStacksCitationRow
         sources={citations.map((c) => {
           const domainStr = typeof c.domain === 'string' ? c.domain : ''
@@ -1499,12 +1567,12 @@ export function CitationsDisplay({
             href: safeHref(c.url),
           }
         })}
-      />
+      />,
     )
   }
 
   if (style === 'kokonut_citations') {
-    return (
+    return wrap(
       <KokonutAICitations
         sources={citations.map((c) => {
           const domainStr = typeof c.domain === 'string' ? c.domain : undefined
@@ -1516,13 +1584,13 @@ export function CitationsDisplay({
             site: domainStr,
           }
         })}
-      />
+      />,
     )
   }
 
   if (style === 'minimal_pills') {
     return (
-      <div className="inline-flex flex-wrap items-center gap-1.5">
+      <div className={cn('inline-flex flex-wrap items-center gap-1.5', chromeClass)}>
         {citations.map((c) => (
           <a
             key={c.id}
@@ -1539,13 +1607,15 @@ export function CitationsDisplay({
     )
   }
 
-  return <Citations citations={citations} className="w-auto" />
+  return wrap(<Citations citations={citations} className="w-auto" />)
 }
 
 /** 5b. Assistant Message Actions Bar (Copy + Retry + inline Citations + tok · cached) */
 export function AssistantMessageFooter({
   style = 'aui_message_actions',
   citationsStyle = 'beui_citations',
+  chromeClass,
+  citationsChromeClass,
   text,
   citations,
   extraActions,
@@ -1555,6 +1625,8 @@ export function AssistantMessageFooter({
 }: {
   style?: MessageActionsStyle
   citationsStyle?: CitationsStyle
+  chromeClass?: string
+  citationsChromeClass?: string
   text: string
   citations: CitationItem[]
   extraActions?: ReactNode
@@ -1580,7 +1652,12 @@ export function AssistantMessageFooter({
 
   if (style === 'minimal') {
     return (
-      <div className="mt-2.5 flex flex-wrap items-center gap-3 text-[11.5px] text-[var(--muted)]/80">
+      <div
+        className={cn(
+          'mt-2.5 flex flex-wrap items-center gap-3 text-[11.5px] text-[var(--muted)]/80',
+          chromeClass,
+        )}
+      >
         <button
           type="button"
           onClick={handleCopy}
@@ -1600,14 +1677,18 @@ export function AssistantMessageFooter({
           </button>
         )}
         {extraActions}
-        <CitationsDisplay citations={citations} style={citationsStyle} />
+        <CitationsDisplay
+          citations={citations}
+          style={citationsStyle}
+          chromeClass={citationsChromeClass}
+        />
         {tokenMeta}
       </div>
     )
   }
 
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-2.5">
+    <div className={cn('mt-2 flex flex-wrap items-center gap-2.5', chromeClass)}>
       <MessageActions
         copied={copied}
         regenerating={regenerating}
@@ -1616,7 +1697,11 @@ export function AssistantMessageFooter({
         onMore={onToggleSteps}
       />
       {extraActions}
-      <CitationsDisplay citations={citations} style={citationsStyle} />
+      <CitationsDisplay
+        citations={citations}
+        style={citationsStyle}
+        chromeClass={citationsChromeClass}
+      />
       {tokenMeta}
     </div>
   )
@@ -1833,49 +1918,104 @@ const GENUI_FENCE_TYPE_MAP: Readonly<Record<string, string>> = {
   'document-viewer': 'document',
 }
 
+const GENUI_ARTIFACT_KEY_MAP: Readonly<Record<string, 'commit' | 'tests' | 'package' | 'schema' | 'deploy' | 'genui'>> = {
+  commit: 'commit',
+  'commit-card': 'commit',
+  'test-results': 'tests',
+  test_results: 'tests',
+  'package-info': 'package',
+  package: 'package',
+  'schema-display': 'schema',
+  schema: 'schema',
+  'deploy-status': 'deploy',
+  deploy: 'deploy',
+  'document-viewer': 'genui',
+  document: 'genui',
+  'chatcn-genui': 'genui',
+  genui: 'genui',
+}
+
 export function MarkdownCodeBlock({
   children,
   className,
   style = 'aui_code_runner',
   richBlocksStyle = 'chatcn_rich',
+  chatSlot,
 }: {
   children: ReactNode
   className?: string
   style?: CodeBlockStyle
   richBlocksStyle?: NonNullable<ComponentSlots['chat_page']['rich_blocks_style']>
+  chatSlot?: ComponentSlots['chat_page']
 }) {
   const [copied, setCopied] = useState(false)
   const raw = String(children).endsWith('\n') ? String(children).slice(0, -1) : String(children)
   const lang = className?.startsWith('language-') ? className.slice('language-'.length) : 'code'
   const langLower = lang.toLowerCase()
 
-  if (richBlocksStyle !== 'raw_code') {
-    if (langLower === 'math' || langLower === 'latex' || langLower === 'tex') {
-      return <ChatCnMath expression={raw} />
-    }
-    if (langLower === 'mermaid') {
-      return <ChatCnMermaid code={raw} />
-    }
-    if (langLower === 'ansi' || langLower === 'terminal' || langLower === 'console') {
-      return <ChatCnTerminal output={raw} />
-    }
-    if (langLower in GENUI_FENCE_TYPE_MAP) {
-      try {
-        const parsed = JSON.parse(raw)
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          const inferred = GENUI_FENCE_TYPE_MAP[langLower]
-          const spec = inferred && !parsed.type ? { type: inferred, ...parsed } : parsed
-          return <ChatCnGenUi spec={spec} />
-        }
-      } catch {
-        // Fallback to standard code block while streaming incomplete JSON
+  const effectiveSlot: ComponentSlots['chat_page'] | undefined = chatSlot
+    ? chatSlot
+    : ({ rich_blocks_style: richBlocksStyle } as ComponentSlots['chat_page'])
+
+  const wrapArtifact = (artifactKey: string, mode: string, node: ReactNode) => {
+    const chrome = resolveComponentChrome(effectiveSlot, `artifact_${artifactKey}`, {
+      padIfStyled: mode === 'compact' ? 'p-1.5' : 'p-2',
+      radiusClass: 'rounded-[var(--radius)]',
+    })
+    return (
+      <div
+        className={cn(
+          'my-3 min-w-0',
+          mode === 'compact' && 'scale-[0.98] origin-top-left opacity-95',
+          chrome,
+        )}
+      >
+        {node}
+      </div>
+    )
+  }
+
+  if (langLower === 'math' || langLower === 'latex' || langLower === 'tex') {
+    const mode = resolveArtifactDisplayStyle(effectiveSlot, 'math')
+    if (mode === 'hidden') return null
+    if (mode !== 'raw') return wrapArtifact('math', mode, <ChatCnMath expression={raw} />)
+  }
+  if (langLower === 'mermaid') {
+    const mode = resolveArtifactDisplayStyle(effectiveSlot, 'mermaid')
+    if (mode === 'hidden') return null
+    if (mode !== 'raw') return wrapArtifact('mermaid', mode, <ChatCnMermaid code={raw} />)
+  }
+  if (langLower === 'ansi' || langLower === 'terminal' || langLower === 'console') {
+    const mode = resolveArtifactDisplayStyle(effectiveSlot, 'ansi')
+    if (mode === 'hidden') return null
+    if (mode !== 'raw') return wrapArtifact('ansi', mode, <ChatCnTerminal output={raw} />)
+  }
+  if (langLower in GENUI_FENCE_TYPE_MAP) {
+    try {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const inferred = GENUI_FENCE_TYPE_MAP[langLower]
+        const spec = inferred && !parsed.type ? { type: inferred, ...parsed } : parsed
+        const artifactKey =
+          GENUI_ARTIFACT_KEY_MAP[String(spec.type || '').toLowerCase()] ||
+          GENUI_ARTIFACT_KEY_MAP[langLower] ||
+          'genui'
+        const mode = resolveArtifactDisplayStyle(effectiveSlot, artifactKey)
+        if (mode === 'hidden') return null
+        if (mode !== 'raw') return wrapArtifact(artifactKey, mode, <ChatCnGenUi spec={spec} />)
       }
+    } catch {
+      // Fallback to standard code block while streaming incomplete JSON
     }
-    if (richBlocksStyle === 'chatcn_rich' && langLower === 'json' && raw.length <= 8000) {
+  }
+  if (langLower === 'json' && raw.length <= 8000) {
+    const mode = resolveArtifactDisplayStyle(effectiveSlot, 'json')
+    if (mode === 'hidden') return null
+    if (mode !== 'raw') {
       try {
         const parsed = JSON.parse(raw)
         if (parsed && typeof parsed === 'object') {
-          return <ChatCnJsonViewer data={parsed} title="JSON" />
+          return wrapArtifact('json', mode, <ChatCnJsonViewer data={parsed} title="JSON" />)
         }
       } catch {
         // Fallback to code block for partial JSON while streaming
@@ -1883,24 +2023,31 @@ export function MarkdownCodeBlock({
     }
   }
 
+  const codeChrome = resolveComponentChrome(effectiveSlot, 'code_blocks', {
+    padIfStyled: 'p-1.5',
+    radiusClass: 'rounded-[var(--radius)]',
+  })
+  const wrapCode = (node: ReactNode) =>
+    codeChrome ? <div className={cn('my-3 min-w-0', codeChrome)}>{node}</div> : node
+
   if (style === 'chatcn_code_block') {
-    return <ChatCnCodeBlock code={raw} language={lang === 'code' ? 'text' : lang} />
+    return wrapCode(<ChatCnCodeBlock code={raw} language={lang === 'code' ? 'text' : lang} />)
   }
 
   if (style === 'chatcn_snippet') {
     const firstLine = raw.split('\n').find((l) => l.trim().length > 0) || raw
-    return (
+    return wrapCode(
       <ChatCnSnippet
         command={firstLine}
         label={lang === 'bash' || lang === 'sh' || lang === 'shell' ? undefined : lang}
-      />
+      />,
     )
   }
 
   if (style === 'aimran_copy_cmd') {
     const firstLine = raw.split('\n').find((l) => l.trim().length > 0) || raw
     const isMultiLine = raw.includes('\n')
-    return (
+    return wrapCode(
       <div className="my-3 flex flex-col gap-2">
         <AimranCopyCommand
           command={isMultiLine ? firstLine : raw}
@@ -1914,24 +2061,24 @@ export function MarkdownCodeBlock({
             <code>{raw}</code>
           </pre>
         )}
-      </div>
+      </div>,
     )
   }
 
   if (style === 'kobra_code') {
-    return <KobraCodeBlock code={raw} language={lang === 'code' ? 'text' : lang} />
+    return wrapCode(<KobraCodeBlock code={raw} language={lang === 'code' ? 'text' : lang} />)
   }
 
   if (style === 'easeui_code') {
-    return (
+    return wrapCode(
       <div className="my-3">
         <EaseCodeBlock code={raw} label={lang} />
-      </div>
+      </div>,
     )
   }
 
   if (style === 'rareui_code') {
-    return (
+    return wrapCode(
       <div className="my-3">
         <RareCodeBlock
           code={raw}
@@ -1939,15 +2086,15 @@ export function MarkdownCodeBlock({
           accent={readThemeAccentHex()}
           showLineNumbers
         />
-      </div>
+      </div>,
     )
   }
 
   if (style === 'aui_code_runner') {
-    return (
+    return wrapCode(
       <div className="my-3">
         <CodeRunner language={lang} code={raw} state="idle" output={[]} />
-      </div>
+      </div>,
     )
   }
 
@@ -1993,38 +2140,44 @@ export function MarkdownCodeBlock({
 export function MarkdownDataTable({
   children,
   tableStyle,
+  chromeClass,
 }: {
   children?: ReactNode
   tableStyle?: UiCustomization['surface']['table_style']
+  chromeClass?: string
 }) {
   const extracted = useMemo(() => extractMarkdownTableData(children), [children])
   if (!extracted) {
     return (
-      <div className="my-3 overflow-x-auto">
+      <div className={cn('my-3 overflow-x-auto', chromeClass)}>
         <table className="w-full border-collapse text-[13px]">{children}</table>
       </div>
     )
   }
   if (tableStyle === 'chatcn_table') {
     return (
-      <ChatCnTable
-        headers={extracted.columns.map((c) => c.label)}
-        rows={extracted.rows.map((r) => extracted.columns.map((c) => String(r[c.key] ?? '')))}
-      />
+      <div className={cn('my-3 min-w-0', chromeClass)}>
+        <ChatCnTable
+          headers={extracted.columns.map((c) => c.label)}
+          rows={extracted.rows.map((r) => extracted.columns.map((c) => String(r[c.key] ?? '')))}
+        />
+      </div>
     )
   }
 
   if (tableStyle === 'uistacks_streaming_table') {
     return (
-      <UiStacksStreamingTable
-        columns={extracted.columns.map((c) => c.label)}
-        rows={extracted.rows.map((r) => extracted.columns.map((c) => String(r[c.key] ?? '')))}
-      />
+      <div className={cn('my-3 min-w-0', chromeClass)}>
+        <UiStacksStreamingTable
+          columns={extracted.columns.map((c) => c.label)}
+          rows={extracted.rows.map((r) => extracted.columns.map((c) => String(r[c.key] ?? '')))}
+        />
+      </div>
     )
   }
 
   return (
-    <div className="my-3.5">
+    <div className={cn('my-3.5 min-w-0', chromeClass)}>
       <DataTable
         columns={extracted.columns}
         rows={extracted.rows}

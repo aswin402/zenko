@@ -559,6 +559,26 @@ export interface ColorTokens {
   warning: string
 }
 
+export interface SurfaceChromeOverride {
+  border?: string
+  bg?: string
+}
+
+export type AgentFlowPillar = 'chain' | 'parallel_cards' | 'unified_thinking'
+export type TimestampFormat = 'time_12h' | 'time_24h' | 'relative'
+export type ArtifactDisplayStyle = 'rich' | 'compact' | 'raw' | 'hidden'
+export type ArtifactKindKey =
+  | 'math'
+  | 'mermaid'
+  | 'json'
+  | 'ansi'
+  | 'commit'
+  | 'tests'
+  | 'package'
+  | 'schema'
+  | 'deploy'
+  | 'genui'
+
 export interface ComponentSlots {
   composer: {
     shell_variant:
@@ -569,7 +589,7 @@ export interface ComponentSlots {
       | 'motion_brew_prompt'
       | 'beui_pro_input'
     shell_border_style?: 'inherit' | 'hairline' | 'crisp' | 'accent_focus' | 'dashed' | 'none'
-    shell_bg_style?: 'inherit' | 'card' | 'surface' | 'glass' | 'transparent'
+    shell_bg_style?: 'inherit' | 'card' | 'surface' | 'glass' | 'canvas' | 'transparent'
     shell_radius_style?: 'inherit' | 'sharp' | 'rounded' | 'soft' | 'pill'
     model_picker_style:
       | 'drilldown'
@@ -672,6 +692,7 @@ export interface ComponentSlots {
     dock_border_style?: 'inherit' | 'hairline' | 'crisp' | 'none'
     dock_bg_style?: 'inherit' | 'surface' | 'card' | 'glass' | 'transparent'
     active_indicator: 'vermilion_pill' | 'solid_accent' | 'side_bar' | 'dot_indicator'
+    show_mode_toggle?: boolean
     show_search_button?: boolean
     show_streaming_toggle?: boolean
     show_zmode_control?: boolean
@@ -679,6 +700,7 @@ export interface ComponentSlots {
   }
   chat_page: {
     chat_style_preset?: string
+    agent_flow_pillar?: AgentFlowPillar
     background:
       | 'clean'
       | 'dot_grid'
@@ -695,11 +717,24 @@ export interface ComponentSlots {
     chat_header_style?: 'auto_minimal' | 'floating_pill' | 'always_bar' | 'hidden'
     chat_header_border?: 'hairline' | 'subtle' | 'none'
     chat_header_bg?: 'transparent' | 'surface_blur' | 'surface_solid'
+    mode_indicator_style?: 'subtle_tint' | 'top_hairline' | 'corner_watermark' | 'none'
+    mode_float_menu_style?: 'floating_pill' | 'glass_bar' | 'minimal_chip' | 'compact_badge'
+    mode_float_menu_position?:
+      | 'top_center'
+      | 'bottom_above_composer'
+      | 'top_right'
+      | 'bottom_right'
     turn_spacing?: 'compact' | 'balanced' | 'airy'
     prose_density?: 'compact' | 'comfortable' | 'editorial'
     show_user_label?: boolean
-    assistant_surface_border?: 'inherit' | 'hairline' | 'accent_left' | 'dashed' | 'none'
-    assistant_surface_bg?: 'inherit' | 'transparent' | 'surface_tint' | 'card_solid' | 'glass'
+    assistant_surface_border?: 'inherit' | 'hairline' | 'accent_left' | 'top_rule' | 'dashed' | 'none'
+    assistant_surface_bg?:
+      | 'inherit'
+      | 'transparent'
+      | 'surface_tint'
+      | 'card_solid'
+      | 'canvas_match'
+      | 'glass'
     assistant_surface_radius?: 'inherit' | 'sharp' | 'rounded' | 'soft'
     user_bubble:
       | 'soft_card'
@@ -711,8 +746,21 @@ export interface ComponentSlots {
       | 'background_only'
       | 'borderless_minimal'
       | 'pill'
-    user_bubble_border?: 'inherit' | 'hairline' | 'crisp' | 'accent_left' | 'none'
-    user_bubble_bg?: 'inherit' | 'card' | 'surface' | 'accent_tint' | 'transparent'
+    user_bubble_border?:
+      | 'inherit'
+      | 'hairline'
+      | 'crisp'
+      | 'accent_edge'
+      | 'accent_left'
+      | 'dashed'
+      | 'none'
+    user_bubble_bg?:
+      | 'inherit'
+      | 'card'
+      | 'surface'
+      | 'accent_tint'
+      | 'accent_solid'
+      | 'transparent'
     model_badge_style?:
       | 'bordered_chip'
       | 'border_only'
@@ -875,6 +923,15 @@ export interface ComponentSlots {
       | 'compact_chip'
       | 'hidden'
     skill_badge_placement?: 'header_inline' | 'below_header' | 'steps_row'
+    memory_badge_style?:
+      | 'inherit'
+      | 'aui_memory_chips'
+      | 'chatcn_memory_chip'
+      | 'compact_pills'
+      | 'minimal_text'
+      | 'hidden'
+    memory_badge_placement?: 'inherit' | 'header_inline' | 'below_header' | 'steps_row'
+    timestamp_format?: TimestampFormat
     task_list_style?:
       | 'aui_todo_list'
       | 'chatcn_plan'
@@ -899,6 +956,7 @@ export interface ComponentSlots {
       | 'compact_list'
     execution_flow_mode?:
       | 'interleaved_chain'
+      | 'unified_thinking'
       | 'split_two_cards'
       | 'live_summary_bar'
       | 'chatcn_trace_group'
@@ -922,20 +980,30 @@ export interface ComponentSlots {
       | 'transparent'
     chain_connector_style?: 'solid_rail' | 'tree_ascii' | 'dotted_rail' | 'step_nodes' | 'none'
     chain_radius_style?: 'inherit' | 'sharp' | 'rounded' | 'soft'
-    chain_padding_style?: 'compact' | 'comfortable' | 'spacious'
+    chain_padding_style?: 'compact' | 'balanced' | 'comfortable' | 'spacious'
     show_intermediate_notes?: boolean
     chain_auto_expand_live?: boolean
     chain_collapse_on_complete?: boolean
     chain_default_open?: boolean
     split_cards_layout?: 'side_by_side' | 'stacked'
     element_border_style?: 'inherit' | 'hairline' | 'crisp' | 'accent_left' | 'dashed' | 'none'
-    element_bg_style?: 'inherit' | 'surface_tint' | 'card_solid' | 'transparent'
+    element_bg_style?:
+      | 'inherit'
+      | 'surface'
+      | 'surface_tint'
+      | 'card'
+      | 'card_solid'
+      | 'canvas'
+      | 'tinted'
+      | 'transparent'
     code_wrap_lines?: boolean
     divider_style?: 'classic_line' | 'chatcn_divider' | 'dotted_label'
     markdown_style?: 'default' | 'chatcn_markdown' | 'compact_docs'
     notice_banner_style?: 'chatcn_banners' | 'compact_strip' | 'minimal_inline'
     selection_toolbar_style?: 'chatcn_floating' | 'compact_pill' | 'hidden'
     rich_blocks_style?: 'chatcn_rich' | 'compact_cards' | 'raw_code'
+    artifact_styles?: Record<string, ArtifactDisplayStyle>
+    component_chrome?: Record<string, SurfaceChromeOverride>
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'
@@ -969,9 +1037,15 @@ export interface ComponentSlots {
     agent_builder_style: 'uistacks_agent_builder' | 'compact_form'
   }
   knowledge_graph?: {
-    default_layout: 'force' | 'radial' | 'cluster'
-    size_metric: 'degree' | 'pagerank' | 'uniform'
-    hud_style: 'floating_minimal' | 'compact_strip' | 'docked_toolbar'
+    default_layout: 'force' | 'radial' | 'cluster' | 'clusters'
+    size_metric: 'degree' | 'pagerank' | 'centrality' | 'uniform'
+    hud_style:
+      | 'floating_cards'
+      | 'floating_minimal'
+      | 'minimal_strip'
+      | 'compact_strip'
+      | 'bordered_panel'
+      | 'docked_toolbar'
     show_community_hulls: boolean
     show_arrows: boolean
     show_labels: boolean
@@ -997,6 +1071,7 @@ export interface ChatUiStylePreset {
   label: string
   tagline: string
   description: string
+  agent_flow_pillar?: AgentFlowPillar | string
   execution_flow_mode: string
   chat_layout: string
   entries: ChatUiPresetEntry[]

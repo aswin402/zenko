@@ -136,6 +136,7 @@ const SLOT_TO_GRAPH_LAYOUT: Record<
   force: 'force',
   radial: 'radial',
   cluster: 'clusters',
+  clusters: 'clusters',
 }
 
 const SLOT_TO_SIZE_METRIC: Record<
@@ -144,6 +145,7 @@ const SLOT_TO_SIZE_METRIC: Record<
 > = {
   degree: 'degree',
   pagerank: 'centrality',
+  centrality: 'centrality',
   uniform: 'utility',
 }
 

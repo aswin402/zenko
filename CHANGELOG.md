@@ -4,6 +4,33 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.138] - 2026-12-06
+
+Major **Chat Page & Appearance Studio Architecture Upgrade** — introducing 3 first-class Agent Flow Pillars with a dynamic pillar-aware customization sidebar, removing the top Chat Header Bar in favor of an Incognito-style Floating Mode Menu + Right Dock toggle, fixing all User Prompt Bubble & schema-to-UI override mismatches, and separating every bundled component (metadata, thinking indicators, badges, and all 10 Rich Artifacts) into dedicated pages with independent Border & Background customization.
+
+### Added
+- **3 First-Class Agent Flow Pillars & Dynamic Pillar-Aware Sidebar (`crates/zenko-core/src/{ui.rs,studio_schema/}`, `webui/src/components/{chat/AgentExecutionChain.tsx,views/AppearanceStudio.tsx}`):**
+  - Added `agent_flow_pillar` (`chain` | `parallel_cards` | `unified_thinking`) alongside the new ChatGPT-style **`unified_thinking`** flow mode (single calm animated Thinking/Working status + optional brief interim words with zero tool call clutter, collapsing to a quiet `Thought for Ns` disclosure on finish).
+  - Added declarative `SUB_VISIBILITY_RULES` in `AppearanceStudio.tsx` so switching to **Unified Calm Thinking** automatically hides irrelevant pages (`Tool Call Cards`, `Chain Borders, Surface & Radius`) and filters `execution_flow_mode` options to the active pillar; `Motion Loader Glyph` likewise hides unless `BeUI Motion Loader` is active.
+  - Added bi-directional sync between `agent_flow_pillar` and `execution_flow_mode`, plus a dedicated **`Calm Thinking (ChatGPT Style)`** Chat UI preset.
+- **Incognito-Style Floating Mode Menu & Right Dock Toggle (`webui/src/components/chat/FloatingModeMenu.tsx`, `webui/src/components/beui/FloatingDock.tsx`):**
+  - Removed the permanent top `ChatHeader` bar (`ChatHeader.tsx` deleted) for a serene, open chat canvas with zero persistent top chrome.
+  - Added a 1-click **Temporary / Incognito Chat** button (`EyeOff`, toggleable via `components.right_menubar.show_mode_toggle`) in all Right Floating Dock styles.
+  - Added `<FloatingModeMenu />` with customizable Incognito-style canvas mode backdrop (`subtle_tint` | `top_hairline` | `corner_watermark` | `none`), sleek floating HUD styles (`floating_pill` | `glass_bar` | `minimal_chip` | `compact_badge`), 4 viewport positions (`top_center` | `bottom_above_composer` | `top_right` | `bottom_right`), and independent Border & Background controls — rendered only when Temporary Chat, Plan Mode, or Subagent View is active.
+- **1-Component = 1-Page Separation & Universal Per-Component Border + Background Overrides (`crates/zenko-core/src/{ui.rs,studio_schema/}`, `webui/src/lib/chrome.ts`):**
+  - Added `component_chrome: BTreeMap<String, SurfaceChromeOverride>` and `artifact_styles: BTreeMap<String, String>` in `ChatPageSlotConfig`, paired with one shared `webui/src/lib/chrome.ts` resolver strictly inheriting global 60/30/10 CSS tokens (zero per-component color or font pickers).
+  - Split **Stream Layout & Rhythm** into **Conversation Layout** (with subtle play-once turn entrance animation in preview) and **Chat Scroller**.
+  - Split **Badges & Metadata** into 4 dedicated pages — **Model Badge**, **Message Timestamps** (with `12h` / `24h` / `relative` format selector), **Day & Compaction Dividers**, and **Token & Cost Readout** — each with independent Border & Background controls.
+  - Split **Live Thinking Indicator** into **Live Thinking Indicator** and **Motion Loader Glyph**, each with dedicated Border & Background customization.
+  - Split **Skills & Memory Badges** into independent **Skill Badges** and **Memory & Vault Badges** pages, plus separated **Footer Actions Bar** from **Source Citations**.
+  - Split **Rich Artifacts & GenUI** into **10 individual dedicated pages** (`Math Equations`, `Mermaid Diagrams`, `JSON Viewer`, `ANSI Terminal Output`, `Git Commit Cards`, `Test Results`, `Package Info`, `API Schema Display`, `Deploy Status`, `GenUI & Document Viewer`), each with its own display mode (`Rich Interactive`, `Compact Card`, `Plain Code Block`, `Hidden`) and independent Border & Background overrides.
+  - Added dedicated per-component Border & Background customization across **Tool Call Cards**, **Reasoning Blocks**, **Code Blocks**, **Code Diffs**, **Terminal & Shell**, **Data Tables**, **File Trees**, **Web Search Results**, **Tasks & Plan Cards**, **Permission Approvals**, **Clarifications & Prompts**, **Restore Points & Rewind**, **Notice Banners**, and **Error & Stopped States**.
+
+### Fixed
+- **User Prompt Bubble & All Schema↔Frontend Key Mismatches (`webui/src/lib/chrome.ts`, `ChatStream.tsx`, `StudioPreviews.tsx`, `AgentExecutionChain.tsx`, `PromptComposer.tsx`, `KnowledgeGraphView.tsx`):**
+  - Fixed `user_bubble_border` (`hairline`, `accent_edge`, `dashed`, `none`), `user_bubble_bg` (`card`, `surface`, `accent_tint`, `accent_solid`, `transparent`), and `show_user_label` across ALL bubble presets (including `ChatCnMessage` and `EaseMessageBubble`) in both live chat and Studio previews.
+  - Aligned `assistant_surface_border` (`top_rule`), `assistant_surface_bg` (`canvas_match`), `chain_padding_style` (`balanced`), `composer.shell_bg_style` (`canvas`), and `knowledge_graph` (`clusters`, `centrality`, `floating_cards`) keys cleanly with `zenko-core`.
+
 ## [0.1.137] - 2026-12-06
 
 Fixed the Appearance Studio hover-triggered layout glitch, eliminated all remaining infinite top-preview animations, and removed the orange modified status dots from the customization sidebar.

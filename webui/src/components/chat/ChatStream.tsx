@@ -18,7 +18,13 @@ import {
 } from 'lucide-react'
 import { motion } from 'motion/react'
 import { EASE_OUT } from '@/lib/ease'
-import { formatTimeShort, formatTokenCount, type TokenDisplayFormat } from '@/lib/api'
+import { formatTokenCount, type TokenDisplayFormat } from '@/lib/api'
+import {
+  formatTurnTimestamp,
+  resolveBgClass,
+  resolveBorderClass,
+  resolveComponentChrome,
+} from '@/lib/chrome'
 import { extractCitationsFromTurn } from '@/lib/citations'
 import {
   extractMemoryAndSkillChips,
@@ -138,28 +144,6 @@ export const USER_BUBBLE_CLASS: Record<ComponentSlots['chat_page']['user_bubble'
   pill: 'rounded-3xl border border-[var(--border)] bg-[var(--card)] px-5 py-2.5 text-[var(--fg)]',
 }
 
-const USER_BUBBLE_BORDER_OVERRIDE: Record<
-  NonNullable<ComponentSlots['chat_page']['user_bubble_border']>,
-  string
-> = {
-  inherit: '',
-  hairline: '!border !border-[var(--border)]',
-  crisp: '!border !border-[var(--border-strong)]',
-  accent_left: '!border !border-[var(--border)]/65 !border-l-2 !border-l-[var(--accent)]',
-  none: '!border-transparent',
-}
-
-const USER_BUBBLE_BG_OVERRIDE: Record<
-  NonNullable<ComponentSlots['chat_page']['user_bubble_bg']>,
-  string
-> = {
-  inherit: '',
-  card: '!bg-[var(--card)] !text-[var(--fg)]',
-  surface: '!bg-[var(--surface)] !text-[var(--fg)]',
-  accent_tint: '!bg-[color-mix(in_srgb,var(--accent)_11%,var(--surface))] !text-[var(--fg)]',
-  transparent: '!bg-transparent !text-[var(--fg)]',
-}
-
 const ASSISTANT_SURFACE_BORDER_OVERRIDE: Record<
   NonNullable<ComponentSlots['chat_page']['assistant_surface_border']>,
   string
@@ -167,6 +151,7 @@ const ASSISTANT_SURFACE_BORDER_OVERRIDE: Record<
   inherit: '',
   hairline: 'rounded-[var(--radius)] border border-[var(--border)] p-4',
   accent_left: 'border-l-2 border-l-[var(--accent)] pl-4 py-1',
+  top_rule: 'border-t border-[var(--border)] pt-4',
   dashed: 'rounded-[var(--radius)] border border-dashed border-[var(--border-strong)] p-4',
   none: '!border-0',
 }
@@ -179,6 +164,7 @@ const ASSISTANT_SURFACE_BG_OVERRIDE: Record<
   transparent: '!bg-transparent',
   surface_tint: 'rounded-[var(--radius)] !bg-[color-mix(in_srgb,var(--surface)_72%,transparent)] p-4',
   card_solid: 'rounded-[var(--radius)] !bg-[var(--card)] p-4',
+  canvas_match: 'rounded-[var(--radius)] !bg-[var(--bg)] p-4',
   glass: 'rounded-[var(--radius)] !bg-[color-mix(in_srgb,var(--surface)_68%,transparent)] backdrop-blur-md p-4',
 }
 
@@ -682,6 +668,7 @@ export const MarkdownProse = memo(function MarkdownProse({
   linkHoverStyle = 'zenko_underline',
   markdownStyle = 'default',
   richBlocksStyle = 'chatcn_rich',
+  chatSlot,
 }: {
   text: string
   codeBlockStyle?: ComponentSlots['chat_page']['code_block_style']
@@ -689,7 +676,12 @@ export const MarkdownProse = memo(function MarkdownProse({
   linkHoverStyle?: UiCustomization['surface']['link_hover_style']
   markdownStyle?: ComponentSlots['chat_page']['markdown_style']
   richBlocksStyle?: ComponentSlots['chat_page']['rich_blocks_style']
+  chatSlot?: ComponentSlots['chat_page']
 }) {
+  const tableChrome = resolveComponentChrome(chatSlot, 'data_tables', {
+    padIfStyled: 'p-1.5',
+    radiusClass: 'rounded-[var(--radius)]',
+  })
   const markdownComponents = useMemo(
     () => ({
       pre({ children }: { children?: React.ReactNode }) {
@@ -703,6 +695,7 @@ export const MarkdownProse = memo(function MarkdownProse({
               className={className}
               style={codeBlockStyle}
               richBlocksStyle={richBlocksStyle}
+              chatSlot={chatSlot}
             >
               {children}
             </MarkdownCodeBlock>
@@ -714,7 +707,11 @@ export const MarkdownProse = memo(function MarkdownProse({
         return <code>{children}</code>
       },
       table({ children }: { children?: React.ReactNode }) {
-        return <MarkdownDataTable tableStyle={tableStyle}>{children}</MarkdownDataTable>
+        return (
+          <MarkdownDataTable tableStyle={tableStyle} chromeClass={tableChrome}>
+            {children}
+          </MarkdownDataTable>
+        )
       },
       a({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) {
         const validated = safeHref(typeof href === 'string' ? href : undefined)
@@ -767,7 +764,7 @@ export const MarkdownProse = memo(function MarkdownProse({
         )
       },
     }),
-    [codeBlockStyle, tableStyle, linkHoverStyle, markdownStyle, richBlocksStyle],
+    [codeBlockStyle, tableStyle, linkHoverStyle, markdownStyle, richBlocksStyle, chatSlot, tableChrome],
   )
 
   const body = (
@@ -910,8 +907,42 @@ const AssistantTurnView = memo(function AssistantTurnView({
   const tokenFormat: TokenDisplayFormat = chatSlot.token_format || 'compact_whole'
   const skillBadgeStyle = chatSlot.skill_badge_style || 'aui_memory_chips'
   const skillBadgePlacement = chatSlot.skill_badge_placement || 'header_inline'
+  const memoryBadgeStyle =
+    !chatSlot.memory_badge_style || chatSlot.memory_badge_style === 'inherit'
+      ? skillBadgeStyle
+      : chatSlot.memory_badge_style
+  const memoryBadgePlacement =
+    !chatSlot.memory_badge_placement || chatSlot.memory_badge_placement === 'inherit'
+      ? skillBadgePlacement
+      : chatSlot.memory_badge_placement
   const actionsStyle = chatSlot.message_actions_style || 'aui_message_actions'
   const codeBlockStyle = chatSlot.code_block_style || 'aui_code_runner'
+  const modelBadgeChrome = resolveComponentChrome(chatSlot, 'model_badge', {
+    padIfStyled: 'px-2 py-0.5',
+    radiusClass: 'rounded-md',
+  })
+  const timestampChrome = resolveComponentChrome(chatSlot, 'timestamps', {
+    padIfStyled: 'px-1.5 py-0.5',
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
+  const tokenCostChrome = resolveComponentChrome(chatSlot, 'token_cost', {
+    padIfStyled: 'px-2 py-0.5',
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
+  const skillBadgeChrome = resolveComponentChrome(chatSlot, 'skill_badges', {
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
+  const memoryBadgeChrome = resolveComponentChrome(chatSlot, 'memory_badges', {
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
+  const actionsChrome = resolveComponentChrome(chatSlot, 'message_actions', {
+    padIfStyled: 'px-2.5 py-1',
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
+  const citationsChrome = resolveComponentChrome(chatSlot, 'citations', {
+    padIfStyled: 'px-2 py-1',
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
 
   const citations = useMemo(
     () => (chatSlot.show_citations ? extractCitationsFromTurn(group.text, group.tools) : []),
@@ -1008,7 +1039,12 @@ const AssistantTurnView = memo(function AssistantTurnView({
   const tokenMetaNode =
     ui.widgets.show_cost_badges && group.tokens > 0 ? (
       <ZenkoTooltip label={exactTokenTitle || ''} side="top">
-        <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+        <span
+          className={cn(
+            'font-mono text-[11px] tabular-nums text-[var(--muted)]/75',
+            tokenCostChrome,
+          )}
+        >
           {formatTokenCount(group.tokens, tokenFormat)} tok
           {group.cache_read > 0 ? ` · ${formatTokenCount(group.cache_read, tokenFormat)} cached` : ''}
           {group.cost_usd > 0 ? ` · $${group.cost_usd.toFixed(4)}` : ''}
@@ -1032,10 +1068,14 @@ const AssistantTurnView = memo(function AssistantTurnView({
     chatSlot.thinking_style !== 'aimran_stretchtext' &&
     !isSingleThinkingOnlyView
 
-  const effectiveBadgePlacement =
+  const effectiveSkillPlacement =
     skillBadgePlacement === 'steps_row' && !hasStandardStepsTrigger
       ? 'below_header'
       : skillBadgePlacement
+  const effectiveMemoryPlacement =
+    memoryBadgePlacement === 'steps_row' && !hasStandardStepsTrigger
+      ? 'below_header'
+      : memoryBadgePlacement
 
   const completedSummaryText = useMemo(() => {
     const stepWord = `${stepCount} ${stepCount === 1 ? 'step' : 'steps'}`
@@ -1087,18 +1127,33 @@ const AssistantTurnView = memo(function AssistantTurnView({
           <span className="font-medium text-[var(--fg)]/85">Zenko</span>
           {chatSlot.model_badge_style !== 'hidden' && (
             <span
-              className={
+              className={cn(
                 MODEL_BADGE_CLASS[chatSlot.model_badge_style || 'bordered_chip'] ||
-                MODEL_BADGE_CLASS.bordered_chip
-              }
+                  MODEL_BADGE_CLASS.bordered_chip,
+                modelBadgeChrome,
+              )}
             >
               {shortModel}
             </span>
           )}
-          {effectiveBadgePlacement === 'header_inline' && (
+          {effectiveSkillPlacement === 'header_inline' && (
             <SkillAndMemoryBadges
               inline
+              kindFilter="skills"
               style={skillBadgeStyle}
+              chromeClass={skillBadgeChrome}
+              chips={badgeChips}
+              skills={usedSkills}
+              badges={vaultBadges}
+              onToggleSteps={() => setStepsOpen((v) => !v)}
+            />
+          )}
+          {effectiveMemoryPlacement === 'header_inline' && (
+            <SkillAndMemoryBadges
+              inline
+              kindFilter="memory"
+              style={memoryBadgeStyle}
+              chromeClass={memoryBadgeChrome}
               chips={badgeChips}
               skills={usedSkills}
               badges={vaultBadges}
@@ -1106,21 +1161,40 @@ const AssistantTurnView = memo(function AssistantTurnView({
             />
           )}
           {ui.widgets.show_timestamps && (
-            <span className="text-[11.5px] text-[var(--muted)]/75">
-              {formatTimeShort(group.timestamp)}
+            <span className={cn('text-[11.5px] text-[var(--muted)]/75', timestampChrome)}>
+              {formatTurnTimestamp(group.timestamp, chatSlot.timestamp_format)}
             </span>
           )}
         </div>
 
-        {/* Dedicated row placement for Zenko Internal Skills & Vault Badges */}
-        {effectiveBadgePlacement === 'below_header' && (
-          <SkillAndMemoryBadges
-            style={skillBadgeStyle}
-            chips={badgeChips}
-            skills={usedSkills}
-            badges={vaultBadges}
-            onToggleSteps={() => setStepsOpen((v) => !v)}
-          />
+        {/* Dedicated row placement for Skill Badges & Memory/Vault Badges */}
+        {(effectiveSkillPlacement === 'below_header' || effectiveMemoryPlacement === 'below_header') && (
+          <div className="mb-1 flex flex-wrap items-center gap-1.5">
+            {effectiveSkillPlacement === 'below_header' && (
+              <SkillAndMemoryBadges
+                inline
+                kindFilter="skills"
+                style={skillBadgeStyle}
+                chromeClass={skillBadgeChrome}
+                chips={badgeChips}
+                skills={usedSkills}
+                badges={vaultBadges}
+                onToggleSteps={() => setStepsOpen((v) => !v)}
+              />
+            )}
+            {effectiveMemoryPlacement === 'below_header' && (
+              <SkillAndMemoryBadges
+                inline
+                kindFilter="memory"
+                style={memoryBadgeStyle}
+                chromeClass={memoryBadgeChrome}
+                chips={badgeChips}
+                skills={usedSkills}
+                badges={vaultBadges}
+                onToggleSteps={() => setStepsOpen((v) => !v)}
+              />
+            )}
+          </div>
         )}
 
         {/* Unified Hierarchical Agent Execution Chain (Interleaved | TUI Stream | Step Cards | Compact Rail | Classic) */}
@@ -1140,15 +1214,33 @@ const AssistantTurnView = memo(function AssistantTurnView({
             open={stepsOpen}
             onOpenChange={setStepsOpen}
             headerBadges={
-              effectiveBadgePlacement === 'steps_row' ? (
-                <SkillAndMemoryBadges
-                  inline
-                  style={skillBadgeStyle}
-                  chips={badgeChips}
-                  skills={usedSkills}
-                  badges={vaultBadges}
-                  onToggleSteps={() => setStepsOpen((v) => !v)}
-                />
+              effectiveSkillPlacement === 'steps_row' || effectiveMemoryPlacement === 'steps_row' ? (
+                <div className="inline-flex flex-wrap items-center gap-1.5">
+                  {effectiveSkillPlacement === 'steps_row' && (
+                    <SkillAndMemoryBadges
+                      inline
+                      kindFilter="skills"
+                      style={skillBadgeStyle}
+                      chromeClass={skillBadgeChrome}
+                      chips={badgeChips}
+                      skills={usedSkills}
+                      badges={vaultBadges}
+                      onToggleSteps={() => setStepsOpen((v) => !v)}
+                    />
+                  )}
+                  {effectiveMemoryPlacement === 'steps_row' && (
+                    <SkillAndMemoryBadges
+                      inline
+                      kindFilter="memory"
+                      style={memoryBadgeStyle}
+                      chromeClass={memoryBadgeChrome}
+                      chips={badgeChips}
+                      skills={usedSkills}
+                      badges={vaultBadges}
+                      onToggleSteps={() => setStepsOpen((v) => !v)}
+                    />
+                  )}
+                </div>
               ) : undefined
             }
             extraSections={
@@ -1198,12 +1290,17 @@ const AssistantTurnView = memo(function AssistantTurnView({
                   linkHoverStyle={ui.surface.link_hover_style}
                   markdownStyle={chatSlot.markdown_style}
                   richBlocksStyle={chatSlot.rich_blocks_style}
+                  chatSlot={chatSlot}
                 />
               </EaseStreamingResponse>
               {(citations.length > 0 || footerExtraActions || tokenMetaNode) && (
-                <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
+                <div className={cn('mt-1.5 flex flex-wrap items-center gap-2.5', actionsChrome)}>
                   {footerExtraActions}
-                  <CitationsDisplay citations={citations} style={chatSlot.citations_style} />
+                  <CitationsDisplay
+                    citations={citations}
+                    style={chatSlot.citations_style}
+                    chromeClass={citationsChrome}
+                  />
                   {tokenMetaNode}
                 </div>
               )}
@@ -1219,9 +1316,13 @@ const AssistantTurnView = memo(function AssistantTurnView({
                 onRetry={handleRegenerate}
               />
               {(citations.length > 0 || footerExtraActions || tokenMetaNode) && (
-                <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
+                <div className={cn('mt-1.5 flex flex-wrap items-center gap-2.5', actionsChrome)}>
                   {footerExtraActions}
-                  <CitationsDisplay citations={citations} style={chatSlot.citations_style} />
+                  <CitationsDisplay
+                    citations={citations}
+                    style={chatSlot.citations_style}
+                    chromeClass={citationsChrome}
+                  />
                   {tokenMetaNode}
                 </div>
               )}
@@ -1249,13 +1350,18 @@ const AssistantTurnView = memo(function AssistantTurnView({
                   linkHoverStyle={ui.surface.link_hover_style}
                   markdownStyle={chatSlot.markdown_style}
                   richBlocksStyle={chatSlot.rich_blocks_style}
+                  chatSlot={chatSlot}
                 />
               </StreamingResponse>
               {citations.length > 0 &&
                 chatSlot.citations_style &&
                 chatSlot.citations_style !== 'beui_citations' && (
                   <div className="mt-1.5">
-                    <CitationsDisplay citations={citations} style={chatSlot.citations_style} />
+                    <CitationsDisplay
+                      citations={citations}
+                      style={chatSlot.citations_style}
+                      chromeClass={citationsChrome}
+                    />
                   </div>
                 )}
             </>
@@ -1269,11 +1375,14 @@ const AssistantTurnView = memo(function AssistantTurnView({
                   linkHoverStyle={ui.surface.link_hover_style}
                   markdownStyle={chatSlot.markdown_style}
                   richBlocksStyle={chatSlot.rich_blocks_style}
+                  chatSlot={chatSlot}
                 />
               </ChatCnStreamingText>
               <AssistantMessageFooter
                 style={actionsStyle}
                 citationsStyle={chatSlot.citations_style}
+                chromeClass={actionsChrome}
+                citationsChromeClass={citationsChrome}
                 text={displayResponseText}
                 citations={citations}
                 extraActions={footerExtraActions}
@@ -1291,10 +1400,13 @@ const AssistantTurnView = memo(function AssistantTurnView({
                 linkHoverStyle={ui.surface.link_hover_style}
                 markdownStyle={chatSlot.markdown_style}
                 richBlocksStyle={chatSlot.rich_blocks_style}
+                chatSlot={chatSlot}
               />
               <AssistantMessageFooter
                 style={actionsStyle}
                 citationsStyle={chatSlot.citations_style}
+                chromeClass={actionsChrome}
+                citationsChromeClass={citationsChrome}
                 text={displayResponseText}
                 citations={citations}
                 extraActions={footerExtraActions}
@@ -1742,6 +1854,28 @@ function LiveAssistantTurn({
     chatSlot.thinking_style === 'hidden'
       ? 'below_header'
       : chatSlot.skill_badge_placement || 'header_inline'
+  const liveMemoryBadgeStyle =
+    !chatSlot.memory_badge_style || chatSlot.memory_badge_style === 'inherit'
+      ? liveSkillBadgeStyle
+      : chatSlot.memory_badge_style
+  const liveMemoryBadgePlacementRaw =
+    !chatSlot.memory_badge_placement || chatSlot.memory_badge_placement === 'inherit'
+      ? liveSkillBadgePlacement
+      : chatSlot.memory_badge_placement
+  const liveMemoryBadgePlacement =
+    liveMemoryBadgePlacementRaw === 'steps_row' && chatSlot.thinking_style === 'hidden'
+      ? 'below_header'
+      : liveMemoryBadgePlacementRaw
+  const liveModelBadgeChrome = resolveComponentChrome(chatSlot, 'model_badge', {
+    padIfStyled: 'px-2 py-0.5',
+    radiusClass: 'rounded-md',
+  })
+  const liveSkillBadgeChrome = resolveComponentChrome(chatSlot, 'skill_badges', {
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
+  const liveMemoryBadgeChrome = resolveComponentChrome(chatSlot, 'memory_badges', {
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
   const mergedTimeline = useMemo<ExecutionTimelineEntry[]>(() => {
     const out: ExecutionTimelineEntry[] = []
     const seenToolIds = new Set<string>()
@@ -1873,10 +2007,11 @@ function LiveAssistantTurn({
           <span className="font-medium text-[var(--fg)]/85">Zenko</span>
           {chatSlot.model_badge_style !== 'hidden' && (
             <span
-              className={
+              className={cn(
                 MODEL_BADGE_CLASS[chatSlot.model_badge_style || 'bordered_chip'] ||
-                MODEL_BADGE_CLASS.bordered_chip
-              }
+                  MODEL_BADGE_CLASS.bordered_chip,
+                liveModelBadgeChrome,
+              )}
             >
               {shortModel}
             </span>
@@ -1884,7 +2019,21 @@ function LiveAssistantTurn({
           {liveSkillBadgePlacement === 'header_inline' && (
             <SkillAndMemoryBadges
               inline
+              kindFilter="skills"
               style={liveSkillBadgeStyle}
+              chromeClass={liveSkillBadgeChrome}
+              chips={liveBadgeChips}
+              skills={liveUsedSkills}
+              badges={liveVaultBadges}
+              onToggleSteps={() => hasWorkDetails && setLiveOpen((v) => !v)}
+            />
+          )}
+          {liveMemoryBadgePlacement === 'header_inline' && (
+            <SkillAndMemoryBadges
+              inline
+              kindFilter="memory"
+              style={liveMemoryBadgeStyle}
+              chromeClass={liveMemoryBadgeChrome}
               chips={liveBadgeChips}
               skills={liveUsedSkills}
               badges={liveVaultBadges}
@@ -1898,14 +2047,33 @@ function LiveAssistantTurn({
           )}
         </div>
 
-        {liveSkillBadgePlacement === 'below_header' && (
-          <SkillAndMemoryBadges
-            style={liveSkillBadgeStyle}
-            chips={liveBadgeChips}
-            skills={liveUsedSkills}
-            badges={liveVaultBadges}
-            onToggleSteps={() => hasWorkDetails && setLiveOpen((v) => !v)}
-          />
+        {(liveSkillBadgePlacement === 'below_header' || liveMemoryBadgePlacement === 'below_header') && (
+          <div className="mb-1 flex flex-wrap items-center gap-1.5">
+            {liveSkillBadgePlacement === 'below_header' && (
+              <SkillAndMemoryBadges
+                inline
+                kindFilter="skills"
+                style={liveSkillBadgeStyle}
+                chromeClass={liveSkillBadgeChrome}
+                chips={liveBadgeChips}
+                skills={liveUsedSkills}
+                badges={liveVaultBadges}
+                onToggleSteps={() => hasWorkDetails && setLiveOpen((v) => !v)}
+              />
+            )}
+            {liveMemoryBadgePlacement === 'below_header' && (
+              <SkillAndMemoryBadges
+                inline
+                kindFilter="memory"
+                style={liveMemoryBadgeStyle}
+                chromeClass={liveMemoryBadgeChrome}
+                chips={liveBadgeChips}
+                skills={liveUsedSkills}
+                badges={liveVaultBadges}
+                onToggleSteps={() => hasWorkDetails && setLiveOpen((v) => !v)}
+              />
+            )}
+          </div>
         )}
 
         {/* Unified Live Hierarchical Execution Chain (Thinking Animation -> Thoughts -> Tools -> Interim Commentary) */}
@@ -1926,15 +2094,33 @@ function LiveAssistantTurn({
             open={liveOpen}
             onOpenChange={setLiveOpen}
             headerBadges={
-              liveSkillBadgePlacement === 'steps_row' ? (
-                <SkillAndMemoryBadges
-                  inline
-                  style={liveSkillBadgeStyle}
-                  chips={liveBadgeChips}
-                  skills={liveUsedSkills}
-                  badges={liveVaultBadges}
-                  onToggleSteps={() => hasWorkDetails && setLiveOpen((v) => !v)}
-                />
+              liveSkillBadgePlacement === 'steps_row' || liveMemoryBadgePlacement === 'steps_row' ? (
+                <div className="inline-flex flex-wrap items-center gap-1.5">
+                  {liveSkillBadgePlacement === 'steps_row' && (
+                    <SkillAndMemoryBadges
+                      inline
+                      kindFilter="skills"
+                      style={liveSkillBadgeStyle}
+                      chromeClass={liveSkillBadgeChrome}
+                      chips={liveBadgeChips}
+                      skills={liveUsedSkills}
+                      badges={liveVaultBadges}
+                      onToggleSteps={() => hasWorkDetails && setLiveOpen((v) => !v)}
+                    />
+                  )}
+                  {liveMemoryBadgePlacement === 'steps_row' && (
+                    <SkillAndMemoryBadges
+                      inline
+                      kindFilter="memory"
+                      style={liveMemoryBadgeStyle}
+                      chromeClass={liveMemoryBadgeChrome}
+                      chips={liveBadgeChips}
+                      skills={liveUsedSkills}
+                      badges={liveVaultBadges}
+                      onToggleSteps={() => hasWorkDetails && setLiveOpen((v) => !v)}
+                    />
+                  )}
+                </div>
               ) : undefined
             }
             extraSections={
@@ -1977,6 +2163,7 @@ function LiveAssistantTurn({
                 linkHoverStyle={ui.surface.link_hover_style}
                 markdownStyle={chatSlot.markdown_style}
                 richBlocksStyle={chatSlot.rich_blocks_style}
+                chatSlot={chatSlot}
               />
             </ChatCnStreamingText>
           ) : chatSlot.streaming_style === 'interior_stream' ? (
@@ -2008,6 +2195,9 @@ function LiveAssistantTurn({
                 codeBlockStyle={chatSlot.code_block_style || 'aui_code_runner'}
                 tableStyle={ui.surface.table_style}
                 linkHoverStyle={ui.surface.link_hover_style}
+                markdownStyle={chatSlot.markdown_style}
+                richBlocksStyle={chatSlot.rich_blocks_style}
+                chatSlot={chatSlot}
               />
             </EaseStreamingResponse>
           ) : chatSlot.streaming_style === 'rareui_stream' ? (
@@ -2025,6 +2215,9 @@ function LiveAssistantTurn({
                 codeBlockStyle={chatSlot.code_block_style || 'aui_code_runner'}
                 tableStyle={ui.surface.table_style}
                 linkHoverStyle={ui.surface.link_hover_style}
+                markdownStyle={chatSlot.markdown_style}
+                richBlocksStyle={chatSlot.rich_blocks_style}
+                chatSlot={chatSlot}
               />
             </StreamingResponse>
           ) : (
@@ -2033,6 +2226,9 @@ function LiveAssistantTurn({
               codeBlockStyle={chatSlot.code_block_style || 'aui_code_runner'}
               tableStyle={ui.surface.table_style}
               linkHoverStyle={ui.surface.link_hover_style}
+              markdownStyle={chatSlot.markdown_style}
+              richBlocksStyle={chatSlot.rich_blocks_style}
+              chatSlot={chatSlot}
             />
           ))}
       </div>
@@ -2231,11 +2427,22 @@ export function ChatStream({
   }, [scrollerStyle, events.length, liveText, liveThinking, liveTools.length, pendingApprovals.length])
 
   const widthClass = CHAT_WIDTH_CLASS[chatSlot.content_width] || CHAT_WIDTH_CLASS.balanced
+  const userBubbleChromeOverride = cn(
+    resolveBorderClass(chatSlot.user_bubble_border),
+    resolveBgClass(chatSlot.user_bubble_bg),
+  )
   const userBubbleClass = cn(
     USER_BUBBLE_CLASS[chatSlot.user_bubble] || USER_BUBBLE_CLASS.soft_card,
-    USER_BUBBLE_BORDER_OVERRIDE[chatSlot.user_bubble_border || 'inherit'],
-    USER_BUBBLE_BG_OVERRIDE[chatSlot.user_bubble_bg || 'inherit'],
+    userBubbleChromeOverride,
   )
+  const userTimestampChrome = resolveComponentChrome(chatSlot, 'timestamps', {
+    padIfStyled: 'px-1.5 py-0.5',
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
+  const dayDividerChrome = resolveComponentChrome(chatSlot, 'day_dividers', {
+    padIfStyled: 'px-2.5 py-1',
+    radiusClass: 'rounded-[var(--radius-sm)]',
+  })
 
   const renderWelcomeStarters = () => {
     if (welcomeStarterStyle === 'hidden') return null
@@ -2478,15 +2685,13 @@ export function ChatStream({
 
           const dividerStyle = chatSlot.divider_style || 'classic_line'
           const dayNode = renderDay ? (
-            dividerStyle === 'chatcn_divider' || dividerStyle === 'dotted_label' ? (
-              <ChatCnConversationDivider
-                key={`day-${block.kind}-${blockIso}`}
-                label={dayLabel}
-                styleVariant={dividerStyle}
-              />
-            ) : (
-              <DayDivider key={`day-${block.kind}-${blockIso}`} label={dayLabel} />
-            )
+            <div key={`day-${block.kind}-${blockIso}`} className={cn(dayDividerChrome)}>
+              {dividerStyle === 'chatcn_divider' || dividerStyle === 'dotted_label' ? (
+                <ChatCnConversationDivider label={dayLabel} styleVariant={dividerStyle} />
+              ) : (
+                <DayDivider label={dayLabel} />
+              )}
+            </div>
           ) : null
 
           if (block.kind === 'compaction_checkpoint') {
@@ -2528,7 +2733,9 @@ export function ChatStream({
                     <div className={cn('mb-1.5 flex items-center gap-2 text-[11.5px] text-[var(--muted)]', !isAiColumn && 'mr-10 sm:mr-0')}>
                       {showUserLabel && <span className="font-medium text-[var(--fg)]/80">You</span>}
                       {ui.widgets.show_timestamps && (
-                        <span className="text-[var(--muted)]/75">{formatTimeShort(ev.created_at)}</span>
+                        <span className={cn('text-[var(--muted)]/75', userTimestampChrome)}>
+                          {formatTurnTimestamp(ev.created_at, chatSlot.timestamp_format)}
+                        </span>
                       )}
                     </div>
                   )}
@@ -2536,14 +2743,25 @@ export function ChatStream({
                     {chatSlot.user_bubble === 'chatcn_message' ? (
                       <ChatCnMessage
                         role="user"
-                        authorLabel="You"
-                        timestamp={ui.widgets.show_timestamps ? formatTimeShort(ev.created_at) : undefined}
-                        className="whitespace-pre-wrap text-[14px] leading-relaxed"
+                        authorLabel={showUserLabel ? 'You' : undefined}
+                        timestamp={
+                          ui.widgets.show_timestamps
+                            ? formatTurnTimestamp(ev.created_at, chatSlot.timestamp_format)
+                            : undefined
+                        }
+                        className={cn(
+                          'whitespace-pre-wrap text-[14px] leading-relaxed',
+                          userBubbleChromeOverride,
+                        )}
                       >
                         {text}
                       </ChatCnMessage>
                     ) : chatSlot.user_bubble === 'easeui_bubble' ? (
-                      <EaseMessageBubble align={isAiColumn ? 'start' : 'end'} tone="neutral" className="whitespace-pre-wrap">
+                      <EaseMessageBubble
+                        align={isAiColumn ? 'start' : 'end'}
+                        tone="neutral"
+                        className={cn('whitespace-pre-wrap', userBubbleChromeOverride)}
+                      >
                         {text}
                       </EaseMessageBubble>
                     ) : (
