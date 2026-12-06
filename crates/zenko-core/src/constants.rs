@@ -1891,6 +1891,7 @@ pub const MCP_MAX_DESCRIPTION_CHARS: usize = 400;
 pub const TOOL_SKILL_MANAGE: &str = "skill_manage";
 pub const TOOL_SKILL_COMPILE: &str = "skill_compile";
 pub const TOOL_SKILL_EVAL: &str = "skill_eval";
+pub const TOOL_ARCH_MAP: &str = "arch_map";
 pub const TOOL_GOAL_LOOP: &str = "goal_loop";
 pub const TOOL_WORKFLOW: &str = "workflow_tool";
 pub const WORKFLOWS_DIR_NAME: &str = "workflows";
@@ -2888,6 +2889,7 @@ pub const PLAN_MODE_SCOPED_TOOLS: &[&str] = &[
     TOOL_SKILL_MANAGE,
     TOOL_SKILL_COMPILE,
     TOOL_SKILL_EVAL,
+    TOOL_ARCH_MAP,
     TOOL_GOAL_LOOP,
     TOOL_WORKFLOW,
     TOOL_HOST_ENV,
@@ -2937,6 +2939,7 @@ pub const COMPACTION_PROTECTED_TOOLS: &[&str] = &[
     TOOL_SKILL_MANAGE,
     TOOL_SKILL_COMPILE,
     TOOL_SKILL_EVAL,
+    TOOL_ARCH_MAP,
     TOOL_GOAL_LOOP,
     TOOL_WORKFLOW,
     TOOL_HOST_ENV,
@@ -5047,4 +5050,44 @@ pub const MEMORY_SUPERSEDE_CONTRADICTION_MARKERS: &[&str] = &[
     "never use",
     "stop using",
     "moved to",
+];
+
+// ─── Native Multi-Language Architecture Graph & Diagnosis Constants ──────────
+
+pub const ARCH_MAP_ACTIONS: &[&str] = &["analyze", "diff_impact", "sync_brain"];
+pub const ARCH_GRAPH_DEFAULT_MAX_FILES: usize = 500;
+pub const ARCH_GRAPH_MAX_FILES: usize = 1_500;
+pub const ARCH_GRAPH_MAX_FILE_BYTES: usize = 256 * 1024;
+pub const ARCH_GRAPH_MAX_DEPTH: usize = 12;
+pub const ARCH_HUB_FAN_IN_THRESHOLD: usize = 5;
+pub const ARCH_GOD_MODULE_FAN_OUT_THRESHOLD: usize = 10;
+pub const ARCH_INSTABILITY_HIGH_THRESHOLD: f64 = 0.80;
+pub const ARCH_DIFF_MAX_BLAST_HOPS: usize = 4;
+pub const ARCH_SKIP_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    "dist",
+    "build",
+    ".next",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "vendor",
+    ".zenko",
+];
+pub const ARCH_ENTRYPOINT_FILENAMES: &[&str] = &[
+    "main.rs",
+    "lib.rs",
+    "mod.rs",
+    "main.ts",
+    "main.tsx",
+    "index.ts",
+    "index.tsx",
+    "index.js",
+    "index.jsx",
+    "app.tsx",
+    "__init__.py",
+    "__main__.py",
+    "main.go",
 ];

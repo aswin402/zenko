@@ -19,6 +19,7 @@ use crate::{
     TOOL_PLAN_UPDATE, TOOL_PROJECT_BRAIN, TOOL_READ_FILE, TOOL_RECORD_BRAINSTORM,
     TOOL_RESEARCH_VAULT, TOOL_SCRIPT_BLOCK,
     TOOL_SESSION_SEARCH, TOOL_SESSION_TASK, TOOL_SHELL_EXEC, TOOL_SKILL_COMPILE, TOOL_SKILL_EVAL,
+    TOOL_ARCH_MAP,
     TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW,
     TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_TOOL_SEARCH, TOOL_WEB_FETCH, TOOL_WEB_SEARCH,
     TOOL_WRITE_FILE, TOOL_ZBROWSER, TOOL_ZCRAWL, TOOL_ZPOWERS, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL,
@@ -324,6 +325,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_SESSION_SEARCH,
             TOOL_SKILL_VIEW,
             TOOL_SKILL_EVAL,
+            TOOL_ARCH_MAP,
             TOOL_TOOL_SEARCH,
             TOOL_CONTEXT_INSPECT,
             TOOL_CODE_MINIMALISM,
@@ -378,6 +380,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_SESSION_SEARCH,
             TOOL_SKILL_VIEW,
             TOOL_SKILL_EVAL,
+            TOOL_ARCH_MAP,
             TOOL_TOOL_SEARCH,
             TOOL_CONTEXT_INSPECT,
             TOOL_TOKEN_ECONOMY,
@@ -530,6 +533,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_SESSION_SEARCH,
             TOOL_SKILL_VIEW,
             TOOL_SKILL_EVAL,
+            TOOL_ARCH_MAP,
             TOOL_TOOL_SEARCH,
             TOOL_CONTEXT_INSPECT,
             TOOL_TOKEN_ECONOMY,
@@ -578,6 +582,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_SESSION_SEARCH,
             TOOL_SKILL_VIEW,
             TOOL_SKILL_EVAL,
+            TOOL_ARCH_MAP,
             TOOL_READ_FILE,
             TOOL_LIST_DIR,
             TOOL_CODE_SEARCH,
@@ -3285,6 +3290,68 @@ pub fn memory_category_policy(kind_or_category: &str) -> &'static MemoryCategory
         .iter()
         .find(|p| p.category == cat)
         .unwrap_or(&MEMORY_CATEGORY_POLICY_TABLE[2])
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ArchImportGrammar {
+    pub language: crate::ArchLanguage,
+    pub extensions: &'static [&'static str],
+    pub manifest_files: &'static [&'static str],
+    pub import_keywords: &'static [&'static str],
+    pub export_keywords: &'static [&'static str],
+    pub index_filenames: &'static [&'static str],
+}
+
+/// Declarative multi-language architecture scanner grammar table (zero regex, zero hardcoded
+/// extension ladders in tools).
+pub const ARCH_IMPORT_GRAMMAR_TABLE: &[ArchImportGrammar] = &[
+    ArchImportGrammar {
+        language: crate::ArchLanguage::Rust,
+        extensions: &["rs"],
+        manifest_files: &["Cargo.toml"],
+        import_keywords: &["use", "mod"],
+        export_keywords: &["pub"],
+        index_filenames: &["mod.rs", "lib.rs"],
+    },
+    ArchImportGrammar {
+        language: crate::ArchLanguage::TypeScript,
+        extensions: &["ts", "tsx", "mts", "cts"],
+        manifest_files: &["tsconfig.json", "package.json"],
+        import_keywords: &["import", "export", "require"],
+        export_keywords: &["export"],
+        index_filenames: &["index.ts", "index.tsx", "index.mts"],
+    },
+    ArchImportGrammar {
+        language: crate::ArchLanguage::JavaScript,
+        extensions: &["js", "jsx", "mjs", "cjs"],
+        manifest_files: &["package.json"],
+        import_keywords: &["import", "export", "require"],
+        export_keywords: &["export"],
+        index_filenames: &["index.js", "index.jsx", "index.mjs"],
+    },
+    ArchImportGrammar {
+        language: crate::ArchLanguage::Python,
+        extensions: &["py", "pyi"],
+        manifest_files: &["pyproject.toml", "setup.py"],
+        import_keywords: &["import", "from"],
+        export_keywords: &["def", "class"],
+        index_filenames: &["__init__.py"],
+    },
+    ArchImportGrammar {
+        language: crate::ArchLanguage::Go,
+        extensions: &["go"],
+        manifest_files: &["go.mod"],
+        import_keywords: &["import"],
+        export_keywords: &["func", "type", "const", "var"],
+        index_filenames: &[],
+    },
+];
+
+pub fn find_arch_grammar_by_ext(ext: &str) -> Option<&'static ArchImportGrammar> {
+    let trimmed = ext.trim();
+    ARCH_IMPORT_GRAMMAR_TABLE
+        .iter()
+        .find(|g| g.extensions.iter().any(|e| e.eq_ignore_ascii_case(trimmed)))
 }
 
 #[cfg(test)]

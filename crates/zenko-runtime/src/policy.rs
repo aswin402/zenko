@@ -932,6 +932,13 @@ fn evaluate_plan_mode_policy(spec: &ToolSpec, args: &Value) -> PolicyVerdict {
                     .into(),
             ),
         },
+        zenko_core::TOOL_ARCH_MAP => match zenko_core::is_arch_map_args_mutating(args) {
+            false => PolicyVerdict::Allow,
+            true => PolicyVerdict::Deny(
+                "Read-only Plan Mode only permits read-only `arch_map` actions (`analyze`, `diff_impact`, or `sync_brain` with `dry_run: true`). Approve the plan before mutating `brain/architecture.md` or writing diagram artifacts."
+                    .into(),
+            ),
+        },
         TOOL_GOAL_LOOP => match is_goal_loop_args_mutating(args) {
             false => PolicyVerdict::Allow,
             true => PolicyVerdict::Deny(

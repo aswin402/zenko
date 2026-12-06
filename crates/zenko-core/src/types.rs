@@ -10172,3 +10172,206 @@ pub struct SkillOptSleepSummary {
     pub proposals_staged: usize,
     pub detail: String,
 }
+
+// ─── Native Multi-Language Architecture Graph & Diagnosis Types ──────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchMapAction {
+    Analyze,
+    DiffImpact,
+    SyncBrain,
+}
+
+impl ArchMapAction {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "analyze" | "diagnose" | "graph" | "inspect" => Some(Self::Analyze),
+            "diff_impact" | "impact" | "blast_radius" | "diff" => Some(Self::DiffImpact),
+            "sync_brain" | "sync" | "update_brain" => Some(Self::SyncBrain),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Analyze => "analyze",
+            Self::DiffImpact => "diff_impact",
+            Self::SyncBrain => "sync_brain",
+        }
+    }
+
+    pub fn is_mutating(self) -> bool {
+        matches!(self, Self::SyncBrain)
+    }
+}
+
+pub fn is_arch_map_args_mutating(args: &serde_json::Value) -> bool {
+    let dry_run = args
+        .get("dry_run")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if dry_run {
+        return false;
+    }
+    args.get("action")
+        .and_then(serde_json::Value::as_str)
+        .and_then(ArchMapAction::parse)
+        .map(ArchMapAction::is_mutating)
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchLanguage {
+    Rust,
+    TypeScript,
+    JavaScript,
+    Python,
+    Go,
+}
+
+impl ArchLanguage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::TypeScript => "typescript",
+            Self::JavaScript => "javascript",
+            Self::Python => "python",
+            Self::Go => "go",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchIssueSeverity {
+    Info,
+    Warning,
+    Critical,
+}
+
+impl ArchIssueSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Warning => "warning",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchIssueKind {
+    CircularDependency,
+    GodModule,
+    HighInstabilityCore,
+    OrphanModule,
+    BoundaryDrift,
+}
+
+impl ArchIssueKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CircularDependency => "circular_dependency",
+            Self::GodModule => "god_module",
+            Self::HighInstabilityCore => "high_instability_core",
+            Self::OrphanModule => "orphan_module",
+            Self::BoundaryDrift => "boundary_drift",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchModuleNode {
+    pub id: String,
+    pub path: String,
+    pub subsystem: String,
+    pub language: ArchLanguage,
+    pub loc: usize,
+    pub exports_count: usize,
+    pub evidence_line: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchDependencyEdge {
+    pub from: String,
+    pub to: String,
+    pub import_spec: String,
+    pub evidence_file: String,
+    pub evidence_line: usize,
+    pub cross_subsystem: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchCycleGroup {
+    pub nodes: Vec<String>,
+    pub edge_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchCouplingMetric {
+    pub node_id: String,
+    pub subsystem: String,
+    pub fan_in: usize,
+    pub fan_out: usize,
+    pub instability: f64,
+    pub is_hub: bool,
+    pub is_god_module: bool,
+    pub is_orphan: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchSubsystemSummary {
+    pub name: String,
+    pub primary_language: String,
+    pub file_count: usize,
+    pub total_loc: usize,
+    pub internal_edges: usize,
+    pub inbound_edges: usize,
+    pub outbound_edges: usize,
+    pub instability: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchDiagnosisIssue {
+    pub kind: ArchIssueKind,
+    pub severity: ArchIssueSeverity,
+    pub subject: String,
+    pub detail: String,
+    #[serde(default)]
+    pub evidence_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchDiagnosisReport {
+    pub workspace_root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_commit: Option<String>,
+    pub files_scanned: usize,
+    pub languages: std::collections::BTreeMap<String, usize>,
+    pub subsystems: Vec<ArchSubsystemSummary>,
+    pub nodes: Vec<ArchModuleNode>,
+    pub edges: Vec<ArchDependencyEdge>,
+    pub cycles: Vec<ArchCycleGroup>,
+    pub subsystem_cycles: Vec<ArchCycleGroup>,
+    pub metrics: Vec<ArchCouplingMetric>,
+    pub issues: Vec<ArchDiagnosisIssue>,
+    pub health_score: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchDiffImpactReport {
+    pub base_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_commit: Option<String>,
+    pub changed_files: Vec<String>,
+    pub changed_nodes: Vec<String>,
+    pub affected_subsystems: Vec<String>,
+    pub direct_dependents: Vec<String>,
+    pub transitive_blast_radius: Vec<String>,
+    pub blast_radius_pct: f64,
+    pub touching_cycles: Vec<ArchCycleGroup>,
+    pub risk_level: String,
+}

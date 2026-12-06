@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.131] - 2026-12-06
+
+Built Zenko's native Rust **Multi-Language Dependency Graph & Architecture Diagnosis Engine (`arch_graph` + deferred `arch_map` tool)** — 100% pure Rust, zero regex, zero hardcoding, zero `if/else` ladders, and zero `/commands`.
+
+### Added & Refined
+- **Declarative Multi-Language Import Grammars & Architecture DTOs (`crates/zenko-core/src/{constants,registry,types}.rs`):**
+  - Added `TOOL_ARCH_MAP`, `ArchMapAction` (`analyze`, `diff_impact`, `sync_brain`), `is_arch_map_args_mutating`, `ARCH_IMPORT_GRAMMAR_TABLE` (`Rust`, `TypeScript`, `JavaScript`, `Python`, `Go`), and strongly typed graph/diagnosis/blast-radius report structs (`ArchModuleNode`, `ArchDependencyEdge`, `ArchCycleGroup`, `ArchCouplingMetric`, `ArchSubsystemSummary`, `ArchDiagnosisReport`, `ArchDiffImpactReport`).
+  - Wired `TOOL_ARCH_MAP` into `PLAN_MODE_SCOPED_TOOLS`, `COMPACTION_PROTECTED_TOOLS`, and read-only subagent roles (`explorer`, `architect`, `critic`, `researcher`).
+- **Zero-Regex Multi-Language Scanner, Tarjan SCC Cycles & Coupling Metrics (`crates/zenko-tools/src/arch_graph/{mod,scanner,metrics,diff}.rs`):**
+  - Reused `struct_code::lex_code_tokens` for comment/string-safe import and export extraction across Rust (`Cargo.toml` workspace crates + `use`/`mod`), TypeScript/JS (`tsconfig.json` path aliases + `import`/`export`/`require`), Python (`import`/`from` relative & package roots), and Go (`go.mod` module prefix + single/block `import`).
+  - Implemented deterministic Tarjan Strongly Connected Components (`find_tarjan_cycles`) at both module and subsystem granularity, Robert C. Martin afferent/efferent coupling ($C_a$, $C_e$, instability $I = C_e / (C_a + C_e)$), hub/god-module/orphan detection, Project Brain `brain/architecture.md` boundary drift checks, and a 0–100 architectural health score.
+  - Added `compute_git_diff_impact` running bounded reverse-graph BFS from git-modified files to report direct dependents, transitive blast radius percentage, affected subsystems, touched cycles, and risk rating.
+- **Deferred `arch_map` Tool & Policy Wiring (`crates/zenko-tools/src/{arch_map_tool,lib}.rs`, `crates/zenko-runtime/src/{policy,orchestrator/guard,runtime/mod}.rs`):**
+  - Registered vault-backed `ArchMapTool` under `ToolSet::CodeIntel` (`ToolExposure::Deferred`), supporting read-only `analyze` & `diff_impact` inside Plan Mode and secret-scrubbed `sync_brain` (with `dry_run` preview) to ground `brain/architecture.md` and `brain/stack.md` directly from codebase reality.
+
 ## [0.1.130] - 2026-12-06
 
 Upgraded Zenko's unified `zenko://` Context OS and persistent memory engine with **OpenViking-inspired Recursive Context Retrieval, Persisted Bottom-Up L0/L1 Tier Caching, Mounted Resource Trees, Typed 6-Category Memory Lifecycles, and Incremental Session Commits** — 100% native Rust, zero hardcoding, zero `if/else` ladders, zero regex, and zero `/commands`.

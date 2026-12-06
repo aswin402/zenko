@@ -1,4 +1,6 @@
 pub mod agents;
+pub mod arch_graph;
+pub mod arch_map_tool;
 pub mod batch;
 pub mod blocks;
 pub mod brain_tool;
@@ -91,6 +93,7 @@ impl ToolRegistry {
         )));
         reg.register(Arc::new(search::CodeSearchTool));
         reg.register(Arc::new(refactor_tool::CodeRefactorTool));
+        reg.register(Arc::new(arch_map_tool::ArchMapTool::new()));
         reg.register(Arc::new(glob::GlobFindTool));
         reg.register(Arc::new(git::GitTool));
         reg.register(Arc::new(shell::ShellExecTool::new(jobs.clone())));

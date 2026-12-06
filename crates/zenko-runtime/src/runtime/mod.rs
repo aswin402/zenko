@@ -676,6 +676,9 @@ impl AgentRuntime {
         tool_reg.register(Arc::new(
             zenko_tools::okf_tool::KnowledgeCatalogTool::new_with_vault(vault.clone()),
         ));
+        tool_reg.register(Arc::new(
+            zenko_tools::arch_map_tool::ArchMapTool::new().with_vault(vault.clone()),
+        ));
         mcp_clients.hydrate_cached_tools(&tool_reg);
         let tools = Arc::new(tool_reg);
 
