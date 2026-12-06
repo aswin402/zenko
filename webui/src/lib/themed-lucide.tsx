@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils'
 import ActivityRaw from 'lucide-react/dist/esm/icons/activity.js'
 import ArchiveRaw from 'lucide-react/dist/esm/icons/archive.js'
 import ArchiveRestoreRaw from 'lucide-react/dist/esm/icons/archive-restore.js'
+import ArrowDownRaw from 'lucide-react/dist/esm/icons/arrow-down.js'
 import ArrowDownToLineRaw from 'lucide-react/dist/esm/icons/arrow-down-to-line.js'
 import ArrowLeftRaw from 'lucide-react/dist/esm/icons/arrow-left.js'
 import ArrowRightRaw from 'lucide-react/dist/esm/icons/arrow-right.js'
@@ -46,6 +47,7 @@ import CircleRaw from 'lucide-react/dist/esm/icons/circle.js'
 import CircleXRaw from 'lucide-react/dist/esm/icons/circle-x.js'
 import ClockRaw from 'lucide-react/dist/esm/icons/clock.js'
 import CodeRaw from 'lucide-react/dist/esm/icons/code.js'
+import Columns2Raw from 'lucide-react/dist/esm/icons/columns-2.js'
 import CompassRaw from 'lucide-react/dist/esm/icons/compass.js'
 import CopyRaw from 'lucide-react/dist/esm/icons/copy.js'
 import CornerDownLeftRaw from 'lucide-react/dist/esm/icons/corner-down-left.js'
@@ -91,13 +93,16 @@ import LockOpenRaw from 'lucide-react/dist/esm/icons/lock-open.js'
 import Maximize2Raw from 'lucide-react/dist/esm/icons/maximize-2.js'
 import MessageSquareRaw from 'lucide-react/dist/esm/icons/message-square.js'
 import MinusRaw from 'lucide-react/dist/esm/icons/minus.js'
+import MonitorRaw from 'lucide-react/dist/esm/icons/monitor.js'
 import MoonRaw from 'lucide-react/dist/esm/icons/moon.js'
+import NetworkRaw from 'lucide-react/dist/esm/icons/network.js'
 import PackageRaw from 'lucide-react/dist/esm/icons/package.js'
 import PaletteRaw from 'lucide-react/dist/esm/icons/palette.js'
 import PanelLeftCloseRaw from 'lucide-react/dist/esm/icons/panel-left-close.js'
 import PanelLeftOpenRaw from 'lucide-react/dist/esm/icons/panel-left-open.js'
 import PanelRightCloseRaw from 'lucide-react/dist/esm/icons/panel-right-close.js'
 import PanelRightOpenRaw from 'lucide-react/dist/esm/icons/panel-right-open.js'
+import PanelTopRaw from 'lucide-react/dist/esm/icons/panel-top.js'
 import PaperclipRaw from 'lucide-react/dist/esm/icons/paperclip.js'
 import PauseRaw from 'lucide-react/dist/esm/icons/pause.js'
 import PenLineRaw from 'lucide-react/dist/esm/icons/pen-line.js'
@@ -124,6 +129,7 @@ import ShieldRaw from 'lucide-react/dist/esm/icons/shield.js'
 import SigmaRaw from 'lucide-react/dist/esm/icons/sigma.js'
 import SlidersHorizontalRaw from 'lucide-react/dist/esm/icons/sliders-horizontal.js'
 import SlidersVerticalRaw from 'lucide-react/dist/esm/icons/sliders-vertical.js'
+import SmartphoneRaw from 'lucide-react/dist/esm/icons/smartphone.js'
 import SparklesRaw from 'lucide-react/dist/esm/icons/sparkles.js'
 import SquarePenRaw from 'lucide-react/dist/esm/icons/square-pen.js'
 import SquareRaw from 'lucide-react/dist/esm/icons/square.js'
@@ -205,6 +211,7 @@ export const CircleAlert = AlertCircle
 export const CircleAlertIcon = AlertCircle
 export const AlertTriangle = createThemedIcon('alertTriangle', TriangleAlertRaw)
 export const TriangleAlert = AlertTriangle
+export const ArrowDown = createThemedIcon('arrowDown', ArrowDownRaw)
 export const ArrowDownToLine = createThemedIcon('arrowDownToLine', ArrowDownToLineRaw)
 export const ArrowLeft = createThemedIcon('arrowLeft', ArrowLeftRaw)
 export const ArrowRight = createThemedIcon('arrowRight', ArrowRightRaw)
@@ -239,6 +246,7 @@ export const Circle = createThemedIcon('circle', CircleRaw)
 export const CircleX = createThemedIcon('circleX', CircleXRaw)
 export const Clock = createThemedIcon('clock', ClockRaw)
 export const Code = createThemedIcon('fileCode', CodeRaw)
+export const Columns2 = createThemedIcon('grid', Columns2Raw)
 export const Compass = createThemedIcon('globe', CompassRaw)
 export const Copy = createThemedIcon('copy', CopyRaw)
 export const CopyIcon = Copy
@@ -295,13 +303,16 @@ export const Maximize2 = createThemedIcon('externalLink', Maximize2Raw)
 export const MessageSquare = createThemedIcon('chat', MessageSquareRaw)
 export const Minus = createThemedIcon('minus', MinusRaw)
 export const MinusIcon = Minus
+export const Monitor = createThemedIcon('grid', MonitorRaw)
 export const Moon = createThemedIcon('moon', MoonRaw)
+export const Network = createThemedIcon('graph', NetworkRaw)
 export const Package = createThemedIcon('package', PackageRaw)
 export const Palette = createThemedIcon('palette', PaletteRaw)
 export const PanelLeftClose = createThemedIcon('panelLeftClose', PanelLeftCloseRaw)
 export const PanelLeftOpen = createThemedIcon('panelLeftOpen', PanelLeftOpenRaw)
 export const PanelRightClose = createThemedIcon('panelRightClose', PanelRightCloseRaw)
 export const PanelRightOpen = createThemedIcon('panelRightOpen', PanelRightOpenRaw)
+export const PanelTop = createThemedIcon('grid', PanelTopRaw)
 export const Paperclip = createThemedIcon('attach', PaperclipRaw)
 export const Pause = createThemedIcon('stop', PauseRaw)
 export const Pin = createThemedIcon('pin', PinRaw)
@@ -318,6 +329,7 @@ export const RotateCwIcon = createThemedIcon('refreshCw', RotateCwRaw)
 export const RotateCcw = createThemedIcon('rotateCcw', RotateCcwRaw)
 export const Route = createThemedIcon('branch', RouteRaw)
 export const Search = createThemedIcon('search', SearchRaw)
+export const Smartphone = createThemedIcon('grid', SmartphoneRaw)
 export const SearchIcon = Search
 export const Send = createThemedIcon('send', SendRaw)
 export const Settings = createThemedIcon('settings', SettingsRaw)

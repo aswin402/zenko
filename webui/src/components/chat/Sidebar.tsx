@@ -41,6 +41,39 @@ const FRAME_CLASS: Record<ComponentSlots['left_menubar']['frame_style'], string>
   responsive_sidebar: 'h-full bg-transparent',
 }
 
+const SIDEBAR_BORDER_OVERRIDE: Record<
+  NonNullable<ComponentSlots['left_menubar']['sidebar_border_style']>,
+  string
+> = {
+  inherit: '',
+  hairline: '!border-[var(--border)]',
+  crisp: '!border-[var(--border-strong)]',
+  none: '!border-transparent',
+}
+
+const SIDEBAR_BG_OVERRIDE: Record<
+  NonNullable<ComponentSlots['left_menubar']['sidebar_bg_style']>,
+  string
+> = {
+  inherit: '',
+  surface: '!bg-[var(--surface)]',
+  canvas: '!bg-[var(--bg)]',
+  card: '!bg-[var(--card)]',
+  glass: '!bg-[color-mix(in_srgb,var(--surface)_74%,transparent)] backdrop-blur-md',
+}
+
+const COLLAPSED_STYLE_OVERRIDE: Record<
+  NonNullable<ComponentSlots['left_menubar']['collapsed_rail_style']>,
+  string
+> = {
+  floating_pill:
+    'm-2 h-[calc(100%-16px)] rounded-[20px] border border-[var(--border)] bg-[var(--surface)]/96 shadow-[0_12px_32px_rgba(0,0,0,0.34)]',
+  flush_rail:
+    'm-0 h-full rounded-none border-r border-[var(--border)] bg-[var(--surface)] shadow-none',
+  minimal_toggle:
+    'm-2 h-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)]/92 shadow-[0_8px_24px_rgba(0,0,0,0.26)]',
+}
+
 const NEW_CHAT_CLASS: Record<ComponentSlots['left_menubar']['new_session_style'], string> = {
   vermilion_soft: 'z-btn z-btn-vermilion-soft w-full justify-start px-3.5 py-2.5 text-[13.5px]',
   solid_primary: 'z-btn z-btn-primary w-full justify-start px-3.5 py-2.5 text-[13.5px]',
@@ -171,13 +204,6 @@ function CollapsedRailNavItems({
             )}
           >
             <FolderKanban size={16.5} strokeWidth={1.85} />
-            {projects.length > 0 && (
-              <span
-                aria-hidden="true"
-                className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ring-[var(--surface)]"
-                style={{ backgroundColor: 'var(--accent)' }}
-              />
-            )}
           </motion.button>
         </ZenkoTooltip>
       )}
@@ -205,13 +231,6 @@ function CollapsedRailNavItems({
           )}
         >
           <MessageSquare size={16.5} strokeWidth={1.85} />
-          {chatCount > 0 && (
-            <span
-              aria-hidden="true"
-              className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--surface)]"
-              style={{ backgroundColor: 'var(--accent)' }}
-            />
-          )}
         </motion.button>
       </ZenkoTooltip>
 
@@ -324,8 +343,55 @@ function CollapsedSidebarRail({
   onOpenSettings: () => void
   onClearActiveChat: () => void
 }) {
-  const railFrame = COLLAPSED_RAIL_FRAME[frameStyle] || COLLAPSED_RAIL_FRAME.motion_brew_nav
   const slot = ui.components.left_menubar
+  const collapsedStyle = slot.collapsed_rail_style || 'floating_pill'
+  const railFrame =
+    collapsedStyle === 'floating_pill'
+      ? COLLAPSED_RAIL_FRAME[frameStyle] || COLLAPSED_RAIL_FRAME.motion_brew_nav
+      : COLLAPSED_STYLE_OVERRIDE[collapsedStyle]
+  const borderOverride = SIDEBAR_BORDER_OVERRIDE[slot.sidebar_border_style || 'inherit']
+  const bgOverride = SIDEBAR_BG_OVERRIDE[slot.sidebar_bg_style || 'inherit']
+
+  if (collapsedStyle === 'minimal_toggle') {
+    return (
+      <div className="fixed left-3.5 top-3.5 z-30 flex items-center gap-1.5">
+        <ZenkoTooltip label="Expand Zenko sidebar" side="right">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.92 }}
+            transition={SPRING_PRESS}
+            onClick={onToggle}
+            aria-label="Expand Zenko sidebar"
+            className={cn(
+              'group flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 shadow-[0_8px_24px_rgba(0,0,0,0.28)] transition-colors hover:bg-[var(--card)]',
+              borderOverride,
+              bgOverride,
+            )}
+          >
+            <span className="group-hover:hidden">
+              <ZenkoFoxLogo size={19} variant="fox" />
+            </span>
+            <span className="hidden text-[var(--fg)] group-hover:inline-flex">
+              <ZenkoIcon slot="panelLeftOpen" icons={ui.icons} size={15.5} />
+            </span>
+          </motion.button>
+        </ZenkoTooltip>
+        <ZenkoTooltip label="New Chat" side="right">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.92 }}
+            transition={SPRING_PRESS}
+            onClick={onNewChat}
+            aria-label="New Chat"
+            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 text-[var(--accent)] shadow-[0_8px_24px_rgba(0,0,0,0.28)] transition-colors hover:border-[var(--accent)]/55 hover:bg-[var(--card)]"
+          >
+            <ZenkoIcon slot="edit" icons={ui.icons} size={15} />
+          </motion.button>
+        </ZenkoTooltip>
+      </div>
+    )
+  }
+
   return (
     <motion.aside
       key="collapsed-rail"
@@ -337,31 +403,25 @@ function CollapsedSidebarRail({
       className={cn(
         'flex shrink-0 flex-col items-center overflow-hidden py-3.5',
         railFrame,
+        borderOverride,
+        bgOverride,
       )}
     >
-      <ZenkoTooltip label="Expand Zenko sidebar" side="right">
+      <ZenkoTooltip label="Expand sidebar" side="right">
         <motion.button
           type="button"
           whileTap={{ scale: 0.92 }}
           transition={SPRING_PRESS}
           onClick={onToggle}
-          aria-label="Expand Zenko sidebar"
-          className="mb-3 flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl transition-colors hover:bg-[var(--card)]"
+          aria-label="Expand sidebar"
+          className="group mb-3 flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl transition-colors hover:bg-[var(--card)]"
         >
-          <ZenkoFoxLogo size={22} variant="fox" />
-        </motion.button>
-      </ZenkoTooltip>
-
-      <ZenkoTooltip label="Open sidebar" side="right">
-        <motion.button
-          type="button"
-          whileTap={{ scale: 0.92 }}
-          transition={SPRING_PRESS}
-          onClick={onToggle}
-          aria-label="Open sidebar"
-          className="mb-3 flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
-        >
-          <ZenkoIcon slot="panelLeftOpen" icons={ui.icons} size={16} />
+          <span className="group-hover:hidden">
+            <ZenkoFoxLogo size={22} variant="fox" />
+          </span>
+          <span className="hidden text-[var(--fg)] group-hover:inline-flex">
+            <ZenkoIcon slot="panelLeftOpen" icons={ui.icons} size={16} />
+          </span>
         </motion.button>
       </ZenkoTooltip>
 
@@ -474,7 +534,11 @@ export const Sidebar = memo(function Sidebar({
 }) {
   const slot = ui.components.left_menubar
   const frameWidth = FRAME_WIDTH[slot.frame_style] || 258
-  const frameClass = FRAME_CLASS[slot.frame_style] || FRAME_CLASS.flush_border
+  const frameClass = cn(
+    FRAME_CLASS[slot.frame_style] || FRAME_CLASS.flush_border,
+    SIDEBAR_BORDER_OVERRIDE[slot.sidebar_border_style || 'inherit'],
+    SIDEBAR_BG_OVERRIDE[slot.sidebar_bg_style || 'inherit'],
+  )
   const newChatClass = NEW_CHAT_CLASS[slot.new_session_style] || NEW_CHAT_CLASS.vermilion_soft
 
   const [focusSearchNonce, setFocusSearchNonce] = useState(0)
@@ -564,6 +628,7 @@ export const Sidebar = memo(function Sidebar({
       sessionItemStyle={slot.session_item_style}
       showSearch={slot.show_search !== false}
       showProjects={slot.show_projects !== false}
+      showTimestamps={Boolean(slot.show_chat_timestamps)}
       inlinePreview={inlinePreview}
       focusSearchNonce={focusSearchNonce}
       expandProjectRequest={expandProjectRequest}
@@ -990,6 +1055,8 @@ export const Sidebar = memo(function Sidebar({
           slot.frame_style === 'floating_card'
             ? 'rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-xl'
             : 'rounded-xl border border-[var(--border)] bg-[var(--surface)]',
+          SIDEBAR_BORDER_OVERRIDE[slot.sidebar_border_style || 'inherit'],
+          SIDEBAR_BG_OVERRIDE[slot.sidebar_bg_style || 'inherit'],
         )}
         style={{ width: frameWidth }}
       >

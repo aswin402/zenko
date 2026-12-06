@@ -128,7 +128,7 @@ export function BrowserBeamFrame({
   if (!isOn) return <>{children}</>
   const strength = Math.max(0.1, Math.min(1, Number(overlay.beam_strength) || 0.75))
   const style = (overlay.beam_style || 'md').toLowerCase()
-  const colorKey = (overlay.beam_color_variant || 'theme_accent').toLowerCase()
+  const colorKey = 'theme_accent'
   const [c1, c2, c3] = AURA_PALETTE_CSS[colorKey] || AURA_PALETTE_CSS.theme_accent
 
   if (style === 'corners') {
@@ -482,24 +482,15 @@ export function BrowserOverlayStudio({
         </div>
       </div>
 
-      {/* Border Beam / Aura Style + Color + Floating Menu Position */}
-      <div className="grid grid-cols-3 gap-2.5">
+      {/* Border Beam / Aura Style + Floating Menu Position (strictly inherits global theme accent) */}
+      <div className="grid grid-cols-2 gap-2.5">
         <div className="flex flex-col gap-1 text-[11px] text-[var(--muted)]">
           <span>Beam &amp; Aura Style</span>
           <ZenkoSelect
             ariaLabel="Browser Border Beam Style"
             value={overlay.beam_style}
-            onChange={(v) => onChange({ ...overlay, beam_style: v })}
+            onChange={(v) => onChange({ ...overlay, beam_style: v, beam_color_variant: 'theme_accent' })}
             options={beamStyles.map((s) => ({ value: s.id, label: s.label, hint: s.family }))}
-          />
-        </div>
-        <div className="flex flex-col gap-1 text-[11px] text-[var(--muted)]">
-          <span>Beam Color Variant</span>
-          <ZenkoSelect
-            ariaLabel="Browser Beam Color Variant"
-            value={overlay.beam_color_variant}
-            onChange={(v) => onChange({ ...overlay, beam_color_variant: v })}
-            options={beamColors.map((c) => ({ value: c.id, label: c.label }))}
           />
         </div>
         <div className="flex flex-col gap-1 text-[11px] text-[var(--muted)]">

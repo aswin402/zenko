@@ -149,6 +149,7 @@ export function SidebarChatExplorer({
   sessionItemStyle,
   showSearch = true,
   showProjects = true,
+  showTimestamps = false,
   inlinePreview = false,
   focusSearchNonce = 0,
   expandProjectRequest = null,
@@ -164,6 +165,7 @@ export function SidebarChatExplorer({
   sessionItemStyle: ComponentSlots['left_menubar']['session_item_style']
   showSearch?: boolean
   showProjects?: boolean
+  showTimestamps?: boolean
   inlinePreview?: boolean
   focusSearchNonce?: number
   expandProjectRequest?: { id: string; nonce: number } | null
@@ -465,6 +467,18 @@ export function SidebarChatExplorer({
           {!isRenaming && s.channel === 'telegram' && (
             <span className="shrink-0 font-mono text-[9.5px] text-[var(--muted)] group-hover:hidden">
               TG
+            </span>
+          )}
+
+          {!isRenaming && showTimestamps && s.updated_at && (
+            <span className="shrink-0 font-mono text-[9.5px] tabular-nums text-[var(--muted)]/75 group-hover:hidden">
+              {(() => {
+                const ms = Date.now() - Date.parse(s.updated_at)
+                if (!Number.isFinite(ms) || ms < 60_000) return 'now'
+                if (ms < 3_600_000) return `${Math.floor(ms / 60_000)}m`
+                if (ms < 86_400_000) return `${Math.floor(ms / 3_600_000)}h`
+                return `${Math.floor(ms / 86_400_000)}d`
+              })()}
             </span>
           )}
 

@@ -3,22 +3,39 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   ArrowLeft,
   ArrowRight,
+  Bookmark,
   Check,
   ChevronDown,
   ChevronRight,
+  Columns2,
+  Download,
+  Eye,
+  LayoutGrid,
+  Monitor,
   Palette,
   PanelLeftOpen,
+  PanelTop,
+  Plus,
   RotateCcw,
   Search,
   Sliders,
+  Smartphone,
+  Sparkles,
+  Upload,
   X,
 } from 'lucide-react'
-import { getByPath, setByPath } from '@/lib/api'
+import {
+  api,
+  DEFAULT_COMPONENT_SLOTS,
+  getByPath,
+  normalizeUiCustomization,
+  setByPath,
+} from '@/lib/api'
 import { EASE_OUT } from '@/lib/ease'
-import { resolveMonoFontStack, resolveUiFontStack } from '@/lib/fonts'
 import { ICON_PACK_META_MAP } from '@/lib/icon-packs'
 import type {
   ActiveView,
+  ChatUiStylePreset,
   ColorTokens,
   ModelInfo,
   ProviderDescriptor,
@@ -27,11 +44,11 @@ import type {
   StudioSubComponent,
   ThemePresetMeta,
   UiCustomization,
+  UiProfile,
   ZModeDescriptor,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { CUSTOMIZABLE_ICON_OPTIONS, ZenkoIcon } from '@/components/beui/ZenkoIcon'
-import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
 import { BouncyAccordion } from '@/components/motion/bouncy-accordion'
 import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
 import {
@@ -52,7 +69,6 @@ import {
   ColorSelectorLabel,
   ColorSelectorList,
 } from '@/components/motion/color-selector'
-import { Loader, type LoaderVariant } from '@/components/motion/loader'
 import { InlineSlider } from '@/components/motion/range-slider-inline'
 import { ThemeToggle } from '@/components/motion/theme-toggle'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
@@ -60,7 +76,7 @@ import { CustomFontStudio } from '@/components/ui/CustomFontStudio'
 import { ThemeSelector } from '@/components/ui/ThemeSelector'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
-import { BibataCursorPreview, FALLBACK_BIBATA_PRESETS } from '@/components/views/BrowserOverlayStudio'
+import { StudioOptionThumbnail } from '@/components/views/StudioOptionThumbnail'
 import { renderStudioPreview } from '@/components/views/StudioPreviews'
 
 const CURATED_ACCENT_SWATCHES: ReadonlyArray<{ id: string; label: string; color: string }> = [
@@ -135,6 +151,59 @@ const CUSTOM_COLOR_SLOTS: ReadonlyArray<CustomColorSlot> = [
   },
 ]
 
+const DEFAULT_UI_BASELINE: Record<string, any> = {
+  buttons: { style: 'solid', shape: 'rounded', size: 'default', motion: 'subtle_lift' },
+  icons: { pack: 'lucide', stroke_width: 1.75, style: 'outline', size_px: 16, overrides: {} },
+  surface: {
+    card_style: 'minimal_top',
+    card_border_style: 'inherit',
+    card_bg_style: 'inherit',
+    bg_pattern: 'clean',
+    radius_px: 10,
+    border_contrast: 'normal',
+    scrollbar_style: 'accent_thin',
+    scroll_indicator: 'none',
+    input_caret_style: 'skiper106_smooth',
+    tabs_variant: 'pill',
+    accordion_style: 'bouncy',
+    alert_style: 'beui_alert',
+    command_palette_style: 'default',
+    toast_style: 'default',
+    toast_position: 'top_center',
+    link_hover_style: 'zenko_underline',
+    modal_style: 'center_morph',
+    popover_style: 'gooey',
+    element_chrome: 'minimal',
+    table_style: 'borderless',
+    tooltip_style: 'accent_edge',
+    tooltip_shape: 'pill',
+    tooltip_motion: 'spring',
+    show_hover_hints: true,
+  },
+  typography: { ui_font: 'plus_jakarta', mono_font: 'jetbrains_mono', base_size_px: 14 },
+  layout: {
+    density: 'balanced',
+    sidebar_mode: 'fixed',
+    chat_layout: 'editorial',
+    show_inspector: false,
+  },
+  motion: {
+    preset: 'snappy',
+    orb_style: 'liquid_halo',
+    theme_transition: 'circle-blur',
+    theme_toggle_icon: 'default',
+    smooth_scroll: true,
+  },
+  widgets: {
+    show_thinking: true,
+    show_cost_badges: true,
+    show_timestamps: false,
+    show_line_numbers: true,
+    show_shortcut_hints: true,
+  },
+  components: DEFAULT_COMPONENT_SLOTS,
+}
+
 type NavNode =
   | { kind: 'global_theme' }
   | { kind: 'component'; categoryId: string; subId: string }
@@ -143,7 +212,11 @@ type GroupedSubEntry =
   | { kind: 'leaf'; sub: StudioSubComponent }
   | { kind: 'group'; name: string; items: StudioSubComponent[] }
 
-/** Deterministically partitions a category's sub-components into direct leaves and collapsible hierarchy groups. */
+type HoverPreviewState =
+  | { kind: 'option'; path: string; value: string; label: string }
+  | { kind: 'chat_preset'; preset: ChatUiStylePreset }
+  | null
+
 function buildCategoryHierarchy(subs: readonly StudioSubComponent[]): GroupedSubEntry[] {
   const out: GroupedSubEntry[] = []
   const groupBuckets = new Map<string, StudioSubComponent[]>()
@@ -165,15 +238,48 @@ function buildCategoryHierarchy(subs: readonly StudioSubComponent[]): GroupedSub
   return out
 }
 
+function resolveTargetNode(
+  schema: readonly StudioCategory[],
+  target: { categoryId: string; subId: string },
+): NavNode {
+  const exactCat = schema.find((c) => c.id === target.categoryId)
+  if (exactCat && exactCat.sub_components.some((s) => s.id === target.subId)) {
+    return { kind: 'component', categoryId: exactCat.id, subId: target.subId }
+  }
+  // Fallback lookup by subId across all categories (keeps legacy deep links working cleanly)
+  for (const cat of schema) {
+    if (cat.sub_components.some((s) => s.id === target.subId)) {
+      return { kind: 'component', categoryId: cat.id, subId: target.subId }
+    }
+  }
+  if (exactCat && exactCat.sub_components[0]) {
+    return { kind: 'component', categoryId: exactCat.id, subId: exactCat.sub_components[0].id }
+  }
+  return { kind: 'global_theme' }
+}
+
+function isControlModified(ui: UiCustomization, ctrl: StudioControl): boolean {
+  if (ctrl.kind === 'icon_overrides') {
+    return Object.keys(ui.icons.overrides || {}).length > 0
+  }
+  const cur = getByPath(ui, ctrl.path)
+  const base = getByPath(DEFAULT_UI_BASELINE, ctrl.path)
+  if (base === undefined || cur === undefined) return false
+  return String(cur) !== String(base)
+}
+
 /**
  * Full-page Hierarchical Appearance & Component Studio.
- * - Left menubar is the single hierarchical navigation tree (no duplicate in-page tab bars!)
- * - Every inside component has its own dedicated focused page
- * - Live preview stage smoothly animates on page switches & option changes
+ * - Strict 60/30/10 global theme & typography discipline (zero per-component color/font overrides)
+ * - Sticky split-pane or top-pinned Live Preview Stage with Hover-to-Preview & Compare Variants matrix
+ * - Visual mini-thumbnails on every Cards option card
+ * - Prebuilt Chat UI Styles gallery + Saved Profiles & JSON Export/Import
  */
 export function AppearanceStudio({
   ui,
   presets,
+  chatUiPresets = [],
+  profiles = [],
   studioSchema,
   providers,
   zmodes = [],
@@ -184,12 +290,17 @@ export function AppearanceStudio({
   initialTarget,
   onConsumeInitialTarget,
   onPatchUi,
+  onReplaceUi,
+  onApplyChatPreset,
+  onProfilesChanged,
   onSelectPreset,
   onTestToast,
   onBackToChat,
 }: {
   ui: UiCustomization
   presets: ThemePresetMeta[]
+  chatUiPresets?: ChatUiStylePreset[]
+  profiles?: UiProfile[]
   studioSchema: StudioCategory[]
   providers: ProviderDescriptor[]
   zmodes?: ZModeDescriptor[]
@@ -200,19 +311,24 @@ export function AppearanceStudio({
   initialTarget?: { categoryId: string; subId: string } | null
   onConsumeInitialTarget?: () => void
   onPatchUi: (mutator: (draft: UiCustomization) => void) => void
+  onReplaceUi?: (next: UiCustomization) => void
+  onApplyChatPreset?: (preset: ChatUiStylePreset) => void
+  onProfilesChanged?: (next: UiProfile[]) => void
   onSelectPreset: (presetId: string, mode?: 'dark' | 'light') => void
   onTestToast?: (msg: string, kind?: 'info' | 'success' | 'error') => void
   onBackToChat: () => void
 }) {
   const reduce = useReducedMotion() ?? false
   const [selected, setSelected] = useState<NavNode>(() =>
-    initialTarget
-      ? { kind: 'component', categoryId: initialTarget.categoryId, subId: initialTarget.subId }
-      : { kind: 'global_theme' },
+    initialTarget ? resolveTargetNode(studioSchema, initialTarget) : { kind: 'global_theme' },
   )
-  const [openAccordionId, setOpenAccordionId] = useState<string | null>(
-    initialTarget?.categoryId ?? studioSchema[0]?.id ?? null,
-  )
+  const [openAccordionId, setOpenAccordionId] = useState<string | null>(() => {
+    if (initialTarget) {
+      const node = resolveTargetNode(studioSchema, initialTarget)
+      if (node.kind === 'component') return node.categoryId
+    }
+    return studioSchema[0]?.id ?? null
+  })
   const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(
       studioSchema.map((cat, idx) => [
@@ -224,29 +340,35 @@ export function AppearanceStudio({
 
   useEffect(() => {
     if (!initialTarget) return
-    setSelected({
-      kind: 'component',
-      categoryId: initialTarget.categoryId,
-      subId: initialTarget.subId,
-    })
-    setOpenAccordionId(initialTarget.categoryId)
-    setExpandedCategories((prev) => ({ ...prev, [initialTarget.categoryId]: true }))
+    const node = resolveTargetNode(studioSchema, initialTarget)
+    setSelected(node)
+    if (node.kind === 'component') {
+      setOpenAccordionId(node.categoryId)
+      setExpandedCategories((prev) => ({ ...prev, [node.categoryId]: true }))
+    }
     onConsumeInitialTarget?.()
-  }, [initialTarget, onConsumeInitialTarget])
+  }, [initialTarget, studioSchema, onConsumeInitialTarget])
+
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
-    'chat_page::Agent Execution & Chain': true,
-    'chat_page::Canvas & Stream': true,
-    'chat_page::Identity & Bubbles': true,
-    'chat_page::Responses & Elements': true,
-    'primitives::Surfaces, Borders & Backgrounds': true,
-    'primitives::Buttons': true,
-    'primitives::Overlays & Feedback': true,
-    'icons::Icon System': true,
-    'left_menubar::Sidebar Frame & Sessions': true,
-    'right_menubar::Dock Frame & Quick Controls': true,
-    'dashboard::Layout & Recap': true,
+    'chat_page::Prebuilt Chat Styles': true,
+    'chat_page::Canvas, Welcome & Header': true,
+    'chat_page::Messages & Identity': true,
+    'chat_page::Agent Activity & Execution Chain': true,
+    'chat_page::Responses & Embedded Elements': true,
+    'chat_input::Shell, Borders & Motion': true,
+    'chat_input::Controls & Meters': true,
+    'navigation::Left Sidebar': true,
+    'navigation::Right Floating Dock': true,
+    'foundation::Surfaces, Borders & Backgrounds': true,
+    'foundation::Global Typography': true,
+    'foundation::Icons & Buttons': true,
+    'foundation::Overlays, Feedback & Motion': true,
+    'workspace_views::Dashboard': true,
+    'workspace_views::Knowledge Graph': true,
+    'workspace_views::Automation, Agents & Integrations': true,
     'zenko_browser::Window & Chrome': true,
   })
+
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [previewPrompt, setPreviewPrompt] = useState('Inspect workspace architecture and run tests')
   const [previewDockView, setPreviewDockView] = useState<ActiveView>('chat')
@@ -254,7 +376,21 @@ export function AppearanceStudio({
   const [previewAlertOpen, setPreviewAlertOpen] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
   const [highlightedPath, setHighlightedPath] = useState<string | null>(null)
+  const [hoverPreview, setHoverPreview] = useState<HoverPreviewState>(null)
+  const [stageLayout, setStageLayout] = useState<'split' | 'stacked'>('split')
+  const [previewViewport, setPreviewViewport] = useState<'desktop' | 'mobile'>('desktop')
+  const [compareMode, setCompareMode] = useState(false)
+  const [profilesOpen, setProfilesOpen] = useState(false)
+  const [newProfileName, setNewProfileName] = useState('')
+  const [savingProfile, setSavingProfile] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const importFileRef = useRef<HTMLInputElement>(null)
+
+  // Clear hover preview & compare mode when navigating to another page
+  useEffect(() => {
+    setHoverPreview(null)
+    setCompareMode(false)
+  }, [selected])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -288,6 +424,38 @@ export function AppearanceStudio({
     }
   }, [highlightedPath, selected])
 
+  // Construct effective UI for Live Preview (applies hovered option or hovered Chat Preset transiently!)
+  const previewUi = useMemo<UiCustomization>(() => {
+    if (!hoverPreview) return ui
+    const clone: UiCustomization = structuredClone(ui)
+    if (hoverPreview.kind === 'option') {
+      setByPath(clone, hoverPreview.path, hoverPreview.value)
+    } else if (hoverPreview.kind === 'chat_preset') {
+      for (const entry of hoverPreview.preset.entries) {
+        setByPath(clone, entry.path, entry.value)
+      }
+      for (const toggle of hoverPreview.preset.toggles) {
+        setByPath(clone, toggle.path, toggle.value)
+      }
+    }
+    return clone
+  }, [ui, hoverPreview])
+
+  // Compute modified indicators per sub-component and category
+  const modifiedMaps = useMemo(() => {
+    const subMod = new Set<string>()
+    const catMod = new Set<string>()
+    for (const cat of studioSchema) {
+      for (const sub of cat.sub_components) {
+        if (sub.controls.some((c) => isControlModified(ui, c))) {
+          subMod.add(`${cat.id}::${sub.id}`)
+          catMod.add(cat.id)
+        }
+      }
+    }
+    return { subMod, catMod }
+  }, [studioSchema, ui])
+
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     if (!q) return []
@@ -313,10 +481,6 @@ export function AppearanceStudio({
       'light mode',
       'custom palette studio',
       'accent color',
-      'custom font studio',
-      'obel mono',
-      'fontzz',
-      'upload font',
       ...presets.map((p) => `${p.label} ${p.id}`),
     ]
       .join(' ')
@@ -327,15 +491,25 @@ export function AppearanceStudio({
       hits.push({
         key: 'global_theme',
         node: { kind: 'global_theme' },
-        title: 'Color Themes, Palette & Custom Fonts',
+        title: 'Color Themes & 60/30/10 Palette',
         breadcrumb: 'Global Theme',
-        matchedHint: matchedPreset
-          ? `Preset: ${matchedPreset.label}`
-          : q.includes('font') || q.includes('obel')
-            ? 'Custom Font Studio'
-            : 'Presets & 60/30/10 Palette',
+        matchedHint: matchedPreset ? `Preset: ${matchedPreset.label}` : 'Presets & Custom Palette',
         score: 100,
       })
+    }
+
+    for (const p of chatUiPresets) {
+      const hay = `${p.label} ${p.tagline} ${p.description} ${p.execution_flow_mode}`.toLowerCase()
+      if (matchesAll(hay)) {
+        hits.push({
+          key: `chat_preset::${p.id}`,
+          node: { kind: 'component', categoryId: 'chat_page', subId: 'chat_style_presets' },
+          title: p.label,
+          breadcrumb: 'Chat Page / Prebuilt Chat Styles',
+          matchedHint: p.tagline,
+          score: 96,
+        })
+      }
     }
 
     for (const cat of studioSchema) {
@@ -386,7 +560,7 @@ export function AppearanceStudio({
     }
 
     return hits.sort((a, b) => b.score - a.score).slice(0, 18)
-  }, [searchQuery, studioSchema, presets])
+  }, [searchQuery, studioSchema, presets, chatUiPresets])
 
   const activeMode: 'dark' | 'light' = ui.mode === 'light' ? 'light' : 'dark'
   const themeTransition = ui.motion.theme_transition || 'circle-blur'
@@ -416,6 +590,7 @@ export function AppearanceStudio({
     if (sub.group) {
       setExpandedGroups((prev) => ({ ...prev, [`${catId}::${sub.group}`]: true }))
     }
+    setMobileNavOpen(false)
   }
 
   const goStep = (delta: number) => {
@@ -439,7 +614,96 @@ export function AppearanceStudio({
         activeCategory.sub_components[0]
       : null
 
-  // Transition only when switching pages so live previews & ECharts update smoothly in-place without unmounting on every slider/color drag tick.
+  const primaryCompareControl = useMemo(
+    () => activeSub?.controls.find((c) => c.kind === 'cards' && c.options.length > 1) ?? null,
+    [activeSub],
+  )
+
+  const activeSubHasModifications = useMemo(
+    () => Boolean(activeSub && activeSub.controls.some((c) => isControlModified(ui, c))),
+    [activeSub, ui],
+  )
+
+  const resetActivePage = () => {
+    if (!activeSub) return
+    onPatchUi((draft) => {
+      for (const ctrl of activeSub.controls) {
+        if (ctrl.kind === 'icon_overrides') {
+          draft.icons.overrides = {}
+          continue
+        }
+        const defVal = getByPath(DEFAULT_UI_BASELINE, ctrl.path)
+        if (defVal !== undefined) {
+          setByPath(draft, ctrl.path, structuredClone(defVal))
+        }
+      }
+    })
+    onTestToast?.(`Reset "${activeSub.label}" to defaults`, 'info')
+  }
+
+  const handleSaveProfile = async () => {
+    const clean = newProfileName.trim()
+    if (!clean || savingProfile) return
+    setSavingProfile(true)
+    try {
+      const created = await api<UiProfile>('/api/ui/profiles', {
+        method: 'POST',
+        body: JSON.stringify({ name: clean, config: ui }),
+      })
+      onProfilesChanged?.([...profiles.filter((p) => p.id !== created.id), created])
+      setNewProfileName('')
+      onTestToast?.(`Saved profile "${created.name}"`, 'success')
+    } catch (e: any) {
+      onTestToast?.(e?.message || 'Failed to save profile', 'error')
+    } finally {
+      setSavingProfile(false)
+    }
+  }
+
+  const handleActivateProfile = async (profile: UiProfile) => {
+    try {
+      const activated = await api<UiProfile>(
+        `/api/ui/profiles/${encodeURIComponent(profile.id)}/activate`,
+        { method: 'POST' },
+      )
+      if (activated?.config) {
+        onReplaceUi?.(activated.config)
+        onProfilesChanged?.(
+          profiles.map((p) => ({ ...p, is_active: p.id === activated.id })),
+        )
+        onTestToast?.(`Activated "${activated.name}"`, 'success')
+      }
+    } catch (e: any) {
+      onTestToast?.(e?.message || 'Failed to activate profile', 'error')
+    }
+  }
+
+  const handleExportJson = () => {
+    const blob = new Blob([JSON.stringify(ui, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `zenko-ui-${ui.preset_id || 'custom'}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+    onTestToast?.('Exported UI configuration JSON', 'success')
+  }
+
+  const handleImportJson = async (file: File) => {
+    try {
+      const raw = await file.text()
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object' || !parsed.colors || !parsed.components) {
+        throw new Error('Invalid Zenko UI configuration file')
+      }
+      const normalized = normalizeUiCustomization(parsed as UiCustomization)
+      onReplaceUi?.(normalized)
+      onTestToast?.('Imported UI configuration cleanly', 'success')
+    } catch (e: any) {
+      onTestToast?.(e?.message || 'Could not import JSON file', 'error')
+    }
+  }
+
   const previewAnimKey = useMemo(() => {
     if (!activeCategory || !activeSub) return 'global'
     return `${activeCategory.id}::${activeSub.id}`
@@ -462,18 +726,19 @@ export function AppearanceStudio({
   const renderControl = (ctrl: StudioControl) => {
     const currentVal = getByPath(ui, ctrl.path)
     const isHighlighted = highlightedPath === ctrl.path
+    const modified = isControlModified(ui, ctrl)
 
     if (ctrl.kind === 'cards') {
-      const isLoaderOption = ctrl.path === 'components.chat_page.loader_variant'
       const isIconPackOption = ctrl.path === 'icons.pack'
       const isUiFontOption = ctrl.path === 'typography.ui_font'
       const isMonoFontOption = ctrl.path === 'typography.mono_font'
-      const isAgentAvatarOption = ctrl.path === 'motion.orb_style'
-      const isAgentFrameOption = ctrl.path === 'components.chat_page.agent_avatar_frame'
-      const isUserAvatarOption = ctrl.path === 'components.chat_page.user_avatar'
-      const isUserFrameOption = ctrl.path === 'components.chat_page.user_avatar_frame'
       const isBibataCursorOption = ctrl.path === 'components.browser.cursor_style'
       const isBrowserBeamStyleOption = ctrl.path === 'components.browser.beam_style'
+
+      const gridCols =
+        stageLayout === 'split'
+          ? 'grid-cols-2 sm:grid-cols-2 lg:grid-cols-3'
+          : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4'
 
       return (
         <div
@@ -484,25 +749,54 @@ export function AppearanceStudio({
             isHighlighted && 'ring-1 ring-[var(--accent)] ring-offset-4 ring-offset-[var(--bg)]',
           )}
         >
-          <div>
-            <div className="text-[13px] font-semibold text-[var(--fg)]">{ctrl.label}</div>
-            <div className="text-[11.5px] text-[var(--muted)]">{ctrl.description}</div>
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--fg)]">
+                <span>{ctrl.label}</span>
+                {modified && (
+                  <span
+                    title="Customized from default"
+                    className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+                  />
+                )}
+              </div>
+              <div className="text-[11.5px] text-[var(--muted)]">{ctrl.description}</div>
+            </div>
+            <span className="shrink-0 font-mono text-[10px] text-[var(--muted)]/80">
+              {ctrl.options.length} variants
+            </span>
           </div>
-          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+
+          <div
+            className={cn('grid gap-2', gridCols)}
+            onMouseLeave={() => setHoverPreview(null)}
+          >
             {ctrl.options.map((opt) => {
               const isSelected = String(currentVal) === opt.value
               const packMeta = isIconPackOption ? ICON_PACK_META_MAP[opt.value] : undefined
-              const cardFontFamily = isUiFontOption
-                ? resolveUiFontStack(opt.value)
-                : isMonoFontOption
-                  ? resolveMonoFontStack(opt.value)
-                  : undefined
 
               return (
                 <button
                   key={opt.value}
                   type="button"
-                  onClick={() =>
+                  onMouseEnter={() =>
+                    setHoverPreview({
+                      kind: 'option',
+                      path: ctrl.path,
+                      value: opt.value,
+                      label: opt.label,
+                    })
+                  }
+                  onFocus={() =>
+                    setHoverPreview({
+                      kind: 'option',
+                      path: ctrl.path,
+                      value: opt.value,
+                      label: opt.label,
+                    })
+                  }
+                  onClick={() => {
+                    setHoverPreview(null)
                     onPatchUi((draft) => {
                       setByPath(draft, ctrl.path, opt.value)
                       if (isUiFontOption) draft.typography.custom_ui_font = ''
@@ -525,85 +819,21 @@ export function AppearanceStudio({
                         draft.components.browser.cursor_enabled = true
                       }
                     })
-                  }
+                  }}
                   className={cn(
-                    'flex cursor-pointer flex-col gap-1.5 rounded-xl p-3 text-left transition-all',
+                    'group flex cursor-pointer flex-col gap-2 rounded-xl p-2.5 text-left transition-all',
                     isSelected
-                      ? 'border border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--fg)]'
-                      : 'z-card-item text-[var(--fg)]/85 hover:text-[var(--fg)]',
+                      ? 'border border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_9%,var(--card))] text-[var(--fg)]'
+                      : 'z-card-item text-[var(--fg)]/85 hover:border-[var(--fg)]/25 hover:text-[var(--fg)]',
                   )}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className="flex min-w-0 items-center gap-2 text-[12.5px] font-semibold"
-                      style={cardFontFamily ? { fontFamily: cardFontFamily } : undefined}
-                    >
-                      {isLoaderOption && (
-                        <Loader
-                          variant={opt.value as LoaderVariant}
-                          size={15}
-                          className="shrink-0 text-[var(--accent)]"
-                          label={opt.label}
-                        />
-                      )}
-                      {isIconPackOption && (
-                        <ZenkoIcon
-                          slot="sparkle"
-                          icons={{ ...ui.icons, pack: opt.value as UiCustomization['icons']['pack'] }}
-                          size={16}
-                          className="shrink-0 text-[var(--accent)]"
-                        />
-                      )}
-                      {isAgentAvatarOption && opt.value !== 'hidden' && (
-                        <AgentAvatar
-                          variant={opt.value}
-                          frame={ui.components.chat_page.agent_avatar_frame || 'squircle'}
-                          color={ui.components.chat_page.agent_avatar_color}
-                          icons={ui.icons}
-                          size={22}
-                        />
-                      )}
-                      {isAgentFrameOption && (
-                        <AgentAvatar
-                          variant={ui.motion.orb_style === 'hidden' ? 'liquid_halo' : ui.motion.orb_style}
-                          frame={opt.value}
-                          color={ui.components.chat_page.agent_avatar_color}
-                          icons={ui.icons}
-                          size={22}
-                        />
-                      )}
-                      {isUserAvatarOption && opt.value !== 'hidden' && (
-                        <UserAvatar
-                          variant={opt.value}
-                          frame={ui.components.chat_page.user_avatar_frame || 'circle'}
-                          color={ui.components.chat_page.user_avatar_color}
-                          icons={ui.icons}
-                          size={22}
-                        />
-                      )}
-                      {isUserFrameOption && (
-                        <UserAvatar
-                          variant={
-                            ui.components.chat_page.user_avatar === 'hidden'
-                              ? 'icon_user'
-                              : ui.components.chat_page.user_avatar || 'icon_user'
-                          }
-                          frame={opt.value}
-                          color={ui.components.chat_page.user_avatar_color}
-                          icons={ui.icons}
-                          size={22}
-                        />
-                      )}
-                      {isBibataCursorOption &&
-                        (() => {
-                          const preset = FALLBACK_BIBATA_PRESETS.find((p) => p.id === opt.value)
-                          return preset ? <BibataCursorPreview preset={preset} size={20} /> : null
-                        })()}
-                      <span className="truncate">{opt.label}</span>
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                  <StudioOptionThumbnail path={ctrl.path} value={opt.value} ui={ui} />
+
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="truncate text-[12px] font-semibold">{opt.label}</span>
+                    <div className="flex shrink-0 items-center gap-1">
                       {packMeta?.animated && !isSelected && (
-                        <span className="rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-px font-mono text-[9.5px] text-[var(--accent)]">
+                        <span className="rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-px font-mono text-[9px] text-[var(--accent)]">
                           anim
                         </span>
                       )}
@@ -612,12 +842,14 @@ export function AppearanceStudio({
                           className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--primary-fg)]"
                           style={{ backgroundColor: 'var(--accent)' }}
                         >
-                          <Check size={10} strokeWidth={2.8} />
+                          <Check size={9.5} strokeWidth={2.8} />
                         </span>
                       )}
                     </div>
                   </div>
-                  <span className="text-[11px] leading-snug text-[var(--muted)]">{opt.hint}</span>
+                  <span className="line-clamp-2 text-[10.5px] leading-snug text-[var(--muted)]">
+                    {opt.hint}
+                  </span>
                 </button>
               )
             })}
@@ -638,7 +870,10 @@ export function AppearanceStudio({
           )}
         >
           <div>
-            <div className="text-[13px] font-medium text-[var(--fg)]">{ctrl.label}</div>
+            <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--fg)]">
+              <span>{ctrl.label}</span>
+              {modified && <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />}
+            </div>
             <div className="text-[11.5px] text-[var(--muted)]">{ctrl.description}</div>
           </div>
           <button
@@ -702,95 +937,6 @@ export function AppearanceStudio({
       )
     }
 
-    if (ctrl.kind === 'color') {
-      const savedHex = String(currentVal || '').trim()
-      const displayHex = savedHex || ui.colors.accent
-      return (
-        <div
-          key={ctrl.path}
-          data-studio-control={ctrl.path}
-          className={cn(
-            'z-card-item relative flex flex-col gap-3 p-4 focus-within:z-30',
-            isHighlighted && 'ring-1 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg)]',
-          )}
-        >
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <div className="text-[13px] font-semibold text-[var(--fg)]">{ctrl.label}</div>
-              <div className="text-[11.5px] text-[var(--muted)]">{ctrl.description}</div>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-[10.5px] text-[var(--muted)]">
-                {savedHex ? savedHex.toUpperCase() : 'Theme Default'}
-              </span>
-              {savedHex && (
-                <button
-                  type="button"
-                  onClick={() => onPatchUi((draft) => setByPath(draft, ctrl.path, ''))}
-                  className="z-btn z-btn-secondary z-btn-sm font-mono text-[10.5px]"
-                >
-                  <RotateCcw size={11} /> Theme Default
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="w-[180px] shrink-0">
-              <ColorPicker
-                value={displayHex}
-                alpha={false}
-                onValueChange={(hex) => onPatchUi((draft) => setByPath(draft, ctrl.path, hex))}
-                aria-label={ctrl.label}
-              >
-                <ColorPickerTrigger className="h-9 w-full justify-start border-[var(--border)] bg-[var(--bg)] text-[12px]" />
-                <ColorPickerContent side="right-up">
-                  <ColorPickerArea />
-                  <ColorPickerHue />
-                  <div className="flex items-center gap-2">
-                    <ColorPickerHexInput />
-                    <ColorPickerEyeDropper />
-                  </div>
-                  <ColorPickerChannels format="rgb" />
-                  <ColorPickerPresets>
-                    {CURATED_ACCENT_SWATCHES.map((s) => (
-                      <ColorPickerPreset key={s.id} value={s.color} />
-                    ))}
-                  </ColorPickerPresets>
-                </ColorPickerContent>
-              </ColorPicker>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {CURATED_ACCENT_SWATCHES.map((swatch) => {
-                const active = savedHex.toLowerCase() === swatch.color.toLowerCase()
-                return (
-                  <ZenkoTooltip key={swatch.id} label={swatch.label} side="top">
-                    <button
-                      type="button"
-                      aria-label={swatch.label}
-                      onClick={() =>
-                        onPatchUi((draft) => setByPath(draft, ctrl.path, swatch.color))
-                      }
-                      className={cn(
-                        'flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border transition-transform hover:scale-110',
-                        active
-                          ? 'scale-110 border-[var(--fg)] ring-2 ring-[var(--accent)]/40'
-                          : 'border-[var(--border)]',
-                      )}
-                      style={{ backgroundColor: swatch.color }}
-                    >
-                      {active && <Check size={12} className="text-black/80" strokeWidth={3} />}
-                    </button>
-                  </ZenkoTooltip>
-                )
-              })}
-            </div>
-          </div>
-        </div>
-      )
-    }
-
     if (ctrl.kind === 'icon_overrides') {
       const iconOptions = CUSTOMIZABLE_ICON_OPTIONS.map((opt) => ({
         value: opt,
@@ -833,6 +979,196 @@ export function AppearanceStudio({
     return null
   }
 
+  const renderPreviewCard = () => {
+    if (!activeCategory || !activeSub) return null
+
+    const previewContext = {
+      ui: previewUi,
+      providers,
+      zmodes,
+      configuredProviders,
+      models,
+      activeProvider,
+      activeModel,
+      activeMode,
+      toggleMode,
+      previewPrompt,
+      setPreviewPrompt,
+      previewDockView,
+      setPreviewDockView,
+      previewTab,
+      setPreviewTab,
+      previewAlertOpen,
+      setPreviewAlertOpen,
+      onTestToast,
+    }
+
+    return (
+      <div className="relative flex flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg)]">
+        {/* Live Preview Stage Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)]/75 bg-[var(--surface)]/55 px-3.5 py-2 font-mono text-[10.5px] text-[var(--muted)]">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
+            <span className="truncate font-medium text-[var(--fg)]/88">
+              {hoverPreview
+                ? hoverPreview.kind === 'chat_preset'
+                  ? `Previewing: ${hoverPreview.preset.label}`
+                  : `Previewing: ${hoverPreview.label}`
+                : `Live · ${activeSub.label}`}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {primaryCompareControl && (
+              <ZenkoTooltip label="Compare all variants side by side" side="bottom">
+                <button
+                  type="button"
+                  onClick={() => setCompareMode((v) => !v)}
+                  className={cn(
+                    'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border px-2 text-[10px] transition-colors',
+                    compareMode
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
+                  )}
+                >
+                  <LayoutGrid size={11} />
+                  <span>{compareMode ? 'Single' : 'Compare'}</span>
+                </button>
+              </ZenkoTooltip>
+            )}
+
+            <ZenkoTooltip
+              label={previewViewport === 'desktop' ? 'Switch to Mobile (390px) preview' : 'Switch to Desktop preview'}
+              side="bottom"
+            >
+              <button
+                type="button"
+                aria-label="Toggle preview viewport"
+                onClick={() => setPreviewViewport((v) => (v === 'desktop' ? 'mobile' : 'desktop'))}
+                className={cn(
+                  'grid h-6 w-6 cursor-pointer place-items-center rounded-md border transition-colors',
+                  previewViewport === 'mobile'
+                    ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent)]/10'
+                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
+                )}
+              >
+                {previewViewport === 'mobile' ? <Smartphone size={11.5} /> : <Monitor size={11.5} />}
+              </button>
+            </ZenkoTooltip>
+
+            <ZenkoTooltip
+              label={stageLayout === 'split' ? 'Stack preview on top' : 'Pin preview side-by-side'}
+              side="bottom"
+            >
+              <button
+                type="button"
+                aria-label="Toggle split or stacked preview layout"
+                onClick={() => setStageLayout((v) => (v === 'split' ? 'stacked' : 'split'))}
+                className="hidden h-6 w-6 cursor-pointer place-items-center rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] transition-colors hover:text-[var(--fg)] xl:grid"
+              >
+                {stageLayout === 'split' ? <PanelTop size={11.5} /> : <Columns2 size={11.5} />}
+              </button>
+            </ZenkoTooltip>
+
+            <ZenkoTooltip
+              label={ui.mode === 'light' ? 'Preview in Dark' : 'Preview in Light'}
+              side="bottom"
+            >
+              <ThemeToggle
+                mode={activeMode}
+                variant={themeTransition}
+                start="top-right"
+                onToggle={toggleMode}
+                className="h-6 w-6 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]"
+                iconClassName="size-3"
+              />
+            </ZenkoTooltip>
+          </div>
+        </div>
+
+        {/* Preview Body — Single Live Stage OR Compare All Variants Matrix */}
+        {compareMode && primaryCompareControl ? (
+          <CompactScrollArea autoHeight viewportClassName="max-h-[540px] p-4">
+            <div className="mb-2.5 flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
+              <span>Comparing: {primaryCompareControl.label}</span>
+              <span>Click any card to apply</span>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {primaryCompareControl.options.slice(0, 8).map((opt) => {
+                const isSelected = String(getByPath(ui, primaryCompareControl.path)) === opt.value
+                const variantUi = structuredClone(ui)
+                setByPath(variantUi, primaryCompareControl.path, opt.value)
+                return (
+                  <div
+                    key={opt.value}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      onPatchUi((draft) => setByPath(draft, primaryCompareControl.path, opt.value))
+                      setCompareMode(false)
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        onPatchUi((draft) => setByPath(draft, primaryCompareControl.path, opt.value))
+                        setCompareMode(false)
+                      }
+                    }}
+                    className={cn(
+                      'flex cursor-pointer flex-col gap-2 rounded-xl border p-3 transition-colors',
+                      isSelected
+                        ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_7%,var(--surface))]'
+                        : 'border-[var(--border)] bg-[var(--surface)]/45 hover:border-[var(--fg)]/30',
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12px] font-semibold text-[var(--fg)]">{opt.label}</span>
+                      {isSelected && (
+                        <span className="rounded-full bg-[var(--accent)] px-1.5 py-px font-mono text-[9px] text-[var(--primary-fg)]">
+                          Active
+                        </span>
+                      )}
+                    </div>
+                    <div className="pointer-events-none flex items-center justify-center overflow-hidden rounded-lg border border-[var(--border)]/60 bg-[var(--bg)] p-2.5">
+                      <div className="w-full origin-top scale-[0.88]">
+                        {renderStudioPreview(activeSub.preview, {
+                          ...previewContext,
+                          ui: variantUi,
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </CompactScrollArea>
+        ) : (
+          <div className="flex min-h-[260px] items-center justify-center p-4 sm:p-6">
+            <div
+              className={cn(
+                'flex w-full items-center justify-center transition-all duration-200',
+                previewViewport === 'mobile' &&
+                  'max-w-[390px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg)] p-3 shadow-xl',
+              )}
+            >
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={previewAnimKey}
+                  initial={reduce ? { opacity: 1 } : { opacity: 0, y: 6, scale: 0.99 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.99 }}
+                  transition={{ duration: reduce ? 0 : 0.18, ease: EASE_OUT }}
+                  className="flex w-full items-center justify-center"
+                >
+                  {renderStudioPreview(activeSub.preview, previewContext)}
+                </motion.div>
+              </AnimatePresence>
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
+
   /** Renders a category's multi-level hierarchical children inside the Left Menubar. */
   const renderCategoryTree = (cat: StudioCategory) => {
     const entries = buildCategoryHierarchy(cat.sub_components)
@@ -845,19 +1181,21 @@ export function AppearanceStudio({
               selected.kind === 'component' &&
               selected.categoryId === cat.id &&
               selected.subId === sub.id
+            const isMod = modifiedMaps.subMod.has(`${cat.id}::${sub.id}`)
             return (
               <button
                 key={sub.id}
                 type="button"
                 onClick={() => selectSubComponent(cat.id, sub)}
                 className={cn(
-                  'flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1 text-left text-[12px] transition-colors',
+                  'flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-md px-2 py-1 text-left text-[12px] transition-colors',
                   isSubActive
                     ? 'bg-[var(--bg)] font-medium text-[var(--accent)]'
                     : 'text-[var(--muted)] hover:text-[var(--fg)]',
                 )}
               >
                 <span className="truncate">{sub.label}</span>
+                {isMod && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />}
               </button>
             )
           }
@@ -899,19 +1237,23 @@ export function AppearanceStudio({
                       selected.kind === 'component' &&
                       selected.categoryId === cat.id &&
                       selected.subId === sub.id
+                    const isMod = modifiedMaps.subMod.has(`${cat.id}::${sub.id}`)
                     return (
                       <button
                         key={sub.id}
                         type="button"
                         onClick={() => selectSubComponent(cat.id, sub)}
                         className={cn(
-                          'flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1 text-left text-[11.5px] transition-colors',
+                          'flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-md px-2 py-1 text-left text-[11.5px] transition-colors',
                           isSubActive
                             ? 'bg-[var(--bg)] font-medium text-[var(--accent)]'
                             : 'text-[var(--muted)] hover:text-[var(--fg)]',
                         )}
                       >
                         <span className="truncate">{sub.label}</span>
+                        {isMod && (
+                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
+                        )}
                       </button>
                     )
                   })}
@@ -925,41 +1267,59 @@ export function AppearanceStudio({
   }
 
   const stageBody = (
-    <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-7">
-      {/* Top Header + Breadcrumb Hierarchy + Prev/Next Controls */}
+    <div
+      className={cn(
+        'mx-auto flex w-full flex-col gap-6',
+        selected.kind === 'component' && stageLayout === 'split' ? 'max-w-[1380px]' : 'max-w-[1040px]',
+      )}
+    >
+      {/* Top Header + Breadcrumb Hierarchy + Per-Page Reset & Prev/Next */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           {selected.kind === 'component' && activeCategory && activeSub && (
             <div className="mb-1 font-mono text-[11px] text-[var(--muted)]">
-              Components / {activeCategory.label}
+              Studio / {activeCategory.label}
               {activeSub.group ? ` / ${activeSub.group}` : ''}
             </div>
           )}
           <h1
-            className="text-[28px] font-semibold tracking-[-0.03em] text-[var(--fg)]"
+            className="text-[26px] font-semibold tracking-[-0.03em] text-[var(--fg)] sm:text-[28px]"
             style={{ fontFamily: 'var(--font-display)' }}
           >
             {selected.kind === 'global_theme'
-              ? 'Color Themes'
+              ? 'Global Theme & Palette'
               : activeSub?.label || activeCategory?.label || 'Component'}
           </h1>
-          <p className="mt-1 max-w-2xl text-[13.5px] leading-relaxed text-[var(--muted)]">
+          <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-[var(--muted)]">
             {selected.kind === 'global_theme'
-              ? 'Choose a curated preset, craft custom 60/30/10 colors, or pick Obel Mono & Fontzz typefaces.'
+              ? 'All components across Zenko strictly inherit these global 60/30/10 colors. Fonts are configured globally under Foundation → Global Typography.'
               : activeSub?.description || activeCategory?.description}
           </p>
         </div>
 
         <div className="flex items-center gap-1.5">
-          <ZenkoTooltip label="Reset to Zenko Vermilion" side="bottom">
-            <button
-              type="button"
-              onClick={() => onSelectPreset('zenko_vermilion', 'dark')}
-              className="z-btn z-btn-secondary z-btn-sm"
-            >
-              <RotateCcw size={12.5} /> Reset
-            </button>
-          </ZenkoTooltip>
+          {selected.kind === 'component' && activeSubHasModifications && (
+            <ZenkoTooltip label="Reset only this component page to defaults" side="bottom">
+              <button
+                type="button"
+                onClick={resetActivePage}
+                className="z-btn z-btn-secondary z-btn-sm"
+              >
+                <RotateCcw size={12} /> Reset Page
+              </button>
+            </ZenkoTooltip>
+          )}
+          {selected.kind === 'global_theme' && (
+            <ZenkoTooltip label="Reset global theme to Zenko Vermilion" side="bottom">
+              <button
+                type="button"
+                onClick={() => onSelectPreset('zenko_vermilion', 'dark')}
+                className="z-btn z-btn-secondary z-btn-sm"
+              >
+                <RotateCcw size={12} /> Reset Theme
+              </button>
+            </ZenkoTooltip>
+          )}
           <ZenkoTooltip label="Previous page" side="bottom">
             <button
               type="button"
@@ -983,9 +1343,9 @@ export function AppearanceStudio({
         </div>
       </div>
 
-      {/* GLOBAL THEME PAGE — Presets + Custom Palette + Custom Font Studio (with Obel Mono & Fontzz) */}
+      {/* GLOBAL THEME PAGE — Curated 60/30/10 Presets + Custom Palette Studio (Fonts live in Foundation -> Global Typography) */}
       {selected.kind === 'global_theme' && (
-        <div className="flex flex-col gap-7">
+        <div className="flex flex-col gap-6">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
             <div className="flex items-center gap-2.5">
               <ThemeToggle
@@ -1000,13 +1360,23 @@ export function AppearanceStudio({
                 {activeMode === 'dark' ? 'Dark Mode' : 'Light Mode'}
               </span>
               <span className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--muted)]">
-                {themeTransition}
+                60 / 30 / 10 global tokens
               </span>
             </div>
 
-            <span className="font-mono text-[11px] text-[var(--muted)]">
-              {presets.find((p) => p.id === ui.preset_id)?.label || ui.preset_id} · {activeMode}
-            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const cat = studioSchema.find((c) => c.id === 'chat_page')
+                  const sub = cat?.sub_components.find((s) => s.id === 'chat_style_presets')
+                  if (cat && sub) selectSubComponent(cat.id, sub)
+                }}
+                className="z-btn z-btn-secondary z-btn-sm"
+              >
+                <Sparkles size={12} /> Prebuilt Chat UI Styles
+              </button>
+            </div>
           </div>
 
           <ThemeSelector
@@ -1022,10 +1392,10 @@ export function AppearanceStudio({
               <div>
                 <div className="flex items-center gap-2 text-[15px] font-semibold text-[var(--fg)]">
                   <Sliders size={15} style={{ color: 'var(--accent)' }} />
-                  <span>Custom Palette Studio</span>
+                  <span>Custom 60/30/10 Palette</span>
                 </div>
                 <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-                  Quick-swap your 10% accent color or fine-tune any surface token with the interactive picker.
+                  Swap your single 10% accent or fine-tune canvas &amp; surface tokens — every component inherits these automatically.
                 </p>
               </div>
               <button
@@ -1098,81 +1468,110 @@ export function AppearanceStudio({
               ))}
             </div>
           </div>
-
-          {/* Global Theme Custom Font Studio (Obel Mono + Fontzz + OS + Custom Upload) */}
-          <CustomFontStudio
-            typography={ui.typography}
-            onPatchTypography={(mutator) =>
-              onPatchUi((draft) => {
-                mutator(draft.typography)
-              })
-            }
-          />
         </div>
       )}
 
-      {/* DEDICATED FOCUSED COMPONENT PAGE — ZERO redundant top tabs + Animated Live Preview! */}
+      {/* COMPONENT PAGE — Sticky Split-Pane Live Preview + Visual Option Controls */}
       {selected.kind === 'component' && activeCategory && activeSub && (
-        <div className="flex flex-col gap-6">
-          <div className="relative overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg)]">
-            <div className="flex items-center justify-between border-b border-[var(--border)]/70 px-4 py-2 font-mono text-[11px] text-[var(--muted)]">
-              <span>
-                Live Preview · {activeCategory.label}
-                {activeSub.group ? ` / ${activeSub.group}` : ''} / {activeSub.label}
-              </span>
-              <ZenkoTooltip
-                label={ui.mode === 'light' ? 'Preview in Dark' : 'Preview in Light'}
-                side="left"
-              >
-                <ThemeToggle
-                  mode={activeMode}
-                  variant={themeTransition}
-                  start="top-right"
-                  onToggle={toggleMode}
-                  className="h-6 w-6 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]"
-                  iconClassName="size-3"
-                />
-              </ZenkoTooltip>
-            </div>
+        <div
+          className={cn(
+            'grid gap-6',
+            stageLayout === 'split'
+              ? 'grid-cols-1 xl:grid-cols-[minmax(0,1fr)_480px] xl:items-start'
+              : 'grid-cols-1',
+          )}
+        >
+          {/* In stacked mode preview sits on top; in split mode preview stays sticky on the right */}
+          {stageLayout === 'stacked' && renderPreviewCard()}
 
-            <div className="flex min-h-[250px] items-center justify-center p-6 sm:p-8">
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.div
-                  key={previewAnimKey}
-                  initial={reduce ? { opacity: 1 } : { opacity: 0, y: 8, scale: 0.985, filter: 'blur(4px)' }}
-                  animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
-                  exit={reduce ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.985, filter: 'blur(3px)' }}
-                  transition={{ duration: reduce ? 0 : 0.22, ease: EASE_OUT }}
-                  className="flex w-full items-center justify-center"
+          <div className="flex min-w-0 flex-col gap-6">
+            {/* Prebuilt Chat UI Styles Gallery on chat_style_presets */}
+            {activeSub.id === 'chat_style_presets' && chatUiPresets.length > 0 && (
+              <div className="flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[13.5px] font-semibold text-[var(--fg)]">
+                      Prebuilt Chat UI Archetypes
+                    </div>
+                    <div className="text-[11.5px] text-[var(--muted)]">
+                      Hover any preset to preview live, click to apply — your global colors and fonts remain untouched.
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[var(--muted)]">
+                    <Eye size={11} /> Hover to preview
+                  </span>
+                </div>
+
+                <div
+                  className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+                  onMouseLeave={() => setHoverPreview(null)}
                 >
-                  {renderStudioPreview(activeSub.preview, {
-                    ui,
-                    providers,
-                    zmodes,
-                    configuredProviders,
-                    models,
-                    activeProvider,
-                    activeModel,
-                    activeMode,
-                    toggleMode,
-                    previewPrompt,
-                    setPreviewPrompt,
-                    previewDockView,
-                    setPreviewDockView,
-                    previewTab,
-                    setPreviewTab,
-                    previewAlertOpen,
-                    setPreviewAlertOpen,
-                    onTestToast,
+                  {chatUiPresets.map((preset) => {
+                    const isActive = ui.components.chat_page.chat_style_preset === preset.id
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onMouseEnter={() => setHoverPreview({ kind: 'chat_preset', preset })}
+                        onFocus={() => setHoverPreview({ kind: 'chat_preset', preset })}
+                        onClick={() => {
+                          setHoverPreview(null)
+                          onApplyChatPreset?.(preset)
+                        }}
+                        className={cn(
+                          'flex cursor-pointer flex-col gap-2 rounded-xl p-3 text-left transition-all',
+                          isActive
+                            ? 'border border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_9%,var(--card))] text-[var(--fg)]'
+                            : 'z-card-item text-[var(--fg)]/88 hover:border-[var(--fg)]/25',
+                        )}
+                      >
+                        <StudioOptionThumbnail
+                          path="components.chat_page.execution_flow_mode"
+                          value={preset.execution_flow_mode}
+                          ui={ui}
+                        />
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[13px] font-semibold text-[var(--fg)]">
+                            {preset.label}
+                          </span>
+                          {isActive && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--primary-fg)]">
+                              <Check size={9.5} strokeWidth={2.8} /> Active
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono text-[10.5px] text-[var(--accent)]">
+                          {preset.tagline}
+                        </span>
+                        <span className="text-[11px] leading-snug text-[var(--muted)]">
+                          {preset.description}
+                        </span>
+                      </button>
+                    )
                   })}
-                </motion.div>
-              </AnimatePresence>
-            </div>
+                </div>
+              </div>
+            )}
+
+            {/* Schema Controls */}
+            {activeSub.controls.map((ctrl) => renderControl(ctrl))}
+
+            {/* Custom Font Upload Studio lives exclusively in Foundation -> Global Typography (UI Typeface) */}
+            {activeSub.id === 'ui_typeface' && (
+              <CustomFontStudio
+                typography={ui.typography}
+                onPatchTypography={(mutator) =>
+                  onPatchUi((draft) => {
+                    mutator(draft.typography)
+                  })
+                }
+              />
+            )}
           </div>
 
-          <div className="flex flex-col gap-5">
-            {activeSub.controls.map((ctrl) => renderControl(ctrl))}
-          </div>
+          {stageLayout === 'split' && (
+            <div className="order-first xl:order-last xl:sticky xl:top-6">{renderPreviewCard()}</div>
+          )}
         </div>
       )}
     </div>
@@ -1190,7 +1589,7 @@ export function AppearanceStudio({
         />
       )}
 
-      {/* Left Hierarchical Component Tree Sidebar (single source of truth for navigation!) */}
+      {/* Left Hierarchical Component Tree Sidebar */}
       <aside
         className={cn(
           'fixed inset-y-0 left-0 z-40 flex w-[274px] max-w-[85vw] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg)] transition-transform duration-200 md:static md:translate-x-0',
@@ -1310,130 +1709,235 @@ export function AppearanceStudio({
               </div>
             ) : (
               <>
-            {/* Section 1: Global Theme */}
-            <div className="mb-5">
-              <div className="mb-1.5 px-2.5 text-[11px] font-medium text-[var(--muted)]">
-                Global Theme
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelected({ kind: 'global_theme' })}
-                className={cn(
-                  'flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors',
-                  selected.kind === 'global_theme'
-                    ? 'bg-[var(--card)] font-medium text-[var(--fg)]'
-                    : 'text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--fg)]',
-                )}
-              >
-                <span className="inline-flex items-center gap-2">
-                  <Palette size={13.5} style={{ color: 'var(--accent)' }} />
-                  Color Themes
-                </span>
-                <span className="font-mono text-[10px] uppercase text-[var(--muted)]">
-                  {ui.mode}
-                </span>
-              </button>
-            </div>
-
-            {/* Section 2: Hierarchical Data-Driven Components Tree */}
-            <div>
-              <div className="mb-1.5 px-2.5 text-[11px] font-medium text-[var(--muted)]">
-                Components
-              </div>
-              {ui.surface.accordion_style !== 'compact' ? (
-                <BouncyAccordion
-                  collapsible
-                  radius={0}
-                  value={openAccordionId}
-                  onValueChange={(nextId) => {
-                    setOpenAccordionId(nextId)
-                    if (nextId) {
-                      const cat = studioSchema.find((c) => c.id === nextId)
-                      const alreadyInCat =
-                        selected.kind === 'component' && selected.categoryId === nextId
-                      if (cat && !alreadyInCat && cat.sub_components[0]) {
-                        selectSubComponent(cat.id, cat.sub_components[0])
-                      }
-                    }
-                  }}
-                  items={studioSchema.map((cat) => {
-                    const isCatActive =
-                      selected.kind === 'component' && selected.categoryId === cat.id
-                    return {
-                      id: cat.id,
-                      title: (
-                        <span
-                          className={cn(
-                            'text-[13px]',
-                            isCatActive
-                              ? 'font-semibold text-[var(--fg)]'
-                              : 'font-medium text-[var(--fg)]/85',
-                          )}
-                        >
-                          {cat.label}
-                        </span>
-                      ),
-                      description: renderCategoryTree(cat),
-                    }
-                  })}
-                  classNames={{
-                    root: 'gap-0',
-                    item: 'rounded-none border-0 border-b border-[var(--border)]/55 bg-transparent shadow-none last:border-b-0',
-                    trigger: 'min-h-[38px] gap-2 px-1.5',
-                    chevron: 'h-4 w-4',
-                    content: 'px-0',
-                    contentInner: 'px-1.5 pb-2.5 pt-0.5',
-                    description: 'text-[12px]',
-                  }}
-                />
-              ) : (
-                <div className="flex flex-col">
-                  {studioSchema.map((cat) => {
-                    const isCatActive =
-                      selected.kind === 'component' && selected.categoryId === cat.id
-                    const isExpanded = Boolean(expandedCategories[cat.id])
-                    return (
-                      <div
-                        key={cat.id}
-                        className="flex flex-col border-b border-[var(--border)]/55 py-1 last:border-b-0"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const nextExpanded = !isExpanded
-                            setExpandedCategories((prev) => ({ ...prev, [cat.id]: nextExpanded }))
-                            if (nextExpanded && !isCatActive && cat.sub_components[0]) {
-                              selectSubComponent(cat.id, cat.sub_components[0])
-                            }
-                          }}
-                          className={cn(
-                            'flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors',
-                            isCatActive
-                              ? 'bg-[var(--card)] font-medium text-[var(--fg)]'
-                              : 'text-[var(--fg)]/80 hover:bg-[var(--surface)] hover:text-[var(--fg)]',
-                          )}
-                        >
-                          <span className="truncate">{cat.label}</span>
-                          <ChevronDown
-                            size={12.5}
-                            className={cn(
-                              'shrink-0 text-[var(--muted)] transition-transform duration-150',
-                              isExpanded && 'rotate-180',
-                            )}
-                          />
-                        </button>
-
-                        {isExpanded && <div className="ml-2 mt-1">{renderCategoryTree(cat)}</div>}
-                      </div>
-                    )
-                  })}
+                {/* Section 1: Global Theme */}
+                <div className="mb-5">
+                  <div className="mb-1.5 px-2.5 text-[11px] font-medium text-[var(--muted)]">
+                    Global Theme
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelected({ kind: 'global_theme' })
+                      setMobileNavOpen(false)
+                    }}
+                    className={cn(
+                      'flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors',
+                      selected.kind === 'global_theme'
+                        ? 'bg-[var(--card)] font-medium text-[var(--fg)]'
+                        : 'text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--fg)]',
+                    )}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Palette size={13.5} style={{ color: 'var(--accent)' }} />
+                      Color Themes
+                    </span>
+                    <span className="font-mono text-[10px] uppercase text-[var(--muted)]">
+                      {ui.mode}
+                    </span>
+                  </button>
                 </div>
-              )}
-            </div>
+
+                {/* Section 2: 6-Domain Hierarchical Components Tree */}
+                <div>
+                  <div className="mb-1.5 px-2.5 text-[11px] font-medium text-[var(--muted)]">
+                    Components
+                  </div>
+                  {ui.surface.accordion_style !== 'compact' ? (
+                    <BouncyAccordion
+                      collapsible
+                      radius={0}
+                      value={openAccordionId}
+                      onValueChange={(nextId) => {
+                        setOpenAccordionId(nextId)
+                        if (nextId) {
+                          const cat = studioSchema.find((c) => c.id === nextId)
+                          const alreadyInCat =
+                            selected.kind === 'component' && selected.categoryId === nextId
+                          if (cat && !alreadyInCat && cat.sub_components[0]) {
+                            selectSubComponent(cat.id, cat.sub_components[0])
+                          }
+                        }
+                      }}
+                      items={studioSchema.map((cat) => {
+                        const isCatActive =
+                          selected.kind === 'component' && selected.categoryId === cat.id
+                        const hasMod = modifiedMaps.catMod.has(cat.id)
+                        return {
+                          id: cat.id,
+                          title: (
+                            <span
+                              className={cn(
+                                'inline-flex items-center gap-1.5 text-[13px]',
+                                isCatActive
+                                  ? 'font-semibold text-[var(--fg)]'
+                                  : 'font-medium text-[var(--fg)]/85',
+                              )}
+                            >
+                              <span>{cat.label}</span>
+                              {hasMod && (
+                                <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                              )}
+                            </span>
+                          ),
+                          description: renderCategoryTree(cat),
+                        }
+                      })}
+                      classNames={{
+                        root: 'gap-0',
+                        item: 'rounded-none border-0 border-b border-[var(--border)]/55 bg-transparent shadow-none last:border-b-0',
+                        trigger: 'min-h-[38px] gap-2 px-1.5',
+                        chevron: 'h-4 w-4',
+                        content: 'px-0',
+                        contentInner: 'px-1.5 pb-2.5 pt-0.5',
+                        description: 'text-[12px]',
+                      }}
+                    />
+                  ) : (
+                    <div className="flex flex-col">
+                      {studioSchema.map((cat) => {
+                        const isCatActive =
+                          selected.kind === 'component' && selected.categoryId === cat.id
+                        const isExpanded = Boolean(expandedCategories[cat.id])
+                        const hasMod = modifiedMaps.catMod.has(cat.id)
+                        return (
+                          <div
+                            key={cat.id}
+                            className="flex flex-col border-b border-[var(--border)]/55 py-1 last:border-b-0"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextExpanded = !isExpanded
+                                setExpandedCategories((prev) => ({ ...prev, [cat.id]: nextExpanded }))
+                                if (nextExpanded && !isCatActive && cat.sub_components[0]) {
+                                  selectSubComponent(cat.id, cat.sub_components[0])
+                                }
+                              }}
+                              className={cn(
+                                'flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors',
+                                isCatActive
+                                  ? 'bg-[var(--card)] font-medium text-[var(--fg)]'
+                                  : 'text-[var(--fg)]/80 hover:bg-[var(--surface)] hover:text-[var(--fg)]',
+                              )}
+                            >
+                              <span className="inline-flex min-w-0 items-center gap-1.5">
+                                <span className="truncate">{cat.label}</span>
+                                {hasMod && (
+                                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
+                                )}
+                              </span>
+                              <ChevronDown
+                                size={12.5}
+                                className={cn(
+                                  'shrink-0 text-[var(--muted)] transition-transform duration-150',
+                                  isExpanded && 'rotate-180',
+                                )}
+                              />
+                            </button>
+
+                            {isExpanded && <div className="ml-2 mt-1">{renderCategoryTree(cat)}</div>}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
               </>
             )}
           </nav>
         </CompactScrollArea>
+
+        {/* Saved Profiles & JSON Import/Export Footer */}
+        <div className="border-t border-[var(--border)] px-3 py-2.5">
+          <button
+            type="button"
+            onClick={() => setProfilesOpen((v) => !v)}
+            className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)]"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Bookmark size={13} style={{ color: 'var(--accent)' }} />
+              <span>Saved Profiles ({profiles.length})</span>
+            </span>
+            <ChevronDown
+              size={12}
+              className={cn('transition-transform duration-150', profilesOpen && 'rotate-180')}
+            />
+          </button>
+
+          {profilesOpen && (
+            <div className="mt-2 flex flex-col gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2.5">
+              <div className="flex max-h-28 flex-col gap-1 overflow-y-auto">
+                {profiles.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => void handleActivateProfile(p)}
+                    className={cn(
+                      'flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1 text-left text-[11.5px] transition-colors',
+                      p.is_active
+                        ? 'bg-[var(--card)] font-medium text-[var(--accent)]'
+                        : 'text-[var(--fg)]/80 hover:bg-[var(--card)]',
+                    )}
+                  >
+                    <span className="truncate">{p.name}</span>
+                    {p.is_active && <Check size={11} />}
+                  </button>
+                ))}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  void handleSaveProfile()
+                }}
+                className="flex items-center gap-1"
+              >
+                <input
+                  value={newProfileName}
+                  onChange={(e) => setNewProfileName(e.target.value)}
+                  placeholder="Save current as..."
+                  className="h-7 min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 text-[11px] text-[var(--fg)] outline-none focus:border-[var(--accent)]"
+                />
+                <button
+                  type="submit"
+                  disabled={!newProfileName.trim() || savingProfile}
+                  aria-label="Save profile"
+                  className="grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-md bg-[var(--accent)] text-[var(--primary-fg)] disabled:opacity-40"
+                >
+                  <Plus size={12.5} />
+                </button>
+              </form>
+
+              <div className="grid grid-cols-2 gap-1.5 border-t border-[var(--border)]/70 pt-2">
+                <button
+                  type="button"
+                  onClick={handleExportJson}
+                  className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[10.5px] text-[var(--fg)] hover:border-[var(--fg)]/25"
+                >
+                  <Download size={11} /> Export JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => importFileRef.current?.click()}
+                  className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[10.5px] text-[var(--fg)] hover:border-[var(--fg)]/25"
+                >
+                  <Upload size={11} /> Import JSON
+                </button>
+                <input
+                  ref={importFileRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    if (f) void handleImportJson(f)
+                    e.target.value = ''
+                  }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
       </aside>
 
       {/* Right Full Studio Stage */}
@@ -1465,7 +1969,7 @@ export function AppearanceStudio({
         <CompactScrollArea
           smooth={ui.motion.smooth_scroll !== false}
           className="min-h-0 min-w-0 flex-1"
-          viewportClassName="px-4 py-6 sm:px-8 sm:py-8 lg:px-14"
+          viewportClassName="px-4 py-6 sm:px-8 sm:py-8 lg:px-10"
         >
           {stageBody}
         </CompactScrollArea>

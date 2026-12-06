@@ -658,6 +658,34 @@ mod tests {
             assert_eq!(resp.status(), StatusCode::OK, "path {path} failed");
         }
 
+        let boot_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/bootstrap")
+                    .body(Body::empty())
+                    .expect("bootstrap req"),
+            )
+            .await
+            .expect("bootstrap resp");
+        assert_eq!(boot_resp.status(), StatusCode::OK);
+        let boot_bytes = axum::body::to_bytes(boot_resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .expect("bootstrap body");
+        let boot_json: serde_json::Value =
+            serde_json::from_slice(&boot_bytes).expect("bootstrap json");
+        let chat_presets = boot_json["chat_ui_presets"]
+            .as_array()
+            .expect("chat_ui_presets array");
+        assert_eq!(chat_presets.len(), 6);
+        assert!(chat_presets
+            .iter()
+            .any(|p| p["id"] == "split_workbench" && p["execution_flow_mode"] == "split_two_cards"));
+        let schema_cats = boot_json["studio_schema"]
+            .as_array()
+            .expect("studio_schema array");
+        assert_eq!(schema_cats.len(), 6);
+
         let preset_resp = app
             .clone()
             .oneshot(

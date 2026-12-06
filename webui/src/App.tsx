@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { EyeOff, X } from 'lucide-react'
-import { api, applyUiCustomization, normalizeUiCustomization } from '@/lib/api'
+import { X } from 'lucide-react'
+import { api, applyUiCustomization, normalizeUiCustomization, setByPath } from '@/lib/api'
 import { SPRING_PANEL } from '@/lib/ease'
 import { appendBoundedTerminal } from '@/lib/terminal'
 import type {
@@ -11,6 +11,7 @@ import type {
   BootstrapResponse,
   AskUserResolution,
   ChatProject,
+  ChatUiStylePreset,
   ClarificationRecord,
   DaemonTelemetry,
   HubCategoryMeta,
@@ -73,9 +74,9 @@ import { GlobalQuickSearch } from '@/components/ui/GlobalQuickSearch'
 import { ThemeSelector } from '@/components/ui/ThemeSelector'
 import { ZenkoTooltipProvider } from '@/components/ui/Tooltip'
 import { Sidebar } from '@/components/chat/Sidebar'
+import { ChatHeader } from '@/components/chat/ChatHeader'
 import { ChatStream, type LiveToolItem } from '@/components/chat/ChatStream'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
-import { Phase6Bar } from '@/components/chat/Phase6Bar'
 import { PromptComposer } from '@/components/chat/PromptComposer'
 import { UiStacksMemoryToast, type UiStacksConnectorItem } from '@/components/uistacks'
 import {
@@ -175,6 +176,8 @@ export default function App() {
 
   const [ui, setUi] = useState<UiCustomization | null>(null)
   const [presets, setPresets] = useState<ThemePresetMeta[]>([])
+  const [chatUiPresets, setChatUiPresets] = useState<ChatUiStylePreset[]>([])
+  const [uiProfiles, setUiProfiles] = useState<UiProfile[]>([])
   const [studioSchema, setStudioSchema] = useState<StudioCategory[]>([])
   const [settingsSchema, setSettingsSchema] = useState<SettingsGroupSchema[]>([])
   const [executionPolicyOptions, setExecutionPolicyOptions] = useState<StudioOption[]>([])
@@ -310,6 +313,8 @@ export default function App() {
         applyUiCustomization(normalized)
       }
       setPresets(data.presets || [])
+      setChatUiPresets(data.chat_ui_presets || [])
+      setUiProfiles(data.profiles || [])
       setStudioSchema(data.studio_schema || [])
       setSettingsSchema(data.settings_schema || [])
       setExecutionPolicyOptions(data.execution_policy_options || [])
@@ -805,6 +810,32 @@ export default function App() {
     saveUiTimer.current = window.setTimeout(() => {
       api('/api/ui/active', { method: 'PUT', body: JSON.stringify(next) }).catch(() => {})
     }, 220)
+  }, [])
+
+  const applyChatUiPreset = useCallback(
+    (preset: ChatUiStylePreset) => {
+      patchUi((draft) => {
+        for (const entry of preset.entries) {
+          setByPath(draft, entry.path, entry.value)
+        }
+        for (const toggle of preset.toggles) {
+          setByPath(draft, toggle.path, toggle.value)
+        }
+      })
+      toast(`Chat style: ${preset.label}`, 'success')
+    },
+    [patchUi, toast],
+  )
+
+  const replaceUiConfig = useCallback((nextRaw: UiCustomization) => {
+    const normalized = normalizeUiCustomization(nextRaw)
+    uiRef.current = normalized
+    setUi(normalized)
+    applyUiCustomization(normalized)
+    window.clearTimeout(saveUiTimer.current)
+    saveUiTimer.current = window.setTimeout(() => {
+      api('/api/ui/active', { method: 'PUT', body: JSON.stringify(normalized) }).catch(() => {})
+    }, 150)
   }, [])
 
   const selectPreset = useCallback(
@@ -1506,77 +1537,205 @@ export default function App() {
         />
       )}
 
-      {/* Main Open Canvas — ZERO topbar chrome! */}
+      {/* Main Open Canvas — unified auto-minimal ChatHeader + clean ChatStream */}
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-        {activeView === 'chat' && (
+        {activeView === 'chat' && (() => {
+          const activeProject =
+            activeSession?.project_id
+              ? projects.find((p) => p.id === activeSession.project_id) ?? null
+              : null
+          const isEmptyChat =
+            events.length === 0 && !isRunning && !liveText && !liveThinking && liveTools.length === 0
+          const useCenteredEmptyComposer =
+            isEmptyChat &&
+            (ui.components.chat_page.welcome_layout || 'centered_composer') === 'centered_composer'
+
+          const handleExportMarkdown = () => {
+            const lines: string[] = [`# ${activeSession?.title || 'Zenko Chat'}`, '']
+            for (const ev of events) {
+              if (ev.kind === 'message') {
+                const text = String(ev.content_json?.text || '').trim()
+                if (!text) continue
+                lines.push(ev.role === 'user' ? '## User' : '## Zenko', '', text, '')
+              }
+            }
+            const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
+            const url = URL.createObjectURL(blob)
+            const a = document.createElement('a')
+            a.href = url
+            const safeSlug = (activeSession?.title || 'zenko-chat')
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-|-$/g, '')
+            a.download = `${safeSlug || 'zenko-chat'}.md`
+            a.click()
+            URL.revokeObjectURL(url)
+            toast('Exported chat as Markdown', 'success')
+          }
+
+          const promptComposerNode = (
+            <PromptComposer
+              compactWrapper={useCenteredEmptyComposer}
+              value={composerText}
+              onChange={setComposerText}
+              onSend={() => sendMessage()}
+              onStop={async () => {
+                if (!activeSessionId) return
+                const partial = liveTextRef.current.trim()
+                try {
+                  await api(`/api/sessions/${encodeURIComponent(activeSessionId)}/stop`, { method: 'POST' })
+                  setIsRunning(false)
+                  setLiveThinking('')
+                  setLiveText('')
+                  setLiveTools([])
+                  setStoppedRun({
+                    words: partial ? partial.split(' ').filter(Boolean).slice(0, 60) : [],
+                    reason: 'Stopped by user',
+                  })
+                } catch (e: any) {
+                  toast(e?.message || 'Failed to stop active turn', 'error')
+                }
+              }}
+              queuedPrompts={queuedPrompts}
+              onCancelQueued={async (qid) => {
+                if (!activeSessionId) return
+                try {
+                  await api(
+                    `/api/sessions/${encodeURIComponent(activeSessionId)}/queue/${encodeURIComponent(qid)}`,
+                    { method: 'DELETE' },
+                  )
+                  setQueuedPrompts((prev) => prev.filter((q) => q.id !== qid))
+                } catch (e: any) {
+                  toast(e.message, 'error')
+                }
+              }}
+              onPromoteQueued={async (qid) => {
+                if (!activeSessionId) return
+                try {
+                  const res = await api<{ steered: boolean }>(
+                    `/api/sessions/${encodeURIComponent(activeSessionId)}/queue/${encodeURIComponent(qid)}/steer`,
+                    { method: 'POST' },
+                  )
+                  setQueuedPrompts((prev) => prev.filter((q) => q.id !== qid))
+                  if (res.steered) toast('Promoted queued prompt to live steer', 'info')
+                } catch (e: any) {
+                  toast(e.message, 'error')
+                }
+              }}
+              isRunning={isRunning}
+              isOrchestratingBg={isOrchestratingBg}
+              contentWidth={ui.components.chat_page.content_width}
+              themeMode={ui.mode === 'light' ? 'light' : 'dark'}
+              activeProvider={activeProvider}
+              activeModel={activeModel}
+              providers={providers}
+              zmodes={zmodes}
+              zmode={activeZMode}
+              zmodeCustomized={zmodeCustomized}
+              onSelectZMode={applyZMode}
+              thinkingLevels={thinkingLevels}
+              thinkingEffort={activeThinkingEffort}
+              onSelectThinkingEffort={applyThinkingEffort}
+              configuredProviders={configuredProviders}
+              models={models}
+              onSelectProviderModel={async (providerId, modelId) => {
+                try {
+                  let sid = activeSessionId
+                  if (!sid) {
+                    const created = await api<Session>('/api/sessions', {
+                      method: 'POST',
+                      body: JSON.stringify({ title: 'New Chat' }),
+                    })
+                    setSessions((prev) => [created, ...prev])
+                    activeSidRef.current = created.id
+                    setActiveSessionId(created.id)
+                    sid = created.id
+                  }
+                  const res = await api<{ ok: boolean; config?: any }>(
+                    `/api/sessions/${encodeURIComponent(sid)}`,
+                    {
+                      method: 'PATCH',
+                      body: JSON.stringify({ provider_kind: providerId, model_override: modelId }),
+                    },
+                  )
+                  if (res.config) setConfig(res.config)
+                  setSessions((prev) =>
+                    prev.map((s) => (s.id === sid ? { ...s, model_override: modelId } : s)),
+                  )
+                  api<ModelInfo[]>(`/api/models?provider=${encodeURIComponent(providerId)}`)
+                    .then(setModels)
+                    .catch(() => {})
+                  const label = providers.find((p) => p.id === providerId)?.label || providerId
+                  toast(`Active: ${label} · ${modelId}`, 'success')
+                } catch (e: any) {
+                  toast(e?.message || 'Failed to switch model', 'error')
+                }
+              }}
+              permissionMode={activePolicy}
+              onChangePermission={handleChangePermission}
+              streamingEnabled={streamingEnabled}
+              onToggleStreaming={handleToggleStreaming}
+              activeSessionId={activeSessionId}
+              totalTokens={activeSession?.total_tokens ?? 0}
+              branchEditBanner={branchParent !== undefined}
+              onCancelBranchEdit={() => setBranchParent(undefined)}
+              onOpenSettings={() => setActiveView('setup')}
+              connectors={liveConnectors}
+              onSelectConnector={() => setActiveView('setup')}
+              isTemporaryChat={isTemporaryChat}
+              onToggleTemporaryChat={(nextTemp) => void handleToggleTemporaryChat(nextTemp)}
+              composerStyle={ui.components.composer}
+              popoverStyle={ui.surface.popover_style || 'gooey'}
+            />
+          )
+
+          return (
           <div
             data-chat-bg={ui.components.chat_page.background}
             className="zenko-chat-bg flex min-h-0 flex-1 flex-col overflow-hidden"
           >
-            {isTemporaryChat && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--accent)]/35 bg-[color-mix(in_srgb,var(--accent)_7%,var(--surface))] px-5 py-2 text-[12px] sm:pr-20">
-                <div className="flex min-w-0 items-center gap-2">
-                  <EyeOff size={13.5} className="shrink-0 text-[var(--accent)]" />
-                  <span className="font-medium text-[var(--fg)]">Temporary Chat</span>
-                  <span className="truncate font-mono text-[11px] text-[var(--muted)]">
-                    Not listed in sidebar history · deleted on exit unless saved
-                  </span>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {activeSessionId && (
-                    <button
-                      type="button"
-                      onClick={() => void handlePromoteTemporaryChat()}
-                      className="z-btn z-btn-secondary z-btn-sm font-mono text-[11px]"
-                    >
-                      Keep in History
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleTemporaryChat(false)}
-                    className="z-btn z-btn-ghost z-btn-sm font-mono text-[11px]"
-                  >
-                    Exit Temp
-                  </button>
-                </div>
-              </div>
-            )}
-            {activeSession?.parent_session_id && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-5 py-2 font-mono text-[11.5px] sm:pr-20">
-                <div className="flex items-center gap-2 text-[var(--muted)]">
-                  <button
-                    type="button"
-                    onClick={() => {
+            <ChatHeader
+              session={activeSession}
+              project={activeProject}
+              hasMessages={!isEmptyChat}
+              isTemporary={isTemporaryChat}
+              isSubagent={Boolean(activeSession?.parent_session_id)}
+              permissionMode={activePolicy}
+              isRunning={isRunning}
+              chatSlot={ui.components.chat_page}
+              onRenameSession={(title) => {
+                if (activeSessionId) {
+                  void patchChatOrganization(activeSessionId, { title }, 'Chat renamed')
+                }
+              }}
+              onTogglePin={() => {
+                if (activeSession) {
+                  const nextPinned = !activeSession.pinned
+                  void patchChatOrganization(
+                    activeSession.id,
+                    { pinned: nextPinned },
+                    nextPinned ? 'Chat pinned' : 'Chat unpinned',
+                  )
+                }
+              }}
+              onExportMarkdown={handleExportMarkdown}
+              onOpenCustomize={() => {
+                setStudioJumpTarget({ categoryId: 'chat_page', subId: 'chat_style_presets' })
+                setActiveView('appearance')
+              }}
+              onPromoteTemporary={activeSessionId ? () => void handlePromoteTemporaryChat() : undefined}
+              onExitTemporary={() => void handleToggleTemporaryChat(false)}
+              onReturnToParent={
+                activeSession?.parent_session_id
+                  ? () => {
                       const pid = activeSession.parent_session_id
                       if (!pid) return
                       setActiveSessionId(pid)
                       loadSession(pid)
-                    }}
-                    className="z-btn z-btn-ghost z-btn-sm font-mono text-[11px]"
-                  >
-                    ← Parent Session
-                  </button>
-                  <span className="rounded border border-[var(--border)] bg-[var(--bg)] px-1.5 py-px text-[10px] uppercase text-[var(--fg)]">
-                    {activeSession.agent_role || 'subagent'}
-                  </span>
-                  <span>depth {activeSession.agent_depth ?? 1}</span>
-                  {activeSession.worktree_branch && (
-                    <span className="text-[var(--accent)]">{activeSession.worktree_branch}</span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveView('telemetry')}
-                  className="z-btn z-btn-ghost z-btn-sm font-mono text-[11px]"
-                >
-                  Subagents Panel
-                </button>
-              </div>
-            )}
-            <Phase6Bar
-              permissionMode={activePolicy}
-              onApprovePlan={async (targetMode, executePrompt) => {
+                    }
+                  : undefined
+              }
+              onApprovePlan={async (targetMode) => {
                 if (!activeSessionId) return
                 try {
                   const res = await api<{ session: Session; task_count: number }>(
@@ -1585,7 +1744,10 @@ export default function App() {
                       method: 'POST',
                       body: JSON.stringify({
                         mode: targetMode,
-                        execute_prompt: executePrompt || null,
+                        execute_prompt:
+                          targetMode === 'autonomous'
+                            ? 'Plan approved. Proceed to execute the plan carefully and verify results.'
+                            : null,
                       }),
                     },
                   )
@@ -1619,6 +1781,7 @@ export default function App() {
               activeModel={activeModel}
               ui={ui}
               setupCompleted={Boolean(config?.general?.setup_completed || hasProviderKey)}
+              centeredComposer={useCenteredEmptyComposer ? promptComposerNode : undefined}
               onRewindCheckpoint={async (checkpointId, mode, overwriteManual) => {
                 if (!activeSessionId) return
                 try {
@@ -1733,120 +1896,10 @@ export default function App() {
                 </div>
               )}
 
-            <PromptComposer
-              value={composerText}
-              onChange={setComposerText}
-              onSend={() => sendMessage()}
-              onStop={async () => {
-                if (!activeSessionId) return
-                const partial = liveTextRef.current.trim()
-                try {
-                  await api(`/api/sessions/${encodeURIComponent(activeSessionId)}/stop`, { method: 'POST' })
-                  setIsRunning(false)
-                  setLiveThinking('')
-                  setLiveText('')
-                  setLiveTools([])
-                  setStoppedRun({
-                    words: partial ? partial.split(' ').filter(Boolean).slice(0, 60) : [],
-                    reason: 'Stopped by user',
-                  })
-                } catch (e: any) {
-                  toast(e?.message || 'Failed to stop active turn', 'error')
-                }
-              }}
-              queuedPrompts={queuedPrompts}
-              onCancelQueued={async (qid) => {
-                if (!activeSessionId) return
-                try {
-                  await api(
-                    `/api/sessions/${encodeURIComponent(activeSessionId)}/queue/${encodeURIComponent(qid)}`,
-                    { method: 'DELETE' },
-                  )
-                  setQueuedPrompts((prev) => prev.filter((q) => q.id !== qid))
-                } catch (e: any) {
-                  toast(e.message, 'error')
-                }
-              }}
-              onPromoteQueued={async (qid) => {
-                if (!activeSessionId) return
-                try {
-                  const res = await api<{ steered: boolean }>(
-                    `/api/sessions/${encodeURIComponent(activeSessionId)}/queue/${encodeURIComponent(qid)}/steer`,
-                    { method: 'POST' },
-                  )
-                  setQueuedPrompts((prev) => prev.filter((q) => q.id !== qid))
-                  if (res.steered) toast('Promoted queued prompt to live steer', 'info')
-                } catch (e: any) {
-                  toast(e.message, 'error')
-                }
-              }}
-              isRunning={isRunning}
-              isOrchestratingBg={isOrchestratingBg}
-              contentWidth={ui.components.chat_page.content_width}
-              themeMode={ui.mode === 'light' ? 'light' : 'dark'}
-              activeProvider={activeProvider}
-              activeModel={activeModel}
-              providers={providers}
-              zmodes={zmodes}
-              zmode={activeZMode}
-              zmodeCustomized={zmodeCustomized}
-              onSelectZMode={applyZMode}
-              thinkingLevels={thinkingLevels}
-              thinkingEffort={activeThinkingEffort}
-              onSelectThinkingEffort={applyThinkingEffort}
-              configuredProviders={configuredProviders}
-              models={models}
-              onSelectProviderModel={async (providerId, modelId) => {
-                try {
-                  let sid = activeSessionId
-                  if (!sid) {
-                    const created = await api<Session>('/api/sessions', {
-                      method: 'POST',
-                      body: JSON.stringify({ title: 'New Chat' }),
-                    })
-                    setSessions((prev) => [created, ...prev])
-                    activeSidRef.current = created.id
-                    setActiveSessionId(created.id)
-                    sid = created.id
-                  }
-                  const res = await api<{ ok: boolean; config?: any }>(
-                    `/api/sessions/${encodeURIComponent(sid)}`,
-                    {
-                      method: 'PATCH',
-                      body: JSON.stringify({ provider_kind: providerId, model_override: modelId }),
-                    },
-                  )
-                  if (res.config) setConfig(res.config)
-                  setSessions((prev) =>
-                    prev.map((s) => (s.id === sid ? { ...s, model_override: modelId } : s)),
-                  )
-                  api<ModelInfo[]>(`/api/models?provider=${encodeURIComponent(providerId)}`)
-                    .then(setModels)
-                    .catch(() => {})
-                  const label = providers.find((p) => p.id === providerId)?.label || providerId
-                  toast(`Active: ${label} · ${modelId}`, 'success')
-                } catch (e: any) {
-                  toast(e?.message || 'Failed to switch model', 'error')
-                }
-              }}
-              permissionMode={activePolicy}
-              onChangePermission={handleChangePermission}
-              streamingEnabled={streamingEnabled}
-              onToggleStreaming={handleToggleStreaming}
-              activeSessionId={activeSessionId}
-              totalTokens={activeSession?.total_tokens ?? 0}
-              branchEditBanner={branchParent !== undefined}
-              onCancelBranchEdit={() => setBranchParent(undefined)}
-              onOpenSettings={() => setActiveView('setup')}
-              connectors={liveConnectors}
-              onSelectConnector={() => setActiveView('setup')}
-              isTemporaryChat={isTemporaryChat}
-              onToggleTemporaryChat={(nextTemp) => void handleToggleTemporaryChat(nextTemp)}
-              composerStyle={ui.components.composer}
-              popoverStyle={ui.surface.popover_style || 'gooey'}
-            />
+            {!useCenteredEmptyComposer && promptComposerNode}
           </div>
-        )}
+          )
+        })()}
 
         <Suspense
           fallback={
@@ -1859,6 +1912,8 @@ export default function App() {
           <AppearanceStudio
             ui={ui}
             presets={presets}
+            chatUiPresets={chatUiPresets}
+            profiles={uiProfiles}
             studioSchema={studioSchema}
             providers={providers}
             zmodes={zmodes}
@@ -1869,6 +1924,9 @@ export default function App() {
             initialTarget={studioJumpTarget}
             onConsumeInitialTarget={() => setStudioJumpTarget(null)}
             onPatchUi={patchUi}
+            onReplaceUi={replaceUiConfig}
+            onApplyChatPreset={applyChatUiPreset}
+            onProfilesChanged={setUiProfiles}
             onSelectPreset={selectPreset}
             onTestToast={toast}
             onBackToChat={() => setActiveView('chat')}
@@ -1892,6 +1950,7 @@ export default function App() {
         {activeView === 'graph' && (
           <KnowledgeGraphView
             themeKey={`${ui.preset_id}-${ui.mode}-${ui.colors.primary}-${ui.colors.background}`}
+            graphSlot={ui.components.knowledge_graph}
             toast={toast}
           />
         )}
@@ -1919,7 +1978,7 @@ export default function App() {
             logCounts={logCounts}
             logsDir={logsDir}
             onOpenCustomizeDashboard={() => {
-              setStudioJumpTarget({ categoryId: 'dashboard', subId: 'dashboard_charts' })
+              setStudioJumpTarget({ categoryId: 'workspace_views', subId: 'dashboard_charts' })
               setActiveView('appearance')
             }}
             onKillAgent={async (agentId) => {
@@ -2269,7 +2328,7 @@ export default function App() {
               <CompactScrollArea className="min-h-0 flex-1" viewportClassName="p-5 pr-6">
                 <div className="flex flex-col gap-5">
                   <div className="flex items-center justify-between">
-                    <strong className="text-[15px]">Color Themes</strong>
+                    <strong className="text-[15px]">Quick Customize</strong>
                     <div className="flex items-center gap-2">
                       <ThemeToggle
                         mode={ui.mode === 'light' ? 'light' : 'dark'}
@@ -2290,13 +2349,147 @@ export default function App() {
                       </button>
                     </div>
                   </div>
-                  <ThemeSelector
-                    className="grid-cols-2 sm:grid-cols-2 lg:grid-cols-2"
-                    value={ui.preset_id}
-                    mode={ui.mode === 'light' ? 'light' : 'dark'}
-                    onChange={selectPreset}
-                    themes={presets}
-                  />
+
+                  {/* Prebuilt Chat UI Style Presets */}
+                  {chatUiPresets.length > 0 && (
+                    <div className="flex flex-col gap-2">
+                      <span className="font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
+                        Chat UI Style
+                      </span>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {chatUiPresets.map((preset) => {
+                          const isActive = ui.components.chat_page.chat_style_preset === preset.id
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => applyChatUiPreset(preset)}
+                              className={cn(
+                                'flex cursor-pointer flex-col gap-0.5 rounded-lg border px-2.5 py-2 text-left transition-colors',
+                                isActive
+                                  ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_10%,var(--card))]'
+                                  : 'border-[var(--border)] bg-[var(--card)]/70 hover:border-[var(--fg)]/25',
+                              )}
+                            >
+                              <span className="truncate text-[12px] font-medium text-[var(--fg)]">
+                                {preset.label}
+                              </span>
+                              <span className="line-clamp-1 text-[10px] text-[var(--muted)]">
+                                {preset.tagline}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Quick Agent Activity Mode */}
+                  <div className="flex flex-col gap-2">
+                    <span className="font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
+                      Agent Activity View
+                    </span>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(
+                        [
+                          ['interleaved_chain', 'Chronological Chain'],
+                          ['split_two_cards', 'Two Cards (Think + Tools)'],
+                          ['tui_stream', 'TUI Tree Stream'],
+                          ['live_summary_bar', 'Minimal Summary Strip'],
+                        ] as const
+                      ).map(([modeId, modeLabel]) => {
+                        const active = (ui.components.chat_page.execution_flow_mode || 'interleaved_chain') === modeId
+                        return (
+                          <button
+                            key={modeId}
+                            type="button"
+                            onClick={() =>
+                              patchUi((d) => {
+                                d.components.chat_page.execution_flow_mode = modeId
+                              })
+                            }
+                            className={cn(
+                              'cursor-pointer rounded-lg border px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors',
+                              active
+                                ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_10%,var(--card))] text-[var(--fg)]'
+                                : 'border-[var(--border)] bg-[var(--card)]/60 text-[var(--muted)] hover:text-[var(--fg)]',
+                            )}
+                          >
+                            {modeLabel}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Quick Reading Width & Density */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="flex flex-col gap-1.5">
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                        Width
+                      </span>
+                      <div className="flex rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5">
+                        {(['narrow', 'balanced', 'wide'] as const).map((w) => (
+                          <button
+                            key={w}
+                            type="button"
+                            onClick={() =>
+                              patchUi((d) => {
+                                d.components.chat_page.content_width = w
+                              })
+                            }
+                            className={cn(
+                              'flex-1 cursor-pointer rounded-md py-1 text-[10.5px] capitalize transition-colors',
+                              ui.components.chat_page.content_width === w
+                                ? 'bg-[var(--card)] font-medium text-[var(--accent)]'
+                                : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                            )}
+                          >
+                            {w}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                        Density
+                      </span>
+                      <div className="flex rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5">
+                        {(['compact', 'balanced', 'spacious'] as const).map((den) => (
+                          <button
+                            key={den}
+                            type="button"
+                            onClick={() =>
+                              patchUi((d) => {
+                                d.layout.density = den
+                              })
+                            }
+                            className={cn(
+                              'flex-1 cursor-pointer rounded-md py-1 text-[10.5px] capitalize transition-colors',
+                              ui.layout.density === den
+                                ? 'bg-[var(--card)] font-medium text-[var(--accent)]'
+                                : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                            )}
+                          >
+                            {den.slice(0, 4)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-2">
+                    <span className="font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
+                      Global Color Themes
+                    </span>
+                    <ThemeSelector
+                      className="grid-cols-2 sm:grid-cols-2 lg:grid-cols-2"
+                      value={ui.preset_id}
+                      mode={ui.mode === 'light' ? 'light' : 'dark'}
+                      onChange={selectPreset}
+                      themes={presets}
+                    />
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
@@ -2305,7 +2498,7 @@ export default function App() {
                     }}
                     className="z-btn z-btn-primary w-full"
                   >
-                    Open Customization
+                    Open Full Customization Studio →
                   </button>
                 </div>
               </CompactScrollArea>

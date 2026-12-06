@@ -568,6 +568,9 @@ export interface ComponentSlots {
       | 'glass_dock'
       | 'motion_brew_prompt'
       | 'beui_pro_input'
+    shell_border_style?: 'inherit' | 'hairline' | 'crisp' | 'accent_focus' | 'dashed' | 'none'
+    shell_bg_style?: 'inherit' | 'card' | 'surface' | 'glass' | 'transparent'
+    shell_radius_style?: 'inherit' | 'sharp' | 'rounded' | 'soft' | 'pill'
     model_picker_style:
       | 'drilldown'
       | 'chatcn_model_picker'
@@ -648,11 +651,15 @@ export interface ComponentSlots {
       | 'compact_rail'
       | 'motion_brew_nav'
       | 'responsive_sidebar'
+    sidebar_border_style?: 'inherit' | 'hairline' | 'crisp' | 'none'
+    sidebar_bg_style?: 'inherit' | 'surface' | 'canvas' | 'card' | 'glass'
+    collapsed_rail_style?: 'floating_pill' | 'flush_rail' | 'minimal_toggle'
     new_session_style: 'vermilion_soft' | 'solid_primary' | 'outline_minimal' | 'pill_soft'
     session_item_style: 'soft_fill' | 'left_accent_bar' | 'bordered_card' | 'minimal_text'
     show_telemetry_badge: boolean
     show_search?: boolean
     show_projects?: boolean
+    show_chat_timestamps?: boolean
   }
   right_menubar: {
     dock_style:
@@ -662,6 +669,8 @@ export interface ComponentSlots {
       | 'vengeance_glass_dock'
       | 'skiper98_vtooltip'
       | 'minimal_strip'
+    dock_border_style?: 'inherit' | 'hairline' | 'crisp' | 'none'
+    dock_bg_style?: 'inherit' | 'surface' | 'card' | 'glass' | 'transparent'
     active_indicator: 'vermilion_pill' | 'solid_accent' | 'side_bar' | 'dot_indicator'
     show_search_button?: boolean
     show_streaming_toggle?: boolean
@@ -669,6 +678,7 @@ export interface ComponentSlots {
     show_policy_control?: boolean
   }
   chat_page: {
+    chat_style_preset?: string
     background:
       | 'clean'
       | 'dot_grid'
@@ -679,6 +689,18 @@ export interface ComponentSlots {
       | 'vignette'
       | 'diagonal_hatch'
     content_width: 'narrow' | 'balanced' | 'wide' | 'full'
+    welcome_layout?: 'centered_composer' | 'top_hero' | 'compact_greeting' | 'minimal_blank'
+    welcome_starter_style?: 'minimal_chips' | 'hairline_cards' | 'prompt_list' | 'hidden'
+    welcome_show_glow?: boolean
+    chat_header_style?: 'auto_minimal' | 'floating_pill' | 'always_bar' | 'hidden'
+    chat_header_border?: 'hairline' | 'subtle' | 'none'
+    chat_header_bg?: 'transparent' | 'surface_blur' | 'surface_solid'
+    turn_spacing?: 'compact' | 'balanced' | 'airy'
+    prose_density?: 'compact' | 'comfortable' | 'editorial'
+    show_user_label?: boolean
+    assistant_surface_border?: 'inherit' | 'hairline' | 'accent_left' | 'dashed' | 'none'
+    assistant_surface_bg?: 'inherit' | 'transparent' | 'surface_tint' | 'card_solid' | 'glass'
+    assistant_surface_radius?: 'inherit' | 'sharp' | 'rounded' | 'soft'
     user_bubble:
       | 'soft_card'
       | 'chatcn_message'
@@ -689,6 +711,8 @@ export interface ComponentSlots {
       | 'background_only'
       | 'borderless_minimal'
       | 'pill'
+    user_bubble_border?: 'inherit' | 'hairline' | 'crisp' | 'accent_left' | 'none'
+    user_bubble_bg?: 'inherit' | 'card' | 'surface' | 'accent_tint' | 'transparent'
     model_badge_style?:
       | 'bordered_chip'
       | 'border_only'
@@ -875,6 +899,8 @@ export interface ComponentSlots {
       | 'compact_list'
     execution_flow_mode?:
       | 'interleaved_chain'
+      | 'split_two_cards'
+      | 'live_summary_bar'
       | 'chatcn_trace_group'
       | 'uistacks_agent_thread'
       | 'tui_stream'
@@ -895,9 +921,16 @@ export interface ComponentSlots {
       | 'accent_wash'
       | 'transparent'
     chain_connector_style?: 'solid_rail' | 'tree_ascii' | 'dotted_rail' | 'step_nodes' | 'none'
+    chain_radius_style?: 'inherit' | 'sharp' | 'rounded' | 'soft'
+    chain_padding_style?: 'compact' | 'comfortable' | 'spacious'
     show_intermediate_notes?: boolean
     chain_auto_expand_live?: boolean
+    chain_collapse_on_complete?: boolean
     chain_default_open?: boolean
+    split_cards_layout?: 'side_by_side' | 'stacked'
+    element_border_style?: 'inherit' | 'hairline' | 'crisp' | 'accent_left' | 'dashed' | 'none'
+    element_bg_style?: 'inherit' | 'surface_tint' | 'card_solid' | 'transparent'
+    code_wrap_lines?: boolean
     divider_style?: 'classic_line' | 'chatcn_divider' | 'dotted_label'
     markdown_style?: 'default' | 'chatcn_markdown' | 'compact_docs'
     notice_banner_style?: 'chatcn_banners' | 'compact_strip' | 'minimal_inline'
@@ -935,6 +968,35 @@ export interface ComponentSlots {
     mcp_servers_style: 'uistacks_mcp_servers' | 'compact_rows'
     agent_builder_style: 'uistacks_agent_builder' | 'compact_form'
   }
+  knowledge_graph?: {
+    default_layout: 'force' | 'radial' | 'cluster'
+    size_metric: 'degree' | 'pagerank' | 'uniform'
+    hud_style: 'floating_minimal' | 'compact_strip' | 'docked_toolbar'
+    show_community_hulls: boolean
+    show_arrows: boolean
+    show_labels: boolean
+  }
+}
+
+export interface ChatUiPresetEntry {
+  path: string
+  value: string
+}
+
+export interface ChatUiPresetToggle {
+  path: string
+  value: boolean
+}
+
+export interface ChatUiStylePreset {
+  id: string
+  label: string
+  tagline: string
+  description: string
+  execution_flow_mode: string
+  chat_layout: string
+  entries: ChatUiPresetEntry[]
+  toggles: ChatUiPresetToggle[]
 }
 
 export interface StudioOption {
@@ -2154,6 +2216,7 @@ export interface BootstrapResponse {
   active_profile: UiProfile
   profiles?: UiProfile[]
   presets: ThemePresetMeta[]
+  chat_ui_presets?: ChatUiStylePreset[]
   studio_schema?: StudioCategory[]
   settings_schema?: SettingsGroupSchema[]
   execution_policy_options?: StudioOption[]

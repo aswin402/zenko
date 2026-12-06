@@ -37,6 +37,7 @@ import {
 import { api } from '@/lib/api'
 import { fuzzyMatch } from '@/lib/fuzzy'
 import type {
+  ComponentSlots,
   ContextNodeView,
   GraphEdgeConfidence,
   KnowledgeGraphEdge,
@@ -117,11 +118,31 @@ function ShapeBadge({ shape }: { shape: string }) {
   return <span className="font-mono text-[11px] leading-none text-[var(--accent)]">{glyph}</span>
 }
 
+const SLOT_TO_GRAPH_LAYOUT: Record<
+  NonNullable<ComponentSlots['knowledge_graph']>['default_layout'],
+  GraphLayoutMode
+> = {
+  force: 'force',
+  radial: 'radial',
+  cluster: 'clusters',
+}
+
+const SLOT_TO_SIZE_METRIC: Record<
+  NonNullable<ComponentSlots['knowledge_graph']>['size_metric'],
+  GraphSizeMetric
+> = {
+  degree: 'degree',
+  pagerank: 'centrality',
+  uniform: 'utility',
+}
+
 export function KnowledgeGraphView({
   themeKey,
+  graphSlot,
   toast,
 }: {
   themeKey: string
+  graphSlot?: ComponentSlots['knowledge_graph']
   toast: (msg: string, kind?: 'info' | 'success' | 'error') => void
 }) {
   const canvasRef = useRef<GraphCanvasHandle>(null)
@@ -142,9 +163,37 @@ export function KnowledgeGraphView({
     () => new Set<GraphEdgeConfidence>(['extracted', 'inferred', 'ambiguous']),
   )
   const [activeCommunityId, setActiveCommunityId] = useState<number | null>(null)
-  const [layoutMode, setLayoutMode] = useState<GraphLayoutMode>('force')
+  const [layoutMode, setLayoutMode] = useState<GraphLayoutMode>(
+    () => SLOT_TO_GRAPH_LAYOUT[graphSlot?.default_layout || 'force'] || 'force',
+  )
   const [forces, setForces] = useState<GraphForceConfig>(DEFAULT_FORCES)
-  const [display, setDisplay] = useState<GraphDisplayConfig>(DEFAULT_DISPLAY)
+  const [display, setDisplay] = useState<GraphDisplayConfig>(() => ({
+    ...DEFAULT_DISPLAY,
+    showCommunityHulls: graphSlot?.show_community_hulls ?? DEFAULT_DISPLAY.showCommunityHulls,
+    showArrows: graphSlot?.show_arrows ?? DEFAULT_DISPLAY.showArrows,
+    showLabels: graphSlot?.show_labels ?? DEFAULT_DISPLAY.showLabels,
+    sizeMetric: graphSlot?.size_metric
+      ? SLOT_TO_SIZE_METRIC[graphSlot.size_metric] || DEFAULT_DISPLAY.sizeMetric
+      : DEFAULT_DISPLAY.sizeMetric,
+  }))
+
+  useEffect(() => {
+    if (!graphSlot) return
+    setLayoutMode(SLOT_TO_GRAPH_LAYOUT[graphSlot.default_layout] || 'force')
+    setDisplay((prev) => ({
+      ...prev,
+      showCommunityHulls: graphSlot.show_community_hulls,
+      showArrows: graphSlot.show_arrows,
+      showLabels: graphSlot.show_labels,
+      sizeMetric: SLOT_TO_SIZE_METRIC[graphSlot.size_metric] || prev.sizeMetric,
+    }))
+  }, [
+    graphSlot?.default_layout,
+    graphSlot?.size_metric,
+    graphSlot?.show_community_hulls,
+    graphSlot?.show_arrows,
+    graphSlot?.show_labels,
+  ])
 
   // Obsidian Global vs Local Graph Mode
   const [scopeMode, setScopeMode] = useState<'global' | 'local'>('global')

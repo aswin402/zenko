@@ -738,6 +738,12 @@ pub struct ComposerSlotConfig {
     pub concise_button_chrome: String,
     #[serde(default)]
     pub concise_button_accent: String,
+    #[serde(default = "default_inherit_str")]
+    pub shell_border_style: String,
+    #[serde(default = "default_inherit_str")]
+    pub shell_bg_style: String,
+    #[serde(default = "default_inherit_str")]
+    pub shell_radius_style: String,
 }
 
 impl Default for ComposerSlotConfig {
@@ -768,9 +774,14 @@ impl Default for ComposerSlotConfig {
             concise_button_shape: default_concise_button_shape(),
             concise_button_chrome: default_concise_button_chrome(),
             concise_button_accent: String::new(),
+            shell_border_style: default_inherit_str(),
+            shell_bg_style: default_inherit_str(),
+            shell_radius_style: default_inherit_str(),
         }
     }
 }
+
+fn default_inherit_str() -> String { "inherit".into() }
 
 fn default_composer_shell() -> String { "floating_card".into() }
 fn default_model_picker_style() -> String { "drilldown".into() }
@@ -805,6 +816,14 @@ pub struct LeftMenubarSlotConfig {
     pub show_search: bool,
     #[serde(default = "default_true_ui")]
     pub show_projects: bool,
+    #[serde(default = "default_inherit_str")]
+    pub sidebar_border_style: String,
+    #[serde(default = "default_inherit_str")]
+    pub sidebar_bg_style: String,
+    #[serde(default = "default_collapsed_rail_style")]
+    pub collapsed_rail_style: String,
+    #[serde(default)]
+    pub show_chat_timestamps: bool,
 }
 
 impl Default for LeftMenubarSlotConfig {
@@ -816,6 +835,10 @@ impl Default for LeftMenubarSlotConfig {
             show_telemetry_badge: true,
             show_search: true,
             show_projects: true,
+            sidebar_border_style: default_inherit_str(),
+            sidebar_bg_style: default_inherit_str(),
+            collapsed_rail_style: default_collapsed_rail_style(),
+            show_chat_timestamps: false,
         }
     }
 }
@@ -823,6 +846,7 @@ impl Default for LeftMenubarSlotConfig {
 fn default_sidebar_frame() -> String { "flush_border".into() }
 fn default_new_session_style() -> String { "vermilion_soft".into() }
 fn default_session_item_style() -> String { "soft_fill".into() }
+fn default_collapsed_rail_style() -> String { "floating_pill".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RightMenubarSlotConfig {
@@ -838,6 +862,10 @@ pub struct RightMenubarSlotConfig {
     pub show_zmode_control: bool,
     #[serde(default)]
     pub show_policy_control: bool,
+    #[serde(default = "default_inherit_str")]
+    pub dock_border_style: String,
+    #[serde(default = "default_inherit_str")]
+    pub dock_bg_style: String,
 }
 
 impl Default for RightMenubarSlotConfig {
@@ -849,6 +877,8 @@ impl Default for RightMenubarSlotConfig {
             show_streaming_toggle: false,
             show_zmode_control: false,
             show_policy_control: false,
+            dock_border_style: default_inherit_str(),
+            dock_bg_style: default_inherit_str(),
         }
     }
 }
@@ -958,6 +988,50 @@ pub struct ChatPageSlotConfig {
     pub selection_toolbar_style: String,
     #[serde(default = "default_rich_blocks_style")]
     pub rich_blocks_style: String,
+    #[serde(default = "default_chat_style_preset")]
+    pub chat_style_preset: String,
+    #[serde(default = "default_welcome_layout")]
+    pub welcome_layout: String,
+    #[serde(default = "default_welcome_starter_style")]
+    pub welcome_starter_style: String,
+    #[serde(default = "default_true_ui")]
+    pub welcome_show_glow: bool,
+    #[serde(default = "default_chat_header_style")]
+    pub chat_header_style: String,
+    #[serde(default = "default_chat_header_border")]
+    pub chat_header_border: String,
+    #[serde(default = "default_chat_header_bg")]
+    pub chat_header_bg: String,
+    #[serde(default = "default_turn_spacing")]
+    pub turn_spacing: String,
+    #[serde(default = "default_prose_density")]
+    pub prose_density: String,
+    #[serde(default)]
+    pub show_user_label: bool,
+    #[serde(default = "default_inherit_str")]
+    pub assistant_surface_border: String,
+    #[serde(default = "default_inherit_str")]
+    pub assistant_surface_bg: String,
+    #[serde(default = "default_inherit_str")]
+    pub assistant_surface_radius: String,
+    #[serde(default = "default_inherit_str")]
+    pub user_bubble_border: String,
+    #[serde(default = "default_inherit_str")]
+    pub user_bubble_bg: String,
+    #[serde(default = "default_inherit_str")]
+    pub chain_radius_style: String,
+    #[serde(default = "default_turn_spacing")]
+    pub chain_padding_style: String,
+    #[serde(default = "default_true_ui")]
+    pub chain_collapse_on_complete: bool,
+    #[serde(default = "default_split_cards_layout")]
+    pub split_cards_layout: String,
+    #[serde(default = "default_inherit_str")]
+    pub element_border_style: String,
+    #[serde(default = "default_inherit_str")]
+    pub element_bg_style: String,
+    #[serde(default)]
+    pub code_wrap_lines: bool,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1013,9 +1087,41 @@ impl Default for ChatPageSlotConfig {
             notice_banner_style: default_notice_banner_style(),
             selection_toolbar_style: default_selection_toolbar_style(),
             rich_blocks_style: default_rich_blocks_style(),
+            chat_style_preset: default_chat_style_preset(),
+            welcome_layout: default_welcome_layout(),
+            welcome_starter_style: default_welcome_starter_style(),
+            welcome_show_glow: true,
+            chat_header_style: default_chat_header_style(),
+            chat_header_border: default_chat_header_border(),
+            chat_header_bg: default_chat_header_bg(),
+            turn_spacing: default_turn_spacing(),
+            prose_density: default_prose_density(),
+            show_user_label: false,
+            assistant_surface_border: default_inherit_str(),
+            assistant_surface_bg: default_inherit_str(),
+            assistant_surface_radius: default_inherit_str(),
+            user_bubble_border: default_inherit_str(),
+            user_bubble_bg: default_inherit_str(),
+            chain_radius_style: default_inherit_str(),
+            chain_padding_style: default_turn_spacing(),
+            chain_collapse_on_complete: true,
+            split_cards_layout: default_split_cards_layout(),
+            element_border_style: default_inherit_str(),
+            element_bg_style: default_inherit_str(),
+            code_wrap_lines: false,
         }
     }
 }
+
+fn default_chat_style_preset() -> String { "zenko_minimal".into() }
+fn default_welcome_layout() -> String { "centered_composer".into() }
+fn default_welcome_starter_style() -> String { "minimal_chips".into() }
+fn default_chat_header_style() -> String { "auto_minimal".into() }
+fn default_chat_header_border() -> String { "hairline".into() }
+fn default_chat_header_bg() -> String { "transparent".into() }
+fn default_turn_spacing() -> String { "balanced".into() }
+fn default_prose_density() -> String { "comfortable".into() }
+fn default_split_cards_layout() -> String { "side_by_side".into() }
 
 fn default_chat_background() -> String { "clean".into() }
 fn default_content_width() -> String { "balanced".into() }
@@ -1263,7 +1369,41 @@ fn default_model_fallback_style() -> String { "uistacks_model_fallback".into() }
 fn default_mcp_servers_style() -> String { "uistacks_mcp_servers".into() }
 fn default_agent_builder_style() -> String { "uistacks_agent_builder".into() }
 
-/// Per-component structural customization (colors & dark/light strictly inherit global theme).
+/// Unified Knowledge Graph Workbench appearance customization (layout, HUD, node sizing & overlays).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KnowledgeGraphSlotConfig {
+    #[serde(default = "default_graph_layout")]
+    pub default_layout: String,
+    #[serde(default = "default_graph_size_metric")]
+    pub size_metric: String,
+    #[serde(default = "default_graph_hud_style")]
+    pub hud_style: String,
+    #[serde(default = "default_true_ui")]
+    pub show_community_hulls: bool,
+    #[serde(default = "default_true_ui")]
+    pub show_arrows: bool,
+    #[serde(default = "default_true_ui")]
+    pub show_labels: bool,
+}
+
+impl Default for KnowledgeGraphSlotConfig {
+    fn default() -> Self {
+        Self {
+            default_layout: default_graph_layout(),
+            size_metric: default_graph_size_metric(),
+            hud_style: default_graph_hud_style(),
+            show_community_hulls: true,
+            show_arrows: true,
+            show_labels: true,
+        }
+    }
+}
+
+fn default_graph_layout() -> String { "force".into() }
+fn default_graph_size_metric() -> String { "centrality".into() }
+fn default_graph_hud_style() -> String { "floating_cards".into() }
+
+/// Per-component structural customization (colors & fonts strictly inherit global theme).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ComponentSlots {
     #[serde(default)]
@@ -1280,6 +1420,8 @@ pub struct ComponentSlots {
     pub browser: BrowserSlotConfig,
     #[serde(default)]
     pub workspace_views: WorkspaceViewsSlotConfig,
+    #[serde(default)]
+    pub knowledge_graph: KnowledgeGraphSlotConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1836,5 +1978,42 @@ mod tests {
         assert_eq!(parsed.components.chat_page.notice_banner_style, "chatcn_banners");
         assert_eq!(parsed.components.chat_page.selection_toolbar_style, "chatcn_floating");
         assert_eq!(parsed.components.chat_page.rich_blocks_style, "chatcn_rich");
+        assert_eq!(parsed.components.chat_page.chat_style_preset, "zenko_minimal");
+        assert_eq!(parsed.components.chat_page.welcome_layout, "centered_composer");
+        assert_eq!(parsed.components.chat_page.welcome_starter_style, "minimal_chips");
+        assert!(parsed.components.chat_page.welcome_show_glow);
+        assert_eq!(parsed.components.chat_page.chat_header_style, "auto_minimal");
+        assert_eq!(parsed.components.chat_page.chat_header_border, "hairline");
+        assert_eq!(parsed.components.chat_page.chat_header_bg, "transparent");
+        assert_eq!(parsed.components.chat_page.turn_spacing, "balanced");
+        assert_eq!(parsed.components.chat_page.prose_density, "comfortable");
+        assert!(!parsed.components.chat_page.show_user_label);
+        assert_eq!(parsed.components.chat_page.assistant_surface_border, "inherit");
+        assert_eq!(parsed.components.chat_page.assistant_surface_bg, "inherit");
+        assert_eq!(parsed.components.chat_page.assistant_surface_radius, "inherit");
+        assert_eq!(parsed.components.chat_page.user_bubble_border, "inherit");
+        assert_eq!(parsed.components.chat_page.user_bubble_bg, "inherit");
+        assert_eq!(parsed.components.chat_page.chain_radius_style, "inherit");
+        assert_eq!(parsed.components.chat_page.chain_padding_style, "balanced");
+        assert!(parsed.components.chat_page.chain_collapse_on_complete);
+        assert_eq!(parsed.components.chat_page.split_cards_layout, "side_by_side");
+        assert_eq!(parsed.components.chat_page.element_border_style, "inherit");
+        assert_eq!(parsed.components.chat_page.element_bg_style, "inherit");
+        assert!(!parsed.components.chat_page.code_wrap_lines);
+        assert_eq!(parsed.components.composer.shell_border_style, "inherit");
+        assert_eq!(parsed.components.composer.shell_bg_style, "inherit");
+        assert_eq!(parsed.components.composer.shell_radius_style, "inherit");
+        assert_eq!(parsed.components.left_menubar.sidebar_border_style, "inherit");
+        assert_eq!(parsed.components.left_menubar.sidebar_bg_style, "inherit");
+        assert_eq!(parsed.components.left_menubar.collapsed_rail_style, "floating_pill");
+        assert!(!parsed.components.left_menubar.show_chat_timestamps);
+        assert_eq!(parsed.components.right_menubar.dock_border_style, "inherit");
+        assert_eq!(parsed.components.right_menubar.dock_bg_style, "inherit");
+        assert_eq!(parsed.components.knowledge_graph.default_layout, "force");
+        assert_eq!(parsed.components.knowledge_graph.size_metric, "centrality");
+        assert_eq!(parsed.components.knowledge_graph.hud_style, "floating_cards");
+        assert!(parsed.components.knowledge_graph.show_community_hulls);
+        assert!(parsed.components.knowledge_graph.show_arrows);
+        assert!(parsed.components.knowledge_graph.show_labels);
     }
 }

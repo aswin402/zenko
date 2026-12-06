@@ -376,6 +376,42 @@ html, body, #root {
     background: var(--card);
   }
 
+  /* Chat Embedded Element Structural Border & Background Overrides (global 60/30/10 tokens only) */
+  [data-element-border="hairline"] .zenko-aui-paper {
+    border: 1px solid var(--border) !important;
+  }
+  [data-element-border="crisp"] .zenko-aui-paper {
+    border: 1px solid var(--border-strong) !important;
+  }
+  [data-element-border="accent_left"] .zenko-aui-paper {
+    border: 1px solid color-mix(in srgb, var(--border) 65%, transparent) !important;
+    border-left: 2.5px solid var(--accent) !important;
+  }
+  [data-element-border="dashed"] .zenko-aui-paper {
+    border: 1px dashed var(--border-strong) !important;
+  }
+  [data-element-border="none"] .zenko-aui-paper {
+    border-color: transparent !important;
+  }
+  [data-element-bg="surface_tint"] .zenko-aui-paper {
+    background: color-mix(in srgb, var(--surface) 76%, transparent) !important;
+  }
+  [data-element-bg="card_solid"] .zenko-aui-paper {
+    background: var(--card) !important;
+  }
+  [data-element-bg="transparent"] .zenko-aui-paper {
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+
+  /* Code block line wrapping override */
+  [data-code-wrap="true"] pre,
+  [data-code-wrap="true"] pre code {
+    white-space: pre-wrap !important;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+
   /* Assistant-UI DataTable Style Modes (borderless default / minimal / striped / bordered) */
   [data-table-style="borderless"] .zenko-data-table {
     border: 0 !important;
@@ -589,6 +625,16 @@ html, body, #root {
   line-height: 1.68;
   color: var(--fg);
 }
+[data-prose-density="compact"] .zenko-prose {
+  font-size: 0.885rem;
+  line-height: 1.54;
+}
+[data-prose-density="compact"] .zenko-prose p { margin: 0 0 0.5rem; }
+[data-prose-density="editorial"] .zenko-prose {
+  font-size: 0.97rem;
+  line-height: 1.78;
+}
+[data-prose-density="editorial"] .zenko-prose p { margin: 0 0 0.9rem; }
 .zenko-prose p { margin: 0 0 0.72rem; }
 .zenko-prose p:last-child { margin-bottom: 0; }
 .zenko-prose ul, .zenko-prose ol { margin: 0.45rem 0 0.75rem; padding-left: 1.35rem; }

@@ -1,0 +1,1634 @@
+//! Declarative Appearance & Component Studio schema served dynamically to the WebUI.
+//! Every category, hierarchical sub-group, inside component page, and selectable option
+//! lives here so the frontend renders the entire hierarchical Studio without hardcoding menus.
+
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct StudioOption {
+    pub value: &'static str,
+    pub label: &'static str,
+    pub hint: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlKind {
+    Cards,
+    Toggle,
+    Range,
+    IconOverrides,
+    Color,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct StudioControl {
+    /// Dot-separated path inside `UiCustomization` (e.g. `components.composer.shell_variant`).
+    pub path: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub kind: ControlKind,
+    pub options: &'static [StudioOption],
+    pub min: Option<f32>,
+    pub max: Option<f32>,
+    pub step: Option<f32>,
+    pub unit: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct StudioSubComponent {
+    pub id: &'static str,
+    /// Optional nested hierarchy group label inside the Left Menubar (empty = direct child).
+    pub group: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub preview: &'static str,
+    pub controls: &'static [StudioControl],
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct StudioCategory {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub preview: &'static str,
+    pub sub_components: &'static [StudioSubComponent],
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ChatUiPresetEntry {
+    pub path: &'static str,
+    pub value: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ChatUiPresetToggle {
+    pub path: &'static str,
+    pub value: bool,
+}
+
+/// Declarative prebuilt Chat UI style archetype served via `/api/bootstrap`.
+/// Applies a cohesive multi-component chat configuration (layout, execution chain mode,
+/// welcome screen, header, bubbles, surfaces, composer) while strictly preserving the
+/// user's active global theme colors and global fonts.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ChatUiStylePreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub tagline: &'static str,
+    pub description: &'static str,
+    pub execution_flow_mode: &'static str,
+    pub chat_layout: &'static str,
+    pub entries: &'static [ChatUiPresetEntry],
+    pub toggles: &'static [ChatUiPresetToggle],
+}
+
+pub const CHAT_UI_STYLE_PRESETS: &[ChatUiStylePreset] = &[
+    ChatUiStylePreset {
+        id: "zenko_minimal",
+        label: "Zenko Minimal Chain",
+        tagline: "Chronological chain · auto-collapses to Completed steps",
+        description: "Editorial stream with centered empty composer, hairline auto-header, and chronological Thinking -> Tools -> Notes chain that folds cleanly into Completed N steps once done.",
+        execution_flow_mode: "interleaved_chain",
+        chat_layout: "editorial",
+        entries: &[
+            ChatUiPresetEntry { path: "components.chat_page.chat_style_preset", value: "zenko_minimal" },
+            ChatUiPresetEntry { path: "layout.chat_layout", value: "editorial" },
+            ChatUiPresetEntry { path: "components.chat_page.content_width", value: "balanced" },
+            ChatUiPresetEntry { path: "components.chat_page.turn_spacing", value: "balanced" },
+            ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "comfortable" },
+            ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "centered_composer" },
+            ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "minimal_chips" },
+            ChatUiPresetEntry { path: "components.chat_page.chat_header_style", value: "auto_minimal" },
+            ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "soft_card" },
+            ChatUiPresetEntry { path: "components.chat_page.user_bubble_border", value: "inherit" },
+            ChatUiPresetEntry { path: "components.chat_page.user_bubble_bg", value: "inherit" },
+            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "inherit" },
+            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "inherit" },
+            ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "interleaved_chain" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_card_style", value: "subtle_surface" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_border_style", value: "hairline" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_bg_fill", value: "surface_tint" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_connector_style", value: "solid_rail" },
+            ChatUiPresetEntry { path: "components.chat_page.activity_style", value: "aui_tool_call_icon" },
+            ChatUiPresetEntry { path: "components.composer.shell_variant", value: "floating_card" },
+            ChatUiPresetEntry { path: "components.composer.shell_border_style", value: "inherit" },
+            ChatUiPresetEntry { path: "components.composer.shell_bg_style", value: "inherit" },
+        ],
+        toggles: &[
+            ChatUiPresetToggle { path: "components.chat_page.chain_auto_expand_live", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.chain_collapse_on_complete", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.chain_default_open", value: false },
+            ChatUiPresetToggle { path: "components.chat_page.show_intermediate_notes", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.show_user_label", value: false },
+        ],
+    },
+    ChatUiStylePreset {
+        id: "split_workbench",
+        label: "Dual Cards Workbench",
+        tagline: "Two dedicated cards: Thinking Card + Tool Calls Card",
+        description: "Separates agent reasoning and tool executions into two clear, independent cards (side-by-side on desktop) over framed assistant surfaces for instant visual scanning.",
+        execution_flow_mode: "split_two_cards",
+        chat_layout: "uistacks_ai_column",
+        entries: &[
+            ChatUiPresetEntry { path: "components.chat_page.chat_style_preset", value: "split_workbench" },
+            ChatUiPresetEntry { path: "layout.chat_layout", value: "uistacks_ai_column" },
+            ChatUiPresetEntry { path: "components.chat_page.content_width", value: "wide" },
+            ChatUiPresetEntry { path: "components.chat_page.turn_spacing", value: "balanced" },
+            ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "comfortable" },
+            ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "centered_composer" },
+            ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "hairline_cards" },
+            ChatUiPresetEntry { path: "components.chat_page.chat_header_style", value: "auto_minimal" },
+            ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "soft_card" },
+            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "hairline" },
+            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "surface_tint" },
+            ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "split_two_cards" },
+            ChatUiPresetEntry { path: "components.chat_page.split_cards_layout", value: "side_by_side" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_card_style", value: "flat_panel" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_border_style", value: "hairline" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_bg_fill", value: "card_solid" },
+            ChatUiPresetEntry { path: "components.chat_page.activity_style", value: "chatcn_tool_call" },
+            ChatUiPresetEntry { path: "components.composer.shell_variant", value: "beui_pro_input" },
+        ],
+        toggles: &[
+            ChatUiPresetToggle { path: "components.chat_page.chain_auto_expand_live", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.chain_collapse_on_complete", value: false },
+            ChatUiPresetToggle { path: "components.chat_page.chain_default_open", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.show_intermediate_notes", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.show_user_label", value: true },
+        ],
+    },
+    ChatUiStylePreset {
+        id: "tui_engineer",
+        label: "TUI Engineering Stream",
+        tagline: "Monospace ├─ │ └─ tree · crisp terminal lines",
+        description: "Developer-grade terminal hierarchy with box-drawing tree branches, inline durations, expandable I/O payloads, sharp borders, and high information density.",
+        execution_flow_mode: "tui_stream",
+        chat_layout: "terminal_stream",
+        entries: &[
+            ChatUiPresetEntry { path: "components.chat_page.chat_style_preset", value: "tui_engineer" },
+            ChatUiPresetEntry { path: "layout.chat_layout", value: "terminal_stream" },
+            ChatUiPresetEntry { path: "components.chat_page.content_width", value: "wide" },
+            ChatUiPresetEntry { path: "components.chat_page.turn_spacing", value: "compact" },
+            ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "compact" },
+            ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "compact_greeting" },
+            ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "prompt_list" },
+            ChatUiPresetEntry { path: "components.chat_page.chat_header_style", value: "always_bar" },
+            ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "minimal_border" },
+            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "accent_left" },
+            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "transparent" },
+            ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "tui_stream" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_card_style", value: "flat_panel" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_border_style", value: "dashed" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_bg_fill", value: "canvas_match" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_connector_style", value: "tree_ascii" },
+            ChatUiPresetEntry { path: "components.chat_page.activity_style", value: "terminal_line" },
+            ChatUiPresetEntry { path: "components.composer.shell_variant", value: "minimal_bar" },
+        ],
+        toggles: &[
+            ChatUiPresetToggle { path: "components.chat_page.chain_auto_expand_live", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.chain_collapse_on_complete", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.chain_default_open", value: false },
+            ChatUiPresetToggle { path: "components.chat_page.show_intermediate_notes", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.show_user_label", value: false },
+        ],
+    },
+    ChatUiStylePreset {
+        id: "editorial_focus",
+        label: "Editorial Focus",
+        tagline: "Narrow calm prose · borderless whisper chrome",
+        description: "Distraction-free reading canvas with narrow measure, airy turn spacing, borderless surfaces, and a quiet single-line summary strip for completed agent work.",
+        execution_flow_mode: "live_summary_bar",
+        chat_layout: "editorial",
+        entries: &[
+            ChatUiPresetEntry { path: "components.chat_page.chat_style_preset", value: "editorial_focus" },
+            ChatUiPresetEntry { path: "layout.chat_layout", value: "editorial" },
+            ChatUiPresetEntry { path: "components.chat_page.content_width", value: "narrow" },
+            ChatUiPresetEntry { path: "components.chat_page.turn_spacing", value: "airy" },
+            ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "editorial" },
+            ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "centered_composer" },
+            ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "minimal_chips" },
+            ChatUiPresetEntry { path: "components.chat_page.chat_header_style", value: "floating_pill" },
+            ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "background_only" },
+            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "none" },
+            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "transparent" },
+            ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "live_summary_bar" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_card_style", value: "transparent" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_border_style", value: "none" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_bg_fill", value: "transparent" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_connector_style", value: "none" },
+            ChatUiPresetEntry { path: "components.chat_page.activity_style", value: "minimal_pills" },
+            ChatUiPresetEntry { path: "components.composer.shell_variant", value: "pill_capsule" },
+        ],
+        toggles: &[
+            ChatUiPresetToggle { path: "components.chat_page.chain_auto_expand_live", value: false },
+            ChatUiPresetToggle { path: "components.chat_page.chain_collapse_on_complete", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.chain_default_open", value: false },
+            ChatUiPresetToggle { path: "components.chat_page.show_intermediate_notes", value: false },
+            ChatUiPresetToggle { path: "components.chat_page.show_user_label", value: false },
+        ],
+    },
+    ChatUiStylePreset {
+        id: "step_timeline",
+        label: "Step-by-Step Timeline",
+        tagline: "Numbered STEP 01 / 02 cards · full structured trace",
+        description: "Groups each reasoning + tool round into distinct numbered Step Cards with structured diffs, plans, and framed conversation cards.",
+        execution_flow_mode: "step_cards",
+        chat_layout: "bubble_split",
+        entries: &[
+            ChatUiPresetEntry { path: "components.chat_page.chat_style_preset", value: "step_timeline" },
+            ChatUiPresetEntry { path: "layout.chat_layout", value: "bubble_split" },
+            ChatUiPresetEntry { path: "components.chat_page.content_width", value: "wide" },
+            ChatUiPresetEntry { path: "components.chat_page.turn_spacing", value: "balanced" },
+            ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "comfortable" },
+            ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "top_hero" },
+            ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "hairline_cards" },
+            ChatUiPresetEntry { path: "components.chat_page.chat_header_style", value: "auto_minimal" },
+            ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "accent_tint" },
+            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "hairline" },
+            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "surface_tint" },
+            ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "step_cards" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_card_style", value: "elevated_card" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_border_style", value: "hairline" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_bg_fill", value: "surface_tint" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_connector_style", value: "step_nodes" },
+            ChatUiPresetEntry { path: "components.chat_page.activity_style", value: "aui_smart" },
+            ChatUiPresetEntry { path: "components.composer.shell_variant", value: "floating_card" },
+        ],
+        toggles: &[
+            ChatUiPresetToggle { path: "components.chat_page.chain_auto_expand_live", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.chain_collapse_on_complete", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.chain_default_open", value: false },
+            ChatUiPresetToggle { path: "components.chat_page.show_intermediate_notes", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.show_user_label", value: true },
+        ],
+    },
+    ChatUiStylePreset {
+        id: "compact_ops",
+        label: "Compact Ops Deck",
+        tagline: "High-density rail · full-width workspace",
+        description: "Maximizes screen real estate for long multi-agent coding sessions with tight turn spacing, compact timeline rails, and clean top rules.",
+        execution_flow_mode: "compact_rail",
+        chat_layout: "chatcn_conversation",
+        entries: &[
+            ChatUiPresetEntry { path: "components.chat_page.chat_style_preset", value: "compact_ops" },
+            ChatUiPresetEntry { path: "layout.chat_layout", value: "chatcn_conversation" },
+            ChatUiPresetEntry { path: "components.chat_page.content_width", value: "full" },
+            ChatUiPresetEntry { path: "components.chat_page.turn_spacing", value: "compact" },
+            ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "compact" },
+            ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "compact_greeting" },
+            ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "minimal_chips" },
+            ChatUiPresetEntry { path: "components.chat_page.chat_header_style", value: "always_bar" },
+            ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "chatcn_message" },
+            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "top_rule" },
+            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "transparent" },
+            ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "compact_rail" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_card_style", value: "subtle_surface" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_border_style", value: "accent_rail" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_bg_fill", value: "surface_tint" },
+            ChatUiPresetEntry { path: "components.chat_page.chain_connector_style", value: "solid_rail" },
+            ChatUiPresetEntry { path: "components.chat_page.activity_style", value: "aui_tool_call_icon" },
+            ChatUiPresetEntry { path: "components.composer.shell_variant", value: "minimal_bar" },
+        ],
+        toggles: &[
+            ChatUiPresetToggle { path: "components.chat_page.chain_auto_expand_live", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.chain_collapse_on_complete", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.chain_default_open", value: false },
+            ChatUiPresetToggle { path: "components.chat_page.show_intermediate_notes", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.show_user_label", value: false },
+        ],
+    },
+];
+
+pub(crate) const OPT_COMPOSER_SHELL: &[StudioOption] = &[
+    StudioOption { value: "floating_card", label: "Floating Card", hint: "Elevated sculpted card with hairline edge" },
+    StudioOption { value: "pill_capsule", label: "Pill Capsule", hint: "Generous rounded-3xl floating capsule" },
+    StudioOption { value: "minimal_bar", label: "Minimal Bar", hint: "Clean flat dock anchored to bottom" },
+    StudioOption { value: "glass_dock", label: "Glass Dock", hint: "Translucent frosted blur surface" },
+    StudioOption { value: "motion_brew_prompt", label: "Motion-Brew Prompt", hint: "Animated shimmer composer with rolling placeholder & spring edge glow" },
+    StudioOption { value: "beui_pro_input", label: "BeUI Pro Agent Input", hint: "Command-deck composer with live thinking strip, crisp elevation & hairline dock" },
+];
+
+pub(crate) const OPT_MODEL_PICKER: &[StudioOption] = &[
+    StudioOption { value: "drilldown", label: "Provider Drilldown", hint: "Providers list -> click for live models" },
+    StudioOption { value: "chatcn_model_picker", label: "ChatCN Model Picker", hint: "Grouped searchable model selector with provider chips, pricing & effort footer" },
+    StudioOption { value: "split_pane", label: "Split Pane", hint: "Side-by-side providers & live models" },
+    StudioOption { value: "compact_inline", label: "Compact Tabs", hint: "Provider tabs above searchable models" },
+    StudioOption { value: "rareui_picker", label: "RareUI Morph Picker", hint: "Spring clip-path expanding model picker with rolling labels" },
+];
+
+pub(crate) const OPT_MODEL_TRIGGER_CHROME: &[StudioOption] = &[
+    StudioOption { value: "bordered_filled", label: "Border + Fill", hint: "Hairline pill border with subtle surface background (Default)" },
+    StudioOption { value: "border_only", label: "Border Only", hint: "Crisp pill border with transparent background" },
+    StudioOption { value: "background_only", label: "Background Only", hint: "Soft filled card pill with no outer border" },
+    StudioOption { value: "accent_tint", label: "Accent Tint", hint: "Subtle theme accent tint & hairline border" },
+    StudioOption { value: "minimal_bare", label: "Both Hidden", hint: "Zero border and zero background — pure minimal label" },
+];
+
+pub(crate) const OPT_SEND_SHAPE: &[StudioOption] = &[
+    StudioOption { value: "rounded_square", label: "Rounded Square", hint: "Crisp 10px square action button" },
+    StudioOption { value: "chatcn_send", label: "ChatCN Send Button", hint: "Tactile ChatCN submit/stop morph button with keycap hint" },
+    StudioOption { value: "circle", label: "Circle Orb", hint: "Full circular send button" },
+    StudioOption { value: "pill_label", label: "Labeled Pill", hint: "Pill button with Send label" },
+];
+
+pub(crate) const OPT_SEND_ICON: &[StudioOption] = &[
+    StudioOption { value: "arrow_up", label: "Arrow Up", hint: "Clean vertical submit arrow" },
+    StudioOption { value: "send", label: "Paper Plane", hint: "Classic send plane glyph" },
+    StudioOption { value: "sparkles", label: "Spark", hint: "Agentic spark glyph" },
+    StudioOption { value: "corner_up", label: "Return Key", hint: "Keyboard return glyph" },
+];
+
+pub(crate) const OPT_CONTEXT_METER: &[StudioOption] = &[
+    StudioOption { value: "progress_ring", label: "Progress Ring", hint: "Circular ring + exact token ratio" },
+    StudioOption { value: "chatcn_context_meter", label: "ChatCN Context Meter", hint: "Segmented ChatCN context bar with percentage readout & hover breakdown" },
+    StudioOption { value: "uistacks_meter", label: "UIStacks Context Meter", hint: "Crisp segmented capacity pill with tabular headroom, hover tiers & compaction mark" },
+    StudioOption { value: "smoothui_meter", label: "SmoothUI AI Meter", hint: "SmoothUI threshold ring with hover context breakdown" },
+    StudioOption { value: "kokonut_meter", label: "KokonutUI Bayer Meter", hint: "4×4 Bayer-dithered segmented breakdown bar with live tier inspection" },
+    StudioOption { value: "beui_pro_meter", label: "BeUI Pro Context Meter", hint: "Multi-segment arc & stacked tier capacity bar with auto-compaction marker" },
+    StudioOption { value: "motion_brew_ring", label: "Motion-Brew Ring", hint: "Segmented dial indicator inspired by Motion-Brew UsageRing" },
+    StudioOption { value: "linear_bar", label: "Linear Meter", hint: "Compact horizontal usage bar" },
+    StudioOption { value: "compact_text", label: "Minimal Text", hint: "Monospace token count only" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide context meter from composer" },
+];
+
+pub(crate) const OPT_THINKING_SELECTOR_STYLE: &[StudioOption] = &[
+    StudioOption { value: "grid_pills", label: "Signal Grid Pills (Default)", hint: "5-column Auto / Fast / Balanced / Deep / Max selector with signal bars" },
+    StudioOption { value: "chatcn_reasoning_effort", label: "ChatCN Reasoning Effort", hint: "Crisp segmented effort bar with active accent pill & token-depth bars" },
+    StudioOption { value: "uistacks_effort_slider", label: "UIStacks Effort Slider", hint: "Tactile spring-snapping effort slider with detents & live depth readout" },
+    StudioOption { value: "uistacks_effort_heat", label: "UIStacks Effort Heat", hint: "Graduated thermal intensity cells visualizing reasoning depth & token budget" },
+];
+
+pub(crate) const OPT_CHAT_MODE_TOGGLE_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_toggle", label: "UIStacks Mode Toggle", hint: "Spring-gliding Chat ↔ Temporary Chat segmented toggle" },
+    StudioOption { value: "pill_switch", label: "Compact Pill Switch", hint: "Single-click pill toggling Temporary Chat mode on or off" },
+    StudioOption { value: "minimal_icon", label: "Minimal Icon Button", hint: "Quiet icon toggle with tooltip for zero-clutter toolbars" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide the Temporary Chat mode toggle from the composer" },
+];
+
+/// Declarative curated icons available for Chat Projects / Folders (served via `/api/bootstrap`).
+pub const CHAT_PROJECT_ICON_OPTIONS: &[StudioOption] = &[
+    StudioOption { value: "folder", label: "Folder", hint: "Classic project folder" },
+    StudioOption { value: "code", label: "Code", hint: "Engineering & codebases" },
+    StudioOption { value: "rocket", label: "Launch", hint: "Ship, releases & sprints" },
+    StudioOption { value: "briefcase", label: "Work", hint: "Client & work initiatives" },
+    StudioOption { value: "flask", label: "Research", hint: "Experiments & R&D" },
+    StudioOption { value: "book", label: "Docs", hint: "Writing, notes & study" },
+    StudioOption { value: "globe", label: "Web", hint: "Web scraping & browsing" },
+    StudioOption { value: "terminal", label: "Ops", hint: "DevOps, CLI & servers" },
+    StudioOption { value: "sparkles", label: "Ideas", hint: "Brainstorming & creative" },
+    StudioOption { value: "database", label: "Data", hint: "Databases & analytics" },
+    StudioOption { value: "layers", label: "Design", hint: "UI, systems & architecture" },
+    StudioOption { value: "bookmark", label: "Saved", hint: "Reference & pinned topics" },
+];
+
+pub(crate) const OPT_CONTEXT_METER_CHROME: &[StudioOption] = &[
+    StudioOption { value: "bordered_filled", label: "Border + Fill", hint: "Hairline pill border with subtle tinted background (Default)" },
+    StudioOption { value: "border_only", label: "Border Only", hint: "Crisp pill border with transparent background" },
+    StudioOption { value: "background_only", label: "Background Only", hint: "Soft filled pill with no outer border" },
+    StudioOption { value: "minimal_bare", label: "Both Hidden", hint: "Zero border and zero background — pure minimal meter" },
+];
+
+pub(crate) const OPT_ACTION_PILLS: &[StudioOption] = &[
+    StudioOption { value: "soft_tint", label: "Soft Tint", hint: "Subtle accent-tinted pill badges" },
+    StudioOption { value: "outline", label: "Crisp Outline", hint: "Hairline bordered pills" },
+    StudioOption { value: "ghost", label: "Quiet Ghost", hint: "Borderless hover-revealed pills" },
+    StudioOption { value: "solid_chip", label: "Solid Chip", hint: "Raised matte surface chips" },
+];
+
+pub(crate) const OPT_SIDEBAR_FRAME: &[StudioOption] = &[
+    StudioOption { value: "flush_border", label: "Flush Panel", hint: "Full-height panel with hairline border" },
+    StudioOption { value: "floating_card", label: "Floating Card", hint: "Detached inset card with rounded corners" },
+    StudioOption { value: "compact_rail", label: "Compact Width", hint: "Narrower 224px minimal rail" },
+    StudioOption { value: "motion_brew_nav", label: "Motion-Brew Nav", hint: "Collapsible spring rail with animated hover icons & sliding pill" },
+    StudioOption { value: "responsive_sidebar", label: "Responsive Glass Sidebar", hint: "Frosted translucent collapsible sidebar with smooth width transition & keyboard nav" },
+];
+
+pub(crate) const OPT_NEW_SESSION: &[StudioOption] = &[
+    StudioOption { value: "vermilion_soft", label: "Accent Tint", hint: "Soft accent outline CTA" },
+    StudioOption { value: "solid_primary", label: "Solid Primary", hint: "High-contrast filled accent CTA" },
+    StudioOption { value: "outline_minimal", label: "Minimal Outline", hint: "Neutral hairline button" },
+    StudioOption { value: "pill_soft", label: "Soft Pill", hint: "Full pill rounded CTA" },
+];
+
+pub(crate) const OPT_SESSION_ITEM: &[StudioOption] = &[
+    StudioOption { value: "soft_fill", label: "Soft Fill", hint: "Subtle translucent active highlight" },
+    StudioOption { value: "left_accent_bar", label: "Accent Bar", hint: "Crisp 2px accent indicator on active item" },
+    StudioOption { value: "bordered_card", label: "Bordered Row", hint: "Subtle bordered active session card" },
+    StudioOption { value: "minimal_text", label: "Minimal Text", hint: "Clean typography-only highlight" },
+];
+
+pub(crate) const OPT_DOCK_SHELL: &[StudioOption] = &[
+    StudioOption { value: "floating_capsule", label: "Floating Capsule", hint: "Elevated vertical rounded pill dock" },
+    StudioOption { value: "attached_rail", label: "Attached Rail", hint: "Full-height docked right border rail" },
+    StudioOption { value: "glass_pill", label: "Frosted Glass", hint: "Translucent blurred glass capsule" },
+    StudioOption { value: "vengeance_glass_dock", label: "VengeanceUI Glass Dock", hint: "Frosted specular glass dock with directional spring-gliding tooltip" },
+    StudioOption { value: "skiper98_vtooltip", label: "Skiper98 Vertical Tooltip", hint: "Skiper98 vertical dock with clip-path sliding label tooltips" },
+    StudioOption { value: "minimal_strip", label: "Minimal Strip", hint: "Borderless quiet icon strip" },
+];
+
+pub(crate) const OPT_DOCK_INDICATOR: &[StudioOption] = &[
+    StudioOption { value: "vermilion_pill", label: "Accent Glow Pill", hint: "Soft tinted pill with accent border" },
+    StudioOption { value: "solid_accent", label: "Solid Accent", hint: "Filled primary square with crisp icon" },
+    StudioOption { value: "side_bar", label: "Edge Bar", hint: "Minimal right-edge accent bar" },
+    StudioOption { value: "dot_indicator", label: "Minimal Dot", hint: "Subtle accent dot below icon" },
+];
+
+pub(crate) const OPT_CHAT_BACKGROUND: &[StudioOption] = &[
+    StudioOption { value: "clean", label: "Clean Solid", hint: "Pure matte canvas with zero visual noise" },
+    StudioOption { value: "dot_grid", label: "Dot Matrix", hint: "Fine architectural dot pattern" },
+    StudioOption { value: "fine_grid", label: "Drafting Grid", hint: "Subtle 28px hairline grid lines" },
+    StudioOption { value: "cross_grid", label: "Cross Lattice", hint: "Minimal architectural intersections" },
+    StudioOption { value: "top_glow", label: "Horizon Glow", hint: "Soft radial theme wash from the top" },
+    StudioOption { value: "bottom_glow", label: "Composer Glow", hint: "Subtle ambient glow behind the input box" },
+    StudioOption { value: "vignette", label: "Soft Spotlight", hint: "Gentle elevated center fading into edges" },
+    StudioOption { value: "diagonal_hatch", label: "Diagonal Weave", hint: "Ultra-fine 45° architectural weave" },
+];
+
+pub(crate) const OPT_CHAT_LAYOUT: &[StudioOption] = &[
+    StudioOption { value: "editorial", label: "Editorial Stream", hint: "Borderless prose + right user cards" },
+    StudioOption { value: "chatcn_conversation", label: "ChatCN Conversation", hint: "Structured ChatCN Conversation, Message & MessageParts turn framing" },
+    StudioOption { value: "bubble_split", label: "Bubble Split", hint: "Framed cards for both user & agent" },
+    StudioOption { value: "terminal_stream", label: "Terminal Stream", hint: "Monospace compact developer stream" },
+    StudioOption { value: "uistacks_ai_column", label: "UIStacks AI Column", hint: "Structured single-column workspace stream with turn headers, rail dividers & hairline cards" },
+];
+
+pub(crate) const OPT_CONTENT_WIDTH: &[StudioOption] = &[
+    StudioOption { value: "narrow", label: "Focused (680px)", hint: "Comfortable narrow reading measure" },
+    StudioOption { value: "balanced", label: "Balanced (780px)", hint: "Default editorial column" },
+    StudioOption { value: "wide", label: "Wide (960px)", hint: "Extra room for code & tables" },
+    StudioOption { value: "full", label: "Full Width", hint: "Edge-to-edge workspace width" },
+];
+
+pub(crate) const OPT_USER_BUBBLE: &[StudioOption] = &[
+    StudioOption { value: "soft_card", label: "Soft Card (Border + Fill)", hint: "Matte card with crisp hairline border (Default)" },
+    StudioOption { value: "chatcn_message", label: "ChatCN Message", hint: "Structured ChatCN message surface with crisp role header & hairline border" },
+    StudioOption { value: "easeui_bubble", label: "EaseUI Message Bubble", hint: "Speech-tail bubble with directional spring pop-in" },
+    StudioOption { value: "accent_tint", label: "Accent Tint", hint: "Subtle global accent wash + hairline border" },
+    StudioOption { value: "solid_accent", label: "Solid Accent", hint: "High-contrast filled primary accent bubble" },
+    StudioOption { value: "minimal_border", label: "Border Only", hint: "Transparent fill with crisp hairline outline" },
+    StudioOption { value: "background_only", label: "Background Only", hint: "Soft surface fill with zero outer border" },
+    StudioOption { value: "borderless_minimal", label: "Both Hidden", hint: "Clean borderless text without card chrome" },
+    StudioOption { value: "pill", label: "Rounded Pill", hint: "Soft capsule pill bubble silhouette" },
+];
+
+pub(crate) const OPT_MODEL_BADGE_STYLE: &[StudioOption] = &[
+    StudioOption { value: "bordered_chip", label: "Border + Fill", hint: "Framed monospace model badge beside Zenko header (Default)" },
+    StudioOption { value: "border_only", label: "Border Only", hint: "Hairline outline with transparent fill" },
+    StudioOption { value: "soft_fill", label: "Background Only", hint: "Subtle card tint with zero border" },
+    StudioOption { value: "accent_tint", label: "Accent Tint", hint: "Soft global accent highlight badge" },
+    StudioOption { value: "minimal_text", label: "Both Hidden (Text Only)", hint: "Clean quiet monospace model text without pill chrome" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide model badge from assistant message header" },
+];
+
+pub(crate) const OPT_THINKING_STYLE: &[StudioOption] = &[
+    StudioOption { value: "collapsible_steps", label: "Collapsible Steps", hint: "Compact 'Completed N steps' disclosure" },
+    StudioOption { value: "chatcn_reasoning", label: "ChatCN Reasoning", hint: "Trace-backed collapsible reasoning card with live duration pill & thought rail" },
+    StudioOption { value: "kobra_reasoning", label: "Kobra Reasoning Steps", hint: "Structured vertical step timeline with duration chips & live thought rail" },
+    StudioOption { value: "transitions_reasoning", label: "Transitions.dev Reasoning Stream", hint: "Masked viewport stepping reasoning lines vertically with smooth edge fades" },
+    StudioOption { value: "aimran_stretchtext", label: "AIMRAN Stretchtext", hint: "Inline dotted-underlined words expand reasoning inside the sentence (no popups)" },
+    StudioOption { value: "inline_quote", label: "Left Quote Rail", hint: "Minimal indented reasoning block" },
+    StudioOption { value: "minimal_bar", label: "Compact Pill", hint: "Single-line subtle trace pill" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide reasoning traces in chat" },
+];
+
+pub(crate) const OPT_SCROLLER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "beui_rail", label: "BeUI Scroller + Rail", hint: "Auto-follow chat scroller with message preview rail" },
+    StudioOption { value: "beui_scroller", label: "BeUI Scroller", hint: "Clean auto-follow chat scroller with slim scrollbar" },
+    StudioOption { value: "smooth", label: "Smooth Scroll", hint: "Lenis inertia smooth scrolling container" },
+    StudioOption { value: "native", label: "Native Scroll", hint: "Standard browser scroll behavior" },
+];
+
+pub(crate) const OPT_STREAMING_STYLE: &[StudioOption] = &[
+    StudioOption { value: "beui_stream", label: "BeUI Streaming", hint: "Smooth markdown streaming container with citations" },
+    StudioOption { value: "chatcn_streaming_text", label: "ChatCN Streaming Text", hint: "Crisp ChatCN streaming prose paired with animated StreamingCaret cursor" },
+    StudioOption { value: "interior_stream", label: "Interior Caret Stream", hint: "Zero-shift token reveal with collapsed inline accent caret & skip/replay" },
+    StudioOption { value: "kobra_stream", label: "Kobra Streaming Text", hint: "Smooth token-flow reveal with pulsing accent bar cursor & clean prose" },
+    StudioOption { value: "transitions_stream", label: "Transitions.dev Cross-Blur", hint: "Words condense into focus one by one through a subtle cross-blur" },
+    StudioOption { value: "easeui_stream", label: "EaseUI Stream", hint: "Minimal EaseUI streaming response with animated settle actions" },
+    StudioOption { value: "rareui_stream", label: "RareUI Word Blur", hint: "RareUI word-by-word sharpen stream with gliding accent caret" },
+    StudioOption { value: "aui_streaming_text", label: "Word-Stream Accent", hint: "Live word-by-word accent shimmer while generating" },
+    StudioOption { value: "editorial", label: "Editorial Minimal", hint: "Quiet borderless prose stream" },
+];
+
+pub(crate) const OPT_EMPHASIS_STYLE: &[StudioOption] = &[
+    StudioOption { value: "accent", label: "Theme Accent", hint: "Important bold words highlighted in your active theme accent color (Default)" },
+    StudioOption { value: "kobra_marker", label: "Kobra Marker", hint: "Architectural highlighter block with hairline accent underline & soft wash" },
+    StudioOption { value: "accent_glow", label: "Soft Accent Pill", hint: "Subtle accent-tinted pill around important bold phrases" },
+    StudioOption { value: "marker_stroke", label: "Marker Pen Stroke", hint: "Hand-drawn accent highlighter brush under key phrases" },
+    StudioOption { value: "neutral_bold", label: "Neutral Bold", hint: "High-contrast monochrome bold text without accent tint" },
+];
+
+pub(crate) const OPT_HEADING_STYLE: &[StudioOption] = &[
+    StudioOption { value: "accent", label: "Theme Accent", hint: "Markdown headings colored with your active theme accent (Default)" },
+    StudioOption { value: "accent_bar", label: "Accent Left Bar", hint: "Crisp 3px accent bar beside display headings" },
+    StudioOption { value: "accent_underline", label: "Accent Hairline", hint: "Accent-colored headings with quiet bottom divider line" },
+    StudioOption { value: "soft_tint", label: "Soft Accent Tint", hint: "Accent headings over a subtle translucent accent wash" },
+    StudioOption { value: "neutral", label: "Neutral Foreground", hint: "Classic monochrome bold display headings" },
+];
+
+pub(crate) const OPT_MESSAGE_ACTIONS_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_message_actions", label: "Assistant Actions", hint: "Copy, retry & steps action strip (Default)" },
+    StudioOption { value: "beui_inline", label: "BeUI Inline", hint: "Integrated BeUI streaming copy & retry bar" },
+    StudioOption { value: "minimal", label: "Minimal Copy", hint: "Quiet copy, retry & metadata strip" },
+];
+
+pub(crate) const OPT_CITATIONS_STYLE: &[StudioOption] = &[
+    StudioOption { value: "beui_citations", label: "BeUI Sources Drawer", hint: "Compact source badges & expandable drawer (Default)" },
+    StudioOption { value: "chatcn_source_document", label: "ChatCN Source & Doc Viewer", hint: "Grounded SourceDocument chips expanding into an inline DocumentViewer reader" },
+    StudioOption { value: "uistacks_citation_row", label: "UIStacks Citation Row", hint: "Stacked favicon discs & source count expanding into linked cards with Show all" },
+    StudioOption { value: "kokonut_citations", label: "KokonutUI Citations", hint: "Stacked site monograms & animated source list with hover highlights" },
+    StudioOption { value: "minimal_pills", label: "Minimal Pills", hint: "Quiet inline link chips with host domains" },
+];
+
+pub(crate) const OPT_APPROVAL_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_permission_grant", label: "Permission Grant", hint: "Clean capability reach & Deny/Session/Always receipt (Default)" },
+    StudioOption { value: "uistacks_approval_request", label: "UIStacks Approval Request", hint: "Risk pill, structured key-value details, drawn SVG check/cross & in-place resolution" },
+    StudioOption { value: "kokonut_approval", label: "KokonutUI Hold-to-Allow", hint: "Structured card with animated Don't-ask-again check & Hold-to-Allow for destructive calls" },
+    StudioOption { value: "beui_approval", label: "BeUI Approval Card", hint: "Structured parameter disclosure with Allow/Always/Deny" },
+    StudioOption { value: "easeui_approval", label: "EaseUI Tool Approval", hint: "Compact spring-collapsing EaseUI approval card" },
+    StudioOption { value: "compact_card", label: "Compact Card", hint: "Classic inline approval strip" },
+];
+
+pub(crate) const OPT_ACTIVITY_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_tool_call_icon", label: "Collapsible+", hint: "Default: Collapsible tool rows with semantic icons from your active icon family" },
+    StudioOption { value: "chatcn_tool_call", label: "ChatCN Tool Cards", hint: "Smart specialized ChatCN cards for WebFetch, FileRead, SearchCode, CodeExec & Fallback" },
+    StudioOption { value: "chatcn_run_status", label: "ChatCN Run Status", hint: "Compact lifecycle RunStatus bar with step counts, elapsed timer & collapsible tool trace" },
+    StudioOption { value: "kokonut_tool_calls", label: "KokonutUI Tool Calls", hint: "Overlapping icon stack, folding tool rail & live step durations" },
+    StudioOption { value: "aui_tool_call", label: "Collapsible ToolCall", hint: "Minimal assistant-ui expandable chevron request/result rows" },
+    StudioOption { value: "aui_smart", label: "Smart Elements", hint: "Auto-dispatches Terminal, CodeRunner, Diff, FileTree, WebSearch & ToolError" },
+    StudioOption { value: "easeui_tool_chip", label: "EaseUI Tool Chips", hint: "Compact EaseUI pill chips with crossfading status indicators" },
+    StudioOption { value: "beui_tool_result", label: "BeUI Tool Result", hint: "Collapsible live log cards with syntax highlight & copy" },
+    StudioOption { value: "beui_activity", label: "BeUI Activity Feed", hint: "Grouped activity feed with thinking shimmer & gliding tool rows" },
+    StudioOption { value: "aui_run_activity", label: "Run Activity", hint: "Collapsible run commentary & tool activity rail" },
+    StudioOption { value: "aui_tool_timeline", label: "Tool Timeline", hint: "Step-by-step verb chips with diff file stats" },
+    StudioOption { value: "aui_terminal_block", label: "Terminal Block", hint: "ANSI-aware terminal command block with copy" },
+    StudioOption { value: "aui_code_runner", label: "Code Runner", hint: "Dedicated code & output execution surface" },
+    StudioOption { value: "detailed_card", label: "Detailed Cards", hint: "Expanded output cards with latency & diff" },
+    StudioOption { value: "terminal_line", label: "Hono Log Line", hint: "Compact monospace `--> tool ok 4ms` rows" },
+    StudioOption { value: "minimal_pills", label: "Minimal Pills", hint: "Single-line inline tool status chips" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide intermediate activity & tool execution rows" },
+];
+
+pub(crate) const OPT_TOOLTIP_STYLE: &[StudioOption] = &[
+    StudioOption { value: "accent_edge", label: "Accent Edge", hint: "Dark card with subtle accent hairline edge (Default)" },
+    StudioOption { value: "kobra_hover_card", label: "Kobra Hover Card", hint: "Elevated Kobra inspection card with crisp accent rail & shortcut keycap" },
+    StudioOption { value: "skiper101_arrow", label: "Skiper101 Arrow Tooltip", hint: "Crisp outlined tooltip with directional bordered pointer arrow" },
+    StudioOption { value: "skiper43_vercel", label: "Skiper43 Vercel Tooltip", hint: "Precision clip-path inverted Vercel tooltip with shortcut keycap" },
+    StudioOption { value: "skecher_gooey", label: "SkecherUI Gooey Tooltip", hint: "Liquid SVG metaball droplet detaching with tactile spring physics" },
+    StudioOption { value: "minimal_glass", label: "Frosted Glass", hint: "Translucent blurred glass hover badge" },
+    StudioOption { value: "solid_contrast", label: "High Contrast", hint: "Inverted foreground pill for instant legibility" },
+    StudioOption { value: "accent_solid", label: "Solid Accent", hint: "Filled primary accent badge with crisp contrast" },
+    StudioOption { value: "quiet_matte", label: "Quiet Matte", hint: "Subtle neutral matte surface with hairline border" },
+];
+
+pub(crate) const OPT_TOOLTIP_SHAPE: &[StudioOption] = &[
+    StudioOption { value: "pill", label: "Capsule Pill", hint: "Full rounded-full pill silhouette (Default)" },
+    StudioOption { value: "rounded", label: "Soft Rounded", hint: "Compact 8px rounded rectangle" },
+    StudioOption { value: "sharp", label: "Crisp Sharp", hint: "Architectural 4px corner radius" },
+];
+
+pub(crate) const OPT_TOOLTIP_MOTION: &[StudioOption] = &[
+    StudioOption { value: "spring", label: "Spring Glide", hint: "Tactile directional slide & scale pop (Default)" },
+    StudioOption { value: "fade", label: "Quiet Fade", hint: "Pure opacity reveal with zero shift" },
+    StudioOption { value: "instant", label: "Instant", hint: "Zero animation latency on hover" },
+];
+
+pub(crate) const OPT_DASHBOARD_LAYOUT: &[StudioOption] = &[
+    StudioOption { value: "bento_grid", label: "Bento Grid", hint: "Balanced multi-column visual analytics layout (Default)" },
+    StudioOption { value: "editorial_stack", label: "Editorial Stack", hint: "Full-width stacked narrative cards & charts" },
+    StudioOption { value: "compact_ops", label: "Compact Ops", hint: "High-density telemetry & logs operations grid" },
+];
+
+pub(crate) const OPT_DASHBOARD_WIDGET_KIT: &[StudioOption] = &[
+    StudioOption { value: "echarts", label: "Apache ECharts", hint: "High-density interactive ECharts heatmaps & series (Default)" },
+    StudioOption { value: "motion_brew", label: "Motion-Brew Kit", hint: "RecapCard, ActivityGrid, MixChart, QuotaGauge & UsageRing" },
+    StudioOption { value: "hybrid", label: "Hybrid Studio", hint: "Combines Motion-Brew recap & gauges with ECharts analytics" },
+];
+
+pub(crate) const OPT_DASHBOARD_RECAP_STYLE: &[StudioOption] = &[
+    StudioOption { value: "motion_brew_recap", label: "Motion-Brew RecapCard", hint: "Animated telemetry narrative with milestone badges (Default)" },
+    StudioOption { value: "aimran_marker_highlight", label: "AIMRAN Marker Highlight", hint: "Hand-drawn staggered marker pen strokes with Replay button" },
+    StudioOption { value: "aimran_stretchtext", label: "AIMRAN Stretchtext", hint: "Tap underlined metrics to expand telemetry details inline" },
+];
+
+pub(crate) const OPT_DASHBOARD_CHART_THEME: &[StudioOption] = &[
+    StudioOption { value: "monochrome_accent", label: "Monochrome Accent", hint: "Strict 60/30/10 monochrome + single theme accent ramp (Default)" },
+    StudioOption { value: "soft_gradient", label: "Soft Gradient", hint: "Luminous area fills & smooth tonal transitions" },
+    StudioOption { value: "crisp_outline", label: "Crisp Outline", hint: "Minimal hairline strokes with transparent fills" },
+];
+
+pub(crate) const OPT_DASHBOARD_HEATMAP_SHAPE: &[StudioOption] = &[
+    StudioOption { value: "rounded", label: "Rounded Squares", hint: "Classic GitHub-style soft rounded cells (Default)" },
+    StudioOption { value: "square", label: "Sharp Pixels", hint: "Crisp 0px architectural matrix tiles" },
+    StudioOption { value: "circle", label: "Dot Matrix", hint: "Circular activity dots across calendar weeks" },
+];
+
+pub(crate) const OPT_DASHBOARD_HEATMAP_RANGE: &[StudioOption] = &[
+    StudioOption { value: "year", label: "Full Year (52w)", hint: "365-day contribution calendar (Default)" },
+    StudioOption { value: "half_year", label: "6 Months (26w)", hint: "Compact half-year activity heatmap" },
+    StudioOption { value: "quarter", label: "90 Days (13w)", hint: "Focused quarterly usage view" },
+];
+
+pub(crate) const OPT_LOADING_STYLE: &[StudioOption] = &[
+    StudioOption { value: "beui_loader", label: "BeUI Motion Loader", hint: "Animated motion glyph + shimmer status" },
+    StudioOption { value: "chatcn_thinking_indicator", label: "ChatCN Thinking Indicator", hint: "Minimal ChatCN pulsing shimmer indicator with live elapsed clock" },
+    StudioOption { value: "uistacks_thinking_state", label: "UIStacks Thinking State", hint: "Editorial pulsing phase pill with smooth vertical crossfade & live clock" },
+    StudioOption { value: "uistacks_typing_indicator", label: "UIStacks Typing Indicator", hint: "Tactile three-dot wave capsule with spring bounce & active status label" },
+    StudioOption { value: "uistacks_generation_progress", label: "UIStacks Generation Progress", hint: "Staged rail with breathing dot, shimmer bar, rolling % & elapsed clock" },
+    StudioOption { value: "beui_pro_thinking", label: "BeUI Pro Thinking Loader", hint: "Orbital accent ring + animated phase readout + live mono timer" },
+    StudioOption { value: "transitions_thinking", label: "Transitions.dev Thinking States", hint: "Shimmering status line swapping states vertically through subtle blur" },
+    StudioOption { value: "transitions_matrix", label: "Transitions.dev 4×4 Matrix", hint: "Precision 4×4 2px dot matrix loader with scan/orbit pulse + shimmer" },
+    StudioOption { value: "kokonut_loading", label: "KokonutUI Step Rail", hint: "Animated filling step rail with wave letters & scrolling step log" },
+    StudioOption { value: "easeui_pixel_loader", label: "EaseUI Pixel Loader", hint: "Independent randomized 3×3 twinkling pixel grid + timer" },
+    StudioOption { value: "rareui_ai_status", label: "RareUI AI Status", hint: "Spring-morphing RareUI icon & shimmer status indicator" },
+    StudioOption { value: "aui_thinking_indicator", label: "Thinking Indicator", hint: "Minimal pulsing accent dot + shimmer + live timer" },
+    StudioOption { value: "aui_loading_dots", label: "3×3 Matrix Dots", hint: "Assistant-UI 3×3 dot matrix wave loader" },
+    StudioOption { value: "aui_loading_squares", label: "3×3 Matrix Squares", hint: "Crisp pixel-square 3×3 wave loader" },
+    StudioOption { value: "aui_loading_rounded", label: "3×3 Matrix Rounded", hint: "Soft rounded 3×3 tile wave loader" },
+];
+
+pub(crate) const OPT_DIFF_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_code_diff", label: "Code Diff", hint: "Animated unified diff with +/− gutter & stats (Default)" },
+    StudioOption { value: "beui_pro_diff", label: "BeUI Pro Diff Review Files", hint: "Multi-file collapsible diff reviewer with viewed checkmarks & +/- meters" },
+    StudioOption { value: "kokonut_diff", label: "KokonutUI Diff Review", hint: "Multi-file reviewable diff with 5-block bar, Accept/Reject & Undo" },
+    StudioOption { value: "aui_reviewable_diff", label: "Reviewable Diff", hint: "Interactive per-hunk Keep / Discard diff review" },
+    StudioOption { value: "minimal_inline", label: "Minimal Inline", hint: "Plain monospace diff lines without header" },
+];
+
+pub(crate) const OPT_SHELL_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_terminal_block", label: "Terminal Block", hint: "ANSI color terminal with exit code & copy (Default)" },
+    StudioOption { value: "chatcn_terminal", label: "ChatCN Terminal", hint: "ChatCN shell frame with ANSI SGR output parser, cwd badge & exit status" },
+    StudioOption { value: "aimran_copy_cmd", label: "AIMRAN Copy Command", hint: "Sweep highlight command bar with self-drawing SVG checkmark" },
+    StudioOption { value: "aui_code_runner", label: "Code Runner", hint: "Structured command + output runner card" },
+    StudioOption { value: "minimal_mono", label: "Minimal Output", hint: "Borderless quiet monospace block" },
+];
+
+pub(crate) const OPT_CODE_BLOCK_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_code_runner", label: "Code Runner", hint: "Clean code runner surface with language & copy (Default)" },
+    StudioOption { value: "chatcn_code_block", label: "ChatCN Code Block", hint: "ChatCN code frame with language tag, line-number toggle, wrap & copy" },
+    StudioOption { value: "chatcn_snippet", label: "ChatCN Snippet", hint: "Compact ChatCN single-bar snippet card for CLI commands & short code" },
+    StudioOption { value: "kobra_code", label: "Kobra Code Block", hint: "Minimal dark/light Kobra code frame with language tag, line gutter & copy" },
+    StudioOption { value: "easeui_code", label: "EaseUI Code Block", hint: "Zero-overhead EaseUI figure with syntax tokens & copy button" },
+    StudioOption { value: "rareui_code", label: "RareUI Prism Code", hint: "Accent-tinted Prism syntax highlighting with animated copy" },
+    StudioOption { value: "aimran_copy_cmd", label: "AIMRAN Copy Command", hint: "Compact sweep-highlight copy pill for single-line CLI snippets" },
+    StudioOption { value: "minimal_code", label: "Borderless Minimal", hint: "Ultra-clean subtle top-divider code block" },
+    StudioOption { value: "bordered_code", label: "Classic Bordered", hint: "Framed code block with header bar" },
+];
+
+pub(crate) const OPT_TASK_LIST_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_todo_list", label: "Assistant-UI Todo List", hint: "Structured live-synced SQLite Task DAG checklist (Default)" },
+    StudioOption { value: "chatcn_plan", label: "ChatCN Plan", hint: "Collapsible ChatCN execution plan card with progress rail & phase steps" },
+    StudioOption { value: "chatcn_todo_list", label: "ChatCN Todo List", hint: "Clean ChatCN interactive checklist with live done/active/pending counters" },
+    StudioOption { value: "chatcn_task", label: "ChatCN Task Cards", hint: "Individual ChatCN task cards with status badge, step index & verification note" },
+    StudioOption { value: "uistacks_plan_card", label: "UIStacks Plan Card", hint: "Collapsible milestone plan card with progress meter, step badges & status chips" },
+    StudioOption { value: "uistacks_checks_list", label: "UIStacks Checks List", hint: "Verification checklist with drawn SVG pass/fail marks & live running spinner" },
+    StudioOption { value: "interior_task_steps", label: "Interior TaskSteps", hint: "Zero-shift pre-mounted step list with active shimmer & spring pop checks" },
+    StudioOption { value: "dissolve_task_check", label: "Dissolve TaskCheck", hint: "Spring checkbox fill, 220ms SVG check draw, line strike & dust-dissolve feel" },
+    StudioOption { value: "kobra_task_list", label: "Kobra Task List", hint: "Architectural numbered task list with live completion progress bar" },
+    StudioOption { value: "kobra_plan_card", label: "Kobra Plan Card", hint: "Elevated Kobra plan header card with dependency badges & step verification" },
+];
+
+pub(crate) const OPT_QUESTION_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_question_flow", label: "Assistant-UI Prompt", hint: "Clean inline option list, recommendation & guided flow (Default)" },
+    StudioOption { value: "chatcn_questionnaire", label: "ChatCN Questionnaire", hint: "Structured ChatCN multi-step questionnaire with crisp option cards & progress" },
+    StudioOption { value: "uistacks_clarifying_question", label: "UIStacks Clarifying Question", hint: "Tactile numbered option cards with keyboard selection, custom reply & spring settle" },
+    StudioOption { value: "beui_pro_questionnaire", label: "BeUI Pro Questionnaire", hint: "Numbered interactive questionnaire card with 1-9 keycaps & progress meter" },
+    StudioOption { value: "kobra_question_card", label: "Kobra Question Card", hint: "Structured Kobra decision card with A/B/C lettered tiles & recommended tag" },
+];
+
+pub(crate) const OPT_RESTORE_POINTS_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_restore_points", label: "UIStacks Restore Points", hint: "Timeline checkpoint list with file diff summary, scope selector & one-click Rewind (Default)" },
+    StudioOption { value: "chatcn_checkpoint", label: "ChatCN Checkpoint", hint: "Inline ChatCN checkpoint cards with turn anchor, changed-file pill & instant restore" },
+    StudioOption { value: "classic_popover", label: "Classic Checkpoint Popover", hint: "Original compact checkpoint popover menu with expandable diffs" },
+    StudioOption { value: "compact_list", label: "Compact Monospace List", hint: "Minimal dense checkpoint rows for fast keyboard scanning" },
+];
+
+pub(crate) const OPT_ERROR_STATE_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_error_card", label: "Assistant-UI Error Card", hint: "Soft destructive tinted card with icon & pill Retry button (Default)" },
+    StudioOption { value: "chatcn_notice_cards", label: "ChatCN Rate-Limit & Safety Notices", hint: "Auto-dispatches ChatCN RateLimitBanner (429), SafetyNotice (policy) & SystemNotice" },
+    StudioOption { value: "easeui_alert", label: "EaseUI Stripe Alert", hint: "High-contrast neutral surface with destructive left stripe & Retry action" },
+    StudioOption { value: "beui_alert", label: "BeUI Motion Alert", hint: "Animated spring error alert with structured message & Retry action" },
+    StudioOption { value: "compact_bar", label: "Compact Strip", hint: "Single-row low-profile error strip with inline Retry" },
+    StudioOption { value: "minimal_text", label: "Minimal Inline", hint: "Borderless quiet error notice with accent Retry link" },
+];
+
+pub(crate) const OPT_STOPPED_RUN_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_stopped_run", label: "Assistant-UI Stopped Run", hint: "Partial response cursor, stopped pill & Continue / Discard actions (Default)" },
+    StudioOption { value: "compact_banner", label: "Compact Banner", hint: "Single-row muted banner bar with stop icon & Continue / Discard buttons" },
+    StudioOption { value: "accent_rail", label: "Accent Left Rail", hint: "Left-bordered partial trace with inline Continue / Discard controls" },
+    StudioOption { value: "minimal_notice", label: "Minimal Notice", hint: "Borderless understated stopped label with quiet inline actions" },
+];
+
+pub(crate) const OPT_FILE_TREE_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_file_tree", label: "Assistant-UI File Tree", hint: "Indented folder/file hierarchy card with +/− diff totals (Default)" },
+    StudioOption { value: "compact_list", label: "Compact Path List", hint: "Dense monospace file path list with inline +/− badges" },
+    StudioOption { value: "minimal_flat", label: "Minimal Flat", hint: "Borderless left-rail file tree with zero outer card chrome" },
+    StudioOption { value: "bordered_panel", label: "Framed Explorer", hint: "Structured explorer header bar with full hairline panel border" },
+];
+
+pub(crate) const OPT_WEB_SEARCH_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_web_search", label: "Assistant-UI Search", hint: "Compact query pill & collapsible source domain list (Default)" },
+    StudioOption { value: "chatcn_web_fetch", label: "ChatCN Tool Web Fetch", hint: "ChatCN structured web-fetch & search card with URL domain chips & snippet preview" },
+    StudioOption { value: "uistacks_web_search_progress", label: "UIStacks Web Search Progress", hint: "Staged query -> scanning -> synthesizing rail with stacked domain favicons" },
+    StudioOption { value: "rareui_web_search", label: "RareUI Web Search", hint: "Animated globe progress ring, favicon stack & expandable source cards" },
+    StudioOption { value: "compact_cards", label: "Compact Source Cards", hint: "Clean 2-column source cards with host domain badges" },
+    StudioOption { value: "minimal_links", label: "Minimal Link List", hint: "Borderless quiet search query header with clean source links" },
+];
+
+pub(crate) const OPT_ELEMENT_CHROME: &[StudioOption] = &[
+    StudioOption { value: "borderless", label: "Borderless", hint: "Zero outer card borders — ultra-clean editorial surfaces" },
+    StudioOption { value: "minimal", label: "Minimal Hairline", hint: "Quiet top/bottom dividers with zero heavy chrome (Default)" },
+    StudioOption { value: "bordered", label: "Framed Border", hint: "Full 1px crisp hairline border on element cards" },
+];
+
+pub(crate) const OPT_TABLE_STYLE: &[StudioOption] = &[
+    StudioOption { value: "borderless", label: "Borderless", hint: "Zero borders, airy spacing & hover highlight (Default)" },
+    StudioOption { value: "chatcn_table", label: "ChatCN Table", hint: "ChatCN sortable data table with quick filter, row count & one-click CSV copy" },
+    StudioOption { value: "uistacks_streaming_table", label: "UIStacks Streaming Table", hint: "Staggered row reveal table with sticky header, row count & quick filter" },
+    StudioOption { value: "minimal", label: "Minimal Hairlines", hint: "Quiet header divider only, no outer box" },
+    StudioOption { value: "striped", label: "Soft Striped", hint: "Alternating subtle surface rows, borderless edges" },
+    StudioOption { value: "bordered", label: "Framed Table", hint: "Full card frame with row rules" },
+    StudioOption { value: "easeui_table", label: "EaseUI Resizable Table", hint: "EaseUI table with hover sort arrows & drag-resizable columns" },
+];
+
+pub(crate) const OPT_LOADER_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "dot-matrix", label: "Dot Matrix", hint: "3×3 diagonal shimmering wave" },
+    StudioOption { value: "dots", label: "Bouncing Dots", hint: "Classic rhythmic 3-dot pulse" },
+    StudioOption { value: "bars", label: "Equalizer Bars", hint: "Vertical pulsing signal bars" },
+    StudioOption { value: "spinner", label: "Arc Spinner", hint: "Minimal precision ring spinner" },
+    StudioOption { value: "comet", label: "Comet Orbit", hint: "Orbital fading particle trail" },
+    StudioOption { value: "morph", label: "Polygon Morph", hint: "Morphing geometric polygon loop" },
+    StudioOption { value: "metaballs", label: "Liquid Metaballs", hint: "Gooey merging dual orbs" },
+    StudioOption { value: "newton", label: "Newton Cradle", hint: "Kinetic momentum spheres" },
+    StudioOption { value: "helix", label: "DNA Helix", hint: "Intertwining double-helix wave" },
+    StudioOption { value: "dither", label: "Bayer Dither", hint: "4×4 halftone threshold shimmer" },
+    StudioOption { value: "ascii-braille", label: "CLI Braille", hint: "Native terminal braille spinner" },
+    StudioOption { value: "scramble", label: "Text Scramble", hint: "Monospace glyph decode loop" },
+];
+
+pub(crate) const OPT_THEME_TRANSITION: &[StudioOption] = &[
+    StudioOption { value: "circle-blur", label: "Circle + Blur (Skiper26)", hint: "Radial circular reveal with soft blur sweep (Default)" },
+    StudioOption { value: "circle", label: "Crisp Circle (Skiper26)", hint: "Sharp circular radial reveal from toggle origin" },
+    StudioOption { value: "skiper26_bottom_up", label: "Skiper26 Bottom-Up", hint: "Smooth upward clip-path reveal sweeping from bottom edge" },
+    StudioOption { value: "skiper26_top_down", label: "Skiper26 Top-Down", hint: "Crisp downward curtain reveal from top edge" },
+    StudioOption { value: "skiper26_diagonal", label: "Skiper26 Diagonal Sweep", hint: "Angled polygon curtain sweep across the viewport" },
+    StudioOption { value: "rectangle", label: "Wipe Sweep", hint: "Directional rectangular curtain reveal" },
+    StudioOption { value: "blinds", label: "Shutter Blinds", hint: "Tiled vertical louver reveal" },
+];
+
+pub(crate) const OPT_THEME_TOGGLE_ICON: &[StudioOption] = &[
+    StudioOption { value: "default", label: "Classic Sun / Moon", hint: "Standard crisp Sun / Moon icon swap (Default)" },
+    StudioOption { value: "skiper4_eclipse", label: "Skiper4 Eclipse Morph", hint: "Animated SVG circular mask morphing into crescent moon" },
+    StudioOption { value: "skiper4_rays", label: "Skiper4 Sun Rays", hint: "Spring-rotating solar core with expanding/collapsing rays" },
+    StudioOption { value: "skiper4_horizon", label: "Skiper4 Horizon Split", hint: "180° geometric half-moon/sun disc flip" },
+    StudioOption { value: "skiper4_classic_fill", label: "Skiper4 Expand Fill", hint: "Rising circular dark/light fill mask transition" },
+    StudioOption { value: "skiper4_minimal_dot", label: "Skiper4 Minimal Orbit", hint: "Accent orbiting dot sliding inside precision ring" },
+];
+
+pub(crate) const OPT_SCROLLBAR_STYLE: &[StudioOption] = &[
+    StudioOption { value: "accent_thin", label: "Slim Accent", hint: "3.5px slim scrollbar tinted with active theme accent" },
+    StudioOption { value: "muted_thin", label: "Slim Neutral", hint: "3.5px quiet neutral hairline scrollbar" },
+    StudioOption { value: "minimal", label: "Ultra-Thin", hint: "2.5px minimal scrollbar fading on hover" },
+];
+
+pub(crate) const OPT_SCROLL_INDICATOR: &[StudioOption] = &[
+    StudioOption { value: "none", label: "Clean / None", hint: "No overlay fade or scroll meter (Default)" },
+    StudioOption { value: "skiper87_fade", label: "Skiper87 Scroll Fade", hint: "Soft top & bottom boundary fade masks while scrolling" },
+    StudioOption { value: "skiper89_bar", label: "Skiper89 Progress Bar 001", hint: "Accent top scroll progress bar with live percentage pill" },
+    StudioOption { value: "skiper94_ring", label: "Skiper94 Progress Ring 002", hint: "Floating circular SVG scroll progress ring & percent readout" },
+    StudioOption { value: "skiper87_and_89", label: "Skiper87 Fade + 89 Bar", hint: "Combines smooth top/bottom edge fade with top progress bar" },
+];
+
+pub(crate) const OPT_INPUT_CARET_STYLE: &[StudioOption] = &[
+    StudioOption { value: "skiper106_smooth", label: "Smooth Accent Beam", hint: "Spring-gliding 2px glowing vertical accent caret (Default)" },
+    StudioOption { value: "chatcn_streaming_caret", label: "ChatCN Streaming Caret", hint: "ChatCN crisp pulsing accent caret bar matching live generation streams" },
+    StudioOption { value: "glow_beam", label: "Luminous Halo Beam", hint: "Spring-gliding beam with soft radiant accent halo glow" },
+    StudioOption { value: "terminal_block", label: "Terminal Solid Block", hint: "Classic retro translucent block cursor spanning the active cell" },
+    StudioOption { value: "hollow_block", label: "Hollow Frame Block", hint: "Architectural 1.5px accent outline box cursor" },
+    StudioOption { value: "underline_bar", label: "Underline Bar", hint: "Sleek bottom accent underscore (_) gliding beneath the text" },
+    StudioOption { value: "thick_pillar", label: "Bold Accent Pillar", hint: "Rounded 3.5px capsule cursor with crisp spring glide" },
+    StudioOption { value: "native_accent", label: "Native Accent Caret", hint: "Standard OS blinking caret tinted with active theme accent" },
+    StudioOption { value: "native_default", label: "System Default", hint: "Native browser text cursor with zero overlay" },
+];
+
+pub(crate) const OPT_COMPOSER_BORDER_ANIM: &[StudioOption] = &[
+    StudioOption { value: "border_beam_md", label: "Border Beam Glow", hint: "Libraries.dev BorderBeam (md) — luminous beam orbiting the composer (Default)" },
+    StudioOption { value: "border_beam_sm", label: "Border Beam Compact", hint: "Libraries.dev BorderBeam (sm) — tighter compact light runner" },
+    StudioOption { value: "border_beam_line", label: "Border Beam Line", hint: "Libraries.dev BorderBeam (line) — crisp traveling light bar along bottom edge" },
+    StudioOption { value: "border_beam_pulse_out", label: "Border Beam Pulse Out", hint: "Libraries.dev BorderBeam (pulse-outside) — outward breathing bloom aura" },
+    StudioOption { value: "border_beam_pulse_in", label: "Border Beam Pulse In", hint: "Libraries.dev BorderBeam (pulse-inner) — contained soft inner breathe" },
+    StudioOption { value: "accent_orbit", label: "Accent Comet Orbit", hint: "Strict 60/30/10 single-accent comet gliding cleanly around composer rim" },
+    StudioOption { value: "accent_shimmer_edge", label: "Accent Edge Shimmer", hint: "Subtle traveling theme-accent highlight sweeping across top & bottom borders" },
+    StudioOption { value: "accent_breathe_halo", label: "Accent Breathe Halo", hint: "Calm rhythmic ambient halo pulsing while Zenko executes tasks" },
+    StudioOption { value: "none", label: "Off / Static", hint: "Disable animated composer border effects" },
+];
+
+pub(crate) const OPT_COMPOSER_ANIM_TRIGGER: &[StudioOption] = &[
+    StudioOption { value: "while_working", label: "While Agent Works", hint: "Activates smoothly when Zenko is thinking, streaming, or running tasks (Default)" },
+    StudioOption { value: "always", label: "Always Active", hint: "Continuously animates around the chat input box" },
+    StudioOption { value: "on_focus", label: "On Focus & Working", hint: "Lights up when typing in the input or while Zenko executes tasks" },
+    StudioOption { value: "off", label: "Disabled", hint: "Keep the composer border completely static" },
+];
+
+pub(crate) const OPT_TABS_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "pill", label: "Spring Pill", hint: "Gliding pill indicator with inverted clip label" },
+    StudioOption { value: "segment", label: "Segmented", hint: "Compact rounded segmented control bar" },
+    StudioOption { value: "underline", label: "Underline", hint: "Minimal hairline accent underline tabs" },
+    StudioOption { value: "skiper96", label: "Skiper96 Expandable", hint: "Spring-expanding icon + label tabs inspired by Skiper UI 96" },
+];
+
+pub(crate) const OPT_ACCORDION_STYLE: &[StudioOption] = &[
+    StudioOption { value: "bouncy", label: "Bouncy Accordion", hint: "Spring-grouped BeUI cards that part on expand" },
+    StudioOption { value: "compact", label: "Compact Tree", hint: "Tight indented disclosure rows" },
+    StudioOption { value: "rareui_faq", label: "RareUI Chat FAQ", hint: "Conversational Q&A spring bubbles with Zenko avatar" },
+];
+
+pub(crate) const OPT_ALERT_STYLE: &[StudioOption] = &[
+    StudioOption { value: "beui_alert", label: "BeUI Animated Alert", hint: "Spring-entering semantic alerts with dismiss" },
+    StudioOption { value: "chatcn_system_notice", label: "ChatCN System Notice", hint: "Clean ChatCN inline system notice bar with icon badge & quick action" },
+    StudioOption { value: "easeui_alert", label: "EaseUI Stripe Alert", hint: "Accent-striped EaseUI alert with high-contrast neutral body" },
+    StudioOption { value: "compact", label: "Compact Strip", hint: "Quiet single-line status strips" },
+];
+
+pub(crate) const OPT_COMMAND_PALETTE_STYLE: &[StudioOption] = &[
+    StudioOption { value: "default", label: "Zenko Center Morph", hint: "Unfolding CenterMorph command dialog (Default)" },
+    StudioOption { value: "easeui_palette", label: "EaseUI Command Palette", hint: "Native dialog command palette with grouped keyboard search" },
+];
+
+pub(crate) const OPT_TOAST_STYLE: &[StudioOption] = &[
+    StudioOption { value: "default", label: "Zenko Alert Card", hint: "Clean theme-aware toast card with subtle status indicator (Default)" },
+    StudioOption { value: "chatcn_agent_notification", label: "ChatCN Agent Notification", hint: "Structured ChatCN agent notification with status pill, timestamp & dismiss" },
+    StudioOption { value: "uistacks_memory_toast", label: "UIStacks Memory Toast", hint: "Crisp spring pill notification with semantic icon badge & tabular meta" },
+    StudioOption { value: "easeui_toast", label: "EaseUI Swipe Stack", hint: "Hover-expanding & swipe-to-dismiss stacked EaseUI toaster" },
+    StudioOption { value: "minimal_pill", label: "Minimal Pill", hint: "Compact rounded-full capsule toast with crisp legibility" },
+    StudioOption { value: "accent_bar", label: "Accent Edge Bar", hint: "Left-striped semantic bar toast inheriting global accent" },
+    StudioOption { value: "glass_toast", label: "Frosted Glass", hint: "Translucent blurred glass toast with subtle specular border" },
+];
+
+pub(crate) const OPT_TOAST_POSITION: &[StudioOption] = &[
+    StudioOption { value: "top_center", label: "Top Center", hint: "Anchored cleanly at top center of viewport (Default)" },
+    StudioOption { value: "top_right", label: "Top Right", hint: "Upper right corner notifications" },
+    StudioOption { value: "top_left", label: "Top Left", hint: "Upper left corner notifications" },
+    StudioOption { value: "bottom_center", label: "Bottom Center", hint: "Centered above the bottom viewport edge" },
+    StudioOption { value: "bottom_right", label: "Bottom Right", hint: "Classic lower-right corner toast stack" },
+    StudioOption { value: "bottom_left", label: "Bottom Left", hint: "Lower-left corner notification stack" },
+];
+
+pub(crate) const OPT_LINK_HOVER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "zenko_underline", label: "Zenko Accent Sweep", hint: "Clean theme underline reveal with subtle tint (Default)" },
+    StudioOption { value: "skiper40_bracket", label: "Skiper40 Brackets", hint: "Pure-CSS Skiper40 expanding corner brackets & accent pop on hover" },
+    StudioOption { value: "skiper40_arrow_shift", label: "Skiper40 Arrow Shift", hint: "Skiper40 crisp sliding accent underline with gliding arrow glide" },
+    StudioOption { value: "skiper40_highlight_fill", label: "Skiper40 Fill Reveal", hint: "Skiper40 bottom-to-top accent highlight wash reveal" },
+    StudioOption { value: "slide", label: "VengeanceUI Slide", hint: "Crisp horizontal underline sliding across on hover" },
+    StudioOption { value: "double", label: "VengeanceUI Double", hint: "Dual opposing underlines with staggered easing" },
+    StudioOption { value: "grow", label: "VengeanceUI Grow", hint: "Thickening primary line with secondary underline trail" },
+    StudioOption { value: "strike", label: "VengeanceUI Strike", hint: "Horizontal accent strike-sweep scaling the link text" },
+    StudioOption { value: "fade", label: "VengeanceUI Fade", hint: "Soft upward-fading dual underline" },
+    StudioOption { value: "pulse", label: "VengeanceUI Pulse", hint: "Snappy vertical pulse flash rising along the baseline" },
+    StudioOption { value: "swap", label: "VengeanceUI Swap", hint: "Opposite-direction swapping lines on hover" },
+    StudioOption { value: "sweep", label: "VengeanceUI Sweep", hint: "Full link background sweep animation" },
+    StudioOption { value: "bounce", label: "VengeanceUI Bounce", hint: "Elastic pill bar compressing beneath lifted link text" },
+    StudioOption { value: "arc", label: "VengeanceUI SVG Arc", hint: "Hand-drawn SVG arc stroke under link" },
+    StudioOption { value: "scribble", label: "VengeanceUI SVG Scribble", hint: "Organic SVG scribble stroke drawing under link" },
+];
+
+pub(crate) const OPT_MODAL_STYLE: &[StudioOption] = &[
+    StudioOption { value: "center_morph", label: "Center Morph", hint: "Unfolds smoothly outward from viewport center" },
+    StudioOption { value: "scale", label: "Classic Scale", hint: "Crisp fade-and-scale dialog" },
+];
+
+pub(crate) const OPT_POPOVER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "gooey", label: "Gooey Liquid", hint: "BeUI liquid-neck morphing popover" },
+    StudioOption { value: "crisp", label: "Crisp Card", hint: "Instant clean spring popover" },
+];
+
+pub(crate) const OPT_TOKEN_FORMAT: &[StudioOption] = &[
+    StudioOption { value: "compact_whole", label: "Compact (417k)", hint: "Clean whole-k / M shorthand with exact hover tooltip (Default)" },
+    StudioOption { value: "compact_decimal", label: "Compact 1dp (417.3k)", hint: "One-decimal k / M shorthand with exact hover tooltip" },
+    StudioOption { value: "grouped", label: "Grouped (417,340)", hint: "Full comma-separated exact token counts" },
+    StudioOption { value: "raw", label: "Raw (417340)", hint: "Unformatted raw integer counts" },
+];
+
+pub(crate) const OPT_SKILL_BADGE_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aui_memory_chips", label: "Vault & Skill Chips", hint: "Compact monochrome + accent chips for loaded skills & vaults (Default)" },
+    StudioOption { value: "chatcn_memory_chip", label: "ChatCN Memory Chip", hint: "ChatCN self-improvement & memory chip with View/Inspect disclosure pill" },
+    StudioOption { value: "pill_glow", label: "Soft Pill", hint: "Accent-tinted pill badge with source icon & name" },
+    StudioOption { value: "minimal_outline", label: "Hairline Outline", hint: "Crisp hairline border matching the model badge" },
+    StudioOption { value: "segmented_tag", label: "Split Kind Tag", hint: "Two-part `SKILL | name` & `VAULT | topic` tag badge" },
+    StudioOption { value: "accent_solid", label: "Solid Accent", hint: "High-contrast theme accent badge" },
+    StudioOption { value: "compact_chip", label: "Compact Mono", hint: "Quiet small monospace label" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Do not show loaded Zenko skill or vault badges" },
+];
+
+pub(crate) const OPT_SKILL_BADGE_PLACEMENT: &[StudioOption] = &[
+    StudioOption { value: "header_inline", label: "Header Inline", hint: "Right beside Zenko + model badge on the header row (Default)" },
+    StudioOption { value: "below_header", label: "Below Header", hint: "Dedicated clean row between header and Completed steps" },
+    StudioOption { value: "steps_row", label: "Next to Steps", hint: "Inline right beside `Completed N steps`" },
+];
+
+pub(crate) const OPT_BG_PATTERN: &[StudioOption] = &[
+    StudioOption { value: "clean", label: "Clean Matte", hint: "Zero visual noise (default)" },
+    StudioOption { value: "dot_grid", label: "Dot Grid", hint: "Subtle architectural dot matrix" },
+    StudioOption { value: "tech_grid", label: "Blueprint Grid", hint: "Fine 28px drafting lines" },
+    StudioOption { value: "ambient_glow", label: "Ambient Glow", hint: "Soft top radial global accent" },
+];
+
+pub(crate) const OPT_DENSITY: &[StudioOption] = &[
+    StudioOption { value: "compact", label: "Compact", hint: "Dense layout for maximum info" },
+    StudioOption { value: "balanced", label: "Balanced", hint: "Default editorial spacing" },
+    StudioOption { value: "spacious", label: "Spacious", hint: "Airy generous whitespace" },
+];
+
+pub(crate) const OPT_UI_FONT: &[StudioOption] = &[
+    StudioOption { value: "inter", label: "Plus Jakarta", hint: "Clean editorial geometric sans (Default)" },
+    StudioOption { value: "geist", label: "Space Grotesk", hint: "Sharp technical display sans" },
+    StudioOption { value: "obel_mono", label: "Obel Mono", hint: "Typographic Systems · Variable editorial mono (OFL)" },
+    StudioOption { value: "halden", label: "Halden", hint: "Fontzz · Neo-grotesque sans (OFL)" },
+    StudioOption { value: "rondel", label: "Rondel", hint: "Fontzz · Precision geometric sans (OFL)" },
+    StudioOption { value: "mallow", label: "Mallow", hint: "Fontzz · Friendly rounded sans (OFL)" },
+    StudioOption { value: "strata", label: "Strata", hint: "Fontzz · Architectural condensed sans (OFL)" },
+    StudioOption { value: "vector", label: "Vector", hint: "Fontzz · Crisp technical sans (OFL)" },
+    StudioOption { value: "folio", label: "Folio", hint: "Fontzz · Editorial book serif (OFL)" },
+    StudioOption { value: "meridian", label: "Meridian", hint: "Fontzz · Transitional serif (OFL)" },
+    StudioOption { value: "ledger", label: "Ledger", hint: "Fontzz · Confident slab serif (OFL)" },
+    StudioOption { value: "opaline", label: "Opaline", hint: "Fontzz · High-contrast Didone serif (OFL)" },
+    StudioOption { value: "vesper", label: "Vesper", hint: "Fontzz · Sculptural display (OFL)" },
+    StudioOption { value: "orbit", label: "Orbit", hint: "Fontzz · Futuristic display (OFL)" },
+    StudioOption { value: "diode", label: "Diode", hint: "Fontzz · Modular geometric display (OFL)" },
+    StudioOption { value: "system", label: "System UI", hint: "Native OS interface font" },
+];
+
+pub(crate) const OPT_MONO_FONT: &[StudioOption] = &[
+    StudioOption { value: "obel_mono", label: "Obel Mono", hint: "Typographic Systems · Variable code mono (OFL)" },
+    StudioOption { value: "jetbrains", label: "JetBrains Mono", hint: "Default developer mono" },
+    StudioOption { value: "signal", label: "Signal", hint: "Fontzz · Crisp engineering mono (OFL)" },
+    StudioOption { value: "tally", label: "Tally", hint: "Fontzz · Clean tabular telemetry mono (OFL)" },
+    StudioOption { value: "fathom", label: "Fathom", hint: "Fontzz · Warm readable code mono (OFL)" },
+    StudioOption { value: "fira", label: "Fira Code", hint: "Classic ligature mono" },
+    StudioOption { value: "cascadia", label: "Cascadia Code", hint: "Clean wide monospace" },
+    StudioOption { value: "system", label: "System Mono", hint: "Native OS monospace" },
+];
+
+pub(crate) const OPT_MOTION: &[StudioOption] = &[
+    StudioOption { value: "snappy", label: "Snappy", hint: "140ms fast crisp transitions" },
+    StudioOption { value: "fluid_spring", label: "Fluid Spring", hint: "260ms expressive spring bounce" },
+    StudioOption { value: "reduced", label: "Reduced", hint: "80ms subtle linear motion" },
+    StudioOption { value: "instant", label: "Instant (0ms)", hint: "Zero animation delay" },
+];
+
+pub(crate) const OPT_ORB: &[StudioOption] = &[
+    StudioOption { value: "liquid_halo", label: "Zenko Fox", hint: "Signature solid Zenko fox silhouette (Default)" },
+    StudioOption { value: "fox_geometric", label: "Geometric Fox", hint: "Sharp faceted low-poly fox emblem" },
+    StudioOption { value: "fox_line", label: "Minimal Line Fox", hint: "Crisp clean vector outline fox face" },
+    StudioOption { value: "fox_cute", label: "Cute Fox", hint: "Friendly rounded fox portrait with soft cheeks" },
+    StudioOption { value: "fox_origami", label: "Origami Fox", hint: "Folded angular paper-craft fox emblem" },
+    StudioOption { value: "fox_kitsune", label: "Kitsune Mask", hint: "Sleek ceremonial Japanese fox mask silhouette" },
+    StudioOption { value: "fox_side", label: "Fox Profile", hint: "Alert sleek side-profile fox head mark" },
+    StudioOption { value: "fox_sleeping", label: "Curled Fox", hint: "Cozy minimalist sleeping curled fox emblem" },
+    StudioOption { value: "fox_crest", label: "Fox Crest", hint: "Bold symmetrical heraldic shield fox" },
+    StudioOption { value: "fox_cyber", label: "Cyber Fox", hint: "Sharp hexagonal angular tech-fox mark" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide agent avatar next to replies" },
+];
+
+pub(crate) const OPT_AVATAR_FRAME: &[StudioOption] = &[
+    StudioOption { value: "bare", label: "Hidden (No Frame)", hint: "Hide the container frame — show only the clean avatar" },
+    StudioOption { value: "squircle", label: "Squircle Badge", hint: "Rounded square container frame" },
+    StudioOption { value: "circle", label: "Circle Badge", hint: "Classic circular hairline frame" },
+    StudioOption { value: "soft_tint", label: "Accent Soft", hint: "Subtle 12% tinted wash + hairline" },
+    StudioOption { value: "accent_solid", label: "Accent Solid", hint: "High-contrast filled color badge" },
+    StudioOption { value: "ring", label: "Accent Ring", hint: "Transparent interior with crisp colored outline" },
+];
+
+pub(crate) const OPT_USER_AVATAR: &[StudioOption] = &[
+    StudioOption { value: "icon_user", label: "Classic User", hint: "User profile glyph from your active icon family (Default)" },
+    StudioOption { value: "user_circle", label: "Profile Circle", hint: "Human portrait enclosed in a clean profile ring" },
+    StudioOption { value: "user_round", label: "Minimal Human", hint: "Smooth solid human head & shoulders silhouette" },
+    StudioOption { value: "user_check", label: "Verified Member", hint: "User profile silhouette with verified checkmark" },
+    StudioOption { value: "user_code", label: "Dev Profile", hint: "Human profile paired with developer code mark" },
+    StudioOption { value: "user_crown", label: "Workspace Owner", hint: "Human profile silhouette with minimalist crown" },
+    StudioOption { value: "user_glasses", label: "Architect Persona", hint: "Minimal human face portrait with spectacles" },
+    StudioOption { value: "user_smile", label: "Friendly Portrait", hint: "Warm approachable human face icon" },
+    StudioOption { value: "user_hoodie", label: "Builder Silhouette", hint: "Modern hooded human profile silhouette" },
+    StudioOption { value: "monogram", label: "Monogram", hint: "Clean typographic initial badge" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide user avatar next to outgoing prompts" },
+];
+
+pub(crate) const OPT_BTN_STYLE: &[StudioOption] = &[
+    StudioOption { value: "solid", label: "Solid", hint: "Filled primary accent button" },
+    StudioOption { value: "vengeance_liquid", label: "VengeanceUI Liquid", hint: "Glossy liquid-glass button with fluid rising accent wave on hover" },
+    StudioOption { value: "vengeance_animated", label: "VengeanceUI Animated", hint: "Smooth diagonal moving shine sweep with spring press physics" },
+    StudioOption { value: "soft", label: "Soft Tint", hint: "Subtle tinted fill + border" },
+    StudioOption { value: "outline", label: "Outline", hint: "Crisp bordered transparent fill" },
+    StudioOption { value: "ghost", label: "Ghost", hint: "Borderless hover surface" },
+    StudioOption { value: "glass", label: "Glass", hint: "Frosted translucent surface" },
+    StudioOption { value: "glow", label: "Glow", hint: "Soft ambient accent glow" },
+    StudioOption { value: "tactile3d", label: "3D Tactile", hint: "Physical press depth edge" },
+    StudioOption { value: "shimmer", label: "Shimmer", hint: "Animated highlight sweep" },
+];
+
+pub(crate) const OPT_BTN_SHAPE: &[StudioOption] = &[
+    StudioOption { value: "sharp", label: "Sharp", hint: "3px crisp architectural corners" },
+    StudioOption { value: "rounded", label: "Rounded", hint: "Matches global radius" },
+    StudioOption { value: "soft", label: "Soft", hint: "12px generous rounded corners" },
+    StudioOption { value: "pill", label: "Pill", hint: "Full capsule silhouette" },
+];
+
+pub(crate) const OPT_BTN_SIZE: &[StudioOption] = &[
+    StudioOption { value: "compact", label: "Compact", hint: "Tighter dense controls" },
+    StudioOption { value: "default", label: "Default", hint: "Balanced ergonomic sizing" },
+    StudioOption { value: "comfortable", label: "Comfortable", hint: "Roomier touch-friendly targets" },
+];
+
+pub(crate) const OPT_BTN_MOTION: &[StudioOption] = &[
+    StudioOption { value: "none", label: "None", hint: "Static interaction" },
+    StudioOption { value: "subtle_lift", label: "Subtle Lift", hint: "1px hover elevation" },
+    StudioOption { value: "scale_press", label: "Scale Press", hint: "Tactile 0.96 press spring" },
+    StudioOption { value: "magnetic_glow", label: "Magnetic Glow", hint: "Hover glow + gentle lift" },
+];
+
+pub(crate) const OPT_ICON_PACK: &[StudioOption] = &[
+    StudioOption { value: "lucide", label: "Lucide", hint: "Clean balanced default stroke vectors" },
+    StudioOption { value: "pulsoicon", label: "PulsoIcon", hint: "CityPulso animated React micro-motion icons" },
+    StudioOption { value: "iconsax", label: "Iconsax", hint: "Rounded 24px modern linear vectors (free)" },
+    StudioOption { value: "hugeicons", label: "Hugeicons Animated", hint: "Soft geometric Hugeicons with spring hover motion" },
+    StudioOption { value: "itshover", label: "ItsHover", hint: "Motion-first hover-intent interactive icons" },
+    StudioOption { value: "tabler", label: "Tabler Icons", hint: "Precision 24px MIT open-source stroke set" },
+    StudioOption { value: "aicanvas", label: "AiCanvas", hint: "Modern AI-interface geometric vectors" },
+    StudioOption { value: "humbleicons", label: "Humbleicons", hint: "Neutral minimal hand-crafted MIT UI set" },
+    StudioOption { value: "majesticons", label: "Majesticons", hint: "Confident bold-line 24px interface icons" },
+    StudioOption { value: "dooicons", label: "Dooicons", hint: "Sculpted smooth-corner contrast UI glyphs" },
+];
+
+pub(crate) const OPT_ICON_STYLE: &[StudioOption] = &[
+    StudioOption { value: "outline", label: "Outline", hint: "Clean stroked vectors" },
+    StudioOption { value: "duotone", label: "Duotone", hint: "Subtle 16% tinted inner fill" },
+    StudioOption { value: "solid", label: "Solid", hint: "Filled silhouette glyphs" },
+];
+
+pub(crate) const OPT_SURFACE_CARD: &[StudioOption] = &[
+    StudioOption { value: "minimal_top", label: "Top Hairline", hint: "Clean minimal surface with top divider only — zero heavy box (Default)" },
+    StudioOption { value: "minimal_bottom", label: "Bottom Hairline", hint: "Quiet surface with subtle bottom divider only" },
+    StudioOption { value: "borderless", label: "Borderless Fill", hint: "Soft tonal surface fill with zero borders" },
+    StudioOption { value: "ghost_hairline", label: "Ghost Outline", hint: "Transparent background with quiet 1px hairline border" },
+    StudioOption { value: "flat", label: "Flat Matte", hint: "Zero-border secondary surface tone" },
+    StudioOption { value: "bordered", label: "Framed Card", hint: "Classic card background + 1px hairline border" },
+    StudioOption { value: "elevated", label: "Elevated Soft", hint: "Ambient floating shadow with borderless edges" },
+    StudioOption { value: "glass", label: "Frosted Glass", hint: "Translucent blurred glass surface" },
+    StudioOption { value: "spotlight", label: "Accent Edge", hint: "Subtle global accent gradient wash & hairline" },
+];
+
+pub(crate) const OPT_CONCISE_BUTTON_STYLE: &[StudioOption] = &[
+    StudioOption { value: "split_pill", label: "Split Cycle + Menu", hint: "Dual-segment control: 1-click ZMode cycle + separate profile selector (Default)" },
+    StudioOption { value: "accent_solid", label: "Accent Solid", hint: "High-contrast filled accent control for Balanced / High / Ultra ZMode" },
+    StudioOption { value: "soft_tint", label: "Soft Accent Tint", hint: "Subtle translucent accent wash and hairline border while active" },
+    StudioOption { value: "outline_mono", label: "Mono Terminal", hint: "Crisp monospace badge with glowing status dot and precision outline" },
+    StudioOption { value: "minimal_ghost", label: "Minimal Ghost", hint: "Ultra-quiet borderless toolbar control highlighting only active state" },
+    StudioOption { value: "segmented_bar", label: "Inline Mode Bar", hint: "ZMode label plus inline Lite / Balanced / High / Ultra pills directly in chat input" },
+];
+
+pub(crate) const OPT_CONCISE_BUTTON_SHAPE: &[StudioOption] = &[
+    StudioOption { value: "pill", label: "Full Pill", hint: "Smooth capsule silhouette matching composer pills (Default)" },
+    StudioOption { value: "rounded", label: "Rounded Chip", hint: "Compact 8px rounded architectural corners" },
+    StudioOption { value: "square", label: "Crisp Square", hint: "Sharp 5px technical developer corners" },
+];
+
+pub(crate) const OPT_CONCISE_BUTTON_CHROME: &[StudioOption] = &[
+    StudioOption { value: "bordered_filled", label: "Border + Surface", hint: "Crisp 1px border with subtle card background (Default)" },
+    StudioOption { value: "border_only", label: "Border Only", hint: "Transparent interior with crisp 1px structural border" },
+    StudioOption { value: "background_only", label: "Surface Only", hint: "Borderless soft background tint" },
+    StudioOption { value: "minimal_bare", label: "Bare Minimal", hint: "Hide both border and background for pure icon + label" },
+];
+
+pub(crate) const OPT_BROWSER_CHROME_STYLE: &[StudioOption] = &[
+    StudioOption { value: "minimal", label: "Minimal Bar", hint: "Sleek 32px theme-matched top bar with crisp hairline divider (Default)" },
+    StudioOption { value: "compact", label: "Compact Slim", hint: "Ultra-tight 26px bar maximizing vertical viewport space" },
+    StudioOption { value: "stealth", label: "Stealth Borderless", hint: "Whisper-thin 24px frameless bar blending straight into page background" },
+];
+
+pub(crate) const OPT_BROWSER_WINDOW_CONTROLS: &[StudioOption] = &[
+    StudioOption { value: "minimal_glyphs", label: "Minimal Glyphs", hint: "Crisp theme-matched — □ × controls with accent close hover (Default)" },
+    StudioOption { value: "macos_dots", label: "Monochrome Dots", hint: "Minimal circular 60/30/10 dots lighting up in your theme accent on hover" },
+    StudioOption { value: "pill_icons", label: "Surface Pills", hint: "Soft bordered capsule window buttons matching Zenko cards" },
+];
+
+pub(crate) const OPT_BROWSER_BEAM_STYLE: &[StudioOption] = &[
+    StudioOption { value: "md", label: "Border Beam (md)", hint: "Smooth rotating full-border beam inheriting your global accent (Default)" },
+    StudioOption { value: "aura", label: "Ambient Aura", hint: "Living soft glow radiating gently around the viewport" },
+    StudioOption { value: "sm", label: "Beam Compact (sm)", hint: "Crisp slim 2px traveling border beam with focused glow" },
+    StudioOption { value: "line", label: "Bottom Horizon (line)", hint: "Minimal animated bottom-edge beam with rising glow bloom" },
+    StudioOption { value: "pulse-inner", label: "Pulse Inner", hint: "Contained breathing edge aura hugging inside the frame" },
+    StudioOption { value: "pulse-outside", label: "Pulse Outside", hint: "Radiant outward-blooming breathing aura around the frame" },
+    StudioOption { value: "orbit", label: "Orbital Dual", hint: "Twin opposing spotlights orbiting the viewport perimeter" },
+    StudioOption { value: "corners", label: "Precision Corners", hint: "Illuminated pulsing corner reticles framing the active canvas" },
+    StudioOption { value: "none", label: "None (Off)", hint: "Disable border beam & aura animation while keeping cursor or menu" },
+];
+
+pub(crate) const OPT_BROWSER_CURSOR_STYLE: &[StudioOption] = &[
+    StudioOption { value: "bibata_modern_classic", label: "Bibata Modern Classic", hint: "Rounded jet-black pointer with crisp white border (Default)" },
+    StudioOption { value: "bibata_modern_ice", label: "Bibata Modern Ice", hint: "Rounded pure-white pointer with deep black outline" },
+    StudioOption { value: "bibata_modern_amber", label: "Bibata Modern Amber", hint: "Signature vibrant amber Bibata rounded pointer" },
+    StudioOption { value: "bibata_zenko", label: "Bibata Zenko Accent", hint: "Rounded Bibata pointer tinted in your active theme accent" },
+    StudioOption { value: "bibata_original_classic", label: "Bibata Original Classic", hint: "Sharp classic jet-black pointer with white border" },
+    StudioOption { value: "bibata_original_ice", label: "Bibata Original Ice", hint: "Sharp classic white pointer with black outline" },
+    StudioOption { value: "bibata_original_amber", label: "Bibata Original Amber", hint: "Sharp classic amber pointer with white outline" },
+];
+
+pub(crate) const OPT_BROWSER_MENU_POS: &[StudioOption] = &[
+    StudioOption { value: "bottom-center", label: "Bottom Center", hint: "Centered floating dock at bottom edge (Default)" },
+    StudioOption { value: "bottom-right", label: "Bottom Right", hint: "Tucked cleanly into the bottom-right corner" },
+    StudioOption { value: "bottom-left", label: "Bottom Left", hint: "Docked along the bottom-left corner" },
+    StudioOption { value: "top-right", label: "Top Right", hint: "Floating pill under the top-right window controls" },
+];
+
+pub(crate) const OPT_EXECUTION_FLOW_MODE: &[StudioOption] = &[
+    StudioOption {
+        value: "interleaved_chain",
+        label: "Chronological Chain (Default)",
+        hint: "Thinking -> tool calls -> interim notes -> next thinking; auto-collapses into Completed N steps on finish",
+    },
+    StudioOption {
+        value: "split_two_cards",
+        label: "Two Cards (Thinking + Tools)",
+        hint: "Two distinct cards separating Thinking & reasoning from Tool Calls (stacked or side-by-side)",
+    },
+    StudioOption {
+        value: "tui_stream",
+        label: "TUI Tree Stream",
+        hint: "Developer terminal trace using monospace tree connectors (├─ │ └─), inline timings & expandable I/O",
+    },
+    StudioOption {
+        value: "step_cards",
+        label: "Numbered Step Cards",
+        hint: "Distinct STEP 01 / 02 containers grouping each thought, tool batch, and interim note",
+    },
+    StudioOption {
+        value: "uistacks_agent_thread",
+        label: "Vertical Thread Spine",
+        hint: "Threaded vertical rail with circular step icons, collapsible sub-steps & duration stamps",
+    },
+    StudioOption {
+        value: "compact_rail",
+        label: "Compact Timeline Rail",
+        hint: "Tight vertical chronological rail with scannable collapsible single-line rows",
+    },
+    StudioOption {
+        value: "live_summary_bar",
+        label: "Minimal Summary Strip",
+        hint: "Ultra-quiet single-line summary pill expanding inline on click for distraction-free reading",
+    },
+    StudioOption {
+        value: "chatcn_trace_group",
+        label: "Structured Trace Group",
+        hint: "Nested TraceGroup tree with Handoff markers & specialized tool call disclosures",
+    },
+    StudioOption {
+        value: "grouped_legacy",
+        label: "Classic Grouped Summary",
+        hint: "Classic stacked summary with aggregated Thought block above a flat Agent Activity list",
+    },
+];
+
+pub(crate) const OPT_SPLIT_CARDS_LAYOUT: &[StudioOption] = &[
+    StudioOption { value: "side_by_side", label: "Side by Side (2 Columns)", hint: "Thinking Card on the left and Tool Calls Card on the right on desktop (Default)" },
+    StudioOption { value: "stacked", label: "Stacked Vertical", hint: "Full-width Thinking Card stacked cleanly above the Tool Calls Card" },
+];
+
+pub(crate) const OPT_CHAIN_RADIUS: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Global Radius", hint: "Follow your global corner radius automatically (Default)" },
+    StudioOption { value: "sharp", label: "Crisp Sharp (4px)", hint: "Architectural technical corners" },
+    StudioOption { value: "rounded", label: "Balanced (10px)", hint: "Clean modern rounded frame" },
+    StudioOption { value: "soft", label: "Soft Large (16px)", hint: "Generous sculpted card corners" },
+];
+
+pub(crate) const OPT_CHAIN_PADDING: &[StudioOption] = &[
+    StudioOption { value: "compact", label: "Compact", hint: "Tight high-density interior padding" },
+    StudioOption { value: "balanced", label: "Balanced (Default)", hint: "Clean comfortable spacing around nodes" },
+    StudioOption { value: "spacious", label: "Spacious", hint: "Airy breathing room inside the chain container" },
+];
+
+pub(crate) const OPT_WELCOME_LAYOUT: &[StudioOption] = &[
+    StudioOption { value: "centered_composer", label: "Centered Hero + Composer", hint: "Vertically centers greeting, composer & starter chips on empty chats (Default)" },
+    StudioOption { value: "top_hero", label: "Top Hero + Bottom Dock", hint: "Classic top welcome hero with composer anchored to bottom" },
+    StudioOption { value: "compact_greeting", label: "Compact Inline Greeting", hint: "Minimal one-line greeting above centered composer" },
+    StudioOption { value: "minimal_blank", label: "Pure Minimal Canvas", hint: "Zero welcome copy — just your avatar & composer" },
+];
+
+pub(crate) const OPT_WELCOME_STARTER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "minimal_chips", label: "Minimal Chips (Default)", hint: "Quiet single-row hairline prompt pills under the composer" },
+    StudioOption { value: "hairline_cards", label: "3-Column Hairline Cards", hint: "Structured starter cards with icon, title, and subtitle" },
+    StudioOption { value: "prompt_list", label: "Compact Prompt List", hint: "Minimal borderless vertical suggestion rows" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide starter suggestions on empty chats" },
+];
+
+pub(crate) const OPT_CHAT_HEADER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "auto_minimal", label: "Auto-Minimal Bar (Default)", hint: "Quiet 40px header on active chats (hidden on empty chats) with title, badges & quick actions" },
+    StudioOption { value: "floating_pill", label: "Floating Title Pill", hint: "Compact floating capsule centered above the stream" },
+    StudioOption { value: "always_bar", label: "Always Visible Bar", hint: "Persistent slim top bar across both empty and active chats" },
+    StudioOption { value: "hidden", label: "Hidden (Zero Top Chrome)", hint: "Hide the chat header completely (only show transient Plan/Temp strips when active)" },
+];
+
+pub(crate) const OPT_CHAT_HEADER_BORDER: &[StudioOption] = &[
+    StudioOption { value: "hairline", label: "Bottom Hairline (Default)", hint: "Subtle 1px structural divider beneath the header" },
+    StudioOption { value: "accent_bottom", label: "Accent Hairline", hint: "Whisper-thin global accent divider rule" },
+    StudioOption { value: "none", label: "Borderless", hint: "Seamless blend into the chat canvas" },
+];
+
+pub(crate) const OPT_CHAT_HEADER_BG: &[StudioOption] = &[
+    StudioOption { value: "transparent", label: "Transparent Canvas (Default)", hint: "Zero background box — pure floating typography" },
+    StudioOption { value: "surface", label: "Secondary Surface", hint: "Subtle matte surface header bar" },
+    StudioOption { value: "canvas", label: "Solid Canvas", hint: "Opaque background matching main canvas" },
+    StudioOption { value: "glass", label: "Frosted Glass", hint: "Translucent blurred header backdrop" },
+];
+
+pub(crate) const OPT_TURN_SPACING: &[StudioOption] = &[
+    StudioOption { value: "compact", label: "Compact", hint: "Tighter vertical rhythm for long coding sessions" },
+    StudioOption { value: "balanced", label: "Balanced (Default)", hint: "Comfortable editorial separation between turns" },
+    StudioOption { value: "airy", label: "Airy", hint: "Generous calm whitespace between user & assistant turns" },
+];
+
+pub(crate) const OPT_PROSE_DENSITY: &[StudioOption] = &[
+    StudioOption { value: "compact", label: "Compact Technical", hint: "Dense line-height for code-heavy engineering replies" },
+    StudioOption { value: "comfortable", label: "Comfortable (Default)", hint: "Balanced everyday reading rhythm" },
+    StudioOption { value: "editorial", label: "Editorial Relaxed", hint: "Generous line-height & paragraph breathing room" },
+];
+
+pub(crate) const OPT_ASSISTANT_SURFACE_BORDER: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Stream Layout (Default)", hint: "Follows the active Chat Stream Layout automatically" },
+    StudioOption { value: "hairline", label: "Hairline 1px", hint: "Crisp 1px neutral structural border around each reply" },
+    StudioOption { value: "accent_left", label: "Accent Left Rail", hint: "2px global accent edge along the left of assistant turns" },
+    StudioOption { value: "top_rule", label: "Top Hairline Rule", hint: "Minimal top divider separating turns without a box" },
+    StudioOption { value: "dashed", label: "Technical Dashed", hint: "Architectural dashed hairline around replies" },
+    StudioOption { value: "none", label: "Borderless", hint: "Pure borderless editorial text directly on canvas" },
+];
+
+pub(crate) const OPT_ASSISTANT_SURFACE_BG: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Stream Layout (Default)", hint: "Follows the active Chat Stream Layout automatically" },
+    StudioOption { value: "transparent", label: "Transparent", hint: "Pure canvas backdrop with zero container fill" },
+    StudioOption { value: "surface_tint", label: "Subtle Surface Tint", hint: "Quiet translucent secondary surface behind replies" },
+    StudioOption { value: "card_solid", label: "Solid Card", hint: "Opaque card surface separating replies clearly" },
+    StudioOption { value: "canvas_match", label: "Canvas Match", hint: "Matte canvas fill for crisp framed separation" },
+];
+
+pub(crate) const OPT_USER_BUBBLE_BORDER: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Bubble Preset (Default)", hint: "Follows your chosen User Bubble style automatically" },
+    StudioOption { value: "hairline", label: "Hairline 1px", hint: "Clean 1px neutral structural border" },
+    StudioOption { value: "accent_edge", label: "Accent Hairline", hint: "Subtle theme-accent hairline outline" },
+    StudioOption { value: "dashed", label: "Dashed Outline", hint: "Technical dashed border around user prompts" },
+    StudioOption { value: "none", label: "Borderless", hint: "Zero outer border on user bubbles" },
+];
+
+pub(crate) const OPT_USER_BUBBLE_BG: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Bubble Preset (Default)", hint: "Follows your chosen User Bubble style automatically" },
+    StudioOption { value: "card", label: "Solid Card", hint: "Matte card fill matching global card surface" },
+    StudioOption { value: "surface", label: "Secondary Surface", hint: "Quieter secondary tone" },
+    StudioOption { value: "accent_tint", label: "Soft Accent Tint", hint: "12% global accent wash" },
+    StudioOption { value: "accent_solid", label: "Solid Accent", hint: "High-contrast primary accent fill" },
+    StudioOption { value: "transparent", label: "Transparent", hint: "Clear background showing chat canvas" },
+];
+
+pub(crate) const OPT_ELEMENT_BORDER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Element Chrome (Default)", hint: "Follows global Element Chrome preset" },
+    StudioOption { value: "hairline", label: "Hairline 1px", hint: "Clean 1px structural border across code, diffs & terminal" },
+    StudioOption { value: "crisp", label: "Crisp High-Contrast", hint: "Sharper elevated border weight on embedded cards" },
+    StudioOption { value: "accent_left", label: "Accent Left Rail", hint: "2px theme accent left border on embedded blocks" },
+    StudioOption { value: "dashed", label: "Technical Dashed", hint: "Dashed architectural borders around rich blocks" },
+    StudioOption { value: "none", label: "Borderless", hint: "Remove borders on code, diffs, terminal & tool cards" },
+];
+
+pub(crate) const OPT_ELEMENT_BG_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Element Chrome (Default)", hint: "Follows global Element Chrome preset" },
+    StudioOption { value: "surface", label: "Secondary Surface", hint: "Uniform quiet surface backdrop" },
+    StudioOption { value: "card", label: "Solid Card", hint: "Elevated card fill for strong contrast" },
+    StudioOption { value: "canvas", label: "Canvas Match", hint: "Blends into the primary workspace background" },
+    StudioOption { value: "tinted", label: "Subtle Accent Wash", hint: "Whisper-light accent surface wash" },
+    StudioOption { value: "transparent", label: "Transparent", hint: "Zero container background fill" },
+];
+
+pub(crate) const OPT_COMPOSER_BORDER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Shell Style (Default)", hint: "Uses the active Composer Shell border" },
+    StudioOption { value: "hairline", label: "Hairline 1px", hint: "Crisp neutral 1px border" },
+    StudioOption { value: "crisp", label: "Crisp Strong Edge", hint: "Higher-contrast frame around input box" },
+    StudioOption { value: "accent_focus", label: "Accent Top Edge", hint: "Subtle global accent top edge highlight" },
+    StudioOption { value: "dashed", label: "Technical Dashed", hint: "Dashed architectural input frame" },
+    StudioOption { value: "none", label: "Borderless", hint: "No outer border around the composer" },
+];
+
+pub(crate) const OPT_COMPOSER_BG_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Shell Style (Default)", hint: "Uses the active Composer Shell surface" },
+    StudioOption { value: "surface", label: "Secondary Surface", hint: "Matte secondary surface fill" },
+    StudioOption { value: "card", label: "Solid Card", hint: "Elevated opaque card background" },
+    StudioOption { value: "glass", label: "Frosted Glass", hint: "Translucent blurred backdrop" },
+    StudioOption { value: "canvas", label: "Canvas Match", hint: "Matches main matte background" },
+    StudioOption { value: "transparent", label: "Transparent", hint: "Zero background fill" },
+];
+
+pub(crate) const OPT_COMPOSER_RADIUS_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Shell Style (Default)", hint: "Uses the active Composer Shell radius" },
+    StudioOption { value: "sharp", label: "Sharp (6px)", hint: "Clean architectural corners" },
+    StudioOption { value: "rounded", label: "Rounded (16px)", hint: "Balanced smooth corners" },
+    StudioOption { value: "pill", label: "Sculpted Capsule (26px)", hint: "Generous capsule rounding" },
+];
+
+pub(crate) const OPT_SIDEBAR_BORDER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Frame Style (Default)", hint: "Follows active sidebar frame border" },
+    StudioOption { value: "hairline", label: "Hairline 1px", hint: "Crisp subtle 1px divider edge" },
+    StudioOption { value: "none", label: "Borderless", hint: "Zero divider line between sidebar and canvas" },
+];
+
+pub(crate) const OPT_SIDEBAR_BG_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Frame Style (Default)", hint: "Follows active sidebar frame surface" },
+    StudioOption { value: "surface", label: "Secondary Surface", hint: "Classic matte surface tone" },
+    StudioOption { value: "canvas", label: "Canvas Match", hint: "Blends seamlessly with main background" },
+    StudioOption { value: "card", label: "Card Surface", hint: "Slightly elevated card tone" },
+    StudioOption { value: "glass", label: "Frosted Glass", hint: "Translucent glass backdrop" },
+];
+
+pub(crate) const OPT_COLLAPSED_RAIL_STYLE: &[StudioOption] = &[
+    StudioOption { value: "floating_pill", label: "Floating Rail (Default)", hint: "Detached rounded vertical rail with quick Search, Projects & Chats" },
+    StudioOption { value: "flush_rail", label: "Flush Edge Rail", hint: "Full-height docked left hairline rail" },
+    StudioOption { value: "minimal_toggle", label: "Minimal Expand Button", hint: "Single floating corner expand button for maximum canvas width" },
+];
+
+pub(crate) const OPT_DOCK_BORDER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Dock Style (Default)", hint: "Follows active Right Dock shell border" },
+    StudioOption { value: "hairline", label: "Hairline 1px", hint: "Clean 1px border around the dock" },
+    StudioOption { value: "crisp", label: "Crisp Edge", hint: "Stronger high-contrast dock outline" },
+    StudioOption { value: "none", label: "Borderless", hint: "Zero outer border on the dock" },
+];
+
+pub(crate) const OPT_DOCK_BG_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Dock Style (Default)", hint: "Follows active Right Dock shell surface" },
+    StudioOption { value: "surface", label: "Secondary Surface", hint: "Matte surface dock background" },
+    StudioOption { value: "card", label: "Solid Card", hint: "Elevated card dock surface" },
+    StudioOption { value: "glass", label: "Frosted Glass", hint: "Translucent glass dock backdrop" },
+    StudioOption { value: "transparent", label: "Transparent", hint: "Floating borderless icons with zero backdrop" },
+];
+
+pub(crate) const OPT_GRAPH_LAYOUT: &[StudioOption] = &[
+    StudioOption { value: "force", label: "Force Physics (Default)", hint: "Organic Obsidian force-directed graph layout" },
+    StudioOption { value: "clusters", label: "Community Clusters", hint: "Groups Leiden/Louvain communities into crisp islands" },
+    StudioOption { value: "radial", label: "Radial Hub", hint: "Places God Nodes near center with rings outward" },
+];
+
+pub(crate) const OPT_GRAPH_SIZE_METRIC: &[StudioOption] = &[
+    StudioOption { value: "centrality", label: "God-Node Centrality (Default)", hint: "Sizes nodes by structural importance across communities" },
+    StudioOption { value: "degree", label: "Connection Degree", hint: "Sizes nodes directly by number of links" },
+    StudioOption { value: "uniform", label: "Uniform Minimal", hint: "Equal clean node radius for dense topologies" },
+];
+
+pub(crate) const OPT_GRAPH_HUD_STYLE: &[StudioOption] = &[
+    StudioOption { value: "floating_cards", label: "Floating Glass Cards (Default)", hint: "Detached translucent control & inspector cards over the canvas" },
+    StudioOption { value: "minimal_strip", label: "Minimal Top Strip", hint: "Compact low-profile single-bar HUD maximizing canvas area" },
+    StudioOption { value: "bordered_panel", label: "Docked Hairline Panels", hint: "Flush full-height inspector & filter side drawers" },
+];
+
+pub(crate) const OPT_CRON_CARD_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_scheduled_task", label: "UIStacks Scheduled Task", hint: "Structured schedule cards with cadence pills, live toggle, next run & Run Now (Default)" },
+    StudioOption { value: "uistacks_run_schedule", label: "UIStacks Run Schedule", hint: "Timeline cadence board showing weekly/daily schedule slots, last run status & quick trigger" },
+    StudioOption { value: "compact_list", label: "Compact Cron List", hint: "Classic dense single-row cron job cards" },
+];
+
+pub(crate) const OPT_AGENT_ROSTER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_agent_roster", label: "UIStacks Agent Roster", hint: "Structured agent cards with role badge, live state pulse, model tag & token budget (Default)" },
+    StudioOption { value: "chatcn_subagent", label: "ChatCN Subagent & Handoff", hint: "ChatCN subagent delegation cards with Handoff transition pills & workspace status" },
+    StudioOption { value: "compact_cards", label: "Compact Cards", hint: "Tight 2-column subagent summary tiles" },
+    StudioOption { value: "minimal_rows", label: "Minimal Rows", hint: "Monospace status rows without outer card frames" },
+];
+
+pub(crate) const OPT_DIVIDER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "classic_line", label: "Classic Hairline (Default)", hint: "Quiet horizontal divider line with centered label" },
+    StudioOption { value: "chatcn_divider", label: "ChatCN Conversation Divider", hint: "Centered pill badge divider with icon & timestamp framing day/compaction boundaries" },
+    StudioOption { value: "dotted_label", label: "Dotted Editorial", hint: "Subtle dotted rule with monospace uppercase separator tag" },
+];
+
+pub(crate) const OPT_MARKDOWN_STYLE: &[StudioOption] = &[
+    StudioOption { value: "default", label: "Zenko Editorial (Default)", hint: "Clean prose spacing with crisp inline code badges" },
+    StudioOption { value: "chatcn_markdown", label: "ChatCN Markdown + Inline Code", hint: "ChatCN structured prose with interactive copy-on-click inline code pills" },
+    StudioOption { value: "compact_docs", label: "Compact Technical Docs", hint: "Tighter line height and dense code-first typography" },
+];
+
+pub(crate) const OPT_NOTICE_BANNER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "chatcn_banners", label: "ChatCN Notices & Banners (Default)", hint: "Dedicated RateLimitBanner (429), SafetyNotice (policy) & SystemNotice cards" },
+    StudioOption { value: "compact_strip", label: "Compact Notice Strip", hint: "Low-profile single-row notice banners above composer and inside chat" },
+    StudioOption { value: "minimal_inline", label: "Minimal Inline Notice", hint: "Quiet borderless status text with inline action link" },
+];
+
+pub(crate) const OPT_SELECTION_TOOLBAR_STYLE: &[StudioOption] = &[
+    StudioOption { value: "chatcn_floating", label: "ChatCN Selection Toolbar (Default)", hint: "Floating action bar on highlighted assistant text: Quote, Explain, Follow-up, Copy" },
+    StudioOption { value: "compact_pill", label: "Compact Pill Bar", hint: "Minimal icon-first floating selection toolbar" },
+    StudioOption { value: "hidden", label: "Disabled", hint: "Hide floating toolbar when highlighting message text" },
+];
+
+pub(crate) const OPT_RICH_BLOCKS_STYLE: &[StudioOption] = &[
+    StudioOption { value: "chatcn_rich", label: "ChatCN Rich Artifacts & GenUI (Default)", hint: "Auto-renders Math, Mermaid, JSON Viewer, ANSI, Commit, Tests, Package, Schema, Deploy & GenUI" },
+    StudioOption { value: "compact_cards", label: "Compact Cards", hint: "Condensed monochrome cards for structured blocks & tool artifacts" },
+    StudioOption { value: "raw_code", label: "Plain Code Blocks", hint: "Render structured blocks as standard fenced code blocks" },
+];
+
+pub(crate) const OPT_MODEL_FALLBACK_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_model_fallback", label: "UIStacks Model Fallback", hint: "Visual ordered priority chain with Primary -> Fallback badges, reorder & quick add/remove (Default)" },
+    StudioOption { value: "classic_input", label: "Classic Comma Input", hint: "Single-line monospace comma-separated fallback model list" },
+];
+
+pub(crate) const OPT_MCP_SERVERS_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_mcp_servers", label: "UIStacks MCP Servers", hint: "Connector cards with transport badge, live health dot, command preview & delete action (Default)" },
+    StudioOption { value: "compact_rows", label: "Compact Rows", hint: "Classic compact server list rows" },
+];
+
+pub(crate) const OPT_AGENT_BUILDER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "uistacks_agent_builder", label: "UIStacks Agent Builder", hint: "Visual modular workflow card for goal, trigger cadence, tools, model & verification check (Default)" },
+    StudioOption { value: "compact_form", label: "Compact Form", hint: "Classic minimal stacked goal loop form" },
+];
+
+pub(crate) const OPT_CHAIN_CARD_STYLE: &[StudioOption] = &[
+    StudioOption { value: "subtle_surface", label: "Subtle Surface", hint: "Quiet tonal container blending cleanly into the chat stream (Default)" },
+    StudioOption { value: "elevated_card", label: "Elevated Card", hint: "Distinct sculpted card surface with crisp depth separation" },
+    StudioOption { value: "flat_panel", label: "Flat Matte Panel", hint: "Solid secondary fill with crisp edges and zero drop shadow" },
+    StudioOption { value: "glass_surface", label: "Frosted Glass", hint: "Translucent blurred backdrop letting canvas texture breathe" },
+    StudioOption { value: "transparent", label: "Frameless Flow", hint: "Zero outer box — renders the hierarchy directly on the chat canvas" },
+];
+
+pub(crate) const OPT_CHAIN_BORDER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "hairline", label: "Hairline Border", hint: "Clean 1px neutral structural border around the chain container (Default)" },
+    StudioOption { value: "accent_rail", label: "Accent Left Rail", hint: "2px global accent edge along the left side with borderless remaining edges" },
+    StudioOption { value: "dashed", label: "Technical Dashed", hint: "Architectural dashed hairline framing the execution chain" },
+    StudioOption { value: "double_edge", label: "Top & Bottom Rule", hint: "Minimal editorial rules along top and bottom only" },
+    StudioOption { value: "none", label: "Borderless", hint: "Zero borders for an uninterrupted editorial flow" },
+];
+
+pub(crate) const OPT_CHAIN_BG_FILL: &[StudioOption] = &[
+    StudioOption { value: "surface_tint", label: "Surface Tint", hint: "Soft translucent secondary surface fill (Default)" },
+    StudioOption { value: "card_solid", label: "Solid Card", hint: "Opaque card surface background matching cards & panels" },
+    StudioOption { value: "canvas_match", label: "Canvas Match", hint: "Matches main background tone with crisp inner separation" },
+    StudioOption { value: "accent_wash", label: "Subtle Accent Wash", hint: "Whisper-light 4% active accent wash over secondary surface" },
+    StudioOption { value: "transparent", label: "Transparent", hint: "Completely transparent backdrop showing the chat canvas" },
+];
+
+pub(crate) const OPT_CHAIN_CONNECTOR_STYLE: &[StudioOption] = &[
+    StudioOption { value: "solid_rail", label: "Continuous Rail", hint: "Clean vertical guide rail connecting thoughts, tools, and interim notes (Default)" },
+    StudioOption { value: "tree_ascii", label: "TUI Tree (├─ └─)", hint: "Terminal-style box-drawing tree branches connecting every chronological step" },
+    StudioOption { value: "dotted_rail", label: "Dotted Guide", hint: "Fine dotted architectural guide line between steps" },
+    StudioOption { value: "step_nodes", label: "Numbered Nodes", hint: "Indexed circular step badges along the hierarchy spine" },
+    StudioOption { value: "none", label: "No Connector", hint: "Clean indented hierarchy without vertical lines" },
+];
+
+pub(crate) const OPT_CARD_BORDER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Card Surface", hint: "Follow the active Card Surface preset automatically (Default)" },
+    StudioOption { value: "hairline", label: "Hairline 1px", hint: "Uniform 1px neutral border across cards and panels" },
+    StudioOption { value: "crisp", label: "High-Contrast Edge", hint: "Stronger crisp structural border for high-precision readability" },
+    StudioOption { value: "accent_top", label: "Accent Top Edge", hint: "Subtle theme accent top hairline with quiet neutral sides" },
+    StudioOption { value: "accent_left", label: "Accent Left Rail", hint: "2px theme accent rail on the left edge of cards" },
+    StudioOption { value: "dashed", label: "Technical Dashed", hint: "Subtle dashed outline across card containers" },
+    StudioOption { value: "none", label: "Borderless", hint: "Remove card outlines globally across panels and tiles" },
+];
+
+pub(crate) const OPT_CARD_BG_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Match Card Surface", hint: "Follow the active Card Surface preset automatically (Default)" },
+    StudioOption { value: "card", label: "Solid Card", hint: "Dedicated elevated card surface fill" },
+    StudioOption { value: "surface", label: "Secondary Matte", hint: "Quieter secondary surface tone across panels" },
+    StudioOption { value: "elevated", label: "Soft Raised", hint: "Card surface paired with subtle ambient elevation shadow" },
+    StudioOption { value: "tinted", label: "Accent Wash", hint: "Subtle 4% active accent wash blended into card fill" },
+    StudioOption { value: "transparent", label: "Transparent", hint: "Clear card interior revealing the underlying canvas" },
+];
+
+pub(crate) const OPT_BORDER_CONTRAST: &[StudioOption] = &[
+    StudioOption { value: "subtle", label: "Subtle", hint: "Whisper-quiet low-contrast hairline dividers" },
+    StudioOption { value: "normal", label: "Balanced (Default)", hint: "Clean standard structural separation" },
+    StudioOption { value: "strong", label: "Crisp", hint: "High-clarity structural borders for dense dashboards & settings" },
+];
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct SettingsPageSchema {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub subtitle: &'static str,
+    pub icon: &'static str,
+    pub keywords: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct SettingsGroupSchema {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub pages: &'static [SettingsPageSchema],
+}
+
+/// Declarative full-screen Settings Studio navigation hierarchy served via `/api/bootstrap`.
+/// Keeps Settings categories, labels, subtitles, icons, and search keywords 100% centralized in Rust.
+pub const SETTINGS_STUDIO_SCHEMA: &[SettingsGroupSchema] = &[
+    SettingsGroupSchema {
+        id: "core",
+        label: "Core & Models",
+        description: "Providers, live model routing, workspace scope, budget, and safety policy.",
+        pages: &[
+            SettingsPageSchema {
+                id: "providers",
+                label: "Providers & Models",
+                subtitle: "Configure LLM providers, encrypted API keys, base URLs, live model discovery, fallback chains, and live response streaming.",
+                icon: "cpu",
+                keywords: &["provider", "model", "api", "key", "openrouter", "openai", "anthropic", "ollama", "gemini", "fallback", "verify", "streaming", "sse"],
+            },
+            SettingsPageSchema {
+                id: "workspace",
+                label: "Workspace & Policy",
+                subtitle: "Control workspace root directory, daily USD spend ceiling, tool execution policy, and live response streaming.",
+                icon: "shield",
+                keywords: &["workspace", "directory", "path", "budget", "usd", "cap", "policy", "autonomous", "balanced", "strict", "plan", "streaming"],
+            },
+        ],
+    },
+    SettingsGroupSchema {
+        id: "intelligence",
+        label: "Intelligence & Economy",
+        description: "Adaptive ZMode context engineering and the autonomous Token Economy engine.",
+        pages: &[
+            SettingsPageSchema {
+                id: "zmode",
+                label: "ZMode Engine",
+                subtitle: "Tune token density, reasoning verbosity, prose compaction, auto-clarity, and Read-Less tool efficiency.",
+                icon: "zap",
+                keywords: &["zmode", "lite", "balanced", "high", "ultra", "concise", "prose", "clarity", "read-less", "context", "tokens"],
+            },
+            SettingsPageSchema {
+                id: "economy",
+                label: "Token Economy",
+                subtitle: "Manage Micro-Skills, soft tool pruning, P90 loop guardrails, minimalism audits, and net ROI savings.",
+                icon: "gauge",
+                keywords: &["economy", "micro-skills", "pruning", "roi", "loop", "guard", "minimalism", "filters", "savings", "audit"],
+            },
+        ],
+    },
+    SettingsGroupSchema {
+        id: "integrations",
+        label: "Channels & Extensions",
+        description: "24/7 messaging gateways, web search backends, external MCP servers, and pooled LSP.",
+        pages: &[
+            SettingsPageSchema {
+                id: "telegram",
+                label: "Telegram Gateway",
+                subtitle: "Connect a 24/7 Telegram bot with encrypted token storage and one-click connection verification.",
+                icon: "message",
+                keywords: &["telegram", "bot", "token", "gateway", "24/7", "chat", "verify"],
+            },
+            SettingsPageSchema {
+                id: "zsearch",
+                label: "ZSearch Web Search",
+                subtitle: "Configure zero-API-key web search cascade, self-hosted SearXNG endpoint, Tavily, and Brave API keys.",
+                icon: "globe",
+                keywords: &["search", "zsearch", "searxng", "tavily", "brave", "duckduckgo", "cascade", "web", "ssrf"],
+            },
+            SettingsPageSchema {
+                id: "mcp_lsp",
+                label: "MCP Servers & LSP Pool",
+                subtitle: "Attach external stdio/HTTP MCP tool servers and inspect Zenko's idle-reaped LSP language server pool.",
+                icon: "plug",
+                keywords: &["mcp", "stdio", "http", "tools", "lsp", "language", "server", "rust-analyzer", "pyright", "pool"],
+            },
+        ],
+    },
+    SettingsGroupSchema {
+        id: "browser",
+        label: "Agent Browser",
+        description: "Native ZBrowser engine controls, CDP priority order, RAM management, and visual overlays.",
+        pages: &[
+            SettingsPageSchema {
+                id: "zbrowser_engine",
+                label: "ZBrowser Engine",
+                subtitle: "Manage native WebKit/Chromium browser lifecycle, live tabs, memory trimming, priority order, and domain guards.",
+                icon: "compass",
+                keywords: &["browser", "zbrowser", "chromium", "chrome", "webkit", "cdp", "headless", "gui", "tabs", "ram", "proxy", "viewport", "domains"],
+            },
+            SettingsPageSchema {
+                id: "zbrowser_overlay",
+                label: "Overlay & Cursor HUD",
+                subtitle: "Configure live Border Beam / Aura animations, Bibata AI Cursor, Floating Control Menu, and Page-Agent HUD.",
+                icon: "sparkles",
+                keywords: &["overlay", "beam", "aura", "cursor", "bibata", "floating", "hud", "chrome"],
+            },
+        ],
+    },
+];
+
+pub const EXECUTION_POLICY_OPTIONS: &[StudioOption] = &[
+    StudioOption { value: "autonomous", label: "Autonomous", hint: "Full self-directed execution (dangerous commands gated only when required)" },
+    StudioOption { value: "balanced", label: "Balanced", hint: "Safe tools run freely; destructive or external actions request approval" },
+    StudioOption { value: "strict", label: "Strict", hint: "Require explicit confirmation before any write, shell, or state mutation" },
+    StudioOption { value: "plan", label: "Plan Only", hint: "Read-only research and planning without modifying files or running commands" },
+];
+
+pub const BROWSER_ENGINE_OPTIONS: &[StudioOption] = &[
+    StudioOption { value: "auto", label: "Auto (Native WebKit -> Chromium CDP)", hint: "Use lightweight native Zenko Browser with automatic Chromium CDP fallback" },
+    StudioOption { value: "native", label: "Native Zenko Browser (WebKitGTK)", hint: "Ultra-low-RAM embedded WebKitGTK window with theme-matched top bar" },
+    StudioOption { value: "chromium", label: "Chromium CDP", hint: "System Chrome / Brave / Edge / Chromium driven over Chrome DevTools Protocol" },
+];
+
+pub const BROWSER_LAUNCH_MODE_OPTIONS: &[StudioOption] = &[
+    StudioOption { value: "gui", label: "Visible Window (GUI)", hint: "Open a visible desktop browser window with live cursor and border aura" },
+    StudioOption { value: "headless", label: "Headless Background", hint: "Run silently without opening a desktop window" },
+];
+
+
+mod tree;
+pub use tree::STUDIO_SCHEMA;

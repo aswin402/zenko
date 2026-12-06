@@ -326,7 +326,6 @@ export const ZModeControl = memo(function ZModeControl({
   const styleKey: ZModeButtonStyle = composerStyle.concise_button_style || 'split_pill'
   const shapeKey: ZModeButtonShape = composerStyle.concise_button_shape || 'pill'
   const chromeKey: ZModeButtonChrome = composerStyle.concise_button_chrome || 'bordered_filled'
-  const accentOverride = composerStyle.concise_button_accent?.trim() || ''
 
   const shapeClass = ZMODE_SHAPE_CLASS[shapeKey] || ZMODE_SHAPE_CLASS.pill
   const innerShapeClass = ZMODE_INNER_SHAPE_CLASS[shapeKey] || ZMODE_INNER_SHAPE_CLASS.pill
@@ -334,7 +333,7 @@ export const ZModeControl = memo(function ZModeControl({
     ZMODE_CHROME_BASE_CLASS[chromeKey] || ZMODE_CHROME_BASE_CLASS.bordered_filled
 
   const rootStyle = {
-    '--zmode-accent': accentOverride || 'var(--accent)',
+    '--zmode-accent': 'var(--accent)',
   } as CSSProperties
 
   const handleCycleMode = () => {

@@ -5,8 +5,10 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Columns2,
   GitBranch,
   MessageSquare,
+  Minus,
   Terminal,
   Wrench,
   X,
@@ -60,13 +62,28 @@ type ChainCardStyle = NonNullable<ComponentSlots['chat_page']['chain_card_style'
 type ChainBorderStyle = NonNullable<ComponentSlots['chat_page']['chain_border_style']>
 type ChainBgFill = NonNullable<ComponentSlots['chat_page']['chain_bg_fill']>
 type ChainConnectorStyle = NonNullable<ComponentSlots['chat_page']['chain_connector_style']>
+type ChainRadiusStyle = NonNullable<ComponentSlots['chat_page']['chain_radius_style']>
+type ChainPaddingStyle = NonNullable<ComponentSlots['chat_page']['chain_padding_style']>
 
 const CHAIN_CARD_CLASS: Record<ChainCardStyle, string> = {
-  subtle_surface: 'rounded-[var(--radius)] p-2.5 sm:p-3',
-  elevated_card: 'rounded-[var(--radius)] p-3 sm:p-3.5 shadow-[0_10px_28px_rgba(0,0,0,0.22)]',
-  flat_panel: 'rounded-[var(--radius-sm)] p-2.5 sm:p-3',
-  glass_surface: 'rounded-[var(--radius)] p-3 backdrop-blur-md',
-  transparent: 'p-0',
+  subtle_surface: 'rounded-[var(--radius)]',
+  elevated_card: 'rounded-[var(--radius)] shadow-[0_10px_28px_rgba(0,0,0,0.22)]',
+  flat_panel: 'rounded-[var(--radius-sm)]',
+  glass_surface: 'rounded-[var(--radius)] backdrop-blur-md',
+  transparent: '',
+}
+
+const CHAIN_RADIUS_CLASS: Record<ChainRadiusStyle, string> = {
+  inherit: '',
+  sharp: '!rounded-[2px]',
+  rounded: '!rounded-[10px]',
+  soft: '!rounded-[16px]',
+}
+
+const CHAIN_PADDING_CLASS: Record<ChainPaddingStyle, string> = {
+  compact: 'px-2.5 py-1.5',
+  comfortable: 'p-2.5 sm:p-3',
+  spacious: 'p-3.5 sm:p-4',
 }
 
 const CHAIN_BORDER_CLASS: Record<ChainBorderStyle, string> = {
@@ -694,6 +711,198 @@ function CompactRailRow({
   )
 }
 
+function SplitTwoCardsBody({
+  entries,
+  chatSlot,
+  isLive,
+  isRunning,
+  liveStatusText,
+  elapsedLabel,
+  thoughtDurationLabel,
+  showThinking,
+  showNotes,
+  cardSurfaceClass,
+  extraSections,
+  onRetryTool,
+}: {
+  entries: readonly ExecutionTimelineEntry[]
+  chatSlot: ComponentSlots['chat_page']
+  isLive: boolean
+  isRunning: boolean
+  liveStatusText: string
+  elapsedLabel?: string
+  thoughtDurationLabel?: string
+  showThinking: boolean
+  showNotes: boolean
+  cardSurfaceClass: string
+  extraSections?: ReactNode
+  onRetryTool?: (toolName: string, argsPreview?: string) => void
+}) {
+  const [thoughtOpen, setThoughtOpen] = useState(true)
+  const [toolsOpen, setToolsOpen] = useState(true)
+
+  const thoughts = useMemo(
+    () => entries.filter((e): e is Extract<ExecutionTimelineEntry, { kind: 'thinking' }> => e.kind === 'thinking'),
+    [entries],
+  )
+  const tools = useMemo(
+    () => entries.flatMap((e) => (e.kind === 'tools' ? e.tools : [])),
+    [entries],
+  )
+  const notes = useMemo(
+    () => entries.filter((e): e is Extract<ExecutionTimelineEntry, { kind: 'note' }> => e.kind === 'note'),
+    [entries],
+  )
+
+  const hasThoughts = showThinking && thoughts.length > 0
+  const hasTools = chatSlot.activity_style !== 'hidden' && tools.length > 0
+  const layoutMode = chatSlot.split_cards_layout || 'side_by_side'
+  const gridClass =
+    layoutMode === 'side_by_side' && hasThoughts && hasTools
+      ? 'grid grid-cols-1 gap-2.5 md:grid-cols-2'
+      : 'flex flex-col gap-2.5'
+
+  const combinedThinking = thoughts.map((t) => t.text).join('\n\n')
+  const anyThinkingActive = thoughts.some((t) => t.active)
+  const runningToolCount = tools.filter((t) => t.status === 'running').length
+  const errorToolCount = tools.filter((t) => t.status === 'error').length
+
+  return (
+    <div className="mt-1 min-w-0 flex flex-col gap-2.5">
+      <div className={cn('min-w-0', gridClass)}>
+        {hasThoughts && (
+          <section className={cn('min-w-0 flex flex-col gap-2 transition-colors', cardSurfaceClass)}>
+            <button
+              type="button"
+              onClick={() => setThoughtOpen((v) => !v)}
+              aria-expanded={thoughtOpen}
+              className="flex min-w-0 w-full cursor-pointer items-center justify-between gap-2 text-left"
+            >
+              <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--fg)]/90">
+                <BrainIcon
+                  size={12.5}
+                  className={cn('shrink-0', anyThinkingActive && 'animate-pulse')}
+                  style={{ color: 'var(--accent)' }}
+                />
+                <span className="truncate">Thinking</span>
+                {thoughts.length > 1 && (
+                  <span className="rounded bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-normal tabular-nums text-[var(--muted)]">
+                    {thoughts.length}
+                  </span>
+                )}
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] text-[var(--muted)]">
+                {thoughtDurationLabel && <span className="tabular-nums">{thoughtDurationLabel}</span>}
+                <ChevronDown
+                  size={12}
+                  className={cn('transition-transform duration-150', thoughtOpen && 'rotate-180')}
+                />
+              </span>
+            </button>
+            {thoughtOpen && (
+              <CompactScrollArea autoHeight stickToBottom={anyThinkingActive} viewportClassName="max-h-56 pr-2">
+                {thoughts.length === 1 ? (
+                  <ChainThoughtNode
+                    entry={thoughts[0]}
+                    chatSlot={chatSlot}
+                    defaultExpanded={true}
+                    compact={chatSlot.thinking_style === 'collapsible_steps'}
+                  />
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {thoughts.map((t, idx) => (
+                      <div
+                        key={t.id}
+                        className={cn(idx > 0 && 'border-t border-[var(--border)]/60 pt-2')}
+                      >
+                        <ChainThoughtNode
+                          entry={t}
+                          chatSlot={chatSlot}
+                          defaultExpanded={Boolean(t.active || idx === thoughts.length - 1)}
+                          compact
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {thoughts.length === 0 && combinedThinking && (
+                  <div className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]">
+                    {combinedThinking}
+                  </div>
+                )}
+              </CompactScrollArea>
+            )}
+          </section>
+        )}
+
+        {hasTools && (
+          <section className={cn('min-w-0 flex flex-col gap-2 transition-colors', cardSurfaceClass)}>
+            <button
+              type="button"
+              onClick={() => setToolsOpen((v) => !v)}
+              aria-expanded={toolsOpen}
+              className="flex min-w-0 w-full cursor-pointer items-center justify-between gap-2 text-left"
+            >
+              <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--fg)]/90">
+                <Wrench size={12.5} className="shrink-0" style={{ color: 'var(--accent)' }} />
+                <span className="truncate">Tool Calls</span>
+                <span className="rounded bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-normal tabular-nums text-[var(--muted)]">
+                  {tools.length}
+                </span>
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] text-[var(--muted)]">
+                {runningToolCount > 0 ? (
+                  <span style={{ color: 'var(--accent)' }}>{runningToolCount} running</span>
+                ) : errorToolCount > 0 ? (
+                  <span className="text-[var(--destructive)]">{errorToolCount} err</span>
+                ) : (
+                  <span>done</span>
+                )}
+                <ChevronDown
+                  size={12}
+                  className={cn('transition-transform duration-150', toolsOpen && 'rotate-180')}
+                />
+              </span>
+            </button>
+            {toolsOpen && (
+              <CompactScrollArea autoHeight viewportClassName="max-h-56 pr-1">
+                <ChainToolsNode
+                  tools={tools}
+                  chatSlot={chatSlot}
+                  isLive={isLive}
+                  onRetryTool={onRetryTool}
+                />
+              </CompactScrollArea>
+            )}
+          </section>
+        )}
+      </div>
+
+      {showNotes && notes.length > 0 && (
+        <div className="flex flex-col gap-1.5">
+          {notes.map((n) => (
+            <ChainNoteNode key={n.id} entry={n} compact />
+          ))}
+        </div>
+      )}
+
+      {extraSections}
+
+      {isLive && isRunning && (
+        <div className="pt-0.5">
+          <LoadingStatusBar
+            loadingStyle={chatSlot.loading_style}
+            loaderVariant={(chatSlot.loader_variant || 'dot-matrix') as LoaderVariant}
+            label={liveStatusText}
+            elapsedLabel={elapsedLabel}
+            active={true}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
 /**
  * Unified Hierarchical Agent Execution Chain Component.
  * Combines live thinking animation, chronological reasoning blocks, tool call batches,
@@ -744,6 +953,8 @@ export function AgentExecutionChain({
   const borderStyle: ChainBorderStyle = chatSlot.chain_border_style || 'hairline'
   const bgFill: ChainBgFill = chatSlot.chain_bg_fill || 'surface_tint'
   const connectorStyle: ChainConnectorStyle = chatSlot.chain_connector_style || 'solid_rail'
+  const radiusStyle: ChainRadiusStyle = chatSlot.chain_radius_style || 'inherit'
+  const paddingStyle: ChainPaddingStyle = chatSlot.chain_padding_style || 'comfortable'
   const showNotes = chatSlot.show_intermediate_notes !== false
   const loaderVariant = (chatSlot.loader_variant || 'dot-matrix') as LoaderVariant
 
@@ -825,21 +1036,35 @@ export function AgentExecutionChain({
     )
   }
 
-  const containerClass = cn(
-    'mb-3 min-w-0 flex flex-col gap-2 transition-colors',
+  const surfaceClasses = cn(
     CHAIN_CARD_CLASS[cardStyle] || CHAIN_CARD_CLASS.subtle_surface,
+    CHAIN_RADIUS_CLASS[radiusStyle] || '',
+    cardStyle === 'transparent' ? 'p-0' : CHAIN_PADDING_CLASS[paddingStyle] || CHAIN_PADDING_CLASS.comfortable,
     CHAIN_BORDER_CLASS[borderStyle] || CHAIN_BORDER_CLASS.hairline,
     CHAIN_BG_CLASS[bgFill] || CHAIN_BG_CLASS.surface_tint,
   )
 
+  const containerClass = cn(
+    'mb-3 min-w-0 flex flex-col gap-2 transition-colors',
+    flowMode === 'split_two_cards' && open
+      ? 'border-0 bg-transparent p-0'
+      : flowMode === 'live_summary_bar'
+        ? cn(
+            'rounded-[var(--radius)] border border-[var(--border)]/75 bg-[color-mix(in_srgb,var(--surface)_52%,transparent)] px-3 py-1.5',
+            CHAIN_RADIUS_CLASS[radiusStyle] || '',
+          )
+        : surfaceClasses,
+  )
+
+  const HEADER_ICONS: Partial<Record<ExecutionFlowMode, ReactNode>> = {
+    tui_stream: <Terminal size={12.5} className="shrink-0" style={{ color: 'var(--accent)' }} />,
+    step_cards: <GitBranch size={12.5} className="shrink-0" style={{ color: 'var(--accent)' }} />,
+    split_two_cards: <Columns2 size={12.5} className="shrink-0" style={{ color: 'var(--accent)' }} />,
+    live_summary_bar: <Minus size={12.5} className="shrink-0" style={{ color: 'var(--accent)' }} />,
+  }
+
   const renderHeaderIcon = () =>
-    flowMode === 'tui_stream' ? (
-      <Terminal size={12.5} className="shrink-0" style={{ color: 'var(--accent)' }} />
-    ) : flowMode === 'step_cards' ? (
-      <GitBranch size={12.5} className="shrink-0" style={{ color: 'var(--accent)' }} />
-    ) : (
-      <Clock size={12.5} className="shrink-0 opacity-75" />
-    )
+    HEADER_ICONS[flowMode] ?? <Clock size={12.5} className="shrink-0 opacity-75" />
 
   const renderChronologicalNode = (
     entry: ExecutionTimelineEntry,
@@ -903,6 +1128,37 @@ export function AgentExecutionChain({
   }
 
   const FLOW_BODY_RENDERERS: Record<ExecutionFlowMode, () => ReactNode> = {
+    split_two_cards: () => (
+      <SplitTwoCardsBody
+        entries={visibleTimeline}
+        chatSlot={chatSlot}
+        isLive={isLive}
+        isRunning={isRunning}
+        liveStatusText={liveStatusText}
+        elapsedLabel={elapsedLabel}
+        thoughtDurationLabel={thoughtDurationLabel || elapsedLabel}
+        showThinking={showThinking}
+        showNotes={showNotes}
+        cardSurfaceClass={surfaceClasses}
+        extraSections={extraSections}
+        onRetryTool={onRetryTool}
+      />
+    ),
+
+    live_summary_bar: () => (
+      <div
+        className={cn(
+          'mt-1.5 min-w-0 flex flex-col gap-2 border-t border-[var(--border)]/60 pt-2',
+          CHAIN_CONNECTOR_WRAPPER_CLASS[connectorStyle] || CHAIN_CONNECTOR_WRAPPER_CLASS.solid_rail,
+        )}
+      >
+        {visibleTimeline.map((entry, idx) =>
+          renderChronologicalNode(entry, idx, visibleTimeline.length, true),
+        )}
+        {extraSections}
+      </div>
+    ),
+
     interleaved_chain: () => (
       <div
         className={cn(

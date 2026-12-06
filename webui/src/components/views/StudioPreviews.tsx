@@ -1,5 +1,20 @@
 import { useState, type ReactNode } from 'react'
-import { Activity, BrainIcon, ChevronDown, Clock, Layers, RotateCcw, Settings } from 'lucide-react'
+import {
+  Activity,
+  ArrowUp,
+  ArrowUpRight,
+  BrainIcon,
+  ChevronDown,
+  Clock,
+  CornerDownLeft,
+  FolderSearch,
+  Layers,
+  RotateCcw,
+  Search,
+  Send,
+  Settings,
+  Sparkles,
+} from 'lucide-react'
 import { formatTokenCount } from '@/lib/api'
 import { splitIntoStreamingSegments, type ZenkoVaultBadge } from '@/lib/elements'
 import { ICON_PACK_META_MAP } from '@/lib/icon-packs'
@@ -51,6 +66,7 @@ import {
 } from '@/components/vengeanceui/line-hover-link'
 import { LiquidButton } from '@/components/vengeanceui/liquid-button'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
+import { ChatHeader } from '@/components/chat/ChatHeader'
 import { ZModeControl } from '@/components/chat/ZModeControl'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { PromptComposer } from '@/components/chat/PromptComposer'
@@ -334,9 +350,9 @@ const PREVIEW_EXECUTION_TIMELINE: ExecutionTimelineEntry[] = [
 ]
 
 function ExecutionChainPreview({ ui }: { ui: UiCustomization }) {
-  const [open, setOpen] = useState(true)
-  const [simLive, setSimLive] = useState(false)
   const chatSlot = ui.components.chat_page
+  const [open, setOpen] = useState<boolean>(true)
+  const [simLive, setSimLive] = useState(false)
   const mode = chatSlot.execution_flow_mode || 'interleaved_chain'
   const card = chatSlot.chain_card_style || 'subtle_surface'
   const border = chatSlot.chain_border_style || 'hairline'
@@ -344,27 +360,41 @@ function ExecutionChainPreview({ ui }: { ui: UiCustomization }) {
   const connector = chatSlot.chain_connector_style || 'solid_rail'
 
   return (
-    <div className="flex w-full max-w-[640px] flex-col gap-3">
+    <div className="flex w-full max-w-[660px] flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
         <span className="truncate">
           {mode} · {card} · {border} · {bg} · {connector}
         </span>
-        <button
-          type="button"
-          onClick={() => setSimLive((v) => !v)}
-          className={cn(
-            'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors',
-            simLive
-              ? 'border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
-              : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
-          )}
-        >
-          <span
-            className="h-1.5 w-1.5 rounded-full"
-            style={{ backgroundColor: simLive ? 'var(--accent)' : 'var(--muted)' }}
-          />
-          {simLive ? 'Live Streaming' : 'Completed (Click for Live)'}
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
+          >
+            {open ? 'Collapse' : 'Expand'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const nextLive = !simLive
+              setSimLive(nextLive)
+              if (nextLive && chatSlot.chain_auto_expand_live !== false) setOpen(true)
+              if (!nextLive && chatSlot.chain_collapse_on_complete !== false) setOpen(false)
+            }}
+            className={cn(
+              'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors',
+              simLive
+                ? 'border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
+            )}
+          >
+            <span
+              className="h-1.5 w-1.5 rounded-full"
+              style={{ backgroundColor: simLive ? 'var(--accent)' : 'var(--muted)' }}
+            />
+            {simLive ? 'Live Streaming' : 'Completed'}
+          </button>
+        </div>
       </div>
       <AgentExecutionChain
         timeline={PREVIEW_EXECUTION_TIMELINE}
@@ -390,6 +420,440 @@ function ExecutionChainPreview({ ui }: { ui: UiCustomization }) {
         open={open}
         onOpenChange={setOpen}
       />
+      {!simLive && (
+        <div className="rounded-[var(--radius-sm)] border border-[var(--border)]/50 bg-[var(--surface)]/40 px-3 py-2 text-[12.5px] text-[var(--fg)]/88">
+          All 19 workspace tests passed. Updated schema and verified legacy serialization.
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ChatStylePresetPreview({ ctx }: { ctx: StudioPreviewContext }) {
+  const { ui, activeModel } = ctx
+  const chatSlot = ui.components.chat_page
+  const [simLive, setSimLive] = useState(false)
+  const [chainOpen, setChainOpen] = useState(() => chatSlot.chain_collapse_on_complete === false)
+  const effectiveOpen = simLive ? true : chainOpen
+
+  const assistantBorderMap: Record<string, string> = {
+    inherit: '',
+    hairline: 'rounded-[var(--radius)] border border-[var(--border)] p-3.5',
+    accent_left: 'border-l-2 border-l-[var(--accent)] pl-3.5 py-0.5',
+    dashed: 'rounded-[var(--radius)] border border-dashed border-[var(--border-strong)] p-3.5',
+    none: '!border-0',
+  }
+  const assistantBgMap: Record<string, string> = {
+    inherit: '',
+    transparent: '!bg-transparent',
+    surface_tint: 'rounded-[var(--radius)] !bg-[color-mix(in_srgb,var(--surface)_72%,transparent)] p-3.5',
+    card_solid: 'rounded-[var(--radius)] !bg-[var(--card)] p-3.5',
+    glass: 'rounded-[var(--radius)] !bg-[color-mix(in_srgb,var(--surface)_68%,transparent)] backdrop-blur-md p-3.5',
+  }
+
+  return (
+    <div
+      data-chat-bg={chatSlot.background}
+      className={cn(
+        'zenko-chat-bg flex w-full max-w-[680px] flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]',
+        ui.layout.chat_layout === 'terminal_stream' && 'font-mono',
+      )}
+    >
+      <ChatHeader
+        session={{
+          id: 'preview',
+          title: 'Refactor WebUI Appearance Studio',
+          channel: 'webui',
+          permission_mode: 'balanced',
+          status: simLive ? 'running' : 'idle',
+          total_tokens: 18400,
+          total_cost_usd: 0.012,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        }}
+        project={{
+          id: 'p1',
+          name: 'zenko-core',
+          icon: 'folder',
+          description: '',
+          sort_order: 0,
+          created_at: '',
+          updated_at: '',
+        }}
+        hasMessages={true}
+        isTemporary={false}
+        isSubagent={false}
+        permissionMode="balanced"
+        isRunning={simLive}
+        chatSlot={chatSlot}
+      />
+
+      <div className="flex flex-col gap-4 p-4">
+        <div className="flex items-center justify-between font-mono text-[10px] text-[var(--muted)]">
+          <span>
+            preset: {chatSlot.chat_style_preset || 'custom'} · flow: {chatSlot.execution_flow_mode || 'interleaved_chain'}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !simLive
+              setSimLive(next)
+              if (!next && chatSlot.chain_collapse_on_complete !== false) setChainOpen(false)
+            }}
+            className={cn(
+              'cursor-pointer rounded-full border px-2 py-0.5 text-[10px] transition-colors',
+              simLive
+                ? 'border-[var(--accent)]/60 bg-[var(--accent)]/12 text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
+            )}
+          >
+            {simLive ? 'Live Turn' : 'Completed Turn'}
+          </button>
+        </div>
+
+        {/* User Message */}
+        <div className={cn('flex flex-col', ui.layout.chat_layout === 'uistacks_ai_column' ? 'items-start' : 'items-end')}>
+          {chatSlot.show_user_label && (
+            <span className="mb-1 text-[10.5px] font-medium text-[var(--muted)]">You</span>
+          )}
+          {renderUserBubblePreview(chatSlot.user_bubble, 'Audit WebUI customization and verify tests', 'text-[12.5px]')}
+        </div>
+
+        {/* Assistant Message + Agent Execution Chain */}
+        <div
+          className={cn(
+            'min-w-0 flex flex-col',
+            ui.layout.chat_layout === 'bubble_split' && 'rounded-xl border border-[var(--border)] bg-[var(--surface)]/80 p-3.5',
+            ui.layout.chat_layout === 'uistacks_ai_column' && 'rounded-xl border border-[var(--border)]/80 bg-[var(--surface)]/65 p-3.5',
+            assistantBorderMap[chatSlot.assistant_surface_border || 'inherit'],
+            assistantBgMap[chatSlot.assistant_surface_bg || 'inherit'],
+          )}
+        >
+          <div className="mb-2 flex items-center gap-2 text-[11.5px]">
+            {chatSlot.show_avatars && ui.motion.orb_style !== 'hidden' && (
+              <AgentAvatar
+                variant={ui.motion.orb_style}
+                frame={chatSlot.agent_avatar_frame || 'squircle'}
+                icons={ui.icons}
+                size={20}
+              />
+            )}
+            <span className="font-medium text-[var(--fg)]">Zenko</span>
+            {chatSlot.model_badge_style !== 'hidden' && (
+              <span className={MODEL_BADGE_CLASS[chatSlot.model_badge_style || 'bordered_chip'] || MODEL_BADGE_CLASS.bordered_chip}>
+                {activeModel.split('/').pop()}
+              </span>
+            )}
+          </div>
+
+          <AgentExecutionChain
+            timeline={PREVIEW_EXECUTION_TIMELINE}
+            isLive={simLive}
+            isRunning={simLive}
+            liveStatusText="Running cargo test --workspace..."
+            elapsedLabel="3s"
+            summaryText="Completed 6 steps"
+            thoughtDurationLabel="3s"
+            thoughtDurationSeconds={3}
+            aggregatedThinking={PREVIEW_EXECUTION_TIMELINE.filter((e) => e.kind === 'thinking').map((e) => e.text).join('\n')}
+            aggregatedTools={[PREVIEW_READ_TOOL, PREVIEW_SHELL_TOOL, PREVIEW_DIFF_TOOL]}
+            chatSlot={chatSlot}
+            showThinking={ui.widgets.show_thinking}
+            open={effectiveOpen}
+            onOpenChange={setChainOpen}
+          />
+
+          <p className="text-[12.5px] leading-relaxed text-[var(--fg)]/90">
+            Upgraded the Chat Page and Appearance Studio with live visual previews, full structural controls, and strict global theme inheritance.
+          </p>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function WelcomeScreenPreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const layout = chatSlot.welcome_layout || 'centered_composer'
+  const starterStyle = chatSlot.welcome_starter_style || 'minimal_chips'
+  const showGlow = Boolean(chatSlot.welcome_show_glow)
+  const items = [
+    { id: 'map', title: 'Map Workspace', icon: FolderSearch },
+    { id: 'mem', title: 'Memory & Skills', icon: BrainIcon },
+    { id: 'todo', title: 'Scan TODOs', icon: Search },
+  ]
+  return (
+    <div
+      data-chat-bg={chatSlot.background}
+      className="zenko-chat-bg flex w-full max-w-[640px] flex-col items-center rounded-xl border border-[var(--border)] bg-[var(--bg)] px-6 py-7 text-center"
+    >
+      {layout !== 'minimal_blank' && (
+        <div className="relative mb-3 flex items-center justify-center">
+          {showGlow && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute h-20 w-20 rounded-full blur-2xl"
+              style={{ background: 'radial-gradient(circle, color-mix(in srgb, var(--accent) 28%, transparent), transparent 72%)' }}
+            />
+          )}
+          <AgentAvatar
+            variant={ui.motion.orb_style === 'hidden' ? 'liquid_halo' : ui.motion.orb_style}
+            frame={chatSlot.agent_avatar_frame || 'squircle'}
+            icons={ui.icons}
+            size={layout === 'compact_greeting' ? 36 : 46}
+          />
+        </div>
+      )}
+      <div
+        className={cn('font-semibold tracking-tight text-[var(--fg)]', layout === 'compact_greeting' ? 'text-[16px]' : 'text-[19px]')}
+        style={{ fontFamily: 'var(--font-display)' }}
+      >
+        {layout === 'minimal_blank' ? 'Ready — ask anything.' : 'What should Zenko work on?'}
+      </div>
+      {layout === 'centered_composer' && (
+        <div className="mt-4 flex w-full max-w-[440px] items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-left text-[12px] text-[var(--muted)] shadow-md">
+          <span>Ask Zenko anything...</span>
+          <span className="grid size-6 place-items-center rounded-lg bg-[var(--accent)] text-[var(--primary-fg)]">
+            <ArrowUp size={12} />
+          </span>
+        </div>
+      )}
+      {starterStyle === 'minimal_chips' && (
+        <div className="mt-4 flex flex-wrap justify-center gap-1.5">
+          {items.map((it) => {
+            const Ic = it.icon
+            return (
+              <span key={it.id} className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] text-[var(--fg)]/85">
+                <Ic size={11.5} className="text-[var(--muted)]" />
+                {it.title}
+              </span>
+            )
+          })}
+        </div>
+      )}
+      {starterStyle === 'hairline_cards' && (
+        <div className="mt-4 grid w-full max-w-[480px] grid-cols-3 gap-2 text-left">
+          {items.map((it) => {
+            const Ic = it.icon
+            return (
+              <div key={it.id} className="flex flex-col gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]/70 p-2.5">
+                <div className="flex items-center justify-between">
+                  <Ic size={12} className="text-[var(--accent)]" />
+                  <ArrowUpRight size={11} className="text-[var(--muted)]/50" />
+                </div>
+                <span className="text-[11.5px] font-medium text-[var(--fg)]">{it.title}</span>
+              </div>
+            )
+          })}
+        </div>
+      )}
+      {starterStyle === 'prompt_list' && (
+        <div className="mt-4 flex w-full max-w-[420px] flex-col divide-y divide-[var(--border)]/60 rounded-lg border border-[var(--border)] bg-[var(--surface)]/60 text-left">
+          {items.map((it) => (
+            <div key={it.id} className="flex items-center justify-between px-3 py-1.5 text-[11.5px] text-[var(--fg)]/85">
+              <span>{it.title}</span>
+              <ArrowUpRight size={11} className="text-[var(--muted)]" />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ChatHeaderPreview({ ui }: { ui: UiCustomization }) {
+  const [simTemp, setSimTemp] = useState(false)
+  const [simPlan, setSimPlan] = useState(true)
+  return (
+    <div className="flex w-full max-w-[660px] flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
+        <span>
+          style: {ui.components.chat_page.chat_header_style || 'auto_minimal'} · border:{' '}
+          {ui.components.chat_page.chat_header_border || 'hairline'} · bg:{' '}
+          {ui.components.chat_page.chat_header_bg || 'surface_blur'}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSimTemp((v) => !v)}
+            className={cn(
+              'cursor-pointer rounded-full border px-2 py-0.5 text-[10px]',
+              simTemp ? 'border-[var(--accent)] text-[var(--accent)]' : 'border-[var(--border)] text-[var(--muted)]',
+            )}
+          >
+            Temp chip
+          </button>
+          <button
+            type="button"
+            onClick={() => setSimPlan((v) => !v)}
+            className={cn(
+              'cursor-pointer rounded-full border px-2 py-0.5 text-[10px]',
+              simPlan ? 'border-[var(--accent)] text-[var(--accent)]' : 'border-[var(--border)] text-[var(--muted)]',
+            )}
+          >
+            Plan chip
+          </button>
+        </div>
+      </div>
+      <div className="min-h-[120px] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
+        <ChatHeader
+          session={{
+            id: 'preview-hdr',
+            title: 'Build Appearance Studio Previews',
+            channel: 'webui',
+            pinned: true,
+            permission_mode: simPlan ? 'plan' : 'balanced',
+            status: 'idle',
+            total_tokens: 9200,
+            total_cost_usd: 0.005,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          }}
+          project={{
+            id: 'p1',
+            name: 'zenko',
+            icon: 'folder',
+            description: '',
+            sort_order: 0,
+            created_at: '',
+            updated_at: '',
+          }}
+          hasMessages={true}
+          isTemporary={simTemp}
+          isSubagent={false}
+          permissionMode={simPlan ? 'plan' : 'balanced'}
+          isRunning={false}
+          chatSlot={ui.components.chat_page}
+          onRenameSession={() => {}}
+          onTogglePin={() => {}}
+          onExportMarkdown={() => {}}
+          onOpenCustomize={() => {}}
+          onPromoteTemporary={() => setSimTemp(false)}
+          onExitTemporary={() => setSimTemp(false)}
+          onApprovePlan={() => setSimPlan(false)}
+        />
+        <div className="px-5 py-4 text-[12px] text-[var(--muted)]">
+          Conversation canvas sits cleanly below with zero stacked warning banners.
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function KnowledgeGraphPreview({ ui }: { ui: UiCustomization }) {
+  const g = ui.components.knowledge_graph || {
+    default_layout: 'force',
+    size_metric: 'degree',
+    hud_style: 'floating_minimal',
+    show_community_hulls: true,
+    show_arrows: true,
+    show_labels: true,
+  }
+  const nodes =
+    g.default_layout === 'radial'
+      ? [
+          { id: 'core', x: 210, y: 100, r: 14, label: 'zenko-core', hub: true },
+          { id: 'mem', x: 115, y: 55, r: 9, label: 'memory', hub: false },
+          { id: 'ui', x: 305, y: 55, r: 10, label: 'webui', hub: false },
+          { id: 'tools', x: 115, y: 145, r: 8, label: 'tools', hub: false },
+          { id: 'graph', x: 305, y: 145, r: 9, label: 'graph', hub: false },
+        ]
+      : g.default_layout === 'cluster'
+        ? [
+            { id: 'core', x: 120, y: 90, r: 13, label: 'zenko-core', hub: true },
+            { id: 'mem', x: 85, y: 135, r: 9, label: 'memory', hub: false },
+            { id: 'tools', x: 160, y: 135, r: 8, label: 'tools', hub: false },
+            { id: 'ui', x: 300, y: 85, r: 11, label: 'webui', hub: true },
+            { id: 'graph', x: 325, y: 135, r: 9, label: 'graph', hub: false },
+          ]
+        : [
+            { id: 'core', x: 195, y: 95, r: 13, label: 'zenko-core', hub: true },
+            { id: 'mem', x: 95, y: 70, r: 9, label: 'memory', hub: false },
+            { id: 'ui', x: 315, y: 78, r: 11, label: 'webui', hub: false },
+            { id: 'tools', x: 145, y: 150, r: 8, label: 'tools', hub: false },
+            { id: 'graph', x: 280, y: 148, r: 9, label: 'graph', hub: false },
+          ]
+
+  const edges: Array<[number, number]> = [
+    [0, 1],
+    [0, 2],
+    [0, 3],
+    [0, 4],
+    [2, 4],
+  ]
+
+  return (
+    <div className="relative flex h-[230px] w-full max-w-[640px] flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
+      {/* HUD preview bar */}
+      <div
+        className={cn(
+          'z-10 flex items-center justify-between gap-2 px-3 py-1.5 font-mono text-[10px] text-[var(--muted)]',
+          g.hud_style === 'docked_toolbar'
+            ? 'border-b border-[var(--border)] bg-[var(--surface)]'
+            : g.hud_style === 'compact_strip'
+              ? 'mx-auto mt-2 rounded-full border border-[var(--border)] bg-[var(--surface)]/90 px-3 py-1'
+              : 'mx-3 mt-2.5 rounded-lg border border-[var(--border)]/80 bg-[color-mix(in_srgb,var(--surface)_78%,transparent)] backdrop-blur-md',
+        )}
+      >
+        <span className="text-[var(--fg)]">Knowledge Graph · {g.default_layout}</span>
+        <span>
+          size: {g.size_metric} · hud: {g.hud_style.replace(/_/g, ' ')}
+        </span>
+      </div>
+
+      <svg viewBox="0 0 420 190" className="h-full w-full flex-1">
+        <defs>
+          <marker id="kg-arrow" viewBox="0 0 10 10" refX="14" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted)" opacity="0.65" />
+          </marker>
+        </defs>
+        {g.show_community_hulls && (
+          <>
+            <ellipse cx="140" cy="110" rx="85" ry="62" fill="var(--accent)" fillOpacity="0.06" stroke="var(--accent)" strokeOpacity="0.28" strokeDasharray="4 3" />
+            <ellipse cx="305" cy="110" rx="72" ry="58" fill="var(--fg)" fillOpacity="0.035" stroke="var(--border-strong)" strokeDasharray="4 3" />
+          </>
+        )}
+        {edges.map(([a, b], idx) => (
+          <line
+            key={idx}
+            x1={nodes[a].x}
+            y1={nodes[a].y}
+            x2={nodes[b].x}
+            y2={nodes[b].y}
+            stroke="var(--border-strong)"
+            strokeWidth="1.2"
+            markerEnd={g.show_arrows ? 'url(#kg-arrow)' : undefined}
+          />
+        ))}
+        {nodes.map((n) => {
+          const r = g.size_metric === 'uniform' ? 8 : g.size_metric === 'pagerank' ? (n.hub ? 15 : 8) : n.r
+          return (
+            <g key={n.id}>
+              <circle
+                cx={n.x}
+                cy={n.y}
+                r={r}
+                fill={n.hub ? 'var(--accent)' : 'var(--card)'}
+                stroke={n.hub ? 'var(--accent)' : 'var(--border-strong)'}
+                strokeWidth="1.5"
+              />
+              {g.show_labels && (
+                <text
+                  x={n.x}
+                  y={n.y + r + 12}
+                  textAnchor="middle"
+                  fill="var(--fg)"
+                  opacity="0.82"
+                  fontSize="9.5"
+                  fontFamily="var(--font-mono)"
+                >
+                  {n.label}
+                </text>
+              )}
+            </g>
+          )
+        })}
+      </svg>
     </div>
   )
 }
@@ -687,13 +1151,12 @@ function ComposerAnimationPreview({ ctx }: { ctx: StudioPreviewContext }) {
   const [simWorking, setSimWorking] = useState(true)
   const anim = ui.components.composer.border_animation || 'border_beam_md'
   const trigger = ui.components.composer.animation_trigger || 'while_working'
-  const colorVar = ui.components.composer.beam_color_variant || 'theme_accent'
 
   return (
     <div className="flex w-full max-w-[660px] flex-col gap-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
         <span>
-          {anim} · {trigger} · {colorVar}
+          {anim} · {trigger} · global theme accent
         </span>
         <button
           type="button"
@@ -764,8 +1227,7 @@ function ZModeButtonPreview({ ctx }: { ctx: StudioPreviewContext }) {
             Interactive ZMode Button Preview
           </span>
           <span className="font-mono text-[10.5px] text-[var(--muted)]">
-            {styleLabel} · {shapeLabel} · {chromeLabel}
-            {c.concise_button_accent ? ` · ${c.concise_button_accent}` : ' · theme accent'}
+            {styleLabel} · {shapeLabel} · {chromeLabel} · global theme accent
           </span>
         </div>
         {c.show_concise_toggle === false ? (
@@ -1574,6 +2036,119 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
   const tabsVariant = ui.surface.tabs_variant || 'pill'
 
   const MAP: Record<string, () => ReactNode> = {
+    chat_style_presets: () => <ChatStylePresetPreview ctx={ctx} />,
+    welcome_screen: () => <WelcomeScreenPreview ui={ui} />,
+    chat_header: () => <ChatHeaderPreview ui={ui} />,
+    assistant_surface: () => <ChatStylePresetPreview ctx={ctx} />,
+    knowledge_graph: () => <KnowledgeGraphPreview ui={ui} />,
+    send_button_focus: () => {
+      const shape = ui.components.composer.send_button_shape || 'rounded_square'
+      const iconKey = ui.components.composer.send_button_icon || 'arrow_up'
+      const Icon =
+        iconKey === 'send'
+          ? Send
+          : iconKey === 'sparkles'
+            ? Sparkles
+            : iconKey === 'corner_up'
+              ? CornerDownLeft
+              : ArrowUp
+      const shapeCls =
+        shape === 'circle'
+          ? 'h-10 w-10 rounded-full'
+          : shape === 'pill_label'
+            ? 'h-10 rounded-full px-4 gap-1.5 text-[13px] font-medium'
+            : shape === 'chatcn_send'
+              ? 'h-10 rounded-[10px] px-3.5 gap-1.5 text-[12.5px] font-medium'
+              : 'h-10 w-10 rounded-[11px]'
+      return (
+        <div className="flex flex-col items-center gap-4">
+          <div className="flex items-center gap-4">
+            <button type="button" className={cn('z-btn z-btn-primary inline-flex items-center justify-center', shapeCls)}>
+              <Icon size={16} />
+              {(shape === 'pill_label' || shape === 'chatcn_send') && <span>Send</span>}
+            </button>
+            <button type="button" className={cn('z-btn z-btn-danger inline-flex items-center justify-center', shapeCls)}>
+              <ZenkoIcon slot="stop" icons={ui.icons} size={14} />
+              {(shape === 'pill_label' || shape === 'chatcn_send') && <span>Stop</span>}
+            </button>
+          </div>
+          <span className="font-mono text-[11px] text-[var(--muted)]">
+            shape: {shape} · glyph: {iconKey} · inherits global accent
+          </span>
+        </div>
+      )
+    },
+    context_meter_focus: () => (
+      <div className="w-full max-w-[660px]">
+        <PromptComposer
+          compactWrapper
+          value={ctx.previewPrompt}
+          onChange={ctx.setPreviewPrompt}
+          onSend={() => {}}
+          onStop={() => {}}
+          isRunning={false}
+          themeMode={activeMode}
+          activeProvider={ctx.activeProvider}
+          activeModel={activeModel}
+          providers={ctx.providers}
+          zmodes={ctx.zmodes}
+          zmode="balanced"
+          onSelectZMode={() => {}}
+          thinkingLevels={FALLBACK_THINKING_LEVELS}
+          thinkingEffort="medium"
+          onSelectThinkingEffort={() => {}}
+          configuredProviders={ctx.configuredProviders}
+          models={ctx.models}
+          onSelectProviderModel={() => {}}
+          permissionMode="autonomous"
+          onChangePermission={() => {}}
+          streamingEnabled={true}
+          onToggleStreaming={() => {}}
+          totalTokens={42800}
+          branchEditBanner={false}
+          onCancelBranchEdit={() => {}}
+          composerStyle={ui.components.composer}
+          popoverStyle={ui.surface.popover_style || 'gooey'}
+        />
+      </div>
+    ),
+    action_pills_focus: () => (
+      <div className="w-full max-w-[660px]">
+        <PromptComposer
+          compactWrapper
+          value={ctx.previewPrompt}
+          onChange={ctx.setPreviewPrompt}
+          onSend={() => {}}
+          onStop={() => {}}
+          isRunning={false}
+          themeMode={activeMode}
+          activeProvider={ctx.activeProvider}
+          activeModel={activeModel}
+          providers={ctx.providers}
+          zmodes={ctx.zmodes}
+          zmode="balanced"
+          onSelectZMode={() => {}}
+          thinkingLevels={FALLBACK_THINKING_LEVELS}
+          thinkingEffort="medium"
+          onSelectThinkingEffort={() => {}}
+          configuredProviders={ctx.configuredProviders}
+          models={ctx.models}
+          onSelectProviderModel={() => {}}
+          permissionMode="balanced"
+          onChangePermission={() => {}}
+          streamingEnabled={true}
+          onToggleStreaming={() => {}}
+          totalTokens={12400}
+          branchEditBanner={false}
+          onCancelBranchEdit={() => {}}
+          isTemporaryChat={false}
+          onToggleTemporaryChat={() => {}}
+          composerStyle={ui.components.composer}
+          popoverStyle={ui.surface.popover_style || 'gooey'}
+        />
+      </div>
+    ),
+
     icon_families: () => <IconFamiliesPreview ui={ui} />,
 
     chat_background: () => (
@@ -1584,7 +2159,6 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         <AgentAvatar
           variant={ui.motion.orb_style === 'hidden' ? 'liquid_halo' : ui.motion.orb_style}
           frame={chatSlot.agent_avatar_frame || 'squircle'}
-          color={chatSlot.agent_avatar_color}
           icons={ui.icons}
           size={40}
         />
@@ -1624,7 +2198,6 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
                   <UserAvatar
                     variant={chatSlot.user_avatar || 'icon_user'}
                     frame={chatSlot.user_avatar_frame || 'circle'}
-                    color={chatSlot.user_avatar_color}
                     icons={ui.icons}
                     size={26}
                   />
@@ -1638,7 +2211,6 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
                 <AgentAvatar
                   variant={ui.motion.orb_style}
                   frame={chatSlot.agent_avatar_frame || 'squircle'}
-                  color={chatSlot.agent_avatar_color}
                   icons={ui.icons}
                   size={26}
                 />
@@ -1697,7 +2269,6 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
               <UserAvatar
                 variant={chatSlot.user_avatar || 'icon_user'}
                 frame={chatSlot.user_avatar_frame || 'circle'}
-                color={chatSlot.user_avatar_color}
                 icons={ui.icons}
                 size={28}
               />
@@ -1715,7 +2286,6 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
             <AgentAvatar
               variant={ui.motion.orb_style === 'hidden' ? 'liquid_halo' : ui.motion.orb_style}
               frame={chatSlot.agent_avatar_frame || 'squircle'}
-              color={chatSlot.agent_avatar_color}
               icons={ui.icons}
               size={52}
             />
@@ -1723,7 +2293,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
               <div className="text-[14px] font-semibold text-[var(--fg)]">Zenko Fox Avatar</div>
               <div className="mt-0.5 font-mono text-[11px] text-[var(--muted)]">
                 {ui.motion.orb_style} · frame:{chatSlot.agent_avatar_frame === 'bare' ? 'hidden' : chatSlot.agent_avatar_frame || 'squircle'}
-                {chatSlot.agent_avatar_color ? ` · ${chatSlot.agent_avatar_color}` : ' · theme'}
+                {" · theme"}
               </div>
             </div>
           </div>
@@ -1732,13 +2302,11 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
               <div className="text-[13px] font-semibold text-[var(--fg)]">User Profile</div>
               <div className="font-mono text-[10.5px] text-[var(--muted)]">
                 {chatSlot.user_avatar || 'icon_user'} · {chatSlot.user_avatar_frame === 'bare' ? 'hidden' : chatSlot.user_avatar_frame || 'circle'}
-                {chatSlot.user_avatar_color ? ` · ${chatSlot.user_avatar_color}` : ''}
               </div>
             </div>
             <UserAvatar
               variant={chatSlot.user_avatar === 'hidden' ? 'icon_user' : chatSlot.user_avatar || 'icon_user'}
               frame={chatSlot.user_avatar_frame || 'circle'}
-              color={chatSlot.user_avatar_color}
               icons={ui.icons}
               size={40}
             />
@@ -1757,7 +2325,6 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
               <UserAvatar
                 variant={chatSlot.user_avatar || 'icon_user'}
                 frame={chatSlot.user_avatar_frame || 'circle'}
-                color={chatSlot.user_avatar_color}
                 icons={ui.icons}
                 size={28}
                 className="mt-0.5"
@@ -1769,7 +2336,6 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
               <AgentAvatar
                 variant={ui.motion.orb_style}
                 frame={chatSlot.agent_avatar_frame || 'squircle'}
-                color={chatSlot.agent_avatar_color}
                 icons={ui.icons}
                 size={28}
                 className="mt-0.5"
@@ -2065,7 +2631,6 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
             <AgentAvatar
               variant={ui.motion.orb_style === 'hidden' ? 'zenko_fox' : ui.motion.orb_style}
               frame={chatSlot.agent_avatar_frame || 'squircle'}
-              color={chatSlot.agent_avatar_color}
               icons={ui.icons}
               size={28}
             />
@@ -2546,7 +3111,6 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
             <AgentAvatar
               variant={ui.motion.orb_style === 'hidden' ? 'liquid_halo' : ui.motion.orb_style}
               frame={chatSlot.agent_avatar_frame || 'squircle'}
-              color={chatSlot.agent_avatar_color}
               icons={ui.icons}
               size={30}
               status="running"

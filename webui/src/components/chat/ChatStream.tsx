@@ -1,7 +1,8 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
+  ArrowDown,
   ArrowUpRight,
   BrainIcon,
   Check,
@@ -135,6 +136,69 @@ export const USER_BUBBLE_CLASS: Record<ComponentSlots['chat_page']['user_bubble'
     'rounded-[15px] border border-transparent bg-[var(--card)] px-4 py-2.5 text-[var(--fg)]',
   borderless_minimal: 'border-0 bg-transparent px-1 py-1 text-[var(--fg)]',
   pill: 'rounded-3xl border border-[var(--border)] bg-[var(--card)] px-5 py-2.5 text-[var(--fg)]',
+}
+
+const USER_BUBBLE_BORDER_OVERRIDE: Record<
+  NonNullable<ComponentSlots['chat_page']['user_bubble_border']>,
+  string
+> = {
+  inherit: '',
+  hairline: '!border !border-[var(--border)]',
+  crisp: '!border !border-[var(--border-strong)]',
+  accent_left: '!border !border-[var(--border)]/65 !border-l-2 !border-l-[var(--accent)]',
+  none: '!border-transparent',
+}
+
+const USER_BUBBLE_BG_OVERRIDE: Record<
+  NonNullable<ComponentSlots['chat_page']['user_bubble_bg']>,
+  string
+> = {
+  inherit: '',
+  card: '!bg-[var(--card)] !text-[var(--fg)]',
+  surface: '!bg-[var(--surface)] !text-[var(--fg)]',
+  accent_tint: '!bg-[color-mix(in_srgb,var(--accent)_11%,var(--surface))] !text-[var(--fg)]',
+  transparent: '!bg-transparent !text-[var(--fg)]',
+}
+
+const ASSISTANT_SURFACE_BORDER_OVERRIDE: Record<
+  NonNullable<ComponentSlots['chat_page']['assistant_surface_border']>,
+  string
+> = {
+  inherit: '',
+  hairline: 'rounded-[var(--radius)] border border-[var(--border)] p-4',
+  accent_left: 'border-l-2 border-l-[var(--accent)] pl-4 py-1',
+  dashed: 'rounded-[var(--radius)] border border-dashed border-[var(--border-strong)] p-4',
+  none: '!border-0',
+}
+
+const ASSISTANT_SURFACE_BG_OVERRIDE: Record<
+  NonNullable<ComponentSlots['chat_page']['assistant_surface_bg']>,
+  string
+> = {
+  inherit: '',
+  transparent: '!bg-transparent',
+  surface_tint: 'rounded-[var(--radius)] !bg-[color-mix(in_srgb,var(--surface)_72%,transparent)] p-4',
+  card_solid: 'rounded-[var(--radius)] !bg-[var(--card)] p-4',
+  glass: 'rounded-[var(--radius)] !bg-[color-mix(in_srgb,var(--surface)_68%,transparent)] backdrop-blur-md p-4',
+}
+
+const ASSISTANT_SURFACE_RADIUS_OVERRIDE: Record<
+  NonNullable<ComponentSlots['chat_page']['assistant_surface_radius']>,
+  string
+> = {
+  inherit: '',
+  sharp: '!rounded-[2px]',
+  rounded: '!rounded-[12px]',
+  soft: '!rounded-[18px]',
+}
+
+const TURN_SPACING_CLASS: Record<
+  NonNullable<ComponentSlots['chat_page']['turn_spacing']>,
+  string
+> = {
+  compact: 'gap-4',
+  balanced: 'gap-7',
+  airy: 'gap-10',
 }
 
 export const MODEL_BADGE_CLASS: Record<
@@ -804,7 +868,13 @@ const AssistantTurnView = memo(function AssistantTurnView({
         : undefined,
     [onRegenerate, promptForRegen, parentForRegen],
   )
-  const [stepsOpen, setStepsOpen] = useState(() => Boolean(ui.components.chat_page.chain_default_open))
+  const shouldStartOpen =
+    Boolean(ui.components.chat_page.chain_default_open) ||
+    ui.components.chat_page.chain_collapse_on_complete === false
+  const [stepsOpen, setStepsOpen] = useState(shouldStartOpen)
+  useEffect(() => {
+    setStepsOpen(shouldStartOpen)
+  }, [shouldStartOpen])
   const hasThinking = Boolean(ui.widgets.show_thinking && group.thinking)
   const hasInlinePlan = Boolean(group.plan) || fallbackTasks.length > 0
   const hasNotesInTimeline =
@@ -992,7 +1062,6 @@ const AssistantTurnView = memo(function AssistantTurnView({
           <AgentAvatar
             variant={ui.motion.orb_style}
             frame={chatSlot.agent_avatar_frame || 'squircle'}
-            color={chatSlot.agent_avatar_color}
             icons={ui.icons}
             size={28}
           />
@@ -1001,13 +1070,16 @@ const AssistantTurnView = memo(function AssistantTurnView({
 
       <div
         className={cn(
-          'min-w-0 w-full flex-1',
+          'min-w-0 w-full flex-1 transition-colors',
           ui.layout.chat_layout === 'bubble_split' &&
             'rounded-2xl border border-[var(--border)] bg-[var(--surface)]/80 p-4',
           ui.layout.chat_layout === 'uistacks_ai_column' &&
             'rounded-[16px] border border-[var(--border)]/80 bg-[var(--surface)]/60 p-4',
           ui.layout.chat_layout === 'chatcn_conversation' &&
             'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/80 p-4',
+          ASSISTANT_SURFACE_BORDER_OVERRIDE[chatSlot.assistant_surface_border || 'inherit'],
+          ASSISTANT_SURFACE_BG_OVERRIDE[chatSlot.assistant_surface_bg || 'inherit'],
+          ASSISTANT_SURFACE_RADIUS_OVERRIDE[chatSlot.assistant_surface_radius || 'inherit'],
         )}
       >
         {/* Meta row: Zenko + customizable model badge + optional inline skills/vault badges + quiet time */}
@@ -1776,14 +1848,26 @@ function LiveAssistantTurn({
           <AgentAvatar
             variant={ui.motion.orb_style}
             frame={chatSlot.agent_avatar_frame || 'squircle'}
-            color={chatSlot.agent_avatar_color}
             icons={ui.icons}
             size={28}
             status="running"
           />
         </div>
       )}
-      <div className="min-w-0 w-full flex-1">
+      <div
+        className={cn(
+          'min-w-0 w-full flex-1 transition-colors',
+          ui.layout.chat_layout === 'bubble_split' &&
+            'rounded-2xl border border-[var(--border)] bg-[var(--surface)]/80 p-4',
+          ui.layout.chat_layout === 'uistacks_ai_column' &&
+            'rounded-[16px] border border-[var(--border)]/80 bg-[var(--surface)]/60 p-4',
+          ui.layout.chat_layout === 'chatcn_conversation' &&
+            'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/80 p-4',
+          ASSISTANT_SURFACE_BORDER_OVERRIDE[chatSlot.assistant_surface_border || 'inherit'],
+          ASSISTANT_SURFACE_BG_OVERRIDE[chatSlot.assistant_surface_bg || 'inherit'],
+          ASSISTANT_SURFACE_RADIUS_OVERRIDE[chatSlot.assistant_surface_radius || 'inherit'],
+        )}
+      >
         {/* Single Unified Zenko Header */}
         <div className="mb-2 flex flex-wrap items-center gap-2 text-[12.5px]">
           <span className="font-medium text-[var(--fg)]/85">Zenko</span>
@@ -2020,6 +2104,7 @@ export function ChatStream({
   onSwitchBranch,
   onResolveApproval,
   onResolveClarification,
+  centeredComposer,
 }: {
   sessionId?: string | null
   events: SessionEvent[]
@@ -2059,12 +2144,66 @@ export function ChatStream({
   onSwitchBranch: (eventId: string) => void
   onResolveApproval: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
   onResolveClarification?: (id: string, resolution: AskUserResolution) => void | Promise<void>
+  centeredComposer?: ReactNode
 }) {
   const bottomRef = useRef<HTMLDivElement>(null)
   const streamContainerRef = useRef<HTMLDivElement>(null)
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false)
   const blocks = useMemo(() => groupEvents(events), [events])
   const chatSlot = ui.components.chat_page
   const scrollerStyle = chatSlot.scroller_style || 'beui_rail'
+  const welcomeLayout = chatSlot.welcome_layout || 'centered_composer'
+  const welcomeStarterStyle = chatSlot.welcome_starter_style || 'minimal_chips'
+  const welcomeShowGlow = Boolean(chatSlot.welcome_show_glow)
+  const turnSpacingClass = TURN_SPACING_CLASS[chatSlot.turn_spacing || 'balanced'] || TURN_SPACING_CLASS.balanced
+  const showUserLabel = Boolean(chatSlot.show_user_label)
+
+  // Observe bottom sentinel for floating Jump-to-Latest pill when scrolled up
+  useEffect(() => {
+    const sentinel = bottomRef.current
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return
+    const obs = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0]
+        setShowJumpToLatest(Boolean(entry && !entry.isIntersecting && blocks.length > 0))
+      },
+      { threshold: 0.1 },
+    )
+    obs.observe(sentinel)
+    return () => obs.disconnect()
+  }, [blocks.length])
+
+  // Keyboard ergonomics: Alt+ArrowUp/Down jump between user turns, Cmd/Ctrl+Shift+C copies latest reply
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        const root = streamContainerRef.current
+        if (!root) return
+        const nodes = Array.from(root.querySelectorAll<HTMLElement>('[data-slot="message"][data-from="user"]'))
+        if (nodes.length === 0) return
+        e.preventDefault()
+        const midY = window.innerHeight * 0.4
+        let target: HTMLElement | undefined
+        if (e.key === 'ArrowUp') {
+          target = [...nodes].reverse().find((el) => el.getBoundingClientRect().top < midY - 24) || nodes[0]
+        } else {
+          target = nodes.find((el) => el.getBoundingClientRect().top > midY + 24) || nodes[nodes.length - 1]
+        }
+        target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'c') {
+        const lastAssistant = [...blocks].reverse().find((b) => b.kind === 'assistant')
+        if (lastAssistant && lastAssistant.kind === 'assistant') {
+          const text = lastAssistant.group.finalText || lastAssistant.group.text
+          if (text) {
+            e.preventDefault()
+            navigator.clipboard?.writeText(text).catch(() => {})
+          }
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [blocks])
 
   // Unified single-turn merge: if the session is actively running and earlier iterations
   // of THIS turn were already persisted into SQLite, merge that trailing assistant block
@@ -2092,15 +2231,103 @@ export function ChatStream({
   }, [scrollerStyle, events.length, liveText, liveThinking, liveTools.length, pendingApprovals.length])
 
   const widthClass = CHAT_WIDTH_CLASS[chatSlot.content_width] || CHAT_WIDTH_CLASS.balanced
-  const userBubbleClass = USER_BUBBLE_CLASS[chatSlot.user_bubble] || USER_BUBBLE_CLASS.soft_card
+  const userBubbleClass = cn(
+    USER_BUBBLE_CLASS[chatSlot.user_bubble] || USER_BUBBLE_CLASS.soft_card,
+    USER_BUBBLE_BORDER_OVERRIDE[chatSlot.user_bubble_border || 'inherit'],
+    USER_BUBBLE_BG_OVERRIDE[chatSlot.user_bubble_bg || 'inherit'],
+  )
+
+  const renderWelcomeStarters = () => {
+    if (welcomeStarterStyle === 'hidden') return null
+    if (welcomeStarterStyle === 'minimal_chips') {
+      return (
+        <div className="flex w-full flex-wrap items-center justify-center gap-2">
+          {WELCOME_STARTERS.map((starter) => {
+            const IconComp = starter.icon
+            return (
+              <button
+                key={starter.id}
+                type="button"
+                onClick={() => onQuickPrompt(starter.prompt)}
+                className="group inline-flex cursor-pointer items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)]/75 px-3.5 py-1.5 text-[12.5px] text-[var(--fg)]/88 transition-all hover:border-[var(--accent)]/60 hover:bg-[var(--card)]"
+              >
+                <IconComp size={13} className="text-[var(--muted)] transition-colors group-hover:text-[var(--accent)]" />
+                <span>{starter.title}</span>
+              </button>
+            )
+          })}
+        </div>
+      )
+    }
+    if (welcomeStarterStyle === 'prompt_list') {
+      return (
+        <div className="flex w-full max-w-lg flex-col divide-y divide-[var(--border)]/60 rounded-[var(--radius)] border border-[var(--border)]/75 bg-[var(--surface)]/55 text-left">
+          {WELCOME_STARTERS.map((starter) => {
+            const IconComp = starter.icon
+            return (
+              <button
+                key={starter.id}
+                type="button"
+                onClick={() => onQuickPrompt(starter.prompt)}
+                className="group flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--card)]/75"
+              >
+                <span className="inline-flex min-w-0 items-center gap-2.5">
+                  <IconComp size={13.5} className="shrink-0 text-[var(--muted)] group-hover:text-[var(--accent)]" />
+                  <span className="truncate text-[13px] font-medium text-[var(--fg)]/90">
+                    {starter.prompt}
+                  </span>
+                </span>
+                <ArrowUpRight size={13} className="shrink-0 text-[var(--muted)]/50 group-hover:text-[var(--accent)]" />
+              </button>
+            )
+          })}
+        </div>
+      )
+    }
+    return (
+      <div className="grid w-full grid-cols-1 gap-2.5 text-left sm:grid-cols-3">
+        {WELCOME_STARTERS.map((starter) => {
+          const IconComp = starter.icon
+          return (
+            <button
+              key={starter.id}
+              type="button"
+              onClick={() => onQuickPrompt(starter.prompt)}
+              className="group flex cursor-pointer flex-col gap-2 rounded-xl border border-[var(--border)]/80 bg-[var(--surface)]/55 px-4 py-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--accent)]/65 hover:bg-[var(--card)]/85"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--card)] text-[var(--muted)] transition-colors group-hover:text-[var(--accent)]">
+                  <IconComp size={14} />
+                </span>
+                <ArrowUpRight
+                  size={13}
+                  className="text-[var(--muted)]/40 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--accent)]"
+                />
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <span className="text-[13px] font-medium text-[var(--fg)]">
+                  {starter.title}
+                </span>
+                <span className="text-[11.5px] leading-snug text-[var(--muted)]">
+                  {starter.subtitle}
+                </span>
+              </div>
+            </button>
+          )
+        })}
+      </div>
+    )
+  }
 
   const streamContent = (
     <div
       ref={streamContainerRef}
       className={cn(
-        'mx-auto flex w-full flex-col gap-7',
+        'mx-auto flex w-full flex-col',
+        turnSpacingClass,
         widthClass,
         ui.layout.chat_layout === 'terminal_stream' && 'font-mono',
+        blocks.length === 0 && !isRunning && welcomeLayout === 'centered_composer' && 'min-h-full justify-center',
       )}
     >
       {blocks.length === 0 && !isRunning && (
@@ -2108,42 +2335,69 @@ export function ChatStream({
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.28, ease: EASE_OUT }}
-          className="mx-auto flex w-full max-w-[660px] flex-col items-center py-20 text-center"
+          className={cn(
+            'mx-auto flex w-full flex-col items-center text-center',
+            welcomeLayout === 'centered_composer'
+              ? 'max-w-[740px] py-10'
+              : welcomeLayout === 'compact_greeting'
+                ? 'max-w-[660px] py-12'
+                : welcomeLayout === 'minimal_blank'
+                  ? 'max-w-[540px] py-20'
+                  : 'max-w-[660px] py-20',
+          )}
         >
-          <div className="relative mb-6 flex items-center justify-center">
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute h-28 w-28 rounded-full blur-2xl"
-              style={{
-                background: 'radial-gradient(circle, color-mix(in srgb, var(--accent) 26%, transparent) 0%, transparent 72%)',
-              }}
-            />
-            <AgentAvatar
-              variant={ui.motion.orb_style === 'hidden' ? 'liquid_halo' : ui.motion.orb_style}
-              frame={chatSlot.agent_avatar_frame || 'squircle'}
-              color={chatSlot.agent_avatar_color}
-              icons={ui.icons}
-              size={64}
-              className={cn(
-                'relative',
-                (chatSlot.agent_avatar_frame || 'squircle') !== 'bare' &&
-                  'shadow-[0_10px_30px_rgba(0,0,0,0.32)]',
+          {welcomeLayout !== 'minimal_blank' && (
+            <div className={cn('relative flex items-center justify-center', welcomeLayout === 'compact_greeting' ? 'mb-3.5' : 'mb-5')}>
+              {welcomeShowGlow && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute h-28 w-28 rounded-full blur-2xl"
+                  style={{
+                    background: 'radial-gradient(circle, color-mix(in srgb, var(--accent) 26%, transparent) 0%, transparent 72%)',
+                  }}
+                />
               )}
-            />
-          </div>
+              <AgentAvatar
+                variant={ui.motion.orb_style === 'hidden' ? 'liquid_halo' : ui.motion.orb_style}
+                frame={chatSlot.agent_avatar_frame || 'squircle'}
+                icons={ui.icons}
+                size={welcomeLayout === 'compact_greeting' ? 44 : 56}
+                className={cn(
+                  'relative',
+                  (chatSlot.agent_avatar_frame || 'squircle') !== 'bare' &&
+                    'shadow-[0_10px_28px_rgba(0,0,0,0.28)]',
+                )}
+              />
+            </div>
+          )}
 
-          <h1
-            className="mb-2.5 text-[26px] font-semibold tracking-[-0.035em] text-[var(--fg)] sm:text-[28px]"
-            style={{ fontFamily: 'var(--font-display)' }}
-          >
-            What should Zenko work on?
-          </h1>
-          <p className="mb-8 max-w-xl text-[13.5px] text-[var(--muted)]">
-            Autonomous local-first engineering — always on, always yours.
-          </p>
+          {welcomeLayout !== 'minimal_blank' ? (
+            <>
+              <h1
+                className={cn(
+                  'font-semibold tracking-[-0.035em] text-[var(--fg)]',
+                  welcomeLayout === 'compact_greeting'
+                    ? 'mb-1.5 text-[21px] sm:text-[23px]'
+                    : 'mb-2 text-[25px] sm:text-[28px]',
+                )}
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                What should Zenko work on?
+              </h1>
+              {welcomeLayout !== 'compact_greeting' && (
+                <p className="mb-6 max-w-xl text-[13.5px] text-[var(--muted)]">
+                  Autonomous local-first engineering — always on, always yours.
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="mb-6 font-mono text-[12px] text-[var(--muted)]/80">
+              Ready — ask anything or run a task.
+            </p>
+          )}
 
           {!setupCompleted && (
-            <div className="mb-7 w-full max-w-md text-left">
+            <div className="mb-6 w-full max-w-md text-left">
               {ui.surface.alert_style === 'easeui_alert' ? (
                 <EaseAlert variant="warning">
                   <div className="flex flex-1 flex-col gap-2">
@@ -2193,37 +2447,11 @@ export function ChatStream({
             </div>
           )}
 
-          <div className="grid w-full grid-cols-1 gap-2.5 text-left sm:grid-cols-3">
-            {WELCOME_STARTERS.map((starter) => {
-              const IconComp = starter.icon
-              return (
-                <button
-                  key={starter.id}
-                  type="button"
-                  onClick={() => onQuickPrompt(starter.prompt)}
-                  className="group flex cursor-pointer flex-col gap-2 rounded-xl border-t border-[var(--border)]/90 bg-[var(--surface)]/55 px-4 py-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--accent)]/65 hover:bg-[var(--card)]/85"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--card)] text-[var(--muted)] transition-colors group-hover:text-[var(--accent)]">
-                      <IconComp size={14} />
-                    </span>
-                    <ArrowUpRight
-                      size={13}
-                      className="text-[var(--muted)]/40 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--accent)]"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-0.5">
-                    <span className="text-[13px] font-medium text-[var(--fg)]">
-                      {starter.title}
-                    </span>
-                    <span className="text-[11.5px] leading-snug text-[var(--muted)]">
-                      {starter.subtitle}
-                    </span>
-                  </div>
-                </button>
-              )
-            })}
-          </div>
+          {welcomeLayout === 'centered_composer' && centeredComposer && (
+            <div className="mb-5 w-full text-left">{centeredComposer}</div>
+          )}
+
+          {renderWelcomeStarters()}
         </motion.div>
       )}
 
@@ -2296,12 +2524,14 @@ export function ChatStream({
                   data-from="user"
                   className={cn('group relative flex flex-col', isAiColumn ? 'items-start' : 'items-end')}
                 >
-                  <div className={cn('mb-1.5 flex items-center gap-2 text-[11.5px] text-[var(--muted)]', !isAiColumn && 'mr-10 sm:mr-0')}>
-                    <span className="font-medium text-[var(--fg)]/80">You</span>
-                    {ui.widgets.show_timestamps && (
-                      <span className="text-[var(--muted)]/75">{formatTimeShort(ev.created_at)}</span>
-                    )}
-                  </div>
+                  {(showUserLabel || ui.widgets.show_timestamps) && (
+                    <div className={cn('mb-1.5 flex items-center gap-2 text-[11.5px] text-[var(--muted)]', !isAiColumn && 'mr-10 sm:mr-0')}>
+                      {showUserLabel && <span className="font-medium text-[var(--fg)]/80">You</span>}
+                      {ui.widgets.show_timestamps && (
+                        <span className="text-[var(--muted)]/75">{formatTimeShort(ev.created_at)}</span>
+                      )}
+                    </div>
+                  )}
                   <div className={cn('relative flex items-start gap-2.5 sm:block', isAiColumn ? 'w-full max-w-none' : 'max-w-[82%]')}>
                     {chatSlot.user_bubble === 'chatcn_message' ? (
                       <ChatCnMessage
@@ -2334,7 +2564,6 @@ export function ChatStream({
                         <UserAvatar
                           variant={chatSlot.user_avatar || 'icon_user'}
                           frame={chatSlot.user_avatar_frame || 'circle'}
-                          color={chatSlot.user_avatar_color}
                           icons={ui.icons}
                           size={28}
                         />
@@ -2483,30 +2712,47 @@ export function ChatStream({
     </div>
   )
 
+  const jumpToLatestButton = showJumpToLatest && (
+    <button
+      type="button"
+      onClick={() => bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })}
+      className="fixed bottom-28 left-1/2 z-30 inline-flex -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[color-mix(in_srgb,var(--card)_92%,transparent)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--fg)] shadow-[0_8px_24px_rgba(0,0,0,0.28)] backdrop-blur-md transition-all hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
+    >
+      <ArrowDown size={12.5} style={{ color: 'var(--accent)' }} />
+      <span>{isRunning ? 'Live response' : 'Jump to latest'}</span>
+    </button>
+  )
+
   if (scrollerStyle === 'beui_rail' || scrollerStyle === 'beui_scroller') {
     return (
-      <MessageScroller
-        key={sessionId || 'new'}
-        navigation={scrollerStyle === 'beui_rail' ? 'rail' : undefined}
-        followOutput
-        smooth
-        busy={isRunning}
-        className="min-h-0 flex-1"
-        viewportClassName="px-5 pb-6 pt-8 sm:px-14 md:px-16 scrollbar-hide"
-      >
-        {streamContent}
-      </MessageScroller>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <MessageScroller
+          key={sessionId || 'new'}
+          navigation={scrollerStyle === 'beui_rail' ? 'rail' : undefined}
+          followOutput
+          smooth
+          busy={isRunning}
+          className="min-h-0 flex-1"
+          viewportClassName="px-5 pb-6 pt-6 sm:px-14 md:px-16 scrollbar-hide"
+        >
+          {streamContent}
+        </MessageScroller>
+        {jumpToLatestButton}
+      </div>
     )
   }
 
   return (
-    <CompactScrollArea
-      key={sessionId || 'new'}
-      smooth={scrollerStyle === 'smooth'}
-      className="min-h-0 flex-1"
-      viewportClassName="px-5 pb-6 pt-8 sm:px-14 md:px-16"
-    >
-      {streamContent}
-    </CompactScrollArea>
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <CompactScrollArea
+        key={sessionId || 'new'}
+        smooth={scrollerStyle === 'smooth'}
+        className="min-h-0 flex-1"
+        viewportClassName="px-5 pb-6 pt-6 sm:px-14 md:px-16"
+      >
+        {streamContent}
+      </CompactScrollArea>
+      {jumpToLatestButton}
+    </div>
   )
 }

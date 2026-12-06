@@ -8,6 +8,9 @@ import {
 export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
   composer: {
     shell_variant: 'floating_card',
+    shell_border_style: 'inherit',
+    shell_bg_style: 'inherit',
+    shell_radius_style: 'inherit',
     model_picker_style: 'drilldown',
     model_trigger_chrome: 'bordered_filled',
     send_button_shape: 'rounded_square',
@@ -35,14 +38,20 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
   },
   left_menubar: {
     frame_style: 'flush_border',
+    sidebar_border_style: 'inherit',
+    sidebar_bg_style: 'inherit',
+    collapsed_rail_style: 'floating_pill',
     new_session_style: 'vermilion_soft',
     session_item_style: 'soft_fill',
     show_telemetry_badge: true,
     show_search: true,
     show_projects: true,
+    show_chat_timestamps: false,
   },
   right_menubar: {
     dock_style: 'floating_capsule',
+    dock_border_style: 'inherit',
+    dock_bg_style: 'inherit',
     active_indicator: 'vermilion_pill',
     show_search_button: true,
     show_streaming_toggle: false,
@@ -50,9 +59,24 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     show_policy_control: false,
   },
   chat_page: {
+    chat_style_preset: 'zenko_minimal',
     background: 'clean',
     content_width: 'balanced',
+    welcome_layout: 'centered_composer',
+    welcome_starter_style: 'minimal_chips',
+    welcome_show_glow: false,
+    chat_header_style: 'auto_minimal',
+    chat_header_border: 'hairline',
+    chat_header_bg: 'surface_blur',
+    turn_spacing: 'balanced',
+    prose_density: 'comfortable',
+    show_user_label: false,
+    assistant_surface_border: 'inherit',
+    assistant_surface_bg: 'inherit',
+    assistant_surface_radius: 'inherit',
     user_bubble: 'soft_card',
+    user_bubble_border: 'inherit',
+    user_bubble_bg: 'inherit',
     model_badge_style: 'bordered_chip',
     thinking_style: 'collapsible_steps',
     tool_card_style: 'aui_smart',
@@ -92,9 +116,16 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chain_border_style: 'hairline',
     chain_bg_fill: 'surface_tint',
     chain_connector_style: 'solid_rail',
+    chain_radius_style: 'inherit',
+    chain_padding_style: 'comfortable',
     show_intermediate_notes: true,
     chain_auto_expand_live: true,
+    chain_collapse_on_complete: true,
     chain_default_open: false,
+    split_cards_layout: 'side_by_side',
+    element_border_style: 'inherit',
+    element_bg_style: 'inherit',
+    code_wrap_lines: false,
     divider_style: 'classic_line',
     markdown_style: 'default',
     notice_banner_style: 'chatcn_banners',
@@ -141,6 +172,14 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     mcp_servers_style: 'uistacks_mcp_servers',
     agent_builder_style: 'uistacks_agent_builder',
   },
+  knowledge_graph: {
+    default_layout: 'force',
+    size_metric: 'degree',
+    hud_style: 'floating_minimal',
+    show_community_hulls: true,
+    show_arrows: true,
+    show_labels: true,
+  },
 }
 
 export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization {
@@ -186,6 +225,10 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
       workspace_views: {
         ...DEFAULT_COMPONENT_SLOTS.workspace_views!,
         ...(c?.workspace_views || {}),
+      },
+      knowledge_graph: {
+        ...DEFAULT_COMPONENT_SLOTS.knowledge_graph!,
+        ...(c?.knowledge_graph || {}),
       },
     },
   }
@@ -295,6 +338,10 @@ export function applyUiCustomization(cfg: UiCustomization) {
   root.dataset.inputCaret = cfg.surface.input_caret_style || 'skiper106_smooth'
   root.dataset.tabsVariant = cfg.surface.tabs_variant || 'pill'
   root.dataset.elementChrome = cfg.surface.element_chrome || 'minimal'
+  root.dataset.elementBorder = cfg.components?.chat_page?.element_border_style || 'inherit'
+  root.dataset.elementBg = cfg.components?.chat_page?.element_bg_style || 'inherit'
+  root.dataset.proseDensity = cfg.components?.chat_page?.prose_density || 'comfortable'
+  root.dataset.codeWrap = cfg.components?.chat_page?.code_wrap_lines ? 'true' : 'false'
   root.dataset.emphasisStyle = cfg.components?.chat_page?.emphasis_style || 'accent'
   root.dataset.headingStyle = cfg.components?.chat_page?.heading_style || 'accent'
   root.dataset.tableStyle = cfg.surface.table_style || 'borderless'

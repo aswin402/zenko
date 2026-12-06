@@ -1,10 +1,16 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowUp,
+  Brain,
+  ChevronDown,
   CornerDownLeft,
+  FolderOpen,
+  GitBranch,
+  Network,
   RefreshCw,
   Send,
   Sparkles,
+  Wrench,
   X,
   type LucideIcon,
 } from 'lucide-react'
@@ -60,6 +66,85 @@ const SHELL_VARIANT_CLASS: Record<ComponentSlots['composer']['shell_variant'], s
   beui_pro_input:
     'rounded-[18px] border border-[var(--border)] bg-[var(--surface)]/98 px-4 pb-3 pt-3.5 shadow-[0_18px_48px_rgba(0,0,0,0.42),inset_0_1px_0_color-mix(in_srgb,var(--accent)_28%,transparent)] ring-1 ring-[var(--border)]/50 focus-within:border-[var(--accent)]/65 focus-within:ring-[var(--accent)]/25',
 }
+
+const SHELL_BORDER_OVERRIDE: Record<
+  NonNullable<ComponentSlots['composer']['shell_border_style']>,
+  string
+> = {
+  inherit: '',
+  hairline: '!border !border-[var(--border)]',
+  crisp: '!border !border-[var(--border-strong)]',
+  accent_focus:
+    '!border !border-[var(--border)] focus-within:!border-[var(--accent)] focus-within:!ring-1 focus-within:!ring-[var(--accent)]/35',
+  dashed: '!border !border-dashed !border-[var(--border-strong)]',
+  none: '!border-transparent !shadow-none',
+}
+
+const SHELL_BG_OVERRIDE: Record<
+  NonNullable<ComponentSlots['composer']['shell_bg_style']>,
+  string
+> = {
+  inherit: '',
+  card: '!bg-[var(--card)]',
+  surface: '!bg-[var(--surface)]',
+  glass: '!bg-[color-mix(in_srgb,var(--card)_72%,transparent)] backdrop-blur-md',
+  transparent: '!bg-transparent !shadow-none',
+}
+
+const SHELL_RADIUS_OVERRIDE: Record<
+  NonNullable<ComponentSlots['composer']['shell_radius_style']>,
+  string
+> = {
+  inherit: '',
+  sharp: '!rounded-[4px]',
+  rounded: '!rounded-[12px]',
+  soft: '!rounded-[20px]',
+  pill: '!rounded-[28px]',
+}
+
+const CONTEXT_MENTION_ITEMS: ReadonlyArray<{
+  id: string
+  label: string
+  hint: string
+  insert: string
+  icon: LucideIcon
+}> = [
+  {
+    id: 'workspace',
+    label: '@workspace',
+    hint: 'Inspect current repository structure & files',
+    insert: '@workspace ',
+    icon: FolderOpen,
+  },
+  {
+    id: 'git_diff',
+    label: '@git-diff',
+    hint: 'Reference uncommitted working tree changes',
+    insert: 'Review my current git diff and ',
+    icon: GitBranch,
+  },
+  {
+    id: 'memories',
+    label: '@memories',
+    hint: 'Recall persisted project memories & decisions',
+    insert: 'Check zenko://memories for ',
+    icon: Brain,
+  },
+  {
+    id: 'skills',
+    label: '@skills',
+    hint: 'Match and apply relevant workspace playbooks',
+    insert: 'Check zenko://skills for ',
+    icon: Wrench,
+  },
+  {
+    id: 'graph',
+    label: '@graph',
+    hint: 'Query Knowledge Graph entities & relationships',
+    insert: 'Query the knowledge graph about ',
+    icon: Network,
+  },
+]
 
 const COMPACT_SEGMENTS = 12
 function CompactSegmentedRing({ ratio }: { ratio: number }) {
@@ -233,10 +318,12 @@ export const PromptComposer = memo(function PromptComposer({
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [composerFocused, setComposerFocused] = useState(false)
+  const [attachOpen, setAttachOpen] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
   const [policyOpen, setPolicyOpen] = useState(false)
   const [conciseOpen, setConciseOpen] = useState(false)
   const [contextOpen, setContextOpen] = useState(false)
+  const [showDetailedContext, setShowDetailedContext] = useState(false)
   const [contextData, setContextData] = useState<ContextBreakdown | null>(null)
   const [loadingContext, setLoadingContext] = useState(false)
 
@@ -299,7 +386,12 @@ export const PromptComposer = memo(function PromptComposer({
   const meterChromeClass =
     CONTEXT_METER_CHROME_CLASS[meterChrome] || CONTEXT_METER_CHROME_CLASS.bordered_filled
 
-  const shellClass = SHELL_VARIANT_CLASS[composerStyle.shell_variant] || SHELL_VARIANT_CLASS.floating_card
+  const shellClass = cn(
+    SHELL_VARIANT_CLASS[composerStyle.shell_variant] || SHELL_VARIANT_CLASS.floating_card,
+    SHELL_BORDER_OVERRIDE[composerStyle.shell_border_style || 'inherit'],
+    SHELL_BG_OVERRIDE[composerStyle.shell_bg_style || 'inherit'],
+    SHELL_RADIUS_OVERRIDE[composerStyle.shell_radius_style || 'inherit'],
+  )
   const pillClass = ACTION_PILL_CLASS[composerStyle.action_pills] || ACTION_PILL_CLASS.soft_tint
   const sendShapeClass = SEND_SHAPE_CLASS[composerStyle.send_button_shape] || SEND_SHAPE_CLASS.rounded_square
   const SendGlyph = SEND_ICON_MAP[composerStyle.send_button_icon] || ArrowUp
@@ -313,15 +405,67 @@ export const PromptComposer = memo(function PromptComposer({
   const leftToolbarControls = (
     <>
       {composerStyle.show_attach && (
-        <ZenkoTooltip label="Insert workspace path" side="top">
-          <button
-            type="button"
-            aria-label="Insert workspace path hint"
-            onClick={() => onChange(value ? `${value} @` : 'Read and inspect ')}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+        <ZenkoTooltip label="Insert @ context reference" side="top" disabled={attachOpen}>
+          <Popover
+            open={attachOpen}
+            onOpenChange={(next) => {
+              setAttachOpen(next)
+              if (next) {
+                setModelOpen(false)
+                setPolicyOpen(false)
+                setConciseOpen(false)
+                setContextOpen(false)
+              }
+            }}
+            side="top"
+            align="start"
+            sideOffset={10}
+            panelRadius={14}
+            gooStrength={popoverStyle === 'gooey' ? 7 : 0}
           >
-            <ZenkoIcon slot="attach" size={14} />
-          </button>
+            <PopoverTrigger>
+              <button
+                type="button"
+                aria-label="Insert context reference"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+              >
+                <ZenkoIcon slot="attach" size={14} />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent className="w-64 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl">
+              <div className="px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                Context Mentions
+              </div>
+              <div className="flex flex-col gap-0.5">
+                {CONTEXT_MENTION_ITEMS.map((item) => {
+                  const IconComp = item.icon
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        const prefix = value.trim().length > 0 ? `${value.trimEnd()} ` : ''
+                        onChange(`${prefix}${item.insert}`)
+                        setAttachOpen(false)
+                        window.requestAnimationFrame(() => textareaRef.current?.focus())
+                      }}
+                      className="flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--card)]"
+                    >
+                      <IconComp size={13} className="mt-0.5 shrink-0 text-[var(--accent)]" />
+                      <span className="flex min-w-0 flex-col">
+                        <span className="font-mono text-[11.5px] font-medium text-[var(--fg)]">
+                          {item.label}
+                        </span>
+                        <span className="truncate text-[10.5px] text-[var(--muted)]">
+                          {item.hint}
+                        </span>
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </PopoverContent>
+          </Popover>
         </ZenkoTooltip>
       )}
 
@@ -681,111 +825,161 @@ export const PromptComposer = memo(function PromptComposer({
           ) : loadingContext && !contextData ? (
             <p className="font-mono text-[var(--muted)]">Measuring context...</p>
           ) : contextData ? (
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               <div>
-                <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
+                <div className="mb-1.5 flex items-center justify-between font-mono text-[11px]">
                   <span className="text-[var(--fg)]">
                     {formatCompactTokens(contextData.total_tokens)} /{' '}
                     {formatCompactTokens(contextData.context_window)}
                   </span>
-                  <span className="text-[var(--accent)]">
+                  <span className="font-semibold text-[var(--accent)]">
                     {contextData.utilization_pct.toFixed(1)}%
                   </span>
                 </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--border)]">
-                  <div
-                    className="h-full rounded-full transition-all"
-                    style={{
-                      width: `${Math.min(100, contextData.utilization_pct)}%`,
-                      backgroundColor: 'var(--accent)',
-                    }}
-                  />
+                {/* Visual 4-tier context occupancy bar strictly using global accent/fg/muted tokens */}
+                <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--border)]">
+                  {[
+                    {
+                      id: 't1',
+                      tokens: contextData.tier1_tokens,
+                      bg: 'var(--accent)',
+                    },
+                    {
+                      id: 't2',
+                      tokens: contextData.tier2_tokens,
+                      bg: 'color-mix(in srgb, var(--accent) 58%, var(--fg))',
+                    },
+                    {
+                      id: 'tools',
+                      tokens: contextData.tool_schema_tokens,
+                      bg: 'color-mix(in srgb, var(--fg) 42%, var(--border))',
+                    },
+                    {
+                      id: 'hist',
+                      tokens: contextData.history_tokens,
+                      bg: 'color-mix(in srgb, var(--muted) 72%, var(--border))',
+                    },
+                  ].map((seg) => {
+                    const pct =
+                      contextData.context_window > 0
+                        ? Math.min(100, (seg.tokens / contextData.context_window) * 100)
+                        : 0
+                    if (pct <= 0.2) return null
+                    return (
+                      <div
+                        key={seg.id}
+                        style={{ width: `${pct}%`, backgroundColor: seg.bg }}
+                        className="h-full transition-all"
+                      />
+                    )
+                  })}
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10px] text-[var(--muted)]">
+                  <span>T1 {formatCompactTokens(contextData.tier1_tokens)}</span>
+                  <span>T2 {formatCompactTokens(contextData.tier2_tokens)}</span>
+                  <span>Tools {formatCompactTokens(contextData.tool_schema_tokens)}</span>
+                  <span>Hist {formatCompactTokens(contextData.history_tokens)}</span>
                 </div>
               </div>
 
-              <div className="space-y-1 border-t border-[var(--border)]/60 pt-2 font-mono text-[11px]">
-                {[
-                  [
-                    'ZMode',
-                    `${contextData.zmode ?? zmode}${contextData.zmode_customized ?? zmodeCustomized ? ' (custom)' : ''}`,
-                  ],
-                  ['Tier 1 (KV frozen)', `${formatCompactTokens(contextData.tier1_tokens)} tok`],
-                  ['Tier 2 (Memory/Skills)', `${formatCompactTokens(contextData.tier2_tokens)} tok`],
-                  [
-                    'Tools',
-                    `${formatCompactTokens(contextData.tool_schema_tokens)} tok (${contextData.eager_tools_count}+${contextData.deferred_active_count}/${contextData.deferred_available_count})`,
-                  ],
-                  ['Active History', `${formatCompactTokens(contextData.history_tokens)} tok`],
-                  ['KV Cache Hit', `${contextData.cache_hit_pct.toFixed(1)}%`],
-                  [
-                    'KV Prefix',
-                    (contextData.cache_stability_warnings?.length ?? 0) === 0
-                      ? 'stable'
-                      : `${contextData.cache_stability_warnings?.length ?? 0} volatile warn`,
-                  ],
-                  [
-                    'Scoped DOX',
-                    `${contextData.scoped_rules_loaded?.length ?? 0} loaded / ${contextData.nested_repo_docs_count ?? 0} indexed`,
-                  ],
-                  [
-                    'Project Brain',
-                    `${contextData.project_brain_pages_count ?? 0} active page(s)`,
-                  ],
-                  [
-                    'Microcompacted',
-                    `${contextData.microcompacted_tools_count} (${formatCompactTokens(contextData.microcompacted_tokens_saved)} saved)`,
-                  ],
-                  [
-                    'Read-Less CCR',
-                    `${contextData.read_less_calls_compressed ?? 0} (${formatCompactTokens(contextData.read_less_tokens_saved ?? 0)} saved)`,
-                  ],
-                  [
-                    'Token Economy',
-                    `${(contextData.economy_net_tokens_saved ?? 0) >= 0 ? '+' : '-'}${formatCompactTokens(Math.abs(contextData.economy_net_tokens_saved ?? 0))} net · ${contextData.economy_active_micro_skills ?? 0} ms · ${contextData.economy_pruned_tools_count ?? 0} pruned`,
-                  ],
-                  [
-                    'Code Minimalism',
-                    `${contextData.minimalism_mode ?? 'lite'} · +${contextData.economy_lines_added ?? 0} / -${contextData.economy_lines_deleted ?? 0} LOC`,
-                  ],
-                  ['Checkpoints', `${contextData.checkpoints_count}`],
-                  ['Spilled Artifacts', `${contextData.spilled_artifacts_count}`],
-                  ['Session Billed', `${formatCompactTokens(totalTokens)} tok`],
-                  [
-                    'Auto-Compaction',
-                    `Auto · ${Math.round(microcompactTriggerRatio * 100)}% / ${Math.round(compactionTriggerRatio * 100)}%${
-                      contextData.proactive_compaction_window &&
-                      contextData.proactive_compaction_window < contextData.context_window
-                        ? ` (${formatCompactTokens(contextData.proactive_compaction_window)} cap)`
-                        : ''
-                    }`,
-                  ],
-                ].map(([label, val]) => (
-                  <div key={label} className="flex items-center justify-between gap-2">
-                    <span className="text-[var(--muted)]">{label}</span>
-                    <span className="text-[var(--fg)]">{val}</span>
+              {/* 3 primary scannable KPI tiles */}
+              <div className="grid grid-cols-3 gap-1.5">
+                <div className="rounded-lg border border-[var(--border)]/75 bg-[var(--card)]/70 px-2 py-1.5">
+                  <div className="font-mono text-[9.5px] uppercase text-[var(--muted)]">KV Hit</div>
+                  <div className="font-mono text-[12px] font-semibold tabular-nums text-[var(--fg)]">
+                    {contextData.cache_hit_pct.toFixed(0)}%
                   </div>
-                ))}
-              </div>
-
-              <div className="border-t border-[var(--border)]/60 pt-2 font-mono text-[10px] text-[var(--muted)]">
-                Context compression is fully autonomous — managed by Zenko&apos;s orchestrator.
-              </div>
-
-              {contextData.repo_rules_loaded.length > 0 && (
-                <div className="border-t border-[var(--border)]/60 pt-2 font-mono text-[10.5px] text-[var(--muted)]">
-                  Rules: {contextData.repo_rules_loaded.join(', ')}
                 </div>
-              )}
-
-              {(contextData.scoped_rules_loaded?.length ?? 0) > 0 && (
-                <div className="font-mono text-[10.5px] text-[var(--muted)]">
-                  Scoped: {contextData.scoped_rules_loaded?.join(', ')}
+                <div className="rounded-lg border border-[var(--border)]/75 bg-[var(--card)]/70 px-2 py-1.5">
+                  <div className="font-mono text-[9.5px] uppercase text-[var(--muted)]">Saved</div>
+                  <div className="font-mono text-[12px] font-semibold tabular-nums text-[var(--accent)]">
+                    {formatCompactTokens(
+                      Math.max(
+                        0,
+                        (contextData.microcompacted_tokens_saved ?? 0) +
+                          (contextData.read_less_tokens_saved ?? 0),
+                      ),
+                    )}
+                  </div>
                 </div>
-              )}
+                <div className="rounded-lg border border-[var(--border)]/75 bg-[var(--card)]/70 px-2 py-1.5">
+                  <div className="font-mono text-[9.5px] uppercase text-[var(--muted)]">Mode</div>
+                  <div className="truncate font-mono text-[12px] font-semibold capitalize text-[var(--fg)]">
+                    {contextData.zmode ?? zmode}
+                  </div>
+                </div>
+              </div>
 
               {(contextData.cache_stability_warnings?.length ?? 0) > 0 && (
                 <div className="rounded-md border border-[var(--accent)]/40 bg-[var(--card)] px-2 py-1.5 font-mono text-[10px] text-[var(--fg)]">
                   {contextData.cache_stability_warnings?.[0]}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowDetailedContext((v) => !v)}
+                className="flex w-full cursor-pointer items-center justify-between border-t border-[var(--border)]/60 pt-2 font-mono text-[10.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
+              >
+                <span>Detailed diagnostics</span>
+                <ChevronDown
+                  size={12}
+                  className={cn('transition-transform duration-150', showDetailedContext && 'rotate-180')}
+                />
+              </button>
+
+              {showDetailedContext && (
+                <div className="space-y-1 font-mono text-[10.5px]">
+                  {[
+                    [
+                      'Tools',
+                      `${formatCompactTokens(contextData.tool_schema_tokens)} (${contextData.eager_tools_count}+${contextData.deferred_active_count}/${contextData.deferred_available_count})`,
+                    ],
+                    [
+                      'KV Prefix',
+                      (contextData.cache_stability_warnings?.length ?? 0) === 0
+                        ? 'stable'
+                        : `${contextData.cache_stability_warnings?.length ?? 0} volatile`,
+                    ],
+                    [
+                      'Scoped DOX',
+                      `${contextData.scoped_rules_loaded?.length ?? 0} / ${contextData.nested_repo_docs_count ?? 0}`,
+                    ],
+                    ['Project Brain', `${contextData.project_brain_pages_count ?? 0} pages`],
+                    [
+                      'Microcompacted',
+                      `${contextData.microcompacted_tools_count} (${formatCompactTokens(contextData.microcompacted_tokens_saved)})`,
+                    ],
+                    [
+                      'Read-Less CCR',
+                      `${contextData.read_less_calls_compressed ?? 0} (${formatCompactTokens(contextData.read_less_tokens_saved ?? 0)})`,
+                    ],
+                    [
+                      'Token Economy',
+                      `${(contextData.economy_net_tokens_saved ?? 0) >= 0 ? '+' : '-'}${formatCompactTokens(Math.abs(contextData.economy_net_tokens_saved ?? 0))} · ${contextData.economy_pruned_tools_count ?? 0} pruned`,
+                    ],
+                    [
+                      'Code Minimalism',
+                      `${contextData.minimalism_mode ?? 'lite'} · +${contextData.economy_lines_added ?? 0}/-${contextData.economy_lines_deleted ?? 0}`,
+                    ],
+                    ['Checkpoints', `${contextData.checkpoints_count}`],
+                    ['Artifacts', `${contextData.spilled_artifacts_count}`],
+                    ['Billed', `${formatCompactTokens(totalTokens)} tok`],
+                    [
+                      'Auto-Compact',
+                      `${Math.round(microcompactTriggerRatio * 100)}% / ${Math.round(compactionTriggerRatio * 100)}%`,
+                    ],
+                  ].map(([label, val]) => (
+                    <div key={label} className="flex items-center justify-between gap-2">
+                      <span className="text-[var(--muted)]">{label}</span>
+                      <span className="text-[var(--fg)]">{val}</span>
+                    </div>
+                  ))}
+                  {contextData.repo_rules_loaded.length > 0 && (
+                    <div className="border-t border-[var(--border)]/50 pt-1.5 text-[10px] text-[var(--muted)]">
+                      Rules: {contextData.repo_rules_loaded.join(', ')}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -862,7 +1056,7 @@ export const PromptComposer = memo(function PromptComposer({
         <ComposerBeam
           animation={composerStyle.border_animation}
           trigger={composerStyle.animation_trigger}
-          colorVariant={composerStyle.beam_color_variant}
+          colorVariant="theme_accent"
           strength={composerStyle.beam_strength}
           shellVariant={composerStyle.shell_variant}
           isWorking={isRunning || isOrchestratingBg}

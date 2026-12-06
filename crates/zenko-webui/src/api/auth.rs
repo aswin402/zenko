@@ -226,6 +226,7 @@ pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) ->
         "active_profile": active_profile,
         "profiles": profiles,
         "presets": UiCustomization::builtin_presets(),
+        "chat_ui_presets": CHAT_UI_STYLE_PRESETS,
         "studio_schema": STUDIO_SCHEMA,
         "providers": PROVIDER_REGISTRY,
         "concise_modes": CONCISE_MODE_REGISTRY,

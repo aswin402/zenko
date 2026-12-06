@@ -61,6 +61,27 @@ const DOCK_PREVIEW_SHELL_CLASS: Record<ComponentSlots['right_menubar']['dock_sty
   minimal_strip: 'rounded-xl border border-dashed border-[var(--border)]/60 bg-transparent p-1',
 }
 
+const DOCK_BORDER_OVERRIDE: Record<
+  NonNullable<ComponentSlots['right_menubar']['dock_border_style']>,
+  string
+> = {
+  inherit: '',
+  hairline: '!border !border-[var(--border)]',
+  crisp: '!border !border-[var(--border-strong)]',
+  none: '!border-transparent',
+}
+
+const DOCK_BG_OVERRIDE: Record<
+  NonNullable<ComponentSlots['right_menubar']['dock_bg_style']>,
+  string
+> = {
+  inherit: '',
+  surface: '!bg-[var(--surface)]',
+  card: '!bg-[var(--card)]',
+  glass: '!bg-[color-mix(in_srgb,var(--card)_72%,transparent)] backdrop-blur-md',
+  transparent: '!bg-transparent !shadow-none',
+}
+
 const DOCK_POLICY_OPTIONS: ReadonlyArray<[PermissionMode, string, string]> = [
   ['autonomous', 'Autonomous', 'Full freedom · ask on dangerous shell'],
   ['balanced', 'Balanced', 'Auto-run edits · ask shell'],
@@ -343,9 +364,17 @@ export const FloatingDock = memo(function FloatingDock({
   const activeTextClass =
     slot.active_indicator === 'solid_accent' ? 'text-[var(--primary-fg)]' : 'text-[var(--accent)]'
 
-  const shellClass = inlinePreview
-    ? DOCK_PREVIEW_SHELL_CLASS[slot.dock_style] || DOCK_PREVIEW_SHELL_CLASS.floating_capsule
-    : DOCK_SHELL_CLASS[slot.dock_style] || DOCK_SHELL_CLASS.floating_capsule
+  const shellClass = cn(
+    inlinePreview
+      ? DOCK_PREVIEW_SHELL_CLASS[slot.dock_style] || DOCK_PREVIEW_SHELL_CLASS.floating_capsule
+      : DOCK_SHELL_CLASS[slot.dock_style] || DOCK_SHELL_CLASS.floating_capsule,
+    slot.dock_style !== 'vengeance_glass_dock' &&
+      slot.dock_style !== 'skiper98_vtooltip' &&
+      DOCK_BORDER_OVERRIDE[slot.dock_border_style || 'inherit'],
+    slot.dock_style !== 'vengeance_glass_dock' &&
+      slot.dock_style !== 'skiper98_vtooltip' &&
+      DOCK_BG_OVERRIDE[slot.dock_bg_style || 'inherit'],
+  )
 
   if (slot.dock_style === 'vengeance_glass_dock') {
     const glassItems: GlassDockItem[] = [
