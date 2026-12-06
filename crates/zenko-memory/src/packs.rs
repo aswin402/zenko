@@ -23,9 +23,9 @@ use zenko_core::{
     CAPABILITY_PACK_SCHEMA_VERSION, CONTEXT_ID_PREFIX, CONTEXT_URI_SCHEME, CapabilityPack,
     CapabilityPackExportRequest, CapabilityPackImportReport, CapabilityPackOkfConcept,
     CapabilityPackRejectedItem, CapabilityPackRelation, CapabilityPackSkill,
-    RESEARCH_VAULT_LIST_DEFAULT_LIMIT, ResearchVaultBundle, Result, SkillAuthor,
-    SkillLintSeverity, SkillSource, SkillStatus, SkillsConfig, WorkflowSource, WorkflowSpec,
-    WorkflowStage, WorkflowStageKind, WorkflowStatus, ZenkoError,
+    CapabilityPackSubfile, RESEARCH_VAULT_LIST_DEFAULT_LIMIT, ResearchVaultBundle, Result,
+    SkillAuthor, SkillExportFormat, SkillLintSeverity, SkillSource, SkillStatus, SkillsConfig,
+    WorkflowSource, WorkflowSpec, WorkflowStage, WorkflowStageKind, WorkflowStatus, ZenkoError,
 };
 
 fn normalize_filter_set(items: &[String]) -> BTreeSet<String> {
@@ -124,6 +124,15 @@ pub fn export_capability_pack(
         let uri = format!("{CONTEXT_URI_SCHEME}skills/{}", sk.slug);
         let stable_id = store.ensure_stable_id_for_uri(&uri).ok();
         included_uris.insert(uri);
+        let mut exported_subfiles = Vec::new();
+        for rel in &sk.subfiles {
+            if let Ok((_, Some(raw_sub))) = snapshots.read_skill(&sk.slug, Some(rel)) {
+                exported_subfiles.push(CapabilityPackSubfile {
+                    path: rel.clone(),
+                    content: sanitize_memory_text_with_secrets(&raw_sub, known_secrets),
+                });
+            }
+        }
         skills.push(CapabilityPackSkill {
             slug: sk.slug,
             stable_id,
@@ -136,6 +145,7 @@ pub fn export_capability_pack(
                 .map(|t| sanitize_memory_text_with_secrets(&t, known_secrets))
                 .collect(),
             allowed_tools: sk.allowed_tools,
+            subfiles: exported_subfiles,
         });
     }
 
@@ -411,7 +421,33 @@ where
             known_secrets,
             skills_cfg.max_history_snapshots,
         ) {
-            Ok((saved, _)) => {
+            Ok((mut saved, _)) => {
+                // Restore Level-2 subfiles (`references/`, `scripts/`, `evals.json`, `sources.json`)
+                // BEFORE compound security scanning so every subfile is verified fail-closed.
+                let mut subfile_err: Option<String> = None;
+                for sub in &sk.subfiles {
+                    match snapshots.write_skill_subfile_with_secrets(
+                        &saved.slug,
+                        &sub.path,
+                        &sub.content,
+                        known_secrets,
+                    ) {
+                        Ok(updated) => saved = updated,
+                        Err(e) => {
+                            subfile_err = Some(format!("subfile `{}` rejected: {e}", sub.path));
+                            break;
+                        }
+                    }
+                }
+                if let Some(reason) = subfile_err {
+                    let _ = snapshots.delete_skill(&saved.slug);
+                    report.rejected.push(CapabilityPackRejectedItem {
+                        kind: "skill".into(),
+                        slug: saved.slug,
+                        reason,
+                    });
+                    continue;
+                }
                 let has_lint_err = lint_skill(&saved, &existing_skills, None)
                     .into_iter()
                     .any(|f| f.severity == SkillLintSeverity::Error);
@@ -523,6 +559,168 @@ where
     }
 
     Ok(report)
+}
+
+/// Trait-dispatched multi-target skill export adapter (`ZenkoPack`, `AgentSkillsDir`, `MarkdownDossier`).
+pub trait SkillExportAdapter {
+    fn format(&self) -> SkillExportFormat;
+    fn export_skill(
+        &self,
+        skill: &crate::snapshot::SkillDoc,
+        subfiles: &[CapabilityPackSubfile],
+        dest_dir: &Path,
+        known_secrets: &[String],
+    ) -> Result<Vec<String>>;
+}
+
+struct ZenkoPackSkillExporter;
+impl SkillExportAdapter for ZenkoPackSkillExporter {
+    fn format(&self) -> SkillExportFormat {
+        SkillExportFormat::ZenkoPack
+    }
+
+    fn export_skill(
+        &self,
+        skill: &crate::snapshot::SkillDoc,
+        subfiles: &[CapabilityPackSubfile],
+        dest_dir: &Path,
+        known_secrets: &[String],
+    ) -> Result<Vec<String>> {
+        std::fs::create_dir_all(dest_dir)?;
+        let out_path = dest_dir.join(format!("{}.zenko-skill.json", skill.slug));
+        let payload = CapabilityPackSkill {
+            slug: skill.slug.clone(),
+            stable_id: None,
+            name: sanitize_memory_text_with_secrets(&skill.name, known_secrets),
+            description: sanitize_memory_text_with_secrets(&skill.description, known_secrets),
+            content: sanitize_memory_text_with_secrets(&skill.content, known_secrets),
+            triggers: skill
+                .triggers
+                .iter()
+                .map(|t| sanitize_memory_text_with_secrets(t, known_secrets))
+                .collect(),
+            allowed_tools: skill.allowed_tools.clone(),
+            subfiles: subfiles.to_vec(),
+        };
+        let bytes = serde_json::to_vec_pretty(&payload)
+            .map_err(|e| ZenkoError::Tool(format!("serialize skill pack: {e}")))?;
+        zenko_core::write_owner_only_atomic(&out_path, &bytes)?;
+        Ok(vec![out_path.display().to_string()])
+    }
+}
+
+struct AgentSkillsDirExporter;
+impl SkillExportAdapter for AgentSkillsDirExporter {
+    fn format(&self) -> SkillExportFormat {
+        SkillExportFormat::AgentSkillsDir
+    }
+
+    fn export_skill(
+        &self,
+        skill: &crate::snapshot::SkillDoc,
+        subfiles: &[CapabilityPackSubfile],
+        dest_dir: &Path,
+        known_secrets: &[String],
+    ) -> Result<Vec<String>> {
+        let root = dest_dir.join(&skill.slug);
+        std::fs::create_dir_all(&root)?;
+        let mut written = Vec::new();
+        let name = sanitize_memory_text_with_secrets(&skill.name, known_secrets);
+        let desc = sanitize_memory_text_with_secrets(&skill.description, known_secrets);
+        let body = sanitize_memory_text_with_secrets(&skill.content, known_secrets);
+        let mut md = format!("---\nname: \"{}\"\ndescription: \"{}\"\n", name.replace('"', "\\\""), desc.replace('"', "\\\""));
+        if !skill.triggers.is_empty() {
+            md.push_str("triggers:\n");
+            for t in &skill.triggers {
+                md.push_str(&format!("  - \"{}\"\n", sanitize_memory_text_with_secrets(t, known_secrets).replace('"', "\\\"")));
+            }
+        }
+        if !skill.allowed_tools.is_empty() {
+            md.push_str("allowed_tools:\n");
+            for tool in &skill.allowed_tools {
+                md.push_str(&format!("  - \"{tool}\"\n"));
+            }
+        }
+        md.push_str("---\n\n");
+        md.push_str(&body);
+        md.push('\n');
+        let main_path = root.join("SKILL.md");
+        zenko_core::write_owner_only_atomic(&main_path, md.as_bytes())?;
+        written.push(main_path.display().to_string());
+        for sub in subfiles {
+            if sub.path.contains("..") || sub.path.starts_with('/') {
+                continue;
+            }
+            let target = root.join(&sub.path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let clean = sanitize_memory_text_with_secrets(&sub.content, known_secrets);
+            zenko_core::write_owner_only_atomic(&target, clean.as_bytes())?;
+            written.push(target.display().to_string());
+        }
+        Ok(written)
+    }
+}
+
+struct MarkdownDossierExporter;
+impl SkillExportAdapter for MarkdownDossierExporter {
+    fn format(&self) -> SkillExportFormat {
+        SkillExportFormat::MarkdownDossier
+    }
+
+    fn export_skill(
+        &self,
+        skill: &crate::snapshot::SkillDoc,
+        subfiles: &[CapabilityPackSubfile],
+        dest_dir: &Path,
+        known_secrets: &[String],
+    ) -> Result<Vec<String>> {
+        std::fs::create_dir_all(dest_dir)?;
+        let out_path = dest_dir.join(format!("{}.md", skill.slug));
+        let mut out = format!(
+            "# {}\n\n> {}\n\n{}\n",
+            sanitize_memory_text_with_secrets(&skill.name, known_secrets),
+            sanitize_memory_text_with_secrets(&skill.description, known_secrets),
+            sanitize_memory_text_with_secrets(&skill.content, known_secrets)
+        );
+        for sub in subfiles {
+            out.push_str(&format!(
+                "\n---\n\n## Embedded Reference: `{}`\n\n{}\n",
+                sub.path,
+                sanitize_memory_text_with_secrets(&sub.content, known_secrets)
+            ));
+        }
+        zenko_core::write_owner_only_atomic(&out_path, out.as_bytes())?;
+        Ok(vec![out_path.display().to_string()])
+    }
+}
+
+/// Exports a single skill (with full Level-2 subfiles, secret-scrubbed) via trait dispatch.
+pub fn export_skill_with_adapter(
+    snapshots: &SnapshotManager,
+    skills_cfg: &SkillsConfig,
+    slug: &str,
+    format: SkillExportFormat,
+    dest_dir: &Path,
+    known_secrets: &[String],
+) -> Result<Vec<String>> {
+    let (skill, _) = snapshots.read_skill_with_config(slug, None, skills_cfg)?;
+    let mut subfiles = Vec::new();
+    for rel in &skill.subfiles {
+        if let Ok((_, Some(raw))) = snapshots.read_skill(&skill.slug, Some(rel)) {
+            subfiles.push(CapabilityPackSubfile {
+                path: rel.clone(),
+                content: sanitize_memory_text_with_secrets(&raw, known_secrets),
+            });
+        }
+    }
+    let adapter: Box<dyn SkillExportAdapter> = match format {
+        SkillExportFormat::ZenkoPack => Box::new(ZenkoPackSkillExporter),
+        SkillExportFormat::AgentSkillsDir => Box::new(AgentSkillsDirExporter),
+        SkillExportFormat::MarkdownDossier => Box::new(MarkdownDossierExporter),
+    };
+    adapter.export_skill(&skill, &subfiles, dest_dir, known_secrets)
 }
 
 #[cfg(test)]

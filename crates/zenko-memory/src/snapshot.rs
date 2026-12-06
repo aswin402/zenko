@@ -1095,6 +1095,35 @@ impl SnapshotManager {
         Ok(false)
     }
 
+    /// Reads optional `sources.json` provenance & freshness manifest for a skill.
+    pub fn read_skill_source_manifest(
+        &self,
+        slug: &str,
+    ) -> Option<zenko_core::SkillSourceManifest> {
+        let (_, raw) = self
+            .read_skill(slug, Some(zenko_core::SKILL_SOURCES_MANIFEST_FILENAME))
+            .ok()?;
+        let text = raw?;
+        serde_json::from_str(&text).ok()
+    }
+
+    /// Persists `sources.json` provenance & freshness manifest inside `<slug>/sources.json`.
+    pub fn write_skill_source_manifest(
+        &self,
+        slug: &str,
+        manifest: &zenko_core::SkillSourceManifest,
+        known_secrets: &[String],
+    ) -> Result<SkillDoc> {
+        let body = serde_json::to_string_pretty(manifest)
+            .map_err(|e| ZenkoError::Tool(format!("serialize skill source manifest: {e}")))?;
+        self.write_skill_subfile_with_secrets(
+            slug,
+            zenko_core::SKILL_SOURCES_MANIFEST_FILENAME,
+            &body,
+            known_secrets,
+        )
+    }
+
     /// Toggles `enabled` on a global skill (preserving `.history/` backup) or on a compiled-in
     /// built-in skill via `~/.zenko/skills/.overrides.json` without duplicating markdown files.
     pub fn toggle_skill(
@@ -1458,6 +1487,8 @@ impl SnapshotManager {
         tier1.push('\n');
         tier1.push_str(zenko_core::ZSEARCH_ENVIRONMENT_POLICY);
         tier1.push('\n');
+        tier1.push_str(zenko_core::SKILL_LIFECYCLE_ENVIRONMENT_POLICY);
+        tier1.push('\n');
         tier1.push_str(zenko_core::ZBROWSER_ENVIRONMENT_POLICY);
         tier1.push('\n');
         tier1.push_str(zenko_core::CONTEXT_FS_ENVIRONMENT_POLICY);
@@ -1554,10 +1585,37 @@ impl SnapshotManager {
             tier2.push_str("</research_vault_index>");
         }
 
-        let active_skills: Vec<&SkillDoc> = skills
+        let mut active_skills: Vec<&SkillDoc> = skills
             .iter()
             .filter(|s| s.enabled && s.status == SkillStatus::Active)
             .collect();
+        // Utility-ordered Tier-2 catalog ranking (Workspace > verified evals/refs > User/Global > Builtin)
+        // so token-budget truncation never drops high-signal workspace or custom skills alphabetically.
+        active_skills.sort_by(|a, b| {
+            let priority = |s: &SkillDoc| -> (u8, u8, u8) {
+                let src_rank = match s.source {
+                    SkillSource::Workspace => 0u8,
+                    SkillSource::Global => 1u8,
+                    SkillSource::Builtin => 2u8,
+                };
+                let eval_rank = match s
+                    .subfiles
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(zenko_core::SKILL_EVAL_CONTRACT_FILENAME))
+                {
+                    true => 0u8,
+                    false => 1u8,
+                };
+                let ref_rank = match s.subfiles.is_empty() {
+                    false => 0u8,
+                    true => 1u8,
+                };
+                (src_rank, eval_rank, ref_rank)
+            };
+            priority(a)
+                .cmp(&priority(b))
+                .then_with(|| a.slug.cmp(&b.slug))
+        });
         if !active_skills.is_empty() {
             let header = format!(
                 "\n\n<available_skills>\nProgressive skill catalog — BEFORE planning or editing, check whether any skill below matches the user's task (including `zpowers-*` playbooks and domain skills) and invoke `{TOOL_SKILL_VIEW}(slug)` (with optional `file_path` for reference subfiles) to load and follow its exact procedure:\n"

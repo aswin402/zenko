@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.129] - 2026-12-06
+
+Built Zenko's native Rust **SkillOpt Validated Self-Evolution Engine** and **Multi-Source Skill Compiler** (inspired by `microsoft/SkillOpt` and `yusufkaraaslan/Skill_Seekers`) — 100% pure Rust, zero hardcoding, zero `if/else` ladders, zero regex, and zero `/commands` so Zenko's sovereign orchestrator invokes every capability organically whenever needed.
+
+### Added & Refined
+- **Pure-Rust Local Structured Document Extractors & `/llms.txt` Fast-Path (`crates/zenko-tools/src/{doc_extract,fs_tools,web}.rs`, `crates/zenko-tools/src/zcrawl/{llms_txt,mod}.rs`, `crates/zenko-core/src/registry.rs`):**
+  - Added declarative `DOC_FORMAT_REGISTRY` and zero-regex pure-Rust extractors for `.pdf` (reusing `zsearch/pdf.rs`), Jupyter `.ipynb`, ZIP+XML OOXML/EPUB (`.docx`, `.pptx`, `.xlsx`, `.epub` via `flate2` + XML FSM), and OpenAPI/Swagger `.json`/`.yaml` specs, wired transparently into `read_file`.
+  - Added deterministic `/llms-full.txt`, `/llms.txt`, and `/.well-known/llms.txt` fast-path probing (`zcrawl/llms_txt.rs`) wired into `zcrawl` (`mode="map"` & `mode="crawl"`) and `web_fetch` (`prefer_llms_txt`).
+- **Zero-Regex Conflict Detector, Hub-and-Spoke Auto-Splitter, Quality Rubric & Full-Fidelity Skill Packs (`crates/zenko-memory/src/{skill_conflict,skill_splitter,skill_lint,packs,snapshot,builtin_skills}.rs`):**
+  - Added `skill_conflict.rs` (`GhostApi`, `SignatureDrift`, `MissingInDocs`) graded declaratively via `SKILL_CONFLICT_SEVERITY_TABLE` to ground skill docs against live codebase symbols.
+  - Added `skill_splitter.rs` with deterministic Hub-and-Spoke auto-splitting (factoring `>1500`-token monoliths into `<420`-token router `SKILL.md` + `references/*.md` spokes), protected `<!-- zenko:learned:start --> ... <!-- zenko:learned:end -->` block updates, and bounded atomic `SkillEditOp` application.
+  - Added declarative `0–100` `SKILL_QUALITY_RUBRIC` scoring (`score_skill_quality`), utility-ranked Tier-2 `<available_skills>` ordering (Workspace > Verified Evals/References > Global > Builtin), full Level-2 subfile export/import in `packs.rs`, trait-based multi-target `SkillExportAdapter` (`ZenkoPack`, `AgentSkillsDir`, `MarkdownDossier`), and two new compiled-in skills (`skill-architect` and `skill-optimizer`).
+- **SkillOpt `evalkit` Statistical Gate & Native Sleep Optimizer (`crates/zenko-runtime/src/skill_opt/{mod,evalkit,sleep}.rs`, `crates/zenko-memory/src/sqlite/{mod,skills}.rs`, `crates/zenko-runtime/src/{dream,runtime/mod,runtime/turn}.rs`):**
+  - Implemented pure-Rust `evalkit`: deterministic FNV-1a `train` / `valid_select` / `valid_unseen` split assignment, log-space exact two-sided **McNemar's test**, xorshift64* **paired bootstrap 95% CI**, `hard`/`soft`/`mixed` scoring, and `gate_no_regression` enforcement.
+  - Added SQLite `skill_opt_rejected_edits` (momentum buffer preventing repeated failed edits), `skill_eval_tasks`, and `rollback_snapshot_id`/`evidence_json` on `skill_patch_proposals` for automatic regression rollback into the rejected-edit buffer.
+  - Upgraded **Dream** Stage 0 (eval task mining, freshness & code-vs-docs drift audit, linked-snapshot regression auto-rollback) and Stage 1–2 (bounded `edit_budget`, `<rejected_edits_buffer>`, `<contrastive_episodes>`, held-out `evalkit` validation before staging proposals), enriched `SkillHealthReport` (`/api/skills/health`), and wired scoped per-skill error credit assignment in `turn.rs`.
+- **Organic Sovereign Orchestrator Tools (`crates/zenko-tools/src/{skill_compile/mod,skill_eval_tool,context_tools}.rs`, `crates/zenko-runtime/src/{policy,orchestrator/guard,runtime/bridges,tool_router}.rs`):**
+  - Added deferred `skill_compile` (`compile`, `sync`, `split`, `check_conflicts`), `skill_eval` (`run`, `compare`, `health`, `sleep_cycle`, `rollback_regressed`), `skill_manage` `quality`/`export` actions, and Tier-1 `SKILL_LIFECYCLE_ENVIRONMENT_POLICY` (zero `/commands`, Plan-Mode read-only scoped).
+
 ## [0.1.128] - 2026-12-06
 
 Streamlined the **Left Sidebar** per-chat menu & collapsed rail with **Search** and **Projects** access, fixed the **Pin** icon across all icon packs, and integrated the full **52-component ChatCN AI component pack** as native, theme-token-governed **Appearance Studio** options across Zenko's WebUI.

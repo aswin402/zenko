@@ -166,6 +166,7 @@ fn build_rust_core_pack(subdir: Option<&str>) -> CapabilityPack {
             "fix borrow checker".into(),
         ],
         allowed_tools: Vec::new(),
+        subfiles: Vec::new(),
     };
     let stages = match subdir {
         Some(dir) => {
@@ -220,6 +221,7 @@ fn build_typescript_web_pack(subdir: Option<&str>) -> CapabilityPack {
             "fix tsx hook".into(),
         ],
         allowed_tools: Vec::new(),
+        subfiles: Vec::new(),
     };
     let stages = match subdir {
         Some(dir) => {
@@ -277,6 +279,7 @@ fn build_python_backend_pack(subdir: Option<&str>) -> CapabilityPack {
             "ruff lint error".into(),
         ],
         allowed_tools: Vec::new(),
+        subfiles: Vec::new(),
     };
     let stages = match subdir {
         Some(dir) => vec![
@@ -325,6 +328,7 @@ fn build_go_service_pack(subdir: Option<&str>) -> CapabilityPack {
             "go test failure".into(),
         ],
         allowed_tools: Vec::new(),
+        subfiles: Vec::new(),
     };
     let stages = match subdir {
         Some(dir) => vec![
@@ -372,6 +376,7 @@ fn build_security_review_pack(_subdir: Option<&str>) -> CapabilityPack {
             "review security boundaries".into(),
         ],
         allowed_tools: Vec::new(),
+        subfiles: Vec::new(),
     };
     let wf = make_starter_workflow(
         "security-gate-dag",

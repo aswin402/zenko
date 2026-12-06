@@ -1237,6 +1237,28 @@ pub(crate) async fn dispatch_tool_call(
         }
     }
 
+    if tc.name == zenko_core::TOOL_SKILL_COMPILE
+        && !tool_output.is_error
+        && zenko_core::is_skill_compile_args_mutating(&tc.arguments)
+        && let Some(meta) = tool_output.metadata.as_ref()
+        && let Some(slug) = meta
+            .get("slug")
+            .and_then(Value::as_str)
+            .or_else(|| tc.arguments.get("slug").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+    {
+        let action_raw = tc
+            .arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("compile");
+        let status = meta
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("draft");
+        rt.notify_skill_updated(slug, action_raw, status);
+    }
+
     Ok(ExecutedToolCall {
         tool_call_id: tc.id,
         tool_name: tc.name,

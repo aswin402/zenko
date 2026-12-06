@@ -7,6 +7,7 @@ pub mod code_stats;
 pub mod codex_patch;
 pub mod coerce;
 pub mod context_tools;
+pub mod doc_extract;
 pub mod economy_tool;
 pub mod fs_tools;
 pub mod git;
@@ -31,6 +32,8 @@ pub mod sandbox;
 pub mod search;
 pub mod service_brief;
 pub mod shell;
+pub mod skill_compile;
+pub mod skill_eval_tool;
 pub mod social_fastpath;
 pub mod struct_code;
 pub mod trigram;
@@ -194,7 +197,7 @@ impl ToolRegistry {
         self.register(Arc::new(mcp_client::McpResourceTool::new(mcp_clients)));
     }
 
-    /// Registers Phase 8 self-evolution & autonomous loop tools (`skill_manage`, `goal_loop`).
+    /// Registers Phase 8 self-evolution & autonomous loop tools (`skill_manage`, `skill_compile`, `goal_loop`).
     pub fn register_phase8_tools(
         &self,
         snapshots: Arc<SnapshotManager>,
@@ -207,11 +210,24 @@ impl ToolRegistry {
             skills_cfg.clone(),
         )));
         self.register(Arc::new(context_tools::SkillManageTool::new(
-            snapshots,
-            vault,
-            skills_cfg,
+            snapshots.clone(),
+            vault.clone(),
+            skills_cfg.clone(),
         )));
+        if let Ok(http) = web::build_ssrf_safe_http_client() {
+            self.register(Arc::new(skill_compile::SkillCompileTool::new(
+                http,
+                snapshots,
+                vault,
+                skills_cfg,
+            )));
+        }
         self.register(Arc::new(goals::GoalLoopTool::new(goal_bridge)));
+    }
+
+    /// Registers `skill_eval` backed by `SkillOptBridge` once `AgentRuntime` is initialized.
+    pub fn register_skill_opt_tool(&self, bridge: Arc<dyn zenko_core::SkillOptBridge>) {
+        self.register(Arc::new(skill_eval_tool::SkillEvalTool::new(bridge)));
     }
 
     /// Registers runtime-backed context tools (`tool_search`, `context_inspect`) once the

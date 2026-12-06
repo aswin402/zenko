@@ -13,6 +13,7 @@
 
 pub mod adaptive;
 pub mod dom;
+pub mod llms_txt;
 pub mod resilience;
 pub mod robots;
 pub mod structured;
@@ -183,6 +184,7 @@ impl Tool for ZCrawlTool {
                     "exclude_glob": { "type": "string", "description": "Optional path glob filter to exclude (e.g. `**/blog/**`)." },
                     "respect_robots": { "type": "boolean", "description": "Respect cached `/robots.txt` Allow/Disallow & Crawl-delay rules (default true)." },
                     "use_sitemap": { "type": "boolean", "description": "Seed the crawl frontier automatically from `robots.txt` `Sitemap:` entries or `/sitemap.xml` (supports `<sitemapindex>` and `.xml.gz`, default false)." },
+                    "use_llms_txt": { "type": "boolean", "description": "Probe `/llms-full.txt`, `/llms.txt`, and `/.well-known/llms.txt` fast-path before crawling HTML docs (default true)." },
                     "concurrency": { "type": "integer", "description": "Desired max parallel fetches (default 4, max 8; dynamically throttled by host RAM/CPU)." },
                     "max_chars": { "type": "integer", "description": "Output character budget (default 14000, max 32000)." }
                 }
@@ -277,6 +279,10 @@ impl Tool for ZCrawlTool {
             .get("use_sitemap")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let use_llms_txt = args
+            .get("use_llms_txt")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let query = args
             .get("query")
             .and_then(Value::as_str)
@@ -459,6 +465,7 @@ impl Tool for ZCrawlTool {
             same_domain,
             respect_robots,
             use_sitemap,
+            use_llms_txt,
             query,
             include_glob,
             exclude_glob,
@@ -564,6 +571,23 @@ async fn run_site_map(
         insert_candidate(seed.clone(), String::new(), "seed", 0);
     }
 
+    let mut llms_txt_hits = 0usize;
+    for origin in &seed_origins {
+        if cancel.is_cancelled() {
+            return Err(ZenkoError::Cancelled);
+        }
+        if let Some(doc) = llms_txt::probe_llms_txt(client, origin, false, cancel).await {
+            llms_txt_hits += doc.links.len();
+            for link in doc.links {
+                let anchor = match link.description.is_empty() {
+                    true => link.title,
+                    false => format!("{} — {}", link.title, link.description),
+                };
+                insert_candidate(link.url, anchor, "llms_txt", 0);
+            }
+        }
+    }
+
     let mut sitemap_hits = 0usize;
     for origin in &seed_origins {
         if cancel.is_cancelled() {
@@ -641,10 +665,11 @@ async fn run_site_map(
         false => format!(" · ranked for `{}`", query.trim()),
     };
     let mut rendered = format!(
-        "ZCrawl Site Map: {} URL(s) shown ({} total discovered in {}ms; sitemap={}, root_links={}){query_tag}\n",
+        "ZCrawl Site Map: {} URL(s) shown ({} total discovered in {}ms; llms_txt={}, sitemap={}, root_links={}){query_tag}\n",
         ranked.len(),
         total_found,
         elapsed_ms,
+        llms_txt_hits,
         sitemap_hits,
         root_link_hits
     );
@@ -675,6 +700,7 @@ async fn run_site_map(
         "mode": "map",
         "total_discovered": total_found,
         "shown": ranked.len(),
+        "llms_txt_hits": llms_txt_hits,
         "sitemap_hits": sitemap_hits,
         "root_link_hits": root_link_hits,
         "elapsed_ms": elapsed_ms,
@@ -723,6 +749,7 @@ struct CrawlParams {
     same_domain: bool,
     respect_robots: bool,
     use_sitemap: bool,
+    use_llms_txt: bool,
     query: String,
     include_glob: Option<CompiledGlob>,
     exclude_glob: Option<CompiledGlob>,
@@ -1017,6 +1044,81 @@ async fn run_adaptive_crawl(
         }
     }
     let mut robots_cache: HashMap<String, RobotsRules> = HashMap::new();
+    let allow_llms_fastpath = params.use_llms_txt
+        && params.extract_schema.is_none()
+        && params.selector.is_none()
+        && params.similar_to.is_none()
+        && !stats.resumed_from_checkpoint;
+    if allow_llms_fastpath {
+        for origin in &seed_origins {
+            if let Some(doc) = llms_txt::probe_llms_txt(client, origin, true, cancel).await {
+                if doc.is_full_bundle && params.format == WebExtractFormat::Markdown {
+                    let clean_body = scrub_secrets(&sanitize_untrusted_markup(&doc.body), secrets);
+                    let title = match doc.title.is_empty() {
+                        true => origin.clone(),
+                        false => doc.title.clone(),
+                    };
+                    let canon = canonicalize_search_url(&doc.url);
+                    let chunks = chunk_markdown_by_headers(&title, &clean_body, ZSEARCH_CHUNK_MAX_CHARS);
+                    let indexed = chunks.len();
+                    persist_page_chunks(Some(store), &doc.url, &canon, &title, "docs", &chunks);
+                    let page = ExtractedPage {
+                        url: doc.url.clone(),
+                        canonical_url: canon.clone(),
+                        title,
+                        chunks,
+                        from_cache: false,
+                    };
+                    let packed = match params.query.is_empty() {
+                        true => clean_body.chars().take(params.max_chars).collect::<String>(),
+                        false => {
+                            let excerpts =
+                                pack_excerpts_by_bm25(&params.query, &[page], params.max_chars);
+                            excerpts
+                                .get(&canon)
+                                .cloned()
+                                .unwrap_or_else(|| clean_body.chars().take(params.max_chars).collect())
+                        }
+                    };
+                    let elapsed_ms = started.elapsed().as_millis() as u64;
+                    let rendered = format!(
+                        "ZCrawl llms.txt Fast-Path: `{}` ({} chars, {} FTS5 chunks indexed in {}ms)\n\n{}",
+                        doc.url,
+                        clean_body.len(),
+                        indexed,
+                        elapsed_ms,
+                        packed
+                    );
+                    let metadata = json!({
+                        "mode": "crawl",
+                        "fast_path": "llms_full_txt",
+                        "llms_txt_url": doc.url,
+                        "pages_crawled": 1,
+                        "chunks_indexed": indexed,
+                        "elapsed_ms": elapsed_ms,
+                    });
+                    return Ok(CrawlReport { rendered, metadata });
+                }
+                for link in doc.links {
+                    if !passes_crawl_filters(
+                        &link.url,
+                        &allowed_hosts,
+                        params.same_domain,
+                        params.include_glob.as_ref(),
+                        params.exclude_glob.as_ref(),
+                    ) {
+                        continue;
+                    }
+                    let canon = canonicalize_search_url(&link.url);
+                    if seen.insert(canon) {
+                        let anchor = format!("{} {}", link.title, link.description);
+                        let score = score_crawl_candidate(&link.url, &anchor, 0, &params.keywords) + 2.5;
+                        frontier.push(link.url, 0, score);
+                    }
+                }
+            }
+        }
+    }
     if params.use_sitemap {
         for origin in &seed_origins {
             let origin_key = origin.to_ascii_lowercase();
@@ -2456,6 +2558,7 @@ mod tests {
             same_domain: true,
             respect_robots: true,
             use_sitemap: false,
+            use_llms_txt: false,
             query: "zenko".into(),
             include_glob: None,
             exclude_glob: None,

@@ -588,6 +588,7 @@ impl AgentRuntime {
         let zpowers_bridge = Arc::new(RuntimeZPowersBridge::new());
         let workflow_bridge = Arc::new(RuntimeWorkflowBridge::new());
         let host_bridge = Arc::new(RuntimeHostEnvBridge::new());
+        let skill_opt_bridge = Arc::new(RuntimeSkillOptBridge::new());
         let web_search_cfg = Arc::new(RwLock::new(config.web_search.clone()));
         let research_vault_cfg = Arc::new(RwLock::new(config.research_vault.clone()));
         let browser_cfg = Arc::new(RwLock::new(config.browser.clone()));
@@ -642,6 +643,9 @@ impl AgentRuntime {
         );
         tool_reg.register_host_tools(host_bridge.clone() as Arc<dyn zenko_core::HostEnvBridge>);
         tool_reg.register_economy_tool(economy_bridge.clone() as Arc<dyn EconomyBridge>);
+        tool_reg.register_skill_opt_tool(
+            skill_opt_bridge.clone() as Arc<dyn zenko_core::SkillOptBridge>,
+        );
         tool_reg.register_batch_tool(batch_bridge.clone() as Arc<dyn ToolBatchBridge>);
         tool_reg.register_subagent_tools(subagent_bridge.clone() as Arc<dyn SubagentBridge>);
         tool_reg.register(Arc::new(ShellExecTool::new_with_runtime(
@@ -736,6 +740,7 @@ impl AgentRuntime {
         zpowers_bridge.bind(Arc::downgrade(&rt));
         workflow_bridge.bind(Arc::downgrade(&rt));
         host_bridge.bind(Arc::downgrade(&rt));
+        skill_opt_bridge.bind(Arc::downgrade(&rt));
         rt.clarifications.bind_runtime(Arc::downgrade(&rt));
 
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -1724,8 +1729,9 @@ impl AgentRuntime {
         res.unwrap_or_default()
     }
 
-    /// Returns aggregated closed-loop Skill Health: SQLite telemetry, deterministic lint findings
-    /// checked against the live tool registry, and pending Dream/Agent skill patch proposals.
+    /// Returns aggregated closed-loop Skill Health: SQLite telemetry, 5D observational lift,
+    /// deterministic lint & declarative 0-100 quality scores, semantic overlap, code-vs-docs drift,
+    /// zero-regex security reports, trigger replays, rejected-edit buffer, and pending proposals.
     pub fn skill_health_report(&self) -> Result<zenko_core::SkillHealthReport> {
         let cfg = self.config();
         let skills = self.snapshots.list_skills_with_config(&cfg.skills)?;
@@ -1741,10 +1747,59 @@ impl AgentRuntime {
             .store
             .list_skill_patch_proposals(true, 40)
             .unwrap_or_default();
+        let ws = self.snapshots.workspace_dir();
+        let scope = zenko_memory::project_scope_for_workspace(&ws);
+        let domain_baseline = self.store.get_skill_lift_baseline(&scope).ok().flatten();
+        let lift_summaries = crate::skill_lift::compute_skill_lift_summaries(
+            &telemetry,
+            &skills,
+            domain_baseline.as_ref(),
+        );
+        let overlap = Some(zenko_memory::analyze_skill_catalog_overlap(&skills));
+        let drift_audit =
+            crate::skill_opt::audit_skill_freshness_and_drift(&self.snapshots, &cfg.skills, &ws);
+        let conflict_map: HashMap<&str, &zenko_core::SkillConflictReport> = drift_audit
+            .conflict_reports
+            .iter()
+            .map(|r| (r.slug.as_str(), r))
+            .collect();
+        let quality_reports = skills
+            .iter()
+            .map(|sk| {
+                zenko_memory::score_skill_quality(
+                    sk,
+                    &skills,
+                    Some(&known_tools),
+                    conflict_map.get(sk.slug.as_str()).copied(),
+                    cfg.skills.opt.quality_min_score,
+                )
+            })
+            .collect();
+        let trigger_replays = crate::skill_lift::evaluate_all_skill_trigger_contracts(&skills);
+        let security_reports = skills
+            .iter()
+            .map(|sk| {
+                zenko_memory::scan_skill_security(
+                    sk,
+                    sk.source_dir.as_deref().map(std::path::Path::new),
+                )
+            })
+            .collect();
+        let rejected_edits = self
+            .store
+            .list_rejected_skill_edits(None, zenko_core::SKILL_OPT_REJECTED_BUFFER_LIMIT)
+            .unwrap_or_default();
         Ok(zenko_core::SkillHealthReport {
             telemetry,
             lint,
             patch_proposals,
+            lift_summaries,
+            overlap,
+            quality_reports,
+            conflict_reports: drift_audit.conflict_reports,
+            rejected_edits,
+            trigger_replays,
+            security_reports,
         })
     }
 
@@ -2048,7 +2103,7 @@ impl AgentRuntime {
         }
         let cfg = self.config();
         let secrets = self.vault.all_values();
-        let (doc, diff, _) = self.snapshots.patch_skill_with_secrets(
+        let (doc, diff, backup_snap) = self.snapshots.patch_skill_with_secrets(
             &prop.slug,
             &prop.old_text,
             &prop.new_text,
@@ -2056,9 +2111,9 @@ impl AgentRuntime {
             &secrets,
             cfg.skills.max_history_snapshots,
         )?;
-        let _ = self.store.set_skill_patch_proposal_status(
+        let _ = self.store.mark_skill_patch_applied_with_snapshot(
             proposal_id,
-            zenko_core::SkillPatchProposalStatus::Applied,
+            backup_snap.as_ref().map(|s| s.id.as_str()),
         );
         let _ = self.store.record_skill_patch_baseline(&doc.slug);
         self.notify_skill_updated(&doc.slug, "patch_applied", doc.status.as_str());

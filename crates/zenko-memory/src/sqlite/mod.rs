@@ -960,6 +960,38 @@ impl SqliteStore {
                 );
                 CREATE INDEX IF NOT EXISTS idx_chat_projects_order
                     ON chat_projects(sort_order ASC, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS skill_opt_rejected_edits (
+                    id TEXT PRIMARY KEY,
+                    slug TEXT NOT NULL,
+                    op_kind TEXT NOT NULL,
+                    op_summary TEXT NOT NULL DEFAULT '',
+                    old_text TEXT NOT NULL DEFAULT '',
+                    new_text TEXT NOT NULL DEFAULT '',
+                    reason TEXT NOT NULL DEFAULT '',
+                    baseline_score REAL NOT NULL DEFAULT 0.0,
+                    candidate_score REAL NOT NULL DEFAULT 0.0,
+                    p_value REAL,
+                    epoch INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_skill_opt_rejected_slug_ts
+                    ON skill_opt_rejected_edits(slug, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS skill_eval_tasks (
+                    id TEXT PRIMARY KEY,
+                    slug TEXT NOT NULL,
+                    scope TEXT NOT NULL DEFAULT 'global',
+                    split TEXT NOT NULL DEFAULT 'train',
+                    spec_json TEXT NOT NULL,
+                    source_session_id TEXT,
+                    baseline_pass_rate REAL NOT NULL DEFAULT 0.0,
+                    runs INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_skill_eval_tasks_slug_split
+                    ON skill_eval_tasks(slug, split, updated_at DESC);
                 "#,
             )?;
 
@@ -978,6 +1010,8 @@ impl SqliteStore {
                 ("sessions", "worktree_path", "TEXT"),
                 ("sessions", "worktree_branch", "TEXT"),
                 ("sessions", "project_id", "TEXT"),
+                ("skill_patch_proposals", "rollback_snapshot_id", "TEXT"),
+                ("skill_patch_proposals", "evidence_json", "TEXT"),
                 ("sessions", "pinned", "INTEGER NOT NULL DEFAULT 0"),
                 ("sessions", "locked", "INTEGER NOT NULL DEFAULT 0"),
                 ("sessions", "archived", "INTEGER NOT NULL DEFAULT 0"),

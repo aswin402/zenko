@@ -1069,3 +1069,241 @@ impl zenko_core::HostEnvBridge for RuntimeHostEnvBridge {
     }
 }
 
+/// Bridge connecting `skill_eval` in `zenko-tools` to `AgentRuntime`'s SkillOpt evaluation,
+/// paired A/B `evalkit`, full health report, regression rollback, and Sleep cycle.
+pub(super) struct RuntimeSkillOptBridge {
+    runtime: OnceLock<Weak<AgentRuntime>>,
+}
+
+impl RuntimeSkillOptBridge {
+    pub(super) fn new() -> Self {
+        Self {
+            runtime: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn bind(&self, weak: Weak<AgentRuntime>) {
+        let _ = self.runtime.set(weak);
+    }
+
+    fn upgrade(&self) -> Result<Arc<AgentRuntime>> {
+        self.runtime
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| ZenkoError::Config("runtime skill_opt bridge unavailable".into()))
+    }
+}
+
+#[async_trait]
+impl zenko_core::SkillOptBridge for RuntimeSkillOptBridge {
+    fn full_skill_health(&self) -> Result<zenko_core::SkillHealthReport> {
+        let rt = self.upgrade()?;
+        rt.skill_health_report()
+    }
+
+    async fn run_skill_eval(
+        &self,
+        slug: Option<&str>,
+        workspace_dir: &Path,
+        run_verifiers: bool,
+        cancel: CancellationToken,
+    ) -> Result<serde_json::Value> {
+        let rt = self.upgrade()?;
+        let cfg = rt.config();
+        let snaps = zenko_memory::SnapshotManager::new(cfg.resolved_data_dir(), workspace_dir)
+            .with_hub_dir(cfg.resolved_hub_dir());
+        let catalog = snaps.list_skills_with_config(&cfg.skills)?;
+        let known_tools: std::collections::BTreeSet<String> =
+            rt.tools.specs().into_iter().map(|s| s.name).collect();
+        let secrets = rt.vault.all_values();
+
+        let targets: Vec<&zenko_memory::SkillDoc> = match slug {
+            Some(want) => catalog
+                .iter()
+                .filter(|s| s.slug.eq_ignore_ascii_case(want))
+                .collect(),
+            None => catalog.iter().collect(),
+        };
+        if let Some(want) = slug
+            && targets.is_empty()
+        {
+            return Err(ZenkoError::NotFound(format!("skill `{want}` not found")));
+        }
+
+        let mut results = Vec::new();
+        for sk in targets {
+            let trig = crate::skill_lift::load_skill_eval_contract(sk).map(|contract| {
+                crate::skill_lift::evaluate_skill_trigger_contract(sk, &contract, &catalog)
+            });
+            let quality = zenko_memory::score_skill_quality(
+                sk,
+                &catalog,
+                Some(&known_tools),
+                None,
+                cfg.skills.opt.quality_min_score,
+            );
+            let mut tasks: Vec<(zenko_core::SkillEvalSplit, zenko_core::SkillEvalTaskSpec)> = rt
+                .store
+                .list_skill_eval_tasks(Some(&sk.slug), None, 40)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| (r.split, r.spec))
+                .collect();
+            if tasks.is_empty()
+                && let Some(c) = crate::skill_lift::load_skill_eval_contract(sk)
+            {
+                for t in c.tasks {
+                    tasks.push((crate::skill_opt::assign_eval_split(&t.id), t));
+                }
+            }
+            let verifier_eval = match !tasks.is_empty() && (run_verifiers || slug.is_some()) {
+                true => Some(
+                    crate::skill_opt::score_skill_candidate_ab(
+                        sk,
+                        sk,
+                        &catalog,
+                        Some(&known_tools),
+                        &tasks,
+                        &cfg.skills.opt,
+                        &cfg.policy,
+                        &secrets,
+                        workspace_dir,
+                        run_verifiers,
+                        &cancel,
+                    )
+                    .await,
+                ),
+                false => None,
+            };
+            if slug.is_some() || trig.is_some() || verifier_eval.is_some() {
+                results.push(serde_json::json!({
+                    "slug": sk.slug,
+                    "quality": quality,
+                    "trigger_replay": trig,
+                    "task_eval": verifier_eval,
+                }));
+            }
+        }
+        Ok(serde_json::json!({
+            "evaluated": results.len(),
+            "run_verifiers": run_verifiers,
+            "results": results,
+        }))
+    }
+
+    async fn compare_skill_candidate(
+        &self,
+        slug: &str,
+        candidate_content: Option<&str>,
+        proposal_id: Option<&str>,
+        workspace_dir: &Path,
+        cancel: CancellationToken,
+    ) -> Result<zenko_core::EvalKitComparison> {
+        let rt = self.upgrade()?;
+        let cfg = rt.config();
+        let snaps = zenko_memory::SnapshotManager::new(cfg.resolved_data_dir(), workspace_dir)
+            .with_hub_dir(cfg.resolved_hub_dir());
+        let catalog = snaps.list_skills_with_config(&cfg.skills)?;
+        let baseline = catalog
+            .iter()
+            .find(|s| s.slug.eq_ignore_ascii_case(slug))
+            .ok_or_else(|| ZenkoError::NotFound(format!("skill `{slug}` not found")))?;
+
+        let mut candidate = baseline.clone();
+        if let Some(pid) = proposal_id {
+            let prop = rt
+                .store
+                .get_skill_patch_proposal(pid)?
+                .ok_or_else(|| ZenkoError::NotFound(format!("proposal `{pid}` not found")))?;
+            if !baseline.content.contains(&prop.old_text) {
+                return Err(ZenkoError::Tool(format!(
+                    "proposal `{pid}` `old_text` no longer matches `{slug}`"
+                )));
+            }
+            candidate.content = baseline.content.replacen(&prop.old_text, &prop.new_text, 1);
+            candidate.token_estimate = zenko_memory::estimate_tokens(&candidate.content);
+        } else if let Some(body) = candidate_content {
+            candidate.content = body.to_string();
+            candidate.token_estimate = zenko_memory::estimate_tokens(&candidate.content);
+        } else {
+            return Err(ZenkoError::Tool(
+                "`compare` requires either `proposal_id` or `candidate_content`".into(),
+            ));
+        }
+
+        let known_tools: std::collections::BTreeSet<String> =
+            rt.tools.specs().into_iter().map(|s| s.name).collect();
+        let secrets = rt.vault.all_values();
+        let mut tasks: Vec<(zenko_core::SkillEvalSplit, zenko_core::SkillEvalTaskSpec)> = rt
+            .store
+            .list_skill_eval_tasks(Some(slug), None, 40)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.split, r.spec))
+            .collect();
+        if tasks.is_empty()
+            && let Some(c) = crate::skill_lift::load_skill_eval_contract(baseline)
+        {
+            for t in c.tasks {
+                tasks.push((crate::skill_opt::assign_eval_split(&t.id), t));
+            }
+        }
+
+        Ok(crate::skill_opt::score_skill_candidate_ab(
+            baseline,
+            &candidate,
+            &catalog,
+            Some(&known_tools),
+            &tasks,
+            &cfg.skills.opt,
+            &cfg.policy,
+            &secrets,
+            workspace_dir,
+            false,
+            &cancel,
+        )
+        .await)
+    }
+
+    async fn run_sleep_cycle(
+        &self,
+        workspace_dir: &Path,
+        dry_run: bool,
+        _cancel: CancellationToken,
+    ) -> Result<zenko_core::SkillOptSleepSummary> {
+        let rt = self.upgrade()?;
+        let cfg = rt.config();
+        let snaps = zenko_memory::SnapshotManager::new(cfg.resolved_data_dir(), workspace_dir)
+            .with_hub_dir(cfg.resolved_hub_dir());
+        let secrets = rt.vault.all_values();
+        let summary = crate::skill_opt::run_skillopt_sleep_stage0(
+            &rt.store,
+            &snaps,
+            &cfg.skills,
+            workspace_dir,
+            &secrets,
+            dry_run,
+        )?;
+        for slug in &summary.regressed_rolled_back {
+            rt.notify_skill_updated(slug, "auto_rollback", "active");
+        }
+        Ok(summary)
+    }
+
+    fn rollback_regressed_skills(&self) -> Result<Vec<String>> {
+        let rt = self.upgrade()?;
+        let cfg = rt.config();
+        let secrets = rt.vault.all_values();
+        let rolled = crate::skill_opt::check_and_rollback_regressed_skills(
+            &rt.store,
+            &rt.snapshots,
+            &cfg.skills,
+            &secrets,
+        )?;
+        for slug in &rolled {
+            rt.notify_skill_updated(slug, "auto_rollback", "active");
+        }
+        Ok(rolled)
+    }
+}
+

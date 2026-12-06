@@ -475,7 +475,8 @@ impl Tool for ReadFileTool {
                         }
                     },
                     "max_symbols": { "type": "integer", "description": format!("Optional symbol cap when `mode=\"outline\"` (default {OUTLINE_MAX_ENTRIES})") },
-                    "raw": { "type": "boolean", "description": "Optional Shunt bypass: read raw lines directly even when the file exceeds the Shunt large-file threshold" }
+                    "raw": { "type": "boolean", "description": "Optional Shunt bypass: read raw lines directly even when the file exceeds the Shunt large-file threshold or is a structured document (`.pdf`, `.ipynb`, `.docx`, `.pptx`, `.xlsx`, `.epub`)" },
+                    "extract_document": { "type": "boolean", "description": "Set true to extract structured Markdown from OpenAPI `.json`/`.yaml` specifications as well as binary documents (`.pdf`, `.ipynb`, `.docx`, `.pptx`, `.xlsx`, `.epub` are auto-extracted unless `raw=true`)" }
                 },
                 "required": ["path"]
             }),
@@ -545,6 +546,47 @@ impl Tool for ReadFileTool {
             req_path,
             true,
         )?;
+
+        let raw_bypass = args.get("raw").and_then(Value::as_bool).unwrap_or(false);
+        let explicit_doc_extract = args
+            .get("extract_document")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !raw_bypass
+            && (explicit_doc_extract || crate::doc_extract::should_auto_extract_in_read_file(&path))
+        {
+            let file = open_jailed_async(ctx, &path).await?;
+            let meta_len = file.metadata().await?.len();
+            if meta_len <= zenko_core::DOC_EXTRACT_MAX_FILE_BYTES {
+                use tokio::io::AsyncReadExt;
+                let mut bytes = Vec::with_capacity((meta_len as usize).min(256 * 1024));
+                let mut limited = file.take(zenko_core::DOC_EXTRACT_MAX_FILE_BYTES + 1);
+                limited.read_to_end(&mut bytes).await?;
+                if let Some(doc) = crate::doc_extract::try_extract_local_document(
+                    &path,
+                    &bytes,
+                    zenko_core::DOC_EXTRACT_MAX_OUTPUT_CHARS,
+                )? {
+                    let mut out = ToolOutput::ok(format!(
+                        "Document: {req_path} [{}] ({} bytes{})\n\n{}",
+                        doc.format_label,
+                        doc.bytes_read,
+                        match doc.truncated {
+                            true => ", truncated",
+                            false => "",
+                        },
+                        doc.markdown
+                    ));
+                    out.metadata = Some(json!({
+                        "mode": "document_extract",
+                        "format": doc.format_label,
+                        "bytes": doc.bytes_read,
+                        "truncated": doc.truncated,
+                    }));
+                    return Ok(out);
+                }
+            }
+        }
 
         match classify_read_file_mode(&args) {
             ReadFileRequestMode::ContextTier(tier) => {
@@ -2204,6 +2246,47 @@ impl Tool for ListDirTool {
             req_path,
             true,
         )?;
+
+        let raw_bypass = args.get("raw").and_then(Value::as_bool).unwrap_or(false);
+        let explicit_doc_extract = args
+            .get("extract_document")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !raw_bypass
+            && (explicit_doc_extract || crate::doc_extract::should_auto_extract_in_read_file(&path))
+        {
+            let file = open_jailed_async(ctx, &path).await?;
+            let meta_len = file.metadata().await?.len();
+            if meta_len <= zenko_core::DOC_EXTRACT_MAX_FILE_BYTES {
+                use tokio::io::AsyncReadExt;
+                let mut bytes = Vec::with_capacity((meta_len as usize).min(256 * 1024));
+                let mut limited = file.take(zenko_core::DOC_EXTRACT_MAX_FILE_BYTES + 1);
+                limited.read_to_end(&mut bytes).await?;
+                if let Some(doc) = crate::doc_extract::try_extract_local_document(
+                    &path,
+                    &bytes,
+                    zenko_core::DOC_EXTRACT_MAX_OUTPUT_CHARS,
+                )? {
+                    let mut out = ToolOutput::ok(format!(
+                        "Document: {req_path} [{}] ({} bytes{})\n\n{}",
+                        doc.format_label,
+                        doc.bytes_read,
+                        match doc.truncated {
+                            true => ", truncated",
+                            false => "",
+                        },
+                        doc.markdown
+                    ));
+                    out.metadata = Some(json!({
+                        "mode": "document_extract",
+                        "format": doc.format_label,
+                        "bytes": doc.bytes_read,
+                        "truncated": doc.truncated,
+                    }));
+                    return Ok(out);
+                }
+            }
+        }
         let mut entries = tokio::fs::read_dir(&path).await?;
         let mut rows = Vec::new();
         while let Some(entry) = entries.next_entry().await? {

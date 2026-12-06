@@ -449,6 +449,7 @@ mod tests {
             ],
             min_precision: 0.80,
             min_recall: 0.80,
+            tasks: Vec::new(),
         };
         let rep_ok = evaluate_skill_trigger_contract(&rust_sk, &passing_contract, &catalog);
         assert!(rep_ok.passed, "expected pass: {rep_ok:?}");
@@ -464,6 +465,7 @@ mod tests {
             negative_prompts: vec!["Run cargo clippy lint now".into()], // false positive!
             min_precision: 0.80,
             min_recall: 0.80,
+            tasks: Vec::new(),
         };
         let rep_fail = evaluate_skill_trigger_contract(&rust_sk, &failing_contract, &catalog);
         assert!(!rep_fail.passed);

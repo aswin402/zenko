@@ -622,6 +622,35 @@ pub trait HostEnvBridge: Send + Sync {
     ) -> Result<crate::types::HostDesktopOpenOutcome>;
 }
 
+/// Bridge connecting `skill_eval` in `zenko-tools` to `AgentRuntime`'s SkillOpt evaluation harness,
+/// paired A/B `evalkit`, full health report, regression auto-rollback, and Sleep cycle without crate cycles.
+#[async_trait]
+pub trait SkillOptBridge: Send + Sync {
+    fn full_skill_health(&self) -> Result<crate::types::SkillHealthReport>;
+    async fn run_skill_eval(
+        &self,
+        slug: Option<&str>,
+        workspace_dir: &Path,
+        run_verifiers: bool,
+        cancel: CancellationToken,
+    ) -> Result<serde_json::Value>;
+    async fn compare_skill_candidate(
+        &self,
+        slug: &str,
+        candidate_content: Option<&str>,
+        proposal_id: Option<&str>,
+        workspace_dir: &Path,
+        cancel: CancellationToken,
+    ) -> Result<crate::types::EvalKitComparison>;
+    async fn run_sleep_cycle(
+        &self,
+        workspace_dir: &Path,
+        dry_run: bool,
+        cancel: CancellationToken,
+    ) -> Result<crate::types::SkillOptSleepSummary>;
+    fn rollback_regressed_skills(&self) -> Result<Vec<String>>;
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ChannelCapabilities {
     pub streaming_draft: bool,

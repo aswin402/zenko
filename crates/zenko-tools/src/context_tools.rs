@@ -796,8 +796,13 @@ impl Tool for SkillManageTool {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "create", "patch", "write_subfile", "remove_subfile", "toggle", "history", "rollback", "delete", "lint"],
-                        "description": "Skill operation to perform (`lint` audits trigger collisions, missing triggers, bloat, and markup hygiene)"
+                        "enum": ["list", "create", "patch", "write_subfile", "remove_subfile", "toggle", "history", "rollback", "delete", "lint", "quality", "export"],
+                        "description": "Skill operation (`lint` checks hygiene/collisions, `quality` scores 0-100 rubric, `export` packages full skill + subfiles into `hub:artifacts/skills/`)"
+                    },
+                    "export_format": {
+                        "type": "string",
+                        "enum": ["zenko_pack", "agent_skills_dir", "markdown_dossier"],
+                        "description": "Export target adapter for `export` (default `agent_skills_dir`)"
                     },
                     "slug": { "type": "string", "description": "Skill slug (lowercase alphanumeric/hyphens, e.g. 'rust-sqlx-migrations')" },
                     "name": { "type": "string", "description": "Human title for `create`" },
@@ -830,9 +835,10 @@ impl Tool for SkillManageTool {
             .ok_or_else(|| ZenkoError::Tool("missing `action` for `skill_manage`".into()))?;
         let action = SkillManageAction::parse(action_raw).ok_or_else(|| {
             ZenkoError::Tool(format!(
-                "unknown `skill_manage` action `{action_raw}` (use list, create, patch, write_subfile, remove_subfile, toggle, history, rollback, delete, lint)"
+                "unknown `skill_manage` action `{action_raw}` (use list, create, patch, write_subfile, remove_subfile, toggle, history, rollback, delete, lint, quality, export)"
             ))
         })?;
+        let hub_dir = ctx.hub_dir.clone();
         let cfg = self
             .skills_cfg
             .read()
@@ -1353,6 +1359,82 @@ impl Tool for SkillManageTool {
                         is_error: false,
                         diff: None,
                         metadata: Some(json!({ "findings": findings })),
+                    })
+                }
+                SkillManageAction::Quality => {
+                    let slug_filter = opt_str(&args, "slug").map(|s| s.to_ascii_lowercase());
+                    let skills = snapshots.list_skills_with_config(&cfg)?;
+                    let targets: Vec<_> = match slug_filter {
+                        Some(ref want) => match skills
+                            .iter()
+                            .find(|s| s.slug.eq_ignore_ascii_case(want))
+                        {
+                            Some(t) => vec![t],
+                            None => {
+                                return Err(ZenkoError::NotFound(format!(
+                                    "skill `{want}` not found"
+                                )));
+                            }
+                        },
+                        None => skills.iter().collect(),
+                    };
+                    let reports: Vec<_> = targets
+                        .into_iter()
+                        .map(|sk| {
+                            zenko_memory::score_skill_quality(
+                                sk,
+                                &skills,
+                                None,
+                                None,
+                                cfg.opt.quality_min_score,
+                            )
+                        })
+                        .collect();
+                    let body = reports
+                        .iter()
+                        .map(|r| {
+                            format!(
+                                "- `{}`: {}/100 (grade {}, passed={})",
+                                r.slug, r.total_score, r.grade, r.passed
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    Ok(ToolOutput {
+                        content: body,
+                        is_error: false,
+                        diff: None,
+                        metadata: Some(json!({ "quality_reports": reports })),
+                    })
+                }
+                SkillManageAction::Export => {
+                    let slug = req_str(&args, "slug")?;
+                    let format = opt_str(&args, "export_format")
+                        .and_then(zenko_core::SkillExportFormat::parse)
+                        .unwrap_or(zenko_core::SkillExportFormat::AgentSkillsDir);
+                    let dest_dir = hub_dir.join("artifacts").join("skills");
+                    let files = zenko_memory::export_skill_with_adapter(
+                        &snapshots,
+                        &cfg,
+                        slug,
+                        format,
+                        &dest_dir,
+                        &known_secrets,
+                    )?;
+                    Ok(ToolOutput {
+                        content: format!(
+                            "Exported skill `{slug}` ({}) to {} ({} file(s)).",
+                            format.as_str(),
+                            dest_dir.display(),
+                            files.len()
+                        ),
+                        is_error: false,
+                        diff: None,
+                        metadata: Some(json!({
+                            "slug": slug,
+                            "format": format.as_str(),
+                            "files": files,
+                        })),
                     })
                 }
             }

@@ -531,6 +531,8 @@ impl AgentRuntime {
         let mut turn_recommended_skills: BTreeSet<String> = BTreeSet::new();
         let mut turn_loaded_skills: BTreeSet<String> = BTreeSet::new();
         let mut turn_tool_errors: u32 = 0;
+        let mut turn_tool_error_counts: std::collections::BTreeMap<String, u32> =
+            std::collections::BTreeMap::new();
         let mut turn_json_coercions: u32 = 0;
         let mut turn_booster_escalations: u32 = 0;
         let mut turn_failed_tools: BTreeSet<String> = BTreeSet::new();
@@ -2452,6 +2454,9 @@ impl AgentRuntime {
                     match done.output.is_error {
                         true => {
                             turn_tool_errors = turn_tool_errors.saturating_add(1);
+                            *turn_tool_error_counts
+                                .entry(eff_tool_name.to_string())
+                                .or_insert(0) += 1;
                             turn_failed_tools.insert(eff_tool_name.to_string());
                             if let Some(action) = adaptive_loop.on_tool_failure(
                                 &self.store,
@@ -3358,10 +3363,35 @@ impl AgentRuntime {
             let turn_tokens = total_usage
                 .prompt_tokens
                 .saturating_add(total_usage.completion_tokens);
-            let _ = self.store.record_turn_skill_lift_observation(
+            let per_skill_errors: Option<std::collections::BTreeMap<String, u32>> =
+                match turn_loaded_skills.len() > 1 && turn_tool_errors > 0 {
+                    true => {
+                        let live = self.live_skills_for_workspace(&tool_ctx.workspace_dir, &cfg);
+                        let mut map = std::collections::BTreeMap::new();
+                        for slug in &turn_loaded_skills {
+                            let low = slug.trim().to_ascii_lowercase();
+                            let attributed = live
+                                .iter()
+                                .find(|s| s.slug.eq_ignore_ascii_case(&low))
+                                .filter(|s| !s.allowed_tools.is_empty())
+                                .map(|s| {
+                                    s.allowed_tools
+                                        .iter()
+                                        .filter_map(|t| turn_tool_error_counts.get(t).copied())
+                                        .sum::<u32>()
+                                })
+                                .unwrap_or(turn_tool_errors);
+                            map.insert(low, attributed);
+                        }
+                        Some(map)
+                    }
+                    false => None,
+                };
+            let _ = self.store.record_turn_skill_lift_observation_scoped(
                 &lift_scope,
                 &turn_recommended_skills,
                 &turn_loaded_skills,
+                per_skill_errors.as_ref(),
                 ended_with_final_text,
                 turn_tool_errors,
                 turn_tokens,

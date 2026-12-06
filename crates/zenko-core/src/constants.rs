@@ -1889,6 +1889,8 @@ pub const MCP_MAX_DESCRIPTION_CHARS: usize = 400;
 // Phase 8: Continual Self-Evolution, Procedural Skills (`skill_manage`), 24/7 Bounded Goal Loops,
 // Declarative Event Triggers & Scrubbed Trajectory Export (`zenko export`)
 pub const TOOL_SKILL_MANAGE: &str = "skill_manage";
+pub const TOOL_SKILL_COMPILE: &str = "skill_compile";
+pub const TOOL_SKILL_EVAL: &str = "skill_eval";
 pub const TOOL_GOAL_LOOP: &str = "goal_loop";
 pub const TOOL_WORKFLOW: &str = "workflow_tool";
 pub const WORKFLOWS_DIR_NAME: &str = "workflows";
@@ -2878,6 +2880,8 @@ pub const PLAN_MODE_SCOPED_TOOLS: &[&str] = &[
     TOOL_LSP,
     TOOL_CODE_REFACTOR,
     TOOL_SKILL_MANAGE,
+    TOOL_SKILL_COMPILE,
+    TOOL_SKILL_EVAL,
     TOOL_GOAL_LOOP,
     TOOL_WORKFLOW,
     TOOL_HOST_ENV,
@@ -2925,6 +2929,8 @@ pub const COMPACTION_PROTECTED_TOOLS: &[&str] = &[
     TOOL_RESEARCH_VAULT,
     TOOL_SKILL_VIEW,
     TOOL_SKILL_MANAGE,
+    TOOL_SKILL_COMPILE,
+    TOOL_SKILL_EVAL,
     TOOL_GOAL_LOOP,
     TOOL_WORKFLOW,
     TOOL_HOST_ENV,
@@ -4973,3 +4979,44 @@ pub const SARIF_FINGERPRINT_KEY: &str = "zenkoFindingFingerprint/v1";
 pub const AUDIT_FORMAT_TEXT: &str = "text";
 pub const AUDIT_FORMAT_JSON: &str = "json";
 pub const AUDIT_FORMAT_SARIF: &str = "sarif";
+
+// ─── SkillOpt Validated Self-Evolution & Multi-Source Skill Compiler Constants ─
+
+pub const SKILL_LIFECYCLE_ENVIRONMENT_POLICY: &str = "skill_lifecycle_policy: Skills are executable procedural memory compiled from ground truth and validated by held-out evidence (zero slash commands). (1) When working repeatedly with an unfamiliar external library, GitHub repo, docs site, OpenAPI spec, or local PDF/DOCX/notebook not yet in `<available_skills>`, invoke `skill_compile(action=\"compile\", ...)` to build a lean hub-and-spoke skill (`SKILL.md` + `references/` + `evals.json` + `sources.json`) once instead of re-scraping every turn; `zcrawl` and `web_fetch` automatically use `/llms-full.txt` and `/llms.txt` fast-paths when available, and `read_file` transparently extracts local `.pdf`, `.ipynb`, `.docx`, `.pptx`, `.xlsx`, `.epub`, and OpenAPI specs. (2) When docs and code disagree or a library upgrades, run `skill_compile(action=\"check_conflicts\"|\"sync\")` to ground on code truth. (3) Before proposing or applying any edit to a skill or learned memory block, apply bounded atomic edits (`<=4` per cycle), consult prior rejected edits, and verify lift via `skill_eval(action=\"run\"|\"compare\"|\"health\"|\"sleep_cycle\")`.";
+
+pub const LLMS_TXT_PROBE_PATHS: &[&str] = &[
+    "/llms-full.txt",
+    "/llms.txt",
+    "/.well-known/llms.txt",
+];
+pub const LLMS_TXT_MAX_BYTES: usize = 512 * 1024;
+pub const LLMS_TXT_MAX_LINKS: usize = 160;
+
+pub const DOC_EXTRACT_MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub const DOC_EXTRACT_MAX_OUTPUT_CHARS: usize = 64_000;
+pub const DOC_EXTRACT_MAX_ZIP_ENTRIES: usize = 256;
+pub const DOC_EXTRACT_MAX_ENTRY_UNCOMPRESSED_BYTES: usize = 4 * 1024 * 1024;
+
+pub const SKILL_SOURCES_MANIFEST_FILENAME: &str = "sources.json";
+pub const SKILL_LEARNED_BLOCK_START: &str = "<!-- zenko:learned:start -->";
+pub const SKILL_LEARNED_BLOCK_END: &str = "<!-- zenko:learned:end -->";
+pub const SKILL_SPLIT_THRESHOLD_TOKENS: usize = 1_500;
+pub const SKILL_HUB_TARGET_MAX_TOKENS: usize = 420;
+pub const SKILL_QUALITY_DEFAULT_MIN_SCORE: u8 = 65;
+
+pub const SKILL_COMPILE_DEFAULT_MAX_PAGES: usize = 16;
+pub const SKILL_COMPILE_MAX_PAGES: usize = 40;
+pub const SKILL_COMPILE_MAX_CODE_FILES: usize = 80;
+pub const SKILL_COMPILE_MAX_TEST_EXAMPLES: usize = 12;
+
+pub const SKILL_OPT_DEFAULT_EDIT_BUDGET: usize = 4;
+pub const SKILL_OPT_MAX_EDIT_BUDGET: usize = 8;
+pub const SKILL_OPT_DEFAULT_BOOTSTRAP_ITERS: usize = 1_000;
+pub const SKILL_OPT_DEFAULT_ALPHA: f64 = 0.05;
+pub const SKILL_OPT_DEFAULT_MIN_LIFT: f64 = 0.02;
+pub const SKILL_OPT_REJECTED_BUFFER_LIMIT: usize = 24;
+pub const SKILL_OPT_EVAL_TASK_POOL_LIMIT: usize = 120;
+pub const SKILL_OPT_VALID_SELECT_PCT: u64 = 20;
+pub const SKILL_OPT_VALID_UNSEEN_PCT: u64 = 20;
+pub const SKILL_OPT_CONTRASTIVE_MAX_PAIRS: usize = 6;
+pub const SKILL_OPT_VERIFY_TIMEOUT_SECS: u64 = 45;

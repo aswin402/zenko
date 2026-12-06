@@ -26,6 +26,7 @@ pub mod runtime;
 pub mod scheduler;
 pub mod shunt;
 pub mod skill_lift;
+pub mod skill_opt;
 pub mod telemetry;
 pub mod tool_router;
 pub mod watchers;
@@ -66,6 +67,13 @@ pub use skill_lift::{
     build_turn0_lift_adjustments, compute_skill_lift_summaries,
     evaluate_all_skill_trigger_contracts, evaluate_skill_trigger_contract,
     load_skill_eval_contract,
+};
+pub use skill_opt::{
+    assign_eval_split, audit_skill_freshness_and_drift, blend_eval_score,
+    build_contrastive_episodes_block, check_and_rollback_regressed_skills, evaluate_paired_ab_gate,
+    exact_mcnemar_two_sided_p, format_rejected_edits_prompt_block, harvest_and_mine_eval_tasks,
+    paired_bootstrap_ci, run_skillopt_sleep_stage0, score_skill_candidate_ab,
+    validate_and_gate_proposed_patch,
 };
 pub use dream::{dream_status, run_dream_cycle, run_dream_worker};
 pub use audit::run_harness_audit;

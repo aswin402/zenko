@@ -4891,16 +4891,34 @@ pub struct SkillPatchProposal {
     pub status: SkillPatchProposalStatus,
     #[serde(default)]
     pub source_session_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback_snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_json: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
-/// Aggregated skill health report returned by WebUI `/api/skills/health`, IPC, and `skill_manage(action="lint")`.
+/// Aggregated skill health report returned by WebUI `/api/skills/health`, IPC, `skill_eval`, and `skill_manage(action="lint")`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillHealthReport {
     pub telemetry: Vec<SkillTelemetryRecord>,
     pub lint: Vec<SkillLintFinding>,
     pub patch_proposals: Vec<SkillPatchProposal>,
+    #[serde(default)]
+    pub lift_summaries: Vec<SkillLiftSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap: Option<SkillOverlapReport>,
+    #[serde(default)]
+    pub quality_reports: Vec<SkillQualityReport>,
+    #[serde(default)]
+    pub conflict_reports: Vec<SkillConflictReport>,
+    #[serde(default)]
+    pub rejected_edits: Vec<SkillRejectedEditRecord>,
+    #[serde(default)]
+    pub trigger_replays: Vec<SkillTriggerReplayReport>,
+    #[serde(default)]
+    pub security_reports: Vec<SkillSecurityReport>,
 }
 
 // ─── Unified `zenko://` Context FS, L0/L1/L2 Tiers, Hierarchical Retrieval & Relations ──
@@ -5232,6 +5250,8 @@ pub enum SkillManageAction {
     Rollback,
     Delete,
     Lint,
+    Quality,
+    Export,
 }
 
 impl SkillManageAction {
@@ -5248,6 +5268,8 @@ impl SkillManageAction {
             "rollback" | "restore" => Some(Self::Rollback),
             "delete" | "remove" => Some(Self::Delete),
             "lint" | "audit" | "validate" | "health" => Some(Self::Lint),
+            "quality" | "score" => Some(Self::Quality),
+            "export" | "package" => Some(Self::Export),
             _ => None,
         }
     }
@@ -5265,11 +5287,16 @@ impl SkillManageAction {
             Self::Rollback => "rollback",
             Self::Delete => "delete",
             Self::Lint => "lint",
+            Self::Quality => "quality",
+            Self::Export => "export",
         }
     }
 
     pub fn is_mutating(self) -> bool {
-        !matches!(self, Self::List | Self::History | Self::Lint)
+        !matches!(
+            self,
+            Self::List | Self::History | Self::Lint | Self::Quality | Self::Export
+        )
     }
 }
 
@@ -5279,6 +5306,107 @@ pub fn is_skill_manage_args_mutating(args: &serde_json::Value) -> bool {
         .and_then(SkillManageAction::parse)
         .map(SkillManageAction::is_mutating)
         .unwrap_or(true)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillCompileAction {
+    Compile,
+    Sync,
+    Split,
+    CheckConflicts,
+}
+
+impl SkillCompileAction {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "compile" | "build" | "ingest" => Some(Self::Compile),
+            "sync" | "refresh" | "check_sync" => Some(Self::Sync),
+            "split" | "factor" => Some(Self::Split),
+            "check_conflicts" | "conflicts" | "drift" => Some(Self::CheckConflicts),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compile => "compile",
+            Self::Sync => "sync",
+            Self::Split => "split",
+            Self::CheckConflicts => "check_conflicts",
+        }
+    }
+
+    pub fn is_mutating(self) -> bool {
+        !matches!(self, Self::CheckConflicts)
+    }
+}
+
+pub fn is_skill_compile_args_mutating(args: &serde_json::Value) -> bool {
+    let dry_run = args
+        .get("dry_run")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if dry_run {
+        return false;
+    }
+    args.get("action")
+        .and_then(serde_json::Value::as_str)
+        .and_then(SkillCompileAction::parse)
+        .map(SkillCompileAction::is_mutating)
+        .unwrap_or(true)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillEvalAction {
+    Run,
+    Compare,
+    Health,
+    SleepCycle,
+    RollbackRegressed,
+}
+
+impl SkillEvalAction {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "run" | "eval" | "test" => Some(Self::Run),
+            "compare" | "ab" | "evalkit" => Some(Self::Compare),
+            "health" | "status" | "diagnostics" => Some(Self::Health),
+            "sleep_cycle" | "sleep" | "optimize" | "dream" => Some(Self::SleepCycle),
+            "rollback_regressed" | "auto_rollback" => Some(Self::RollbackRegressed),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Run => "run",
+            Self::Compare => "compare",
+            Self::Health => "health",
+            Self::SleepCycle => "sleep_cycle",
+            Self::RollbackRegressed => "rollback_regressed",
+        }
+    }
+
+    pub fn is_mutating(self) -> bool {
+        matches!(self, Self::SleepCycle | Self::RollbackRegressed)
+    }
+}
+
+pub fn is_skill_eval_args_mutating(args: &serde_json::Value) -> bool {
+    let dry_run = args
+        .get("dry_run")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if dry_run {
+        return false;
+    }
+    args.get("action")
+        .and_then(serde_json::Value::as_str)
+        .and_then(SkillEvalAction::parse)
+        .map(SkillEvalAction::is_mutating)
+        .unwrap_or(false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -8491,6 +8619,13 @@ pub struct SelfImprovementEvalReport {
     pub trigger_replay_reports: Vec<SkillTriggerReplayReport>,
 }
 
+/// Level-2 subfile (`references/...`, `scripts/...`, `evals.json`, `sources.json`) preserved in Capability Packs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapabilityPackSubfile {
+    pub path: String,
+    pub content: String,
+}
+
 /// Portable, secret-scrubbed procedural skill inside a `.zenko-pack.json` bundle.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapabilityPackSkill {
@@ -8504,6 +8639,8 @@ pub struct CapabilityPackSkill {
     pub triggers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subfiles: Vec<CapabilityPackSubfile>,
 }
 
 /// Portable, secret-scrubbed OKF concept inside a `.zenko-pack.json` bundle.
@@ -9470,7 +9607,8 @@ fn default_eval_min_recall() -> f64 {
     crate::SKILL_EVAL_DEFAULT_MIN_RECALL
 }
 
-/// Optional declarative `evals.json` Level-2 subfile contract for deterministic trigger replay.
+/// Optional declarative `evals.json` Level-2 subfile contract for deterministic trigger replay
+/// and SkillOpt executable task verification (`tasks`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillEvalContract {
     #[serde(default)]
@@ -9481,6 +9619,8 @@ pub struct SkillEvalContract {
     pub min_precision: f64,
     #[serde(default = "default_eval_min_recall")]
     pub min_recall: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<SkillEvalTaskSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -9498,4 +9638,363 @@ pub struct SkillTriggerReplayReport {
     pub missed_positive_prompts: Vec<String>,
     #[serde(default)]
     pub false_triggered_negative_prompts: Vec<String>,
+}
+
+// ─── SkillOpt Validated Self-Evolution & Multi-Source Skill Compiler Types ────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillEvalSplit {
+    #[default]
+    Train,
+    ValidSelect,
+    ValidUnseen,
+}
+
+impl SkillEvalSplit {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Train => "train",
+            Self::ValidSelect => "valid_select",
+            Self::ValidUnseen => "valid_unseen",
+        }
+    }
+
+    pub fn from_str_loose(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "valid_select" | "select" | "val" => Self::ValidSelect,
+            "valid_unseen" | "unseen" | "test" | "holdout" => Self::ValidUnseen,
+            _ => Self::Train,
+        }
+    }
+}
+
+fn default_eval_task_weight() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillEvalTaskSpec {
+    pub id: String,
+    pub prompt: String,
+    /// Optional safe argv verification command (zero shell expansion; audited via ExecPolicy).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verify_cmd: Vec<String>,
+    /// Required substrings that must appear in the skill/output to pass deterministic checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_substrings: Vec<String>,
+    /// Forbidden substrings (anti-patterns/deprecated APIs) that must NOT appear.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbidden_substrings: Vec<String>,
+    /// Optional soft-rubric guidance for LLM/hybrid evaluation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rubric: Option<String>,
+    #[serde(default = "default_eval_task_weight")]
+    pub weight: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillEvalTaskRecord {
+    pub id: String,
+    pub slug: String,
+    pub scope: String,
+    pub split: SkillEvalSplit,
+    pub spec: SkillEvalTaskSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_session_id: Option<String>,
+    pub baseline_pass_rate: f64,
+    pub runs: u64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Bounded atomic SkillOpt text-space edit operator (textual learning-rate discipline).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum SkillEditOp {
+    AddRule {
+        section: String,
+        rule: String,
+    },
+    ReplaceRule {
+        anchor: String,
+        new_rule: String,
+    },
+    DeleteRule {
+        anchor: String,
+        #[serde(default)]
+        reason: String,
+    },
+    TuneTriggers {
+        #[serde(default)]
+        add: Vec<String>,
+        #[serde(default)]
+        remove: Vec<String>,
+    },
+    SplitToReference {
+        section: String,
+        ref_path: String,
+    },
+    MergeSkills {
+        source_slugs: Vec<String>,
+        target_slug: String,
+    },
+    RetireSkill {
+        slug: String,
+        reason: String,
+    },
+}
+
+impl SkillEditOp {
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::AddRule { .. } => "add_rule",
+            Self::ReplaceRule { .. } => "replace_rule",
+            Self::DeleteRule { .. } => "delete_rule",
+            Self::TuneTriggers { .. } => "tune_triggers",
+            Self::SplitToReference { .. } => "split_to_reference",
+            Self::MergeSkills { .. } => "merge_skills",
+            Self::RetireSkill { .. } => "retire_skill",
+        }
+    }
+}
+
+/// Persisted record in SQLite `skill_opt_rejected_edits` preventing Dream/SkillOpt from looping
+/// on previously rejected or regressed skill rules.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillRejectedEditRecord {
+    pub id: String,
+    pub slug: String,
+    pub op_kind: String,
+    pub op_summary: String,
+    pub old_text: String,
+    pub new_text: String,
+    pub reason: String,
+    pub baseline_score: f64,
+    pub candidate_score: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_value: Option<f64>,
+    pub epoch: u64,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvalPairOutcome {
+    pub task_id: String,
+    pub split: SkillEvalSplit,
+    pub baseline_hard: bool,
+    pub candidate_hard: bool,
+    pub baseline_soft: f64,
+    pub candidate_soft: f64,
+    pub baseline_score: f64,
+    pub candidate_score: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvalKitComparison {
+    pub pairs_evaluated: usize,
+    pub baseline_mean: f64,
+    pub candidate_mean: f64,
+    pub mean_delta: f64,
+    pub b_only_wins: usize,
+    pub a_only_wins: usize,
+    pub mcnemar_p_value: f64,
+    pub bootstrap_ci_low: f64,
+    pub bootstrap_ci_high: f64,
+    pub regressions: usize,
+    pub gate_passed: bool,
+    pub gate_reason: String,
+    #[serde(default)]
+    pub outcomes: Vec<EvalPairOutcome>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillConflictKind {
+    GhostApi,
+    SignatureDrift,
+    MissingInDocs,
+}
+
+impl SkillConflictKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::GhostApi => "ghost_api",
+            Self::SignatureDrift => "signature_drift",
+            Self::MissingInDocs => "missing_in_docs",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillConflictSeverity {
+    Low,
+    Medium,
+    High,
+}
+
+impl SkillConflictSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillConflictItem {
+    pub kind: SkillConflictKind,
+    pub severity: SkillConflictSeverity,
+    pub symbol: String,
+    pub doc_location: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_location: Option<String>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillConflictReport {
+    pub slug: String,
+    pub workspace_symbols_scanned: usize,
+    pub doc_symbols_checked: usize,
+    pub high_count: usize,
+    pub medium_count: usize,
+    pub low_count: usize,
+    #[serde(default)]
+    pub items: Vec<SkillConflictItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillQualityDimension {
+    pub id: String,
+    pub label: String,
+    pub score: u8,
+    pub max_score: u8,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillQualityReport {
+    pub slug: String,
+    pub total_score: u8,
+    pub passed: bool,
+    pub min_threshold: u8,
+    pub grade: String,
+    #[serde(default)]
+    pub dimensions: Vec<SkillQualityDimension>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillSourceKind {
+    DocsUrl,
+    GithubRepo,
+    LocalCodebase,
+    LocalDocument,
+}
+
+impl SkillSourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DocsUrl => "docs_url",
+            Self::GithubRepo => "github_repo",
+            Self::LocalCodebase => "local_codebase",
+            Self::LocalDocument => "local_document",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "docs_url" | "docs" | "url" | "web" => Some(Self::DocsUrl),
+            "github_repo" | "github" | "repo" => Some(Self::GithubRepo),
+            "local_codebase" | "codebase" | "dir" | "workspace" => Some(Self::LocalCodebase),
+            "local_document" | "document" | "doc" | "file" | "pdf" | "openapi" => {
+                Some(Self::LocalDocument)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillSourceEntry {
+    pub kind: SkillSourceKind,
+    pub locator: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_head: Option<String>,
+    pub fetched_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillSourceManifest {
+    pub schema_version: u32,
+    pub slug: String,
+    #[serde(default)]
+    pub sources: Vec<SkillSourceEntry>,
+    pub last_compiled_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_synced_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillExportFormat {
+    #[default]
+    ZenkoPack,
+    AgentSkillsDir,
+    MarkdownDossier,
+}
+
+impl SkillExportFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ZenkoPack => "zenko_pack",
+            Self::AgentSkillsDir => "agent_skills_dir",
+            Self::MarkdownDossier => "markdown_dossier",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "zenko_pack" | "pack" | "json" => Some(Self::ZenkoPack),
+            "agent_skills_dir" | "agent_skills" | "dir" | "claude" | "cursor" | "codex" => {
+                Some(Self::AgentSkillsDir)
+            }
+            "markdown_dossier" | "markdown" | "md" => Some(Self::MarkdownDossier),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillSplitPlan {
+    pub slug: String,
+    pub original_tokens: usize,
+    pub hub_tokens: usize,
+    pub hub_content: String,
+    #[serde(default)]
+    pub references: Vec<(String, String)>,
+    pub was_split: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillOptSleepSummary {
+    pub sessions_harvested: usize,
+    pub tasks_mined: usize,
+    pub regressed_rolled_back: Vec<String>,
+    pub stale_skills: Vec<String>,
+    pub conflicted_skills: Vec<String>,
+    pub oversized_skills: Vec<String>,
+    pub rejected_buffer_count: usize,
+    pub proposals_staged: usize,
+    pub detail: String,
 }

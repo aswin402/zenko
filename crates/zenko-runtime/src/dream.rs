@@ -483,13 +483,30 @@ async fn execute_dream_stages(
         .prune_decayed_context_relations(CONTEXT_RELATION_PRUNE_MIN_WEIGHT)
         .unwrap_or(0);
 
+    // Stage-0 SkillOpt-Sleep consolidation: harvest/mine eval tasks, auto-rollback regressed
+    // patched skills into the rejected-edit buffer, and audit freshness & code-vs-docs drift.
+    let known_secrets_s0 = runtime.vault.all_values();
+    let sleep_s0 = crate::skill_opt::run_skillopt_sleep_stage0(
+        &runtime.store,
+        &stage0_mgr,
+        &cfg.skills,
+        &ws,
+        &known_secrets_s0,
+        false,
+    )
+    .ok();
+    if let Some(ref s0) = sleep_s0 {
+        for slug in &s0.regressed_rolled_back {
+            runtime.notify_skill_updated(slug, "auto_rollback", "active");
+        }
+    }
+
     // Stage-0 Instinct Evolution: decay stale micro-skills & cluster corroborated ones (>=3) into Draft skills (zero LLM)
     let mut evolved_drafts = 0usize;
     let mut instincts_retired = 0usize;
     if cfg.economy.enabled && cfg.economy.auto_micro_skills && cfg.skills.dream_propose_skills {
         let repo_root = zenko_memory::resolve_git_root(&ws);
         let scope = project_scope_for_workspace(&repo_root);
-        let known_secrets_s0 = runtime.vault.all_values();
         if let Ok(ev_rep) = crate::economy::run_instinct_evolution(
             &runtime.store,
             &stage0_mgr,
@@ -510,8 +527,20 @@ async fn execute_dream_stages(
 
     if sessions.is_empty() {
         rec.status = "hygiene_only".into();
+        let sleep_note = sleep_s0
+            .as_ref()
+            .map(|s| {
+                format!(
+                    ", sleep_tasks_mined={}, rolled_back={}, stale_skills={}, drifted_skills={}",
+                    s.tasks_mined,
+                    s.regressed_rolled_back.len(),
+                    s.stale_skills.len(),
+                    s.conflicted_skills.len()
+                )
+            })
+            .unwrap_or_default();
         rec.detail = Some(format!(
-            "Stage-0 hygiene complete (dedup={}, archived={}, stale_paths={}, docs_compressed={}, bytes_saved={}, wiki_lint_issues={}, research_pruned={}, research_refreshed={}, edges_pruned={}, instincts_retired={}, evolved_drafts={})",
+            "Stage-0 hygiene complete (dedup={}, archived={}, stale_paths={}, docs_compressed={}, bytes_saved={}, wiki_lint_issues={}, research_pruned={}, research_refreshed={}, edges_pruned={}, instincts_retired={}, evolved_drafts={}{sleep_note})",
             hygiene.duplicates_merged,
             hygiene.entries_archived,
             hygiene.stale_flagged,
@@ -780,10 +809,25 @@ async fn execute_dream_stages(
             )
         })
         .collect();
+    let rejected_edits_block = crate::skill_opt::format_rejected_edits_prompt_block(
+        &runtime.store,
+        zenko_core::SKILL_OPT_REJECTED_BUFFER_LIMIT.min(12),
+    );
+    let contrastive_block = crate::skill_opt::build_contrastive_episodes_block(
+        &runtime.store,
+        &ws,
+        zenko_core::SKILL_OPT_CONTRASTIVE_MAX_PAIRS,
+    );
+    let opt_prefs = cfg.skills.opt.preferences.trim();
+    let patch_budget = cfg
+        .skills
+        .opt
+        .edit_budget
+        .clamp(1, DREAM_MAX_PROPOSED_SKILL_PATCHES.max(zenko_core::SKILL_OPT_MAX_EDIT_BUDGET));
     let today_iso = Utc::now().format("%Y-%m-%d").to_string();
     let sys_prompt = format!(
-        "You are Zenko's autonomous 4-target self-improvement & consolidation engine (today={today_iso}).\n\
-         Orient against `<existing_memories>`, `<existing_skills>`, `<skill_health_telemetry>`, `<underperforming_skill_excerpts>`, `<existing_workflows>`, `<context_outcomes_summary>`, `<existing_research_topics>`, `<current_user_md>`, `<current_memory_md>`, and `<current_project_memory_md>`, then analyze `<recent_sessions>`.\n\
+        "You are Zenko's autonomous 4-target self-improvement & SkillOpt consolidation engine (today={today_iso}).\n\
+         Orient against `<existing_memories>`, `<existing_skills>`, `<skill_health_telemetry>`, `<underperforming_skill_excerpts>`, `<rejected_edits_buffer>`, `<contrastive_episodes>`, `<existing_workflows>`, `<context_outcomes_summary>`, `<existing_research_topics>`, `<current_user_md>`, `<current_memory_md>`, and `<current_project_memory_md>`, then analyze `<recent_sessions>`.\n\
          Extract ONLY durable, non-obvious, high-signal facts worth remembering across future sessions:\n\
          - `user`: stable developer habits, communication style, toolchain preferences (scope=`global`).\n\
          - `feedback`: explicit user corrections, banned patterns, testing standards (scope=`global` or `project`).\n\
@@ -796,11 +840,15 @@ async fn execute_dream_stages(
          3. For contradicted or dead `[stale-path]` entries visible in `<existing_memories>`, list their exact IDs in `archive_ids` (and/or populate `supersedes_query`).\n\
          4. Only propose `doc_patches` for high-value curated updates: global habits -> `USER.md`, cross-repo notes -> `MEMORY.md`, repo-specific architecture -> `PROJECT_MEMORY.md`.\n\
          5. Only populate `proposed_skills` (max {DREAM_MAX_PROPOSED_SKILLS}) when a session resolved a genuinely reusable multi-step debugging/engineering recipe not already in `<existing_skills>` (saved safely as `draft` for human review).\n\
-         6. Only populate `proposed_skill_patches` (max {DREAM_MAX_PROPOSED_SKILL_PATCHES}) when `<skill_health_telemetry>` shows a `regressed`, `high_friction`, or `low_adoption` skill in `<underperforming_skill_excerpts>`; `old_text` MUST be an exact verbatim substring of that skill (staged safely as reviewable diffs, never auto-applied).\n\
+         6. Only populate `proposed_skill_patches` (bounded learning-rate cap: max {patch_budget}) when `<skill_health_telemetry>` shows a `regressed`, `high_friction`, or `low_adoption` skill in `<underperforming_skill_excerpts>`; NEVER re-propose edits similar to `<rejected_edits_buffer>`; ground fixes in `<contrastive_episodes>`; `old_text` MUST be an exact verbatim substring of that skill (evaluated by held-out SkillOpt gate before staging).\n\
          7. Only populate `proposed_workflows` (max {DREAM_MAX_PROPOSED_WORKFLOWS}) when recent sessions demonstrated a repeatable multi-stage DAG pipeline (mixing deterministic/verify_gate argv checks with scoped `agent_loop` stages) not already in `<existing_workflows>` (saved safely as `draft`).\n\
          8. Populate `research_topics` (max {RESEARCH_VAULT_DREAM_MAX_TOPICS_PER_RUN}) ONLY when recent sessions researched external topics/tools/repos/papers via web tools and gathered verified URLs & high-value findings that should be created or updated in the persistent Research Vault (ONLY cite URLs literally observed in `<recent_sessions>`).\n\
-         Return STRICT JSON ONLY (no prose outside JSON):\n\
-         {{\"memories\":[{{\"kind\":\"project\",\"scope\":\"project\",\"title\":\"...\",\"content\":\"...\",\"salience\":1.2,\"supersedes_query\":null,\"source_session_id\":\"...\"}}],\"archive_ids\":[],\"doc_patches\":[{{\"doc\":\"PROJECT_MEMORY.md\",\"action\":\"append\",\"old_text\":null,\"new_text\":\"...\"}}],\"proposed_skills\":[{{\"slug\":\"my-skill\",\"name\":\"My Skill\",\"description\":\"When to use this recipe\",\"content\":\"1. Step one...\",\"triggers\":[\"keyword\"],\"allowed_tools\":[\"read_file\"]}}],\"proposed_skill_patches\":[{{\"slug\":\"existing-skill\",\"old_text\":\"exact line\",\"new_text\":\"improved line\",\"reason\":\"Why this fixes observed friction\"}}],\"proposed_workflows\":[{{\"slug\":\"repo-test-gate\",\"name\":\"Repo Test Gate\",\"description\":\"When to run this DAG\",\"triggers\":[\"keyword\"],\"stages\":[{{\"id\":\"fix\",\"title\":\"Fix\",\"kind\":\"agent_loop\",\"prompt\":\"...\",\"allowed_tools\":[\"read_file\",\"hash_edit\"]}},{{\"id\":\"verify\",\"title\":\"Verify\",\"kind\":\"verify_gate\",\"depends_on\":[\"fix\"],\"command\":[\"cargo\",\"test\"],\"on_fail_stage\":\"fix\",\"max_retries\":2}}]}}],\"research_topics\":[{{\"slug\":\"hermes-agent\",\"title\":\"Hermes Agent\",\"category\":\"ai\",\"volatility\":\"fast_moving\",\"summary\":\"...\",\"claims\":[\"...\"],\"urls\":[\"https://...\"],\"tags\":[\"agents\"],\"delta_summary\":\"...\"}}]}}"
+         {}Return STRICT JSON ONLY (no prose outside JSON):\n\
+         {{\"memories\":[{{\"kind\":\"project\",\"scope\":\"project\",\"title\":\"...\",\"content\":\"...\",\"salience\":1.2,\"supersedes_query\":null,\"source_session_id\":\"...\"}}],\"archive_ids\":[],\"doc_patches\":[{{\"doc\":\"PROJECT_MEMORY.md\",\"action\":\"append\",\"old_text\":null,\"new_text\":\"...\"}}],\"proposed_skills\":[{{\"slug\":\"my-skill\",\"name\":\"My Skill\",\"description\":\"When to use this recipe\",\"content\":\"1. Step one...\",\"triggers\":[\"keyword\"],\"allowed_tools\":[\"read_file\"]}}],\"proposed_skill_patches\":[{{\"slug\":\"existing-skill\",\"old_text\":\"exact line\",\"new_text\":\"improved line\",\"reason\":\"Why this fixes observed friction\"}}],\"proposed_workflows\":[{{\"slug\":\"repo-test-gate\",\"name\":\"Repo Test Gate\",\"description\":\"When to run this DAG\",\"triggers\":[\"keyword\"],\"stages\":[{{\"id\":\"fix\",\"title\":\"Fix\",\"kind\":\"agent_loop\",\"prompt\":\"...\",\"allowed_tools\":[\"read_file\",\"hash_edit\"]}},{{\"id\":\"verify\",\"title\":\"Verify\",\"kind\":\"verify_gate\",\"depends_on\":[\"fix\"],\"command\":[\"cargo\",\"test\"],\"on_fail_stage\":\"fix\",\"max_retries\":2}}]}}],\"research_topics\":[{{\"slug\":\"hermes-agent\",\"title\":\"Hermes Agent\",\"category\":\"ai\",\"volatility\":\"fast_moving\",\"summary\":\"...\",\"claims\":[\"...\"],\"urls\":[\"https://...\"],\"tags\":[\"agents\"],\"delta_summary\":\"...\"}}]}}",
+        match opt_prefs.is_empty() {
+            true => String::new(),
+            false => format!("9. User SkillOpt house rules: {opt_prefs}\n"),
+        }
     );
 
     let user_prompt = format!(
@@ -808,6 +856,8 @@ async fn execute_dream_stages(
          <existing_skills>\n{}\n</existing_skills>\n\n\
          <skill_health_telemetry>\n{}\n</skill_health_telemetry>\n\n\
          <underperforming_skill_excerpts>\n{}\n</underperforming_skill_excerpts>\n\n\
+         <rejected_edits_buffer>\n{}\n</rejected_edits_buffer>\n\n\
+         <contrastive_episodes>\n{}\n</contrastive_episodes>\n\n\
          <existing_workflows>\n{}\n</existing_workflows>\n\n\
          <context_outcomes_summary>\n{}\n</context_outcomes_summary>\n\n\
          <existing_research_topics>\n{}\n</existing_research_topics>\n\n\
@@ -831,6 +881,8 @@ async fn execute_dream_stages(
             true => "(none)".to_string(),
             false => underperforming_excerpts.join("\n\n"),
         },
+        rejected_edits_block,
+        contrastive_block,
         match existing_workflow_lines.is_empty() {
             true => "(none)".to_string(),
             false => existing_workflow_lines.join("\n"),
@@ -1119,38 +1171,63 @@ async fn execute_dream_stages(
             }
         }
 
-        // Stage reviewable patch proposals against existing skills (validated deterministically;
-        // never mutates active skills until operator explicitly applies).
+        // Stage SkillOpt-gated reviewable patch proposals against existing skills (bounded by
+        // `edit_budget`, checked through security/lint/quality/trigger/`evalkit`, logging rejected
+        // edits into `skill_opt_rejected_edits`; never auto-applied until operator approval).
         let scanned_session_ids: Vec<String> = sessions
             .iter()
             .take(processed_count)
             .map(|s| s.id.clone())
             .collect();
-        for pp in parsed
-            .proposed_skill_patches
+        let known_tool_set: std::collections::BTreeSet<String> = runtime
+            .tools
+            .specs()
             .into_iter()
-            .take(DREAM_MAX_PROPOSED_SKILL_PATCHES)
-        {
+            .map(|s| s.name)
+            .collect();
+        let dream_cancel = CancellationToken::new();
+        for pp in parsed.proposed_skill_patches.into_iter().take(patch_budget) {
             let slug = pp.slug.trim();
             if slug.is_empty() || pp.old_text.trim().is_empty() || pp.new_text.trim().is_empty() {
                 continue;
             }
+            let reason_str = match pp.reason.trim().is_empty() {
+                true => "Dream friction-driven skill refinement",
+                false => pp.reason.trim(),
+            };
+            let Ok(evidence) = crate::skill_opt::validate_and_gate_proposed_patch(
+                &runtime.store,
+                &runtime.snapshots,
+                &cfg.skills,
+                &cfg.policy,
+                &known_secrets,
+                Some(&known_tool_set),
+                &ws,
+                slug,
+                &pp.old_text,
+                &pp.new_text,
+                reason_str,
+                &dream_cancel,
+            )
+            .await
+            else {
+                continue;
+            };
+            let evidence_json = serde_json::to_string(&evidence).ok();
             if let Ok(diff_preview) = runtime.snapshots.preview_skill_patch(
                 slug,
                 &pp.old_text,
                 &pp.new_text,
                 &known_secrets,
-            ) && let Ok(staged) = runtime.store.upsert_skill_patch_proposal(
+            ) && let Ok(staged) = runtime.store.upsert_skill_patch_proposal_with_evidence(
                 slug,
-                match pp.reason.trim().is_empty() {
-                    true => "Dream friction-driven skill refinement",
-                    false => pp.reason.trim(),
-                },
+                reason_str,
                 &pp.old_text,
                 &pp.new_text,
                 &diff_preview,
                 SkillAuthor::Dream,
                 &scanned_session_ids,
+                evidence_json.as_deref(),
             ) {
                 rec.skills_proposed += 1;
                 if let Some(first_sess) = sessions.first() {
@@ -1158,7 +1235,7 @@ async fn execute_dream_stages(
                         &format!("{}skills/{}", zenko_core::CONTEXT_URI_SCHEME, staged.slug),
                         &format!("{}sessions/{}", zenko_core::CONTEXT_URI_SCHEME, first_sess.id),
                         zenko_core::ContextRelationKind::DerivedFrom,
-                        "Dream staged skill patch proposal from session",
+                        "Dream SkillOpt-validated skill patch proposal from session",
                         None,
                     );
                 }

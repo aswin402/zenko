@@ -18,7 +18,8 @@ use crate::{
     TOOL_ORCHESTRATE_CONTROL,
     TOOL_PLAN_UPDATE, TOOL_PROJECT_BRAIN, TOOL_READ_FILE, TOOL_RECORD_BRAINSTORM,
     TOOL_RESEARCH_VAULT, TOOL_SCRIPT_BLOCK,
-    TOOL_SESSION_SEARCH, TOOL_SESSION_TASK, TOOL_SHELL_EXEC, TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW,
+    TOOL_SESSION_SEARCH, TOOL_SESSION_TASK, TOOL_SHELL_EXEC, TOOL_SKILL_COMPILE, TOOL_SKILL_EVAL,
+    TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW,
     TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_TOOL_SEARCH, TOOL_WEB_FETCH, TOOL_WEB_SEARCH,
     TOOL_WRITE_FILE, TOOL_ZBROWSER, TOOL_ZCRAWL, TOOL_ZPOWERS, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL,
     ResearchVolatility, ToolSet,
@@ -322,6 +323,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_RESEARCH_VAULT,
             TOOL_SESSION_SEARCH,
             TOOL_SKILL_VIEW,
+            TOOL_SKILL_EVAL,
             TOOL_TOOL_SEARCH,
             TOOL_CONTEXT_INSPECT,
             TOOL_CODE_MINIMALISM,
@@ -375,6 +377,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_RESEARCH_VAULT,
             TOOL_SESSION_SEARCH,
             TOOL_SKILL_VIEW,
+            TOOL_SKILL_EVAL,
             TOOL_TOOL_SEARCH,
             TOOL_CONTEXT_INSPECT,
             TOOL_TOKEN_ECONOMY,
@@ -417,6 +420,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_GOAL_LOOP,
             TOOL_WORKFLOW,
             TOOL_SKILL_MANAGE,
+            TOOL_SKILL_COMPILE,
             TOOL_ORCHESTRATE_CONTROL,
             TOOL_ASK_CLARIFICATION,
             TOOL_ASK_USER,
@@ -454,6 +458,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_GOAL_LOOP,
             TOOL_WORKFLOW,
             TOOL_SKILL_MANAGE,
+            TOOL_SKILL_COMPILE,
             TOOL_ORCHESTRATE_CONTROL,
             TOOL_ASK_CLARIFICATION,
             TOOL_ASK_USER,
@@ -489,6 +494,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_GOAL_LOOP,
             TOOL_WORKFLOW,
             TOOL_SKILL_MANAGE,
+            TOOL_SKILL_COMPILE,
             TOOL_ORCHESTRATE_CONTROL,
             TOOL_ASK_CLARIFICATION,
             TOOL_ASK_USER,
@@ -523,6 +529,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_RESEARCH_VAULT,
             TOOL_SESSION_SEARCH,
             TOOL_SKILL_VIEW,
+            TOOL_SKILL_EVAL,
             TOOL_TOOL_SEARCH,
             TOOL_CONTEXT_INSPECT,
             TOOL_TOKEN_ECONOMY,
@@ -570,6 +577,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_RESEARCH_VAULT,
             TOOL_SESSION_SEARCH,
             TOOL_SKILL_VIEW,
+            TOOL_SKILL_EVAL,
             TOOL_READ_FILE,
             TOOL_LIST_DIR,
             TOOL_CODE_SEARCH,
@@ -613,6 +621,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_GOAL_LOOP,
             TOOL_WORKFLOW,
             TOOL_SKILL_MANAGE,
+            TOOL_SKILL_COMPILE,
             TOOL_ASK_CLARIFICATION,
             TOOL_ASK_USER,
             TOOL_SPAWN_AGENT,
@@ -3045,6 +3054,160 @@ pub fn detect_stealth_unicode_kind(text: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StructuredDocFormat {
+    Pdf,
+    JupyterNotebook,
+    Docx,
+    Pptx,
+    Xlsx,
+    Epub,
+    OpenApiJson,
+    OpenApiYaml,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DocFormatDescriptor {
+    pub format: StructuredDocFormat,
+    pub extensions: &'static [&'static str],
+    pub label: &'static str,
+    pub binary_container: bool,
+}
+
+/// Declarative local structured document format registry (zero extension `if/else` ladders).
+pub const DOC_FORMAT_REGISTRY: &[DocFormatDescriptor] = &[
+    DocFormatDescriptor {
+        format: StructuredDocFormat::Pdf,
+        extensions: &["pdf"],
+        label: "PDF Document",
+        binary_container: true,
+    },
+    DocFormatDescriptor {
+        format: StructuredDocFormat::JupyterNotebook,
+        extensions: &["ipynb"],
+        label: "Jupyter Notebook",
+        binary_container: false,
+    },
+    DocFormatDescriptor {
+        format: StructuredDocFormat::Docx,
+        extensions: &["docx"],
+        label: "Word Document (DOCX)",
+        binary_container: true,
+    },
+    DocFormatDescriptor {
+        format: StructuredDocFormat::Pptx,
+        extensions: &["pptx"],
+        label: "PowerPoint Deck (PPTX)",
+        binary_container: true,
+    },
+    DocFormatDescriptor {
+        format: StructuredDocFormat::Xlsx,
+        extensions: &["xlsx"],
+        label: "Excel Workbook (XLSX)",
+        binary_container: true,
+    },
+    DocFormatDescriptor {
+        format: StructuredDocFormat::Epub,
+        extensions: &["epub"],
+        label: "EPUB Book",
+        binary_container: true,
+    },
+    DocFormatDescriptor {
+        format: StructuredDocFormat::OpenApiJson,
+        extensions: &["json"],
+        label: "OpenAPI / Swagger JSON",
+        binary_container: false,
+    },
+    DocFormatDescriptor {
+        format: StructuredDocFormat::OpenApiYaml,
+        extensions: &["yaml", "yml"],
+        label: "OpenAPI / Swagger YAML",
+        binary_container: false,
+    },
+];
+
+pub fn detect_doc_format_by_extension(ext: &str) -> Option<&'static DocFormatDescriptor> {
+    let low = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    DOC_FORMAT_REGISTRY
+        .iter()
+        .find(|d| d.extensions.iter().any(|e| *e == low))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SkillQualityRubricDescriptor {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub max_points: u8,
+}
+
+/// Declarative 0-100 quality gate rubric for compiled & evolved skills (sum = 100).
+pub const SKILL_QUALITY_RUBRIC: &[SkillQualityRubricDescriptor] = &[
+    SkillQualityRubricDescriptor {
+        id: "structure",
+        label: "Frontmatter, description & section structure",
+        max_points: 20,
+    },
+    SkillQualityRubricDescriptor {
+        id: "triggers",
+        label: "Specific triggers & eval contract coverage",
+        max_points: 20,
+    },
+    SkillQualityRubricDescriptor {
+        id: "examples",
+        label: "Concrete commands, code snippets & references",
+        max_points: 20,
+    },
+    SkillQualityRubricDescriptor {
+        id: "conciseness",
+        label: "Token efficiency & hub-and-spoke modularity",
+        max_points: 15,
+    },
+    SkillQualityRubricDescriptor {
+        id: "security",
+        label: "Zero-regex security gate score",
+        max_points: 15,
+    },
+    SkillQualityRubricDescriptor {
+        id: "grounding",
+        label: "Zero lint errors & code-vs-docs drift hygiene",
+        max_points: 10,
+    },
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct SkillConflictRuleDescriptor {
+    pub kind: crate::SkillConflictKind,
+    pub default_severity: crate::SkillConflictSeverity,
+    pub summary: &'static str,
+}
+
+/// Declarative code-vs-docs conflict severity table (zero hardcoded severity branches).
+pub const SKILL_CONFLICT_SEVERITY_TABLE: &[SkillConflictRuleDescriptor] = &[
+    SkillConflictRuleDescriptor {
+        kind: crate::SkillConflictKind::GhostApi,
+        default_severity: crate::SkillConflictSeverity::High,
+        summary: "Symbol documented in skill is absent from current codebase",
+    },
+    SkillConflictRuleDescriptor {
+        kind: crate::SkillConflictKind::SignatureDrift,
+        default_severity: crate::SkillConflictSeverity::High,
+        summary: "Documented parameter arity or signature diverges from code truth",
+    },
+    SkillConflictRuleDescriptor {
+        kind: crate::SkillConflictKind::MissingInDocs,
+        default_severity: crate::SkillConflictSeverity::Low,
+        summary: "Public workspace symbol is undocumented in skill reference",
+    },
+];
+
+pub fn default_conflict_severity(kind: crate::SkillConflictKind) -> crate::SkillConflictSeverity {
+    SKILL_CONFLICT_SEVERITY_TABLE
+        .iter()
+        .find(|r| r.kind == kind)
+        .map(|r| r.default_severity)
+        .unwrap_or(crate::SkillConflictSeverity::Medium)
 }
 
 #[cfg(test)]

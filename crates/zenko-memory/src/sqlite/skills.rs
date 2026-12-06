@@ -4,14 +4,16 @@
 use super::{SqliteStore, parse_dt};
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use zenko_core::{
-    Result, SKILL_LIFT_MIN_BASELINE_TURNS, SKILL_REGRESSION_FRICTION_DELTA,
+    Result, SKILL_LIFT_MIN_BASELINE_TURNS, SKILL_OPT_EVAL_TASK_POOL_LIMIT,
+    SKILL_OPT_REJECTED_BUFFER_LIMIT, SKILL_REGRESSION_FRICTION_DELTA,
     SKILL_REGRESSION_MIN_POST_PATCH_TURNS, SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD,
     SKILL_TELEMETRY_HIGH_FRICTION_RATE, SKILL_TELEMETRY_LOW_ADOPTION_RATE,
     SKILL_TELEMETRY_MIN_LOADED_FOR_FRICTION, SKILL_TELEMETRY_MIN_RECOMMENDED_FOR_ADOPTION,
-    SkillAuthor, SkillHealthStatus, SkillLiftBaselineRecord, SkillPatchProposal,
-    SkillPatchProposalStatus, SkillTelemetryRecord, new_id,
+    SkillAuthor, SkillEvalSplit, SkillEvalTaskRecord, SkillEvalTaskSpec, SkillHealthStatus,
+    SkillLiftBaselineRecord, SkillPatchProposal, SkillPatchProposalStatus,
+    SkillRejectedEditRecord, SkillTelemetryRecord, new_id,
 };
 
 fn compute_skill_health(
@@ -113,6 +115,8 @@ fn row_to_patch_proposal(r: &rusqlite::Row<'_>) -> rusqlite::Result<SkillPatchPr
         author: SkillAuthor::from_str_loose(&r.get::<_, String>(6)?),
         status: SkillPatchProposalStatus::from_str_loose(&r.get::<_, String>(7)?),
         source_session_ids,
+        rollback_snapshot_id: r.get::<_, Option<String>>(11).unwrap_or(None),
+        evidence_json: r.get::<_, Option<String>>(12).unwrap_or(None),
         created_at: parse_dt(&r.get::<_, String>(9)?),
         updated_at: parse_dt(&r.get::<_, String>(10)?),
     })
@@ -151,8 +155,33 @@ impl SqliteStore {
         turn_tool_errors: u32,
         turn_total_tokens: u64,
     ) -> Result<()> {
+        self.record_turn_skill_lift_observation_scoped(
+            scope,
+            recommended_slugs,
+            loaded_slugs,
+            None,
+            turn_succeeded,
+            turn_tool_errors,
+            turn_total_tokens,
+        )
+    }
+
+    /// Scoped credit-assignment Skill Lift recorder: when `per_skill_errors` is supplied,
+    /// each loaded skill receives only errors attributable to its own declared tool/reference scope
+    /// instead of blaming unrelated skills co-loaded in the same turn.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_turn_skill_lift_observation_scoped(
+        &self,
+        scope: &str,
+        recommended_slugs: &BTreeSet<String>,
+        loaded_slugs: &BTreeSet<String>,
+        per_skill_errors: Option<&BTreeMap<String, u32>>,
+        turn_succeeded: bool,
+        turn_tool_errors: u32,
+        turn_total_tokens: u64,
+    ) -> Result<()> {
         let now_str = Utc::now().to_rfc3339();
-        let had_friction: i64 = match turn_tool_errors >= SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD {
+        let turn_had_friction: i64 = match turn_tool_errors >= SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD {
             true => 1,
             false => 0,
         };
@@ -160,7 +189,6 @@ impl SqliteStore {
             true => 1,
             false => 0,
         };
-        let err_inc = i64::from(turn_tool_errors);
         let tok_inc = i64::try_from(turn_total_tokens).unwrap_or(i64::MAX);
         let loaded_lower: BTreeSet<String> = loaded_slugs
             .iter()
@@ -179,7 +207,7 @@ impl SqliteStore {
                     false => 1,
                 };
                 let base_succ = succ_inc * unloaded_inc;
-                let base_retry = had_friction * unloaded_inc;
+                let base_retry = turn_had_friction * unloaded_inc;
                 let base_tok = tok_inc * unloaded_inc;
                 conn.execute(
                     "INSERT INTO skill_telemetry
@@ -201,6 +229,15 @@ impl SqliteStore {
             }
 
             for slug in &loaded_lower {
+                let scoped_errs = per_skill_errors
+                    .and_then(|m| m.get(slug).copied())
+                    .unwrap_or(turn_tool_errors);
+                let had_friction: i64 =
+                    match scoped_errs >= SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD {
+                        true => 1,
+                        false => 0,
+                    };
+                let err_inc = i64::from(scoped_errs);
                 conn.execute(
                     "INSERT INTO skill_telemetry
                      (slug, recommended_count, loaded_count, turns_succeeded, turns_with_retries,
@@ -241,7 +278,7 @@ impl SqliteStore {
                             turns_with_retries = turns_with_retries + excluded.turns_with_retries,
                             total_tokens = total_tokens + excluded.total_tokens,
                             updated_at = excluded.updated_at",
-                        params![sc, succ_inc, had_friction, tok_inc, now_str],
+                        params![sc, succ_inc, turn_had_friction, tok_inc, now_str],
                     )?;
                 }
             }
@@ -373,17 +410,43 @@ impl SqliteStore {
         author: SkillAuthor,
         source_session_ids: &[String],
     ) -> Result<SkillPatchProposal> {
+        self.upsert_skill_patch_proposal_with_evidence(
+            slug,
+            reason,
+            old_text,
+            new_text,
+            diff_preview,
+            author,
+            source_session_ids,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_skill_patch_proposal_with_evidence(
+        &self,
+        slug: &str,
+        reason: &str,
+        old_text: &str,
+        new_text: &str,
+        diff_preview: &str,
+        author: SkillAuthor,
+        source_session_ids: &[String],
+        evidence_json: Option<&str>,
+    ) -> Result<SkillPatchProposal> {
         let norm_slug = slug.trim().to_ascii_lowercase();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let sess_json =
             serde_json::to_string(source_session_ids).unwrap_or_else(|_| "[]".into());
+        let ev_owned = evidence_json.map(String::from);
 
         self.with_conn(|conn| {
             let existing: Option<SkillPatchProposal> = conn
                 .query_row(
                     "SELECT id, slug, reason, old_text, new_text, diff_preview, author, status,
-                            source_session_ids_json, created_at, updated_at
+                            source_session_ids_json, created_at, updated_at,
+                            rollback_snapshot_id, evidence_json
                      FROM skill_patch_proposals
                      WHERE slug = ?1 AND status = 'pending' AND old_text = ?2 AND new_text = ?3
                      LIMIT 1",
@@ -395,12 +458,21 @@ impl SqliteStore {
             if let Some(mut prop) = existing {
                 prop.reason = reason.trim().to_string();
                 prop.diff_preview = diff_preview.to_string();
+                prop.evidence_json = ev_owned.clone().or(prop.evidence_json);
                 prop.updated_at = now;
                 conn.execute(
                     "UPDATE skill_patch_proposals
-                     SET reason = ?1, diff_preview = ?2, source_session_ids_json = ?3, updated_at = ?4
-                     WHERE id = ?5",
-                    params![prop.reason, prop.diff_preview, sess_json, now_str, prop.id],
+                     SET reason = ?1, diff_preview = ?2, source_session_ids_json = ?3,
+                         evidence_json = ?4, updated_at = ?5
+                     WHERE id = ?6",
+                    params![
+                        prop.reason,
+                        prop.diff_preview,
+                        sess_json,
+                        prop.evidence_json,
+                        now_str,
+                        prop.id
+                    ],
                 )?;
                 return Ok(prop);
             }
@@ -409,8 +481,8 @@ impl SqliteStore {
             conn.execute(
                 "INSERT INTO skill_patch_proposals
                  (id, slug, reason, old_text, new_text, diff_preview, author, status,
-                  source_session_ids_json, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?9)",
+                  source_session_ids_json, created_at, updated_at, rollback_snapshot_id, evidence_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?9, NULL, ?10)",
                 params![
                     id,
                     norm_slug,
@@ -420,7 +492,8 @@ impl SqliteStore {
                     diff_preview,
                     author.as_str(),
                     sess_json,
-                    now_str
+                    now_str,
+                    ev_owned
                 ],
             )?;
             Ok(SkillPatchProposal {
@@ -433,6 +506,8 @@ impl SqliteStore {
                 author,
                 status: SkillPatchProposalStatus::Pending,
                 source_session_ids: source_session_ids.to_vec(),
+                rollback_snapshot_id: None,
+                evidence_json: ev_owned,
                 created_at: now,
                 updated_at: now,
             })
@@ -444,7 +519,8 @@ impl SqliteStore {
             let rec = conn
                 .query_row(
                     "SELECT id, slug, reason, old_text, new_text, diff_preview, author, status,
-                            source_session_ids_json, created_at, updated_at
+                            source_session_ids_json, created_at, updated_at,
+                            rollback_snapshot_id, evidence_json
                      FROM skill_patch_proposals
                      WHERE id = ?1",
                     params![id],
@@ -465,7 +541,8 @@ impl SqliteStore {
             let sql = match pending_only {
                 true => {
                     "SELECT id, slug, reason, old_text, new_text, diff_preview, author, status,
-                            source_session_ids_json, created_at, updated_at
+                            source_session_ids_json, created_at, updated_at,
+                            rollback_snapshot_id, evidence_json
                      FROM skill_patch_proposals
                      WHERE status = 'pending'
                      ORDER BY updated_at DESC
@@ -473,7 +550,8 @@ impl SqliteStore {
                 }
                 false => {
                     "SELECT id, slug, reason, old_text, new_text, diff_preview, author, status,
-                            source_session_ids_json, created_at, updated_at
+                            source_session_ids_json, created_at, updated_at,
+                            rollback_snapshot_id, evidence_json
                      FROM skill_patch_proposals
                      ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'applied' THEN 1 ELSE 2 END,
                               updated_at DESC
@@ -501,6 +579,294 @@ impl SqliteStore {
                 params![status.as_str(), now_str, id],
             )?;
             Ok(changed > 0)
+        })
+    }
+
+    /// Marks a patch proposal as `applied` while storing its pre-patch `.history/` snapshot id
+    /// so live regression detection can perform deterministic 1-click/auto rollback.
+    pub fn mark_skill_patch_applied_with_snapshot(
+        &self,
+        id: &str,
+        rollback_snapshot_id: Option<&str>,
+    ) -> Result<bool> {
+        let now_str = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE skill_patch_proposals
+                 SET status = 'applied', rollback_snapshot_id = ?1, updated_at = ?2
+                 WHERE id = ?3",
+                params![rollback_snapshot_id, now_str, id],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// Returns the most recently applied patch proposal for `slug` that carries a rollback snapshot id.
+    pub fn latest_applied_patch_for_slug(&self, slug: &str) -> Result<Option<SkillPatchProposal>> {
+        let norm_slug = slug.trim().to_ascii_lowercase();
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT id, slug, reason, old_text, new_text, diff_preview, author, status,
+                        source_session_ids_json, created_at, updated_at,
+                        rollback_snapshot_id, evidence_json
+                 FROM skill_patch_proposals
+                 WHERE slug = ?1 AND status = 'applied'
+                 ORDER BY updated_at DESC
+                 LIMIT 1",
+                params![norm_slug],
+                row_to_patch_proposal,
+            )
+            .optional()
+        })
+    }
+
+    /// Clears post-patch regression counters after rolling back a regressed skill patch.
+    pub fn clear_skill_patch_regression_marker(&self, slug: &str) -> Result<()> {
+        let norm_slug = slug.trim().to_ascii_lowercase();
+        let now_str = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE skill_telemetry
+                 SET patched_at = NULL, post_patch_loads = 0, post_patch_retries = 0, updated_at = ?1
+                 WHERE slug = ?2",
+                params![now_str, norm_slug],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Records a rejected or rolled-back skill edit in `skill_opt_rejected_edits` (SkillOpt
+    /// rejected-edit momentum buffer) so future reflection cycles avoid repeating failed rules.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_rejected_skill_edit(
+        &self,
+        slug: &str,
+        op_kind: &str,
+        op_summary: &str,
+        old_text: &str,
+        new_text: &str,
+        reason: &str,
+        baseline_score: f64,
+        candidate_score: f64,
+        p_value: Option<f64>,
+        epoch: u64,
+    ) -> Result<SkillRejectedEditRecord> {
+        let norm_slug = slug.trim().to_ascii_lowercase();
+        let id = format!("skrej_{}", new_id());
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO skill_opt_rejected_edits
+                 (id, slug, op_kind, op_summary, old_text, new_text, reason,
+                  baseline_score, candidate_score, p_value, epoch, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    id,
+                    norm_slug,
+                    op_kind,
+                    op_summary,
+                    old_text,
+                    new_text,
+                    reason,
+                    baseline_score,
+                    candidate_score,
+                    p_value,
+                    epoch as i64,
+                    now_str
+                ],
+            )?;
+            // Keep rejected buffer bounded per slug.
+            conn.execute(
+                "DELETE FROM skill_opt_rejected_edits
+                 WHERE slug = ?1 AND id NOT IN (
+                     SELECT id FROM skill_opt_rejected_edits
+                     WHERE slug = ?1
+                     ORDER BY created_at DESC
+                     LIMIT ?2
+                 )",
+                params![norm_slug, SKILL_OPT_REJECTED_BUFFER_LIMIT as i64],
+            )?;
+            Ok(SkillRejectedEditRecord {
+                id,
+                slug: norm_slug,
+                op_kind: op_kind.to_string(),
+                op_summary: op_summary.to_string(),
+                old_text: old_text.to_string(),
+                new_text: new_text.to_string(),
+                reason: reason.to_string(),
+                baseline_score,
+                candidate_score,
+                p_value,
+                epoch,
+                created_at: now,
+            })
+        })
+    }
+
+    pub fn list_rejected_skill_edits(
+        &self,
+        slug: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SkillRejectedEditRecord>> {
+        let cap = limit.clamp(1, SKILL_OPT_REJECTED_BUFFER_LIMIT * 4) as i64;
+        self.with_conn(|conn| {
+            let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<SkillRejectedEditRecord> {
+                Ok(SkillRejectedEditRecord {
+                    id: r.get(0)?,
+                    slug: r.get(1)?,
+                    op_kind: r.get(2)?,
+                    op_summary: r.get(3)?,
+                    old_text: r.get(4)?,
+                    new_text: r.get(5)?,
+                    reason: r.get(6)?,
+                    baseline_score: r.get(7)?,
+                    candidate_score: r.get(8)?,
+                    p_value: r.get(9)?,
+                    epoch: r.get::<_, i64>(10)?.max(0) as u64,
+                    created_at: parse_dt(&r.get::<_, String>(11)?),
+                })
+            };
+            match slug.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()) {
+                Some(norm) => {
+                    let mut stmt = conn.prepare(
+                        "SELECT id, slug, op_kind, op_summary, old_text, new_text, reason,
+                                baseline_score, candidate_score, p_value, epoch, created_at
+                         FROM skill_opt_rejected_edits
+                         WHERE slug = ?1
+                         ORDER BY created_at DESC
+                         LIMIT ?2",
+                    )?;
+                    Ok(stmt
+                        .query_map(params![norm, cap], map_row)?
+                        .filter_map(std::result::Result::ok)
+                        .collect())
+                }
+                None => {
+                    let mut stmt = conn.prepare(
+                        "SELECT id, slug, op_kind, op_summary, old_text, new_text, reason,
+                                baseline_score, candidate_score, p_value, epoch, created_at
+                         FROM skill_opt_rejected_edits
+                         ORDER BY created_at DESC
+                         LIMIT ?1",
+                    )?;
+                    Ok(stmt
+                        .query_map(params![cap], map_row)?
+                        .filter_map(std::result::Result::ok)
+                        .collect())
+                }
+            }
+        })
+    }
+
+    /// Upserts a mined or authored SkillOpt eval task into `skill_eval_tasks`.
+    pub fn upsert_skill_eval_task(
+        &self,
+        slug: &str,
+        scope: &str,
+        split: SkillEvalSplit,
+        spec: &SkillEvalTaskSpec,
+        source_session_id: Option<&str>,
+    ) -> Result<SkillEvalTaskRecord> {
+        let norm_slug = slug.trim().to_ascii_lowercase();
+        let norm_scope = match scope.trim().is_empty() {
+            true => zenko_core::MEMORY_SCOPE_GLOBAL,
+            false => scope.trim(),
+        };
+        let id = match spec.id.trim().is_empty() {
+            true => format!("skev_{}", new_id()),
+            false => spec.id.trim().to_string(),
+        };
+        let mut stored_spec = spec.clone();
+        stored_spec.id = id.clone();
+        let spec_json = serde_json::to_string(&stored_spec)
+            .map_err(|e| zenko_core::ZenkoError::Tool(format!("serialize eval task: {e}")))?;
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO skill_eval_tasks
+                 (id, slug, scope, split, spec_json, source_session_id, baseline_pass_rate, runs, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0.0, 0, ?7, ?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                    spec_json = excluded.spec_json,
+                    split = excluded.split,
+                    updated_at = excluded.updated_at",
+                params![
+                    id,
+                    norm_slug,
+                    norm_scope,
+                    split.as_str(),
+                    spec_json,
+                    source_session_id,
+                    now_str
+                ],
+            )?;
+            Ok(SkillEvalTaskRecord {
+                id,
+                slug: norm_slug,
+                scope: norm_scope.to_string(),
+                split,
+                spec: stored_spec,
+                source_session_id: source_session_id.map(String::from),
+                baseline_pass_rate: 0.0,
+                runs: 0,
+                created_at: now,
+                updated_at: now,
+            })
+        })
+    }
+
+    pub fn list_skill_eval_tasks(
+        &self,
+        slug: Option<&str>,
+        split: Option<SkillEvalSplit>,
+        limit: usize,
+    ) -> Result<Vec<SkillEvalTaskRecord>> {
+        let cap = limit.clamp(1, SKILL_OPT_EVAL_TASK_POOL_LIMIT) as i64;
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, slug, scope, split, spec_json, source_session_id,
+                        baseline_pass_rate, runs, created_at, updated_at
+                 FROM skill_eval_tasks
+                 WHERE (?1 IS NULL OR slug = ?1)
+                   AND (?2 IS NULL OR split = ?2)
+                 ORDER BY updated_at DESC
+                 LIMIT ?3",
+            )?;
+            let slug_param = slug
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            let split_param = split.map(|s| s.as_str().to_string());
+            let rows = stmt
+                .query_map(params![slug_param, split_param, cap], |r| {
+                    let raw_spec: String = r.get(4)?;
+                    let spec: SkillEvalTaskSpec =
+                        serde_json::from_str(&raw_spec).unwrap_or(SkillEvalTaskSpec {
+                            id: r.get(0)?,
+                            prompt: String::new(),
+                            verify_cmd: Vec::new(),
+                            expected_substrings: Vec::new(),
+                            forbidden_substrings: Vec::new(),
+                            rubric: None,
+                            weight: 1.0,
+                        });
+                    Ok(SkillEvalTaskRecord {
+                        id: r.get(0)?,
+                        slug: r.get(1)?,
+                        scope: r.get(2)?,
+                        split: SkillEvalSplit::from_str_loose(&r.get::<_, String>(3)?),
+                        spec,
+                        source_session_id: r.get(5)?,
+                        baseline_pass_rate: r.get(6)?,
+                        runs: r.get::<_, i64>(7)?.max(0) as u64,
+                        created_at: parse_dt(&r.get::<_, String>(8)?),
+                        updated_at: parse_dt(&r.get::<_, String>(9)?),
+                    })
+                })?
+                .filter_map(std::result::Result::ok)
+                .collect();
+            Ok(rows)
         })
     }
 }

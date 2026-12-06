@@ -394,6 +394,86 @@ Turn real agent friction into durable, lightweight improvements across skills an
 4. **Report Card:** Summarize Friction Found → Evidence (session IDs + exact failure pattern) → Concrete Fix Applied or Proposed.
 "#,
     },
+    BuiltinSkillSpec {
+        slug: "skill-architect",
+        name: "Skill Architect (Multi-Source Compiler)",
+        description: "Compile documentation sites, GitHub repos, local codebases, OpenAPI specs, notebooks, and PDF/DOCX manuals into lean hub-and-spoke skills with code-vs-docs conflict grounding and freshness tracking.",
+        triggers: &[
+            "compile skill",
+            "docs to skill",
+            "repo to skill",
+            "build skill from",
+            "api drift",
+            "llms.txt",
+            "split bloated skill",
+            "package skill",
+        ],
+        allowed_tools: &[
+            "skill_compile",
+            "skill_view",
+            "skill_manage",
+            "skill_eval",
+            "zcrawl",
+            "zsearch",
+            "read_file",
+            "code_search",
+        ],
+        content: r#"# Skill Architect (Multi-Source Compiler)
+
+Turn unfamiliar external libraries, documentation sites, GitHub repositories, OpenAPI specifications, and local PDF/DOCX/notebook manuals into durable, low-token **Hub-and-Spoke Agent Skills** instead of re-scraping every session.
+
+## Three-Stream Grounding Workflow
+1. **Compile Once via `skill_compile(action="compile")`:**
+   - **Docs URL:** Automatically probes `/llms-full.txt` and `/llms.txt` fast-paths first, falling back to bounded `zcrawl` extraction.
+   - **Codebase / GitHub Repo:** Extracts real public APIs, signatures, config schemas, and ground-truth usage examples directly from `tests/` and `examples/`, plus community gotchas.
+   - **Local Documents:** Natively extracts `.pdf`, `.ipynb`, `.docx`, `.pptx`, `.xlsx`, `.epub`, and OpenAPI specs without external Python scripts.
+2. **Ground Code Truth (`skill_compile(action="check_conflicts")`):**
+   - Whenever documentation and implementation disagree, code wins. Flag `[DOCS DRIFT]` / `GhostApi` / `SignatureDrift` findings and verify exact signatures in source code.
+3. **Enforce Hub-and-Spoke Modularity (`skill_compile(action="split")`):**
+   - Keep `SKILL.md` under ~420 tokens as a concise router with a Reference Routing Map pointing to `references/<topic>.md` spokes loaded on demand via `skill_view(slug, file_path)`.
+4. **Ship with Provenance & Evals:**
+   - Maintain `sources.json` (ETag / SHA-256 / git HEAD) for incremental `skill_compile(action="sync")` updates and include `evals.json` trigger + verifier contracts checked via `skill_eval(action="run")`.
+"#,
+    },
+    BuiltinSkillSpec {
+        slug: "skill-optimizer",
+        name: "Skill Optimizer (Validated Text-Space Evolution)",
+        description: "Evolve skills and learned memory blocks with SkillOpt discipline: bounded atomic edits, contrastive trace analysis, rejected-edit memory, protected learned blocks, and held-out McNemar/bootstrap validation gates.",
+        triggers: &[
+            "optimize skill",
+            "sleep cycle",
+            "evolve skill",
+            "skill regression",
+            "ab test skill",
+            "evalkit",
+            "learn from past sessions",
+            "consolidate learned rules",
+        ],
+        allowed_tools: &[
+            "skill_eval",
+            "skill_view",
+            "skill_manage",
+            "skill_compile",
+            "session_search",
+            "memory_tool",
+        ],
+        content: r#"# Skill Optimizer (Validated Text-Space Evolution)
+
+Treat `SKILL.md` and `<!-- zenko:learned:start -->` memory blocks as trainable text parameters governed by optimization discipline rather than unconstrained prompt rewrites.
+
+## Optimization Discipline
+1. **Diagnose Before Editing (`skill_eval(action="health")`):**
+   - Inspect 5D observational lift, trigger precision/recall, semantic overlap, code-vs-docs drift, and the **Rejected-Edit Buffer** (`skill_opt_rejected_edits`) so previously failed edits are never repeated.
+2. **Contrastive Root-Cause Analysis:**
+   - Compare passing vs. failing episodes on recurring tasks to isolate the exact causal decision boundary instead of generalizing from a single failure.
+3. **Bounded Atomic Edits (Textual Learning Rate):**
+   - Limit each optimization step to at most `3–4` atomic mutations (`add_rule`, `replace_rule`, `delete_rule`, `tune_triggers`, `split_to_reference`).
+   - Inside memory docs and user-authored skills, confine automated updates to protected `<!-- zenko:learned:start --> ... <!-- zenko:learned:end -->` blocks.
+4. **Evidence Before Adoption (`skill_eval(action="compare")` / `sleep_cycle`):**
+   - Run paired A/B evaluation (exact two-sided McNemar test + deterministic paired bootstrap CI + no-regression check) on held-out `valid_select` / `valid_unseen` tasks.
+   - Present exact `baseline -> candidate` score deltas and diffs before recommending adoption; roll back regressed skills immediately via `skill_eval(action="rollback_regressed")`.
+"#,
+    },
 ];
 
 fn spec_to_doc(spec: &BuiltinSkillSpec) -> SkillDoc {
@@ -436,7 +516,7 @@ mod tests {
     #[test]
     fn builtin_skills_have_unique_slugs_and_non_empty_specs() {
         let skills = builtin_skills();
-        assert_eq!(skills.len(), 10);
+        assert_eq!(skills.len(), 12);
         let mut slugs = std::collections::HashSet::new();
         for s in &skills {
             assert!(slugs.insert(s.slug.as_str()), "duplicate builtin slug {}", s.slug);
@@ -457,6 +537,8 @@ mod tests {
             "research-repro-rigor",
             "site-design-extract",
             "skill-doctor",
+            "skill-architect",
+            "skill-optimizer",
         ] {
             assert!(slugs.contains(required), "missing builtin skill {required}");
         }

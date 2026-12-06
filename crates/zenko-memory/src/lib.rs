@@ -8,9 +8,11 @@ pub mod host_probe;
 pub mod okf;
 pub mod packs;
 pub mod research_dossier;
+pub mod skill_conflict;
 pub mod skill_lint;
 pub mod skill_overlap;
 pub mod skill_security;
+pub mod skill_splitter;
 pub mod snapshot;
 pub mod sqlite;
 pub mod starter_packs;
@@ -39,13 +41,22 @@ pub use host_probe::{
     parse_mimeapps_defaults, parse_xdg_user_dirs, probe_host_apps, probe_host_dirs,
     probe_host_profile, sync_host_environment,
 };
-pub use packs::{export_capability_pack, import_capability_pack};
-pub use skill_lint::{lint_all_skills, lint_skill};
+pub use packs::{
+    export_capability_pack, export_skill_with_adapter, import_capability_pack,
+};
+pub use skill_conflict::{
+    CodeSymbolDef, detect_skill_code_conflicts, extract_workspace_code_symbols,
+};
+pub use skill_lint::{lint_all_skills, lint_skill, score_skill_quality};
 pub use skill_overlap::{
     analyze_skill_catalog_overlap, are_skills_semantically_redundant, detect_intra_skill_redundancy,
     find_overlapping_skills_for,
 };
 pub use skill_security::scan_skill_security;
+pub use skill_splitter::{
+    AppliedSkillOpsOutcome, apply_bounded_skill_edit_ops, parse_h2_sections,
+    plan_hub_and_spoke_split, upsert_protected_learned_block,
+};
 pub use snapshot::{SkillDoc, SnapshotManager, WorkspaceSnapshot, estimate_tokens};
 pub use sqlite::{SqliteDashboardMetrics, SqliteStore};
 pub use starter_packs::{

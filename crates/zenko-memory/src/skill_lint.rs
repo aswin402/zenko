@@ -264,6 +264,178 @@ pub fn lint_all_skills(
     all
 }
 
+/// Evaluates `target` against Zenko's declarative `SKILL_QUALITY_RUBRIC` (`0..=100`, zero hardcoding).
+pub fn score_skill_quality(
+    target: &SkillDoc,
+    catalog: &[SkillDoc],
+    known_tools: Option<&BTreeSet<String>>,
+    conflict_report: Option<&zenko_core::SkillConflictReport>,
+    min_threshold: u8,
+) -> zenko_core::SkillQualityReport {
+    let findings = lint_skill(target, catalog, known_tools);
+    let sec = crate::skill_security::scan_skill_security(
+        target,
+        target.source_dir.as_deref().map(std::path::Path::new),
+    );
+    let lint_errors = findings
+        .iter()
+        .filter(|f| f.severity == SkillLintSeverity::Error)
+        .count();
+    let lint_warnings = findings
+        .iter()
+        .filter(|f| f.severity == SkillLintSeverity::Warning)
+        .count();
+    let high_conflicts = conflict_report.map(|r| r.high_count).unwrap_or(0);
+    let has_evals = target
+        .subfiles
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(zenko_core::SKILL_EVAL_CONTRACT_FILENAME));
+    let has_refs = target
+        .subfiles
+        .iter()
+        .any(|s| s.starts_with("references/"));
+    let has_code_blocks = target.content.contains("```") || target.content.contains('`');
+    let heading_count = target
+        .content
+        .lines()
+        .filter(|l| l.trim_start().starts_with("## "))
+        .count();
+
+    let mut dimensions = Vec::with_capacity(zenko_core::SKILL_QUALITY_RUBRIC.len());
+    let mut total: u16 = 0;
+
+    for dim in zenko_core::SKILL_QUALITY_RUBRIC {
+        let max_p = dim.max_points;
+        let (score, note) = match dim.id {
+            "structure" => {
+                let mut pts = 0u8;
+                let desc_len = target.description.trim().len();
+                if desc_len >= 20 && desc_len <= 320 {
+                    pts = pts.saturating_add(8);
+                } else if desc_len >= 10 {
+                    pts = pts.saturating_add(4);
+                }
+                if heading_count >= 2 {
+                    pts = pts.saturating_add(7);
+                } else if heading_count == 1 {
+                    pts = pts.saturating_add(4);
+                }
+                if !target.name.trim().is_empty() && target.content.trim().len() >= 80 {
+                    pts = pts.saturating_add(5);
+                }
+                (
+                    pts.min(max_p),
+                    format!("desc={}ch, headings={}", desc_len, heading_count),
+                )
+            }
+            "triggers" => {
+                let specific = target
+                    .triggers
+                    .iter()
+                    .filter(|t| t.trim().len() >= 3)
+                    .count();
+                let mut pts = match specific {
+                    0 => 0u8,
+                    1..=2 => 8,
+                    _ => 14,
+                };
+                if has_evals {
+                    pts = pts.saturating_add(6);
+                }
+                (
+                    pts.min(max_p),
+                    format!("triggers={}, evals.json={}", specific, has_evals),
+                )
+            }
+            "examples" => {
+                let mut pts = 0u8;
+                if has_code_blocks {
+                    pts = pts.saturating_add(12);
+                }
+                if has_refs {
+                    pts = pts.saturating_add(5);
+                }
+                if !target.allowed_tools.is_empty() {
+                    pts = pts.saturating_add(3);
+                }
+                (
+                    pts.min(max_p),
+                    format!(
+                        "code_examples={}, refs={}, allowed_tools={}",
+                        has_code_blocks,
+                        has_refs,
+                        target.allowed_tools.len()
+                    ),
+                )
+            }
+            "conciseness" => {
+                let tok = target.token_estimate;
+                let pts = match () {
+                    _ if tok <= 600 => max_p,
+                    _ if tok <= zenko_core::SKILL_SPLIT_THRESHOLD_TOKENS => max_p.saturating_sub(3),
+                    _ if has_refs => max_p.saturating_sub(5),
+                    _ => max_p.saturating_sub(10),
+                };
+                (pts, format!("~{tok} tok (refs={has_refs})"))
+            }
+            "security" => {
+                let pts = (((u16::from(sec.score)) * u16::from(max_p)) / 100) as u8;
+                (
+                    pts.min(max_p),
+                    format!("security={}/100 ({})", sec.score, sec.verdict.as_str()),
+                )
+            }
+            "grounding" => {
+                let mut pts = max_p;
+                if lint_errors > 0 || sec.verdict.is_blocked() {
+                    pts = 0;
+                } else {
+                    pts = pts
+                        .saturating_sub((high_conflicts as u8).saturating_mul(4))
+                        .saturating_sub((lint_warnings as u8).min(4));
+                }
+                (
+                    pts,
+                    format!(
+                        "lint_err={}, lint_warn={}, high_drift={}",
+                        lint_errors, lint_warnings, high_conflicts
+                    ),
+                )
+            }
+            _ => (max_p, "ok".into()),
+        };
+        total = total.saturating_add(u16::from(score));
+        dimensions.push(zenko_core::SkillQualityDimension {
+            id: dim.id.to_string(),
+            label: dim.label.to_string(),
+            score,
+            max_score: max_p,
+            note,
+        });
+    }
+
+    let total_score = total.min(100) as u8;
+    let grade = match total_score {
+        90..=100 => "A",
+        80..=89 => "B",
+        70..=79 => "C",
+        60..=69 => "D",
+        _ => "F",
+    }
+    .to_string();
+    let passed =
+        total_score >= min_threshold && lint_errors == 0 && !sec.verdict.is_blocked();
+
+    zenko_core::SkillQualityReport {
+        slug: target.slug.clone(),
+        total_score,
+        passed,
+        min_threshold,
+        grade,
+        dimensions,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

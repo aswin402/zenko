@@ -378,6 +378,10 @@ impl Tool for WebFetchTool {
                     "citations": {
                         "type": "boolean",
                         "description": "Convert inline markdown hyperlinks into numbered `[1]` footnotes with a deduplicated `## References` footer (default false)"
+                    },
+                    "prefer_llms_txt": {
+                        "type": "boolean",
+                        "description": "When true, probe `/llms-full.txt` and `/llms.txt` on the target origin first for clean LLM-ready documentation markdown (default false)"
                     }
                 },
                 "required": ["url"]
@@ -444,18 +448,48 @@ impl Tool for WebFetchTool {
             .get("citations")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let prefer_llms_txt = args
+            .get("prefer_llms_txt")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
         let (entry, cache_hit) = match (!bypass_cache).then(|| self.cache_get(initial_url)).flatten()
         {
             Some(hit) => (hit, true),
             None => {
-                // Zero-browser fast-paths: GitHub raw README -> X/Twitter & Bluesky threads (~200ms, 0 MB browser RAM).
-                let fast_entry = match format != WebFetchFormat::Raw {
-                    true => match self.try_fetch_github_readme(initial_url, cancel.clone()).await {
-                        Some(gh) => Some(gh),
-                        None => self.try_fetch_social_post(initial_url, cancel.clone()).await,
+                // Zero-browser fast-paths: optional llms.txt -> GitHub raw README -> X/Twitter & Bluesky threads (~200ms, 0 MB browser RAM).
+                let llms_entry = match prefer_llms_txt && format != WebFetchFormat::Raw {
+                    true => match self.client.as_ref() {
+                        Some(client) => crate::zcrawl::llms_txt::probe_llms_txt(
+                            client,
+                            initial_url,
+                            true,
+                            &cancel,
+                        )
+                        .await
+                        .map(|doc| CachedFetchEntry {
+                            request_url: initial_url.to_string(),
+                            final_url: doc.url,
+                            status_code: 200,
+                            content_type: Some("text/markdown".into()),
+                            body: doc.body,
+                            byte_capped: false,
+                            fast_path_label: Some("llms.txt fast-path"),
+                            fetched_at: Instant::now(),
+                        }),
+                        None => None,
                     },
                     false => None,
+                };
+                let fast_entry = match llms_entry {
+                    Some(hit) => Some(hit),
+                    None => match format != WebFetchFormat::Raw {
+                        true => match self.try_fetch_github_readme(initial_url, cancel.clone()).await {
+                            Some(gh) => Some(gh),
+                            None => self.try_fetch_social_post(initial_url, cancel.clone()).await,
+                        },
+                        false => None,
+                    },
                 };
                 match fast_entry {
                     Some(fresh) => {

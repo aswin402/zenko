@@ -82,6 +82,8 @@ fn is_mutating_scoped_tool_call(tool_name: &str, arguments: &Value) -> bool {
         TOOL_GIT => is_git_tool_args_mutating(arguments),
         TOOL_LSP => is_lsp_tool_args_mutating(arguments),
         TOOL_SKILL_MANAGE => is_skill_manage_args_mutating(arguments),
+        zenko_core::TOOL_SKILL_COMPILE => zenko_core::is_skill_compile_args_mutating(arguments),
+        zenko_core::TOOL_SKILL_EVAL => zenko_core::is_skill_eval_args_mutating(arguments),
         TOOL_GOAL_LOOP => is_goal_loop_args_mutating(arguments),
         zenko_core::TOOL_WORKFLOW => zenko_core::is_workflow_tool_args_mutating(arguments),
         zenko_core::TOOL_HOST_ENV => zenko_core::is_host_env_args_mutating(arguments),

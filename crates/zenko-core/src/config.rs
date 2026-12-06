@@ -397,6 +397,98 @@ pub struct WebhooksConfig {
     pub rules: Vec<WebhookRuleConfig>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillOptGateMetric {
+    Hard,
+    Soft,
+    #[default]
+    Mixed,
+}
+
+impl SkillOptGateMetric {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hard => "hard",
+            Self::Soft => "soft",
+            Self::Mixed => "mixed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "hard" => Some(Self::Hard),
+            "soft" => Some(Self::Soft),
+            "mixed" => Some(Self::Mixed),
+            _ => None,
+        }
+    }
+}
+
+/// Declarative SkillOpt & Skill Compiler tuning knobs (zero hardcoded optimizer thresholds).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillOptConfig {
+    /// Textual learning-rate cap: maximum atomic `SkillEditOp` mutations allowed per Sleep/Dream cycle.
+    #[serde(default = "default_skill_opt_edit_budget")]
+    pub edit_budget: usize,
+    /// When `true` (default), candidate skill/memory patches must beat baseline on held-out evals.
+    #[serde(default = "default_true")]
+    pub gate_enabled: bool,
+    /// Scoring blend used by the held-out validation gate (`hard`, `soft`, or `mixed`).
+    #[serde(default)]
+    pub gate_metric: SkillOptGateMetric,
+    /// Reject any candidate edit that regresses a single previously passing held-out eval task.
+    #[serde(default = "default_true")]
+    pub gate_no_regression: bool,
+    /// Automatically roll back patched skills flagged `Regressed` and log them in the rejected-edit buffer.
+    #[serde(default = "default_true")]
+    pub auto_rollback_regressed: bool,
+    /// Minimum declarative quality rubric score (`0..=100`) required for compiled/evolved skills.
+    #[serde(default = "default_skill_quality_min_score")]
+    pub quality_min_score: u8,
+    /// Token count above which skills are auto-split into a lean Hub `SKILL.md` + `references/*.md`.
+    #[serde(default = "default_skill_split_threshold")]
+    pub auto_split_threshold_tokens: usize,
+    /// Deterministic paired bootstrap resamples for `evalkit` confidence intervals.
+    #[serde(default = "default_skill_opt_bootstrap_iters")]
+    pub bootstrap_iterations: usize,
+    /// Optional user house-rules injected into Dream/SkillOpt reflection priors.
+    #[serde(default)]
+    pub preferences: String,
+}
+
+impl Default for SkillOptConfig {
+    fn default() -> Self {
+        Self {
+            edit_budget: default_skill_opt_edit_budget(),
+            gate_enabled: true,
+            gate_metric: SkillOptGateMetric::Mixed,
+            gate_no_regression: true,
+            auto_rollback_regressed: true,
+            quality_min_score: default_skill_quality_min_score(),
+            auto_split_threshold_tokens: default_skill_split_threshold(),
+            bootstrap_iterations: default_skill_opt_bootstrap_iters(),
+            preferences: String::new(),
+        }
+    }
+}
+
+fn default_skill_opt_edit_budget() -> usize {
+    SKILL_OPT_DEFAULT_EDIT_BUDGET
+}
+
+fn default_skill_quality_min_score() -> u8 {
+    SKILL_QUALITY_DEFAULT_MIN_SCORE
+}
+
+fn default_skill_split_threshold() -> usize {
+    SKILL_SPLIT_THRESHOLD_TOKENS
+}
+
+fn default_skill_opt_bootstrap_iters() -> usize {
+    SKILL_OPT_DEFAULT_BOOTSTRAP_ITERS
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillsConfig {
     /// Hermes-style safety gate: agent/Dream-authored skills save as `status = "draft"` (`enabled = false`)
@@ -417,6 +509,9 @@ pub struct SkillsConfig {
     /// Hard token budget cap for Tier-2 `<available_skills>` catalog rendering.
     #[serde(default = "default_skill_catalog_max_tokens")]
     pub catalog_max_tokens: usize,
+    /// SkillOpt validated self-evolution & multi-source skill compiler settings.
+    #[serde(default)]
+    pub opt: SkillOptConfig,
 }
 
 impl Default for SkillsConfig {
@@ -428,6 +523,7 @@ impl Default for SkillsConfig {
             workspace_policy: crate::types::WorkspaceSkillPolicy::default(),
             allow_workspace_overrides: false,
             catalog_max_tokens: default_skill_catalog_max_tokens(),
+            opt: SkillOptConfig::default(),
         }
     }
 }
