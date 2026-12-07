@@ -1070,7 +1070,7 @@ pub struct ChatPageSlotConfig {
     pub artifact_styles: BTreeMap<String, String>,
     #[serde(default)]
     pub component_chrome: BTreeMap<String, SurfaceChromeOverride>,
-    // ─── Official ChatCN Chat Page & Composer Fields (Zero Border/Bg Fluff) ──
+    // ─── Official ChatCN Chat Page & Composer Fields ─────────────────────────
     #[serde(default = "default_chatcn_mode")]
     pub chatcn_mode: String,
     #[serde(default = "default_chatcn_message_layout")]
@@ -1091,6 +1091,8 @@ pub struct ChatPageSlotConfig {
     pub chatcn_streaming_caret: bool,
     #[serde(default = "default_chatcn_composer_variant")]
     pub chatcn_composer_variant: String,
+    #[serde(default = "default_chatcn_composer_width")]
+    pub chatcn_composer_width: String,
     #[serde(default = "default_chatcn_send_button_shape")]
     pub chatcn_send_button_shape: String,
     #[serde(default = "default_chatcn_context_meter_variant")]
@@ -1113,6 +1115,78 @@ pub struct ChatPageSlotConfig {
     pub chatcn_show_zmode: bool,
     #[serde(default = "default_true_ui")]
     pub chatcn_show_context_meter: bool,
+    // ─── ChatCN Surface Chrome (Borders, Corners, Backgrounds) ───────────────
+    #[serde(default = "default_chatcn_border_style")]
+    pub chatcn_border_style: String,
+    #[serde(default = "default_chatcn_corner_style")]
+    pub chatcn_corner_style: String,
+    #[serde(default = "default_chatcn_surface_bg")]
+    pub chatcn_surface_bg: String,
+    #[serde(default = "default_inherit_str")]
+    pub chatcn_composer_border: String,
+    #[serde(default = "default_inherit_str")]
+    pub chatcn_composer_corners: String,
+    #[serde(default = "default_inherit_str")]
+    pub chatcn_composer_bg: String,
+    // ─── ChatCN Full Component Suite Controls ────────────────────────────────
+    #[serde(default = "default_true_ui")]
+    pub chatcn_specialized_tools: bool,
+    #[serde(default)]
+    pub chatcn_trace_grouping: bool,
+    #[serde(default = "default_chatcn_trace_density")]
+    pub chatcn_trace_density: String,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_feedback: bool,
+    #[serde(default = "default_chatcn_feedback_mode")]
+    pub chatcn_feedback_mode: String,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_read_aloud: bool,
+    #[serde(default)]
+    pub chatcn_show_cost_display: bool,
+    #[serde(default = "default_chatcn_cost_variant")]
+    pub chatcn_cost_variant: String,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_sources: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_memory_chips: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_inline_chips: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_message_actions: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_scroll_to_bottom: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_dividers: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_checkpoints: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_system_notices: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_safety_notices: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_agent_notifications: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_plan: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_todo_list: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_subagents: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_commit_cards: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_enable_math: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_enable_mermaid: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_enable_json_viewer: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_enable_ansi: bool,
+    #[serde(default = "default_chatcn_file_card_variant")]
+    pub chatcn_file_card_variant: String,
+    #[serde(default = "default_chatcn_agent_card_variant")]
+    pub chatcn_agent_card_variant: String,
+    #[serde(default = "default_chatcn_rate_limit_variant")]
+    pub chatcn_rate_limit_variant: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1209,6 +1283,7 @@ impl Default for ChatPageSlotConfig {
             chatcn_streaming_cadence: true,
             chatcn_streaming_caret: true,
             chatcn_composer_variant: default_chatcn_composer_variant(),
+            chatcn_composer_width: default_chatcn_composer_width(),
             chatcn_send_button_shape: default_chatcn_send_button_shape(),
             chatcn_context_meter_variant: default_chatcn_context_meter_variant(),
             chatcn_empty_state_align: default_chatcn_empty_state_align(),
@@ -1220,6 +1295,41 @@ impl Default for ChatPageSlotConfig {
             chatcn_show_permission_mode: true,
             chatcn_show_zmode: true,
             chatcn_show_context_meter: true,
+            chatcn_border_style: default_chatcn_border_style(),
+            chatcn_corner_style: default_chatcn_corner_style(),
+            chatcn_surface_bg: default_chatcn_surface_bg(),
+            chatcn_composer_border: default_inherit_str(),
+            chatcn_composer_corners: default_inherit_str(),
+            chatcn_composer_bg: default_inherit_str(),
+            chatcn_specialized_tools: true,
+            chatcn_trace_grouping: false,
+            chatcn_trace_density: default_chatcn_trace_density(),
+            chatcn_show_feedback: true,
+            chatcn_feedback_mode: default_chatcn_feedback_mode(),
+            chatcn_show_read_aloud: true,
+            chatcn_show_cost_display: false,
+            chatcn_cost_variant: default_chatcn_cost_variant(),
+            chatcn_show_sources: true,
+            chatcn_show_memory_chips: true,
+            chatcn_show_inline_chips: true,
+            chatcn_show_message_actions: true,
+            chatcn_show_scroll_to_bottom: true,
+            chatcn_show_dividers: true,
+            chatcn_show_checkpoints: true,
+            chatcn_show_system_notices: true,
+            chatcn_show_safety_notices: true,
+            chatcn_show_agent_notifications: true,
+            chatcn_show_plan: true,
+            chatcn_show_todo_list: true,
+            chatcn_show_subagents: true,
+            chatcn_show_commit_cards: true,
+            chatcn_enable_math: true,
+            chatcn_enable_mermaid: true,
+            chatcn_enable_json_viewer: true,
+            chatcn_enable_ansi: true,
+            chatcn_file_card_variant: default_chatcn_file_card_variant(),
+            chatcn_agent_card_variant: default_chatcn_agent_card_variant(),
+            chatcn_rate_limit_variant: default_chatcn_rate_limit_variant(),
         }
     }
 }
@@ -1232,10 +1342,20 @@ fn default_chatcn_thinking_variant() -> String { "label".into() }
 fn default_chatcn_run_status_variant() -> String { "plain".into() }
 fn default_chatcn_markdown_density() -> String { "default".into() }
 fn default_chatcn_composer_variant() -> String { "default".into() }
+fn default_chatcn_composer_width() -> String { "balanced".into() }
 fn default_chatcn_send_button_shape() -> String { "round".into() }
 fn default_chatcn_context_meter_variant() -> String { "ring".into() }
 fn default_chatcn_empty_state_align() -> String { "center".into() }
 fn default_chatcn_suggestions_variant() -> String { "chips".into() }
+fn default_chatcn_border_style() -> String { "default".into() }
+fn default_chatcn_corner_style() -> String { "inherit".into() }
+fn default_chatcn_surface_bg() -> String { "default".into() }
+fn default_chatcn_trace_density() -> String { "default".into() }
+fn default_chatcn_feedback_mode() -> String { "chips".into() }
+fn default_chatcn_cost_variant() -> String { "message".into() }
+fn default_chatcn_file_card_variant() -> String { "default".into() }
+fn default_chatcn_agent_card_variant() -> String { "card".into() }
+fn default_chatcn_rate_limit_variant() -> String { "inline".into() }
 
 fn default_chat_style_preset() -> String { "zenko_minimal".into() }
 fn default_welcome_layout() -> String { "centered_composer".into() }

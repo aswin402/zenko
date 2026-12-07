@@ -6,18 +6,84 @@ import remarkGfm from "remark-gfm"
 import { CodeBlock, type CodeBlockOptions } from "@/components/ui/chatcn/code-block"
 import { InlineCode } from "@/components/ui/chatcn/inline-code"
 import { Table } from "@/components/ui/chatcn/table"
+import { MathFormula } from "@/components/ui/chatcn/math"
+import { Mermaid } from "@/components/ui/chatcn/mermaid"
+import { JsonViewer } from "@/components/ui/chatcn/json-viewer"
+import { AnsiOutput } from "@/components/ui/chatcn/ansi-output"
+import { Snippet } from "@/components/ui/chatcn/snippet"
 import { useChatcnAnnounce } from "@/hooks/use-chatcn-announce"
 import { useChatcnCadence } from "@/hooks/use-chatcn-cadence"
 import { CheckIcon } from "@/lib/chatcn-icons"
 import { safeHref } from "@/components/assistant-ui/utils/href"
 import { cn } from "@/lib/utils"
 
+interface MarkdownRichOptions {
+  enableMath?: boolean
+  enableMermaid?: boolean
+  enableJsonViewer?: boolean
+  enableAnsi?: boolean
+}
+
 interface MarkdownSettings {
   codeBlock: Pick<CodeBlockOptions, "showLineNumbers" | "collapseAfter" | "defaultWrap">
+  richBlocks: MarkdownRichOptions
   streaming: boolean
 }
 
-const SettingsContext = React.createContext<MarkdownSettings>({ codeBlock: {}, streaming: false })
+const SettingsContext = React.createContext<MarkdownSettings>({
+  codeBlock: {},
+  richBlocks: {},
+  streaming: false,
+})
+
+function tryParseStructuredJson(code: string): unknown | undefined {
+  const trimmed = code.trim()
+  if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return undefined
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    return undefined
+  }
+}
+
+type FenceRenderer = (code: string, settings: MarkdownSettings) => React.ReactNode | null
+
+const SPECIALIZED_FENCE_RENDERERS: Readonly<Record<string, FenceRenderer>> = {
+  mermaid: (code, s) =>
+    s.richBlocks.enableMermaid === false ? null : (
+      <Mermaid chart={code} streaming={s.streaming} className="my-5" />
+    ),
+  math: (code, s) =>
+    s.richBlocks.enableMath === false ? null : (
+      <MathFormula tex={code} display streaming={s.streaming} className="my-5" />
+    ),
+  latex: (code, s) =>
+    s.richBlocks.enableMath === false ? null : (
+      <MathFormula tex={code} display streaming={s.streaming} className="my-5" />
+    ),
+  tex: (code, s) =>
+    s.richBlocks.enableMath === false ? null : (
+      <MathFormula tex={code} display streaming={s.streaming} className="my-5" />
+    ),
+  ansi: (code, s) =>
+    s.richBlocks.enableAnsi === false ? null : (
+      <AnsiOutput text={code} streaming={s.streaming} className="my-5" />
+    ),
+  terminal: (code, s) =>
+    s.richBlocks.enableAnsi === false ? null : (
+      <AnsiOutput text={code} streaming={s.streaming} className="my-5" />
+    ),
+  console: (code, s) =>
+    s.richBlocks.enableAnsi === false ? null : (
+      <AnsiOutput text={code} streaming={s.streaming} className="my-5" />
+    ),
+  json: (code, s) => {
+    if (s.richBlocks.enableJsonViewer === false || s.streaming) return null
+    const parsed = tryParseStructuredJson(code)
+    return parsed !== undefined ? <JsonViewer data={parsed} className="my-5" /> : null
+  },
+  snippet: (code) => <Snippet code={code.trim()} className="my-5" />,
+}
 
 const heading = "text-chatcn-fg font-semibold text-balance scroll-mt-20"
 
@@ -47,6 +113,10 @@ function MarkdownCode({
 
   const language = langMatch?.[1] || undefined
   const code = raw.replace(/\n$/, "")
+  const specialized = language ? SPECIALIZED_FENCE_RENDERERS[language.toLowerCase()] : undefined
+  const customBlock = specialized?.(code, settings)
+  if (customBlock) return <>{customBlock}</>
+
   return (
     <CodeBlock
       code={code}
@@ -196,6 +266,7 @@ interface MarkdownProps extends Omit<React.ComponentProps<"div">, "children"> {
   caret?: boolean
   announce?: boolean
   codeBlock?: Pick<CodeBlockOptions, "showLineNumbers" | "collapseAfter" | "defaultWrap">
+  richBlocks?: MarkdownRichOptions
   density?: "default" | "comfortable"
   components?: Components
 }
@@ -207,6 +278,7 @@ function Markdown({
   caret = true,
   announce = true,
   codeBlock,
+  richBlocks,
   density = "default",
   components: overrides,
   className,
@@ -231,8 +303,8 @@ function Markdown({
   }, [shown.text, live])
 
   const settings = React.useMemo<MarkdownSettings>(
-    () => ({ codeBlock: codeBlock ?? {}, streaming: live }),
-    [codeBlock, live],
+    () => ({ codeBlock: codeBlock ?? {}, richBlocks: richBlocks ?? {}, streaming: live }),
+    [codeBlock, richBlocks, live],
   )
   const merged = React.useMemo(
     () => (overrides ? { ...baseComponents, ...overrides } : baseComponents),

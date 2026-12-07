@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.142] - 2026-12-08
+
+Fixed the duplicate thinking animation in Interleaved Trace mode, tightened the default prompt composer width, installed the complete 58-component official ChatCN Radix suite into the Chat Page and Appearance Studio as separate individually previewed components, and added theme-bound Borders, Corners, and Backgrounds customization.
+
+### Fixed
+- **Duplicate Thinking Animation in Interleaved Mode (`webui/src/components/chat/ChatStream.tsx`):** Suppressed the trailing `<ThinkingIndicator>` whenever an active streaming `<Reasoning>` block or running tool row is already animating, and transitioned `live-thinking` to completed once tools start executing so only one live indicator renders at a time.
+- **Sleeker Prompt Box Width (`webui/src/components/chat/PromptComposer.tsx`, `crates/zenko-core/src/ui.rs`):** Reduced the default prompt box width from `740px` to a compact, balanced `620px` (`chatcn_composer_width`: `compact` 560px / `balanced` 620px / `wide` 700px / `match_stream`).
+- **Studio Preview Context Guard (`webui/src/components/views/ChatCnStudioPreviews.tsx`):** Wrapped the `ScrollToBottom` Studio preview inside `<Conversation>` so it mounts cleanly without context errors.
+
+### Added
+- **Full Official ChatCN Component Suite (34 Newly Installed Primitives + Hooks/Libs):** Installed `message-parts`, `message-feedback`, `read-aloud`, `inline-chip`, `math` (lazy KaTeX), `mermaid` (lazy theme-bound Mermaid), `file-card`, `json-viewer`, `ansi-output`, `snippet`, `trace`, `trace-group`, `tool-web-fetch`, `tool-file-read`, `tool-file-edit`, `tool-file-write`, `tool-search-code`, `tool-bash`, `tool-code-exec`, `tool-mcp`, `tool-fallback`, `subagent`, `handoff`, `agent-card`, `agent-notification`, `commit-card`, `changed-files`, `rate-limit-banner`, `cost-display`, and `safety-notice` (with all icons routed through `webui/src/lib/{chatcn-icons,themed-lucide}.tsx`).
+- **Specialized ChatCN Tool Dispatch & Rich Markdown (`webui/src/components/chat/ChatCnToolRenderer.tsx`, `webui/src/components/ui/chatcn/markdown.tsx`, `webui/src/components/chat/ChatStream.tsx`):**
+  - Wired declarative tool dispatch (`ToolFileRead`, `ToolFileEdit`, `ToolFileWrite`, `ToolSearchCode`, `ToolBash`, `ToolWebFetch`, `ToolCodeExec`, `ToolMcp`, `CommitCard`, `Subagent`, `ToolFallback`), optional `Trace`/`TraceGroup` grouping, `Plan`, `TodoList`, `Sources`, `MemoryChip`, `CostDisplay`, `MessageFeedback`, `ReadAloud`, `RateLimitBanner`, `SafetyNotice`, `SystemNotice`, `AgentNotifications`, and composer `InlineChip` mentions.
+  - Wired `Markdown` fenced blocks declaratively to `Mermaid`, `MathFormula` (KaTeX), `JsonViewer`, `AnsiOutput`, and `Snippet`.
+- **58 Separate Chat Page Studio Components + Borders, Corners & Backgrounds (`crates/zenko-core/src/{ui.rs,studio_schema/{mod,tree}.rs}`, `webui/src/index.css`, `webui/src/components/views/{ChatCnStudioPreviews,ChatCnRichPreviews,AppearanceStudio}.tsx`):**
+  - Expanded the Appearance Studio `Chat Page` section into 8 organized groups containing all 58 separate ChatCN components with live interactive previews and removed restrictive mode-hiding rules so every component stays browsable.
+  - Added live CSS-variable chrome customization for Chat Page and Prompt Box **Borders** (`default`, `none`, `hairline`, `crisp`, `accent_tint`), **Corners** (`inherit`, `sharp`, `subtle`, `rounded`, `soft`, `pill`), and **Backgrounds** (`clean`..`vignette` canvas + `default`, `transparent`, `subtle`, `card`, `elevated`, `tinted` surfaces), strictly inheriting Zenko's active 60/30/10 theme tokens.
+
 ## [0.1.141] - 2026-12-07
 
 Fixed the blank WebUI page crash introduced when mounting official ChatCN Radix Tooltip primitives without a root `<TooltipProvider>`, corrected Radix `<PopoverTrigger asChild>` composition in the prompt composer, and added a theme-aware root React `ErrorBoundary`.

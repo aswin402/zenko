@@ -210,20 +210,10 @@ const DEFAULT_UI_BASELINE: Record<string, any> = {
 }
 
 /**
- * Dynamic mode-aware sidebar visibility for ChatCN's 3 Agent Working Modes:
- * - `interleaved` & `vertical_stream` show Thinking Indicator, Reasoning, and Tool Call.
- * - `calm_status` hides tool/reasoning clutter and shows Live Run Status (`Writing 3s`).
+ * All ChatCN Chat Page components remain individually browsable in the Studio sidebar
+ * across their organized groups so users can inspect and customize every component freely.
  */
-const SUB_VISIBILITY_RULES: Readonly<Record<string, (ui: UiCustomization) => boolean>> = {
-  chatcn_thinking_indicator: (ui) =>
-    (ui.components.chat_page.chatcn_mode || 'interleaved') !== 'calm_status',
-  chatcn_reasoning: (ui) =>
-    (ui.components.chat_page.chatcn_mode || 'interleaved') !== 'calm_status',
-  chatcn_tool_call: (ui) =>
-    (ui.components.chat_page.chatcn_mode || 'interleaved') !== 'calm_status',
-  chatcn_run_status: (ui) =>
-    (ui.components.chat_page.chatcn_mode || 'interleaved') === 'calm_status',
-}
+const SUB_VISIBILITY_RULES: Readonly<Record<string, (ui: UiCustomization) => boolean>> = {}
 
 function isSubVisibleForUi(sub: StudioSubComponent, ui: UiCustomization): boolean {
   const pred = SUB_VISIBILITY_RULES[sub.id]

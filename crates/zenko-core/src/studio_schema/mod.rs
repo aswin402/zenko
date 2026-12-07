@@ -209,6 +209,86 @@ pub(crate) const OPT_CHATCN_CONTEXT_METER: &[StudioOption] = &[
     StudioOption { value: "bar", label: "Progress Bar", hint: "Compact horizontal bar + token ratio readout with breakdown popover" },
 ];
 
+pub(crate) const OPT_CHATCN_COMPOSER_WIDTH: &[StudioOption] = &[
+    StudioOption { value: "compact", label: "Compact (560px)", hint: "Ultra-focused narrow prompt box tucked neatly under the conversation" },
+    StudioOption { value: "balanced", label: "Balanced (620px)", hint: "Sleek, compact default width aligned cleanly inside the chat column" },
+    StudioOption { value: "wide", label: "Wide (700px)", hint: "Roomier prompt box matching full editorial column width" },
+    StudioOption { value: "match_stream", label: "Match Chat Width", hint: "Automatically matches the configured Chat Column Width" },
+];
+
+pub(crate) const OPT_CHATCN_BORDER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "default", label: "Default", hint: "ChatCN subtle shadow-ring border inheriting active theme tokens" },
+    StudioOption { value: "none", label: "Borderless", hint: "Zero borders — pure surface elevation separation" },
+    StudioOption { value: "hairline", label: "Hairline", hint: "Crisp 1px neutral border derived from your theme border token" },
+    StudioOption { value: "crisp", label: "Strong Edge", hint: "Higher-contrast 1px border using border-strong" },
+    StudioOption { value: "accent_tint", label: "Accent Tint", hint: "Subtle theme accent tinted edge across composer & cards" },
+];
+
+pub(crate) const OPT_CHATCN_CORNER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Inherit Theme", hint: "Follows your Global Foundation corner radius (Default)" },
+    StudioOption { value: "sharp", label: "Sharp (2px–4px)", hint: "Crisp architectural corners across cards, composer & bubbles" },
+    StudioOption { value: "subtle", label: "Subtle (6px–8px)", hint: "Restrained modern corner geometry" },
+    StudioOption { value: "rounded", label: "Rounded (10px–14px)", hint: "Balanced rounded corners across chat primitives" },
+    StudioOption { value: "soft", label: "Soft (16px–20px)", hint: "Generous pillowy corners on composer, bubbles & panels" },
+    StudioOption { value: "pill", label: "Pill (22px–28px)", hint: "Sculpted capsule geometry for composer & user bubbles" },
+];
+
+pub(crate) const OPT_CHATCN_SURFACE_BG: &[StudioOption] = &[
+    StudioOption { value: "default", label: "Default", hint: "Standard ChatCN neutral surfaces derived from your 60/30/10 theme" },
+    StudioOption { value: "transparent", label: "Transparent", hint: "Minimal open surfaces blending directly into the chat canvas" },
+    StudioOption { value: "subtle", label: "Subtle Surface", hint: "Soft whisper-tinted secondary surface fill" },
+    StudioOption { value: "card", label: "Card Surface", hint: "Distinct solid card background for composer, blocks & notices" },
+    StudioOption { value: "elevated", label: "Elevated", hint: "Slightly lifted surface contrast with crisp shadow depth" },
+    StudioOption { value: "tinted", label: "Accent Wash", hint: "Ultra-subtle 4% global accent wash blended into surfaces" },
+];
+
+pub(crate) const OPT_CHATCN_COMPOSER_CHROME_BORDER: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Inherit Chat Page", hint: "Follows Chat Page border style (Default)" },
+    StudioOption { value: "none", label: "Borderless", hint: "Remove composer outer border completely" },
+    StudioOption { value: "hairline", label: "Hairline", hint: "Crisp 1px neutral border" },
+    StudioOption { value: "crisp", label: "Strong Edge", hint: "Higher-contrast border ring" },
+    StudioOption { value: "accent_tint", label: "Accent Tint", hint: "Subtle theme accent border" },
+];
+
+pub(crate) const OPT_CHATCN_COMPOSER_CHROME_BG: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Inherit Chat Page", hint: "Follows Chat Page surface fill (Default)" },
+    StudioOption { value: "transparent", label: "Transparent", hint: "Open transparent prompt box" },
+    StudioOption { value: "subtle", label: "Subtle Surface", hint: "Soft neutral background" },
+    StudioOption { value: "card", label: "Solid Card", hint: "Crisp solid card fill" },
+    StudioOption { value: "elevated", label: "Elevated", hint: "Slightly lifted surface fill" },
+    StudioOption { value: "tinted", label: "Accent Wash", hint: "Subtle theme accent wash" },
+];
+
+pub(crate) const OPT_CHATCN_TRACE_DENSITY: &[StudioOption] = &[
+    StudioOption { value: "default", label: "Default", hint: "Comfortable row height and spacing for multi-step traces" },
+    StudioOption { value: "compact", label: "Compact", hint: "Tighter vertical density for long agent tool runs" },
+];
+
+pub(crate) const OPT_CHATCN_FEEDBACK_MODE: &[StudioOption] = &[
+    StudioOption { value: "chips", label: "Inline Chips", hint: "Quick reason pills expand inline after thumbs down" },
+    StudioOption { value: "popover", label: "Popover Form", hint: "Structured reason checklist + note inside a floating popover" },
+];
+
+pub(crate) const OPT_CHATCN_COST_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "message", label: "Inline Message", hint: "Quiet tabular cost readout tucked in turn metadata" },
+    StudioOption { value: "run", label: "Run Breakdown", hint: "Expandable run-level token & cost breakdown pill" },
+];
+
+pub(crate) const OPT_CHATCN_FILE_CARD_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "default", label: "Full Card", hint: "Filename, MIME metadata, size & preview/download actions" },
+    StudioOption { value: "compact", label: "Compact Pill", hint: "Dense single-row file chip for attachments" },
+];
+
+pub(crate) const OPT_CHATCN_AGENT_CARD_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "card", label: "Profile Card", hint: "Rich card with monogram, model, status badge & tool chips" },
+    StudioOption { value: "row", label: "Compact Row", hint: "Single horizontal strip for rosters and handoffs" },
+];
+
+pub(crate) const OPT_CHATCN_RATE_LIMIT_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "inline", label: "Inline Banner", hint: "Clean inline alert inside the conversation stream" },
+    StudioOption { value: "docked", label: "Docked Bar", hint: "Compact banner anchored neatly right above the composer" },
+];
+
 pub(crate) const OPT_COMPOSER_SHELL: &[StudioOption] = &[
     StudioOption { value: "floating_card", label: "Floating Card", hint: "Elevated sculpted card with hairline edge" },
     StudioOption { value: "pill_capsule", label: "Pill Capsule", hint: "Generous rounded-3xl floating capsule" },

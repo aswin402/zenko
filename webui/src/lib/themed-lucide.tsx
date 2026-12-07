@@ -164,6 +164,8 @@ import PlugRaw from 'lucide-react/dist/esm/icons/plug.js'
 import Rows2Raw from 'lucide-react/dist/esm/icons/rows-2.js'
 import SearchXRaw from 'lucide-react/dist/esm/icons/search-x.js'
 import WifiRaw from 'lucide-react/dist/esm/icons/wifi.js'
+import GitPullRequestRaw from 'lucide-react/dist/esm/icons/git-pull-request.js'
+import Volume2Raw from 'lucide-react/dist/esm/icons/volume-2.js'
 
 export type { LucideIcon, LucideProps }
 
@@ -390,3 +392,5 @@ export const RotateCw = RotateCwIcon
 export const Rows2 = createThemedIcon('grid', Rows2Raw)
 export const SearchX = createThemedIcon('search', SearchXRaw)
 export const Wifi = createThemedIcon('globe', WifiRaw)
+export const GitPullRequest = createThemedIcon('branch', GitPullRequestRaw)
+export const Volume2 = createThemedIcon('sparkle', Volume2Raw)

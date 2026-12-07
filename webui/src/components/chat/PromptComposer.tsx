@@ -28,10 +28,12 @@ import type {
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { CHAT_WIDTH_CLASS } from '@/components/chat/ChatStream'
+import { buildChatCnChromeAttrs } from '@/components/chat/ChatCnToolRenderer'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { ZModeControl } from '@/components/chat/ZModeControl'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
 import { Tooltip } from '@/components/ui/chatcn/tooltip'
+import { InlineChip, type InlineChipKind } from '@/components/ui/chatcn/inline-chip'
 import {
   PromptInput,
   PromptInputActions,
@@ -50,11 +52,18 @@ import { ContextMeter } from '@/components/ui/chatcn/context-meter'
 import { QueuedMessages } from '@/components/ui/chatcn/queued-messages'
 import type { UiStacksConnectorItem } from '@/components/uistacks'
 
+const COMPOSER_WIDTH_CLASS: Record<string, string> = {
+  compact: 'max-w-[560px]',
+  balanced: 'max-w-[620px]',
+  wide: 'max-w-[700px]',
+}
+
 const CONTEXT_MENTION_ITEMS: ReadonlyArray<{
   id: string
   label: string
   hint: string
   insert: string
+  chipKind: InlineChipKind
   icon: LucideIcon
 }> = [
   {
@@ -62,34 +71,39 @@ const CONTEXT_MENTION_ITEMS: ReadonlyArray<{
     label: '@workspace',
     hint: 'Inspect current repository structure & files',
     insert: '@workspace ',
+    chipKind: 'folder',
     icon: FolderOpen,
   },
   {
     id: 'git_diff',
     label: '@git-diff',
     hint: 'Reference uncommitted working tree changes',
-    insert: 'Review my current git diff and ',
+    insert: '@git-diff ',
+    chipKind: 'file',
     icon: GitBranch,
   },
   {
     id: 'memories',
     label: '@memories',
     hint: 'Recall persisted project memories & decisions',
-    insert: 'Check zenko://memories for ',
+    insert: '@memories ',
+    chipKind: 'symbol',
     icon: Brain,
   },
   {
     id: 'skills',
     label: '@skills',
     hint: 'Match and apply relevant workspace playbooks',
-    insert: 'Check zenko://skills for ',
+    insert: '@skills ',
+    chipKind: 'command',
     icon: Wrench,
   },
   {
     id: 'graph',
     label: '@graph',
     hint: 'Query Knowledge Graph entities & relationships',
-    insert: 'Query the knowledge graph about ',
+    insert: '@graph ',
+    chipKind: 'url',
     icon: Network,
   },
 ]
@@ -235,11 +249,32 @@ export const PromptComposer = memo(function PromptComposer({
     contextData?.total_tokens ?? (totalTokens > 0 ? totalTokens : 0)
 
   const composerVariant = (chatSlot?.chatcn_composer_variant || 'default') as PromptInputVariant
+  const composerWidthKey = chatSlot?.chatcn_composer_width || 'balanced'
+  const composerWidthClass =
+    composerWidthKey === 'match_stream'
+      ? CHAT_WIDTH_CLASS[contentWidth] || 'max-w-[720px]'
+      : COMPOSER_WIDTH_CLASS[composerWidthKey] || 'max-w-[620px]'
   const sendShape = (chatSlot?.chatcn_send_button_shape || 'round') as 'round' | 'square'
   const contextMeterVariant = (chatSlot?.chatcn_context_meter_variant || 'ring') as 'ring' | 'bar'
   const showPermission = chatSlot?.chatcn_show_permission_mode !== false
   const showZMode = chatSlot?.chatcn_show_zmode !== false
   const showContextMeter = chatSlot?.chatcn_show_context_meter !== false
+  const showInlineChips = chatSlot?.chatcn_show_inline_chips !== false
+  const thinkingSelectorStyle = composerStyle.thinking_selector_style || 'chatcn_reasoning_effort'
+
+  const composerChromeAttrs = buildChatCnChromeAttrs(chatSlot, {
+    border: chatSlot?.chatcn_composer_border,
+    corners: chatSlot?.chatcn_composer_corners,
+    surface: chatSlot?.chatcn_composer_bg,
+  })
+
+  const activeMentionChips = useMemo(
+    () =>
+      showInlineChips
+        ? CONTEXT_MENTION_ITEMS.filter((item) => value.includes(item.label))
+        : [],
+    [showInlineChips, value],
+  )
 
   const placeholder = isRunning
     ? isOrchestratingBg
@@ -275,6 +310,7 @@ export const PromptComposer = memo(function PromptComposer({
 
   return (
     <div
+      {...composerChromeAttrs}
       className={cn(
         'w-full',
         compactWrapper ? 'px-0 py-0' : 'px-4 pb-5 pt-2 sm:px-6',
@@ -283,7 +319,7 @@ export const PromptComposer = memo(function PromptComposer({
       <div
         className={cn(
           'mx-auto flex w-full flex-col gap-2',
-          CHAT_WIDTH_CLASS[contentWidth] || 'max-w-[740px]',
+          composerWidthClass,
         )}
       >
         {branchEditBanner ? (
@@ -313,6 +349,21 @@ export const PromptComposer = memo(function PromptComposer({
               }
             }}
           />
+        ) : null}
+
+        {activeMentionChips.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5 px-0.5">
+            {activeMentionChips.map((item) => (
+              <InlineChip
+                key={item.id}
+                kind={item.chipKind}
+                label={item.label}
+                onRemove={() =>
+                  onChange(value.replace(item.insert, '').replace(item.label, '').trimStart())
+                }
+              />
+            ))}
+          </div>
         ) : null}
 
         <PromptInput
@@ -394,7 +445,7 @@ export const PromptComposer = memo(function PromptComposer({
                   triggerChrome="minimal_bare"
                   pillClass=""
                   showThinkingControl={true}
-                  thinkingSelectorStyle="chatcn_reasoning_effort"
+                  thinkingSelectorStyle={thinkingSelectorStyle}
                   thinkingLevels={thinkingLevels}
                   thinkingEffort={thinkingEffort}
                   onSelectThinkingEffort={onSelectThinkingEffort}

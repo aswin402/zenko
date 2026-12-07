@@ -1,10 +1,19 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+/**
+ * Official ChatCN Studio Previews (Modes, Surface Chrome, Messages, Composer,
+ * Live Activity, plus delegation to `ChatCnRichPreviews` for all Rich Content,
+ * Specialized Tools, Planning, Agents, and Notices).
+ */
+import { useEffect, useState, type ReactNode } from 'react'
 import { FolderSearch, Pencil, RotateCcw, Terminal } from 'lucide-react'
 import type { ModelInfo, ProviderDescriptor, UiCustomization, ZModeDescriptor } from '@/lib/types'
 import { ChatCnAgentFlow } from '@/components/chat/ChatStream'
 import { PromptComposer } from '@/components/chat/PromptComposer'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import type { NormalizedToolStep } from '@/components/chat/ChatElements'
+import {
+  ChatCnPreviewStage,
+  renderChatCnRichStudioPreview,
+} from '@/components/views/ChatCnRichPreviews'
 import {
   Message,
   MessageAvatar,
@@ -17,16 +26,28 @@ import {
   MessageActionCopy,
   MessageActions,
 } from '@/components/ui/chatcn/message-actions'
+import { MessageParts } from '@/components/ui/chatcn/message-parts'
+import { MessageFeedback } from '@/components/ui/chatcn/message-feedback'
+import { ReadAloud } from '@/components/ui/chatcn/read-aloud'
+import { Conversation } from '@/components/ui/chatcn/conversation'
+import { ScrollToBottom } from '@/components/ui/chatcn/scroll-to-bottom'
+import { ConversationDivider } from '@/components/ui/chatcn/conversation-divider'
+import { Checkpoint } from '@/components/ui/chatcn/checkpoint'
 import { BranchNavigator } from '@/components/ui/chatcn/branch-navigator'
-import { Markdown } from '@/components/ui/chatcn/markdown'
+import { SendButton } from '@/components/ui/chatcn/send-button'
+import { ReasoningEffort } from '@/components/ui/chatcn/reasoning-effort'
+import { ContextMeter } from '@/components/ui/chatcn/context-meter'
+import { InlineChip } from '@/components/ui/chatcn/inline-chip'
 import { Reasoning, type ReasoningVariant } from '@/components/ui/chatcn/reasoning'
-import { ToolCall } from '@/components/ui/chatcn/tool-call'
 import {
   ThinkingIndicator,
   type ThinkingIndicatorVariant,
 } from '@/components/ui/chatcn/thinking-indicator'
+import { StreamingCaret } from '@/components/ui/chatcn/streaming-caret'
 import { RunStatus } from '@/components/ui/chatcn/run-status'
 import { ShimmerText } from '@/components/ui/chatcn/shimmer-text'
+import { Trace, TraceStep } from '@/components/ui/chatcn/trace'
+import { TraceGroup } from '@/components/ui/chatcn/trace-group'
 import { EmptyState } from '@/components/ui/chatcn/empty-state'
 import { Suggestion, Suggestions } from '@/components/ui/chatcn/suggestions'
 
@@ -104,24 +125,6 @@ const SAMPLE_TIMELINE: ExecutionTimelineEntry[] = [
 const CALM_STREAM_TEXT =
   'Springs feel natural because they **carry velocity**. Interrupt one mid-flight and it picks up right where it was.\n\n1. Use critically damped springs for UI chrome.\n2. Keep stiffness responsive so transitions finish calmly.'
 
-const MARKDOWN_SAMPLE = `### Query Optimization Summary
-
-Removed the eager \`logs\` join from \`getRuns()\` and capped the page query to the latest **20** rows.
-
-\`\`\`ts
-export async function getRuns() {
-  return db.runs.findMany({
-    take: 20,
-    orderBy: { createdAt: "desc" },
-  })
-}
-\`\`\`
-
-| Metric | Before | After |
-| :--- | ---: | ---: |
-| Rows scanned | 18,000 | 20 |
-| Load latency | 4.1 s | 42 ms |`
-
 function ChatCnModeOverviewPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
   const chatSlot = ui.components.chat_page
   const mode = (chatSlot.chatcn_mode || 'interleaved') as
@@ -129,328 +132,151 @@ function ChatCnModeOverviewPreview({ ui, replayTick = 0 }: { ui: UiCustomization
     | 'calm_status'
     | 'vertical_stream'
   const layout = (chatSlot.chatcn_message_layout || 'auto') as MessageLayout
-  const showAvatars = Boolean(chatSlot.chatcn_show_avatars)
-
   const [step, setStep] = useState(0)
-  const [startedAt, setStartedAt] = useState(() => Date.now())
 
   useEffect(() => {
     setStep(0)
-    setStartedAt(Date.now())
     const timers = [
       window.setTimeout(() => setStep(1), 650),
       window.setTimeout(() => setStep(2), 1450),
-      window.setTimeout(() => setStep(3), 2350),
-      window.setTimeout(() => setStep(4), 3300),
+      window.setTimeout(() => setStep(3), 2300),
     ]
-    return () => timers.forEach(window.clearTimeout)
+    return () => timers.forEach((t) => window.clearTimeout(t))
   }, [mode, replayTick])
 
-  const isRunning = step < 4
-  const calmWords = useMemo(() => CALM_STREAM_TEXT.split(' '), [])
-  const visibleCalmText =
+  const isCalm = mode === 'calm_status'
+  const isVertical = mode === 'vertical_stream'
+
+  const userPrompt = isCalm
+    ? 'Why do springs feel better than easing curves?'
+    : 'The runs page still takes about 4 seconds to load in production. Can you find out why and fix it?'
+
+  const verticalThinking =
     step === 0
-      ? ''
+      ? SAMPLE_THOUGHT.slice(0, 64)
       : step === 1
-        ? calmWords.slice(0, 12).join(' ')
-        : step === 2
-          ? calmWords.slice(0, 22).join(' ')
-          : step === 3
-            ? calmWords.slice(0, 30).join(' ')
-            : CALM_STREAM_TEXT
+        ? SAMPLE_THOUGHT.slice(0, 128)
+        : SAMPLE_THOUGHT
 
-  const visibleTimeline =
+  const calmText =
     step === 0
-      ? [{ id: 's-think', kind: 'thinking' as const, text: SAMPLE_THOUGHT, active: true }]
+      ? 'Springs feel natural because they **carry velocity**.'
       : step === 1
-        ? SAMPLE_TIMELINE.slice(0, 2)
-        : step === 2
-          ? SAMPLE_TIMELINE.slice(0, 3)
-          : SAMPLE_TIMELINE
-
-  const visibleTools =
-    step === 0 ? [] : step < 3 ? SAMPLE_TOOLS_1 : [...SAMPLE_TOOLS_1, ...SAMPLE_TOOLS_2]
-
-  const finalText =
-    mode === 'calm_status'
-      ? visibleCalmText
-      : step >= 4
-        ? 'Fixed `getRuns()` to fetch only the latest 20 runs without eager logs. Load time dropped from **4.1 s** to **42 ms** and all tests pass.'
-        : ''
-
-  const userPrompt =
-    mode === 'calm_status'
-      ? 'Why do springs feel better than easing curves?'
-      : 'The runs page still takes about 4 seconds to load in production. Can you find out why and fix it?'
+        ? 'Springs feel natural because they **carry velocity**. Interrupt one mid-flight and it picks up right where it was.'
+        : CALM_STREAM_TEXT
 
   return (
-    <div className="flex w-full max-w-[660px] flex-col gap-5 rounded-chatcn-xl bg-chatcn-bg p-5 shadow-chatcn-border">
-      <Message from="user" layout={layout}>
-        {showAvatars ? <MessageAvatar name="You" /> : null}
-        <MessageContent>{userPrompt}</MessageContent>
-      </Message>
+    <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
+      <div className="flex flex-col gap-5">
+        <Message from="user" layout={layout}>
+          {chatSlot.chatcn_show_avatars ? <MessageAvatar name="You" /> : null}
+          <MessageContent>{userPrompt}</MessageContent>
+        </Message>
 
-      <Message from="assistant" layout={layout} state={isRunning ? 'streaming' : 'done'} latest>
-        {showAvatars ? <MessageAvatar name="Zenko" variant="motif" /> : null}
-        <MessageContent>
-          <ChatCnAgentFlow
-            mode={mode}
-            timeline={visibleTimeline}
-            aggregatedThinking={SAMPLE_THOUGHT}
-            aggregatedTools={visibleTools}
-            finalText={finalText}
-            isLive={true}
-            isRunning={isRunning}
-            startedAt={startedAt}
-            thoughtDurationMs={2000}
-            chatSlot={chatSlot}
-          />
-        </MessageContent>
-      </Message>
-    </div>
+        <Message from="assistant" layout={layout} state={step < 3 ? 'streaming' : 'done'} latest>
+          {chatSlot.chatcn_show_avatars ? <MessageAvatar name="Zenko" variant="motif" /> : null}
+          <MessageContent>
+            <ChatCnAgentFlow
+              mode={mode}
+              timeline={SAMPLE_TIMELINE}
+              aggregatedThinking={isVertical ? verticalThinking : SAMPLE_THOUGHT}
+              aggregatedTools={[...SAMPLE_TOOLS_1, ...SAMPLE_TOOLS_2]}
+              finalText={
+                isCalm
+                  ? calmText
+                  : isVertical
+                    ? step >= 2
+                      ? 'Fixed `getRuns` by removing the eager `logs` join and limiting the query to 20 rows. Latency dropped from ~4 s to 140 ms.'
+                      : ''
+                    : ''
+              }
+              isLive={true}
+              isRunning={step < 3}
+              startedAt={Date.now() - 3000}
+              thoughtDurationMs={2000}
+              chatSlot={chatSlot}
+            />
+          </MessageContent>
+        </Message>
+      </div>
+    </ChatCnPreviewStage>
   )
 }
 
-function ChatCnThinkingIndicatorPreview({
-  ui,
-  replayTick = 0,
-}: {
-  ui: UiCustomization
-  replayTick?: number
-}) {
-  const variant = (ui.components.chat_page.chatcn_thinking_variant || 'label') as ThinkingIndicatorVariant
-  const [startedAt, setStartedAt] = useState(() => Date.now() - 2000)
-
-  useEffect(() => {
-    setStartedAt(Date.now() - 2000)
-  }, [variant, replayTick])
-
+function ChatCnSurfaceChromePreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const layout = (chatSlot.chatcn_message_layout || 'auto') as MessageLayout
   return (
-    <div className="flex w-full max-w-[520px] flex-col gap-4 rounded-chatcn-xl bg-chatcn-bg p-6 shadow-chatcn-border">
-      <ThinkingIndicator
-        key={`${variant}-${replayTick}`}
-        active={true}
-        variant={variant}
-        label="Thinking"
-        startedAt={startedAt}
-        delay={0}
-      />
-      <ThinkingIndicator
-        key={`search-${variant}-${replayTick}`}
-        active={true}
-        variant={variant}
-        label="Searching codebase"
-        startedAt={startedAt}
-        delay={0}
-      />
-    </div>
-  )
-}
-
-function ChatCnReasoningPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
-  const variant = (ui.components.chat_page.chatcn_reasoning_variant || 'minimal') as ReasoningVariant
-  return (
-    <div
-      key={`${variant}-${replayTick}`}
-      className="flex w-full max-w-[580px] flex-col gap-4 rounded-chatcn-xl bg-chatcn-bg p-6 shadow-chatcn-border"
-    >
-      <Reasoning
-        text={SAMPLE_THOUGHT}
-        state="done"
-        durationMs={2000}
-        variant={variant}
-        defaultOpen={variant !== 'minimal'}
-      />
-      <Reasoning
-        text={SAMPLE_THOUGHT}
-        state="streaming"
-        startedAt={Date.now() - 3000}
-        variant={variant}
-        defaultOpen={false}
-      />
-    </div>
-  )
-}
-
-function ChatCnToolCallPreview({ ui }: { ui: UiCustomization }) {
-  const variant = (ui.components.chat_page.chatcn_tool_variant || 'inline') as 'inline' | 'card'
-  const [approvalDecision, setApprovalDecision] = useState<
-    { approved: boolean; scope?: 'once' | 'always'; reason?: string } | undefined
-  >(undefined)
-
-  return (
-    <div className="flex w-full max-w-[600px] flex-col gap-1.5 rounded-chatcn-xl bg-chatcn-bg p-5 shadow-chatcn-border">
-      <ToolCall
-        name="search_files"
-        title="Search code"
-        detail="src"
-        state="output-available"
-        variant={variant}
-        durationMs={632}
-        input={{ path: 'src', query: 'getRuns' }}
-        output="src/lib/runs.ts:14  export async function getRuns()"
-      />
-      <ToolCall
-        name="read_file"
-        title="Read file"
-        detail="src/lib/runs.ts"
-        state="output-available"
-        variant={variant}
-        durationMs={551}
-        input={{ path: 'src/lib/runs.ts' }}
-        output={'export async function getRuns() {\n  return db.runs.findMany({ include: { logs: true } })\n}'}
-      />
-      <ToolCall
-        name="edit_file"
-        title="Edit file"
-        detail="src/lib/runs.ts"
-        state={approvalDecision ? (approvalDecision.approved ? 'output-available' : 'output-denied') : 'approval-requested'}
-        variant={variant}
-        durationMs={approvalDecision?.approved ? 808 : undefined}
-        input={{ path: 'src/lib/runs.ts', limit: 20 }}
-        decision={approvalDecision}
-        approval={
-          approvalDecision
-            ? undefined
-            : { id: 'preview-app', reason: 'Limit the runs query to the latest 20 rows.' }
-        }
-        onApprove={(_id, scope) => setApprovalDecision({ approved: true, scope })}
-        onDeny={(_id, reason) => setApprovalDecision({ approved: false, reason })}
-      />
-    </div>
-  )
-}
-
-function ChatCnRunStatusPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
-  const variant = (ui.components.chat_page.chatcn_run_status_variant || 'plain') as 'plain' | 'badge'
-  const [startedAt, setStartedAt] = useState(() => Date.now() - 3000)
-
-  useEffect(() => {
-    setStartedAt(Date.now() - 3000)
-  }, [variant, replayTick])
-
-  return (
-    <div className="flex w-full max-w-[580px] flex-col gap-3 rounded-chatcn-xl bg-chatcn-bg p-6 shadow-chatcn-border">
-      {variant === 'badge' ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <RunStatus status="running" label="Writing" startedAt={startedAt} variant="badge" />
-          <RunStatus status="done" label="Done" durationMs={3200} variant="badge" />
+    <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
+      <div className="flex flex-col gap-4">
+        <Message from="user" layout={layout}>
+          <MessageContent>Show how borders, corners, and surface backgrounds look together.</MessageContent>
+        </Message>
+        <div className="rounded-chatcn-lg bg-chatcn-card p-4 shadow-chatcn-sm">
+          <div className="chatcn-text-14 font-medium text-chatcn-fg">ChatCN Surface Card</div>
+          <p className="mt-1 chatcn-text-13 text-chatcn-fg-muted">
+            Borders, corner radius, canvas backdrop, and surface fill all bind live to your global
+            60/30/10 theme tokens.
+          </p>
         </div>
-      ) : (
-        <div className="chatcn-text-14 flex h-6 items-center gap-2 select-none">
-          <Pencil aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
-          <ShimmerText active={true}>Writing</ShimmerText>
-          <span className="chatcn-text-13 text-chatcn-fg-subtle tabular-nums">3s</span>
-        </div>
-      )}
-      <Markdown
-        streaming={true}
-        cadence={ui.components.chat_page.chatcn_streaming_cadence !== false}
-        caret={ui.components.chat_page.chatcn_streaming_caret !== false}
-        density={(ui.components.chat_page.chatcn_markdown_density || 'default') as 'default' | 'comfortable'}
-      >
-        {'Springs feel natural because they **carry velocity**. Interrupt one mid-flight and it picks up right where it was.\n\n1. Use'}
-      </Markdown>
-    </div>
+      </div>
+    </ChatCnPreviewStage>
   )
 }
 
 function ChatCnMessagePreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
   const layout = (chatSlot.chatcn_message_layout || 'auto') as MessageLayout
-  const showAvatars = Boolean(chatSlot.chatcn_show_avatars)
-  const showMeta = Boolean(chatSlot.chatcn_show_meta)
   const [branchIdx, setBranchIdx] = useState(1)
 
   return (
-    <div className="flex w-full max-w-[600px] flex-col gap-5 rounded-chatcn-xl bg-chatcn-bg p-6 shadow-chatcn-border">
-      <Message from="user" layout={layout}>
-        {showAvatars ? <MessageAvatar name="You" /> : null}
-        <MessageContent>Can we inspect the SQLite WAL cache settings?</MessageContent>
-        {showMeta ? <MessageMeta time={Date.now() - 60_000} /> : null}
-      </Message>
-      <Message from="assistant" layout={layout} latest>
-        {showAvatars ? <MessageAvatar name="Zenko" variant="motif" /> : null}
-        <MessageContent>
-          <Markdown density={(chatSlot.chatcn_markdown_density || 'default') as 'default' | 'comfortable'}>
-            {'SQLite runs in **WAL mode** with a bounded 8 MB page cache and automatic busy timeouts.'}
-          </Markdown>
-        </MessageContent>
-        {showMeta ? (
-          <MessageMeta time={Date.now()} model="claude-sonnet-4" tokens={412} durationMs={1180} />
-        ) : null}
-        <MessageActions>
-          <BranchNavigator count={2} index={branchIdx} onIndexChange={setBranchIdx} />
-          <MessageActionCopy value="SQLite runs in WAL mode." label="Copy" />
-          <MessageAction label="Regenerate" onClick={() => {}}>
-            <RotateCcw className="size-3.5" />
-          </MessageAction>
-        </MessageActions>
-      </Message>
-    </div>
-  )
-}
+    <ChatCnPreviewStage ui={ui}>
+      <div className="flex flex-col gap-5">
+        <Message from="user" layout={layout}>
+          {chatSlot.chatcn_show_avatars ? <MessageAvatar name="You" /> : null}
+          <MessageContent>Summarize the database index changes we just shipped.</MessageContent>
+          {chatSlot.chatcn_show_meta ? <MessageMeta time={new Date().toISOString()} /> : null}
+          <MessageActions>
+            <BranchNavigator count={2} index={branchIdx} onIndexChange={setBranchIdx} />
+            <MessageActionCopy value="Summarize the database index changes we just shipped." />
+            <MessageAction label="Edit">
+              <Pencil className="size-3.5" />
+            </MessageAction>
+          </MessageActions>
+        </Message>
 
-function ChatCnMarkdownPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
-  const chatSlot = ui.components.chat_page
-  const density = (chatSlot.chatcn_markdown_density || 'default') as 'default' | 'comfortable'
-  const [streaming, setStreaming] = useState(true)
-
-  useEffect(() => {
-    setStreaming(true)
-    const id = window.setTimeout(() => setStreaming(false), 2600)
-    return () => window.clearTimeout(id)
-  }, [replayTick, density, chatSlot.chatcn_streaming_cadence, chatSlot.chatcn_streaming_caret])
-
-  return (
-    <div className="w-full max-w-[620px] rounded-chatcn-xl bg-chatcn-bg p-6 shadow-chatcn-border">
-      <Markdown
-        streaming={streaming}
-        cadence={chatSlot.chatcn_streaming_cadence !== false}
-        caret={chatSlot.chatcn_streaming_caret !== false}
-        density={density}
-        codeBlock={{
-          showLineNumbers: Boolean(chatSlot.chatcn_code_line_numbers),
-          defaultWrap: Boolean(chatSlot.chatcn_code_wrap),
-        }}
-      >
-        {MARKDOWN_SAMPLE}
-      </Markdown>
-    </div>
-  )
-}
-
-function ChatCnEmptyStatePreview({ ui }: { ui: UiCustomization }) {
-  const chatSlot = ui.components.chat_page
-  const align = (chatSlot.chatcn_empty_state_align || 'center') as 'center' | 'top'
-  const variant = (chatSlot.chatcn_suggestions_variant || 'chips') as 'chips' | 'rows' | 'cards'
-
-  return (
-    <div className="flex w-full max-w-[640px] flex-col rounded-chatcn-xl bg-chatcn-bg p-4 shadow-chatcn-border">
-      <EmptyState
-        title="What are we building?"
-        description="Ask Zenko anything — code, debug, research, or orchestrate tasks."
-        align={align}
-        className={align === 'center' ? 'py-10' : 'pt-6 pb-8'}
-      >
-        <Suggestions
-          variant={variant}
-          className={align === 'center' && variant === 'chips' ? 'mt-5 items-center [&>[role=group]]:justify-center' : 'mt-5 w-full'}
-        >
-          <Suggestion icon={<FolderSearch className="size-3.5" />}>Inspect this workspace</Suggestion>
-          <Suggestion icon={<Terminal className="size-3.5" />}>Check git status & diff</Suggestion>
-        </Suggestions>
-      </EmptyState>
-    </div>
+        <Message from="assistant" layout={layout} latest>
+          {chatSlot.chatcn_show_avatars ? <MessageAvatar name="Zenko" variant="motif" /> : null}
+          <MessageContent>
+            Added a composite index on `(workspace_id, created_at DESC)` and trimmed the eager log
+            join, cutting P95 latency by 96%.
+          </MessageContent>
+          {chatSlot.chatcn_show_meta ? (
+            <MessageMeta
+              time={new Date().toISOString()}
+              model="claude-sonnet-4-6"
+              tokens={412}
+              durationMs={1840}
+            />
+          ) : null}
+          <MessageActions>
+            <MessageActionCopy value="Added a composite index..." />
+            <MessageAction label="Regenerate">
+              <RotateCcw className="size-3.5" />
+            </MessageAction>
+          </MessageActions>
+        </Message>
+      </div>
+    </ChatCnPreviewStage>
   )
 }
 
 function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
-  const [draft, setDraft] = useState('')
+  const [draft, setDraft] = useState('@workspace Audit startup memory usage')
   const [perm, setPerm] = useState<'autonomous' | 'balanced' | 'strict' | 'plan'>('autonomous')
 
   return (
-    <div className="w-full max-w-[660px] rounded-chatcn-xl bg-chatcn-bg p-6 shadow-chatcn-border">
+    <ChatCnPreviewStage ui={ctx.ui} maxWidth="max-w-[740px]">
       <PromptComposer
         compactWrapper
         value={draft}
@@ -459,7 +285,7 @@ function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
         onStop={() => {}}
         isRunning={false}
         activeProvider={ctx.providers[0]?.id || 'anthropic'}
-        activeModel={ctx.activeModel || 'claude-sonnet-4'}
+        activeModel={ctx.activeModel || 'claude-sonnet-4-6'}
         providers={ctx.providers}
         zmodes={ctx.zmodes}
         zmode="balanced"
@@ -474,36 +300,298 @@ function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
         composerStyle={ctx.ui.components.composer}
         chatSlot={ctx.ui.components.chat_page}
       />
-    </div>
+    </ChatCnPreviewStage>
   )
 }
 
-/**
- * Clean declarative map of all official ChatCN Studio previews.
- */
+function ChatCnSendButtonPreview({ ui }: { ui: UiCustomization }) {
+  const shape = (ui.components.chat_page.chatcn_send_button_shape || 'round') as 'round' | 'square'
+  return (
+    <ChatCnPreviewStage ui={ui}>
+      <div className="flex flex-wrap items-center gap-6">
+        <div className="flex items-center gap-2">
+          <SendButton status="idle" empty shape={shape} />
+          <span className="chatcn-text-12 text-chatcn-fg-subtle">Empty</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <SendButton status="idle" empty={false} shape={shape} />
+          <span className="chatcn-text-12 text-chatcn-fg-subtle">Ready</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <SendButton status="submitting" shape={shape} />
+          <span className="chatcn-text-12 text-chatcn-fg-subtle">Submitting</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <SendButton status="streaming" shape={shape} />
+          <span className="chatcn-text-12 text-chatcn-fg-subtle">Streaming / Stop</span>
+        </div>
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function ChatCnReasoningEffortPreview({ ui }: { ui: UiCustomization }) {
+  const [effort, setEffort] = useState('medium')
+  return (
+    <ChatCnPreviewStage ui={ui}>
+      <div className="flex items-center justify-between gap-4">
+        <span className="chatcn-text-13 text-chatcn-fg-muted">Reasoning Effort</span>
+        <ReasoningEffort value={effort} onValueChange={setEffort} />
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function ChatCnRunStatusPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
+  const variant = (ui.components.chat_page.chatcn_run_status_variant || 'plain') as 'plain' | 'badge'
+  const startedAt = Date.now() - 3000
+
+  return (
+    <ChatCnPreviewStage ui={ui} key={`rs-${replayTick}`}>
+      <div className="flex flex-col gap-4">
+        {variant === 'badge' ? (
+          <RunStatus status="running" label="Writing" startedAt={startedAt} />
+        ) : (
+          <div className="chatcn-text-14 flex items-center gap-2">
+            <Pencil className="size-3.5 text-chatcn-fg-subtle" />
+            <ShimmerText active={true}>Writing</ShimmerText>
+            <span className="chatcn-text-13 text-chatcn-fg-subtle tabular-nums">3s</span>
+          </div>
+        )}
+        <p className="chatcn-text-15 text-chatcn-fg">
+          Springs feel natural because they <strong>carry velocity</strong>. Interrupt one
+          mid-flight and it picks up right where it was.
+        </p>
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
 export function renderChatCnStudioPreview(
   previewKey: string,
   ctx: ChatCnPreviewCtx,
 ): ReactNode | null {
+  const { ui, replayTick = 0 } = ctx
+  const chatSlot = ui.components.chat_page
+
   const MAP: Record<string, () => ReactNode> = {
-    chatcn_mode_overview: () => (
-      <ChatCnModeOverviewPreview ui={ctx.ui} replayTick={ctx.replayTick} />
+    // ── Modes & Surface Chrome ───────────────────────────────────────────────
+    chatcn_mode_overview: () => <ChatCnModeOverviewPreview ui={ui} replayTick={replayTick} />,
+    chatcn_surface_chrome: () => <ChatCnSurfaceChromePreview ui={ui} />,
+
+    // ── Messages & Conversation ──────────────────────────────────────────────
+    chatcn_message: () => <ChatCnMessagePreview ui={ui} />,
+    chatcn_message_parts: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <MessageParts
+          toolVariant={(chatSlot.chatcn_tool_variant || 'inline') as 'inline' | 'card'}
+          message={{
+            id: 'demo-parts',
+            role: 'assistant',
+            parts: [
+              { type: 'reasoning', text: SAMPLE_THOUGHT, state: 'done' },
+              {
+                type: 'text',
+                text: 'Structured parts sequence reasoning, tool outputs, and prose cleanly in order.',
+              },
+            ],
+          }}
+        />
+      </ChatCnPreviewStage>
     ),
+    chatcn_message_actions: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <div className="flex items-center justify-between gap-3">
+          <span className="chatcn-text-13 text-chatcn-fg-muted">Assistant turn actions</span>
+          <MessageActions className="opacity-100">
+            <MessageActionCopy value="Sample response" label="Copy response" />
+            <MessageAction label="Regenerate">
+              <RotateCcw className="size-3.5" />
+            </MessageAction>
+            <MessageFeedback
+              reasonMode={(chatSlot.chatcn_feedback_mode || 'chips') as 'chips' | 'popover'}
+            />
+          </MessageActions>
+        </div>
+      </ChatCnPreviewStage>
+    ),
+    chatcn_message_feedback: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <div className="flex flex-col gap-2">
+          <span className="chatcn-text-13 text-chatcn-fg-muted">
+            Click thumbs down to test reason selection ({chatSlot.chatcn_feedback_mode || 'chips'})
+          </span>
+          <MessageFeedback
+            reasonMode={(chatSlot.chatcn_feedback_mode || 'chips') as 'chips' | 'popover'}
+          />
+        </div>
+      </ChatCnPreviewStage>
+    ),
+    chatcn_read_aloud: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <div className="flex items-center justify-between gap-3">
+          <span className="chatcn-text-13 text-chatcn-fg-muted">
+            Click to play via native Web Speech API
+          </span>
+          <ReadAloud text="Zenko is running smoothly with your active global theme." />
+        </div>
+      </ChatCnPreviewStage>
+    ),
+    chatcn_scroll_to_bottom: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <Conversation className="relative h-24 rounded-chatcn-md bg-chatcn-surface/50">
+          <div className="flex h-full items-center justify-center chatcn-text-12 text-chatcn-fg-subtle">
+            Scrolled up in conversation
+          </div>
+          <ScrollToBottom visible showUnread />
+        </Conversation>
+      </ChatCnPreviewStage>
+    ),
+    chatcn_conversation_divider: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <div className="flex flex-col gap-4">
+          <ConversationDivider>Today</ConversationDivider>
+          <ConversationDivider>New messages</ConversationDivider>
+        </div>
+      </ChatCnPreviewStage>
+    ),
+    chatcn_checkpoint: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <Checkpoint
+          label="Before refactoring ChatStream"
+          time="2m ago"
+          messages={4}
+          files={[
+            { path: 'webui/src/components/chat/ChatStream.tsx', additions: 142, deletions: 48 },
+            { path: 'webui/src/components/chat/PromptComposer.tsx', additions: 34, deletions: 12 },
+          ]}
+          onRestore={() => {}}
+        />
+      </ChatCnPreviewStage>
+    ),
+    chatcn_empty_state: () => (
+      <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
+        <EmptyState
+          title="What are we building?"
+          description="Ask Zenko anything — code, debug, research, or orchestrate tasks."
+          align={(chatSlot.chatcn_empty_state_align || 'center') as 'center' | 'top'}
+          className="min-h-0 py-8"
+        >
+          <Suggestions
+            variant={(chatSlot.chatcn_suggestions_variant || 'chips') as 'chips' | 'rows' | 'cards'}
+            className="mt-6"
+          >
+            <Suggestion icon={<FolderSearch className="size-3.5" />} value="Inspect workspace">
+              Inspect this workspace
+            </Suggestion>
+            <Suggestion icon={<Terminal className="size-3.5" />} value="Check git diff">
+              Check git status &amp; diff
+            </Suggestion>
+          </Suggestions>
+        </EmptyState>
+      </ChatCnPreviewStage>
+    ),
+
+    // ── Composer & Controls ──────────────────────────────────────────────────
+    chatcn_prompt_input: () => <ChatCnPromptInputPreview ctx={ctx} />,
+    chatcn_send_button: () => <ChatCnSendButtonPreview ui={ui} />,
+    chatcn_reasoning_effort: () => <ChatCnReasoningEffortPreview ui={ui} />,
+    chatcn_context_meter: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <span className="chatcn-text-13 text-chatcn-fg-muted">
+            Click gauge to inspect segmented breakdown
+          </span>
+          <ContextMeter
+            limit={200_000}
+            used={68_400}
+            variant={(chatSlot.chatcn_context_meter_variant || 'ring') as 'ring' | 'bar'}
+            model={ctx.activeModel || 'claude-sonnet-4-6'}
+            breakdown={[
+              { key: 'system', label: 'System (KV frozen)', tokens: 14_200 },
+              { key: 'memory', label: 'Memory & Skills', tokens: 12_800 },
+              { key: 'tools', label: 'Tools', tokens: 9_400 },
+              { key: 'messages', label: 'History', tokens: 32_000 },
+            ]}
+          />
+        </div>
+      </ChatCnPreviewStage>
+    ),
+    chatcn_inline_chip: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <div className="flex flex-wrap items-center gap-2">
+          <InlineChip kind="folder" label="@workspace" onRemove={() => {}} />
+          <InlineChip kind="symbol" label="@memories" onRemove={() => {}} />
+          <InlineChip kind="command" label="@skills" onRemove={() => {}} />
+          <InlineChip kind="file" label="ChatStream.tsx" onRemove={() => {}} />
+        </div>
+      </ChatCnPreviewStage>
+    ),
+
+    // ── Live Activity & Reasoning ────────────────────────────────────────────
     chatcn_thinking_indicator: () => (
-      <ChatCnThinkingIndicatorPreview ui={ctx.ui} replayTick={ctx.replayTick} />
+      <ChatCnPreviewStage ui={ui} key={`ti-${replayTick}`}>
+        <ThinkingIndicator
+          active={true}
+          variant={(chatSlot.chatcn_thinking_variant || 'label') as ThinkingIndicatorVariant}
+          label="Thinking"
+          startedAt={Date.now() - 2000}
+          delay={0}
+        />
+      </ChatCnPreviewStage>
+    ),
+    chatcn_streaming_caret: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <div className="flex items-center gap-6 chatcn-text-14 text-chatcn-fg">
+          <span className="inline-flex items-center gap-1.5">
+            Active streaming <StreamingCaret status="streaming" />
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-chatcn-fg-muted">
+            Waiting for token <StreamingCaret status="waiting" />
+          </span>
+        </div>
+      </ChatCnPreviewStage>
     ),
     chatcn_reasoning: () => (
-      <ChatCnReasoningPreview ui={ctx.ui} replayTick={ctx.replayTick} />
+      <ChatCnPreviewStage ui={ui} key={`r-${replayTick}`}>
+        <Reasoning
+          text={SAMPLE_THOUGHT}
+          state="done"
+          durationMs={2000}
+          variant={(chatSlot.chatcn_reasoning_variant || 'minimal') as ReasoningVariant}
+          defaultOpen={(chatSlot.chatcn_reasoning_variant || 'minimal') !== 'minimal'}
+        />
+      </ChatCnPreviewStage>
     ),
-    chatcn_tool_call: () => <ChatCnToolCallPreview ui={ctx.ui} />,
-    chatcn_run_status: () => (
-      <ChatCnRunStatusPreview ui={ctx.ui} replayTick={ctx.replayTick} />
+    chatcn_run_status: () => <ChatCnRunStatusPreview ui={ui} replayTick={replayTick} />,
+    chatcn_trace: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <Trace density={(chatSlot.chatcn_trace_density || 'default') as 'default' | 'compact'}>
+          <TraceStep status="done" label="Search code" detail="src/lib/runs.ts" durationMs={420} />
+          <TraceStep status="done" label="Read file" detail="src/lib/runs.ts" durationMs={118} />
+          <TraceStep status="running" label="Run tests" detail="cargo test --workspace" />
+        </Trace>
+      </ChatCnPreviewStage>
     ),
-    chatcn_message: () => <ChatCnMessagePreview ui={ctx.ui} />,
-    chatcn_markdown: () => <ChatCnMarkdownPreview ui={ctx.ui} replayTick={ctx.replayTick} />,
-    chatcn_empty_state: () => <ChatCnEmptyStatePreview ui={ctx.ui} />,
-    chatcn_prompt_input: () => <ChatCnPromptInputPreview ctx={ctx} />,
+    chatcn_trace_group: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <TraceGroup
+          status="done"
+          title="3 tool calls"
+          durationMs={1240}
+          defaultOpen
+        >
+          <Trace density={(chatSlot.chatcn_trace_density || 'default') as 'default' | 'compact'}>
+            <TraceStep status="done" label="Search code" detail="getRuns" durationMs={410} />
+            <TraceStep status="done" label="Edit file" detail="src/lib/runs.ts" durationMs={220} />
+            <TraceStep status="done" label="Run tests" detail="4 passed" durationMs={610} />
+          </Trace>
+        </TraceGroup>
+      </ChatCnPreviewStage>
+    ),
   }
+
   const fn = MAP[previewKey]
-  return fn ? fn() : null
+  if (fn) return fn()
+  return renderChatCnRichStudioPreview(previewKey, ui, replayTick)
 }

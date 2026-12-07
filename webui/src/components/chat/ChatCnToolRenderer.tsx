@@ -1,0 +1,531 @@
+/**
+ * Declarative ChatCN Specialized Tool & Chrome Bridge for Zenko.
+ *
+ * Dispatches Zenko tool calls cleanly via a data table (zero if/else ladders) to
+ * official ChatCN specialized tool renderers (`ToolFileRead`, `ToolFileEdit`,
+ * `ToolFileWrite`, `ToolSearchCode`, `ToolBash`, `ToolWebFetch`, `ToolCodeExec`,
+ * `ToolMcp`, `CommitCard`, `Subagent`, `ToolFallback`), and centralizes Chat Page
+ * border/corner/surface attribute computation so ChatStream, PromptComposer, and
+ * AppearanceStudio share one single source of truth.
+ */
+import { memo, type ReactNode } from 'react'
+import type { ApprovalRecord, ComponentSlots } from '@/lib/types'
+import type { NormalizedToolStep } from '@/components/chat/ChatElements'
+import type { ToolDisplayState } from '@/lib/chatcn-types'
+import { ToolCall, type ToolCallProps } from '@/components/ui/chatcn/tool-call'
+import { ToolWebFetch } from '@/components/ui/chatcn/tool-web-fetch'
+import { ToolFileRead } from '@/components/ui/chatcn/tool-file-read'
+import { ToolFileEdit } from '@/components/ui/chatcn/tool-file-edit'
+import { ToolFileWrite } from '@/components/ui/chatcn/tool-file-write'
+import { ToolSearchCode, codeMatchesFrom } from '@/components/ui/chatcn/tool-search-code'
+import { ToolBash } from '@/components/ui/chatcn/tool-bash'
+import { ToolCodeExec } from '@/components/ui/chatcn/tool-code-exec'
+import { ToolMcp, isMcpToolName, parseMcpToolName } from '@/components/ui/chatcn/tool-mcp'
+import { ToolFallback } from '@/components/ui/chatcn/tool-fallback'
+import { CommitCard } from '@/components/ui/chatcn/commit-card'
+import { Subagent } from '@/components/ui/chatcn/subagent'
+import { DiffViewer } from '@/components/ui/chatcn/diff-viewer'
+import type { Source } from '@/components/ui/chatcn/sources'
+import {
+  FileCodeIcon,
+  FilePlus2Icon,
+  FileTextIcon,
+  GlobeIcon,
+  PencilIcon,
+  PlugIcon,
+  SearchIcon,
+  SquareTerminalIcon,
+  ToolIcon,
+} from '@/lib/chatcn-icons'
+
+export interface ChatCnChromeDataAttrs {
+  'data-chatcn-border'?: string
+  'data-chatcn-corners'?: string
+  'data-chatcn-surface'?: string
+}
+
+/**
+ * Shared declarative chrome attribute builder bound strictly to Zenko CSS tokens.
+ */
+export function buildChatCnChromeAttrs(
+  chatSlot?: ComponentSlots['chat_page'],
+  overrides?: { border?: string; corners?: string; surface?: string },
+): ChatCnChromeDataAttrs {
+  const border =
+    overrides?.border && overrides.border !== 'inherit'
+      ? overrides.border
+      : chatSlot?.chatcn_border_style
+  const corners =
+    overrides?.corners && overrides.corners !== 'inherit'
+      ? overrides.corners
+      : chatSlot?.chatcn_corner_style
+  const surface =
+    overrides?.surface && overrides.surface !== 'inherit'
+      ? overrides.surface
+      : chatSlot?.chatcn_surface_bg
+
+  const attrs: ChatCnChromeDataAttrs = {}
+  if (border && border !== 'default' && border !== 'inherit') attrs['data-chatcn-border'] = border
+  if (corners && corners !== 'inherit') attrs['data-chatcn-corners'] = corners
+  if (surface && surface !== 'default' && surface !== 'inherit') attrs['data-chatcn-surface'] = surface
+  return attrs
+}
+
+function asObj(val: unknown): Record<string, unknown> {
+  if (val && typeof val === 'object' && !Array.isArray(val)) return val as Record<string, unknown>
+  if (typeof val === 'string') {
+    const trimmed = val.trim()
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>
+        }
+      } catch {
+        // Not valid JSON
+      }
+    }
+  }
+  return {}
+}
+
+function pickStr(obj: Record<string, unknown>, keys: readonly string[]): string | undefined {
+  for (const k of keys) {
+    const v = obj[k]
+    if (typeof v === 'string' && v.trim().length > 0) return v.trim()
+  }
+  return undefined
+}
+
+function pickNum(obj: Record<string, unknown>, keys: readonly string[]): number | undefined {
+  for (const k of keys) {
+    const v = obj[k]
+    if (typeof v === 'number' && Number.isFinite(v)) return v
+  }
+  return undefined
+}
+
+export function mapToolDisplayState(
+  tool: NormalizedToolStep,
+  approval?: ApprovalRecord,
+): ToolDisplayState {
+  if (approval) return 'approval-requested'
+  const STATE_MAP: Record<NormalizedToolStep['status'], ToolDisplayState> = {
+    running: 'input-available',
+    error: 'output-error',
+    ok: 'output-available',
+  }
+  return STATE_MAP[tool.status] ?? 'output-available'
+}
+
+const TOOL_TITLE_TABLE: Readonly<Record<string, string>> = {
+  read_file: 'Read file',
+  file_read: 'Read file',
+  view_file: 'Read file',
+  write_file: 'Write file',
+  file_write: 'Write file',
+  create_file: 'Write file',
+  edit_file: 'Edit file',
+  file_edit: 'Edit file',
+  patch_file: 'Edit file',
+  apply_patch: 'Edit file',
+  search_files: 'Search code',
+  search_code: 'Search code',
+  grep: 'Search code',
+  ripgrep: 'Search code',
+  find_files: 'Search code',
+  shell_exec: 'Run command',
+  bash: 'Run command',
+  run_command: 'Run command',
+  pty_exec: 'Run command',
+  web_fetch: 'Fetch page',
+  fetch_url: 'Fetch page',
+  zsearch: 'Search web',
+  web_search: 'Search web',
+  zbrowser: 'Browse web',
+  zcrawl: 'Crawl web',
+  code_exec: 'Run code',
+  python_exec: 'Run code',
+  git_tool: 'Git',
+  git: 'Git',
+  subagent: 'Subagent',
+  spawn_subagent: 'Subagent',
+  invoke_subagent: 'Subagent',
+  knowledge_graph: 'Knowledge graph',
+  research_vault: 'Research vault',
+  skill_manage: 'Skill manager',
+}
+
+export function humanChatCnToolTitle(name: string): string {
+  const lower = name.toLowerCase()
+  const known = TOOL_TITLE_TABLE[lower]
+  if (known) return known
+  const cleaned = name.replace(/[_-]+/g, ' ').trim()
+  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : 'Tool'
+}
+
+const TOOL_ICON_TABLE: Readonly<Record<string, ReactNode>> = {
+  read_file: <FileTextIcon className="size-3.5" />,
+  file_read: <FileTextIcon className="size-3.5" />,
+  view_file: <FileTextIcon className="size-3.5" />,
+  write_file: <FilePlus2Icon className="size-3.5" />,
+  file_write: <FilePlus2Icon className="size-3.5" />,
+  edit_file: <PencilIcon className="size-3.5" />,
+  file_edit: <PencilIcon className="size-3.5" />,
+  patch_file: <PencilIcon className="size-3.5" />,
+  search_files: <SearchIcon className="size-3.5" />,
+  search_code: <SearchIcon className="size-3.5" />,
+  grep: <SearchIcon className="size-3.5" />,
+  find_files: <SearchIcon className="size-3.5" />,
+  shell_exec: <SquareTerminalIcon className="size-3.5" />,
+  bash: <SquareTerminalIcon className="size-3.5" />,
+  run_command: <SquareTerminalIcon className="size-3.5" />,
+  pty_exec: <SquareTerminalIcon className="size-3.5" />,
+  web_fetch: <GlobeIcon className="size-3.5" />,
+  zsearch: <SearchIcon className="size-3.5" />,
+  web_search: <SearchIcon className="size-3.5" />,
+  zbrowser: <GlobeIcon className="size-3.5" />,
+  code_exec: <FileCodeIcon className="size-3.5" />,
+  python_exec: <FileCodeIcon className="size-3.5" />,
+}
+
+export function extractChatCnToolDetail(tool: NormalizedToolStep): string | undefined {
+  const args = asObj(tool.raw_args ?? tool.args_preview)
+  const picked = pickStr(args, [
+    'path',
+    'file_path',
+    'file',
+    'command',
+    'cmd',
+    'query',
+    'q',
+    'pattern',
+    'url',
+    'action',
+    'task',
+    'role',
+    'message',
+  ])
+  if (picked) return picked.length > 96 ? `${picked.slice(0, 95)}…` : picked
+  if (tool.args_preview && !tool.args_preview.trim().startsWith('{')) {
+    const line = tool.args_preview.trim().split('\n')[0] || ''
+    return line.length > 96 ? `${line.slice(0, 95)}…` : line
+  }
+  return undefined
+}
+
+type SpecializedKind =
+  | 'file_read'
+  | 'file_edit'
+  | 'file_write'
+  | 'search_code'
+  | 'bash'
+  | 'web_fetch'
+  | 'code_exec'
+  | 'commit'
+  | 'subagent'
+
+const SPECIALIZED_KIND_MAP: Readonly<Record<string, SpecializedKind>> = {
+  read_file: 'file_read',
+  file_read: 'file_read',
+  view_file: 'file_read',
+  edit_file: 'file_edit',
+  file_edit: 'file_edit',
+  patch_file: 'file_edit',
+  apply_patch: 'file_edit',
+  write_file: 'file_write',
+  file_write: 'file_write',
+  create_file: 'file_write',
+  search_code: 'search_code',
+  search_files: 'search_code',
+  grep: 'search_code',
+  ripgrep: 'search_code',
+  find_files: 'search_code',
+  shell_exec: 'bash',
+  bash: 'bash',
+  run_command: 'bash',
+  pty_exec: 'bash',
+  web_fetch: 'web_fetch',
+  fetch_url: 'web_fetch',
+  zsearch: 'web_fetch',
+  web_search: 'web_fetch',
+  zbrowser: 'web_fetch',
+  zcrawl: 'web_fetch',
+  code_exec: 'code_exec',
+  python_exec: 'code_exec',
+  git_commit: 'commit',
+  subagent: 'subagent',
+  spawn_subagent: 'subagent',
+  invoke_subagent: 'subagent',
+}
+
+interface ToolRenderCtx {
+  tool: NormalizedToolStep
+  args: Record<string, unknown>
+  base: Omit<ToolCallProps, 'children'>
+  showCommitCards: boolean
+  showSubagents: boolean
+}
+
+const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => ReactNode> = {
+  file_read: ({ tool, args, base }) => (
+    <ToolFileRead
+      {...base}
+      path={pickStr(args, ['path', 'file_path', 'file'])}
+      content={tool.content}
+      startLine={pickNum(args, ['start_line', 'startLine', 'offset'])}
+      endLine={pickNum(args, ['end_line', 'endLine'])}
+    />
+  ),
+  file_edit: ({ tool, args, base }) => (
+    <ToolFileEdit
+      {...base}
+      path={pickStr(args, ['path', 'file_path', 'file'])}
+      oldText={pickStr(args, ['old_text', 'old_string', 'target', 'oldText'])}
+      newText={pickStr(args, ['new_text', 'new_string', 'replacement', 'newText'])}
+      diff={tool.diff || undefined}
+    />
+  ),
+  file_write: ({ tool, args, base }) => (
+    <ToolFileWrite
+      {...base}
+      path={pickStr(args, ['path', 'file_path', 'file'])}
+      content={pickStr(args, ['content', 'text']) ?? tool.content}
+      overwrite={Boolean(args.overwrite)}
+    />
+  ),
+  search_code: ({ tool, args, base }) => {
+    const outObj = asObj(tool.content)
+    const parsedMatches = codeMatchesFrom(
+      Array.isArray(outObj.matches) ? outObj.matches : tool.content,
+    )
+    return (
+      <ToolSearchCode
+        {...base}
+        query={pickStr(args, ['query', 'pattern', 'q', 'text'])}
+        regex={Boolean(args.regex || args.is_regex)}
+        matches={parsedMatches}
+      />
+    )
+  },
+  bash: ({ tool, args, base }) => (
+    <ToolBash
+      {...base}
+      command={pickStr(args, ['command', 'cmd']) ?? tool.args_preview}
+      output={tool.status === 'error' ? undefined : tool.content}
+      stderr={tool.status === 'error' ? tool.content : undefined}
+      exitCode={tool.status === 'error' ? 1 : tool.status === 'ok' ? 0 : undefined}
+      cwd={pickStr(args, ['cwd', 'workdir', 'dir'])}
+    />
+  ),
+  web_fetch: ({ tool, args, base }) => {
+    const outObj = asObj(tool.content)
+    return (
+      <ToolWebFetch
+        {...base}
+        url={pickStr(args, ['url', 'href']) ?? pickStr(outObj, ['url'])}
+        pageTitle={pickStr(outObj, ['title', 'pageTitle']) ?? pickStr(args, ['query', 'q'])}
+        excerpt={pickStr(outObj, ['excerpt', 'summary', 'content']) ?? tool.content?.slice(0, 600)}
+        status={pickNum(outObj, ['status', 'http_status']) ?? (tool.status === 'ok' ? 200 : undefined)}
+      />
+    )
+  },
+  code_exec: ({ tool, args, base }) => (
+    <ToolCodeExec
+      {...base}
+      language={pickStr(args, ['language', 'lang']) ?? 'python'}
+      code={pickStr(args, ['code', 'script', 'source'])}
+      stdout={tool.status === 'error' ? undefined : tool.content}
+      stderr={tool.status === 'error' ? tool.content : undefined}
+    />
+  ),
+  commit: ({ tool, args, base, showCommitCards }) => {
+    if (!showCommitCards) {
+      return <ToolFallback {...base} input={tool.raw_args ?? tool.args_preview} output={tool.content} />
+    }
+    const outObj = asObj(tool.content)
+    return (
+      <CommitCard
+        state={tool.status === 'running' ? 'drafting' : tool.status === 'error' ? 'failed' : 'created'}
+        message={pickStr(args, ['message', 'title']) ?? pickStr(outObj, ['message']) ?? 'Git commit'}
+        sha={pickStr(outObj, ['sha', 'commit', 'hash'])}
+        branch={pickStr(args, ['branch']) ?? pickStr(outObj, ['branch'])}
+        errorText={tool.status === 'error' ? tool.content : undefined}
+      />
+    )
+  },
+  subagent: ({ tool, args, base, showSubagents }) => {
+    if (!showSubagents) {
+      return <ToolFallback {...base} input={tool.raw_args ?? tool.args_preview} output={tool.content} />
+    }
+    return (
+      <Subagent
+        name={pickStr(args, ['role', 'name', 'agent']) ?? 'Subagent'}
+        status={tool.status === 'running' ? 'running' : tool.status === 'error' ? 'failed' : 'done'}
+        task={pickStr(args, ['task', 'prompt', 'goal'])}
+        summary={tool.status !== 'running' ? tool.content?.slice(0, 240) : undefined}
+        durationMs={tool.duration_ms}
+      />
+    )
+  },
+}
+
+/**
+ * Unified official ChatCN Tool Call view supporting all specialized tool renderers,
+ * inline diffs, MCP servers, CommitCard, Subagent, and ToolFallback.
+ */
+export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
+  tool,
+  variant = 'inline',
+  specialized = true,
+  showCommitCards = true,
+  showSubagents = true,
+  approval,
+  onApprove,
+  onDeny,
+  onRetryTool,
+}: {
+  tool: NormalizedToolStep
+  variant?: 'inline' | 'card'
+  specialized?: boolean
+  showCommitCards?: boolean
+  showSubagents?: boolean
+  approval?: ApprovalRecord
+  onApprove?: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
+  onDeny?: (id: string) => void
+  onRetryTool?: (toolName: string, argsPreview?: string) => void
+}) {
+  const state = mapToolDisplayState(tool, approval)
+  const args = asObj(tool.raw_args ?? tool.args_preview)
+  const lower = tool.name.toLowerCase()
+
+  const base: Omit<ToolCallProps, 'children'> = {
+    name: tool.name,
+    title: humanChatCnToolTitle(tool.name),
+    detail: extractChatCnToolDetail(tool),
+    icon: TOOL_ICON_TABLE[lower] ?? (isMcpToolName(tool.name) ? <PlugIcon className="size-3.5" /> : <ToolIcon className="size-3.5" />),
+    state,
+    variant,
+    durationMs: tool.duration_ms,
+    errorText: tool.status === 'error' ? tool.content || 'Tool execution failed' : undefined,
+    approval: approval ? { id: approval.id, reason: `Permission required for ${tool.name}.` } : undefined,
+    onApprove:
+      onApprove && approval
+        ? (id, scope) => onApprove(id, scope === 'always' ? 'always_allow' : 'approve')
+        : undefined,
+    onDeny: onDeny && approval ? (id) => onDeny(id) : undefined,
+    onRetry: onRetryTool ? () => onRetryTool(tool.name, tool.args_preview) : undefined,
+  }
+
+  if (specialized) {
+    // Check git commit sub-action on generic git tool
+    if (showCommitCards && (lower === 'git' || lower === 'git_tool') && pickStr(args, ['action']) === 'commit') {
+      return <>{SPECIALIZED_RENDERERS.commit({ tool, args, base, showCommitCards, showSubagents })}</>
+    }
+    const kind = SPECIALIZED_KIND_MAP[lower]
+    if (kind) {
+      return <>{SPECIALIZED_RENDERERS[kind]({ tool, args, base, showCommitCards, showSubagents })}</>
+    }
+    if (isMcpToolName(tool.name)) {
+      const parsed = parseMcpToolName(tool.name)
+      if (parsed) {
+        return (
+          <ToolMcp
+            {...base}
+            server={parsed.server}
+            tool={parsed.tool}
+            input={tool.raw_args ?? args}
+            inputText={tool.args_preview}
+            output={tool.content}
+          />
+        )
+      }
+    }
+  }
+
+  if (tool.diff) {
+    return (
+      <ToolCall
+        {...base}
+        input={Object.keys(args).length > 0 ? args : undefined}
+        output={<DiffViewer patch={tool.diff} className="my-0.5" />}
+      />
+    )
+  }
+
+  return (
+    <ToolFallback
+      {...base}
+      input={Object.keys(args).length > 0 ? args : undefined}
+      inputText={tool.args_preview}
+      output={tool.content}
+    />
+  )
+})
+
+/**
+ * Deterministic extractor for `Sources` citations from web research tools or assistant text.
+ * Uses simple URL scanning (zero ad-hoc backtracking regex) to collect deduplicated HTTPS links.
+ */
+export function extractSourcesFromTurn(
+  tools: ReadonlyArray<{ name: string; args_preview?: string; content?: string }>,
+  text: string,
+): Source[] {
+  const seen = new Set<string>()
+  const out: Source[] = []
+  const scanText = (raw: string, fallbackTitle?: string) => {
+    let idx = 0
+    while (idx < raw.length && out.length < 12) {
+      const hit = raw.indexOf('https://', idx)
+      if (hit < 0) break
+      let end = hit + 8
+      while (end < raw.length) {
+        const ch = raw.charCodeAt(end)
+        // Stop at whitespace or common delimiters: " ' ) ] > , ; `
+        if (
+          ch <= 32 ||
+          ch === 34 ||
+          ch === 39 ||
+          ch === 41 ||
+          ch === 93 ||
+          ch === 62 ||
+          ch === 44 ||
+          ch === 59 ||
+          ch === 96
+        ) {
+          break
+        }
+        end++
+      }
+      const url = raw.slice(hit, end).replace(/[.!?]+$/, '')
+      idx = end
+      if (url.length > 12 && !seen.has(url)) {
+        seen.add(url)
+        try {
+          const parsed = new URL(url)
+          const label = parsed.hostname.replace(/^www\./, '')
+          out.push({
+            id: url,
+            url,
+            title: fallbackTitle || `${label}${parsed.pathname !== '/' ? parsed.pathname.slice(0, 40) : ''}`,
+            domain: label,
+          })
+        } catch {
+          // Ignore malformed URLs
+        }
+      }
+    }
+  }
+
+  for (const t of tools) {
+    const low = t.name.toLowerCase()
+    if (low.includes('web') || low.includes('search') || low.includes('browser') || low.includes('crawl')) {
+      if (t.args_preview) scanText(t.args_preview)
+      if (t.content) scanText(t.content)
+    }
+  }
+  if (out.length === 0 && text.includes('https://')) {
+    scanText(text)
+  }
+  return out
+}

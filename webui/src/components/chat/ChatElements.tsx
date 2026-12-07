@@ -162,6 +162,7 @@ export interface NormalizedToolStep {
   id: string
   name: string
   args_preview?: string
+  raw_args?: unknown
   status: 'running' | 'ok' | 'error'
   duration_ms?: number
   diff?: string | null

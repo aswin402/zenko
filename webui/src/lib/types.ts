@@ -1015,6 +1015,7 @@ export interface ComponentSlots {
     chatcn_streaming_cadence?: boolean
     chatcn_streaming_caret?: boolean
     chatcn_composer_variant?: 'default' | 'floating' | 'minimal' | 'hero'
+    chatcn_composer_width?: 'compact' | 'balanced' | 'wide' | 'match_stream'
     chatcn_send_button_shape?: 'round' | 'square'
     chatcn_context_meter_variant?: 'ring' | 'bar'
     chatcn_empty_state_align?: 'center' | 'top'
@@ -1026,6 +1027,43 @@ export interface ComponentSlots {
     chatcn_show_permission_mode?: boolean
     chatcn_show_zmode?: boolean
     chatcn_show_context_meter?: boolean
+    // ChatCN Surface Chrome (Borders, Corners, Backgrounds)
+    chatcn_border_style?: 'default' | 'none' | 'hairline' | 'crisp' | 'accent_tint'
+    chatcn_corner_style?: 'inherit' | 'sharp' | 'subtle' | 'rounded' | 'soft' | 'pill'
+    chatcn_surface_bg?: 'default' | 'transparent' | 'subtle' | 'card' | 'elevated' | 'tinted'
+    chatcn_composer_border?: 'inherit' | 'none' | 'hairline' | 'crisp' | 'accent_tint'
+    chatcn_composer_corners?: 'inherit' | 'sharp' | 'subtle' | 'rounded' | 'soft' | 'pill'
+    chatcn_composer_bg?: 'inherit' | 'transparent' | 'subtle' | 'card' | 'elevated' | 'tinted'
+    // Full ChatCN Component Suite Controls
+    chatcn_specialized_tools?: boolean
+    chatcn_trace_grouping?: boolean
+    chatcn_trace_density?: 'default' | 'compact'
+    chatcn_show_feedback?: boolean
+    chatcn_feedback_mode?: 'chips' | 'popover'
+    chatcn_show_read_aloud?: boolean
+    chatcn_show_cost_display?: boolean
+    chatcn_cost_variant?: 'message' | 'run'
+    chatcn_show_sources?: boolean
+    chatcn_show_memory_chips?: boolean
+    chatcn_show_inline_chips?: boolean
+    chatcn_show_message_actions?: boolean
+    chatcn_show_scroll_to_bottom?: boolean
+    chatcn_show_dividers?: boolean
+    chatcn_show_checkpoints?: boolean
+    chatcn_show_system_notices?: boolean
+    chatcn_show_safety_notices?: boolean
+    chatcn_show_agent_notifications?: boolean
+    chatcn_show_plan?: boolean
+    chatcn_show_todo_list?: boolean
+    chatcn_show_subagents?: boolean
+    chatcn_show_commit_cards?: boolean
+    chatcn_enable_math?: boolean
+    chatcn_enable_mermaid?: boolean
+    chatcn_enable_json_viewer?: boolean
+    chatcn_enable_ansi?: boolean
+    chatcn_file_card_variant?: 'default' | 'compact'
+    chatcn_agent_card_variant?: 'card' | 'row'
+    chatcn_rate_limit_variant?: 'inline' | 'docked'
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'
