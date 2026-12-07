@@ -31,6 +31,7 @@ import { CHAT_WIDTH_CLASS } from '@/components/chat/ChatStream'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { ZModeControl } from '@/components/chat/ZModeControl'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
+import { Tooltip } from '@/components/ui/chatcn/tooltip'
 import {
   PromptInput,
   PromptInputActions,
@@ -333,14 +334,13 @@ export const PromptComposer = memo(function PromptComposer({
             <PromptInputToolbar>
               <PromptInputTools className="flex-wrap">
                 <Popover open={attachOpen} onOpenChange={setAttachOpen}>
-                  <PopoverTrigger asChild>
-                    <PromptInputButton
-                      tooltip="Insert context reference"
-                      aria-label="Insert context reference"
-                    >
-                      <Paperclip className="size-4" />
-                    </PromptInputButton>
-                  </PopoverTrigger>
+                  <Tooltip content="Insert context reference">
+                    <PopoverTrigger asChild>
+                      <PromptInputButton aria-label="Insert context reference">
+                        <Paperclip className="size-4" />
+                      </PromptInputButton>
+                    </PopoverTrigger>
+                  </Tooltip>
                   <PopoverContent side="top" align="start" className="w-64 p-1.5">
                     <div className="flex flex-col gap-0.5">
                       {CONTEXT_MENTION_ITEMS.map((item) => {

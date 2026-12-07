@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.141] - 2026-12-07
+
+Fixed the blank WebUI page crash introduced when mounting official ChatCN Radix Tooltip primitives without a root `<TooltipProvider>`, corrected Radix `<PopoverTrigger asChild>` composition in the prompt composer, and added a theme-aware root React `ErrorBoundary`.
+
+### Fixed
+- **Missing Radix `<TooltipProvider>` Root Crash (`webui/src/main.tsx`):** Wrapped `<App />` inside ChatCN's `<TooltipProvider>` (`TooltipPrimitive.Provider`) so `PromptInputButton`, `MessageAction`, `CodeBlock`, `DiffViewer`, and `QueuedMessages` tooltips mount cleanly instead of throwing `` `Tooltip` must be used within `TooltipProvider` `` on first render.
+- **Radix Trigger Composition (`webui/src/components/chat/PromptComposer.tsx`):** Inverted `<PopoverTrigger asChild>` and `<Tooltip>` nesting on the context-mention trigger button (`<Tooltip><PopoverTrigger asChild><PromptInputButton ... /></PopoverTrigger></Tooltip>`) so Radix Slot forwards refs and click handlers cleanly to the underlying `<button>`.
+- **Resilient Root Error Fallback (`webui/src/main.tsx`):** Added `RootErrorBoundary` styled strictly with Zenko's active global CSS theme tokens (`--bg`, `--surface`, `--border`, `--fg`, `--muted`, `--accent`) so any unexpected render exception displays a readable diagnostic and reload button rather than an opaque blank screen.
+
 ## [0.1.140] - 2026-12-07
 
 Rebuilt Zenko's **Chat Page, Prompt Composer, and Chat Page Appearance Studio** from scratch on official **ChatCN (`chatcn.dev`) Radix primitives** — removing all legacy chat/composer UI bloat and border/background chrome overrides while preserving Navigation, Foundation, Workspace Views, Knowledge Graph, and Zenko Browser customization intact.
