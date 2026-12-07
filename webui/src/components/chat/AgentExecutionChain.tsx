@@ -5,8 +5,8 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
-  Columns2,
   GitBranch,
+  Layers,
   MessageSquare,
   Minus,
   Terminal,
@@ -761,6 +761,7 @@ function SplitTwoCardsBody({
 }) {
   const [thoughtOpen, setThoughtOpen] = useState(true)
   const [toolsOpen, setToolsOpen] = useState(true)
+  const [notesOpen, setNotesOpen] = useState(true)
 
   const thoughts = useMemo(
     () => entries.filter((e): e is Extract<ExecutionTimelineEntry, { kind: 'thinking' }> => e.kind === 'thinking'),
@@ -777,11 +778,7 @@ function SplitTwoCardsBody({
 
   const hasThoughts = showThinking && thoughts.length > 0
   const hasTools = chatSlot.activity_style !== 'hidden' && tools.length > 0
-  const layoutMode = chatSlot.split_cards_layout || 'side_by_side'
-  const gridClass =
-    layoutMode === 'side_by_side' && hasThoughts && hasTools
-      ? 'grid grid-cols-1 gap-2.5 md:grid-cols-2'
-      : 'flex flex-col gap-2.5'
+  const hasNotes = showNotes && notes.length > 0
 
   const combinedThinking = thoughts.map((t) => t.text).join('\n\n')
   const anyThinkingActive = thoughts.some((t) => t.active)
@@ -790,7 +787,7 @@ function SplitTwoCardsBody({
 
   return (
     <div className="mt-1 min-w-0 flex flex-col gap-2.5">
-      <div className={cn('min-w-0', gridClass)}>
+      <div className="min-w-0 flex flex-col gap-2.5">
         {hasThoughts && (
           <section className={cn('min-w-0 flex flex-col gap-2 transition-colors', cardSurfaceClass)}>
             <button
@@ -897,15 +894,36 @@ function SplitTwoCardsBody({
             )}
           </section>
         )}
+        {hasNotes && (
+          <section className={cn('min-w-0 flex flex-col gap-2 transition-colors', cardSurfaceClass)}>
+            <button
+              type="button"
+              onClick={() => setNotesOpen((v) => !v)}
+              aria-expanded={notesOpen}
+              className="flex min-w-0 w-full cursor-pointer items-center justify-between gap-2 text-left"
+            >
+              <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--fg)]/90">
+                <MessageSquare size={12.5} className="shrink-0" style={{ color: 'var(--accent)' }} />
+                <span className="truncate">Updates</span>
+                <span className="rounded bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-normal tabular-nums text-[var(--muted)]">
+                  {notes.length}
+                </span>
+              </span>
+              <ChevronDown
+                size={12}
+                className={cn('shrink-0 text-[var(--muted)] transition-transform duration-150', notesOpen && 'rotate-180')}
+              />
+            </button>
+            {notesOpen && (
+              <div className="flex min-w-0 flex-col gap-1.5">
+                {notes.map((n) => (
+                  <ChainNoteNode key={n.id} entry={n} compact />
+                ))}
+              </div>
+            )}
+          </section>
+        )}
       </div>
-
-      {showNotes && notes.length > 0 && (
-        <div className="flex flex-col gap-1.5">
-          {notes.map((n) => (
-            <ChainNoteNode key={n.id} entry={n} compact />
-          ))}
-        </div>
-      )}
 
       {extraSections}
 
@@ -1176,7 +1194,7 @@ export function AgentExecutionChain({
   const HEADER_ICONS: Partial<Record<ExecutionFlowMode, ReactNode>> = {
     tui_stream: <Terminal size={12.5} className="shrink-0" style={{ color: 'var(--accent)' }} />,
     step_cards: <GitBranch size={12.5} className="shrink-0" style={{ color: 'var(--accent)' }} />,
-    split_two_cards: <Columns2 size={12.5} className="shrink-0" style={{ color: 'var(--accent)' }} />,
+    split_two_cards: <Layers size={12.5} className="shrink-0" style={{ color: 'var(--accent)' }} />,
     live_summary_bar: <Minus size={12.5} className="shrink-0" style={{ color: 'var(--accent)' }} />,
   }
 

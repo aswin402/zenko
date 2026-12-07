@@ -4,6 +4,17 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.139] - 2026-12-07
+
+Refined the **Dual Cards (`split_two_cards`)** agent activity layout into a clean vertical card stack and removed the **Chat / Temp** toggle from the chat input box for a calmer composer bar (Temporary / Incognito Chat remains accessible via the Right Dock toggle and `⌘K` Quick Search).
+
+### Changed & Removed
+- **Vertical Dual Cards Layout (`webui/src/components/chat/AgentExecutionChain.tsx`, `crates/zenko-core/src/{ui.rs,studio_schema/}`, `webui/src/lib/api.ts`, `webui/src/components/views/AppearanceStudio.tsx`, `webui/src/App.tsx`):**
+  - Updated `SplitTwoCardsBody` to stack full-width collapsible cards vertically (`Thinking` → `Tool Calls` → `Updates` → extra sections) instead of placing them side-by-side horizontally, using the `Layers` icon in the chain header.
+  - Updated `default_split_cards_layout` and the `Dual Cards Workbench` preset to `"stacked"`, and removed the horizontal side-by-side layout selector from Studio while preserving backward-compatible `config.toml` deserialization.
+- **Cleaner Chat Input Box (`webui/src/components/chat/PromptComposer.tsx`, `crates/zenko-core/src/{ui.rs,studio_schema/}`, `webui/src/components/views/StudioPreviews.tsx`, `webui/src/lib/api.ts`, `webui/src/App.tsx`):**
+  - Removed the inline `Chat / Temp` (`UiStacksChatModeToggle`) control from the composer toolbar and cleaned up its Studio controls and preview while preserving full Temporary Chat access via the Right Floating Dock button and `⌘K` Global Quick Search.
+
 ## [0.1.138] - 2026-12-06
 
 Major **Chat Page & Appearance Studio Architecture Upgrade** — introducing 3 first-class Agent Flow Pillars with a dynamic pillar-aware customization sidebar, removing the top Chat Header Bar in favor of an Incognito-style Floating Mode Menu + Right Dock toggle, fixing all User Prompt Bubble & schema-to-UI override mismatches, and separating every bundled component (metadata, thinking indicators, badges, and all 10 Rich Artifacts) into dedicated pages with independent Border & Background customization.

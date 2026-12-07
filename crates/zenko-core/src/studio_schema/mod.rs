@@ -126,8 +126,8 @@ pub const CHAT_UI_STYLE_PRESETS: &[ChatUiStylePreset] = &[
     ChatUiStylePreset {
         id: "split_workbench",
         label: "Dual Cards Workbench",
-        tagline: "Two dedicated cards: Thinking Card + Tool Calls Card",
-        description: "Separates agent reasoning and tool executions into two clear, independent cards (side-by-side on desktop) over framed assistant surfaces for instant visual scanning.",
+        tagline: "Stacked vertical cards: Thinking + Tool Calls + Updates",
+        description: "Separates agent reasoning, tool executions, and interim updates into clean full-width vertical cards over framed assistant surfaces for instant visual scanning.",
         execution_flow_mode: "split_two_cards",
         chat_layout: "uistacks_ai_column",
         entries: &[
@@ -143,7 +143,7 @@ pub const CHAT_UI_STYLE_PRESETS: &[ChatUiStylePreset] = &[
             ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "hairline" },
             ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "surface_tint" },
             ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "split_two_cards" },
-            ChatUiPresetEntry { path: "components.chat_page.split_cards_layout", value: "side_by_side" },
+            ChatUiPresetEntry { path: "components.chat_page.split_cards_layout", value: "stacked" },
             ChatUiPresetEntry { path: "components.chat_page.chain_card_style", value: "flat_panel" },
             ChatUiPresetEntry { path: "components.chat_page.chain_border_style", value: "hairline" },
             ChatUiPresetEntry { path: "components.chat_page.chain_bg_fill", value: "card_solid" },
@@ -356,13 +356,6 @@ pub(crate) const OPT_THINKING_SELECTOR_STYLE: &[StudioOption] = &[
     StudioOption { value: "chatcn_reasoning_effort", label: "ChatCN Reasoning Effort", hint: "Crisp segmented effort bar with active accent pill & token-depth bars" },
     StudioOption { value: "uistacks_effort_slider", label: "UIStacks Effort Slider", hint: "Tactile spring-snapping effort slider with detents & live depth readout" },
     StudioOption { value: "uistacks_effort_heat", label: "UIStacks Effort Heat", hint: "Graduated thermal intensity cells visualizing reasoning depth & token budget" },
-];
-
-pub(crate) const OPT_CHAT_MODE_TOGGLE_STYLE: &[StudioOption] = &[
-    StudioOption { value: "uistacks_toggle", label: "UIStacks Mode Toggle", hint: "Spring-gliding Chat ↔ Temporary Chat segmented toggle" },
-    StudioOption { value: "pill_switch", label: "Compact Pill Switch", hint: "Single-click pill toggling Temporary Chat mode on or off" },
-    StudioOption { value: "minimal_icon", label: "Minimal Icon Button", hint: "Quiet icon toggle with tooltip for zero-clutter toolbars" },
-    StudioOption { value: "hidden", label: "Hidden", hint: "Hide the Temporary Chat mode toggle from the composer" },
 ];
 
 /// Declarative curated icons available for Chat Projects / Folders (served via `/api/bootstrap`).
@@ -1149,7 +1142,7 @@ pub(crate) const OPT_AGENT_FLOW_PILLAR: &[StudioOption] = &[
     StudioOption {
         value: "parallel_cards",
         label: "Parallel Cards (Thinking + Tools)",
-        hint: "Two dedicated Thinking & Tool Calls cards side-by-side or stacked cleanly",
+        hint: "Dedicated full-width vertical cards separating Thinking, Tool Calls & Updates cleanly",
     },
     StudioOption {
         value: "unified_thinking",
@@ -1171,8 +1164,8 @@ pub(crate) const OPT_EXECUTION_FLOW_MODE: &[StudioOption] = &[
     },
     StudioOption {
         value: "split_two_cards",
-        label: "Two Cards (Thinking + Tools)",
-        hint: "Two distinct cards separating Thinking & reasoning from Tool Calls (stacked or side-by-side)",
+        label: "Vertical Cards (Thinking + Tools)",
+        hint: "Dedicated full-width vertical cards separating Thinking & reasoning, Tool Calls, and Updates",
     },
     StudioOption {
         value: "tui_stream",
@@ -1280,11 +1273,6 @@ pub(crate) const OPT_CHROME_BG: &[StudioOption] = &[
     StudioOption { value: "card", label: "Card", hint: "Elevated card surface fill" },
     StudioOption { value: "accent_tint", label: "Accent Tint", hint: "Soft global accent wash over surface" },
     StudioOption { value: "accent_solid", label: "Solid Accent", hint: "High-contrast filled primary accent surface" },
-];
-
-pub(crate) const OPT_SPLIT_CARDS_LAYOUT: &[StudioOption] = &[
-    StudioOption { value: "side_by_side", label: "Side by Side (2 Columns)", hint: "Thinking Card on the left and Tool Calls Card on the right on desktop (Default)" },
-    StudioOption { value: "stacked", label: "Stacked Vertical", hint: "Full-width Thinking Card stacked cleanly above the Tool Calls Card" },
 ];
 
 pub(crate) const OPT_CHAIN_RADIUS: &[StudioOption] = &[

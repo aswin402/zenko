@@ -1655,8 +1655,6 @@ export default function App() {
               onOpenSettings={() => setActiveView('setup')}
               connectors={liveConnectors}
               onSelectConnector={() => setActiveView('setup')}
-              isTemporaryChat={isTemporaryChat}
-              onToggleTemporaryChat={(nextTemp) => void handleToggleTemporaryChat(nextTemp)}
               composerStyle={ui.components.composer}
               popoverStyle={ui.surface.popover_style || 'gooey'}
             />
@@ -2348,7 +2346,7 @@ export default function App() {
                       {(
                         [
                           ['interleaved_chain', 'Chronological Chain'],
-                          ['split_two_cards', 'Two Cards (Think + Tools)'],
+                          ['split_two_cards', 'Vertical Cards (Think + Tools)'],
                           ['tui_stream', 'TUI Tree Stream'],
                           ['live_summary_bar', 'Minimal Summary Strip'],
                         ] as const

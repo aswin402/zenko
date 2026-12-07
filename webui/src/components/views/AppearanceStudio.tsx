@@ -231,8 +231,6 @@ function isSubVisibleForUi(sub: StudioSubComponent, ui: UiCustomization): boolea
 const CONTROL_VISIBILITY_RULES: Readonly<Record<string, (ui: UiCustomization) => boolean>> = {
   'components.chat_page.execution_flow_mode': (ui) =>
     deriveAgentFlowPillar(ui.components.chat_page) !== 'unified_thinking',
-  'components.chat_page.split_cards_layout': (ui) =>
-    ui.components.chat_page.execution_flow_mode === 'split_two_cards',
   'components.chat_page.chain_connector_style': (ui) => {
     const pillar = deriveAgentFlowPillar(ui.components.chat_page)
     const mode = ui.components.chat_page.execution_flow_mode || 'interleaved_chain'

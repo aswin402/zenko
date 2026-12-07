@@ -47,7 +47,6 @@ import AIContextMeter, {
 import { ComposerBeam } from '@/components/ui/ComposerBeam'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import {
-  UiStacksChatModeToggle,
   UiStacksContextMeter,
   type UiStacksConnectorItem,
 } from '@/components/uistacks'
@@ -266,8 +265,6 @@ export const PromptComposer = memo(function PromptComposer({
   onOpenSettings,
   connectors = [],
   onSelectConnector,
-  isTemporaryChat = false,
-  onToggleTemporaryChat,
   composerStyle,
   contentWidth = 'balanced',
   popoverStyle = 'gooey',
@@ -308,8 +305,6 @@ export const PromptComposer = memo(function PromptComposer({
   onOpenSettings?: () => void
   connectors?: readonly UiStacksConnectorItem[]
   onSelectConnector?: (connector: UiStacksConnectorItem) => void
-  isTemporaryChat?: boolean
-  onToggleTemporaryChat?: (nextTemporary: boolean) => void
   composerStyle: ComponentSlots['composer']
   contentWidth?: ComponentSlots['chat_page']['content_width']
   popoverStyle?: 'gooey' | 'crisp'
@@ -580,18 +575,6 @@ export const PromptComposer = memo(function PromptComposer({
           }}
         />
       )}
-
-      {/* UIStacks Saved Session <-> Temporary Chat Toggle */}
-      {composerStyle.show_chat_mode_toggle !== false &&
-        composerStyle.chat_mode_toggle_style !== 'hidden' &&
-        onToggleTemporaryChat && (
-          <UiStacksChatModeToggle
-            isTemporary={isTemporaryChat}
-            onToggle={onToggleTemporaryChat}
-            style={composerStyle.chat_mode_toggle_style || 'uistacks_toggle'}
-            disabled={isRunning}
-          />
-        )}
     </>
   )
 

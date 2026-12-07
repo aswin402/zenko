@@ -724,7 +724,7 @@ pub struct ComposerSlotConfig {
     pub thinking_selector_style: String,
     #[serde(default = "default_connectors_strip_style")]
     pub connectors_strip_style: String,
-    #[serde(default = "default_true_ui")]
+    #[serde(default)]
     pub show_chat_mode_toggle: bool,
     #[serde(default = "default_chat_mode_toggle_style")]
     pub chat_mode_toggle_style: String,
@@ -767,7 +767,7 @@ impl Default for ComposerSlotConfig {
             show_thinking_control: true,
             thinking_selector_style: default_thinking_selector_style(),
             connectors_strip_style: default_connectors_strip_style(),
-            show_chat_mode_toggle: true,
+            show_chat_mode_toggle: false,
             chat_mode_toggle_style: default_chat_mode_toggle_style(),
             show_concise_toggle: true,
             concise_button_style: default_concise_button_style(),
@@ -800,7 +800,7 @@ fn default_concise_button_shape() -> String { "pill".into() }
 fn default_concise_button_chrome() -> String { "bordered_filled".into() }
 fn default_thinking_selector_style() -> String { "grid_pills".into() }
 fn default_connectors_strip_style() -> String { "hidden".into() }
-fn default_chat_mode_toggle_style() -> String { "uistacks_toggle".into() }
+fn default_chat_mode_toggle_style() -> String { "hidden".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LeftMenubarSlotConfig {
@@ -1168,7 +1168,7 @@ fn default_chat_header_border() -> String { "hairline".into() }
 fn default_chat_header_bg() -> String { "transparent".into() }
 fn default_turn_spacing() -> String { "balanced".into() }
 fn default_prose_density() -> String { "comfortable".into() }
-fn default_split_cards_layout() -> String { "side_by_side".into() }
+fn default_split_cards_layout() -> String { "stacked".into() }
 fn default_agent_flow_pillar() -> String { "chain".into() }
 fn default_mode_indicator_style() -> String { "subtle_tint".into() }
 fn default_mode_float_menu_style() -> String { "floating_pill".into() }
@@ -2029,8 +2029,8 @@ mod tests {
         assert!(parsed.components.left_menubar.show_search);
         assert!(parsed.components.left_menubar.show_projects);
         assert!(parsed.components.right_menubar.show_search_button);
-        assert!(parsed.components.composer.show_chat_mode_toggle);
-        assert_eq!(parsed.components.composer.chat_mode_toggle_style, "uistacks_toggle");
+        assert!(!parsed.components.composer.show_chat_mode_toggle);
+        assert_eq!(parsed.components.composer.chat_mode_toggle_style, "hidden");
         assert_eq!(parsed.components.chat_page.restore_points_style, "uistacks_restore_points");
         assert_eq!(parsed.components.workspace_views.cron_card_style, "uistacks_scheduled_task");
         assert_eq!(parsed.components.workspace_views.agent_roster_style, "uistacks_agent_roster");
@@ -2066,7 +2066,7 @@ mod tests {
         assert_eq!(parsed.components.chat_page.chain_radius_style, "inherit");
         assert_eq!(parsed.components.chat_page.chain_padding_style, "balanced");
         assert!(parsed.components.chat_page.chain_collapse_on_complete);
-        assert_eq!(parsed.components.chat_page.split_cards_layout, "side_by_side");
+        assert_eq!(parsed.components.chat_page.split_cards_layout, "stacked");
         assert_eq!(parsed.components.chat_page.element_border_style, "inherit");
         assert_eq!(parsed.components.chat_page.element_bg_style, "inherit");
         assert!(!parsed.components.chat_page.code_wrap_lines);

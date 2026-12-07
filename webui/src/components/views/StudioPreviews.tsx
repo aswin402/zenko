@@ -182,7 +182,6 @@ import {
 import {
   UiStacksAgentBuilder,
   UiStacksAgentRoster,
-  UiStacksChatModeToggle,
   UiStacksChecksList,
   UiStacksClarifyingQuestion,
   UiStacksConnectorsStrip,
@@ -1983,32 +1982,6 @@ const PREVIEW_MCP_SERVERS: readonly McpServerStatus[] = [
   },
 ]
 
-function ChatModeTogglePreview({ ui }: { ui: UiCustomization }) {
-  const [temp, setTemp] = useState(true)
-  const style = ui.components.composer.chat_mode_toggle_style || 'uistacks_toggle'
-  return (
-    <div className="flex w-full max-w-[540px] flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="text-[13px] font-semibold text-[var(--fg)]">
-            {temp ? 'Temporary Chat Active' : 'Saved Session Active'}
-          </div>
-          <div className="font-mono text-[10.5px] text-[var(--muted)]">
-            {temp
-              ? 'Ephemeral turn — stays out of sidebar until you click Keep in History'
-              : 'Persisted normally in your left session sidebar'}
-          </div>
-        </div>
-        {ui.components.composer.show_chat_mode_toggle === false || style === 'hidden' ? (
-          <span className="font-mono text-[11px] text-[var(--muted)]">Hidden</span>
-        ) : (
-          <UiStacksChatModeToggle isTemporary={temp} onToggle={setTemp} style={style} />
-        )}
-      </div>
-    </div>
-  )
-}
-
 function RestorePointsPreview({ ui }: { ui: UiCustomization }) {
   const [mode, setMode] = useState<RewindMode>('code_and_conversation')
   const [force, setForce] = useState(false)
@@ -2353,8 +2326,6 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           totalTokens={12400}
           branchEditBanner={false}
           onCancelBranchEdit={() => {}}
-          isTemporaryChat={false}
-          onToggleTemporaryChat={() => {}}
           composerStyle={ui.components.composer}
           popoverStyle={ui.surface.popover_style || 'gooey'}
         />
@@ -3060,8 +3031,6 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           branchEditBanner={false}
           onCancelBranchEdit={() => {}}
           connectors={PREVIEW_CONNECTORS}
-          isTemporaryChat={false}
-          onToggleTemporaryChat={() => {}}
           composerStyle={ui.components.composer}
           popoverStyle={ui.surface.popover_style || 'gooey'}
         />
@@ -3091,8 +3060,6 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         )}
       </div>
     ),
-
-    chat_mode_toggle: () => <ChatModeTogglePreview ui={ui} />,
 
     restore_points: () => <RestorePointsPreview ui={ui} />,
 
