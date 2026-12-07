@@ -1004,6 +1004,28 @@ export interface ComponentSlots {
     rich_blocks_style?: 'chatcn_rich' | 'compact_cards' | 'raw_code'
     artifact_styles?: Record<string, ArtifactDisplayStyle>
     component_chrome?: Record<string, SurfaceChromeOverride>
+    // Official ChatCN Chat Page & Composer configuration
+    chatcn_mode?: 'interleaved' | 'calm_status' | 'vertical_stream'
+    chatcn_message_layout?: 'auto' | 'flat' | 'compact'
+    chatcn_reasoning_variant?: 'minimal' | 'inline' | 'card'
+    chatcn_tool_variant?: 'inline' | 'card'
+    chatcn_thinking_variant?: 'label' | 'timer' | 'motif'
+    chatcn_run_status_variant?: 'plain' | 'badge'
+    chatcn_markdown_density?: 'default' | 'comfortable'
+    chatcn_streaming_cadence?: boolean
+    chatcn_streaming_caret?: boolean
+    chatcn_composer_variant?: 'default' | 'floating' | 'minimal' | 'hero'
+    chatcn_send_button_shape?: 'round' | 'square'
+    chatcn_context_meter_variant?: 'ring' | 'bar'
+    chatcn_empty_state_align?: 'center' | 'top'
+    chatcn_suggestions_variant?: 'chips' | 'rows' | 'cards'
+    chatcn_show_avatars?: boolean
+    chatcn_show_meta?: boolean
+    chatcn_code_line_numbers?: boolean
+    chatcn_code_wrap?: boolean
+    chatcn_show_permission_mode?: boolean
+    chatcn_show_zmode?: boolean
+    chatcn_show_context_meter?: boolean
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'

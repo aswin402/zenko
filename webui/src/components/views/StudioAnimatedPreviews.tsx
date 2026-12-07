@@ -8,6 +8,11 @@ import type { NormalizedToolStep } from '@/components/chat/ChatElements'
  * and then settles to rest — with a quiet floating Replay button inside the showcase corner.
  */
 export const REPLAYABLE_PREVIEW_KEYS: ReadonlySet<string> = new Set([
+  'chatcn_mode_overview',
+  'chatcn_thinking_indicator',
+  'chatcn_reasoning',
+  'chatcn_run_status',
+  'chatcn_markdown',
   'execution_chain',
   'chat_style_presets',
   'chat_layout',

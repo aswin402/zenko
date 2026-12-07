@@ -89,8 +89,24 @@ import {
   usePlayOnceBurst,
   usePlayOnceTokenStream,
 } from '@/components/views/StudioAnimatedPreviews'
-import { MODEL_BADGE_CLASS, MarkdownProse, USER_BUBBLE_CLASS } from '@/components/chat/ChatStream'
+import { renderChatCnStudioPreview } from '@/components/views/ChatCnStudioPreviews'
+import { Markdown } from '@/components/ui/chatcn/markdown'
 import { AgentExecutionChain } from '@/components/chat/AgentExecutionChain'
+
+const MODEL_BADGE_CLASS: Record<string, string> = {
+  bordered_chip: 'rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10.5px] font-mono text-[var(--muted)]',
+  minimal_text: 'text-[10.5px] font-mono text-[var(--muted)]',
+  accent_dot: 'inline-flex items-center gap-1.5 text-[10.5px] font-mono text-[var(--fg)]',
+  hidden: 'hidden',
+}
+
+const USER_BUBBLE_CLASS: Record<string, string> = {
+  soft_card: 'rounded-chatcn-xl bg-chatcn-fill px-4 py-2.5 text-chatcn-fg',
+}
+
+function MarkdownProse({ text }: { text: string; [key: string]: unknown }) {
+  return <Markdown>{text}</Markdown>
+}
 import {
   ActivityDisplay,
   ApprovalElement,
@@ -2215,6 +2231,9 @@ function AgentBuilderPreview({
  * focused live preview with zero clutter.
  */
 export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContext): ReactNode {
+  const chatCnPreview = renderChatCnStudioPreview(previewKey, ctx)
+  if (chatCnPreview !== null) return chatCnPreview
+
   const { ui, activeModel, activeMode, toggleMode } = ctx
   const chatSlot = ui.components.chat_page
   const themeTransition = ui.motion.theme_transition || 'circle-blur'

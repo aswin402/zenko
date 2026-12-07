@@ -152,6 +152,18 @@ import XRaw from 'lucide-react/dist/esm/icons/x.js'
 import ZapRaw from 'lucide-react/dist/esm/icons/zap.js'
 import ZoomInRaw from 'lucide-react/dist/esm/icons/zoom-in.js'
 import ZoomOutRaw from 'lucide-react/dist/esm/icons/zoom-out.js'
+import CircleDashedRaw from 'lucide-react/dist/esm/icons/circle-dashed.js'
+import CircleHelpRaw from 'lucide-react/dist/esm/icons/circle-help.js'
+import CircleStopRaw from 'lucide-react/dist/esm/icons/circle-stop.js'
+import FilePlus2Raw from 'lucide-react/dist/esm/icons/file-plus-2.js'
+import GripVerticalRaw from 'lucide-react/dist/esm/icons/grip-vertical.js'
+import HandRaw from 'lucide-react/dist/esm/icons/hand.js'
+import HourglassRaw from 'lucide-react/dist/esm/icons/hourglass.js'
+import ListTreeRaw from 'lucide-react/dist/esm/icons/list-tree.js'
+import PlugRaw from 'lucide-react/dist/esm/icons/plug.js'
+import Rows2Raw from 'lucide-react/dist/esm/icons/rows-2.js'
+import SearchXRaw from 'lucide-react/dist/esm/icons/search-x.js'
+import WifiRaw from 'lucide-react/dist/esm/icons/wifi.js'
 
 export type { LucideIcon, LucideProps }
 
@@ -365,3 +377,16 @@ export const XIcon = X
 export const Zap = createThemedIcon('zap', ZapRaw)
 export const ZoomIn = createThemedIcon('plus', ZoomInRaw)
 export const ZoomOut = createThemedIcon('minus', ZoomOutRaw)
+export const CircleDashed = createThemedIcon('circle', CircleDashedRaw)
+export const CircleHelp = createThemedIcon('info', CircleHelpRaw)
+export const CircleStop = createThemedIcon('stop', CircleStopRaw)
+export const FilePlus2 = createThemedIcon('file', FilePlus2Raw)
+export const GripVertical = createThemedIcon('gripHorizontal', GripVerticalRaw)
+export const Hand = createThemedIcon('shield', HandRaw)
+export const Hourglass = createThemedIcon('clock', HourglassRaw)
+export const ListTree = createThemedIcon('branch', ListTreeRaw)
+export const Plug = createThemedIcon('plug', PlugRaw)
+export const RotateCw = RotateCwIcon
+export const Rows2 = createThemedIcon('grid', Rows2Raw)
+export const SearchX = createThemedIcon('search', SearchXRaw)
+export const Wifi = createThemedIcon('globe', WifiRaw)

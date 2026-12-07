@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Declarative Appearance & Component Studio schema served dynamically to the WebUI.
 //! Every category, hierarchical sub-group, inside component page, and selectable option
 //! lives here so the frontend renders the entire hierarchical Studio without hardcoding menus.
@@ -85,218 +86,127 @@ pub struct ChatUiStylePreset {
 
 pub const CHAT_UI_STYLE_PRESETS: &[ChatUiStylePreset] = &[
     ChatUiStylePreset {
-        id: "zenko_minimal",
-        label: "Zenko Minimal Chain",
-        tagline: "Chronological chain · auto-collapses to Completed steps",
-        description: "Editorial stream with centered empty composer, hairline auto-header, and chronological Thinking -> Tools -> Notes chain that folds cleanly into Completed N steps once done.",
-        execution_flow_mode: "interleaved_chain",
+        id: "interleaved",
+        label: "Interleaved Trace",
+        tagline: "Thought > + borderless tool rows + interim updates + Thinking shimmer",
+        description: "Chronological ChatCN agent trace: quiet Thought disclosure, clean borderless tool rows with timings, inline interim updates, and live Thinking shimmer.",
+        execution_flow_mode: "interleaved",
         chat_layout: "editorial",
         entries: &[
-            ChatUiPresetEntry { path: "components.chat_page.chat_style_preset", value: "zenko_minimal" },
-            ChatUiPresetEntry { path: "layout.chat_layout", value: "editorial" },
-            ChatUiPresetEntry { path: "components.chat_page.content_width", value: "balanced" },
-            ChatUiPresetEntry { path: "components.chat_page.turn_spacing", value: "balanced" },
-            ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "comfortable" },
-            ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "centered_composer" },
-            ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "minimal_chips" },
-            ChatUiPresetEntry { path: "components.chat_page.agent_flow_pillar", value: "chain" },
-            ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "soft_card" },
-            ChatUiPresetEntry { path: "components.chat_page.user_bubble_border", value: "inherit" },
-            ChatUiPresetEntry { path: "components.chat_page.user_bubble_bg", value: "inherit" },
-            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "inherit" },
-            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "inherit" },
-            ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "interleaved_chain" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_card_style", value: "subtle_surface" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_border_style", value: "hairline" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_bg_fill", value: "surface_tint" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_connector_style", value: "solid_rail" },
-            ChatUiPresetEntry { path: "components.chat_page.activity_style", value: "aui_tool_call_icon" },
-            ChatUiPresetEntry { path: "components.composer.shell_variant", value: "floating_card" },
-            ChatUiPresetEntry { path: "components.composer.shell_border_style", value: "inherit" },
-            ChatUiPresetEntry { path: "components.composer.shell_bg_style", value: "inherit" },
+            ChatUiPresetEntry { path: "components.chat_page.chatcn_mode", value: "interleaved" },
+            ChatUiPresetEntry { path: "components.chat_page.chatcn_reasoning_variant", value: "minimal" },
+            ChatUiPresetEntry { path: "components.chat_page.chatcn_tool_variant", value: "inline" },
+            ChatUiPresetEntry { path: "components.chat_page.chatcn_thinking_variant", value: "label" },
+            ChatUiPresetEntry { path: "components.chat_page.chatcn_message_layout", value: "auto" },
         ],
         toggles: &[
-            ChatUiPresetToggle { path: "components.chat_page.chain_auto_expand_live", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.chain_collapse_on_complete", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.chain_default_open", value: false },
-            ChatUiPresetToggle { path: "components.chat_page.show_intermediate_notes", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.show_user_label", value: false },
+            ChatUiPresetToggle { path: "components.chat_page.chatcn_streaming_cadence", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.chatcn_streaming_caret", value: true },
         ],
     },
     ChatUiStylePreset {
-        id: "split_workbench",
-        label: "Dual Cards Workbench",
-        tagline: "Stacked vertical cards: Thinking + Tool Calls + Updates",
-        description: "Separates agent reasoning, tool executions, and interim updates into clean full-width vertical cards over framed assistant surfaces for instant visual scanning.",
-        execution_flow_mode: "split_two_cards",
-        chat_layout: "uistacks_ai_column",
-        entries: &[
-            ChatUiPresetEntry { path: "components.chat_page.chat_style_preset", value: "split_workbench" },
-            ChatUiPresetEntry { path: "layout.chat_layout", value: "uistacks_ai_column" },
-            ChatUiPresetEntry { path: "components.chat_page.content_width", value: "wide" },
-            ChatUiPresetEntry { path: "components.chat_page.turn_spacing", value: "balanced" },
-            ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "comfortable" },
-            ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "centered_composer" },
-            ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "hairline_cards" },
-            ChatUiPresetEntry { path: "components.chat_page.agent_flow_pillar", value: "parallel_cards" },
-            ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "soft_card" },
-            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "hairline" },
-            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "surface_tint" },
-            ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "split_two_cards" },
-            ChatUiPresetEntry { path: "components.chat_page.split_cards_layout", value: "stacked" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_card_style", value: "flat_panel" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_border_style", value: "hairline" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_bg_fill", value: "card_solid" },
-            ChatUiPresetEntry { path: "components.chat_page.activity_style", value: "chatcn_tool_call" },
-            ChatUiPresetEntry { path: "components.composer.shell_variant", value: "beui_pro_input" },
-        ],
-        toggles: &[
-            ChatUiPresetToggle { path: "components.chat_page.chain_auto_expand_live", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.chain_collapse_on_complete", value: false },
-            ChatUiPresetToggle { path: "components.chat_page.chain_default_open", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.show_intermediate_notes", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.show_user_label", value: true },
-        ],
-    },
-    ChatUiStylePreset {
-        id: "tui_engineer",
-        label: "TUI Engineering Stream",
-        tagline: "Monospace ├─ │ └─ tree · crisp terminal lines",
-        description: "Developer-grade terminal hierarchy with box-drawing tree branches, inline durations, expandable I/O payloads, sharp borders, and high information density.",
-        execution_flow_mode: "tui_stream",
-        chat_layout: "terminal_stream",
-        entries: &[
-            ChatUiPresetEntry { path: "components.chat_page.chat_style_preset", value: "tui_engineer" },
-            ChatUiPresetEntry { path: "layout.chat_layout", value: "terminal_stream" },
-            ChatUiPresetEntry { path: "components.chat_page.content_width", value: "wide" },
-            ChatUiPresetEntry { path: "components.chat_page.turn_spacing", value: "compact" },
-            ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "compact" },
-            ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "compact_greeting" },
-            ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "prompt_list" },
-            ChatUiPresetEntry { path: "components.chat_page.agent_flow_pillar", value: "chain" },
-            ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "minimal_border" },
-            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "accent_left" },
-            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "transparent" },
-            ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "tui_stream" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_card_style", value: "flat_panel" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_border_style", value: "dashed" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_bg_fill", value: "canvas_match" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_connector_style", value: "tree_ascii" },
-            ChatUiPresetEntry { path: "components.chat_page.activity_style", value: "terminal_line" },
-            ChatUiPresetEntry { path: "components.composer.shell_variant", value: "minimal_bar" },
-        ],
-        toggles: &[
-            ChatUiPresetToggle { path: "components.chat_page.chain_auto_expand_live", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.chain_collapse_on_complete", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.chain_default_open", value: false },
-            ChatUiPresetToggle { path: "components.chat_page.show_intermediate_notes", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.show_user_label", value: false },
-        ],
-    },
-    ChatUiStylePreset {
-        id: "editorial_focus",
-        label: "Calm Thinking (ChatGPT Style)",
-        tagline: "Unified Thinking animation + status words · zero tool clutter",
-        description: "Distraction-free ChatGPT-style conversation with narrow editorial measure, airy turn rhythm, and a single unified Thinking/Working animation (hiding tool call cards cleanly).",
-        execution_flow_mode: "unified_thinking",
+        id: "calm_status",
+        label: "Calm Live Status",
+        tagline: "Single animated Writing 3s / Thinking row + clean streaming output",
+        description: "Distraction-free ChatCN mode: hides tool rows behind a single animated shimmer status line (`Writing 3s`, `Thinking`, `Searching`) directly above streaming prose.",
+        execution_flow_mode: "calm_status",
         chat_layout: "editorial",
         entries: &[
-            ChatUiPresetEntry { path: "components.chat_page.chat_style_preset", value: "editorial_focus" },
-            ChatUiPresetEntry { path: "components.chat_page.agent_flow_pillar", value: "unified_thinking" },
-            ChatUiPresetEntry { path: "layout.chat_layout", value: "editorial" },
-            ChatUiPresetEntry { path: "components.chat_page.content_width", value: "narrow" },
-            ChatUiPresetEntry { path: "components.chat_page.turn_spacing", value: "airy" },
-            ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "editorial" },
-            ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "centered_composer" },
-            ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "minimal_chips" },
-            ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "background_only" },
-            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "none" },
-            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "transparent" },
-            ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "unified_thinking" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_card_style", value: "transparent" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_border_style", value: "none" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_bg_fill", value: "transparent" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_connector_style", value: "none" },
-            ChatUiPresetEntry { path: "components.composer.shell_variant", value: "pill_capsule" },
+            ChatUiPresetEntry { path: "components.chat_page.chatcn_mode", value: "calm_status" },
+            ChatUiPresetEntry { path: "components.chat_page.chatcn_run_status_variant", value: "plain" },
+            ChatUiPresetEntry { path: "components.chat_page.chatcn_message_layout", value: "auto" },
         ],
         toggles: &[
-            ChatUiPresetToggle { path: "components.chat_page.chain_auto_expand_live", value: false },
-            ChatUiPresetToggle { path: "components.chat_page.chain_collapse_on_complete", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.chain_default_open", value: false },
-            ChatUiPresetToggle { path: "components.chat_page.show_intermediate_notes", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.show_user_label", value: false },
+            ChatUiPresetToggle { path: "components.chat_page.chatcn_streaming_cadence", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.chatcn_streaming_caret", value: true },
         ],
     },
     ChatUiStylePreset {
-        id: "step_timeline",
-        label: "Step-by-Step Timeline",
-        tagline: "Numbered STEP 01 / 02 cards · full structured trace",
-        description: "Groups each reasoning + tool round into distinct numbered Step Cards with structured diffs, plans, and framed conversation cards.",
-        execution_flow_mode: "step_cards",
-        chat_layout: "bubble_split",
+        id: "vertical_stream",
+        label: "Vertical Live Stream",
+        tagline: "Thinking animation -> Live Thinking stream -> Tool Calls -> Output",
+        description: "Structured vertical ChatCN progression: live Thinking animation on top, live expanded thinking stream underneath, stacked tool calls below, and agent output last.",
+        execution_flow_mode: "vertical_stream",
+        chat_layout: "editorial",
         entries: &[
-            ChatUiPresetEntry { path: "components.chat_page.chat_style_preset", value: "step_timeline" },
-            ChatUiPresetEntry { path: "layout.chat_layout", value: "bubble_split" },
-            ChatUiPresetEntry { path: "components.chat_page.content_width", value: "wide" },
-            ChatUiPresetEntry { path: "components.chat_page.turn_spacing", value: "balanced" },
-            ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "comfortable" },
-            ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "top_hero" },
-            ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "hairline_cards" },
-            ChatUiPresetEntry { path: "components.chat_page.agent_flow_pillar", value: "chain" },
-            ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "accent_tint" },
-            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "hairline" },
-            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "surface_tint" },
-            ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "step_cards" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_card_style", value: "elevated_card" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_border_style", value: "hairline" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_bg_fill", value: "surface_tint" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_connector_style", value: "step_nodes" },
-            ChatUiPresetEntry { path: "components.chat_page.activity_style", value: "aui_smart" },
-            ChatUiPresetEntry { path: "components.composer.shell_variant", value: "floating_card" },
+            ChatUiPresetEntry { path: "components.chat_page.chatcn_mode", value: "vertical_stream" },
+            ChatUiPresetEntry { path: "components.chat_page.chatcn_thinking_variant", value: "timer" },
+            ChatUiPresetEntry { path: "components.chat_page.chatcn_reasoning_variant", value: "inline" },
+            ChatUiPresetEntry { path: "components.chat_page.chatcn_tool_variant", value: "inline" },
+            ChatUiPresetEntry { path: "components.chat_page.chatcn_message_layout", value: "auto" },
         ],
         toggles: &[
-            ChatUiPresetToggle { path: "components.chat_page.chain_auto_expand_live", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.chain_collapse_on_complete", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.chain_default_open", value: false },
-            ChatUiPresetToggle { path: "components.chat_page.show_intermediate_notes", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.show_user_label", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.chatcn_streaming_cadence", value: true },
+            ChatUiPresetToggle { path: "components.chat_page.chatcn_streaming_caret", value: true },
         ],
     },
-    ChatUiStylePreset {
-        id: "compact_ops",
-        label: "Compact Ops Deck",
-        tagline: "High-density rail · full-width workspace",
-        description: "Maximizes screen real estate for long multi-agent coding sessions with tight turn spacing, compact timeline rails, and clean top rules.",
-        execution_flow_mode: "compact_rail",
-        chat_layout: "chatcn_conversation",
-        entries: &[
-            ChatUiPresetEntry { path: "components.chat_page.chat_style_preset", value: "compact_ops" },
-            ChatUiPresetEntry { path: "layout.chat_layout", value: "chatcn_conversation" },
-            ChatUiPresetEntry { path: "components.chat_page.content_width", value: "full" },
-            ChatUiPresetEntry { path: "components.chat_page.turn_spacing", value: "compact" },
-            ChatUiPresetEntry { path: "components.chat_page.prose_density", value: "compact" },
-            ChatUiPresetEntry { path: "components.chat_page.welcome_layout", value: "compact_greeting" },
-            ChatUiPresetEntry { path: "components.chat_page.welcome_starter_style", value: "minimal_chips" },
-            ChatUiPresetEntry { path: "components.chat_page.agent_flow_pillar", value: "chain" },
-            ChatUiPresetEntry { path: "components.chat_page.user_bubble", value: "chatcn_message" },
-            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_border", value: "top_rule" },
-            ChatUiPresetEntry { path: "components.chat_page.assistant_surface_bg", value: "transparent" },
-            ChatUiPresetEntry { path: "components.chat_page.execution_flow_mode", value: "compact_rail" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_card_style", value: "subtle_surface" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_border_style", value: "accent_rail" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_bg_fill", value: "surface_tint" },
-            ChatUiPresetEntry { path: "components.chat_page.chain_connector_style", value: "solid_rail" },
-            ChatUiPresetEntry { path: "components.chat_page.activity_style", value: "aui_tool_call_icon" },
-            ChatUiPresetEntry { path: "components.composer.shell_variant", value: "minimal_bar" },
-        ],
-        toggles: &[
-            ChatUiPresetToggle { path: "components.chat_page.chain_auto_expand_live", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.chain_collapse_on_complete", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.chain_default_open", value: false },
-            ChatUiPresetToggle { path: "components.chat_page.show_intermediate_notes", value: true },
-            ChatUiPresetToggle { path: "components.chat_page.show_user_label", value: false },
-        ],
-    },
+];
+
+pub(crate) const OPT_CHATCN_MODE: &[StudioOption] = &[
+    StudioOption { value: "interleaved", label: "Interleaved Trace", hint: "Thought > + borderless tool rows + inline updates + Thinking shimmer" },
+    StudioOption { value: "calm_status", label: "Calm Live Status", hint: "Single animated Writing 3s / Thinking row + streaming prose, zero tool clutter" },
+    StudioOption { value: "vertical_stream", label: "Vertical Stream", hint: "Thinking animation -> live thinking stream -> tool calls -> output" },
+];
+
+pub(crate) const OPT_CHATCN_THINKING_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "label", label: "Shimmer Label", hint: "Quiet shimmering `Thinking` text sweep (Default)" },
+    StudioOption { value: "timer", label: "Shimmer + Timer", hint: "Shimmering label alongside a live tabular seconds counter" },
+    StudioOption { value: "motif", label: "Caret Motif", hint: "Minimal blinking square caret without label text" },
+];
+
+pub(crate) const OPT_CHATCN_REASONING_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "minimal", label: "Minimal Line", hint: "Quiet `Thought for 2 s >` inline chevron disclosure (Default)" },
+    StudioOption { value: "inline", label: "Inline Guide", hint: "Icon trigger with vertical guide rule along expanded thoughts" },
+    StudioOption { value: "card", label: "Structured Card", hint: "Self-contained collapsible reasoning container" },
+];
+
+pub(crate) const OPT_CHATCN_TOOL_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "inline", label: "Inline Row", hint: "Borderless single-line row with icon, target, duration & expandable guide (Default)" },
+    StudioOption { value: "card", label: "Card", hint: "Structured collapsible container per tool call" },
+];
+
+pub(crate) const OPT_CHATCN_RUN_STATUS_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "plain", label: "Plain Shimmer", hint: "Quiet icon + shimmering verb + elapsed seconds (`Writing 3s`) (Default)" },
+    StudioOption { value: "badge", label: "Status Badge", hint: "Compact pill badge with status glyph, label & elapsed time" },
+];
+
+pub(crate) const OPT_CHATCN_MESSAGE_LAYOUT: &[StudioOption] = &[
+    StudioOption { value: "auto", label: "Auto (Bubble + Flat)", hint: "Subtle right-aligned user bubble with flat document-style assistant replies (Default)" },
+    StudioOption { value: "flat", label: "Flat Stream", hint: "Full-width left-aligned editorial turns for both user and assistant" },
+    StudioOption { value: "compact", label: "Compact Log", hint: "Tighter 14px density for fast-scanning agent transcripts" },
+];
+
+pub(crate) const OPT_CHATCN_MARKDOWN_DENSITY: &[StudioOption] = &[
+    StudioOption { value: "default", label: "Default (15/24)", hint: "Crisp ChatCN editorial body scale (Default)" },
+    StudioOption { value: "comfortable", label: "Comfortable (16/26)", hint: "Slightly larger, airier reading scale for long answers" },
+];
+
+pub(crate) const OPT_CHATCN_EMPTY_ALIGN: &[StudioOption] = &[
+    StudioOption { value: "center", label: "Centered", hint: "Optically centered greeting, composer & starter prompts (Default)" },
+    StudioOption { value: "top", label: "Top Aligned", hint: "Left-aligned greeting near the top with bottom-docked composer" },
+];
+
+pub(crate) const OPT_CHATCN_SUGGESTIONS_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chips", label: "Chips", hint: "Compact rounded starter pills (Default)" },
+    StudioOption { value: "rows", label: "Rows", hint: "Clean full-width hairline prompt rows with trailing arrow" },
+    StudioOption { value: "cards", label: "Cards", hint: "2-column starter cards with icon & title" },
+];
+
+pub(crate) const OPT_CHATCN_COMPOSER_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "default", label: "Default", hint: "Clean ChatCN composer with textarea above toolbar (Default)" },
+    StudioOption { value: "floating", label: "Floating", hint: "Subtle translucent surface with soft backdrop blur" },
+    StudioOption { value: "minimal", label: "Minimal Single-Row", hint: "Compact one-line pill composer with inline submit button" },
+    StudioOption { value: "hero", label: "Hero", hint: "Generous 18px input area with larger padding" },
+];
+
+pub(crate) const OPT_CHATCN_SEND_SHAPE: &[StudioOption] = &[
+    StudioOption { value: "round", label: "Round", hint: "Circular Send / Stop morphing button (Default)" },
+    StudioOption { value: "square", label: "Rounded Square", hint: "Softly rounded square Send / Stop button" },
+];
+
+pub(crate) const OPT_CHATCN_CONTEXT_METER: &[StudioOption] = &[
+    StudioOption { value: "ring", label: "Pie Ring", hint: "16px pie-sector ring gauge + percentage with breakdown popover (Default)" },
+    StudioOption { value: "bar", label: "Progress Bar", hint: "Compact horizontal bar + token ratio readout with breakdown popover" },
 ];
 
 pub(crate) const OPT_COMPOSER_SHELL: &[StudioOption] = &[

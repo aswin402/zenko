@@ -677,14 +677,14 @@ mod tests {
         let chat_presets = boot_json["chat_ui_presets"]
             .as_array()
             .expect("chat_ui_presets array");
-        assert_eq!(chat_presets.len(), 6);
+        assert_eq!(chat_presets.len(), 3);
         assert!(chat_presets
             .iter()
-            .any(|p| p["id"] == "split_workbench" && p["execution_flow_mode"] == "split_two_cards"));
+            .any(|p| p["id"] == "interleaved" && p["execution_flow_mode"] == "interleaved"));
         let schema_cats = boot_json["studio_schema"]
             .as_array()
             .expect("studio_schema array");
-        assert_eq!(schema_cats.len(), 6);
+        assert_eq!(schema_cats.len(), 5);
 
         let preset_resp = app
             .clone()

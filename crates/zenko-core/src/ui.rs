@@ -1070,6 +1070,49 @@ pub struct ChatPageSlotConfig {
     pub artifact_styles: BTreeMap<String, String>,
     #[serde(default)]
     pub component_chrome: BTreeMap<String, SurfaceChromeOverride>,
+    // ─── Official ChatCN Chat Page & Composer Fields (Zero Border/Bg Fluff) ──
+    #[serde(default = "default_chatcn_mode")]
+    pub chatcn_mode: String,
+    #[serde(default = "default_chatcn_message_layout")]
+    pub chatcn_message_layout: String,
+    #[serde(default = "default_chatcn_reasoning_variant")]
+    pub chatcn_reasoning_variant: String,
+    #[serde(default = "default_chatcn_tool_variant")]
+    pub chatcn_tool_variant: String,
+    #[serde(default = "default_chatcn_thinking_variant")]
+    pub chatcn_thinking_variant: String,
+    #[serde(default = "default_chatcn_run_status_variant")]
+    pub chatcn_run_status_variant: String,
+    #[serde(default = "default_chatcn_markdown_density")]
+    pub chatcn_markdown_density: String,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_streaming_cadence: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_streaming_caret: bool,
+    #[serde(default = "default_chatcn_composer_variant")]
+    pub chatcn_composer_variant: String,
+    #[serde(default = "default_chatcn_send_button_shape")]
+    pub chatcn_send_button_shape: String,
+    #[serde(default = "default_chatcn_context_meter_variant")]
+    pub chatcn_context_meter_variant: String,
+    #[serde(default = "default_chatcn_empty_state_align")]
+    pub chatcn_empty_state_align: String,
+    #[serde(default = "default_chatcn_suggestions_variant")]
+    pub chatcn_suggestions_variant: String,
+    #[serde(default)]
+    pub chatcn_show_avatars: bool,
+    #[serde(default)]
+    pub chatcn_show_meta: bool,
+    #[serde(default)]
+    pub chatcn_code_line_numbers: bool,
+    #[serde(default)]
+    pub chatcn_code_wrap: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_permission_mode: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_zmode: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_context_meter: bool,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1156,9 +1199,43 @@ impl Default for ChatPageSlotConfig {
             timestamp_format: default_timestamp_format(),
             artifact_styles: BTreeMap::new(),
             component_chrome: BTreeMap::new(),
+            chatcn_mode: default_chatcn_mode(),
+            chatcn_message_layout: default_chatcn_message_layout(),
+            chatcn_reasoning_variant: default_chatcn_reasoning_variant(),
+            chatcn_tool_variant: default_chatcn_tool_variant(),
+            chatcn_thinking_variant: default_chatcn_thinking_variant(),
+            chatcn_run_status_variant: default_chatcn_run_status_variant(),
+            chatcn_markdown_density: default_chatcn_markdown_density(),
+            chatcn_streaming_cadence: true,
+            chatcn_streaming_caret: true,
+            chatcn_composer_variant: default_chatcn_composer_variant(),
+            chatcn_send_button_shape: default_chatcn_send_button_shape(),
+            chatcn_context_meter_variant: default_chatcn_context_meter_variant(),
+            chatcn_empty_state_align: default_chatcn_empty_state_align(),
+            chatcn_suggestions_variant: default_chatcn_suggestions_variant(),
+            chatcn_show_avatars: false,
+            chatcn_show_meta: false,
+            chatcn_code_line_numbers: false,
+            chatcn_code_wrap: false,
+            chatcn_show_permission_mode: true,
+            chatcn_show_zmode: true,
+            chatcn_show_context_meter: true,
         }
     }
 }
+
+fn default_chatcn_mode() -> String { "interleaved".into() }
+fn default_chatcn_message_layout() -> String { "auto".into() }
+fn default_chatcn_reasoning_variant() -> String { "minimal".into() }
+fn default_chatcn_tool_variant() -> String { "inline".into() }
+fn default_chatcn_thinking_variant() -> String { "label".into() }
+fn default_chatcn_run_status_variant() -> String { "plain".into() }
+fn default_chatcn_markdown_density() -> String { "default".into() }
+fn default_chatcn_composer_variant() -> String { "default".into() }
+fn default_chatcn_send_button_shape() -> String { "round".into() }
+fn default_chatcn_context_meter_variant() -> String { "ring".into() }
+fn default_chatcn_empty_state_align() -> String { "center".into() }
+fn default_chatcn_suggestions_variant() -> String { "chips".into() }
 
 fn default_chat_style_preset() -> String { "zenko_minimal".into() }
 fn default_welcome_layout() -> String { "centered_composer".into() }
@@ -2085,5 +2162,14 @@ mod tests {
         assert!(parsed.components.knowledge_graph.show_community_hulls);
         assert!(parsed.components.knowledge_graph.show_arrows);
         assert!(parsed.components.knowledge_graph.show_labels);
+        assert_eq!(parsed.components.chat_page.chatcn_mode, "interleaved");
+        assert_eq!(parsed.components.chat_page.chatcn_message_layout, "auto");
+        assert_eq!(parsed.components.chat_page.chatcn_reasoning_variant, "minimal");
+        assert_eq!(parsed.components.chat_page.chatcn_tool_variant, "inline");
+        assert_eq!(parsed.components.chat_page.chatcn_thinking_variant, "label");
+        assert_eq!(parsed.components.chat_page.chatcn_run_status_variant, "plain");
+        assert_eq!(parsed.components.chat_page.chatcn_composer_variant, "default");
+        assert!(parsed.components.chat_page.chatcn_streaming_cadence);
+        assert!(parsed.components.chat_page.chatcn_streaming_caret);
     }
 }

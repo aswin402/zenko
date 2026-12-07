@@ -1,0 +1,290 @@
+"use client"
+
+import * as React from "react"
+import ReactMarkdown, { type Components } from "react-markdown"
+import remarkGfm from "remark-gfm"
+import { CodeBlock, type CodeBlockOptions } from "@/components/ui/chatcn/code-block"
+import { InlineCode } from "@/components/ui/chatcn/inline-code"
+import { Table } from "@/components/ui/chatcn/table"
+import { useChatcnAnnounce } from "@/hooks/use-chatcn-announce"
+import { useChatcnCadence } from "@/hooks/use-chatcn-cadence"
+import { CheckIcon } from "@/lib/chatcn-icons"
+import { safeHref } from "@/components/assistant-ui/utils/href"
+import { cn } from "@/lib/utils"
+
+interface MarkdownSettings {
+  codeBlock: Pick<CodeBlockOptions, "showLineNumbers" | "collapseAfter" | "defaultWrap">
+  streaming: boolean
+}
+
+const SettingsContext = React.createContext<MarkdownSettings>({ codeBlock: {}, streaming: false })
+
+const heading = "text-chatcn-fg font-semibold text-balance scroll-mt-20"
+
+function textOf(children: React.ReactNode): string | null {
+  if (typeof children === "string") return children
+  if (Array.isArray(children) && children.every((c) => typeof c === "string")) {
+    return children.join("")
+  }
+  if (React.isValidElement<{ children?: React.ReactNode }>(children)) {
+    return textOf(children.props.children)
+  }
+  return null
+}
+
+function MarkdownCode({
+  className,
+  children,
+}: React.ComponentProps<"code"> & { node?: unknown }) {
+  const settings = React.useContext(SettingsContext)
+  const raw = textOf(children) ?? String(children ?? "")
+  const langMatch = /language-([^\s]+)/.exec(className ?? "")
+  const isBlock = Boolean(langMatch) || raw.includes("\n")
+
+  if (!isBlock) {
+    return <InlineCode>{children}</InlineCode>
+  }
+
+  const language = langMatch?.[1] || undefined
+  const code = raw.replace(/\n$/, "")
+  return (
+    <CodeBlock
+      code={code}
+      language={language}
+      streaming={settings.streaming}
+      showLineNumbers={settings.codeBlock.showLineNumbers}
+      collapseAfter={settings.codeBlock.collapseAfter}
+      defaultWrap={settings.codeBlock.defaultWrap}
+      className="my-5"
+    />
+  )
+}
+
+function MarkdownLink({
+  href,
+  children,
+  className,
+}: React.ComponentProps<"a"> & { node?: unknown }) {
+  const cleanHref = safeHref(href)
+  const linkClass = cn(
+    "text-chatcn-fg decoration-chatcn-border-strong underline decoration-1 underline-offset-[0.22em]",
+    "ease-chatcn-standard hover:decoration-chatcn-accent transition-[text-decoration-color] duration-150",
+    "chatcn-focus rounded-[2px] [overflow-wrap:anywhere]",
+    className,
+  )
+  if (!cleanHref) {
+    return <span className={cn(linkClass, "decoration-dotted")}>{children}</span>
+  }
+  const external = /^https?:\/\//i.test(cleanHref)
+  return (
+    <a
+      data-slot="markdown-link"
+      href={cleanHref}
+      className={linkClass}
+      {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+    >
+      {children}
+      {external ? <span className="sr-only"> (opens in a new tab)</span> : null}
+    </a>
+  )
+}
+
+function MarkdownInput({
+  className,
+  type,
+  checked,
+}: React.ComponentProps<"input"> & { node?: unknown }) {
+  if (type !== "checkbox") return <input type={type} className={className} readOnly />
+  return (
+    <span
+      data-slot="markdown-task"
+      className="relative me-2 inline-grid size-3.5 place-items-center align-[-0.125em]"
+    >
+      <input
+        type="checkbox"
+        checked={Boolean(checked)}
+        aria-label={checked ? "Done" : "To do"}
+        disabled
+        readOnly
+        className={cn(
+          "peer absolute inset-0 m-0 appearance-none rounded-[4px]",
+          "shadow-[inset_0_0_0_1px_var(--chatcn-border-strong)]",
+          "checked:bg-chatcn-accent checked:shadow-none forced-colors:appearance-auto",
+          className,
+        )}
+      />
+      <CheckIcon
+        aria-hidden="true"
+        strokeWidth={2}
+        className="text-chatcn-accent-fg pointer-events-none relative size-3 opacity-0 peer-checked:opacity-100 forced-colors:hidden"
+      />
+    </span>
+  )
+}
+
+const baseComponents: Components = {
+  h1: ({ children }) => <h1 className={cn(heading, "chatcn-text-24 mt-8 mb-4")}>{children}</h1>,
+  h2: ({ children }) => <h2 className={cn(heading, "chatcn-text-20 mt-8 mb-3")}>{children}</h2>,
+  h3: ({ children }) => <h3 className={cn(heading, "chatcn-text-16 mt-7 mb-2")}>{children}</h3>,
+  h4: ({ children }) => <h4 className={cn(heading, "chatcn-text-15 mt-6 mb-2")}>{children}</h4>,
+  h5: ({ children }) => <h5 className={cn(heading, "chatcn-text-15 mt-6 mb-2")}>{children}</h5>,
+  h6: ({ children }) => (
+    <h6 className={cn(heading, "chatcn-text-15 text-chatcn-fg-muted mt-6 mb-2")}>{children}</h6>
+  ),
+  p: ({ children }) => <p className="my-4 text-pretty">{children}</p>,
+  a: MarkdownLink,
+  strong: ({ children }) => <strong className="text-chatcn-fg font-semibold">{children}</strong>,
+  em: ({ children }) => <em className="italic">{children}</em>,
+  del: ({ children }) => (
+    <del className="text-chatcn-fg-subtle decoration-chatcn-fg-subtle">{children}</del>
+  ),
+  ul: ({ children }) => (
+    <ul className="my-4 list-disc ps-6 marker:text-chatcn-fg-subtle [&_ol]:my-1.5 [&_ul]:my-1.5 [&_ul]:list-[circle]">
+      {children}
+    </ul>
+  ),
+  ol: ({ children }) => (
+    <ol className="my-4 list-decimal ps-6 marker:text-chatcn-fg-subtle marker:tabular-nums [&_ol]:my-1.5 [&_ul]:my-1.5">
+      {children}
+    </ol>
+  ),
+  li: ({ children }) => (
+    <li className="my-1.5 ps-1 [&>p]:my-2 has-[>[data-slot=markdown-task]]:list-none has-[>[data-slot=markdown-task]]:-ms-5">
+      {children}
+    </li>
+  ),
+  blockquote: ({ children }) => (
+    <blockquote className="border-chatcn-border-strong text-chatcn-fg-muted my-5 border-s ps-4 [&>p]:my-2">
+      {children}
+    </blockquote>
+  ),
+  hr: () => <hr className="border-chatcn-border my-8 border-0 border-t" />,
+  pre: ({ children }) => <>{children}</>,
+  code: MarkdownCode,
+  input: MarkdownInput,
+  table: ({ children }) => <Table className="my-5">{children}</Table>,
+}
+
+const caretRoot = "[data-slot=markdown][data-caret] > [data-slot=markdown-content]"
+const caretCss = `
+${caretRoot} > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+${caretRoot} > :is(ul, ol):last-child > li:last-child::after,
+${caretRoot} > blockquote:last-child > p:last-child::after {
+  content: "";
+  display: inline-block;
+  inline-size: 0.52em;
+  block-size: 0.52em;
+  margin-inline-start: 0.2rem;
+  border-radius: 9999px;
+  background-color: var(--chatcn-fg-subtle);
+  vertical-align: baseline;
+  translate: 0 -0.04em;
+}
+[data-slot=markdown][data-caret=waiting] > [data-slot=markdown-content] > :last-child::after,
+[data-slot=markdown][data-caret=waiting] > [data-slot=markdown-content] > :last-child > :last-child::after {
+  animation: chatcn-caret-blink 1.2s steps(1, end) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-slot=markdown] [data-slot=markdown-content] *::after { animation: none; }
+}
+`
+
+interface MarkdownProps extends Omit<React.ComponentProps<"div">, "children"> {
+  children: string
+  streaming?: boolean
+  cadence?: boolean | { charsPerSecond?: number; maxLagMs?: number }
+  caret?: boolean
+  announce?: boolean
+  codeBlock?: Pick<CodeBlockOptions, "showLineNumbers" | "collapseAfter" | "defaultWrap">
+  density?: "default" | "comfortable"
+  components?: Components
+}
+
+function Markdown({
+  children,
+  streaming = false,
+  cadence = false,
+  caret = true,
+  announce = true,
+  codeBlock,
+  density = "default",
+  components: overrides,
+  className,
+  ...props
+}: MarkdownProps) {
+  const ref = React.useRef<HTMLDivElement>(null)
+  const pace = typeof cadence === "object" ? cadence : {}
+  const shown = useChatcnCadence(children, { streaming, enabled: cadence !== false, ...pace })
+  const live = shown.revealing
+  const message = useChatcnAnnounce(
+    live,
+    () => ref.current?.querySelector("[data-slot=markdown-content]")?.textContent,
+    { enabled: announce },
+  )
+
+  const [waiting, setWaiting] = React.useState(false)
+  React.useEffect(() => {
+    setWaiting(false)
+    if (!live) return
+    const id = window.setTimeout(() => setWaiting(true), 600)
+    return () => window.clearTimeout(id)
+  }, [shown.text, live])
+
+  const settings = React.useMemo<MarkdownSettings>(
+    () => ({ codeBlock: codeBlock ?? {}, streaming: live }),
+    [codeBlock, live],
+  )
+  const merged = React.useMemo(
+    () => (overrides ? { ...baseComponents, ...overrides } : baseComponents),
+    [overrides],
+  )
+  const empty = shown.text.trim().length === 0
+
+  return (
+    <SettingsContext.Provider value={settings}>
+      <div
+        ref={ref}
+        data-slot="markdown"
+        data-streaming={live ? "" : undefined}
+        data-caret={live && caret ? (waiting ? "waiting" : "streaming") : undefined}
+        aria-busy={live || undefined}
+        className={cn(
+          "text-chatcn-fg min-w-0 break-words",
+          density === "comfortable" ? "chatcn-text-16 leading-[1.625rem]" : "chatcn-text-15",
+          className,
+        )}
+        {...props}
+      >
+        <style href="chatcn-markdown-caret" precedence="default">
+          {caretCss}
+        </style>
+        {empty && live && caret ? (
+          <span
+            aria-hidden="true"
+            data-slot="markdown-caret"
+            className={cn(
+              "bg-chatcn-fg-subtle inline-block size-[0.52em] -translate-y-[0.04em] rounded-full align-baseline",
+              waiting &&
+                "animate-[chatcn-caret-blink_1.2s_steps(1,end)_infinite] motion-reduce:animate-none",
+            )}
+          />
+        ) : (
+          <div
+            data-slot="markdown-content"
+            className="space-y-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+          >
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={merged}>
+              {shown.text}
+            </ReactMarkdown>
+          </div>
+        )}
+        <span aria-live="polite" aria-atomic="true" className="sr-only">
+          {message}
+        </span>
+      </div>
+    </SettingsContext.Provider>
+  )
+}
+
+export type { MarkdownProps }
+export { Markdown }

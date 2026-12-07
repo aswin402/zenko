@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.140] - 2026-12-07
+
+Rebuilt Zenko's **Chat Page, Prompt Composer, and Chat Page Appearance Studio** from scratch on official **ChatCN (`chatcn.dev`) Radix primitives** — removing all legacy chat/composer UI bloat and border/background chrome overrides while preserving Navigation, Foundation, Workspace Views, Knowledge Graph, and Zenko Browser customization intact.
+
+### Added & Rebuilt
+- **Official ChatCN Primitives, Theme Tokens & Global Icon Bridge (`webui/components.json`, `webui/src/components/ui/chatcn/*`, `webui/src/hooks/use-chatcn-*.ts`, `webui/src/lib/{chatcn-icons.tsx,chatcn-highlighter.ts,themed-lucide.tsx}`, `webui/src/index.css`):**
+  - Registered `@chatcn` (`https://chatcn.dev/r/radix/{name}.json`) in `webui/components.json` and installed 62 official ChatCN Radix primitives, hooks, and utilities (`Conversation`, `Message`, `MessageActions`, `MessageEdit`, `BranchNavigator`, `MessageError`, `ScrollToBottom`, `EmptyState`, `Suggestions`, `Reasoning`, `ToolCall`, `ThinkingIndicator`, `RunStatus`, `ShimmerText`, `StreamingCaret`, `Markdown`, `CodeBlock`, `DiffViewer`, `PromptInput`, `SendButton`, `PermissionMode`, `ContextMeter`, `QueuedMessages`, `MemoryChip`).
+  - Bound every `--chatcn-*` CSS token in `webui/src/index.css` strictly to Zenko's live global 60/30/10 theme tokens (`--bg`, `--surface`, `--card`, `--border`, `--fg`, `--muted`, `--accent`, `--primary`, `--primary-fg`, `--destructive`, `--success`, `--warning`) and bridged `@/lib/chatcn-icons.tsx` through `themed-lucide.tsx` so every global theme and icon pack works automatically with zero hardcoded colors or SVGs.
+  - Backed `chatcn-highlighter.ts` synchronously with `prism-react-renderer` and `markdown.tsx` with `react-markdown` + `remark-gfm` (zero extra runtime dependencies; main JS bundle shrank by ~204 kB).
+- **Clean 3-Mode ChatCN Chat Page & Prompt Composer (`webui/src/components/chat/{ChatStream,PromptComposer}.tsx`, `webui/src/App.tsx`):**
+  - Rebuilt `ChatStream.tsx` cleanly around 3 declarative Agent Working Modes via `ChatCnAgentFlow`:
+    1. **`interleaved` (Interleaved Trace):** Chronological `Thought for Ns >` disclosures, borderless inline tool rows (`Search code`, `Read file`, `Edit file`, `Run command` with timings, diffs & inline approvals), interim updates in flow, and live shimmering `Thinking` indicator.
+    2. **`calm_status` (Calm Live Status):** Single calm animated shimmer status line (`Writing 3s` / `Thinking` / `Searching`) above live streaming markdown with caret and zero tool-row clutter.
+    3. **`vertical_stream` (Vertical Stream):** Top live `Thinking` animation → live expanded streaming `Reasoning` block underneath → vertical `ToolCall` rows → final `Markdown` output.
+  - Rebuilt `PromptComposer.tsx` cleanly on ChatCN `PromptInput`, `PromptInputTextarea`, `PermissionMode`, `ModelPicker` (with `ReasoningEffort`), `ZModeControl`, `ContextMeter`, `QueuedMessages`, and morphing `SendButton`.
+- **Dynamic Mode-Driven ChatCN Studio & Previews (`crates/zenko-core/src/{ui.rs,studio_schema/{mod,tree}.rs}`, `webui/src/components/views/{ChatCnStudioPreviews,StudioPreviews,AppearanceStudio,StudioAnimatedPreviews}.tsx`):**
+  - Replaced the legacy bloated `chat_page` and `chat_input` Studio categories with one focused **Chat Page** category containing only the active ChatCN components and their native props (zero border/background override knobs).
+  - Wired dynamic mode-aware visibility (`SUB_VISIBILITY_RULES`) so switching between `Interleaved Trace`, `Calm Live Status`, and `Vertical Stream` shows only the matching ChatCN components and live interactive previews.
+
 ## [0.1.139] - 2026-12-07
 
 Refined the **Dual Cards (`split_two_cards`)** agent activity layout into a clean vertical card stack and removed the **Chat / Temp** toggle from the chat input box for a calmer composer bar (Temporary / Incognito Chat remains accessible via the Right Dock toggle and `⌘K` Quick Search).

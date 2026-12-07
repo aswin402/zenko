@@ -210,13 +210,19 @@ const DEFAULT_UI_BASELINE: Record<string, any> = {
 }
 
 /**
- * Dynamic pillar-aware sidebar visibility: hide sub-components that are completely
- * unused by the user's chosen Agent Flow Pillar or Loading style so the sidebar stays focused.
+ * Dynamic mode-aware sidebar visibility for ChatCN's 3 Agent Working Modes:
+ * - `interleaved` & `vertical_stream` show Thinking Indicator, Reasoning, and Tool Call.
+ * - `calm_status` hides tool/reasoning clutter and shows Live Run Status (`Writing 3s`).
  */
 const SUB_VISIBILITY_RULES: Readonly<Record<string, (ui: UiCustomization) => boolean>> = {
-  agent_activity: (ui) => deriveAgentFlowPillar(ui.components.chat_page) !== 'unified_thinking',
-  chain_chrome: (ui) => deriveAgentFlowPillar(ui.components.chat_page) !== 'unified_thinking',
-  loader_glyph: (ui) => (ui.components.chat_page.loading_style || 'beui_loader') === 'beui_loader',
+  chatcn_thinking_indicator: (ui) =>
+    (ui.components.chat_page.chatcn_mode || 'interleaved') !== 'calm_status',
+  chatcn_reasoning: (ui) =>
+    (ui.components.chat_page.chatcn_mode || 'interleaved') !== 'calm_status',
+  chatcn_tool_call: (ui) =>
+    (ui.components.chat_page.chatcn_mode || 'interleaved') !== 'calm_status',
+  chatcn_run_status: (ui) =>
+    (ui.components.chat_page.chatcn_mode || 'interleaved') === 'calm_status',
 }
 
 function isSubVisibleForUi(sub: StudioSubComponent, ui: UiCustomization): boolean {
@@ -225,44 +231,11 @@ function isSubVisibleForUi(sub: StudioSubComponent, ui: UiCustomization): boolea
 }
 
 /**
- * Context-aware progressive visibility rules: only show structural/sub-options that actually
- * apply to the user's selected component style so every page stays calm and minimal.
+ * Context-aware progressive visibility rules for dependent controls.
  */
 const CONTROL_VISIBILITY_RULES: Readonly<Record<string, (ui: UiCustomization) => boolean>> = {
-  'components.chat_page.execution_flow_mode': (ui) =>
-    deriveAgentFlowPillar(ui.components.chat_page) !== 'unified_thinking',
-  'components.chat_page.chain_connector_style': (ui) => {
-    const pillar = deriveAgentFlowPillar(ui.components.chat_page)
-    const mode = ui.components.chat_page.execution_flow_mode || 'interleaved_chain'
-    return pillar === 'chain' && mode !== 'live_summary_bar'
-  },
-  'components.chat_page.chain_auto_expand_live': (ui) =>
-    deriveAgentFlowPillar(ui.components.chat_page) !== 'unified_thinking',
-  'components.chat_page.chain_collapse_on_complete': (ui) =>
-    deriveAgentFlowPillar(ui.components.chat_page) !== 'unified_thinking',
-  'components.chat_page.chain_default_open': (ui) =>
-    deriveAgentFlowPillar(ui.components.chat_page) !== 'unified_thinking',
-  'components.chat_page.loader_variant': (ui) =>
-    (ui.components.chat_page.loading_style || 'beui_loader') === 'beui_loader',
-  'components.chat_page.citations_style': (ui) =>
-    ui.components.chat_page.show_citations !== false,
-  'components.chat_page.thinking_style': (ui) => ui.widgets.show_thinking !== false,
-  'components.chat_page.timestamp_format': (ui) => Boolean(ui.widgets.show_timestamps),
-  'components.chat_page.divider_style': (ui) =>
-    ui.components.chat_page.show_day_separators !== false,
-  'components.chat_page.token_format': (ui) => ui.widgets.show_cost_badges !== false,
-  'components.chat_page.agent_avatar_frame': (ui) =>
-    ui.components.chat_page.show_avatars !== false && ui.motion.orb_style !== 'hidden',
-  'components.chat_page.user_avatar_frame': (ui) =>
-    ui.components.chat_page.show_avatars !== false &&
-    ui.components.chat_page.user_avatar !== 'hidden',
-  'components.chat_page.assistant_surface_radius': (ui) =>
-    (ui.components.chat_page.assistant_surface_border || 'inherit') !== 'none' ||
-    (ui.components.chat_page.assistant_surface_bg || 'inherit') !== 'transparent',
-  'components.composer.animation_trigger': (ui) =>
-    (ui.components.composer.border_animation || 'border_beam_md') !== 'none',
-  'components.composer.beam_strength': (ui) =>
-    (ui.components.composer.border_animation || 'border_beam_md') !== 'none',
+  'components.chat_page.chatcn_context_meter_variant': (ui) =>
+    ui.components.chat_page.chatcn_show_context_meter !== false,
   'components.browser.beam_strength': (ui) =>
     (ui.components.browser?.beam_style || 'md') !== 'none',
   'components.browser.cursor_size_px': (ui) =>
@@ -570,9 +543,9 @@ export function AppearanceStudio({
       if (matchesAll(hay)) {
         hits.push({
           key: `chat_preset::${p.id}`,
-          node: { kind: 'component', categoryId: 'chat_page', subId: 'chat_style_presets' },
+          node: { kind: 'component', categoryId: 'chat_page', subId: 'chatcn_mode' },
           title: p.label,
-          breadcrumb: 'Chat Page / Prebuilt Chat Styles',
+          breadcrumb: 'Chat Page / Agent Working Mode',
           matchedHint: p.tagline,
           score: 96,
         })
@@ -697,9 +670,6 @@ export function AppearanceStudio({
       return { primaryStyleControl: null as StudioControl | null, customizeControls: [] as StudioControl[] }
     }
     const visible = activeSub.controls.filter((c) => isControlVisibleForUi(c, ui))
-    if (activeSub.id === 'chat_style_presets') {
-      return { primaryStyleControl: null, customizeControls: visible }
-    }
     const firstCardsIdx = visible.findIndex((c) => c.kind === 'cards' && c.options.length > 1)
     if (firstCardsIdx === -1) {
       return { primaryStyleControl: null, customizeControls: visible }
@@ -1299,13 +1269,13 @@ export function AppearanceStudio({
               type="button"
               onClick={() => {
                 const cat = studioSchema.find((c) => c.id === 'chat_page')
-                const sub = cat?.sub_components.find((s) => s.id === 'chat_style_presets')
+                const sub = cat?.sub_components.find((s) => s.id === 'chatcn_mode')
                 if (cat && sub) selectSubComponent(cat.id, sub)
               }}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/75 px-3 py-1 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
             >
               <Sparkles size={11.5} className="text-[var(--accent)]" />
-              <span>Chat UI Presets</span>
+              <span>Chat Page Modes</span>
             </button>
           </div>
 

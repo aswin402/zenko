@@ -1544,7 +1544,7 @@ export default function App() {
             events.length === 0 && !isRunning && !liveText && !liveThinking && liveTools.length === 0
           const useCenteredEmptyComposer =
             isEmptyChat &&
-            (ui.components.chat_page.welcome_layout || 'centered_composer') === 'centered_composer'
+            (ui.components.chat_page.chatcn_empty_state_align || 'center') === 'center'
 
           const promptComposerNode = (
             <PromptComposer
@@ -1656,6 +1656,7 @@ export default function App() {
               connectors={liveConnectors}
               onSelectConnector={() => setActiveView('setup')}
               composerStyle={ui.components.composer}
+              chatSlot={ui.components.chat_page}
               popoverStyle={ui.surface.popover_style || 'gooey'}
             />
           )
@@ -2340,25 +2341,24 @@ export default function App() {
                   {/* Quick Agent Activity Mode */}
                   <div className="flex flex-col gap-2">
                     <span className="font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
-                      Agent Activity View
+                      Agent Working Mode
                     </span>
-                    <div className="grid grid-cols-2 gap-1.5">
+                    <div className="grid grid-cols-1 gap-1.5">
                       {(
                         [
-                          ['interleaved_chain', 'Chronological Chain'],
-                          ['split_two_cards', 'Vertical Cards (Think + Tools)'],
-                          ['tui_stream', 'TUI Tree Stream'],
-                          ['live_summary_bar', 'Minimal Summary Strip'],
+                          ['interleaved', 'Interleaved Trace (Thoughts + Tools)'],
+                          ['calm_status', 'Calm Live Status (Writing 3s)'],
+                          ['vertical_stream', 'Vertical Stream (Think → Tools → Output)'],
                         ] as const
                       ).map(([modeId, modeLabel]) => {
-                        const active = (ui.components.chat_page.execution_flow_mode || 'interleaved_chain') === modeId
+                        const active = (ui.components.chat_page.chatcn_mode || 'interleaved') === modeId
                         return (
                           <button
                             key={modeId}
                             type="button"
                             onClick={() =>
                               patchUi((d) => {
-                                d.components.chat_page.execution_flow_mode = modeId
+                                d.components.chat_page.chatcn_mode = modeId
                               })
                             }
                             className={cn(
