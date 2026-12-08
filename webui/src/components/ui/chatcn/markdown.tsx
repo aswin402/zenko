@@ -4,6 +4,7 @@ import * as React from "react"
 import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { CodeBlock, type CodeBlockOptions } from "@/components/ui/chatcn/code-block"
+import { CodeBlock as BeuiCodeBlock } from "@/components/beui-kit/components/agents/code-block"
 import { InlineCode } from "@/components/ui/chatcn/inline-code"
 import { Table } from "@/components/ui/chatcn/table"
 import { MathFormula } from "@/components/ui/chatcn/math"
@@ -25,7 +26,10 @@ interface MarkdownRichOptions {
 }
 
 interface MarkdownSettings {
-  codeBlock: Pick<CodeBlockOptions, "showLineNumbers" | "collapseAfter" | "defaultWrap">
+  codeBlock: Pick<CodeBlockOptions, "showLineNumbers" | "collapseAfter" | "defaultWrap"> & {
+    style?: string
+    chromeClass?: string
+  }
   richBlocks: MarkdownRichOptions
   streaming: boolean
 }
@@ -117,6 +121,18 @@ function MarkdownCode({
   const customBlock = specialized?.(code, settings)
   if (customBlock) return <>{customBlock}</>
 
+  if (settings.codeBlock.style === "beui_code_block") {
+    return (
+      <BeuiCodeBlock
+        code={code}
+        language={language || "text"}
+        status={settings.streaming ? "streaming" : "complete"}
+        showLineNumbers={settings.codeBlock.showLineNumbers}
+        className={cn("my-5", settings.codeBlock.chromeClass)}
+      />
+    )
+  }
+
   return (
     <CodeBlock
       code={code}
@@ -125,7 +141,7 @@ function MarkdownCode({
       showLineNumbers={settings.codeBlock.showLineNumbers}
       collapseAfter={settings.codeBlock.collapseAfter}
       defaultWrap={settings.codeBlock.defaultWrap}
-      className="my-5"
+      className={cn("my-5", settings.codeBlock.chromeClass)}
     />
   )
 }
@@ -265,7 +281,10 @@ interface MarkdownProps extends Omit<React.ComponentProps<"div">, "children"> {
   cadence?: boolean | { charsPerSecond?: number; maxLagMs?: number }
   caret?: boolean
   announce?: boolean
-  codeBlock?: Pick<CodeBlockOptions, "showLineNumbers" | "collapseAfter" | "defaultWrap">
+  codeBlock?: Pick<CodeBlockOptions, "showLineNumbers" | "collapseAfter" | "defaultWrap"> & {
+    style?: string
+    chromeClass?: string
+  }
   richBlocks?: MarkdownRichOptions
   density?: "default" | "comfortable"
   components?: Components

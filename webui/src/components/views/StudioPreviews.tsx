@@ -90,6 +90,14 @@ import {
   usePlayOnceTokenStream,
 } from '@/components/views/StudioAnimatedPreviews'
 import { renderChatCnStudioPreview } from '@/components/views/ChatCnStudioPreviews'
+import {
+  BeuiAlertPreview,
+  BeuiPopoverPreview,
+  BeuiScrollEffectPreview,
+  BeuiTabsPreview,
+  BeuiToastStackPreview,
+  renderBeuiFoundationPreview,
+} from '@/components/views/BeuiFoundationPreviews'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import { AgentExecutionChain } from '@/components/chat/AgentExecutionChain'
 
@@ -968,6 +976,8 @@ const TOAST_STYLE_PREVIEW_CLASS: Record<
 > = {
   default:
     'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-lg',
+  beui_toast_stack:
+    'rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-3 shadow-lg',
   chatcn_agent_notification:
     'rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-3 shadow-lg',
   uistacks_memory_toast:
@@ -1412,7 +1422,7 @@ function ComposerAnimationPreview({ ctx }: { ctx: StudioPreviewContext }) {
         branchEditBanner={false}
         onCancelBranchEdit={() => {}}
         composerStyle={{ ...ui.components.composer, animation_trigger: 'while_working' }}
-        popoverStyle={ui.surface.popover_style || 'gooey'}
+        popoverStyle={ui.surface.popover_style === 'crisp' ? 'crisp' : 'gooey'}
       />
     </div>
   )
@@ -1449,7 +1459,7 @@ function ZModeButtonPreview({ ctx }: { ctx: StudioPreviewContext }) {
             zmode={simZMode}
             onSelectZMode={setSimZMode}
             composerStyle={c}
-            popoverStyle={ui.surface.popover_style || 'gooey'}
+            popoverStyle={ui.surface.popover_style === 'crisp' ? 'crisp' : 'gooey'}
             open={popoverOpen}
             onOpenChange={setPopoverOpen}
           />
@@ -1481,7 +1491,7 @@ function ZModeButtonPreview({ ctx }: { ctx: StudioPreviewContext }) {
         branchEditBanner={false}
         onCancelBranchEdit={() => {}}
         composerStyle={c}
-        popoverStyle={ui.surface.popover_style || 'gooey'}
+        popoverStyle={ui.surface.popover_style === 'crisp' ? 'crisp' : 'gooey'}
       />
     </div>
   )
@@ -2233,6 +2243,8 @@ function AgentBuilderPreview({
 export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContext): ReactNode {
   const chatCnPreview = renderChatCnStudioPreview(previewKey, ctx)
   if (chatCnPreview !== null) return chatCnPreview
+  const beuiFoundationPreview = renderBeuiFoundationPreview(previewKey, ctx.ui)
+  if (beuiFoundationPreview !== null) return beuiFoundationPreview
 
   const { ui, activeModel, activeMode, toggleMode } = ctx
   const chatSlot = ui.components.chat_page
@@ -2312,7 +2324,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           branchEditBanner={false}
           onCancelBranchEdit={() => {}}
           composerStyle={ui.components.composer}
-          popoverStyle={ui.surface.popover_style || 'gooey'}
+          popoverStyle={ui.surface.popover_style === 'crisp' ? 'crisp' : 'gooey'}
         />
       </div>
     ),
@@ -2346,7 +2358,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           branchEditBanner={false}
           onCancelBranchEdit={() => {}}
           composerStyle={ui.components.composer}
-          popoverStyle={ui.surface.popover_style || 'gooey'}
+          popoverStyle={ui.surface.popover_style === 'crisp' ? 'crisp' : 'gooey'}
         />
       </div>
     ),
@@ -3051,7 +3063,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           onCancelBranchEdit={() => {}}
           connectors={PREVIEW_CONNECTORS}
           composerStyle={ui.components.composer}
-          popoverStyle={ui.surface.popover_style || 'gooey'}
+          popoverStyle={ui.surface.popover_style === 'crisp' ? 'crisp' : 'gooey'}
         />
       </div>
     ),
@@ -3382,38 +3394,47 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       </div>
     ),
 
-    scrollbars_progress: () => (
-      <div className="flex w-full max-w-[580px] flex-col gap-2.5">
-        <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
-          <span>
-            scrollbar: {ui.surface.scrollbar_style || 'accent_thin'} · indicator:{' '}
-            {ui.surface.scroll_indicator || 'none'}
-          </span>
-          <span>smooth: {ui.motion.smooth_scroll !== false ? 'on' : 'off'}</span>
+    scrollbars_progress: () => {
+      const ind = ui.surface.scroll_indicator || 'none'
+      if (ind === 'beui_smooth_scroll' || ind === 'beui_scroll_reveal') {
+        return <BeuiScrollEffectPreview ui={ui} kind={ind} />
+      }
+      const scrollChrome = resolveComponentChrome(chatSlot, 'scroll_container')
+      return (
+        <div className="flex w-full max-w-[580px] flex-col gap-2.5">
+          <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+            <span>
+              scrollbar: {ui.surface.scrollbar_style || 'accent_thin'} · indicator: {ind}
+            </span>
+            <span>smooth: {ui.motion.smooth_scroll !== false ? 'on' : 'off'}</span>
+          </div>
+          <CompactScrollArea
+            autoHeight
+            smooth={ui.motion.smooth_scroll !== false}
+            className={cn(
+              'rounded-xl border border-[var(--border)] bg-[var(--surface)]/75',
+              scrollChrome,
+            )}
+            viewportClassName="max-h-36 p-4 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88"
+          >
+            <p className="mb-2.5">
+              Scroll inside this box to preview <strong>scrollbar styling</strong>,{' '}
+              <strong>Skiper87 Edge Fade</strong>, <strong>Skiper89 Progress Bar</strong>, or{' '}
+              <strong>Skiper94 Progress Ring</strong> live.
+            </p>
+            <p className="mb-2.5 text-[var(--muted)]">
+              Native Rust 24/7 daemon with SQLite WAL storage, mimalloc, rustls, and bounded Tokio workers.
+            </p>
+            <p className="mb-2.5 text-[var(--muted)]">
+              Zero Node.js at runtime — the entire React + Tailwind WebUI is compiled and embedded directly via rust-embed.
+            </p>
+            <p className="font-mono text-[11.5px]" style={{ color: 'var(--accent)' }}>
+              --&gt; AGENT ok 1.1s · 28.4 MB VmRSS
+            </p>
+          </CompactScrollArea>
         </div>
-        <CompactScrollArea
-          autoHeight
-          smooth={ui.motion.smooth_scroll !== false}
-          className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/75"
-          viewportClassName="max-h-36 p-4 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88"
-        >
-          <p className="mb-2.5">
-            Scroll inside this box to preview <strong>scrollbar styling</strong>,{' '}
-            <strong>Skiper87 Edge Fade</strong>, <strong>Skiper89 Progress Bar</strong>, or{' '}
-            <strong>Skiper94 Progress Ring</strong> live.
-          </p>
-          <p className="mb-2.5 text-[var(--muted)]">
-            Native Rust 24/7 daemon with SQLite WAL storage, mimalloc, rustls, and bounded Tokio workers.
-          </p>
-          <p className="mb-2.5 text-[var(--muted)]">
-            Zero Node.js at runtime — the entire React + Tailwind WebUI is compiled and embedded directly via rust-embed.
-          </p>
-          <p className="font-mono text-[11.5px]" style={{ color: 'var(--accent)' }}>
-            --&gt; AGENT ok 1.1s · 28.4 MB VmRSS
-          </p>
-        </CompactScrollArea>
-      </div>
-    ),
+      )
+    },
 
     ui_typeface: () => (
       <div className="flex w-full max-w-[600px] flex-col gap-3 rounded-xl border border-[var(--border)]/75 bg-[var(--surface)]/70 p-5">
@@ -3987,7 +4008,13 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
             ]}
           />
         ) : (
-          <Tabs value={ctx.previewTab} onValueChange={ctx.setPreviewTab} variant={tabsVariant}>
+          <Tabs
+            value={ctx.previewTab}
+            onValueChange={ctx.setPreviewTab}
+            variant={
+              tabsVariant === 'segment' || tabsVariant === 'underline' ? tabsVariant : 'pill'
+            }
+          >
             <TabsList>
               <TabsTrigger value="overview">Overview</TabsTrigger>
               <TabsTrigger value="activity">Activity</TabsTrigger>
@@ -4041,32 +4068,49 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       </div>
     ),
 
-    tabs_only: () => (
-      <div className="flex w-full max-w-[540px] flex-col items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/70 p-5">
-        <div className="font-mono text-[11px] text-[var(--muted)]">
-          Tabs style: <span style={{ color: 'var(--accent)' }}>{tabsVariant}</span>
+    tabs_only: () => {
+      const tabsChrome = resolveComponentChrome(chatSlot, 'tabs')
+      return (
+        <div className="flex w-full max-w-[540px] flex-col items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/70 p-5">
+          <div className="font-mono text-[11px] text-[var(--muted)]">
+            Tabs style: <span style={{ color: 'var(--accent)' }}>{tabsVariant}</span>
+          </div>
+          {tabsVariant === 'beui_tabs' || tabsVariant === 'beui_expandable_tabs' ? (
+            <BeuiTabsPreview
+              ui={ui}
+              variant={tabsVariant}
+              value={ctx.previewTab}
+              onValueChange={ctx.setPreviewTab}
+            />
+          ) : tabsVariant === 'skiper96' ? (
+            <div className={tabsChrome}>
+              <ExpandableTabs
+                value={ctx.previewTab}
+                onValueChange={ctx.setPreviewTab}
+                items={[
+                  { id: 'overview', label: 'Overview', icon: <Layers size={14} /> },
+                  { id: 'activity', label: 'Activity', icon: <Activity size={14} /> },
+                  { id: 'settings', label: 'Settings', icon: <Settings size={14} /> },
+                ]}
+              />
+            </div>
+          ) : (
+            <Tabs
+              value={ctx.previewTab}
+              onValueChange={ctx.setPreviewTab}
+              variant={tabsVariant as 'pill' | 'segment' | 'underline'}
+              className={tabsChrome}
+            >
+              <TabsList>
+                <TabsTrigger value="overview">Overview</TabsTrigger>
+                <TabsTrigger value="activity">Activity</TabsTrigger>
+                <TabsTrigger value="settings">Settings</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          )}
         </div>
-        {tabsVariant === 'skiper96' ? (
-          <ExpandableTabs
-            value={ctx.previewTab}
-            onValueChange={ctx.setPreviewTab}
-            items={[
-              { id: 'overview', label: 'Overview', icon: <Layers size={14} /> },
-              { id: 'activity', label: 'Activity', icon: <Activity size={14} /> },
-              { id: 'settings', label: 'Settings', icon: <Settings size={14} /> },
-            ]}
-          />
-        ) : (
-          <Tabs value={ctx.previewTab} onValueChange={ctx.setPreviewTab} variant={tabsVariant}>
-            <TabsList>
-              <TabsTrigger value="overview">Overview</TabsTrigger>
-              <TabsTrigger value="activity">Activity</TabsTrigger>
-              <TabsTrigger value="settings">Settings</TabsTrigger>
-            </TabsList>
-          </Tabs>
-        )}
-      </div>
-    ),
+      )
+    },
 
     accordion_only: () => (
       <div className="w-full max-w-[560px]">
@@ -4114,13 +4158,44 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       </div>
     ),
 
-    alerts_only: () => <OverlaysPreview ctx={ctx} section="alerts" />,
+    alerts_only: () => {
+      if ((ui.surface.alert_style || 'beui_alert') === 'beui_alert') {
+        return <BeuiAlertPreview ui={ui} />
+      }
+      const alertChrome = resolveComponentChrome(chatSlot, 'alert')
+      return (
+        <div className={alertChrome}>
+          <OverlaysPreview ctx={ctx} section="alerts" />
+        </div>
+      )
+    },
     command_palette_only: () => <OverlaysPreview ctx={ctx} section="palette" />,
-    modals_popovers_only: () => <OverlaysPreview ctx={ctx} section="modals" />,
+    modals_popovers_only: () => {
+      const pop = ui.surface.popover_style || 'gooey'
+      if (pop === 'beui_popover' || pop === 'beui_popover_morph') {
+        return <BeuiPopoverPreview ui={ui} mode={pop} />
+      }
+      const popChrome = resolveComponentChrome(chatSlot, 'popover')
+      return (
+        <div className={popChrome}>
+          <OverlaysPreview ctx={ctx} section="modals" />
+        </div>
+      )
+    },
 
     overlays: () => <OverlaysPreview ctx={ctx} />,
 
-    toasts: () => <ToastPreview ctx={ctx} />,
+    toasts: () => {
+      if (ui.surface.toast_style === 'beui_toast_stack') {
+        return <BeuiToastStackPreview ui={ui} />
+      }
+      const toastChrome = resolveComponentChrome(chatSlot, 'toast')
+      return (
+        <div className={toastChrome}>
+          <ToastPreview ctx={ctx} />
+        </div>
+      )
+    },
 
     notices_banners: () => {
       const noticeStyle = chatSlot.notice_banner_style || 'chatcn_banners'

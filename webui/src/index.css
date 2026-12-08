@@ -54,6 +54,11 @@
   --motion-ms: 160ms;
   --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
   --density-pad: 16px;
+  --neon: var(--accent);
+  --glass-bg: color-mix(in srgb, var(--card) 72%, transparent);
+  --glass-border: color-mix(in srgb, var(--fg) 10%, var(--border));
+  --glass-strong-bg: color-mix(in srgb, var(--card) 86%, transparent);
+  --glass-thin-bg: color-mix(in srgb, var(--surface) 58%, transparent);
 }
 
 @theme inline {
@@ -79,6 +84,10 @@
   --color-destructive: var(--destructive);
   --color-success: var(--success);
   --color-warning: var(--warning);
+  --color-neon: var(--neon);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
 

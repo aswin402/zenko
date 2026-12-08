@@ -51,6 +51,20 @@ const fn chrome_border(path: &'static str) -> StudioControl {
     }
 }
 
+const fn chrome_radius(path: &'static str) -> StudioControl {
+    StudioControl {
+        path,
+        label: "Corner Radius Override",
+        description: "Customize this component's corner radius independently.",
+        kind: ControlKind::Cards,
+        options: OPT_CHROME_RADIUS,
+        min: None,
+        max: None,
+        step: None,
+        unit: "",
+    }
+}
+
 const fn chrome_bg(path: &'static str) -> StudioControl {
     StudioControl {
         path,
@@ -257,25 +271,72 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_message",
                 group: "Messages & Conversation",
                 label: "Message",
-                description: "Message layout rhythm, gutter avatars, and quiet turn metadata.",
+                description: "Message layout rhythm (ChatCN & BeUI Message / Bubble), gutter avatars, turn metadata, and per-component border, radius & background.",
                 preview: "chatcn_message",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.chatcn_message_layout",
                         "Message Layout",
-                        "Auto (user bubble + flat assistant prose), flat document stream, or compact trace log.",
+                        "Auto (user bubble + flat assistant prose), flat stream, compact log, BeUI Message, or BeUI Message Bubble.",
                         OPT_CHATCN_MESSAGE_LAYOUT,
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_avatars",
                         "Show Gutter Avatars",
-                        "Display subtle user and assistant avatars in the message gutter.",
+                        "Display customizable user and agent avatars in the message gutter.",
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_meta",
                         "Show Turn Metadata",
-                        "Display relative timestamp, model name, token count, and latency under turns.",
+                        "Display relative timestamp, model name, token count, and latency in the unified turn footer.",
                     ),
+                    chrome_border("components.chat_page.component_chrome.message.border"),
+                    chrome_radius("components.chat_page.component_chrome.message.radius"),
+                    chrome_bg("components.chat_page.component_chrome.message.bg"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_avatars",
+                group: "Messages & Conversation",
+                label: "Avatars (User & Agent)",
+                description: "Select and customize your User profile avatar and Zenko Agent Fox avatar, container frames, borders, corner radius, and backgrounds.",
+                preview: "chatcn_avatars",
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_avatars",
+                        "Show Gutter Avatars",
+                        "Toggle user and agent avatars beside conversation turns.",
+                    ),
+                    cards_ctrl(
+                        "motion.orb_style",
+                        "Agent Avatar Style",
+                        "Choose from 10 handcrafted Zenko Fox emblems, minimal square motif, or hide.",
+                        OPT_ORB,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.agent_avatar_frame",
+                        "Agent Avatar Frame",
+                        "Container shape & framing behind the Zenko agent avatar.",
+                        OPT_AVATAR_FRAME,
+                    ),
+                    chrome_border("components.chat_page.component_chrome.agent_avatar.border"),
+                    chrome_radius("components.chat_page.component_chrome.agent_avatar.radius"),
+                    chrome_bg("components.chat_page.component_chrome.agent_avatar.bg"),
+                    cards_ctrl(
+                        "components.chat_page.user_avatar",
+                        "User Avatar Style",
+                        "Choose your human/profile icon, monogram initial, or hide.",
+                        OPT_USER_AVATAR,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.user_avatar_frame",
+                        "User Avatar Frame",
+                        "Container shape & framing behind your user avatar.",
+                        OPT_AVATAR_FRAME,
+                    ),
+                    chrome_border("components.chat_page.component_chrome.user_avatar.border"),
+                    chrome_radius("components.chat_page.component_chrome.user_avatar.radius"),
+                    chrome_bg("components.chat_page.component_chrome.user_avatar.bg"),
                 ],
             },
             StudioSubComponent {
@@ -354,14 +415,25 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_scroll_to_bottom",
                 group: "Messages & Conversation",
-                label: "Scroll To Bottom",
-                description: "Floating jump-to-latest pill button that appears smoothly when scrolled up with unread count.",
+                label: "Scroll To Bottom & Scroller",
+                description: "ChatCN jump-to-latest pill or BeUI follow-output Message Scroller with border, radius, and background controls.",
                 preview: "chatcn_scroll_to_bottom",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_show_scroll_to_bottom",
-                    "Show Scroll To Bottom",
-                    "Display the floating scroll-to-bottom button when reading older messages.",
-                )],
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.scroller_style",
+                        "Scroller Variant",
+                        "ChatCN floating ScrollToBottom pill or BeUI Message Scroller with spring follow-output.",
+                        OPT_SCROLLER_STYLE_CHATCN,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_scroll_to_bottom",
+                        "Show Scroll To Bottom",
+                        "Display the floating scroll-to-bottom control when reading older messages.",
+                    ),
+                    chrome_border("components.chat_page.component_chrome.scroller.border"),
+                    chrome_radius("components.chat_page.component_chrome.scroller.radius"),
+                    chrome_bg("components.chat_page.component_chrome.scroller.bg"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_conversation_divider",
@@ -463,14 +535,19 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_send_button",
                 group: "Composer & Controls",
                 label: "Send Button",
-                description: "Morphing Send / Submitting / Stop button with crossfade blur transition in a fixed footprint.",
+                description: "Morphing Send / Submitting / Stop button with crossfade blur transition and border, radius & background controls.",
                 preview: "chatcn_send_button",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_send_button_shape",
-                    "Button Shape",
-                    "Circular orb or rounded square Send / Stop button.",
-                    OPT_CHATCN_SEND_SHAPE,
-                )],
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_send_button_shape",
+                        "Button Shape",
+                        "Circular orb or rounded square Send / Stop button.",
+                        OPT_CHATCN_SEND_SHAPE,
+                    ),
+                    chrome_border("components.chat_page.component_chrome.send_button.border"),
+                    chrome_radius("components.chat_page.component_chrome.send_button.radius"),
+                    chrome_bg("components.chat_page.component_chrome.send_button.bg"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_reasoning_effort",
@@ -489,7 +566,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_context_meter",
                 group: "Composer & Controls",
                 label: "Context Meter",
-                description: "Live context window pie ring or progress bar with segmented token breakdown popover.",
+                description: "Live context window pie ring, progress bar, or BeUI animated Context Meter with border, radius & background controls.",
                 preview: "chatcn_context_meter",
                 controls: &[
                     toggle_ctrl(
@@ -500,22 +577,30 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.chatcn_context_meter_variant",
                         "Meter Variant",
-                        "16px pie ring gauge or horizontal progress bar.",
+                        "ChatCN 16px pie ring, horizontal progress bar, or BeUI animated Context Meter.",
                         OPT_CHATCN_CONTEXT_METER,
                     ),
+                    chrome_border("components.chat_page.component_chrome.context_meter.border"),
+                    chrome_radius("components.chat_page.component_chrome.context_meter.radius"),
+                    chrome_bg("components.chat_page.component_chrome.context_meter.bg"),
                 ],
             },
             StudioSubComponent {
                 id: "chatcn_inline_chip",
                 group: "Composer & Controls",
                 label: "Inline Chip",
-                description: "Inline context mention chips (@workspace, @memories, @skills, @graph, file references).",
+                description: "Inline context mention chips (@workspace, @memories, @skills, @graph) with border, radius & background controls.",
                 preview: "chatcn_inline_chip",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_show_inline_chips",
-                    "Show Inline Context Chips",
-                    "Render active @context mentions as compact removable ChatCN inline chips.",
-                )],
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_inline_chips",
+                        "Show Inline Context Chips",
+                        "Render active @context mentions as compact removable inline chips.",
+                    ),
+                    chrome_border("components.chat_page.component_chrome.inline_chip.border"),
+                    chrome_radius("components.chat_page.component_chrome.inline_chip.radius"),
+                    chrome_bg("components.chat_page.component_chrome.inline_chip.bg"),
+                ],
             },
 
             // ── Group 4: Live Activity & Reasoning ───────────────────────────
@@ -523,14 +608,25 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_thinking_indicator",
                 group: "Live Activity & Reasoning",
                 label: "Thinking Indicator",
-                description: "Live shimmer waiting animation shown before thoughts or tool calls begin streaming.",
+                description: "ChatCN shimmer or BeUI Thinking Shimmer / Motion Loader animation with per-component border, radius & background.",
                 preview: "chatcn_thinking_indicator",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_thinking_variant",
-                    "Indicator Variant",
-                    "Shimmer label, shimmer with live elapsed timer, or blinking caret motif.",
-                    OPT_CHATCN_THINKING_VARIANT,
-                )],
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_thinking_variant",
+                        "Indicator Variant",
+                        "ChatCN Shimmer, Timer, Caret Motif, BeUI Thinking Shimmer, or BeUI Motion Loader.",
+                        OPT_CHATCN_THINKING_VARIANT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.loader_variant",
+                        "BeUI Loader Glyph",
+                        "Micro-animation used when BeUI Motion Loader is selected.",
+                        OPT_LOADER_VARIANT,
+                    ),
+                    chrome_border("components.chat_page.component_chrome.thinking_indicator.border"),
+                    chrome_radius("components.chat_page.component_chrome.thinking_indicator.radius"),
+                    chrome_bg("components.chat_page.component_chrome.thinking_indicator.bg"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_streaming_caret",
@@ -548,27 +644,37 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_reasoning",
                 group: "Live Activity & Reasoning",
                 label: "Reasoning",
-                description: "Collapsible chain-of-thought disclosure (`Thought for 2 s >`) and live streaming thought panel.",
+                description: "Collapsible chain-of-thought disclosure or BeUI Reasoning Text with per-component border, radius & background.",
                 preview: "chatcn_reasoning",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_reasoning_variant",
-                    "Reasoning Variant",
-                    "Minimal quiet chevron line, inline vertical guide, or structured card.",
-                    OPT_CHATCN_REASONING_VARIANT,
-                )],
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_reasoning_variant",
+                        "Reasoning Variant",
+                        "Minimal chevron line, inline vertical guide, structured card, or BeUI Reasoning Text.",
+                        OPT_CHATCN_REASONING_VARIANT,
+                    ),
+                    chrome_border("components.chat_page.component_chrome.reasoning.border"),
+                    chrome_radius("components.chat_page.component_chrome.reasoning.radius"),
+                    chrome_bg("components.chat_page.component_chrome.reasoning.bg"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_run_status",
                 group: "Live Activity & Reasoning",
-                label: "Run Status",
-                description: "Single calm animated phase readout (`Writing 3s` / `Thinking`) for Calm Status mode.",
+                label: "Run Status & Agent Progress",
+                description: "Calm animated phase readout (`Writing 3s` / `Thinking`) or BeUI Agent Progress with border, radius & background controls.",
                 preview: "chatcn_run_status",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_run_status_variant",
-                    "Status Presentation",
-                    "Plain shimmer row with elapsed seconds or compact pill badge.",
-                    OPT_CHATCN_RUN_STATUS_VARIANT,
-                )],
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_run_status_variant",
+                        "Status Presentation",
+                        "Plain shimmer row, compact badge, or BeUI Agent Progress.",
+                        OPT_CHATCN_RUN_STATUS_VARIANT,
+                    ),
+                    chrome_border("components.chat_page.component_chrome.run_status.border"),
+                    chrome_radius("components.chat_page.component_chrome.run_status.radius"),
+                    chrome_bg("components.chat_page.component_chrome.run_status.bg"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_trace",
@@ -613,22 +719,39 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_streaming_text",
                 group: "Markdown & Rich Content",
-                label: "Streaming Text",
-                description: "Cadence-smoothed streaming text reveal preventing bursty token jumps.",
+                label: "Streaming Text & Response",
+                description: "Cadence-smoothed ChatCN streaming reveal or BeUI Streaming Response with border, radius & background controls.",
                 preview: "chatcn_streaming_text",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_streaming_cadence",
-                    "Smooth Streaming Cadence",
-                    "Release bursty token chunks at a calm, steady reading pace.",
-                )],
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.streaming_style",
+                        "Streaming Container Style",
+                        "ChatCN Streaming Text or BeUI Streaming Response shell.",
+                        OPT_STREAMING_STYLE_CHATCN,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_streaming_cadence",
+                        "Smooth Streaming Cadence",
+                        "Release bursty token chunks at a calm, steady reading pace.",
+                    ),
+                    chrome_border("components.chat_page.component_chrome.streaming.border"),
+                    chrome_radius("components.chat_page.component_chrome.streaming.radius"),
+                    chrome_bg("components.chat_page.component_chrome.streaming.bg"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_code_block",
                 group: "Markdown & Rich Content",
                 label: "Code Block",
-                description: "Syntax-highlighted fenced code blocks bound to your global theme with copy, wrap, and line numbers.",
+                description: "ChatCN or BeUI syntax-highlighted code blocks inheriting your global theme with border, radius & background controls.",
                 preview: "chatcn_code_block",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.code_block_style",
+                        "Code Block Component",
+                        "ChatCN Code Block or BeUI animated Code Block.",
+                        OPT_CODE_BLOCK_STYLE_CHATCN,
+                    ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_code_line_numbers",
                         "Show Line Numbers",
@@ -639,6 +762,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Wrap Long Lines",
                         "Wrap long lines inside code blocks instead of horizontal scrolling.",
                     ),
+                    chrome_border("components.chat_page.component_chrome.code_block.border"),
+                    chrome_radius("components.chat_page.component_chrome.code_block.radius"),
+                    chrome_bg("components.chat_page.component_chrome.code_block.bg"),
                 ],
             },
             StudioSubComponent {
@@ -744,35 +870,67 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_sources",
                 group: "Markdown & Rich Content",
-                label: "Sources",
-                description: "Collapsible web search and research citation drawer attached below grounded answers.",
+                label: "Sources & Citations",
+                description: "ChatCN Sources drawer or BeUI Citations favicon stack with per-component border, radius & background.",
                 preview: "chatcn_sources",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_show_sources",
-                    "Show Sources Drawer",
-                    "Auto-collect and display cited URLs from web research tool calls under assistant turns.",
-                )],
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.citations_style",
+                        "Citations Component",
+                        "ChatCN Sources drawer or BeUI Citations expandable stack.",
+                        OPT_SOURCES_STYLE_CHATCN,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_sources",
+                        "Show Sources Drawer",
+                        "Auto-collect and display cited URLs from web research tool calls under assistant turns.",
+                    ),
+                    chrome_border("components.chat_page.component_chrome.sources.border"),
+                    chrome_radius("components.chat_page.component_chrome.sources.radius"),
+                    chrome_bg("components.chat_page.component_chrome.sources.bg"),
+                ],
             },
 
             // ── Group 6: Specialized Tools ───────────────────────────────────
             StudioSubComponent {
                 id: "chatcn_tool_call",
                 group: "Specialized Tools",
-                label: "Tool Call (Base)",
-                description: "Core tool execution shell with icon, verb, monospace target, duration, expandable I/O, and inline approvals.",
+                label: "Tool Call & Activity",
+                description: "ChatCN ToolCall, BeUI Agent Activity, or BeUI Tool Result with per-component border, radius & background.",
                 preview: "chatcn_tool_call",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.chatcn_tool_variant",
                         "Tool Call Variant",
-                        "Borderless inline rows (Default) or structured card containers.",
+                        "ChatCN Inline Row, ChatCN Card, BeUI Agent Activity stream, or BeUI Tool Result card.",
                         OPT_CHATCN_TOOL_VARIANT,
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_specialized_tools",
                         "Use Specialized Tool Renderers",
-                        "Automatically dispatch file, bash, web, code-exec, search, and MCP tools to dedicated ChatCN tool views.",
+                        "Automatically dispatch file, bash, web, code-exec, search, and MCP tools to dedicated views.",
                     ),
+                    chrome_border("components.chat_page.component_chrome.tool_call.border"),
+                    chrome_radius("components.chat_page.component_chrome.tool_call.radius"),
+                    chrome_bg("components.chat_page.component_chrome.tool_call.bg"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_approval",
+                group: "Specialized Tools",
+                label: "Tool Approval & Approval Card",
+                description: "Interactive permission approval UI (ChatCN Inline, BeUI Approval Card, or BeUI Tool Approval) with border, radius & background.",
+                preview: "chatcn_approval",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.approval_style",
+                        "Approval Component",
+                        "ChatCN inline tool approval, BeUI Approval Card, or BeUI Tool Approval disclosure.",
+                        OPT_APPROVAL_STYLE_CHATCN,
+                    ),
+                    chrome_border("components.chat_page.component_chrome.approval.border"),
+                    chrome_radius("components.chat_page.component_chrome.approval.radius"),
+                    chrome_bg("components.chat_page.component_chrome.approval.bg"),
                 ],
             },
             StudioSubComponent {
@@ -804,15 +962,26 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_tool_file_edit",
                 group: "Specialized Tools",
-                label: "Tool: File Edit",
-                description: "Dedicated renderer for edit_file / patch showing +add/-del diff stats and expandable unified diff.",
+                label: "Tool: File Edit & File Diff",
+                description: "ChatCN File Edit diff or BeUI File Diff card showing +add/-del stats with per-component border, radius & background.",
                 preview: "chatcn_tool_file_edit",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_tool_variant",
-                    "Container Variant",
-                    "Inline row or card presentation.",
-                    OPT_CHATCN_TOOL_VARIANT,
-                )],
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.diff_style",
+                        "File Diff Component",
+                        "ChatCN inline file edit diff or BeUI File Diff viewer.",
+                        OPT_DIFF_STYLE_CHATCN,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_tool_variant",
+                        "Container Variant",
+                        "Inline row, card, BeUI Activity, or BeUI Tool Result.",
+                        OPT_CHATCN_TOOL_VARIANT,
+                    ),
+                    chrome_border("components.chat_page.component_chrome.file_diff.border"),
+                    chrome_radius("components.chat_page.component_chrome.file_diff.radius"),
+                    chrome_bg("components.chat_page.component_chrome.file_diff.bg"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_tool_file_write",
@@ -910,13 +1079,24 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_todo_list",
                 group: "Planning, Agents & Git",
                 label: "Todo List",
-                description: "Session task checklist tracking active, completed, and pending agent milestones.",
+                description: "Session task checklist (ChatCN TodoList or BeUI Todo List) with per-component border, radius & background.",
                 preview: "chatcn_todo_list",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_show_todo_list",
-                    "Show Session Todo List",
-                    "Render live session checklists using ChatCN TodoList.",
-                )],
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.task_list_style",
+                        "Todo List Component",
+                        "ChatCN TodoList or BeUI animated clip-resize Todo List.",
+                        OPT_TODO_STYLE_CHATCN,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_todo_list",
+                        "Show Session Todo List",
+                        "Render live session checklists inside the conversation stream.",
+                    ),
+                    chrome_border("components.chat_page.component_chrome.todo_list.border"),
+                    chrome_radius("components.chat_page.component_chrome.todo_list.radius"),
+                    chrome_bg("components.chat_page.component_chrome.todo_list.bg"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_task",
@@ -1257,8 +1437,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "scrollbars_progress",
                 group: "Scrollbars & Motion",
-                label: "Scrollbars & Progress",
-                description: "Slim theme-colored scrollbars, edge fade masks, scroll meters, and smooth inertia scrolling.",
+                label: "Scrollbars, Smooth Scroll & Reveal",
+                description: "Slim theme scrollbars, BeUI Smooth Scroll, BeUI Scroll Reveal, progress meters, and container border, radius & background.",
                 preview: "scrollbars_progress",
                 controls: &[
                     cards_ctrl(
@@ -1269,8 +1449,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     ),
                     cards_ctrl(
                         "surface.scroll_indicator",
-                        "Scroll Fade & Progress",
-                        "Optional top/bottom edge fade masks and live scroll progress bar or ring.",
+                        "Scroll Effect & Indicator",
+                        "Choose BeUI Smooth Scroll, BeUI Scroll Reveal, fade masks, or scroll progress meters.",
                         OPT_SCROLL_INDICATOR,
                     ),
                     toggle_ctrl(
@@ -1278,6 +1458,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Smooth Scroll Inertia",
                         "Enable Lenis inertia smooth scrolling on scrollable views.",
                     ),
+                    chrome_border("components.chat_page.component_chrome.scroll_container.border"),
+                    chrome_radius("components.chat_page.component_chrome.scroll_container.radius"),
+                    chrome_bg("components.chat_page.component_chrome.scroll_container.bg"),
                 ],
             },
             StudioSubComponent {
@@ -1336,20 +1519,79 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "tabs_style",
                 group: "Controls & Disclosure",
-                label: "Tabs",
-                description: "Spring pills, segmented bars, minimal underlines, and expandable icon tabs.",
+                label: "Tabs & Expandable Tabs",
+                description: "Spring pills, BeUI Tabs, BeUI Expandable Tabs, segmented bars, and underlines with border, radius & background controls.",
                 preview: "tabs_only",
-                controls: &[StudioControl {
-                    path: "surface.tabs_variant",
-                    label: "Tabs Style",
-                    description: "Visual style for tabs across workspace views.",
-                    kind: ControlKind::Cards,
-                    options: OPT_TABS_VARIANT,
-                    min: None,
-                    max: None,
-                    step: None,
-                    unit: "",
-                }],
+                controls: &[
+                    StudioControl {
+                        path: "surface.tabs_variant",
+                        label: "Tabs Style",
+                        description: "Visual style for tabs across workspace views.",
+                        kind: ControlKind::Cards,
+                        options: OPT_TABS_VARIANT,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    chrome_border("components.chat_page.component_chrome.tabs.border"),
+                    chrome_radius("components.chat_page.component_chrome.tabs.radius"),
+                    chrome_bg("components.chat_page.component_chrome.tabs.bg"),
+                ],
+            },
+            StudioSubComponent {
+                id: "animated_badges",
+                group: "Controls & Disclosure",
+                label: "Animated Badges",
+                description: "BeUI Animated Badge with rolling status icons, minimal pills, or accent outlines with border, radius & background controls.",
+                preview: "beui_animated_badge",
+                controls: &[
+                    cards_ctrl(
+                        "surface.badge_style",
+                        "Badge Style",
+                        "Choose BeUI Animated Badge, minimal monochrome pill, or accent outline.",
+                        OPT_BADGE_STYLE,
+                    ),
+                    chrome_border("components.chat_page.component_chrome.animated_badge.border"),
+                    chrome_radius("components.chat_page.component_chrome.animated_badge.radius"),
+                    chrome_bg("components.chat_page.component_chrome.animated_badge.bg"),
+                ],
+            },
+            StudioSubComponent {
+                id: "checkbox_style",
+                group: "Controls & Disclosure",
+                label: "Checkboxes",
+                description: "BeUI spring stroke-draw Checkbox, crisp square, or soft circle with border, radius & background controls.",
+                preview: "beui_checkbox",
+                controls: &[
+                    cards_ctrl(
+                        "surface.checkbox_style",
+                        "Checkbox Style",
+                        "Choose BeUI animated spring checkbox, crisp square, or soft circle.",
+                        OPT_CHECKBOX_STYLE,
+                    ),
+                    chrome_border("components.chat_page.component_chrome.checkbox.border"),
+                    chrome_radius("components.chat_page.component_chrome.checkbox.radius"),
+                    chrome_bg("components.chat_page.component_chrome.checkbox.bg"),
+                ],
+            },
+            StudioSubComponent {
+                id: "loaders_style",
+                group: "Controls & Disclosure",
+                label: "Loaders",
+                description: "BeUI kinetic micro-loaders (dot-matrix, comet, helix, dither, spinner, bars) with border, radius & background controls.",
+                preview: "beui_loader",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.loader_variant",
+                        "Loader Animation",
+                        "Select the active BeUI loader animation style.",
+                        OPT_LOADER_VARIANT,
+                    ),
+                    chrome_border("components.chat_page.component_chrome.loader.border"),
+                    chrome_radius("components.chat_page.component_chrome.loader.radius"),
+                    chrome_bg("components.chat_page.component_chrome.loader.bg"),
+                ],
             },
             StudioSubComponent {
                 id: "accordion_style",
@@ -1433,31 +1675,36 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "alerts_banners",
                 group: "Overlays & Feedback",
                 label: "Alert Banners",
-                description: "Animated spring alerts, striped banners, system notices, or compact inline strips.",
+                description: "BeUI Animated Alert, ChatCN System Notice, striped banners, or compact strips with border, radius & background controls.",
                 preview: "alerts_only",
-                controls: &[StudioControl {
-                    path: "surface.alert_style",
-                    label: "Alert Banner Style",
-                    description: "Visual style for workspace alert banners.",
-                    kind: ControlKind::Cards,
-                    options: OPT_ALERT_STYLE,
-                    min: None,
-                    max: None,
-                    step: None,
-                    unit: "",
-                }],
+                controls: &[
+                    StudioControl {
+                        path: "surface.alert_style",
+                        label: "Alert Banner Style",
+                        description: "Visual style for workspace alert banners.",
+                        kind: ControlKind::Cards,
+                        options: OPT_ALERT_STYLE,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: "",
+                    },
+                    chrome_border("components.chat_page.component_chrome.alert.border"),
+                    chrome_radius("components.chat_page.component_chrome.alert.radius"),
+                    chrome_bg("components.chat_page.component_chrome.alert.bg"),
+                ],
             },
             StudioSubComponent {
                 id: "toasts",
                 group: "Overlays & Feedback",
-                label: "Toasts & Placement",
-                description: "Notification toast visual style and viewport anchor position.",
+                label: "Toasts & Animated Toast Stack",
+                description: "Notification toast visual style (including BeUI Animated Toast Stack), placement, and border, radius & background controls.",
                 preview: "toasts",
                 controls: &[
                     StudioControl {
                         path: "surface.toast_style",
                         label: "Toast Visual Style",
-                        description: "Alert card, notification banner, memory pill, swipe stack, accent bar, or glass.",
+                        description: "Alert card, BeUI Animated Toast Stack, notification banner, memory pill, swipe stack, accent bar, or glass.",
                         kind: ControlKind::Cards,
                         options: OPT_TOAST_STYLE,
                         min: None,
@@ -1476,6 +1723,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
+                    chrome_border("components.chat_page.component_chrome.toast.border"),
+                    chrome_radius("components.chat_page.component_chrome.toast.radius"),
+                    chrome_bg("components.chat_page.component_chrome.toast.bg"),
                 ],
             },
             StudioSubComponent {
@@ -1534,8 +1784,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "modals_popovers",
                 group: "Overlays & Feedback",
-                label: "Modals, Popovers & ⌘K",
-                description: "Dialog transitions, popover physics, and quick-search command palette chrome.",
+                label: "Modals, Popovers & Morph Popover",
+                description: "Dialog transitions, BeUI Popover, BeUI Morph Popover, and command palette with border, radius & background controls.",
                 preview: "modals_popovers_only",
                 controls: &[
                     StudioControl {
@@ -1552,7 +1802,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     StudioControl {
                         path: "surface.popover_style",
                         label: "Popover Style",
-                        description: "Liquid gooey popover or crisp floating card.",
+                        description: "Gooey liquid, BeUI Popover, BeUI Morph Popover, or crisp floating card.",
                         kind: ControlKind::Cards,
                         options: OPT_POPOVER_STYLE,
                         min: None,
@@ -1571,6 +1821,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
+                    chrome_border("components.chat_page.component_chrome.popover.border"),
+                    chrome_radius("components.chat_page.component_chrome.popover.radius"),
+                    chrome_bg("components.chat_page.component_chrome.popover.bg"),
                 ],
             },
         ],

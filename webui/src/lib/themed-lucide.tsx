@@ -92,6 +92,8 @@ import LockRaw from 'lucide-react/dist/esm/icons/lock.js'
 import LockOpenRaw from 'lucide-react/dist/esm/icons/lock-open.js'
 import Maximize2Raw from 'lucide-react/dist/esm/icons/maximize-2.js'
 import MessageSquareRaw from 'lucide-react/dist/esm/icons/message-square.js'
+import MessageSquareTextRaw from 'lucide-react/dist/esm/icons/message-square-text.js'
+import ShrinkRaw from 'lucide-react/dist/esm/icons/shrink.js'
 import MinusRaw from 'lucide-react/dist/esm/icons/minus.js'
 import MonitorRaw from 'lucide-react/dist/esm/icons/monitor.js'
 import MoonRaw from 'lucide-react/dist/esm/icons/moon.js'
@@ -393,6 +395,8 @@ export const Rows2 = createThemedIcon('grid', Rows2Raw)
 export const SearchX = createThemedIcon('search', SearchXRaw)
 export const Wifi = createThemedIcon('globe', WifiRaw)
 export const GitPullRequest = createThemedIcon('branch', GitPullRequestRaw)
+export const MessageSquareText = createThemedIcon('chat', MessageSquareTextRaw)
+export const Shrink = createThemedIcon('minus', ShrinkRaw)
 export const Volume2: LucideIcon = forwardRef<SVGSVGElement, LucideProps>(function Volume2Icon(
   props,
   ref,

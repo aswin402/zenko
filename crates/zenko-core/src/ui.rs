@@ -336,6 +336,10 @@ pub struct SurfaceCustomization {
     pub tooltip_motion: String,
     #[serde(default = "default_true_ui")]
     pub show_hover_hints: bool,
+    #[serde(default = "default_badge_style")]
+    pub badge_style: String,
+    #[serde(default = "default_checkbox_style")]
+    pub checkbox_style: String,
 }
 
 impl Default for SurfaceCustomization {
@@ -365,6 +369,8 @@ impl Default for SurfaceCustomization {
             tooltip_shape: default_tooltip_shape(),
             tooltip_motion: default_tooltip_motion(),
             show_hover_hints: true,
+            badge_style: default_badge_style(),
+            checkbox_style: default_checkbox_style(),
         }
     }
 }
@@ -422,6 +428,12 @@ fn default_element_chrome() -> String {
 }
 fn default_table_style() -> String {
     "borderless".to_string()
+}
+fn default_badge_style() -> String {
+    "beui_animated_badge".to_string()
+}
+fn default_checkbox_style() -> String {
+    "beui_checkbox".to_string()
 }
 fn default_tooltip_style() -> String {
     "accent_edge".to_string()
@@ -577,6 +589,7 @@ pub enum OrbStyle {
     FoxSleeping,
     FoxCrest,
     FoxCyber,
+    ChatcnMotif,
     // Legacy variants kept deserializable for backwards compatibility with older profiles
     IconBot,
     IconBrain,
@@ -606,6 +619,7 @@ impl OrbStyle {
             Self::FoxSleeping => "fox_sleeping",
             Self::FoxCrest => "fox_crest",
             Self::FoxCyber => "fox_cyber",
+            Self::ChatcnMotif => "chatcn_motif",
             Self::IconBot => "icon_bot",
             Self::IconBrain => "icon_brain",
             Self::IconCpu => "icon_cpu",
@@ -853,6 +867,8 @@ pub struct SurfaceChromeOverride {
     #[serde(default = "default_inherit_str")]
     pub border: String,
     #[serde(default = "default_inherit_str")]
+    pub radius: String,
+    #[serde(default = "default_inherit_str")]
     pub bg: String,
 }
 
@@ -860,6 +876,7 @@ impl Default for SurfaceChromeOverride {
     fn default() -> Self {
         Self {
             border: default_inherit_str(),
+            radius: default_inherit_str(),
             bg: default_inherit_str(),
         }
     }

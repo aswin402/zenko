@@ -7,7 +7,20 @@
  */
 import { useEffect, useState, type ReactNode } from 'react'
 import type { UiCustomization } from '@/lib/types'
-import { buildChatCnChromeAttrs } from '@/components/chat/ChatCnToolRenderer'
+import { resolveComponentChrome } from '@/lib/chrome'
+import {
+  buildChatCnChromeAttrs,
+  parseUnifiedDiffToBeuiLines,
+} from '@/components/chat/ChatCnToolRenderer'
+import { AgentActivity as BeuiAgentActivity } from '@/components/beui-kit/components/agents/agent-activity'
+import { ApprovalCard as BeuiApprovalCard } from '@/components/beui-kit/components/agents/approval-card'
+import { ToolApproval as BeuiToolApproval, ToolApprovalCode as BeuiToolApprovalCode } from '@/components/beui-kit/components/agents/tool-approval'
+import { ToolResult as BeuiToolResult, ToolResultOutput as BeuiToolResultOutput } from '@/components/beui-kit/components/agents/tool-result'
+import { Citations as BeuiCitations } from '@/components/beui-kit/components/agents/citations'
+import { CodeBlock as BeuiCodeBlock } from '@/components/beui-kit/components/agents/code-block'
+import { FileDiff as BeuiFileDiff } from '@/components/beui-kit/components/agents/file-diff'
+import { StreamingResponse as BeuiStreamingResponse } from '@/components/beui-kit/components/agents/streaming-response'
+import { TodoList as BeuiTodoList } from '@/components/beui-kit/components/agents/todo-list'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import { StreamingText } from '@/components/ui/chatcn/streaming-text'
 import { CodeBlock } from '@/components/ui/chatcn/code-block'
@@ -108,6 +121,8 @@ function StreamingTextPreview({ ui, replayTick = 0 }: { ui: UiCustomization; rep
   const full =
     'Streaming cadence smooths irregular network bursts into a steady, readable flow while keeping the cursor alive until completion.'
   const [pos, setPos] = useState(full.length)
+  const chatSlot = ui.components.chat_page
+  const chrome = resolveComponentChrome(chatSlot, 'streaming', { padIfStyled: 'px-3 py-2' })
 
   useEffect(() => {
     setPos(12)
@@ -117,14 +132,30 @@ function StreamingTextPreview({ ui, replayTick = 0 }: { ui: UiCustomization; rep
     return () => window.clearInterval(id)
   }, [replayTick])
 
+  if (chatSlot.streaming_style === 'beui_streaming') {
+    return (
+      <ChatCnPreviewStage ui={ui}>
+        <BeuiStreamingResponse
+          status={pos < full.length ? 'streaming' : 'complete'}
+          copyText={full}
+          className={chrome}
+        >
+          <p className="text-sm leading-relaxed text-[var(--fg)]">{full.slice(0, pos)}</p>
+        </BeuiStreamingResponse>
+      </ChatCnPreviewStage>
+    )
+  }
+
   return (
     <ChatCnPreviewStage ui={ui}>
-      <StreamingText
-        text={full.slice(0, pos)}
-        streaming={pos < full.length}
-        cadence={ui.components.chat_page.chatcn_streaming_cadence !== false}
-        caret={ui.components.chat_page.chatcn_streaming_caret !== false}
-      />
+      <div className={chrome}>
+        <StreamingText
+          text={full.slice(0, pos)}
+          streaming={pos < full.length}
+          cadence={chatSlot.chatcn_streaming_cadence !== false}
+          caret={chatSlot.chatcn_streaming_caret !== false}
+        />
+      </div>
     </ChatCnPreviewStage>
   )
 }
@@ -161,11 +192,18 @@ export function renderChatCnRichStudioPreview(
   replayTick = 0,
 ): ReactNode | null {
   const chatSlot = ui.components.chat_page
-  const toolVariant = (chatSlot.chatcn_tool_variant || 'inline') as 'inline' | 'card'
+  const rawToolVariant = chatSlot.chatcn_tool_variant || 'inline'
+  const toolVariant: 'inline' | 'card' = rawToolVariant === 'card' ? 'card' : 'inline'
   const fileVariant = (chatSlot.chatcn_file_card_variant || 'default') as 'default' | 'compact'
   const agentVariant = (chatSlot.chatcn_agent_card_variant || 'card') as 'card' | 'row'
   const costVariant = (chatSlot.chatcn_cost_variant || 'message') as 'message' | 'run'
   const rateLimitVariant = (chatSlot.chatcn_rate_limit_variant || 'inline') as 'inline' | 'docked'
+  const codeBlockChrome = resolveComponentChrome(chatSlot, 'code_block')
+  const sourcesChrome = resolveComponentChrome(chatSlot, 'sources')
+  const toolChrome = resolveComponentChrome(chatSlot, 'tool_call')
+  const fileDiffChrome = resolveComponentChrome(chatSlot, 'file_diff')
+  const approvalChrome = resolveComponentChrome(chatSlot, 'approval')
+  const todoChrome = resolveComponentChrome(chatSlot, 'todo_list')
 
   const MAP: Record<string, () => ReactNode> = {
     // ── Markdown & Rich Content ──────────────────────────────────────────────
@@ -173,12 +211,23 @@ export function renderChatCnRichStudioPreview(
     chatcn_streaming_text: () => <StreamingTextPreview ui={ui} replayTick={replayTick} />,
     chatcn_code_block: () => (
       <ChatCnPreviewStage ui={ui}>
-        <CodeBlock
-          code={SAMPLE_TS_CODE}
-          language="typescript"
-          showLineNumbers={Boolean(chatSlot.chatcn_code_line_numbers)}
-          defaultWrap={Boolean(chatSlot.chatcn_code_wrap)}
-        />
+        {chatSlot.code_block_style === 'beui_code_block' ? (
+          <BeuiCodeBlock
+            code={SAMPLE_TS_CODE}
+            language="typescript"
+            filename="src/lib/runs.ts"
+            showLineNumbers={Boolean(chatSlot.chatcn_code_line_numbers)}
+            className={codeBlockChrome}
+          />
+        ) : (
+          <CodeBlock
+            code={SAMPLE_TS_CODE}
+            language="typescript"
+            showLineNumbers={Boolean(chatSlot.chatcn_code_line_numbers)}
+            defaultWrap={Boolean(chatSlot.chatcn_code_wrap)}
+            className={codeBlockChrome}
+          />
+        )}
       </ChatCnPreviewStage>
     ),
     chatcn_inline_code: () => (
@@ -280,51 +329,152 @@ export function renderChatCnRichStudioPreview(
     ),
     chatcn_sources: () => (
       <ChatCnPreviewStage ui={ui}>
-        <Sources
-          sources={[
-            {
-              id: '1',
-              url: 'https://chatcn.dev/docs/installation',
-              title: 'ChatCN Documentation — Installation & Primitives',
-              domain: 'chatcn.dev',
-            },
-            {
-              id: '2',
-              url: 'https://github.com/aswin402/zenko',
-              title: 'Zenko — Native Rust Autonomous Agent',
-              domain: 'github.com',
-            },
-          ]}
-        />
+        {chatSlot.citations_style === 'beui_kit_citations' ? (
+          <BeuiCitations
+            defaultOpen
+            className={sourcesChrome}
+            citations={[
+              {
+                id: '1',
+                url: 'https://chatcn.dev/docs/installation',
+                title: 'ChatCN Documentation — Installation & Primitives',
+                domain: 'chatcn.dev',
+              },
+              {
+                id: '2',
+                url: 'https://github.com/aswin402/zenko',
+                title: 'Zenko — Native Rust Autonomous Agent',
+                domain: 'github.com',
+              },
+            ]}
+          />
+        ) : (
+          <Sources
+            className={sourcesChrome}
+            sources={[
+              {
+                id: '1',
+                url: 'https://chatcn.dev/docs/installation',
+                title: 'ChatCN Documentation — Installation & Primitives',
+                domain: 'chatcn.dev',
+              },
+              {
+                id: '2',
+                url: 'https://github.com/aswin402/zenko',
+                title: 'Zenko — Native Rust Autonomous Agent',
+                domain: 'github.com',
+              },
+            ]}
+          />
+        )}
       </ChatCnPreviewStage>
     ),
 
     // ── Specialized Tools ────────────────────────────────────────────────────
     chatcn_tool_call: () => (
       <ChatCnPreviewStage ui={ui}>
-        <div className="flex flex-col gap-1.5">
-          <ToolCall
-            name="search_files"
-            title="Search code"
-            detail="src/lib/runs.ts"
-            state="output-available"
-            variant={toolVariant}
-            durationMs={412}
-            input={{ path: 'src', query: 'getRuns' }}
-            output="src/lib/runs.ts:14  export async function getRuns()"
+        {rawToolVariant === 'beui_activity' ? (
+          <BeuiAgentActivity
+            status="complete"
+            duration={2}
+            defaultOpen
+            className={toolChrome}
+            items={[
+              { id: '1', type: 'tool', action: 'read', target: 'src/lib/runs.ts' },
+              { id: '2', type: 'tool', action: 'edit', target: 'src/lib/runs.ts', additions: 4, deletions: 2 },
+              { id: '3', type: 'tool', action: 'run', target: 'cargo test --workspace' },
+            ]}
           />
-          <ToolCall
-            name="shell_exec"
-            title="Run command"
-            detail="cargo test --workspace"
-            state="approval-requested"
-            variant={toolVariant}
-            input={{ command: 'cargo test --workspace' }}
-            approval={{ id: 'demo-app', reason: 'Run workspace test suite' }}
-          />
-        </div>
+        ) : rawToolVariant === 'beui_tool_result' ? (
+          <BeuiToolResult
+            tool="search_files"
+            title="Search code · src/lib/runs.ts"
+            kind="custom"
+            status="success"
+            meta="0.4s"
+            defaultOpen
+            className={toolChrome}
+          >
+            <BeuiToolResultOutput language="typescript">
+              {'src/lib/runs.ts:14  export async function getRuns() {\n  return db.runs.findMany({ take: 20 })\n}'}
+            </BeuiToolResultOutput>
+          </BeuiToolResult>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            <ToolCall
+              name="search_files"
+              title="Search code"
+              detail="src/lib/runs.ts"
+              state="output-available"
+              variant={toolVariant}
+              className={toolChrome}
+              durationMs={412}
+              input={{ path: 'src', query: 'getRuns' }}
+              output="src/lib/runs.ts:14  export async function getRuns()"
+            />
+            <ToolCall
+              name="shell_exec"
+              title="Run command"
+              detail="cargo test --workspace"
+              state="approval-requested"
+              variant={toolVariant}
+              className={toolChrome}
+              input={{ command: 'cargo test --workspace' }}
+              approval={{ id: 'demo-app', reason: 'Run workspace test suite' }}
+            />
+          </div>
+        )}
       </ChatCnPreviewStage>
     ),
+    chatcn_approval: () => {
+      const style = chatSlot.approval_style || 'chatcn_approval'
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {style === 'beui_approval_card' ? (
+            <BeuiApprovalCard
+              title="Approve shell_exec?"
+              description="Run cargo test --workspace inside /workspace/zenko"
+              status="pending"
+              onApprove={() => {}}
+              onReject={() => {}}
+              className={approvalChrome}
+            />
+          ) : style === 'beui_tool_approval' ? (
+            <BeuiToolApproval
+              tool="shell_exec"
+              title="Allow Run command?"
+              description="Execute workspace test suite before tagging v0.1.144."
+              status="pending"
+              defaultOpen
+              parameters={[
+                {
+                  id: 'cmd',
+                  label: 'Command',
+                  value: <BeuiToolApprovalCode code="cargo test --workspace --locked" language="bash" />,
+                },
+              ]}
+              onApprove={() => {}}
+              onAlwaysAllow={() => {}}
+              onDeny={() => {}}
+              className={approvalChrome}
+            />
+          ) : (
+            <ToolCall
+              name="shell_exec"
+              title="Run command"
+              detail="cargo test --workspace"
+              state="approval-requested"
+              variant={toolVariant}
+              className={approvalChrome}
+              input={{ command: 'cargo test --workspace' }}
+              approval={{ id: 'demo-approval', reason: 'Permission required for shell_exec.' }}
+              onApprove={() => {}}
+              onDeny={() => {}}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_tool_web_fetch: () => (
       <ChatCnPreviewStage ui={ui}>
         <ToolWebFetch
@@ -357,15 +507,26 @@ export function renderChatCnRichStudioPreview(
     ),
     chatcn_tool_file_edit: () => (
       <ChatCnPreviewStage ui={ui}>
-        <ToolFileEdit
-          name="edit_file"
-          state="output-available"
-          variant={toolVariant}
-          durationMs={94}
-          path="src/lib/runs.ts"
-          diff={SAMPLE_DIFF_PATCH}
-          defaultOpen
-        />
+        {chatSlot.diff_style === 'beui_file_diff' ? (
+          <BeuiFileDiff
+            file="src/lib/runs.ts"
+            lines={parseUnifiedDiffToBeuiLines(SAMPLE_DIFF_PATCH)}
+            status="complete"
+            defaultOpen
+            className={fileDiffChrome}
+          />
+        ) : (
+          <ToolFileEdit
+            name="edit_file"
+            state="output-available"
+            variant={toolVariant}
+            className={fileDiffChrome}
+            durationMs={94}
+            path="src/lib/runs.ts"
+            diff={SAMPLE_DIFF_PATCH}
+            defaultOpen
+          />
+        )}
       </ChatCnPreviewStage>
     ),
     chatcn_tool_file_write: () => (
@@ -475,19 +636,33 @@ export function renderChatCnRichStudioPreview(
     ),
     chatcn_todo_list: () => (
       <ChatCnPreviewStage ui={ui}>
-        <TodoList
-          title="Session Tasks"
-          items={[
-            { id: '1', title: 'Fix duplicate thinking animation', status: 'done' },
-            {
-              id: '2',
-              title: 'Wire specialized ChatCN tool renderers',
-              activeTitle: 'Wiring specialized ChatCN tool renderers',
-              status: 'in-progress',
-            },
-            { id: '3', title: 'Run full workspace verification', status: 'pending' },
-          ]}
-        />
+        {chatSlot.task_list_style === 'beui_todo' ? (
+          <BeuiTodoList
+            title="Session Tasks"
+            defaultOpen
+            className={todoChrome}
+            items={[
+              { id: '1', title: 'Fix duplicate thinking animation', status: 'completed' },
+              { id: '2', title: 'Wire BeUI & ChatCN components', status: 'in-progress' },
+              { id: '3', title: 'Run full workspace verification', status: 'pending' },
+            ]}
+          />
+        ) : (
+          <TodoList
+            title="Session Tasks"
+            className={todoChrome}
+            items={[
+              { id: '1', title: 'Fix duplicate thinking animation', status: 'done' },
+              {
+                id: '2',
+                title: 'Wire specialized ChatCN tool renderers',
+                activeTitle: 'Wiring specialized ChatCN tool renderers',
+                status: 'in-progress',
+              },
+              { id: '3', title: 'Run full workspace verification', status: 'pending' },
+            ]}
+          />
+        )}
       </ChatCnPreviewStage>
     ),
     chatcn_task: () => (

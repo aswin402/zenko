@@ -2,7 +2,9 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { AnimatePresence, motion } from 'motion/react'
 import { X } from 'lucide-react'
 import { api, applyUiCustomization, normalizeUiCustomization, setByPath } from '@/lib/api'
+import { resolveComponentChrome } from '@/lib/chrome'
 import { SPRING_PANEL } from '@/lib/ease'
+import { AnimatedToastStack as BeuiAnimatedToastStack } from '@/components/beui-kit/components/motion/animated-toast-stack'
 import { appendBoundedTerminal } from '@/lib/terminal'
 import type {
   ActiveView,
@@ -223,6 +225,7 @@ export default function App() {
 
   const activeSidRef = useRef<string | null>(null)
   activeSidRef.current = activeSessionId
+  const prevSessionBeforeTempRef = useRef<string | null>(null)
   const uiRef = useRef<UiCustomization | null>(null)
   uiRef.current = ui
   const loadSessionSeqRef = useRef<number>(0)
@@ -978,6 +981,11 @@ export default function App() {
   const handleToggleTemporaryChat = useCallback(
     async (nextTemp: boolean) => {
       if (nextTemp === isTemporaryChat) return
+      const currentSid = activeSidRef.current
+      if (nextTemp) {
+        prevSessionBeforeTempRef.current =
+          currentSid && currentSid !== temporarySession?.id ? currentSid : null
+      }
       loadSessionSeqRef.current += 1
       loadSessionAbortRef.current?.abort()
       setLiveTurnError(null)
@@ -999,19 +1007,30 @@ export default function App() {
       setTurnStartedAt(null)
       if (!nextTemp) {
         await cleanupEphemeralIfAny()
+        const restoreId = prevSessionBeforeTempRef.current
+        prevSessionBeforeTempRef.current = null
+        const canRestore = Boolean(restoreId && sessions.some((s) => s.id === restoreId))
+        setIsTemporaryChat(false)
+        setActiveView('chat')
+        if (canRestore && restoreId) {
+          activeSidRef.current = restoreId
+          setActiveSessionId(restoreId)
+          void loadSession(restoreId)
+          toast('Returned to your previous session', 'info')
+        } else {
+          activeSidRef.current = null
+          setActiveSessionId(null)
+          toast('Switched back to saved sessions', 'info')
+        }
+        return
       }
       activeSidRef.current = null
       setActiveSessionId(null)
-      setIsTemporaryChat(nextTemp)
+      setIsTemporaryChat(true)
       setActiveView('chat')
-      toast(
-        nextTemp
-          ? 'Temporary Chat enabled — stays out of sidebar history'
-          : 'Switched back to saved sessions',
-        'info',
-      )
+      toast('Temporary Chat enabled — stays out of sidebar history', 'info')
     },
-    [isTemporaryChat, cleanupEphemeralIfAny, toast],
+    [isTemporaryChat, temporarySession?.id, sessions, cleanupEphemeralIfAny, loadSession, toast],
   )
 
   const handlePromoteTemporaryChat = useCallback(async () => {
@@ -1033,6 +1052,7 @@ export default function App() {
         setSessions((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)])
       }
       setTemporarySession(null)
+      prevSessionBeforeTempRef.current = null
       setIsTemporaryChat(false)
       toast('Saved temporary chat into session history', 'success')
     } catch (e: any) {
@@ -1170,6 +1190,7 @@ export default function App() {
     async (projectId: string) => {
       try {
         if (isTemporaryChat) {
+          prevSessionBeforeTempRef.current = null
           void cleanupEphemeralIfAny()
           setIsTemporaryChat(false)
         }
@@ -1442,6 +1463,7 @@ export default function App() {
           activeView={activeView}
           ui={ui}
           onSelectSession={(id) => {
+            prevSessionBeforeTempRef.current = null
             if (isTemporaryChat) {
               void cleanupEphemeralIfAny()
               setIsTemporaryChat(false)
@@ -1469,6 +1491,7 @@ export default function App() {
             loadSession(id)
           }}
           onNewSession={() => {
+            prevSessionBeforeTempRef.current = null
             if (isTemporaryChat) {
               void cleanupEphemeralIfAny()
               setIsTemporaryChat(false)
@@ -1660,7 +1683,7 @@ export default function App() {
               onSelectConnector={() => setActiveView('setup')}
               composerStyle={ui.components.composer}
               chatSlot={ui.components.chat_page}
-              popoverStyle={ui.surface.popover_style || 'gooey'}
+              popoverStyle={ui.surface.popover_style === 'crisp' ? 'crisp' : 'gooey'}
             />
           )
 
@@ -1889,14 +1912,26 @@ export default function App() {
         {activeView === 'gateways' && (
           <GatewaysView
             toast={toast}
-            tabsVariant={ui.surface.tabs_variant || 'pill'}
+            tabsVariant={
+              ui.surface.tabs_variant === 'segment' ||
+              ui.surface.tabs_variant === 'underline' ||
+              ui.surface.tabs_variant === 'skiper96'
+                ? ui.surface.tabs_variant
+                : 'pill'
+            }
             smoothScroll={ui.motion.smooth_scroll !== false}
           />
         )}
         {activeView === 'memory' && (
           <MemoryView
             toast={toast}
-            tabsVariant={ui.surface.tabs_variant || 'pill'}
+            tabsVariant={
+              ui.surface.tabs_variant === 'segment' ||
+              ui.surface.tabs_variant === 'underline' ||
+              ui.surface.tabs_variant === 'skiper96'
+                ? ui.surface.tabs_variant
+                : 'pill'
+            }
             smoothScroll={ui.motion.smooth_scroll !== false}
           />
         )}
@@ -1913,7 +1948,13 @@ export default function App() {
             hubDir={hubDir}
             hubCategories={hubCategories}
             ui={ui}
-            tabsVariant={ui.surface.tabs_variant || 'pill'}
+            tabsVariant={
+              ui.surface.tabs_variant === 'segment' ||
+              ui.surface.tabs_variant === 'underline' ||
+              ui.surface.tabs_variant === 'skiper96'
+                ? ui.surface.tabs_variant
+                : 'pill'
+            }
             smoothScroll={ui.motion.smooth_scroll !== false}
           />
         )}
@@ -2118,7 +2159,13 @@ export default function App() {
               bootstrap()
             }}
             initialPageId={settingsJumpPageId}
-            tabsVariant={ui.surface.tabs_variant || 'pill'}
+            tabsVariant={
+              ui.surface.tabs_variant === 'segment' ||
+              ui.surface.tabs_variant === 'underline' ||
+              ui.surface.tabs_variant === 'skiper96'
+                ? ui.surface.tabs_variant
+                : 'pill'
+            }
             smoothScroll={ui.motion.smooth_scroll !== false}
             toast={toast}
           />
@@ -2170,8 +2217,14 @@ export default function App() {
           }
           activeSessionId={activeSessionId}
           isSessionRunning={isRunning}
-          popoverStyle={ui.surface.popover_style || 'gooey'}
-          tabsVariant={ui.surface.tabs_variant || 'pill'}
+          popoverStyle={ui.surface.popover_style === 'crisp' ? 'crisp' : 'gooey'}
+          tabsVariant={
+            ui.surface.tabs_variant === 'segment' ||
+            ui.surface.tabs_variant === 'underline' ||
+            ui.surface.tabs_variant === 'skiper96'
+              ? ui.surface.tabs_variant
+              : 'pill'
+          }
           onStopJob={async (jobId) => {
             try {
               await api(`/api/jobs/${encodeURIComponent(jobId)}/stop`, { method: 'POST' })
@@ -2476,6 +2529,7 @@ export default function App() {
         streamingEnabled={streamingEnabled}
         isTemporaryChat={isTemporaryChat}
         onSelectChat={(id) => {
+          prevSessionBeforeTempRef.current = null
           if (isTemporaryChat) {
             void cleanupEphemeralIfAny()
             setIsTemporaryChat(false)
@@ -2486,6 +2540,7 @@ export default function App() {
           loadSession(id)
         }}
         onNewChat={() => {
+          prevSessionBeforeTempRef.current = null
           if (isTemporaryChat) {
             void cleanupEphemeralIfAny()
             setIsTemporaryChat(false)
@@ -2550,8 +2605,18 @@ export default function App() {
         </CenterMorphModalContent>
       </CenterMorphModal>
 
-      {/* Toast Stack powered by EaseUI Swipe Toaster or customizable Zenko Toasts (default: Top Center) */}
-      {ui.surface.toast_style === 'easeui_toast' ? (
+      {/* Toast Stack powered by BeUI AnimatedToastStack, EaseUI Swipe Toaster, or customizable Zenko Toasts */}
+      {ui.surface.toast_style === 'beui_toast_stack' ? (
+        <BeuiAnimatedToastStack
+          toasts={toasts.map((t) => ({
+            id: String(t.id),
+            title: t.message,
+            variant: t.kind === 'error' ? 'error' : t.kind === 'success' ? 'success' : 'info',
+          }))}
+          onDismiss={(id) => setToasts((prev) => prev.filter((item) => String(item.id) !== id))}
+          className={resolveComponentChrome(ui.components.chat_page, 'toast')}
+        />
+      ) : ui.surface.toast_style === 'easeui_toast' ? (
         <EaseToaster position={ui.surface.toast_position || 'top_center'} />
       ) : (
         (() => {

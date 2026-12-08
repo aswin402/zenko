@@ -49,6 +49,8 @@ import {
   type PermissionModeOption,
 } from '@/components/ui/chatcn/permission-mode'
 import { ContextMeter } from '@/components/ui/chatcn/context-meter'
+import { ContextMeter as BeuiContextMeter } from '@/components/beui-kit/components/agents/context-meter'
+import { resolveComponentChrome } from '@/lib/chrome'
 import { QueuedMessages } from '@/components/ui/chatcn/queued-messages'
 import type { UiStacksConnectorItem } from '@/components/uistacks'
 
@@ -248,14 +250,21 @@ export const PromptComposer = memo(function PromptComposer({
   const activeContextTokens =
     contextData?.total_tokens ?? (totalTokens > 0 ? totalTokens : 0)
 
-  const composerVariant = (chatSlot?.chatcn_composer_variant || 'default') as PromptInputVariant
+  const rawComposerVariant = chatSlot?.chatcn_composer_variant || 'default'
+  const isBeuiPromptShell = rawComposerVariant === 'beui_prompt_input'
+  const composerVariant: PromptInputVariant = isBeuiPromptShell
+    ? 'floating'
+    : (rawComposerVariant as PromptInputVariant)
   const composerWidthKey = chatSlot?.chatcn_composer_width || 'balanced'
   const composerWidthClass =
     composerWidthKey === 'match_stream'
       ? CHAT_WIDTH_CLASS[contentWidth] || 'max-w-[780px]'
       : COMPOSER_WIDTH_CLASS[composerWidthKey] || 'max-w-[780px]'
   const sendShape = (chatSlot?.chatcn_send_button_shape || 'round') as 'round' | 'square'
-  const contextMeterVariant = (chatSlot?.chatcn_context_meter_variant || 'ring') as 'ring' | 'bar'
+  const contextMeterVariant = chatSlot?.chatcn_context_meter_variant || 'ring'
+  const contextMeterChrome = resolveComponentChrome(chatSlot, 'context_meter')
+  const sendButtonChrome = resolveComponentChrome(chatSlot, 'send_button')
+  const inlineChipChrome = resolveComponentChrome(chatSlot, 'inline_chip')
   const showPermission = chatSlot?.chatcn_show_permission_mode !== false
   const showZMode = chatSlot?.chatcn_show_zmode !== false
   const showContextMeter = chatSlot?.chatcn_show_context_meter !== false
@@ -358,6 +367,7 @@ export const PromptComposer = memo(function PromptComposer({
                 key={item.id}
                 kind={item.chipKind}
                 label={item.label}
+                className={inlineChipChrome}
                 onRemove={() =>
                   onChange(value.replace(item.insert, '').replace(item.label, '').trimStart())
                 }
@@ -376,6 +386,10 @@ export const PromptComposer = memo(function PromptComposer({
           status={promptStatus}
           variant={composerVariant}
           clearOnSubmit={false}
+          className={cn(
+            isBeuiPromptShell &&
+              'rounded-[22px] border border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--card)_86%,var(--bg))] shadow-[0_8px_30px_-14px_color-mix(in_srgb,var(--fg)_16%,transparent)] backdrop-blur-md transition-shadow focus-within:border-[color-mix(in_srgb,var(--accent)_52%,var(--border-strong))]',
+          )}
         >
           <PromptInputTextarea placeholder={placeholder} />
 
@@ -488,15 +502,32 @@ export const PromptComposer = memo(function PromptComposer({
 
               <PromptInputActions>
                 {showContextMeter ? (
-                  <ContextMeter
-                    limit={contextLimit}
-                    used={activeContextTokens}
-                    breakdown={contextSegments}
-                    variant={contextMeterVariant}
-                    model={activeModel}
-                  />
+                  contextMeterVariant === 'beui_meter' ? (
+                    <BeuiContextMeter
+                      segments={
+                        contextSegments && contextSegments.length > 0
+                          ? contextSegments.map((s) => ({
+                              key: s.key,
+                              label: s.label,
+                              tokens: s.tokens,
+                            }))
+                          : [{ key: 'context', label: 'Context', tokens: activeContextTokens }]
+                      }
+                      limit={contextLimit}
+                      className={contextMeterChrome}
+                    />
+                  ) : (
+                    <ContextMeter
+                      limit={contextLimit}
+                      used={activeContextTokens}
+                      breakdown={contextSegments}
+                      variant={contextMeterVariant === 'bar' ? 'bar' : 'ring'}
+                      model={activeModel}
+                      className={contextMeterChrome}
+                    />
+                  )
                 ) : null}
-                <PromptInputSubmit shape={sendShape} />
+                <PromptInputSubmit shape={sendShape} className={sendButtonChrome} />
               </PromptInputActions>
             </PromptInputToolbar>
           )}

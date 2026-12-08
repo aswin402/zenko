@@ -37,9 +37,24 @@ const BG_CLASS_MAP: Record<string, string> = {
   accent_solid: '!bg-[var(--accent)] !text-[var(--primary-fg)]',
 }
 
+const RADIUS_CLASS_MAP: Record<string, string> = {
+  inherit: '',
+  none: '!rounded-none',
+  sharp: '!rounded-[4px]',
+  subtle: '!rounded-[8px]',
+  rounded: '!rounded-[12px]',
+  soft: '!rounded-[16px]',
+  pill: '!rounded-full',
+}
+
 export function resolveBorderClass(border?: string | null): string {
   if (!border) return ''
   return BORDER_CLASS_MAP[border] || ''
+}
+
+export function resolveRadiusClass(radius?: string | null): string {
+  if (!radius) return ''
+  return RADIUS_CLASS_MAP[radius] || ''
 }
 
 export function resolveBgClass(bg?: string | null): string {
@@ -54,6 +69,7 @@ export function getComponentChrome(
   const entry = chatSlot?.component_chrome?.[key]
   return {
     border: entry?.border || 'inherit',
+    radius: entry?.radius || 'inherit',
     bg: entry?.bg || 'inherit',
   }
 }
@@ -62,6 +78,7 @@ export function hasCustomChrome(chrome: SurfaceChromeOverride | undefined): bool
   if (!chrome) return false
   return (
     Boolean(chrome.border && chrome.border !== 'inherit') ||
+    Boolean(chrome.radius && chrome.radius !== 'inherit') ||
     Boolean(chrome.bg && chrome.bg !== 'inherit')
   )
 }
@@ -73,11 +90,12 @@ export function resolveComponentChrome(
 ): string {
   const chrome = getComponentChrome(chatSlot, key)
   const borderCls = resolveBorderClass(chrome.border)
+  const radiusCls = resolveRadiusClass(chrome.radius)
   const bgCls = resolveBgClass(chrome.bg)
-  if (!borderCls && !bgCls) return ''
+  if (!borderCls && !radiusCls && !bgCls) return ''
   return cn(
-    options?.radiusClass,
-    options?.padIfStyled,
+    radiusCls || options?.radiusClass,
+    borderCls || bgCls ? options?.padIfStyled : undefined,
     borderCls,
     bgCls,
   )

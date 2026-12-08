@@ -152,28 +152,36 @@ pub(crate) const OPT_CHATCN_THINKING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "label", label: "Shimmer Label", hint: "Quiet shimmering `Thinking` text sweep (Default)" },
     StudioOption { value: "timer", label: "Shimmer + Timer", hint: "Shimmering label alongside a live tabular seconds counter" },
     StudioOption { value: "motif", label: "Caret Motif", hint: "Minimal blinking square caret without label text" },
+    StudioOption { value: "beui_shimmer", label: "BeUI Thinking Shimmer", hint: "BeUI animated gradient sweep thinking indicator" },
+    StudioOption { value: "beui_loader", label: "BeUI Motion Loader", hint: "BeUI kinetic micro-loader paired with shimmer status" },
 ];
 
 pub(crate) const OPT_CHATCN_REASONING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "minimal", label: "Minimal Line", hint: "Quiet `Thought for 2 s >` inline chevron disclosure (Default)" },
     StudioOption { value: "inline", label: "Inline Guide", hint: "Icon trigger with vertical guide rule along expanded thoughts" },
     StudioOption { value: "card", label: "Structured Card", hint: "Self-contained collapsible reasoning container" },
+    StudioOption { value: "beui_reasoning", label: "BeUI Reasoning Text", hint: "BeUI animated reasoning status phrases + collapsible thought drawer" },
 ];
 
 pub(crate) const OPT_CHATCN_TOOL_VARIANT: &[StudioOption] = &[
     StudioOption { value: "inline", label: "Inline Row", hint: "Borderless single-line row with icon, target, duration & expandable guide (Default)" },
     StudioOption { value: "card", label: "Card", hint: "Structured collapsible container per tool call" },
+    StudioOption { value: "beui_activity", label: "BeUI Agent Activity", hint: "BeUI collapsible chronological activity stream grouping tools & timings" },
+    StudioOption { value: "beui_tool_result", label: "BeUI Tool Result", hint: "BeUI structured tool result disclosure card with syntax-highlighted output" },
 ];
 
 pub(crate) const OPT_CHATCN_RUN_STATUS_VARIANT: &[StudioOption] = &[
     StudioOption { value: "plain", label: "Plain Shimmer", hint: "Quiet icon + shimmering verb + elapsed seconds (`Writing 3s`) (Default)" },
     StudioOption { value: "badge", label: "Status Badge", hint: "Compact pill badge with status glyph, label & elapsed time" },
+    StudioOption { value: "beui_progress", label: "BeUI Agent Progress", hint: "BeUI animated live verb + tabular elapsed progress indicator" },
 ];
 
 pub(crate) const OPT_CHATCN_MESSAGE_LAYOUT: &[StudioOption] = &[
     StudioOption { value: "auto", label: "Auto (Bubble + Flat)", hint: "Subtle right-aligned user bubble with flat document-style assistant replies (Default)" },
     StudioOption { value: "flat", label: "Flat Stream", hint: "Full-width left-aligned editorial turns for both user and assistant" },
     StudioOption { value: "compact", label: "Compact Log", hint: "Tighter 14px density for fast-scanning agent transcripts" },
+    StudioOption { value: "beui_message", label: "BeUI Message", hint: "BeUI spring-entering Message layout with soft surface bubbles" },
+    StudioOption { value: "beui_bubble", label: "BeUI Message Bubble", hint: "BeUI tinted MessageBubble framing user turns cleanly" },
 ];
 
 pub(crate) const OPT_CHATCN_MARKDOWN_DENSITY: &[StudioOption] = &[
@@ -197,6 +205,7 @@ pub(crate) const OPT_CHATCN_COMPOSER_VARIANT: &[StudioOption] = &[
     StudioOption { value: "floating", label: "Floating", hint: "Subtle translucent surface with soft backdrop blur" },
     StudioOption { value: "minimal", label: "Minimal Single-Row", hint: "Compact one-line pill composer with inline submit button" },
     StudioOption { value: "hero", label: "Hero", hint: "Generous 18px input area with larger padding" },
+    StudioOption { value: "beui_prompt_input", label: "BeUI Prompt Input", hint: "BeUI sculpted elevated prompt input shell with tactile focus accent" },
 ];
 
 pub(crate) const OPT_CHATCN_SEND_SHAPE: &[StudioOption] = &[
@@ -207,6 +216,55 @@ pub(crate) const OPT_CHATCN_SEND_SHAPE: &[StudioOption] = &[
 pub(crate) const OPT_CHATCN_CONTEXT_METER: &[StudioOption] = &[
     StudioOption { value: "ring", label: "Pie Ring", hint: "16px pie-sector ring gauge + percentage with breakdown popover (Default)" },
     StudioOption { value: "bar", label: "Progress Bar", hint: "Compact horizontal bar + token ratio readout with breakdown popover" },
+    StudioOption { value: "beui_meter", label: "BeUI Context Meter", hint: "BeUI animated numeric context meter with segmented token breakdown tooltip" },
+];
+
+pub(crate) const OPT_APPROVAL_STYLE_CHATCN: &[StudioOption] = &[
+    StudioOption { value: "chatcn_approval", label: "ChatCN Inline Tool Approval", hint: "Inline permission prompt attached to tool rows (Default)" },
+    StudioOption { value: "beui_approval_card", label: "BeUI Approval Card", hint: "BeUI structured approval card with Approve / Reject controls" },
+    StudioOption { value: "beui_tool_approval", label: "BeUI Tool Approval", hint: "BeUI collapsible tool approval disclosure with syntax-highlighted arguments" },
+];
+
+pub(crate) const OPT_SOURCES_STYLE_CHATCN: &[StudioOption] = &[
+    StudioOption { value: "chatcn_source_document", label: "ChatCN Sources Drawer", hint: "Collapsible citation drawer beneath grounded replies (Default)" },
+    StudioOption { value: "beui_kit_citations", label: "BeUI Citations", hint: "BeUI favicon stack & expandable numbered source list" },
+];
+
+pub(crate) const OPT_CODE_BLOCK_STYLE_CHATCN: &[StudioOption] = &[
+    StudioOption { value: "chatcn_code_block", label: "ChatCN Code Block", hint: "Syntax-highlighted code card with copy & wrap controls (Default)" },
+    StudioOption { value: "beui_code_block", label: "BeUI Code Block", hint: "BeUI animated streaming code block with rolling copy feedback" },
+];
+
+pub(crate) const OPT_DIFF_STYLE_CHATCN: &[StudioOption] = &[
+    StudioOption { value: "chatcn_diff", label: "ChatCN File Edit Diff", hint: "Inline +add/-del header with expandable unified diff (Default)" },
+    StudioOption { value: "beui_file_diff", label: "BeUI File Diff", hint: "BeUI structured line-numbered diff card with semantic addition/removal rails" },
+];
+
+pub(crate) const OPT_SCROLLER_STYLE_CHATCN: &[StudioOption] = &[
+    StudioOption { value: "chatcn_scroll", label: "ChatCN Scroll To Bottom", hint: "Floating jump-to-latest pill anchored over the stream (Default)" },
+    StudioOption { value: "beui_scroller", label: "BeUI Message Scroller", hint: "BeUI follow-output scroller with spring jump button and turn preview rail" },
+];
+
+pub(crate) const OPT_STREAMING_STYLE_CHATCN: &[StudioOption] = &[
+    StudioOption { value: "chatcn_streaming_text", label: "ChatCN Streaming Text", hint: "Cadence-smoothed streaming text reveal (Default)" },
+    StudioOption { value: "beui_streaming", label: "BeUI Streaming Response", hint: "BeUI streaming response container with spring reveal and built-in actions" },
+];
+
+pub(crate) const OPT_TODO_STYLE_CHATCN: &[StudioOption] = &[
+    StudioOption { value: "chatcn_todo_list", label: "ChatCN Todo List", hint: "Collapsible session task checklist (Default)" },
+    StudioOption { value: "beui_todo", label: "BeUI Todo List", hint: "BeUI animated clip-resize task checklist with rolling progress counter" },
+];
+
+pub(crate) const OPT_BADGE_STYLE: &[StudioOption] = &[
+    StudioOption { value: "beui_animated_badge", label: "BeUI Animated Badge", hint: "BeUI rolling-icon semantic status badge (Default)" },
+    StudioOption { value: "minimal_pill", label: "Minimal Pill", hint: "Quiet hairline monochrome capsule badge" },
+    StudioOption { value: "accent_outline", label: "Accent Outline", hint: "Crisp theme-accent outlined badge" },
+];
+
+pub(crate) const OPT_CHECKBOX_STYLE: &[StudioOption] = &[
+    StudioOption { value: "beui_checkbox", label: "BeUI Spring Checkbox", hint: "BeUI SVG stroke-draw animated checkbox (Default)" },
+    StudioOption { value: "native_crisp", label: "Crisp Square", hint: "High-contrast architectural square checkbox" },
+    StudioOption { value: "rounded_pill", label: "Soft Circle", hint: "Circular rounded check control" },
 ];
 
 pub(crate) const OPT_CHATCN_COMPOSER_WIDTH: &[StudioOption] = &[
@@ -776,6 +834,8 @@ pub(crate) const OPT_SCROLLBAR_STYLE: &[StudioOption] = &[
 
 pub(crate) const OPT_SCROLL_INDICATOR: &[StudioOption] = &[
     StudioOption { value: "none", label: "Clean / None", hint: "No overlay fade or scroll meter (Default)" },
+    StudioOption { value: "beui_smooth_scroll", label: "BeUI Smooth Scroll", hint: "BeUI Lenis-powered smooth inertia scroll container" },
+    StudioOption { value: "beui_scroll_reveal", label: "BeUI Scroll Reveal", hint: "BeUI blur-and-lift viewport entrance animation on scroll" },
     StudioOption { value: "skiper87_fade", label: "Skiper87 Scroll Fade", hint: "Soft top & bottom boundary fade masks while scrolling" },
     StudioOption { value: "skiper89_bar", label: "Skiper89 Progress Bar 001", hint: "Accent top scroll progress bar with live percentage pill" },
     StudioOption { value: "skiper94_ring", label: "Skiper94 Progress Ring 002", hint: "Floating circular SVG scroll progress ring & percent readout" },
@@ -815,6 +875,8 @@ pub(crate) const OPT_COMPOSER_ANIM_TRIGGER: &[StudioOption] = &[
 
 pub(crate) const OPT_TABS_VARIANT: &[StudioOption] = &[
     StudioOption { value: "pill", label: "Spring Pill", hint: "Gliding pill indicator with inverted clip label" },
+    StudioOption { value: "beui_tabs", label: "BeUI Tabs", hint: "BeUI animated sliding indicator tabs with spring transitions" },
+    StudioOption { value: "beui_expandable_tabs", label: "BeUI Expandable Tabs", hint: "BeUI compact icon tabs that expand smoothly to reveal labels & panels" },
     StudioOption { value: "segment", label: "Segmented", hint: "Compact rounded segmented control bar" },
     StudioOption { value: "underline", label: "Underline", hint: "Minimal hairline accent underline tabs" },
     StudioOption { value: "skiper96", label: "Skiper96 Expandable", hint: "Spring-expanding icon + label tabs inspired by Skiper UI 96" },
@@ -840,6 +902,7 @@ pub(crate) const OPT_COMMAND_PALETTE_STYLE: &[StudioOption] = &[
 
 pub(crate) const OPT_TOAST_STYLE: &[StudioOption] = &[
     StudioOption { value: "default", label: "Zenko Alert Card", hint: "Clean theme-aware toast card with subtle status indicator (Default)" },
+    StudioOption { value: "beui_toast_stack", label: "BeUI Animated Toast Stack", hint: "BeUI stacked spring-expanding & swipe-dismissable toast stack" },
     StudioOption { value: "chatcn_agent_notification", label: "ChatCN Agent Notification", hint: "Structured ChatCN agent notification with status pill, timestamp & dismiss" },
     StudioOption { value: "uistacks_memory_toast", label: "UIStacks Memory Toast", hint: "Crisp spring pill notification with semantic icon badge & tabular meta" },
     StudioOption { value: "easeui_toast", label: "EaseUI Swipe Stack", hint: "Hover-expanding & swipe-to-dismiss stacked EaseUI toaster" },
@@ -882,6 +945,8 @@ pub(crate) const OPT_MODAL_STYLE: &[StudioOption] = &[
 
 pub(crate) const OPT_POPOVER_STYLE: &[StudioOption] = &[
     StudioOption { value: "gooey", label: "Gooey Liquid", hint: "BeUI liquid-neck morphing popover" },
+    StudioOption { value: "beui_popover", label: "BeUI Popover", hint: "BeUI spring-anchored floating popover surface" },
+    StudioOption { value: "beui_popover_morph", label: "BeUI Morph Popover", hint: "BeUI shared-layout morphing trigger-to-panel popover" },
     StudioOption { value: "crisp", label: "Crisp Card", hint: "Instant clean spring popover" },
 ];
 
@@ -970,6 +1035,7 @@ pub(crate) const OPT_ORB: &[StudioOption] = &[
     StudioOption { value: "fox_sleeping", label: "Curled Fox", hint: "Cozy minimalist sleeping curled fox emblem" },
     StudioOption { value: "fox_crest", label: "Fox Crest", hint: "Bold symmetrical heraldic shield fox" },
     StudioOption { value: "fox_cyber", label: "Cyber Fox", hint: "Sharp hexagonal angular tech-fox mark" },
+    StudioOption { value: "chatcn_motif", label: "Minimal Square Motif", hint: "Quiet ChatCN rounded square mark" },
     StudioOption { value: "hidden", label: "Hidden", hint: "Hide agent avatar next to replies" },
 ];
 
@@ -1248,10 +1314,22 @@ pub(crate) const OPT_ARTIFACT_DISPLAY_STYLE: &[StudioOption] = &[
 pub(crate) const OPT_CHROME_BORDER: &[StudioOption] = &[
     StudioOption { value: "inherit", label: "Default", hint: "Follow the component style's built-in border" },
     StudioOption { value: "hairline", label: "Hairline 1px", hint: "Crisp 1px neutral border using global border token" },
+    StudioOption { value: "crisp", label: "Strong Edge", hint: "Higher-contrast 1px border using border-strong" },
     StudioOption { value: "accent_edge", label: "Accent Hairline", hint: "Subtle theme-accent hairline outline" },
     StudioOption { value: "accent_left", label: "Accent Left Rail", hint: "2px global accent edge along the left side" },
     StudioOption { value: "dashed", label: "Dashed", hint: "Technical dashed structural hairline" },
     StudioOption { value: "none", label: "Borderless", hint: "Remove outer border completely" },
+];
+
+/// Canonical universal corner radius override table shared across independently customizable components.
+pub(crate) const OPT_CHROME_RADIUS: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Default", hint: "Follow the component's built-in corner radius" },
+    StudioOption { value: "none", label: "Square (0px)", hint: "Crisp zero-radius architectural corners" },
+    StudioOption { value: "sharp", label: "Sharp (4px)", hint: "Tight 4px technical corners" },
+    StudioOption { value: "subtle", label: "Subtle (8px)", hint: "Clean restrained 8px rounding" },
+    StudioOption { value: "rounded", label: "Rounded (12px)", hint: "Balanced smooth 12px card radius" },
+    StudioOption { value: "soft", label: "Soft (16px)", hint: "Generous 16px pillowy corners" },
+    StudioOption { value: "pill", label: "Pill (Full)", hint: "Full capsule silhouette" },
 ];
 
 /// Canonical universal background override table (strictly inheriting global 60/30/10 theme tokens).

@@ -25,6 +25,14 @@ import { ToolFallback } from '@/components/ui/chatcn/tool-fallback'
 import { CommitCard } from '@/components/ui/chatcn/commit-card'
 import { Subagent } from '@/components/ui/chatcn/subagent'
 import { DiffViewer } from '@/components/ui/chatcn/diff-viewer'
+import {
+  ToolResult as BeuiToolResult,
+  ToolResultOutput as BeuiToolResultOutput,
+} from '@/components/beui-kit/components/agents/tool-result'
+import {
+  FileDiff as BeuiFileDiff,
+  type FileDiffLine,
+} from '@/components/beui-kit/components/agents/file-diff'
 import type { Source } from '@/components/ui/chatcn/sources'
 import {
   FileCodeIcon,
@@ -371,12 +379,52 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
 }
 
 /**
- * Unified official ChatCN Tool Call view supporting all specialized tool renderers,
- * inline diffs, MCP servers, CommitCard, Subagent, and ToolFallback.
+ * Deterministic unified-diff parser converting patch text into BeUI `FileDiffLine[]`
+ * (zero regex backtracking).
+ */
+export function parseUnifiedDiffToBeuiLines(patch: string): FileDiffLine[] {
+  const out: FileDiffLine[] = []
+  let oldLine = 1
+  let newLine = 1
+  for (const raw of patch.split('\n')) {
+    if (raw.startsWith('--- ') || raw.startsWith('+++ ') || raw.startsWith('diff --git ')) {
+      continue
+    }
+    if (raw.startsWith('@@')) {
+      const minusIdx = raw.indexOf('-')
+      const plusIdx = raw.indexOf('+', Math.max(0, minusIdx))
+      if (minusIdx >= 0) {
+        const parsedOld = Number.parseInt(raw.slice(minusIdx + 1), 10)
+        if (!Number.isNaN(parsedOld)) oldLine = parsedOld
+      }
+      if (plusIdx >= 0) {
+        const parsedNew = Number.parseInt(raw.slice(plusIdx + 1), 10)
+        if (!Number.isNaN(parsedNew)) newLine = parsedNew
+      }
+      continue
+    }
+    if (raw.startsWith('+')) {
+      out.push({ id: `d-${out.length}`, type: 'added', content: raw.slice(1), newLine: newLine++ })
+    } else if (raw.startsWith('-')) {
+      out.push({ id: `d-${out.length}`, type: 'removed', content: raw.slice(1), oldLine: oldLine++ })
+    } else {
+      const text = raw.startsWith(' ') ? raw.slice(1) : raw
+      out.push({ id: `d-${out.length}`, type: 'context', content: text, oldLine: oldLine++, newLine: newLine++ })
+    }
+  }
+  return out
+}
+
+/**
+ * Unified official ChatCN + BeUI Tool Call view supporting all specialized tool renderers,
+ * inline diffs, BeUI ToolResult, BeUI FileDiff, MCP servers, CommitCard, Subagent, and ToolFallback.
  */
 export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   tool,
   variant = 'inline',
+  diffStyle,
+  chromeClass,
+  fileDiffChromeClass,
   specialized = true,
   showCommitCards = true,
   showSubagents = true,
@@ -386,7 +434,10 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   onRetryTool,
 }: {
   tool: NormalizedToolStep
-  variant?: 'inline' | 'card'
+  variant?: 'inline' | 'card' | 'beui_activity' | 'beui_tool_result'
+  diffStyle?: string
+  chromeClass?: string
+  fileDiffChromeClass?: string
   specialized?: boolean
   showCommitCards?: boolean
   showSubagents?: boolean
@@ -398,6 +449,53 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   const state = mapToolDisplayState(tool, approval)
   const args = asObj(tool.raw_args ?? tool.args_preview)
   const lower = tool.name.toLowerCase()
+  const chatcnVariant: 'inline' | 'card' = variant === 'card' ? 'card' : 'inline'
+
+  if (diffStyle === 'beui_file_diff' && tool.diff) {
+    const filePath =
+      pickStr(args, ['path', 'file_path', 'file', 'target']) ||
+      extractChatCnToolDetail(tool) ||
+      tool.name
+    const lines = parseUnifiedDiffToBeuiLines(tool.diff)
+    if (lines.length > 0) {
+      return (
+        <BeuiFileDiff
+          file={filePath}
+          lines={lines}
+          status={tool.status === 'running' ? 'streaming' : 'complete'}
+          className={fileDiffChromeClass || chromeClass}
+        />
+      )
+    }
+  }
+
+  if (variant === 'beui_tool_result' && !approval) {
+    const detail = extractChatCnToolDetail(tool)
+    const status: 'running' | 'success' | 'error' =
+      tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'success'
+    const body =
+      tool.diff || tool.content || (tool.args_preview ? `Args: ${tool.args_preview}` : 'Completed')
+    const kind: 'terminal' | 'request' | 'custom' =
+      lower.includes('shell') || lower.includes('bash') || lower.includes('command')
+        ? 'terminal'
+        : lower.includes('web') || lower.includes('fetch') || lower.includes('search')
+          ? 'request'
+          : 'custom'
+    return (
+      <BeuiToolResult
+        tool={tool.name}
+        title={detail ? `${humanChatCnToolTitle(tool.name)} · ${detail}` : humanChatCnToolTitle(tool.name)}
+        kind={kind}
+        status={status}
+        meta={tool.duration_ms != null ? `${Math.max(0.1, Number((tool.duration_ms / 1000).toFixed(1)))}s` : undefined}
+        className={chromeClass}
+      >
+        <BeuiToolResultOutput language={tool.diff ? 'diff' : 'bash'}>
+          {body.slice(0, 4000)}
+        </BeuiToolResultOutput>
+      </BeuiToolResult>
+    )
+  }
 
   const base: Omit<ToolCallProps, 'children'> = {
     name: tool.name,
@@ -405,7 +503,8 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
     detail: extractChatCnToolDetail(tool),
     icon: TOOL_ICON_TABLE[lower] ?? (isMcpToolName(tool.name) ? <PlugIcon className="size-3.5" /> : <ToolIcon className="size-3.5" />),
     state,
-    variant,
+    variant: chatcnVariant,
+    className: chromeClass,
     durationMs: tool.duration_ms,
     errorText: tool.status === 'error' ? tool.content || 'Tool execution failed' : undefined,
     approval: approval ? { id: approval.id, reason: `Permission required for ${tool.name}.` } : undefined,

@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.144] - 2026-12-08
+
+Deduplicated the assistant turn metadata footer into a single unified bottom telemetry bar, added full User & Agent avatar selection and per-avatar customization in Appearance Studio, fixed Temporary Chat mode restoring your previous active session when toggled off, and integrated all 28 official `@beui/*` components as selectable Chat Page & Foundation options with independent per-component Border, Corner Radius, and Background customization.
+
+### Fixed
+- **Deduplicated Assistant Turn Footer (`webui/src/components/chat/ChatStream.tsx`):**
+  - Removed the redundant upper `<MessageMeta>` line above assistant actions and folded short model name, duration (`37.5 s`), and relative timestamp (`1m ago` with exact date tooltip) into the single unified bottom `AssistantMessageFooter` alongside token/cache/cost telemetry (`187k tok · 130k cached · $0.0120`) with zero duplicate rows.
+- **Temporary Chat Session Restore (`webui/src/App.tsx`):**
+  - Preserved the active non-ephemeral session ID in `prevSessionBeforeTempRef` when entering Temporary / Incognito Chat mode and automatically restored + reloaded that session when toggling Temporary Chat OFF (clearing cleanly whenever the user manually switches chats, starts a new chat, or promotes the temporary session).
+
+### Added
+- **User & Agent Avatar Selection & Customization (`webui/src/components/chat/ChatStream.tsx`, `webui/src/components/beui/ZenkoAvatars.tsx`, `crates/zenko-core/src/studio_schema/{mod,tree}.rs`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Replaced hardcoded gutter avatars with `ZenkoChatGutterAvatar` backed by Zenko's 10 handcrafted Fox emblems (plus `chatcn_motif` and `hidden`), 10 human/profile/monogram User avatars, 6 container frame styles, and independent per-avatar Border, Corner Radius, and Background overrides.
+  - Added a dedicated **Avatars (User & Agent)** (`chatcn_avatars`) component page with live interactive preview under **Chat Page -> Messages & Conversation**.
+- **All 28 `@beui/*` Components as Selectable Options + Per-Component Border, Radius & Background (`webui/src/components/beui-kit/`, `crates/zenko-core/src/{ui.rs,studio_schema/mod.rs,studio_schema/tree.rs}`, `webui/src/lib/{chrome,types}.ts`, `webui/src/components/chat/{ChatStream,ChatCnToolRenderer,PromptComposer}.tsx`, `webui/src/components/ui/chatcn/markdown.tsx`, `webui/src/components/views/{ChatCnStudioPreviews,ChatCnRichPreviews,BeuiFoundationPreviews,StudioPreviews}.tsx`):**
+  - Installed and theme-adapted all 28 official `@beui/*` registry components (`agent-activity`, `reasoning-text`, `thinking-shimmer`, `agent-progress`, `approval-card`, `citations`, `code-block`, `context-meter`, `file-diff`, `message`, `message-bubble`, `message-scroller`, `prompt-input`, `streaming-response`, `todo-list`, `tool-approval`, `tool-result`, `alert`, `animated-badge`, `animated-toast-stack`, `checkbox`, `loader`, `popover`, `popover-morph`, `smooth-scroll`, `scroll-reveal`, `tabs`, `expandable-tabs`) strictly onto Zenko's global 60/30/10 CSS tokens, global themed icon proxy, and zero-WASM Prism syntax highlighting.
+  - Extended `SurfaceChromeOverride` (`border`, `radius`, `bg`) and `resolveComponentChrome()` so every component exposes independent **Border Override**, **Corner Radius Override**, and **Background Override** controls reflected live across both the workspace and Appearance Studio previews.
+  - Added dedicated **Tool Approval & Approval Card** (`chatcn_approval`), **Animated Badges** (`animated_badges`), **Checkboxes** (`checkbox_style`), and **Loaders** (`loaders_style`) Studio component pages.
+
 ## [0.1.143] - 2026-12-08
 
 Restored Zenko's classic Chat Page column width, prompt box height & width, and bottom message action bar; fixed Prompt Input toolbar overflow and Reasoning Effort live previews; promoted Left Menubar and Right Dock back to top-level Appearance Studio categories; moved Global Typography and Global Icon Family into Global Theme; and removed global card/border/radius/canvas clutter from Foundation & Primitives in favor of per-component customization.

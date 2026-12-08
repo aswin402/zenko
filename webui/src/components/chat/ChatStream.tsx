@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { formatTokenCount } from '@/lib/api'
 import { extractCitationsFromTurn } from '@/lib/citations'
+import { formatTurnTimestamp, resolveComponentChrome } from '@/lib/chrome'
 import { extractMemoryAndSkillChips, formatDayBucket } from '@/lib/elements'
 import type {
   ApprovalRecord,
@@ -34,6 +35,20 @@ import {
   AssistantMessageFooter,
   type NormalizedToolStep,
 } from '@/components/chat/ChatElements'
+import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
+import { AgentActivity as BeuiAgentActivity } from '@/components/beui-kit/components/agents/agent-activity'
+import { ReasoningText as BeuiReasoningText } from '@/components/beui-kit/components/agents/loading-states/reasoning-text'
+import { ThinkingShimmer as BeuiThinkingShimmer } from '@/components/beui-kit/components/agents/loading-states/thinking-shimmer'
+import { AgentProgress as BeuiAgentProgress } from '@/components/beui-kit/components/agents/loading-states/agent-progress'
+import { ApprovalCard as BeuiApprovalCard } from '@/components/beui-kit/components/agents/approval-card'
+import { ToolApproval as BeuiToolApproval, ToolApprovalCode as BeuiToolApprovalCode } from '@/components/beui-kit/components/agents/tool-approval'
+import { Citations as BeuiCitations } from '@/components/beui-kit/components/agents/citations'
+import { Message as BeuiMessage, MessageContent as BeuiMessageContent } from '@/components/beui-kit/components/agents/message'
+import { MessageBubble as BeuiMessageBubble, MessageBubbleContent as BeuiMessageBubbleContent } from '@/components/beui-kit/components/agents/message-bubble'
+import { MessageScroller as BeuiMessageScroller } from '@/components/beui-kit/components/agents/message-scroller'
+import { StreamingResponse as BeuiStreamingResponse } from '@/components/beui-kit/components/agents/streaming-response'
+import { TodoList as BeuiTodoList } from '@/components/beui-kit/components/agents/todo-list'
+import { Loader as BeuiLoader, type LoaderVariant as BeuiLoaderVariant } from '@/components/beui-kit/components/motion/loader'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { CheckpointMenuButton } from '@/components/chat/Phase6Bar'
@@ -515,18 +530,31 @@ const CalmStatusRow = memo(function CalmStatusRow({
   startedAt,
   durationMs,
   variant = 'plain',
+  chromeClass,
 }: {
   isRunning: boolean
   phase: CalmPhase
   startedAt?: number
   durationMs?: number
-  variant?: 'plain' | 'badge'
+  variant?: 'plain' | 'badge' | 'beui_progress'
+  chromeClass?: string
 }) {
   const { ms } = useChatcnElapsed({ running: isRunning, startedAt, durationMs })
   const meta = CALM_PHASE_META[phase]
   const Icon = meta.icon
   const secondsLabel =
     ms !== undefined && ms >= 1000 ? formatChatcnDuration(ms, { precise: false }).replace(/\u00a0/g, '') : undefined
+
+  if (variant === 'beui_progress') {
+    if (!isRunning) return null
+    return (
+      <BeuiAgentProgress
+        label={meta.label}
+        elapsedSeconds={ms !== undefined ? Math.floor(ms / 1000) : 0}
+        className={chromeClass}
+      />
+    )
+  }
 
   if (variant === 'badge') {
     return (
@@ -536,6 +564,7 @@ const CalmStatusRow = memo(function CalmStatusRow({
         startedAt={startedAt}
         durationMs={durationMs}
         variant="badge"
+        className={chromeClass}
       />
     )
   }
@@ -546,7 +575,7 @@ const CalmStatusRow = memo(function CalmStatusRow({
     <div
       role="status"
       data-slot="chatcn-calm-status"
-      className="chatcn-text-14 flex h-6 items-center gap-2 select-none"
+      className={cn('chatcn-text-14 flex h-6 items-center gap-2 select-none', chromeClass)}
     >
       <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
       <ShimmerText active={isRunning}>{meta.label}</ShimmerText>
@@ -556,6 +585,69 @@ const CalmStatusRow = memo(function CalmStatusRow({
     </div>
   )
 })
+
+function shortModelDisplay(model?: string): string {
+  if (!model) return ''
+  const slashIdx = model.lastIndexOf('/')
+  return slashIdx >= 0 ? model.slice(slashIdx + 1) : model
+}
+
+/**
+ * Unified customizable gutter avatar for User & Agent messages.
+ * Inherits active global 60/30/10 theme, global Icon Family, User/Agent avatar choice,
+ * frame style, and per-component border/radius/background overrides.
+ */
+export function ZenkoChatGutterAvatar({
+  role,
+  ui,
+  status = 'idle',
+}: {
+  role: 'user' | 'assistant'
+  ui: UiCustomization
+  status?: 'idle' | 'running' | 'waiting_approval' | 'error'
+}) {
+  const chatSlot = ui.components.chat_page
+  if (role === 'user') {
+    const variant = chatSlot.user_avatar || 'icon_user'
+    if (variant === 'hidden') return null
+    const chrome = resolveComponentChrome(chatSlot, 'user_avatar')
+    return (
+      <MessageAvatar
+        name="You"
+        className="!bg-transparent !shadow-none !overflow-visible !size-7 !rounded-none"
+      >
+        <UserAvatar
+          variant={variant}
+          frame={chatSlot.user_avatar_frame || 'circle'}
+          color={chatSlot.user_avatar_color}
+          icons={ui.icons}
+          size={26}
+          className={chrome}
+        />
+      </MessageAvatar>
+    )
+  }
+
+  const orbVariant = ui.motion.orb_style || 'liquid_halo'
+  if (orbVariant === 'hidden') return null
+  const chrome = resolveComponentChrome(chatSlot, 'agent_avatar')
+  return (
+    <MessageAvatar
+      name="Zenko"
+      className="!bg-transparent !shadow-none !overflow-visible !size-7 !rounded-none"
+    >
+      <AgentAvatar
+        variant={orbVariant}
+        frame={chatSlot.agent_avatar_frame || 'squircle'}
+        color={chatSlot.agent_avatar_color}
+        icons={ui.icons}
+        size={26}
+        status={status}
+        className={chrome}
+      />
+    </MessageAvatar>
+  )
+}
 
 /* ============================================================================
  * 3-Mode ChatCN Agent Flow Component (reused live + in Appearance Studio)
@@ -592,10 +684,23 @@ export const ChatCnAgentFlow = memo(function ChatCnAgentFlow({
   onResolveApproval,
   onRetryTool,
 }: ChatCnAgentFlowProps) {
-  const reasoningVariant = (chatSlot.chatcn_reasoning_variant || 'minimal') as ReasoningVariant
-  const toolVariant = (chatSlot.chatcn_tool_variant || 'inline') as 'inline' | 'card'
-  const thinkingVariant = (chatSlot.chatcn_thinking_variant || 'label') as ThinkingIndicatorVariant
-  const runStatusVariant = (chatSlot.chatcn_run_status_variant || 'plain') as 'plain' | 'badge'
+  const rawReasoningVariant = chatSlot.chatcn_reasoning_variant || 'minimal'
+  const reasoningVariant: ReasoningVariant =
+    rawReasoningVariant === 'inline' || rawReasoningVariant === 'card'
+      ? rawReasoningVariant
+      : 'minimal'
+  const isBeuiReasoning = rawReasoningVariant === 'beui_reasoning'
+  const rawToolVariant = chatSlot.chatcn_tool_variant || 'inline'
+  const toolVariant = rawToolVariant as 'inline' | 'card' | 'beui_activity' | 'beui_tool_result'
+  const rawThinkingVariant = chatSlot.chatcn_thinking_variant || 'label'
+  const thinkingVariant: ThinkingIndicatorVariant =
+    rawThinkingVariant === 'timer' || rawThinkingVariant === 'motif'
+      ? rawThinkingVariant
+      : 'label'
+  const runStatusVariant = (chatSlot.chatcn_run_status_variant || 'plain') as
+    | 'plain'
+    | 'badge'
+    | 'beui_progress'
   const markdownDensity = (chatSlot.chatcn_markdown_density || 'default') as 'default' | 'comfortable'
   const cadence = chatSlot.chatcn_streaming_cadence !== false
   const caret = chatSlot.chatcn_streaming_caret !== false
@@ -604,12 +709,27 @@ export const ChatCnAgentFlow = memo(function ChatCnAgentFlow({
   const traceDensity = (chatSlot.chatcn_trace_density || 'default') as 'default' | 'compact'
   const showCommitCards = chatSlot.chatcn_show_commit_cards !== false
   const showSubagents = chatSlot.chatcn_show_subagents !== false
+  const loaderVariant = (chatSlot.loader_variant || 'dot-matrix') as BeuiLoaderVariant
+  const approvalStyle = chatSlot.approval_style || 'chatcn_approval'
+  const streamingStyle = chatSlot.streaming_style || 'chatcn_streaming_text'
+
+  const reasoningChrome = resolveComponentChrome(chatSlot, 'reasoning', { padIfStyled: 'px-3 py-2' })
+  const thinkingChrome = resolveComponentChrome(chatSlot, 'thinking_indicator', { padIfStyled: 'px-2.5 py-1' })
+  const runStatusChrome = resolveComponentChrome(chatSlot, 'run_status', { padIfStyled: 'px-2.5 py-1' })
+  const toolChrome = resolveComponentChrome(chatSlot, 'tool_call')
+  const fileDiffChrome = resolveComponentChrome(chatSlot, 'file_diff')
+  const approvalChrome = resolveComponentChrome(chatSlot, 'approval')
+  const codeBlockChrome = resolveComponentChrome(chatSlot, 'code_block')
+  const streamingChrome = resolveComponentChrome(chatSlot, 'streaming', { padIfStyled: 'px-3 py-2' })
+
   const codeBlockOpts = useMemo(
     () => ({
       showLineNumbers: Boolean(chatSlot.chatcn_code_line_numbers),
       defaultWrap: Boolean(chatSlot.chatcn_code_wrap),
+      style: chatSlot.code_block_style,
+      chromeClass: codeBlockChrome,
     }),
-    [chatSlot.chatcn_code_line_numbers, chatSlot.chatcn_code_wrap],
+    [chatSlot.chatcn_code_line_numbers, chatSlot.chatcn_code_wrap, chatSlot.code_block_style, codeBlockChrome],
   )
   const richBlockOpts = useMemo(
     () => ({
@@ -643,36 +763,156 @@ export const ChatCnAgentFlow = memo(function ChatCnAgentFlow({
     return match
   }
 
+  const renderThinkingIndicatorNode = (label: string) => {
+    if (rawThinkingVariant === 'beui_shimmer') {
+      return (
+        <div className={cn('inline-flex items-center', thinkingChrome)}>
+          <BeuiThinkingShimmer>{label}</BeuiThinkingShimmer>
+        </div>
+      )
+    }
+    if (rawThinkingVariant === 'beui_loader') {
+      return (
+        <div className={cn('inline-flex items-center gap-2 text-xs text-[var(--muted)]', thinkingChrome)}>
+          <BeuiLoader variant={loaderVariant} size={16} />
+          <BeuiThinkingShimmer>{label}</BeuiThinkingShimmer>
+        </div>
+      )
+    }
+    return (
+      <ThinkingIndicator
+        active={true}
+        variant={thinkingVariant}
+        label={label}
+        startedAt={startedAt}
+        delay={0}
+        className={thinkingChrome}
+      />
+    )
+  }
+
+  const renderReasoningBlock = (opts: {
+    key?: string
+    text: string
+    streaming: boolean
+    durationMs?: number
+    variant: ReasoningVariant
+    defaultOpen: boolean
+  }) => {
+    if (isBeuiReasoning) {
+      if (opts.streaming) {
+        return (
+          <div key={opts.key} className={cn('flex flex-col gap-1.5', reasoningChrome)}>
+            <BeuiReasoningText
+              phrases={['Analyzing context…', 'Tracing dependencies…', 'Synthesizing plan…']}
+            />
+            {opts.text.trim() ? (
+              <p className="text-xs leading-relaxed text-[var(--muted)] whitespace-pre-wrap">
+                {opts.text}
+              </p>
+            ) : null}
+          </div>
+        )
+      }
+      return (
+        <Reasoning
+          key={opts.key}
+          text={opts.text}
+          state="done"
+          durationMs={opts.durationMs}
+          variant="inline"
+          defaultOpen={opts.defaultOpen}
+          className={reasoningChrome}
+        />
+      )
+    }
+    return (
+      <Reasoning
+        key={opts.key}
+        text={opts.text}
+        state={opts.streaming ? 'streaming' : 'done'}
+        startedAt={opts.streaming ? startedAt : undefined}
+        durationMs={opts.durationMs}
+        variant={opts.variant}
+        defaultOpen={opts.defaultOpen}
+        className={reasoningChrome}
+      />
+    )
+  }
+
   const renderUnmatchedApprovals = () => {
     const remaining = pendingApprovals.filter((a) => !matchedApprovalIds.has(a.id))
     if (remaining.length === 0) return null
     return (
-      <div className="flex flex-col gap-1.5">
-        {remaining.map((app) => (
-          <ToolCall
-            key={app.id}
-            name={app.tool_name}
-            title={humanToolTitle(app.tool_name)}
-            detail={extractToolDetail(app.tool_name, app.args_preview)}
-            state="approval-requested"
-            variant={toolVariant}
-            input={tryParseJson(app.args_preview)}
-            approval={{ id: app.id, reason: `Permission required for ${app.tool_name}.` }}
-            onApprove={
-              onResolveApproval
-                ? (id, scope) =>
-                    onResolveApproval(id, scope === 'always' ? 'always_allow' : 'approve')
-                : undefined
-            }
-            onDeny={onResolveApproval ? (id) => onResolveApproval(id, 'deny') : undefined}
-          />
-        ))}
+      <div className="flex flex-col gap-2">
+        {remaining.map((app) => {
+          if (approvalStyle === 'beui_approval_card') {
+            return (
+              <BeuiApprovalCard
+                key={app.id}
+                title={`Approve ${humanToolTitle(app.tool_name)}?`}
+                description={extractToolDetail(app.tool_name, app.args_preview) || `Permission required for ${app.tool_name}.`}
+                status="pending"
+                onApprove={onResolveApproval ? () => onResolveApproval(app.id, 'approve') : undefined}
+                onReject={onResolveApproval ? () => onResolveApproval(app.id, 'deny') : undefined}
+                className={approvalChrome}
+              />
+            )
+          }
+          if (approvalStyle === 'beui_tool_approval') {
+            return (
+              <BeuiToolApproval
+                key={app.id}
+                tool={app.tool_name}
+                title={`Allow ${humanToolTitle(app.tool_name)}?`}
+                description={extractToolDetail(app.tool_name, app.args_preview) || `Permission required for ${app.tool_name}.`}
+                status="pending"
+                parameters={
+                  app.args_preview
+                    ? [
+                        {
+                          id: 'args',
+                          label: 'Arguments',
+                          value: <BeuiToolApprovalCode code={app.args_preview} language="json" />,
+                        },
+                      ]
+                    : undefined
+                }
+                onApprove={onResolveApproval ? () => onResolveApproval(app.id, 'approve') : undefined}
+                onAlwaysAllow={onResolveApproval ? () => onResolveApproval(app.id, 'always_allow') : undefined}
+                onDeny={onResolveApproval ? () => onResolveApproval(app.id, 'deny') : undefined}
+                className={approvalChrome}
+              />
+            )
+          }
+          return (
+            <ToolCall
+              key={app.id}
+              name={app.tool_name}
+              title={humanToolTitle(app.tool_name)}
+              detail={extractToolDetail(app.tool_name, app.args_preview)}
+              state="approval-requested"
+              variant={toolVariant === 'card' ? 'card' : 'inline'}
+              input={tryParseJson(app.args_preview)}
+              approval={{ id: app.id, reason: `Permission required for ${app.tool_name}.` }}
+              className={approvalChrome}
+              onApprove={
+                onResolveApproval
+                  ? (id, scope) =>
+                      onResolveApproval(id, scope === 'always' ? 'always_allow' : 'approve')
+                  : undefined
+              }
+              onDeny={onResolveApproval ? (id) => onResolveApproval(id, 'deny') : undefined}
+            />
+          )
+        })}
       </div>
     )
   }
 
-  const renderMarkdown = (text: string, streaming: boolean) =>
-    text.trim().length > 0 ? (
+  const renderMarkdown = (text: string, streaming: boolean) => {
+    if (text.trim().length === 0) return null
+    const md = (
       <Markdown
         streaming={streaming}
         cadence={streaming && cadence}
@@ -683,14 +923,60 @@ export const ChatCnAgentFlow = memo(function ChatCnAgentFlow({
       >
         {text}
       </Markdown>
-    ) : null
+    )
+    if (streamingStyle === 'beui_streaming') {
+      return (
+        <BeuiStreamingResponse
+          status={streaming ? 'streaming' : 'complete'}
+          copyText={text}
+          className={streamingChrome}
+        >
+          {md}
+        </BeuiStreamingResponse>
+      )
+    }
+    return streamingChrome ? <div className={streamingChrome}>{md}</div> : md
+  }
 
   const renderToolList = (tools: readonly NormalizedToolStep[], keyPrefix: string) => {
+    if (toolVariant === 'beui_activity' && tools.length > 0 && pendingApprovals.length === 0) {
+      const anyRunning = tools.some((t) => t.status === 'running')
+      const totalSec = Math.max(
+        1,
+        Math.round(tools.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0) / 1000),
+      )
+      return (
+        <BeuiAgentActivity
+          key={`${keyPrefix}-beui-activity`}
+          status={anyRunning ? 'working' : 'complete'}
+          duration={totalSec}
+          className={toolChrome}
+          items={tools.map((t) => {
+            const low = t.name.toLowerCase()
+            const action = low.includes('read')
+              ? 'read'
+              : low.includes('edit') || low.includes('write')
+                ? 'edit'
+                : 'run'
+            return {
+              id: t.id,
+              type: 'tool' as const,
+              action,
+              target: extractToolDetail(t.name, t.args_preview, t.raw_args) || humanToolTitle(t.name),
+            }
+          })}
+        />
+      )
+    }
+
     const renderOne = (tool: NormalizedToolStep) => (
       <ChatCnToolRenderer
         key={tool.id}
         tool={tool}
         variant={toolVariant}
+        diffStyle={chatSlot.diff_style}
+        chromeClass={toolChrome}
+        fileDiffChromeClass={fileDiffChrome}
         specialized={specializedTools}
         showCommitCards={showCommitCards}
         showSubagents={showSubagents}
@@ -748,16 +1034,14 @@ export const ChatCnAgentFlow = memo(function ChatCnAgentFlow({
         <div data-slot="chatcn-flow-interleaved" className="flex w-full min-w-0 flex-col gap-2">
           {timeline.map((entry) => {
             if (entry.kind === 'thinking') {
-              return (
-                <Reasoning
-                  key={entry.id}
-                  text={entry.text}
-                  state={entry.active ? 'streaming' : 'done'}
-                  durationMs={entry.durationMs}
-                  variant={reasoningVariant}
-                  defaultOpen={false}
-                />
-              )
+              return renderReasoningBlock({
+                key: entry.id,
+                text: entry.text,
+                streaming: Boolean(entry.active),
+                durationMs: entry.durationMs,
+                variant: reasoningVariant,
+                defaultOpen: false,
+              })
             }
             if (entry.kind === 'note') {
               return (
@@ -770,15 +1054,7 @@ export const ChatCnAgentFlow = memo(function ChatCnAgentFlow({
           })}
           {renderUnmatchedApprovals()}
           {renderMarkdown(finalText, isLive && isRunning)}
-          {showTrailingThinking ? (
-            <ThinkingIndicator
-              active={true}
-              variant={thinkingVariant}
-              label="Thinking"
-              startedAt={startedAt}
-              delay={0}
-            />
-          ) : null}
+          {showTrailingThinking ? renderThinkingIndicatorNode('Thinking') : null}
         </div>
       )
     },
@@ -793,6 +1069,7 @@ export const ChatCnAgentFlow = memo(function ChatCnAgentFlow({
             startedAt={startedAt}
             durationMs={thoughtDurationMs}
             variant={runStatusVariant}
+            chromeClass={runStatusChrome}
           />
         ) : null}
         {renderUnmatchedApprovals()}
@@ -808,31 +1085,24 @@ export const ChatCnAgentFlow = memo(function ChatCnAgentFlow({
         reasoningVariant === 'minimal' ? 'inline' : reasoningVariant
       return (
         <div data-slot="chatcn-flow-vertical" className="flex w-full min-w-0 flex-col gap-3">
-          {isLive && isRunning ? (
-            <ThinkingIndicator
-              active={true}
-              variant={thinkingVariant}
-              label={
+          {isLive && isRunning
+            ? renderThinkingIndicatorNode(
                 runningTool
                   ? humanToolTitle(runningTool.name)
                   : finalText.trim().length > 0
                     ? 'Writing'
-                    : 'Thinking'
-              }
-              startedAt={startedAt}
-              delay={0}
-            />
-          ) : null}
-          {aggregatedThinking.trim().length > 0 ? (
-            <Reasoning
-              text={aggregatedThinking}
-              state={thinkingActive ? 'streaming' : 'done'}
-              startedAt={startedAt}
-              durationMs={thoughtDurationMs}
-              variant={verticalReasoningVariant}
-              defaultOpen={isLive}
-            />
-          ) : null}
+                    : 'Thinking',
+              )
+            : null}
+          {aggregatedThinking.trim().length > 0
+            ? renderReasoningBlock({
+                text: aggregatedThinking,
+                streaming: thinkingActive,
+                durationMs: thoughtDurationMs,
+                variant: verticalReasoningVariant,
+                defaultOpen: isLive,
+              })
+            : null}
           {aggregatedTools.length > 0 ? renderToolList(aggregatedTools, 'vertical-tools') : null}
           {renderUnmatchedApprovals()}
           {renderMarkdown(finalText, isLive && isRunning)}
@@ -983,7 +1253,10 @@ export function ChatStream({
     | 'interleaved'
     | 'calm_status'
     | 'vertical_stream'
-  const messageLayout = (chatSlot.chatcn_message_layout || 'auto') as MessageLayout
+  const rawMessageLayout = chatSlot.chatcn_message_layout || 'auto'
+  const isBeuiMessageLayout = rawMessageLayout === 'beui_message' || rawMessageLayout === 'beui_bubble'
+  const messageLayout: MessageLayout =
+    rawMessageLayout === 'flat' || rawMessageLayout === 'compact' ? rawMessageLayout : 'auto'
   const showAvatars = Boolean(chatSlot.chatcn_show_avatars)
   const showMeta = Boolean(chatSlot.chatcn_show_meta)
   const showMessageActions = chatSlot.chatcn_show_message_actions !== false
@@ -1002,6 +1275,13 @@ export function ChatStream({
   const showAgentNotifications = chatSlot.chatcn_show_agent_notifications !== false
   const showPlan = chatSlot.chatcn_show_plan !== false
   const showTodoList = chatSlot.chatcn_show_todo_list !== false
+  const useBeuiScroller = chatSlot.scroller_style === 'beui_scroller'
+  const useBeuiCitations = chatSlot.citations_style === 'beui_kit_citations'
+  const useBeuiTodo = chatSlot.task_list_style === 'beui_todo'
+  const messageChrome = resolveComponentChrome(chatSlot, 'message')
+  const sourcesChrome = resolveComponentChrome(chatSlot, 'sources')
+  const todoChrome = resolveComponentChrome(chatSlot, 'todo_list')
+  const scrollerChrome = resolveComponentChrome(chatSlot, 'scroller')
   const rateLimitVariant = (chatSlot.chatcn_rate_limit_variant || 'inline') as 'inline' | 'docked'
   const emptyAlign = (chatSlot.chatcn_empty_state_align || 'center') as 'center' | 'top'
   const suggestionsVariant = (chatSlot.chatcn_suggestions_variant || 'chips') as
@@ -1118,16 +1398,8 @@ export function ChatStream({
 
   let lastDayKey = ''
 
-  return (
-    <Conversation
-      {...chromeAttrs}
-      data-chat-bg={chatBgKey}
-      className="zenko-chat-bg min-h-0 flex-1"
-    >
-      <ConversationContent
-        viewportClassName="px-5 pb-6 pt-6 sm:px-14 md:px-16"
-        className={columnWidthClass}
-      >
+  const transcriptBody = (
+    <>
         {blocks.map((block, blockIdx) => {
           const isLatestBlock = blockIdx === blocks.length - 1 && !hasLiveTurn
 
@@ -1168,7 +1440,7 @@ export function ChatStream({
                   <ConversationDivider>{dayLabel}</ConversationDivider>
                 ) : null}
                 <Message from="user" layout={messageLayout} latest={isLatestBlock}>
-                  {showAvatars ? <MessageAvatar name="You" /> : null}
+                  {showAvatars ? <ZenkoChatGutterAvatar role="user" ui={ui} /> : null}
                   {isEditing ? (
                     <MessageEdit
                       defaultValue={text}
@@ -1181,8 +1453,20 @@ export function ChatStream({
                       onCancel={() => setEditingEventId(null)}
                       className="w-full max-w-[85%]"
                     />
+                  ) : isBeuiMessageLayout ? (
+                    <BeuiMessage from="user" className="w-full">
+                      <BeuiMessageContent>
+                        <BeuiMessageBubble
+                          variant={rawMessageLayout === 'beui_bubble' ? 'tint' : 'soft'}
+                          align="end"
+                          className={messageChrome}
+                        >
+                          <BeuiMessageBubbleContent>{text}</BeuiMessageBubbleContent>
+                        </BeuiMessageBubble>
+                      </BeuiMessageContent>
+                    </BeuiMessage>
                   ) : (
-                    <MessageContent>{text}</MessageContent>
+                    <MessageContent className={messageChrome}>{text}</MessageContent>
                   )}
                   {showMeta ? <MessageMeta time={ev.created_at} /> : null}
                   {!isEditing && showMessageActions ? (
@@ -1243,21 +1527,99 @@ export function ChatStream({
           const turnSources = showSources ? extractSourcesFromTurn(grp.tools, answerText) : []
           const citations = showSources ? extractCitationsFromTurn(answerText, grp.tools) : []
           const tokenFormat = chatSlot.token_format || 'compact_whole'
+          const shortModel = shortModelDisplay(grp.model)
+          const formattedDuration =
+            grp.durationMs > 0
+              ? grp.durationMs < 1000
+                ? `${Math.round(grp.durationMs)} ms`
+                : `${(grp.durationMs / 1000).toFixed(1)} s`
+              : ''
+          const relativeStamp = grp.timestamp
+            ? formatTurnTimestamp(grp.timestamp, 'relative')
+            : ''
+          const exactTimestamp = grp.timestamp
+            ? new Date(grp.timestamp).toLocaleString(undefined, {
+                dateStyle: 'medium',
+                timeStyle: 'short',
+              })
+            : ''
           const exactTokenTitle =
             grp.tokens > 0
               ? `${formatTokenCount(grp.tokens, 'grouped')} tokens${
                   grp.cache_read > 0 ? ` · ${formatTokenCount(grp.cache_read, 'grouped')} cached` : ''
                 }${grp.cost_usd > 0 ? ` · $${grp.cost_usd.toFixed(4)}` : ''}`
               : undefined
-          const tokenMetaNode =
-            ui.widgets.show_cost_badges && grp.tokens > 0 ? (
-              <ZenkoTooltip label={exactTokenTitle || ''} side="top">
-                <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+
+          // Single unified bottom metadata row (zero duplication between upper MessageMeta & footer)
+          const showCostBadges = ui.widgets?.show_cost_badges !== false
+          const showTurnTimestamps = ui.widgets?.show_timestamps !== false
+          const metaParts: ReactNode[] = []
+          if (shortModel && (showMeta || showCostBadges)) {
+            metaParts.push(
+              <span key="model" className="text-[var(--muted)]/85">
+                {shortModel}
+              </span>,
+            )
+          }
+          if (showCostBadges && grp.tokens > 0) {
+            metaParts.push(
+              <ZenkoTooltip key="tokens" label={exactTokenTitle || ''} side="top">
+                <span className="tabular-nums">
                   {formatTokenCount(grp.tokens, tokenFormat)} tok
                   {grp.cache_read > 0 ? ` · ${formatTokenCount(grp.cache_read, tokenFormat)} cached` : ''}
                   {grp.cost_usd > 0 ? ` · $${grp.cost_usd.toFixed(4)}` : ''}
                 </span>
-              </ZenkoTooltip>
+              </ZenkoTooltip>,
+            )
+          } else if (showMeta && grp.cost_usd > 0) {
+            metaParts.push(
+              <span key="cost" className="tabular-nums">
+                ${grp.cost_usd.toFixed(4)}
+              </span>,
+            )
+          }
+          if (formattedDuration && (showMeta || showCostBadges)) {
+            metaParts.push(
+              <span key="duration" className="tabular-nums">
+                {formattedDuration}
+              </span>,
+            )
+          }
+          if (relativeStamp && (showMeta || showTurnTimestamps)) {
+            metaParts.push(
+              <ZenkoTooltip key="time" label={exactTimestamp} side="top">
+                <time dateTime={grp.timestamp} className="tabular-nums">
+                  {relativeStamp}
+                </time>
+              </ZenkoTooltip>,
+            )
+          }
+
+          const tokenMetaNode =
+            metaParts.length > 0 || (showCostDisplay && (grp.cost_usd > 0 || grp.tokens > 0)) ? (
+              <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+                {metaParts.map((part, idx) => (
+                  <span key={idx} className="inline-flex items-center gap-1.5">
+                    {idx > 0 ? <span aria-hidden="true" className="opacity-50">·</span> : null}
+                    {part}
+                  </span>
+                ))}
+                {showCostDisplay && (grp.cost_usd > 0 || grp.tokens > 0) ? (
+                  <CostDisplay
+                    cost={grp.cost_usd}
+                    variant={costVariant}
+                    model={grp.model}
+                    breakdown={[
+                      ...(grp.cache_read > 0
+                        ? [{ key: 'cache', label: 'Cache read', tokens: grp.cache_read, cost: 0 }]
+                        : []),
+                      ...(grp.tokens > 0
+                        ? [{ key: 'total', label: 'Total tokens', tokens: grp.tokens, cost: grp.cost_usd }]
+                        : []),
+                    ]}
+                  />
+                ) : null}
+              </span>
             ) : undefined
           const handleRegenerateTurn =
             prevUser && onRegenerate
@@ -1284,8 +1646,8 @@ export function ChatStream({
               layout={messageLayout}
               latest={isLatestBlock}
             >
-              {showAvatars ? <MessageAvatar name="Zenko" variant="motif" /> : null}
-              <MessageContent>
+              {showAvatars ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
+              <MessageContent className={isBeuiMessageLayout ? undefined : messageChrome}>
                 <ChatCnAgentFlow
                   mode={chatcnMode}
                   timeline={grp.timeline}
@@ -1320,7 +1682,19 @@ export function ChatStream({
                 ) : null}
                 {turnSources.length > 0 ? (
                   <div className="mt-3">
-                    <Sources sources={turnSources} />
+                    {useBeuiCitations ? (
+                      <BeuiCitations
+                        citations={turnSources.map((s, idx) => ({
+                          id: s.id || `${grp.key}-src-${idx}`,
+                          title: s.title || s.domain || s.url,
+                          url: s.url,
+                          domain: s.domain,
+                        }))}
+                        className={sourcesChrome}
+                      />
+                    ) : (
+                      <Sources sources={turnSources} className={sourcesChrome} />
+                    )}
                   </div>
                 ) : null}
                 {grp.decisions.length > 0 ? (
@@ -1351,34 +1725,6 @@ export function ChatStream({
                   </div>
                 ) : null}
               </MessageContent>
-              {showMeta || (showCostDisplay && (grp.cost_usd > 0 || grp.tokens > 0)) ? (
-                <div className="mt-1 flex flex-wrap items-center gap-2">
-                  {showMeta ? (
-                    <MessageMeta
-                      time={grp.timestamp}
-                      model={grp.model}
-                      tokens={grp.tokens > 0 ? grp.tokens : undefined}
-                      durationMs={grp.durationMs > 0 ? grp.durationMs : undefined}
-                      cost={grp.cost_usd > 0 ? grp.cost_usd : undefined}
-                    />
-                  ) : null}
-                  {showCostDisplay && (grp.cost_usd > 0 || grp.tokens > 0) ? (
-                    <CostDisplay
-                      cost={grp.cost_usd}
-                      variant={costVariant}
-                      model={grp.model}
-                      breakdown={[
-                        ...(grp.cache_read > 0
-                          ? [{ key: 'cache', label: 'Cache read', tokens: grp.cache_read, cost: 0 }]
-                          : []),
-                        ...(grp.tokens > 0
-                          ? [{ key: 'total', label: 'Total tokens', tokens: grp.tokens, cost: grp.cost_usd }]
-                          : []),
-                      ]}
-                    />
-                  ) : null}
-                </div>
-              ) : null}
               {showMessageActions && answerText.trim() ? (
                 <AssistantMessageFooter
                   style={chatSlot.message_actions_style || 'aui_message_actions'}
@@ -1389,6 +1735,8 @@ export function ChatStream({
                   tokenMeta={tokenMetaNode}
                   onRegenerate={handleRegenerateTurn}
                 />
+              ) : tokenMetaNode ? (
+                <div className="mt-1.5 flex items-center">{tokenMetaNode}</div>
               ) : null}
             </Message>
           )
@@ -1396,18 +1744,37 @@ export function ChatStream({
 
         {/* Session TodoList (active milestones) */}
         {showTodoList && sessionTasks.length > 0 ? (
-          <TodoList
-            title="Session Tasks"
-            collapsible
-            defaultOpen={sessionTasks.some((t) => t.status === 'in_progress')}
-            items={sessionTasks.map((t) => ({
-              id: t.id,
-              title: t.title,
-              activeTitle: t.active_label || undefined,
-              status: ZENKO_TASK_STATUS_MAP[t.status] ?? 'pending',
-              detail: t.description || undefined,
-            }))}
-          />
+          useBeuiTodo ? (
+            <BeuiTodoList
+              title="Session Tasks"
+              defaultOpen={sessionTasks.some((t) => t.status === 'in_progress')}
+              className={todoChrome}
+              items={sessionTasks.map((t) => ({
+                id: t.id,
+                title: t.title,
+                status:
+                  t.status === 'done'
+                    ? 'completed'
+                    : t.status === 'in_progress'
+                      ? 'in-progress'
+                      : 'pending',
+              }))}
+            />
+          ) : (
+            <TodoList
+              title="Session Tasks"
+              collapsible
+              defaultOpen={sessionTasks.some((t) => t.status === 'in_progress')}
+              className={todoChrome}
+              items={sessionTasks.map((t) => ({
+                id: t.id,
+                title: t.title,
+                activeTitle: t.active_label || undefined,
+                status: ZENKO_TASK_STATUS_MAP[t.status] ?? 'pending',
+                detail: t.description || undefined,
+              }))}
+            />
+          )
         ) : null}
 
         {/* Live Active Turn */}
@@ -1426,7 +1793,13 @@ export function ChatStream({
             }
             latest={true}
           >
-            {showAvatars ? <MessageAvatar name="Zenko" variant="motif" /> : null}
+            {showAvatars ? (
+              <ZenkoChatGutterAvatar
+                role="assistant"
+                ui={ui}
+                status={liveTurnError ? 'error' : isRunning ? 'running' : 'idle'}
+              />
+            ) : null}
             <MessageContent>
               <ChatCnAgentFlow
                 mode={chatcnMode}
@@ -1495,14 +1868,41 @@ export function ChatStream({
                 </div>
               ) : null}
             </MessageContent>
-            {!isRunning && showMeta && activeModel ? (
-              <MessageMeta model={activeModel} />
-            ) : null}
           </Message>
         ) : null}
-      </ConversationContent>
+    </>
+  )
 
-      {showScrollToBottom ? <ScrollToBottom /> : null}
+  return (
+    <Conversation
+      {...chromeAttrs}
+      data-chat-bg={chatBgKey}
+      className="zenko-chat-bg min-h-0 flex-1"
+    >
+      {useBeuiScroller ? (
+        <BeuiMessageScroller
+          followOutput={true}
+          className={cn('min-h-0 flex-1', scrollerChrome)}
+        >
+          <div
+            className={cn(
+              'mx-auto flex w-full flex-col gap-6 px-5 pb-6 pt-6 sm:px-14 md:px-16',
+              columnWidthClass,
+            )}
+          >
+            {transcriptBody}
+          </div>
+        </BeuiMessageScroller>
+      ) : (
+        <ConversationContent
+          viewportClassName="px-5 pb-6 pt-6 sm:px-14 md:px-16"
+          className={columnWidthClass}
+        >
+          {transcriptBody}
+        </ConversationContent>
+      )}
+
+      {showScrollToBottom && !useBeuiScroller ? <ScrollToBottom className={scrollerChrome} /> : null}
       {showAgentNotifications ? <AgentNotifications position="bottom-right" /> : null}
     </Conversation>
   )

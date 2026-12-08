@@ -158,6 +158,20 @@ const FOX_AVATAR_RENDERERS: Readonly<
       <polygon points="16,21 18.2,23.2 16,25.4 13.8,23.2" fill={color} />
     </svg>
   ),
+
+  // Minimal ChatCN square motif mark
+  chatcn_motif: (size, color) => (
+    <span
+      aria-hidden="true"
+      style={{
+        width: Math.max(8, Math.round(size * 0.48)),
+        height: Math.max(8, Math.round(size * 0.48)),
+        borderRadius: 3,
+        backgroundColor: color,
+        display: 'inline-block',
+      }}
+    />
+  ),
 }
 
 /** Authentic User / Human / Profile vector avatars (24x24 viewBox, inheriting icon stroke & color). */
