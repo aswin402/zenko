@@ -210,9 +210,9 @@ pub(crate) const OPT_CHATCN_CONTEXT_METER: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CHATCN_COMPOSER_WIDTH: &[StudioOption] = &[
-    StudioOption { value: "compact", label: "Compact (560px)", hint: "Ultra-focused narrow prompt box tucked neatly under the conversation" },
-    StudioOption { value: "balanced", label: "Balanced (620px)", hint: "Sleek, compact default width aligned cleanly inside the chat column" },
-    StudioOption { value: "wide", label: "Wide (700px)", hint: "Roomier prompt box matching full editorial column width" },
+    StudioOption { value: "compact", label: "Compact (680px)", hint: "Focused prompt box aligned to narrow reading column" },
+    StudioOption { value: "balanced", label: "Balanced (780px)", hint: "Classic Zenko composer width matching the conversation column (Default)" },
+    StudioOption { value: "wide", label: "Wide (920px)", hint: "Roomier prompt box for long multi-line prompts" },
     StudioOption { value: "match_stream", label: "Match Chat Width", hint: "Automatically matches the configured Chat Column Width" },
 ];
 
@@ -1676,4 +1676,4 @@ pub const BROWSER_LAUNCH_MODE_OPTIONS: &[StudioOption] = &[
 
 
 mod tree;
-pub use tree::STUDIO_SCHEMA;
+pub use tree::{GLOBAL_THEME_SCHEMA, STUDIO_SCHEMA};

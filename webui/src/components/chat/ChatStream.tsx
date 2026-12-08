@@ -5,12 +5,13 @@ import {
   FileText,
   FolderSearch,
   Pencil,
-  RotateCcw,
   Search,
   Sparkles,
   Terminal,
   Wrench,
 } from 'lucide-react'
+import { formatTokenCount } from '@/lib/api'
+import { extractCitationsFromTurn } from '@/lib/citations'
 import { extractMemoryAndSkillChips, formatDayBucket } from '@/lib/elements'
 import type {
   ApprovalRecord,
@@ -29,7 +30,11 @@ import type {
   WorkspaceCheckpoint,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import type { NormalizedToolStep } from '@/components/chat/ChatElements'
+import {
+  AssistantMessageFooter,
+  type NormalizedToolStep,
+} from '@/components/chat/ChatElements'
+import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { CheckpointMenuButton } from '@/components/chat/Phase6Bar'
 import { SkillCrudMenuButton } from '@/components/chat/SkillCrudMenuButton'
@@ -90,8 +95,8 @@ import { formatChatcnDuration, useChatcnElapsed } from '@/hooks/use-chatcn-elaps
 
 export const CHAT_WIDTH_CLASS: Record<ComponentSlots['chat_page']['content_width'], string> = {
   narrow: 'max-w-[680px]',
-  balanced: 'max-w-[740px]',
-  wide: 'max-w-[900px]',
+  balanced: 'max-w-[780px]',
+  wide: 'max-w-[960px]',
   full: 'max-w-none',
 }
 
@@ -972,7 +977,7 @@ export function ChatStream({
   const chatSlot = ui.components.chat_page
   const chromeAttrs = buildChatCnChromeAttrs(chatSlot)
   const chatBgKey = chatSlot.background || 'clean'
-  const columnWidthClass = CHAT_WIDTH_CLASS[chatSlot.content_width] || 'max-w-[740px]'
+  const columnWidthClass = CHAT_WIDTH_CLASS[chatSlot.content_width] || CHAT_WIDTH_CLASS.balanced
 
   const chatcnMode = (chatSlot.chatcn_mode || 'interleaved') as
     | 'interleaved'
@@ -982,9 +987,9 @@ export function ChatStream({
   const showAvatars = Boolean(chatSlot.chatcn_show_avatars)
   const showMeta = Boolean(chatSlot.chatcn_show_meta)
   const showMessageActions = chatSlot.chatcn_show_message_actions !== false
-  const showFeedback = chatSlot.chatcn_show_feedback !== false
+  const showFeedback = Boolean(chatSlot.chatcn_show_feedback)
   const feedbackMode = (chatSlot.chatcn_feedback_mode || 'chips') as 'chips' | 'popover'
-  const showReadAloud = chatSlot.chatcn_show_read_aloud !== false
+  const showReadAloud = Boolean(chatSlot.chatcn_show_read_aloud)
   const showCostDisplay = Boolean(chatSlot.chatcn_show_cost_display)
   const costVariant = (chatSlot.chatcn_cost_variant || 'message') as 'message' | 'run'
   const showSources = chatSlot.chatcn_show_sources !== false
@@ -1119,7 +1124,10 @@ export function ChatStream({
       data-chat-bg={chatBgKey}
       className="zenko-chat-bg min-h-0 flex-1"
     >
-      <ConversationContent className={columnWidthClass}>
+      <ConversationContent
+        viewportClassName="px-5 pb-6 pt-6 sm:px-14 md:px-16"
+        className={columnWidthClass}
+      >
         {blocks.map((block, blockIdx) => {
           const isLatestBlock = blockIdx === blocks.length - 1 && !hasLiveTurn
 
@@ -1233,6 +1241,41 @@ export function ChatStream({
             grp.tools.map((t) => ({ name: t.name, args_preview: t.args_preview })),
           )
           const turnSources = showSources ? extractSourcesFromTurn(grp.tools, answerText) : []
+          const citations = showSources ? extractCitationsFromTurn(answerText, grp.tools) : []
+          const tokenFormat = chatSlot.token_format || 'compact_whole'
+          const exactTokenTitle =
+            grp.tokens > 0
+              ? `${formatTokenCount(grp.tokens, 'grouped')} tokens${
+                  grp.cache_read > 0 ? ` · ${formatTokenCount(grp.cache_read, 'grouped')} cached` : ''
+                }${grp.cost_usd > 0 ? ` · $${grp.cost_usd.toFixed(4)}` : ''}`
+              : undefined
+          const tokenMetaNode =
+            ui.widgets.show_cost_badges && grp.tokens > 0 ? (
+              <ZenkoTooltip label={exactTokenTitle || ''} side="top">
+                <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+                  {formatTokenCount(grp.tokens, tokenFormat)} tok
+                  {grp.cache_read > 0 ? ` · ${formatTokenCount(grp.cache_read, tokenFormat)} cached` : ''}
+                  {grp.cost_usd > 0 ? ` · $${grp.cost_usd.toFixed(4)}` : ''}
+                </span>
+              </ZenkoTooltip>
+            ) : undefined
+          const handleRegenerateTurn =
+            prevUser && onRegenerate
+              ? () =>
+                  onRegenerate(
+                    String(prevUser.content_json?.text || ''),
+                    prevUser.parent_id ?? null,
+                  )
+              : undefined
+          const extraFooterActions =
+            (showReadAloud && answerText.trim()) || (showFeedback && answerText.trim()) ? (
+              <span className="inline-flex items-center gap-1">
+                {showReadAloud && answerText.trim() ? <ReadAloud text={answerText} /> : null}
+                {showFeedback && answerText.trim() ? (
+                  <MessageFeedback reasonMode={feedbackMode} />
+                ) : null}
+              </span>
+            ) : undefined
 
           return (
             <Message
@@ -1336,29 +1379,16 @@ export function ChatStream({
                   ) : null}
                 </div>
               ) : null}
-              {showMessageActions ? (
-                <MessageActions>
-                  {answerText.trim() ? (
-                    <MessageActionCopy value={answerText} label="Copy response" />
-                  ) : null}
-                  {showReadAloud && answerText.trim() ? <ReadAloud text={answerText} /> : null}
-                  {prevUser && onRegenerate ? (
-                    <MessageAction
-                      label="Regenerate response"
-                      onClick={() =>
-                        onRegenerate(
-                          String(prevUser.content_json?.text || ''),
-                          prevUser.parent_id ?? null,
-                        )
-                      }
-                    >
-                      <RotateCcw className="size-3.5" />
-                    </MessageAction>
-                  ) : null}
-                  {showFeedback && answerText.trim() ? (
-                    <MessageFeedback reasonMode={feedbackMode} />
-                  ) : null}
-                </MessageActions>
+              {showMessageActions && answerText.trim() ? (
+                <AssistantMessageFooter
+                  style={chatSlot.message_actions_style || 'aui_message_actions'}
+                  citationsStyle={chatSlot.citations_style || 'beui_citations'}
+                  text={answerText}
+                  citations={citations}
+                  extraActions={extraFooterActions}
+                  tokenMeta={tokenMetaNode}
+                  onRegenerate={handleRegenerateTurn}
+                />
               ) : null}
             </Message>
           )

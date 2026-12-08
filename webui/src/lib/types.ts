@@ -2356,6 +2356,7 @@ export interface BootstrapResponse {
   profiles?: UiProfile[]
   presets: ThemePresetMeta[]
   chat_ui_presets?: ChatUiStylePreset[]
+  global_theme_schema?: StudioSubComponent[]
   studio_schema?: StudioCategory[]
   settings_schema?: SettingsGroupSchema[]
   execution_policy_options?: StudioOption[]

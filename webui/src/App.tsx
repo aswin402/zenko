@@ -36,6 +36,7 @@ import type {
   SettingsGroupSchema,
   StudioCategory,
   StudioOption,
+  StudioSubComponent,
   SubagentRecord,
   SubagentRoleDescriptor,
   TaskKindMeta,
@@ -178,6 +179,7 @@ export default function App() {
   const [presets, setPresets] = useState<ThemePresetMeta[]>([])
   const [chatUiPresets, setChatUiPresets] = useState<ChatUiStylePreset[]>([])
   const [uiProfiles, setUiProfiles] = useState<UiProfile[]>([])
+  const [globalThemeSchema, setGlobalThemeSchema] = useState<StudioSubComponent[]>([])
   const [studioSchema, setStudioSchema] = useState<StudioCategory[]>([])
   const [settingsSchema, setSettingsSchema] = useState<SettingsGroupSchema[]>([])
   const [executionPolicyOptions, setExecutionPolicyOptions] = useState<StudioOption[]>([])
@@ -315,6 +317,7 @@ export default function App() {
       setPresets(data.presets || [])
       setChatUiPresets(data.chat_ui_presets || [])
       setUiProfiles(data.profiles || [])
+      setGlobalThemeSchema(data.global_theme_schema || [])
       setStudioSchema(data.studio_schema || [])
       setSettingsSchema(data.settings_schema || [])
       setExecutionPolicyOptions(data.execution_policy_options || [])
@@ -1863,6 +1866,7 @@ export default function App() {
             presets={presets}
             chatUiPresets={chatUiPresets}
             profiles={uiProfiles}
+            globalThemeSchema={globalThemeSchema}
             studioSchema={studioSchema}
             providers={providers}
             zmodes={zmodes}

@@ -25,7 +25,7 @@ use zenko_core::{
     JOB_DEFAULT_READ_BYTES, JOB_DEFAULT_WAIT_SECS, JOB_MAX_WAIT_SECS, JobSupervisor,
     LOG_CATEGORIES, LSP_SERVER_REGISTRY, LlmProvider, LogFilter, MEMORY_KINDS, MEMORY_SCOPE_GLOBAL,
     McpServerConfig, OrchestratorBridge, PROVIDER_REGISTRY, PeerRole, PermissionMode, RewindMode,
-    RewindRequest, SESSION_CONTEXT_DEFAULT_WINDOW, SETTINGS_STUDIO_SCHEMA, STUDIO_SCHEMA,
+    RewindRequest, SESSION_CONTEXT_DEFAULT_WINDOW, SETTINGS_STUDIO_SCHEMA, GLOBAL_THEME_SCHEMA, STUDIO_SCHEMA,
     SUBAGENT_LIST_DEFAULT_LIMIT, SUBAGENT_ROLE_REGISTRY, SecretVault, SendMode,
     SessionSearchFilter, SessionTask, SessionTaskPatch, SessionTaskStatus, StorageSlice,
     SubagentSpawnRequest, SubagentWorkspaceMode, TASK_KINDS, THINKING_LEVEL_REGISTRY, TaskKind,

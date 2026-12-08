@@ -5,9 +5,17 @@
  */
 import { useEffect, useState, type ReactNode } from 'react'
 import { FolderSearch, Pencil, RotateCcw, Terminal } from 'lucide-react'
-import type { ModelInfo, ProviderDescriptor, UiCustomization, ZModeDescriptor } from '@/lib/types'
+import type {
+  ModelInfo,
+  ProviderDescriptor,
+  ReasoningEffort as ZenkoReasoningEffort,
+  UiCustomization,
+  ZModeDescriptor,
+} from '@/lib/types'
 import { ChatCnAgentFlow } from '@/components/chat/ChatStream'
 import { PromptComposer } from '@/components/chat/PromptComposer'
+import { AssistantMessageFooter } from '@/components/chat/ChatElements'
+import { ThinkingDepthInlineSection } from '@/components/chat/ThinkingControl'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import type { NormalizedToolStep } from '@/components/chat/ChatElements'
 import {
@@ -35,7 +43,6 @@ import { ConversationDivider } from '@/components/ui/chatcn/conversation-divider
 import { Checkpoint } from '@/components/ui/chatcn/checkpoint'
 import { BranchNavigator } from '@/components/ui/chatcn/branch-navigator'
 import { SendButton } from '@/components/ui/chatcn/send-button'
-import { ReasoningEffort } from '@/components/ui/chatcn/reasoning-effort'
 import { ContextMeter } from '@/components/ui/chatcn/context-meter'
 import { InlineChip } from '@/components/ui/chatcn/inline-chip'
 import { Reasoning, type ReasoningVariant } from '@/components/ui/chatcn/reasoning'
@@ -276,30 +283,33 @@ function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
   const [perm, setPerm] = useState<'autonomous' | 'balanced' | 'strict' | 'plan'>('autonomous')
 
   return (
-    <ChatCnPreviewStage ui={ctx.ui} maxWidth="max-w-[740px]">
-      <PromptComposer
-        compactWrapper
-        value={draft}
-        onChange={setDraft}
-        onSend={() => setDraft('')}
-        onStop={() => {}}
-        isRunning={false}
-        activeProvider={ctx.providers[0]?.id || 'anthropic'}
-        activeModel={ctx.activeModel || 'claude-sonnet-4-6'}
-        providers={ctx.providers}
-        zmodes={ctx.zmodes}
-        zmode="balanced"
-        configuredProviders={ctx.configuredProviders}
-        models={ctx.models}
-        onSelectProviderModel={() => {}}
-        permissionMode={perm}
-        onChangePermission={setPerm}
-        totalTokens={18_400}
-        branchEditBanner={false}
-        onCancelBranchEdit={() => {}}
-        composerStyle={ctx.ui.components.composer}
-        chatSlot={ctx.ui.components.chat_page}
-      />
+    <ChatCnPreviewStage ui={ctx.ui} maxWidth="max-w-full">
+      <div className="w-full min-w-0 overflow-x-hidden">
+        <PromptComposer
+          compactWrapper
+          value={draft}
+          onChange={setDraft}
+          onSend={() => setDraft('')}
+          onStop={() => {}}
+          isRunning={false}
+          activeProvider={ctx.providers[0]?.id || 'anthropic'}
+          activeModel={ctx.activeModel || 'claude-sonnet-4-6'}
+          providers={ctx.providers}
+          zmodes={ctx.zmodes}
+          zmode="balanced"
+          configuredProviders={ctx.configuredProviders}
+          models={ctx.models}
+          onSelectProviderModel={() => {}}
+          permissionMode={perm}
+          onChangePermission={setPerm}
+          totalTokens={18_400}
+          branchEditBanner={false}
+          onCancelBranchEdit={() => {}}
+          composerStyle={ctx.ui.components.composer}
+          chatSlot={ctx.ui.components.chat_page}
+          contentWidth={ctx.ui.components.chat_page.content_width}
+        />
+      </div>
     </ChatCnPreviewStage>
   )
 }
@@ -331,12 +341,16 @@ function ChatCnSendButtonPreview({ ui }: { ui: UiCustomization }) {
 }
 
 function ChatCnReasoningEffortPreview({ ui }: { ui: UiCustomization }) {
-  const [effort, setEffort] = useState('medium')
+  const [effort, setEffort] = useState<ZenkoReasoningEffort | null>('medium')
+  const selectorStyle = ui.components.composer.thinking_selector_style || 'grid_pills'
   return (
     <ChatCnPreviewStage ui={ui}>
-      <div className="flex items-center justify-between gap-4">
-        <span className="chatcn-text-13 text-chatcn-fg-muted">Reasoning Effort</span>
-        <ReasoningEffort value={effort} onValueChange={setEffort} />
+      <div className="w-full min-w-0">
+        <ThinkingDepthInlineSection
+          value={effort}
+          onChange={setEffort}
+          selectorStyle={selectorStyle}
+        />
       </div>
     </ChatCnPreviewStage>
   )
@@ -401,17 +415,22 @@ export function renderChatCnStudioPreview(
     ),
     chatcn_message_actions: () => (
       <ChatCnPreviewStage ui={ui}>
-        <div className="flex items-center justify-between gap-3">
-          <span className="chatcn-text-13 text-chatcn-fg-muted">Assistant turn actions</span>
-          <MessageActions className="opacity-100">
-            <MessageActionCopy value="Sample response" label="Copy response" />
-            <MessageAction label="Regenerate">
-              <RotateCcw className="size-3.5" />
-            </MessageAction>
-            <MessageFeedback
-              reasonMode={(chatSlot.chatcn_feedback_mode || 'chips') as 'chips' | 'popover'}
-            />
-          </MessageActions>
+        <div className="flex flex-col gap-2">
+          <p className="chatcn-text-14 text-chatcn-fg">
+            Added the composite index and trimmed the eager log join, cutting P95 latency to 140 ms.
+          </p>
+          <AssistantMessageFooter
+            style={chatSlot.message_actions_style || 'aui_message_actions'}
+            citationsStyle={chatSlot.citations_style || 'beui_citations'}
+            text="Added the composite index and trimmed the eager log join, cutting P95 latency to 140 ms."
+            citations={[]}
+            tokenMeta={
+              <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+                1.4k tok · 820 cached · $0.0042
+              </span>
+            }
+            onRegenerate={() => {}}
+          />
         </div>
       </ChatCnPreviewStage>
     ),

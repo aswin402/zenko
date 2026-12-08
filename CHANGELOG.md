@@ -4,6 +4,28 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.143] - 2026-12-08
+
+Restored Zenko's classic Chat Page column width, prompt box height & width, and bottom message action bar; fixed Prompt Input toolbar overflow and Reasoning Effort live previews; promoted Left Menubar and Right Dock back to top-level Appearance Studio categories; moved Global Typography and Global Icon Family into Global Theme; and removed global card/border/radius/canvas clutter from Foundation & Primitives in favor of per-component customization.
+
+### Restored & Fixed
+- **Classic Chat Page Width, Prompt Box Sizing & Overflow Fix (`webui/src/components/chat/{ChatStream,PromptComposer}.tsx`, `webui/src/components/ui/chatcn/{conversation,prompt-input}.tsx`):**
+  - Restored pre-`v0.1.140` conversation widths (`narrow: 680px`, `balanced: 780px`, `wide: 960px`, `full: none`) and generous left/right padding (`px-5 sm:px-14 md:px-16`).
+  - Restored classic composer height (`min-h-[60px]`, `14.5px` relaxed textarea, crisp toolbar divider) and widths (`compact: 680px`, `balanced: 780px`, `wide: 920px`).
+  - Replaced `min-w-fit` with `min-w-0 flex-1 flex-wrap` on `PromptInputTools` and added `flex-wrap justify-between` on `PromptInputToolbar` + full-width Studio preview framing so prompt controls align cleanly and never overflow at any width.
+- **Classic Bottom Turn Action Bar (`webui/src/components/chat/ChatStream.tsx`, `crates/zenko-core/src/ui.rs`, `webui/src/lib/themed-lucide.tsx`):**
+  - Restored the pre-`v0.1.140` `AssistantMessageFooter` (Copy, Regenerate, Citations, and compact tabular token/cache/cost telemetry) by default, while keeping ChatCN `MessageFeedback` and `ReadAloud` available as opt-in toggles in Studio (and fixed `Volume2` rendering an actual speaker glyph).
+- **Dynamic Reasoning Effort Preview (`webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Wired `ChatCnReasoningEffortPreview` to render the live `<ThinkingDepthInlineSection>` matching `ui.components.composer.thinking_selector_style` so every selectable effort style updates the preview immediately.
+
+### Changed (Appearance Studio Architecture)
+- **Global Theme Now Owns Colors, Fonts & Icons (`crates/zenko-core/src/studio_schema/{mod,tree}.rs`, `crates/zenko-webui/src/api/auth.rs`, `webui/src/components/views/AppearanceStudio.tsx`, `webui/src/App.tsx`):**
+  - Added declarative `GLOBAL_THEME_SCHEMA` (`ui_typeface`, `mono_typeface`, `icon_families`) served via `/api/bootstrap` and rendered directly inside **Global Theme** alongside the 60/30/10 palette and `CustomFontStudio`.
+- **Dedicated Top-Level Left Menubar & Right Dock Categories (`crates/zenko-core/src/studio_schema/tree.rs`, `crates/zenko-webui/src/lib.rs`):**
+  - Split `navigation` back into distinct top-level **Left Menubar** (`left_menubar`) and **Right Dock** (`right_menubar`) categories with border, corner radius, and background controls.
+- **Decluttered Foundation & Primitives (`crates/zenko-core/src/studio_schema/tree.rs`):**
+  - Removed `UI Font & Scale`, `Code & Mono Font`, `Icon Family & Style`, `Dock Slot Overrides`, `Cards, Borders & Radius`, and `Canvas Texture & Density` from `Foundation & Primitives`, placing card/border/corner/background controls directly on individual components (`Chat Page`, `Left Menubar`, `Right Dock`, `Dashboard`).
+
 ## [0.1.142] - 2026-12-08
 
 Fixed the duplicate thinking animation in Interleaved Trace mode, tightened the default prompt composer width, installed the complete 58-component official ChatCN Radix suite into the Chat Page and Appearance Studio as separate individually previewed components, and added theme-bound Borders, Corners, and Backgrounds customization.

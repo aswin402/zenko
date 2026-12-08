@@ -137,7 +137,7 @@ function ConversationContent({
         ref={ctx.contentRef}
         data-slot="conversation-content"
         className={cn(
-          "mx-auto flex w-full max-w-[720px] flex-col gap-6 px-4 pt-8 pb-6 sm:px-6",
+          "mx-auto flex w-full max-w-[780px] flex-col gap-6",
           className,
         )}
         {...props}

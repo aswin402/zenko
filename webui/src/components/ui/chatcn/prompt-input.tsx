@@ -301,10 +301,10 @@ function PromptInput({
  * -----------------------------------------------------------------------------------------------*/
 
 const textareaVariant: Record<PromptInputVariant, string> = {
-  default: "chatcn-text-15 min-h-12 px-4 pt-3.5 pb-1.5",
-  floating: "chatcn-text-15 min-h-12 px-4 pt-3.5 pb-1.5",
-  minimal: "chatcn-text-15 min-h-9 flex-1 px-2.5 py-1.5",
-  hero: "chatcn-text-18 min-h-24 px-5 pt-5 pb-2 tracking-[-0.005em]",
+  default: "chatcn-text-15 min-h-[60px] px-4 pt-4 pb-2.5 text-[14.5px] leading-relaxed",
+  floating: "chatcn-text-15 min-h-[60px] px-4 pt-4 pb-2.5 text-[14.5px] leading-relaxed",
+  minimal: "chatcn-text-15 min-h-10 flex-1 px-3 py-2",
+  hero: "chatcn-text-18 min-h-28 px-5 pt-5 pb-2.5 tracking-[-0.005em]",
 }
 
 interface PromptInputTextareaProps
@@ -485,8 +485,8 @@ function PromptInputToolbar({ className, ...props }: React.ComponentProps<"div">
     <div
       data-slot="prompt-input-toolbar"
       className={cn(
-        "flex min-w-0 items-center gap-1",
-        variant === "hero" ? "p-3 pt-1" : "p-2 pt-1",
+        "border-chatcn-border/50 flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t",
+        variant === "hero" ? "px-4 pb-3 pt-2.5" : "px-3 pb-2.5 pt-2",
         className,
       )}
       {...props}
@@ -495,26 +495,25 @@ function PromptInputToolbar({ className, ...props }: React.ComponentProps<"div">
 }
 
 /**
- * Leading group: attach, tools menu, mode chips. It never gets narrower than its controls (mode
- * chips fold to their icons first), so in a tight composer the model name truncates instead of
- * sliding under the chips.
+ * Leading group: attach, tools menu, mode chips. Wraps cleanly at narrow widths without pushing
+ * trailing actions outside the composer frame.
  */
 function PromptInputTools({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="prompt-input-tools"
-      className={cn("flex min-w-fit flex-1 items-center gap-1", className)}
+      className={cn("flex min-w-0 flex-1 flex-wrap items-center gap-1", className)}
       {...props}
     />
   )
 }
 
-/** Trailing group: model picker, dictation, send. Only a truncating model name ever shrinks. */
+/** Trailing group: context meter and send button. Stays cleanly aligned at the right edge. */
 function PromptInputActions({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="prompt-input-actions"
-      className={cn("ms-auto flex min-w-0 items-center gap-1", className)}
+      className={cn("ms-auto flex shrink-0 items-center gap-1.5", className)}
       {...props}
     />
   )

@@ -393,4 +393,9 @@ export const Rows2 = createThemedIcon('grid', Rows2Raw)
 export const SearchX = createThemedIcon('search', SearchXRaw)
 export const Wifi = createThemedIcon('globe', WifiRaw)
 export const GitPullRequest = createThemedIcon('branch', GitPullRequestRaw)
-export const Volume2 = createThemedIcon('sparkle', Volume2Raw)
+export const Volume2: LucideIcon = forwardRef<SVGSVGElement, LucideProps>(function Volume2Icon(
+  props,
+  ref,
+) {
+  return <Volume2Raw ref={ref} {...props} />
+})

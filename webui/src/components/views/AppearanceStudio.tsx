@@ -337,6 +337,7 @@ export function AppearanceStudio({
   presets,
   chatUiPresets = [],
   profiles = [],
+  globalThemeSchema = [],
   studioSchema,
   providers,
   zmodes = [],
@@ -358,6 +359,7 @@ export function AppearanceStudio({
   presets: ThemePresetMeta[]
   chatUiPresets?: ChatUiStylePreset[]
   profiles?: UiProfile[]
+  globalThemeSchema?: StudioSubComponent[]
   studioSchema: StudioCategory[]
   providers: ProviderDescriptor[]
   zmodes?: ZModeDescriptor[]
@@ -506,12 +508,21 @@ export function AppearanceStudio({
 
     const globalKeywords = [
       'color themes',
+      'global theme',
       'preset',
       'dark mode',
       'light mode',
       'custom palette studio',
       'accent color',
+      'font',
+      'typography',
+      'typeface',
+      'mono',
+      'icon',
+      'icons',
+      'stroke',
       ...presets.map((p) => `${p.label} ${p.id}`),
+      ...globalThemeSchema.flatMap((s) => [s.label, s.description, ...s.controls.map((c) => c.label)]),
     ]
       .join(' ')
       .toLowerCase()
@@ -521,9 +532,9 @@ export function AppearanceStudio({
       hits.push({
         key: 'global_theme',
         node: { kind: 'global_theme' },
-        title: 'Color Themes & 60/30/10 Palette',
+        title: 'Global Theme (Colors, Fonts & Icons)',
         breadcrumb: 'Global Theme',
-        matchedHint: matchedPreset ? `Preset: ${matchedPreset.label}` : 'Presets & Custom Palette',
+        matchedHint: matchedPreset ? `Preset: ${matchedPreset.label}` : 'Palette, Fonts & Icon Pack',
         score: 100,
       })
     }
@@ -591,7 +602,7 @@ export function AppearanceStudio({
     }
 
     return hits.sort((a, b) => b.score - a.score).slice(0, 18)
-  }, [searchQuery, studioSchema, presets, chatUiPresets, ui])
+  }, [searchQuery, globalThemeSchema, studioSchema, presets, chatUiPresets, ui])
 
   const activeMode: 'dark' | 'light' = ui.mode === 'light' ? 'light' : 'dark'
   const themeTransition = ui.motion.theme_transition || 'circle-blur'
@@ -993,31 +1004,31 @@ export function AppearanceStudio({
     return null
   }
 
+  const previewContext = {
+    ui,
+    providers,
+    zmodes,
+    configuredProviders,
+    models,
+    activeProvider,
+    activeModel,
+    activeMode,
+    toggleMode,
+    previewPrompt,
+    setPreviewPrompt,
+    previewDockView,
+    setPreviewDockView,
+    previewTab,
+    setPreviewTab,
+    previewAlertOpen,
+    setPreviewAlertOpen,
+    replayTick,
+    onTestToast,
+  }
+
   /** Renders the serene single Hero Showcase Canvas (inspired by ultra-minimal dark-room stages). */
   const renderHeroShowcase = () => {
     if (!activeCategory || !activeSub) return null
-
-    const previewContext = {
-      ui,
-      providers,
-      zmodes,
-      configuredProviders,
-      models,
-      activeProvider,
-      activeModel,
-      activeMode,
-      toggleMode,
-      previewPrompt,
-      setPreviewPrompt,
-      previewDockView,
-      setPreviewDockView,
-      previewTab,
-      setPreviewTab,
-      previewAlertOpen,
-      setPreviewAlertOpen,
-      replayTick,
-      onTestToast,
-    }
 
     return (
       <div className="relative flex min-h-[280px] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border border-[var(--border)]/55 bg-[var(--surface)]/72 px-6 py-10 sm:min-h-[320px] sm:px-10 sm:py-12">
@@ -1189,7 +1200,7 @@ export function AppearanceStudio({
           </h1>
           <p className="mt-1 max-w-xl text-[13.5px] leading-relaxed text-[var(--muted)]">
             {selected.kind === 'global_theme'
-              ? 'One global 60/30/10 palette inherited cleanly by every component across Zenko.'
+              ? 'Global 60/30/10 color palette, interface & mono fonts, and icon family inherited cleanly by every component across Zenko.'
               : activeSub?.description || activeCategory?.description}
           </p>
         </div>
@@ -1357,6 +1368,35 @@ export function AppearanceStudio({
               ))}
             </div>
           </div>
+
+          {/* GLOBAL TYPOGRAPHY & GLOBAL ICON FAMILY SECTIONS (SHARED BY ALL COMPONENTS) */}
+          {globalThemeSchema.map((sub) => (
+            <section
+              key={sub.id}
+              className="flex flex-col gap-4 rounded-2xl border border-[var(--border)]/65 bg-[var(--surface)]/45 p-5"
+            >
+              <div>
+                <div className="text-[14px] font-semibold text-[var(--fg)]">{sub.label}</div>
+                <p className="mt-0.5 text-[12px] text-[var(--muted)]">{sub.description}</p>
+              </div>
+              <div className="flex w-full items-center justify-center overflow-hidden rounded-xl border border-[var(--border)]/50 bg-[var(--bg)]/70 p-4">
+                {renderStudioPreview(sub.preview, previewContext)}
+              </div>
+              <div className="divide-y divide-[var(--border)]/50 overflow-hidden rounded-xl border border-[var(--border)]/60 bg-[var(--bg)]/50">
+                {sub.controls.map((ctrl) => renderCustomizeRow(ctrl))}
+              </div>
+              {sub.id === 'ui_typeface' && (
+                <CustomFontStudio
+                  typography={ui.typography}
+                  onPatchTypography={(mutator) =>
+                    onPatchUi((draft) => {
+                      mutator(draft.typography)
+                    })
+                  }
+                />
+              )}
+            </section>
+          ))}
         </div>
       )}
 
@@ -1455,18 +1495,6 @@ export function AppearanceStudio({
                 {customizeControls.map((ctrl) => renderCustomizeRow(ctrl))}
               </div>
             </section>
-          )}
-
-          {/* Custom Font Upload Studio (Foundation -> Global Typography) */}
-          {activeSub.id === 'ui_typeface' && (
-            <CustomFontStudio
-              typography={ui.typography}
-              onPatchTypography={(mutator) =>
-                onPatchUi((draft) => {
-                  mutator(draft.typography)
-                })
-              }
-            />
           )}
         </div>
       )}
@@ -1604,7 +1632,7 @@ export function AppearanceStudio({
                   >
                     <span className="inline-flex items-center gap-2">
                       <Palette size={13.5} style={{ color: 'var(--accent)' }} />
-                      Color Themes
+                      Global Theme
                     </span>
                     <span className="font-mono text-[10px] uppercase text-[var(--muted)]">
                       {ui.mode}

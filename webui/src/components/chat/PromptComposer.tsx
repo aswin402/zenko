@@ -53,9 +53,9 @@ import { QueuedMessages } from '@/components/ui/chatcn/queued-messages'
 import type { UiStacksConnectorItem } from '@/components/uistacks'
 
 const COMPOSER_WIDTH_CLASS: Record<string, string> = {
-  compact: 'max-w-[560px]',
-  balanced: 'max-w-[620px]',
-  wide: 'max-w-[700px]',
+  compact: 'max-w-[680px]',
+  balanced: 'max-w-[780px]',
+  wide: 'max-w-[920px]',
 }
 
 const CONTEXT_MENTION_ITEMS: ReadonlyArray<{
@@ -252,8 +252,8 @@ export const PromptComposer = memo(function PromptComposer({
   const composerWidthKey = chatSlot?.chatcn_composer_width || 'balanced'
   const composerWidthClass =
     composerWidthKey === 'match_stream'
-      ? CHAT_WIDTH_CLASS[contentWidth] || 'max-w-[720px]'
-      : COMPOSER_WIDTH_CLASS[composerWidthKey] || 'max-w-[620px]'
+      ? CHAT_WIDTH_CLASS[contentWidth] || 'max-w-[780px]'
+      : COMPOSER_WIDTH_CLASS[composerWidthKey] || 'max-w-[780px]'
   const sendShape = (chatSlot?.chatcn_send_button_shape || 'round') as 'round' | 'square'
   const contextMeterVariant = (chatSlot?.chatcn_context_meter_variant || 'ring') as 'ring' | 'bar'
   const showPermission = chatSlot?.chatcn_show_permission_mode !== false
@@ -313,12 +313,12 @@ export const PromptComposer = memo(function PromptComposer({
       {...composerChromeAttrs}
       className={cn(
         'w-full',
-        compactWrapper ? 'px-0 py-0' : 'px-4 pb-5 pt-2 sm:px-6',
+        compactWrapper ? 'px-0 py-0' : 'px-5 pb-5 pt-2 sm:px-14 md:px-16',
       )}
     >
       <div
         className={cn(
-          'mx-auto flex w-full flex-col gap-2',
+          'mx-auto flex w-full min-w-0 flex-col gap-2',
           composerWidthClass,
         )}
       >

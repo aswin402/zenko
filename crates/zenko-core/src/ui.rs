@@ -1135,11 +1135,11 @@ pub struct ChatPageSlotConfig {
     pub chatcn_trace_grouping: bool,
     #[serde(default = "default_chatcn_trace_density")]
     pub chatcn_trace_density: String,
-    #[serde(default = "default_true_ui")]
+    #[serde(default)]
     pub chatcn_show_feedback: bool,
     #[serde(default = "default_chatcn_feedback_mode")]
     pub chatcn_feedback_mode: String,
-    #[serde(default = "default_true_ui")]
+    #[serde(default)]
     pub chatcn_show_read_aloud: bool,
     #[serde(default)]
     pub chatcn_show_cost_display: bool,
@@ -1304,9 +1304,9 @@ impl Default for ChatPageSlotConfig {
             chatcn_specialized_tools: true,
             chatcn_trace_grouping: false,
             chatcn_trace_density: default_chatcn_trace_density(),
-            chatcn_show_feedback: true,
+            chatcn_show_feedback: false,
             chatcn_feedback_mode: default_chatcn_feedback_mode(),
-            chatcn_show_read_aloud: true,
+            chatcn_show_read_aloud: false,
             chatcn_show_cost_display: false,
             chatcn_cost_variant: default_chatcn_cost_variant(),
             chatcn_show_sources: true,

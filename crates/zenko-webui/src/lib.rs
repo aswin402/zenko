@@ -681,10 +681,16 @@ mod tests {
         assert!(chat_presets
             .iter()
             .any(|p| p["id"] == "interleaved" && p["execution_flow_mode"] == "interleaved"));
+        let global_theme_cats = boot_json["global_theme_schema"]
+            .as_array()
+            .expect("global_theme_schema array");
+        assert_eq!(global_theme_cats.len(), 3);
         let schema_cats = boot_json["studio_schema"]
             .as_array()
             .expect("studio_schema array");
-        assert_eq!(schema_cats.len(), 5);
+        assert_eq!(schema_cats.len(), 6);
+        assert!(schema_cats.iter().any(|c| c["id"] == "left_menubar"));
+        assert!(schema_cats.iter().any(|c| c["id"] == "right_menubar"));
 
         let preset_resp = app
             .clone()
