@@ -170,6 +170,7 @@ export function UiStacksChecksList({
 
   return (
     <div
+      data-uistacks="checks-list"
       className={cn(
         'w-full rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-3',
         className,

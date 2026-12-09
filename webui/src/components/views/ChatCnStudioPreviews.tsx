@@ -14,7 +14,12 @@ import type {
   ZMode,
   ZModeDescriptor,
 } from '@/lib/types'
-import { ChatCnAgentFlow, ZenkoChatGutterAvatar } from '@/components/chat/ChatStream'
+import {
+  ChatCnAgentFlow,
+  ZenkoAssistantHeader,
+  ZenkoChatGutterAvatar,
+} from '@/components/chat/ChatStream'
+import { formatTokenCount } from '@/lib/api'
 import { PromptComposer } from '@/components/chat/PromptComposer'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { ZModeControl } from '@/components/chat/ZModeControl'
@@ -40,6 +45,17 @@ import {
   AiElementsContext,
   AiElementsSuggestions,
 } from '@/components/ai-elements'
+import { ShadcnTrace } from '@/components/ui/shadcn-variants'
+import {
+  UiStacksChatFeedbackForm,
+  UiStacksChatSearch,
+  UiStacksConnectorsStrip,
+  UiStacksContextMeter,
+  UiStacksFeedback,
+  UiStacksMentionPrompt,
+  UiStacksPromptAttachments,
+  UiStacksRestorePoints,
+} from '@/components/uistacks'
 import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { cn } from '@/lib/utils'
@@ -305,15 +321,16 @@ function ChatCnModeOverviewPreview({ ui, replayTick = 0 }: { ui: UiCustomization
         </div>
 
         <Message from="user" layout={layout}>
-          {chatSlot.chatcn_show_avatars ? <ZenkoChatGutterAvatar role="user" ui={ui} /> : null}
+          {chatSlot.show_user_avatar ? <ZenkoChatGutterAvatar role="user" ui={ui} /> : null}
           <MessageContent>{userPrompt}</MessageContent>
         </Message>
 
         <Message from="assistant" layout={layout} state={isRunning ? 'streaming' : 'done'} latest>
-          {chatSlot.chatcn_show_avatars ? (
+          {chatSlot.show_agent_avatar !== false ? (
             <ZenkoChatGutterAvatar role="assistant" ui={ui} status={isRunning ? 'running' : 'idle'} />
           ) : null}
           <MessageContent>
+            <ZenkoAssistantHeader model="MiniMax-M3.1-Flash" chatSlot={chatSlot} />
             <ChatCnAgentFlow
               mode={mode}
               timeline={activeTimeline}
@@ -754,7 +771,7 @@ function ChatCnMessagePreview({ ui }: { ui: UiCustomization }) {
     <ChatCnPreviewStage ui={ui}>
       <div className="flex flex-col gap-5">
         <Message from="user" layout={layout}>
-          {chatSlot.chatcn_show_avatars ? <ZenkoChatGutterAvatar role="user" ui={ui} /> : null}
+          {chatSlot.show_user_avatar ? <ZenkoChatGutterAvatar role="user" ui={ui} /> : null}
           {isBeui ? (
             <BeuiMessage from="user" className="w-full">
               <BeuiMessageContent>
@@ -785,7 +802,7 @@ function ChatCnMessagePreview({ ui }: { ui: UiCustomization }) {
         </Message>
 
         <Message from="assistant" layout={layout} latest>
-          {chatSlot.chatcn_show_avatars ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
+          {chatSlot.show_agent_avatar !== false ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
           {isBeui ? (
             <BeuiMessage from="assistant" className="w-full">
               <BeuiMessageContent>
@@ -827,63 +844,159 @@ function ChatCnMessagePreview({ ui }: { ui: UiCustomization }) {
   )
 }
 
-function ChatCnAvatarsPreview({ ui }: { ui: UiCustomization }) {
+function ChatCnAgentAvatarPreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
   const agentChrome = resolveComponentChrome(chatSlot, 'agent_avatar')
-  const userChrome = resolveComponentChrome(chatSlot, 'user_avatar')
-  const show = Boolean(chatSlot.chatcn_show_avatars)
+  const show = chatSlot.show_agent_avatar !== false
 
   return (
     <ChatCnPreviewStage ui={ui}>
-      <div className="flex flex-col gap-5">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/70 p-3">
-            <AgentAvatar
-              variant={ui.motion.orb_style || 'liquid_halo'}
-              frame={chatSlot.agent_avatar_frame || 'squircle'}
-              color={chatSlot.agent_avatar_color}
-              icons={ui.icons}
-              size={34}
-              className={agentChrome}
-            />
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-[var(--fg)]">Agent Avatar</div>
-              <div className="truncate font-mono text-[11px] text-[var(--muted)]">
-                {ui.motion.orb_style || 'liquid_halo'} · {chatSlot.agent_avatar_frame || 'squircle'}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/70 p-3">
-            <UserAvatar
-              variant={chatSlot.user_avatar || 'icon_user'}
-              frame={chatSlot.user_avatar_frame || 'circle'}
-              color={chatSlot.user_avatar_color}
-              icons={ui.icons}
-              size={34}
-              className={userChrome}
-            />
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-[var(--fg)]">User Avatar</div>
-              <div className="truncate font-mono text-[11px] text-[var(--muted)]">
-                {chatSlot.user_avatar || 'icon_user'} · {chatSlot.user_avatar_frame || 'circle'}
-              </div>
+      <div className="flex flex-col gap-4">
+        <div className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/70 p-3">
+          <AgentAvatar
+            variant={ui.motion.orb_style || 'liquid_halo'}
+            frame={chatSlot.agent_avatar_frame || 'squircle'}
+            color={chatSlot.agent_avatar_color}
+            icons={ui.icons}
+            size={36}
+            className={agentChrome}
+          />
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-[var(--fg)]">Agent Avatar</div>
+            <div className="truncate font-mono text-[11px] text-[var(--muted)]">
+              {ui.motion.orb_style || 'liquid_halo'} · {chatSlot.agent_avatar_frame || 'squircle'}
             </div>
           </div>
         </div>
-        <div className="flex flex-col gap-4 pt-1">
-          <Message from="user" layout="auto">
-            {show ? <ZenkoChatGutterAvatar role="user" ui={ui} /> : null}
-            <MessageContent>so whats new</MessageContent>
-          </Message>
-          <Message from="assistant" layout="auto" latest>
-            {show ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
-            <MessageContent>
-              {show
-                ? 'Custom User & Agent avatars now render cleanly in your message gutters.'
-                : 'Enable "Show Gutter Avatars" above to display avatars next to chat messages.'}
-            </MessageContent>
-          </Message>
+        <Message from="assistant" layout="auto" latest>
+          {show ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
+          <MessageContent>
+            <ZenkoAssistantHeader model="MiniMax-M3.1-Flash" chatSlot={chatSlot} />
+            {show
+              ? 'Agent Avatar renders cleanly beside every Zenko assistant reply.'
+              : 'Enable "Show Agent Avatar" above to show Zenko’s avatar in the message gutter.'}
+          </MessageContent>
+        </Message>
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function ChatCnUserAvatarPreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const userChrome = resolveComponentChrome(chatSlot, 'user_avatar')
+  const show = Boolean(chatSlot.show_user_avatar)
+
+  return (
+    <ChatCnPreviewStage ui={ui}>
+      <div className="flex flex-col gap-4">
+        <div className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/70 p-3">
+          <UserAvatar
+            variant={chatSlot.user_avatar || 'icon_user'}
+            frame={chatSlot.user_avatar_frame || 'circle'}
+            color={chatSlot.user_avatar_color}
+            icons={ui.icons}
+            size={36}
+            className={userChrome}
+          />
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-[var(--fg)]">User Avatar</div>
+            <div className="truncate font-mono text-[11px] text-[var(--muted)]">
+              {chatSlot.user_avatar || 'icon_user'} · {chatSlot.user_avatar_frame || 'circle'}
+            </div>
+          </div>
         </div>
+        <Message from="user" layout="auto">
+          {show ? <ZenkoChatGutterAvatar role="user" ui={ui} /> : null}
+          <MessageContent>
+            {show
+              ? 'Custom User Avatar renders independently beside your prompts.'
+              : 'Enable "Show User Avatar" above to display your profile avatar next to user prompts.'}
+          </MessageContent>
+        </Message>
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function ChatCnTurnHeaderPreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  return (
+    <ChatCnPreviewStage ui={ui}>
+      <Message from="assistant" layout="auto" latest>
+        {chatSlot.show_agent_avatar !== false ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
+        <MessageContent>
+          <ZenkoAssistantHeader
+            model="MiniMax-M3.1-Flash"
+            timestamp={new Date(Date.now() - 180_000).toISOString()}
+            chatSlot={chatSlot}
+          />
+          <div className="mb-2 inline-flex items-center gap-1.5 text-[13px] text-[var(--muted)]">
+            <span>›</span>
+            <span>Worked for 13s · ran 4 commands</span>
+          </div>
+          <p className="chatcn-text-14 text-chatcn-fg">
+            Top assistant header sits cleanly right above the collapsible Worked for summary.
+          </p>
+        </MessageContent>
+      </Message>
+    </ChatCnPreviewStage>
+  )
+}
+
+function ChatCnTurnMetaPreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const tokenFormat = chatSlot.token_format || 'compact_whole'
+  const turnMetaChrome = resolveComponentChrome(chatSlot, 'turn_meta', { padIfStyled: 'px-2 py-0.5' })
+  const modelPos = chatSlot.turn_meta_model_position || 'top'
+  const parts: string[] = []
+  if (modelPos === 'bottom' || modelPos === 'both') parts.push('MiniMax-M3.1-Flash')
+  if (chatSlot.turn_meta_show_tokens !== false) parts.push(`${formatTokenCount(56_240, tokenFormat)} tok`)
+  if (chatSlot.turn_meta_show_cached !== false) parts.push(`${formatTokenCount(35_120, tokenFormat)} cached`)
+  if (chatSlot.turn_meta_show_cost !== false) parts.push('$0.0044')
+  if (chatSlot.turn_meta_show_duration !== false) parts.push('12.9 s')
+  if (chatSlot.turn_meta_show_timestamp !== false) parts.push('31m ago')
+
+  return (
+    <ChatCnPreviewStage ui={ui}>
+      <div className="flex flex-col gap-2.5">
+        <p className="chatcn-text-14 text-chatcn-fg">
+          Toggle any individual telemetry item below — hidden segments disappear cleanly with zero stray separators.
+        </p>
+        <AssistantMessageFooter
+          style={chatSlot.message_actions_style || 'aui_message_actions'}
+          citationsStyle={chatSlot.citations_style || 'beui_citations'}
+          text="Toggle any individual telemetry item below."
+          citations={[]}
+          extraActions={
+            chatSlot.chatcn_show_read_aloud !== false ? (
+              <ReadAloud text="Toggle any individual telemetry item below." />
+            ) : undefined
+          }
+          tokenMeta={
+            parts.length > 0 ? (
+              <span
+                data-slot="turn-meta-footer"
+                className={cn(
+                  'inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] tabular-nums text-[var(--muted)]/80',
+                  turnMetaChrome,
+                )}
+              >
+                {parts.map((p, idx) => (
+                  <span key={idx} className="inline-flex items-center gap-1.5">
+                    {idx > 0 ? <span aria-hidden="true" className="opacity-50">·</span> : null}
+                    <span>{p}</span>
+                  </span>
+                ))}
+              </span>
+            ) : (
+              <span className="font-mono text-[11px] italic text-[var(--muted)]/60">
+                (All telemetry fields hidden)
+              </span>
+            )
+          }
+          onRegenerate={() => {}}
+        />
       </div>
     </ChatCnPreviewStage>
   )
@@ -1064,7 +1177,11 @@ export function renderChatCnStudioPreview(
 
     // ── Messages & Conversation ──────────────────────────────────────────────
     chatcn_message: () => <ChatCnMessagePreview ui={ui} />,
-    chatcn_avatars: () => <ChatCnAvatarsPreview ui={ui} />,
+    chatcn_agent_avatar: () => <ChatCnAgentAvatarPreview ui={ui} />,
+    chatcn_user_avatar: () => <ChatCnUserAvatarPreview ui={ui} />,
+    chatcn_avatars: () => <ChatCnAgentAvatarPreview ui={ui} />,
+    chatcn_turn_header: () => <ChatCnTurnHeaderPreview ui={ui} />,
+    chatcn_turn_meta: () => <ChatCnTurnMetaPreview ui={ui} />,
     chatcn_message_parts: () => {
       const partsChrome = resolveComponentChrome(chatSlot, 'chatcn_message_parts', {
         padIfStyled: 'p-3',
@@ -1144,11 +1261,19 @@ export function renderChatCnStudioPreview(
           <AssistantMessageFooter
             style={chatSlot.message_actions_style || 'aui_message_actions'}
             citationsStyle={chatSlot.citations_style || 'beui_citations'}
+            chromeClass={resolveComponentChrome(chatSlot, 'chatcn_message_actions', {
+              padIfStyled: 'px-2 py-1',
+            })}
             text="Added the composite index and trimmed the eager log join, cutting P95 latency to 140 ms."
             citations={[]}
+            extraActions={
+              chatSlot.chatcn_show_read_aloud !== false ? (
+                <ReadAloud text="Added the composite index and trimmed the eager log join, cutting P95 latency to 140 milliseconds." />
+              ) : undefined
+            }
             tokenMeta={
               <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
-                1.4k tok · 820 cached · $0.0042
+                56k tok · 35k cached · $0.0044 · 12.9 s · 31m ago
               </span>
             }
             onRegenerate={() => {}}
@@ -1156,18 +1281,29 @@ export function renderChatCnStudioPreview(
         </div>
       </ChatCnPreviewStage>
     ),
-    chatcn_message_feedback: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <div className="flex flex-col gap-2">
-          <span className="chatcn-text-13 text-chatcn-fg-muted">
-            Click thumbs down to test reason selection ({chatSlot.chatcn_feedback_mode || 'chips'})
-          </span>
-          <MessageFeedback
-            reasonMode={(chatSlot.chatcn_feedback_mode || 'chips') as 'chips' | 'popover'}
-          />
-        </div>
-      </ChatCnPreviewStage>
-    ),
+    chatcn_message_feedback: () => {
+      const fbMode = chatSlot.chatcn_feedback_mode || 'chips'
+      const fbChrome = resolveComponentChrome(chatSlot, 'chatcn_message_feedback')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <div className="flex flex-col gap-2.5">
+            <span className="chatcn-text-13 text-chatcn-fg-muted">
+              Feedback mode: <span className="font-mono text-[var(--accent)]">{fbMode}</span>
+            </span>
+            {fbMode === 'uistacks_feedback' ? (
+              <UiStacksFeedback className={fbChrome} />
+            ) : fbMode === 'uistacks_feedback_form' ? (
+              <UiStacksChatFeedbackForm className={fbChrome} />
+            ) : (
+              <MessageFeedback
+                reasonMode={(fbMode === 'popover' ? 'popover' : 'chips')}
+                className={fbChrome}
+              />
+            )}
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_read_aloud: () => (
       <ChatCnPreviewStage ui={ui}>
         <div className="flex items-center justify-between gap-3">
@@ -1224,7 +1360,36 @@ export function renderChatCnStudioPreview(
       const cpChrome = resolveComponentChrome(chatSlot, 'chatcn_checkpoint', { padIfStyled: 'px-2.5 py-1.5' })
       return (
         <ChatCnPreviewStage ui={ui}>
-          {cpVariant === 'ai_elements_checkpoint' ? (
+          {cpVariant === 'uistacks_restore_points' ? (
+            <UiStacksRestorePoints
+              checkpoints={[
+                {
+                  id: 'cp-1',
+                  session_id: 'demo',
+                  turn_id: 'turn-1',
+                  event_id: 'ev-1',
+                  workspace_dir: '/workspace/zenko',
+                  backend: 'shadow_git',
+                  pre_ref: 'a1b2c3d',
+                  post_ref: 'e4f5g6h',
+                  trigger_tool: 'edit_file',
+                  label: 'Before refactoring ChatStream',
+                  changed_files: [
+                    'webui/src/components/chat/ChatStream.tsx',
+                    'webui/src/components/chat/PromptComposer.tsx',
+                  ],
+                  is_safety_backup: false,
+                  created_at: new Date(Date.now() - 120_000).toISOString(),
+                },
+              ]}
+              rewindMode="code_and_conversation"
+              onRewindModeChange={() => {}}
+              overwriteManual={false}
+              onOverwriteManualChange={() => {}}
+              onRewind={() => {}}
+              className={cpChrome}
+            />
+          ) : cpVariant === 'ai_elements_checkpoint' ? (
             <AiElementsCheckpoint
               label="Before refactoring ChatStream"
               time="2m ago"
@@ -1248,18 +1413,27 @@ export function renderChatCnStudioPreview(
       )
     },
     chatcn_empty_state: () => {
-      const sugVar = chatSlot.chatcn_suggestions_variant || 'chips'
+      const esChrome = resolveComponentChrome(chatSlot, 'chatcn_empty_state', { padIfStyled: 'p-4' })
       return (
         <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
           <EmptyState
             title="What are we building?"
             description="Ask Zenko anything — code, debug, research, or orchestrate tasks."
             align={(chatSlot.chatcn_empty_state_align || 'center') as 'center' | 'top'}
-            className="min-h-0 py-8"
-          >
+            className={cn('min-h-0 py-8', esChrome)}
+          />
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_suggestions: () => {
+      const sugVar = chatSlot.chatcn_suggestions_variant || 'chips'
+      const sugChrome = resolveComponentChrome(chatSlot, 'chatcn_suggestions', { padIfStyled: 'p-2.5' })
+      return (
+        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
+          <div className={sugChrome}>
             {sugVar === 'ai_elements_suggestions' ? (
               <AiElementsSuggestions
-                className="mt-6 justify-center"
+                className="justify-center"
                 items={[
                   'Inspect this workspace',
                   'Check git status & diff',
@@ -1269,7 +1443,6 @@ export function renderChatCnStudioPreview(
             ) : (
               <Suggestions
                 variant={(sugVar === 'rows' || sugVar === 'cards' ? sugVar : 'chips')}
-                className="mt-6"
               >
                 <Suggestion icon={<FolderSearch className="size-3.5" />} value="Inspect workspace">
                   Inspect this workspace
@@ -1279,10 +1452,19 @@ export function renderChatCnStudioPreview(
                 </Suggestion>
               </Suggestions>
             )}
-          </EmptyState>
+          </div>
         </ChatCnPreviewStage>
       )
     },
+    uistacks_chat_search: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <UiStacksChatSearch
+          totalMatches={5}
+          variant={(chatSlot.uistacks_chat_search_variant || 'floating') as 'floating' | 'inline_bar'}
+          className={resolveComponentChrome(chatSlot, 'uistacks_chat_search')}
+        />
+      </ChatCnPreviewStage>
+    ),
 
     // ── Composer & Controls ──────────────────────────────────────────────────
     chatcn_prompt_input: () => <ChatCnPromptInputPreview ctx={ctx} />,
@@ -1305,7 +1487,13 @@ export function renderChatCnStudioPreview(
             <span className="chatcn-text-13 text-chatcn-fg-muted">
               Click or hover gauge to inspect segmented breakdown
             </span>
-            {variant === 'beui_meter' ? (
+            {variant === 'uistacks_meter' ? (
+              <UiStacksContextMeter
+                used={68_400}
+                limit={200_000}
+                className={meterChrome}
+              />
+            ) : variant === 'beui_meter' ? (
               <BeuiContextMeter
                 limit={200_000}
                 segments={[
@@ -1363,6 +1551,41 @@ export function renderChatCnStudioPreview(
         </ChatCnPreviewStage>
       )
     },
+    uistacks_connectors_strip: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <UiStacksConnectorsStrip
+          variant={(chatSlot.uistacks_connectors_variant || 'uistacks_strip') as 'uistacks_strip' | 'compact_dots' | 'minimal_count' | 'hidden'}
+          className={resolveComponentChrome(chatSlot, 'uistacks_connectors_strip')}
+          connectors={[
+            { id: 'c1', label: 'ZSearch', kind: 'search', active: true, detail: 'Zero-key web cascade' },
+            { id: 'c2', label: 'ZBrowser', kind: 'browser', active: true, detail: 'Native browser engine' },
+            { id: 'c3', label: 'MCP Pool', kind: 'mcp', active: true, detail: '3 active servers' },
+            { id: 'c4', label: 'Telegram', kind: 'telegram', active: false, detail: 'Gateway offline' },
+          ]}
+        />
+      </ChatCnPreviewStage>
+    ),
+    uistacks_prompt_attachments: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <UiStacksPromptAttachments
+          className={resolveComponentChrome(chatSlot, 'uistacks_prompt_attachments')}
+          onAdd={() => {}}
+          onRemove={() => {}}
+          items={[
+            { id: 'a1', name: 'ChatStream.tsx', kind: 'code', size: '44 KB', meta: 'TypeScript' },
+            { id: 'a2', name: 'auth-diff.patch', kind: 'diff', size: '2.1 KB', meta: '+42 −11' },
+            { id: 'a3', name: 'architecture.png', kind: 'image', size: '184 KB', meta: 'PNG' },
+          ]}
+        />
+      </ChatCnPreviewStage>
+    ),
+    uistacks_mention_prompt: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <UiStacksMentionPrompt
+          className={resolveComponentChrome(chatSlot, 'uistacks_mention_prompt')}
+        />
+      </ChatCnPreviewStage>
+    ),
 
     // ── Live Activity & Reasoning ────────────────────────────────────────────
     chatcn_thinking_indicator: () => (
@@ -1435,15 +1658,47 @@ export function renderChatCnStudioPreview(
       )
     },
     chatcn_run_status: () => <ChatCnRunStatusPreview ui={ui} replayTick={replayTick} />,
-    chatcn_trace: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <Trace density={(chatSlot.chatcn_trace_density || 'default') as 'default' | 'compact'}>
-          <TraceStep status="done" label="Search code" detail="src/lib/runs.ts" durationMs={420} />
-          <TraceStep status="done" label="Read file" detail="src/lib/runs.ts" durationMs={118} />
-          <TraceStep status="running" label="Run tests" detail="cargo test --workspace" />
-        </Trace>
-      </ChatCnPreviewStage>
-    ),
+    chatcn_trace: () => {
+      const trVar = chatSlot.chatcn_trace_variant || 'chatcn'
+      const trChrome = resolveComponentChrome(chatSlot, 'chatcn_trace')
+      const compact = chatSlot.chatcn_trace_density === 'compact'
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {trVar === 'shadcn_trace' ? (
+            <ShadcnTrace
+              title="Execution Trace"
+              compact={compact}
+              className={trChrome}
+              spans={[
+                { id: 's1', label: 'Search code', detail: 'src/lib/runs.ts', status: 'done', durationMs: 420, output: 'Matched 3 references in src/lib/runs.ts' },
+                { id: 's2', label: 'Read file', detail: 'src/lib/runs.ts', status: 'done', durationMs: 118, output: 'export async function getRuns(limit = 20)' },
+                { id: 's3', label: 'Run tests', detail: 'cargo test --workspace', status: 'running' },
+              ]}
+            />
+          ) : trVar === 'ai_elements_cot' ? (
+            <AiElementsChainOfThought
+              title="Execution Trace"
+              durationLabel="538 ms"
+              className={trChrome}
+              steps={[
+                { id: 's1', label: 'Search code · src/lib/runs.ts', status: 'complete', kind: 'search', badges: ['420 ms'] },
+                { id: 's2', label: 'Read file · src/lib/runs.ts', status: 'complete', kind: 'thought', badges: ['118 ms'] },
+                { id: 's3', label: 'Run tests · cargo test --workspace', status: 'active', kind: 'thought' },
+              ]}
+            />
+          ) : (
+            <Trace
+              density={(chatSlot.chatcn_trace_density || 'default') as 'default' | 'compact'}
+              className={trChrome}
+            >
+              <TraceStep status="done" label="Search code" detail="src/lib/runs.ts" durationMs={420} />
+              <TraceStep status="done" label="Read file" detail="src/lib/runs.ts" durationMs={118} />
+              <TraceStep status="running" label="Run tests" detail="cargo test --workspace" />
+            </Trace>
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_trace_group: () => (
       <ChatCnPreviewStage ui={ui}>
         <TraceGroup
@@ -1472,6 +1727,19 @@ export function renderChatCnStudioPreview(
     'chatcn_message_parts',
     'chatcn_checkpoint',
     'chatcn_avatars',
+    'chatcn_agent_avatar',
+    'chatcn_user_avatar',
+    'chatcn_turn_header',
+    'chatcn_turn_meta',
+    'chatcn_message_actions',
+    'chatcn_message_feedback',
+    'chatcn_empty_state',
+    'chatcn_suggestions',
+    'uistacks_chat_search',
+    'uistacks_connectors_strip',
+    'uistacks_prompt_attachments',
+    'uistacks_mention_prompt',
+    'chatcn_trace',
     'chatcn_scroll_to_bottom',
     'chatcn_prompt_input',
     'prompt_attach_btn',

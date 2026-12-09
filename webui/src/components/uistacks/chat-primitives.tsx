@@ -199,6 +199,7 @@ export function UiStacksCitationRow({
 
   return (
     <div
+      data-uistacks="citation-row"
       onKeyDown={(e) => {
         if (e.key !== 'Escape' || !open || e.defaultPrevented) return
         e.preventDefault()
@@ -397,6 +398,7 @@ export function UiStacksApprovalRequest({
 
   return (
     <motion.div
+      data-uistacks="approval-request"
       layout={!reduce}
       initial={reduce ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.985 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -919,6 +921,7 @@ export function UiStacksClarifyingQuestion({
 
   return (
     <motion.div
+      data-uistacks="clarifying-question"
       initial={reduce ? { opacity: 0 } : { opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={UISTACKS_SPRING}
@@ -1175,6 +1178,7 @@ export function UiStacksStreamingTable({
 
   return (
     <div
+      data-uistacks="streaming-table"
       className={cn(
         'my-2.5 w-full overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--surface)]',
         className,

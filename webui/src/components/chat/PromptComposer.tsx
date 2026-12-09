@@ -52,7 +52,11 @@ import { ContextMeter as BeuiContextMeter } from '@/components/beui-kit/componen
 import { AiElementsContext } from '@/components/ai-elements'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { QueuedMessages } from '@/components/ui/chatcn/queued-messages'
-import type { UiStacksConnectorItem } from '@/components/uistacks'
+import {
+  UiStacksConnectorsStrip,
+  UiStacksContextMeter,
+  type UiStacksConnectorItem,
+} from '@/components/uistacks'
 
 const COMPOSER_WIDTH_CLASS: Record<string, string> = {
   compact: 'max-w-[680px]',
@@ -252,9 +256,28 @@ export const PromptComposer = memo(function PromptComposer({
 
   const rawComposerVariant = chatSlot?.chatcn_composer_variant || 'default'
   const isBeuiPromptShell = rawComposerVariant === 'beui_prompt_input'
+  const isUiStacksDockedShell = rawComposerVariant === 'uistacks_docked'
   const composerVariant: PromptInputVariant = isBeuiPromptShell
     ? 'floating'
-    : (rawComposerVariant as PromptInputVariant)
+    : isUiStacksDockedShell
+      ? 'default'
+      : (rawComposerVariant as PromptInputVariant)
+  const showConnectorsStrip = Boolean(chatSlot?.chatcn_show_connectors_strip)
+  const connectorsVariant = (chatSlot?.uistacks_connectors_variant || 'uistacks_strip') as
+    | 'uistacks_strip'
+    | 'compact_dots'
+    | 'minimal_count'
+    | 'hidden'
+  const connectorsChrome = resolveComponentChrome(chatSlot, 'uistacks_connectors_strip')
+  const defaultConnectors = useMemo<UiStacksConnectorItem[]>(
+    () => [
+      { id: 'zsearch', label: 'ZSearch', kind: 'search', active: true, detail: 'Web search cascade' },
+      { id: 'zbrowser', label: 'ZBrowser', kind: 'browser', active: true, detail: 'Native browser engine' },
+      { id: 'mcp', label: 'MCP', kind: 'mcp', active: true, detail: 'Model Context Protocol' },
+      { id: 'lsp', label: 'LSP Pool', kind: 'lsp', active: true, detail: 'Code intelligence' },
+    ],
+    [],
+  )
   const composerWidthKey = chatSlot?.chatcn_composer_width || 'balanced'
   const composerWidthClass =
     composerWidthKey === 'match_stream'
@@ -366,6 +389,14 @@ export const PromptComposer = memo(function PromptComposer({
           />
         ) : null}
 
+        {showConnectorsStrip ? (
+          <UiStacksConnectorsStrip
+            connectors={defaultConnectors}
+            variant={connectorsVariant}
+            className={cn('px-0.5', connectorsChrome)}
+          />
+        ) : null}
+
         {activeMentionChips.length > 0 ? (
           <div className="flex flex-wrap items-center gap-1.5 px-0.5">
             {activeMentionChips.map((item) => (
@@ -395,6 +426,8 @@ export const PromptComposer = memo(function PromptComposer({
           className={cn(
             isBeuiPromptShell &&
               'rounded-[22px] border border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--card)_86%,var(--bg))] shadow-[0_8px_30px_-14px_color-mix(in_srgb,var(--fg)_16%,transparent)] backdrop-blur-md transition-shadow focus-within:border-[color-mix(in_srgb,var(--accent)_52%,var(--border-strong))]',
+            isUiStacksDockedShell &&
+              'rounded-t-[var(--radius)] rounded-b-none border-x-0 border-b-0 border-t border-[var(--border)] bg-[var(--surface)]/92 shadow-none backdrop-blur-md',
             promptInputChrome,
           )}
         >
@@ -539,7 +572,13 @@ export const PromptComposer = memo(function PromptComposer({
 
               <PromptInputActions>
                 {showContextMeter ? (
-                  contextMeterVariant === 'beui_meter' ? (
+                  contextMeterVariant === 'uistacks_meter' ? (
+                    <UiStacksContextMeter
+                      used={activeContextTokens}
+                      limit={contextLimit}
+                      className={contextMeterChrome}
+                    />
+                  ) : contextMeterVariant === 'beui_meter' ? (
                     <BeuiContextMeter
                       segments={
                         contextSegments && contextSegments.length > 0

@@ -78,6 +78,16 @@ const TOOLTIP_STYLE_SPEC: Record<
     inlineStyle: { borderColor: 'color-mix(in srgb, var(--accent) 36%, var(--border))' },
     kbdClass: 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]',
   },
+  shadcn_tooltip: {
+    className:
+      'rounded-md! border border-transparent bg-[var(--fg)] px-3! py-1.5! text-[11.5px] font-medium text-[var(--bg)] shadow-md',
+    kbdClass: 'border-[var(--bg)]/25 bg-[var(--bg)]/15 text-[var(--bg)]',
+  },
+  chatcn_tooltip: {
+    className:
+      'rounded-md! border border-[var(--border)] bg-[var(--card)] px-2.5! py-1! text-[11.5px] text-[var(--fg)] shadow-lg',
+    kbdClass: 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]',
+  },
   kobra_hover_card: {
     className:
       'rounded-[var(--radius)]! border border-[var(--border)] border-l-2! border-l-[var(--accent)]! bg-[var(--surface)]/98 px-3! py-2! text-[var(--fg)] shadow-[0_14px_34px_rgba(0,0,0,0.42)] backdrop-blur-md',

@@ -976,6 +976,8 @@ const TOAST_STYLE_PREVIEW_CLASS: Record<
 > = {
   default:
     'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-lg',
+  shadcn_toast:
+    'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] px-4 py-3 shadow-lg',
   beui_toast_stack:
     'rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-3 shadow-lg',
   chatcn_agent_notification:
@@ -1039,6 +1041,20 @@ function ToastPreview({ ctx }: { ctx: StudioPreviewContext }) {
             agentName="Zenko"
             timestamp="now"
           />
+        ) : toastStyle === 'shadcn_toast' ? (
+          <div className="flex w-full max-w-[380px] items-start justify-between gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] p-3.5 text-[var(--fg)] shadow-lg">
+            <div className="min-w-0 flex-1">
+              <div className="text-[12.5px] font-semibold tracking-tight text-[var(--fg)]">
+                Workspace saved
+              </div>
+              <div className="mt-0.5 text-[12px] text-[var(--muted)]">
+                Updated theme tokens in ~/.zenko/config.toml cleanly.
+              </div>
+            </div>
+            <span className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--fg)]">
+              Undo
+            </span>
+          </div>
         ) : toastStyle === 'uistacks_memory_toast' ? (
           <UiStacksMemoryToast
             message="Remembered workspace build preference"

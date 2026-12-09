@@ -170,6 +170,7 @@ export function UiStacksContextMeter({
 
   return (
     <span
+      data-uistacks="context-meter"
       className={cn(
         'inline-flex cursor-pointer items-center gap-2 rounded-full font-mono text-[10.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
         chromeClass,

@@ -1171,7 +1171,7 @@ pub struct ChatPageSlotConfig {
     pub chatcn_show_feedback: bool,
     #[serde(default = "default_chatcn_feedback_mode")]
     pub chatcn_feedback_mode: String,
-    #[serde(default)]
+    #[serde(default = "default_true_ui")]
     pub chatcn_show_read_aloud: bool,
     #[serde(default)]
     pub chatcn_show_cost_display: bool,
@@ -1309,6 +1309,46 @@ pub struct ChatPageSlotConfig {
     pub ai_elements_file_tree_variant: String,
     #[serde(default = "default_ai_elements_inspector_variant")]
     pub ai_elements_inspector_variant: String,
+    // ─── Classic Top Assistant Header, Granular Turn Telemetry & Split Avatars ─
+    #[serde(default = "default_true_ui")]
+    pub show_assistant_header: bool,
+    #[serde(default)]
+    pub show_header_timestamp: bool,
+    #[serde(default = "default_turn_meta_model_position")]
+    pub turn_meta_model_position: String,
+    #[serde(default = "default_true_ui")]
+    pub turn_meta_show_tokens: bool,
+    #[serde(default = "default_true_ui")]
+    pub turn_meta_show_cached: bool,
+    #[serde(default = "default_true_ui")]
+    pub turn_meta_show_cost: bool,
+    #[serde(default = "default_true_ui")]
+    pub turn_meta_show_duration: bool,
+    #[serde(default = "default_true_ui")]
+    pub turn_meta_show_timestamp: bool,
+    #[serde(default = "default_true_ui")]
+    pub show_agent_avatar: bool,
+    #[serde(default)]
+    pub show_user_avatar: bool,
+    // ─── shadcn & UIStacks Component Variants ─────────────────────────────────
+    #[serde(default = "default_chatcn_trace_variant")]
+    pub chatcn_trace_variant: String,
+    #[serde(default = "default_uistacks_connectors_variant")]
+    pub uistacks_connectors_variant: String,
+    #[serde(default)]
+    pub chatcn_show_connectors_strip: bool,
+    #[serde(default = "default_uistacks_review_stack_variant")]
+    pub uistacks_review_stack_variant: String,
+    #[serde(default = "default_uistacks_redacted_mode")]
+    pub uistacks_redacted_mode: String,
+    #[serde(default = "default_uistacks_chat_search_variant")]
+    pub uistacks_chat_search_variant: String,
+    #[serde(default)]
+    pub chatcn_show_chat_search: bool,
+    #[serde(default = "default_uistacks_prompt_attachments_style")]
+    pub uistacks_prompt_attachments_style: String,
+    #[serde(default = "default_uistacks_mention_prompt_style")]
+    pub uistacks_mention_prompt_style: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1428,7 +1468,7 @@ impl Default for ChatPageSlotConfig {
             chatcn_trace_density: default_chatcn_trace_density(),
             chatcn_show_feedback: false,
             chatcn_feedback_mode: default_chatcn_feedback_mode(),
-            chatcn_show_read_aloud: false,
+            chatcn_show_read_aloud: true,
             chatcn_show_cost_display: false,
             chatcn_cost_variant: default_chatcn_cost_variant(),
             chatcn_show_sources: true,
@@ -1495,6 +1535,25 @@ impl Default for ChatPageSlotConfig {
             ai_elements_artifact_variant: default_ai_elements_artifact_variant(),
             ai_elements_file_tree_variant: default_ai_elements_file_tree_variant(),
             ai_elements_inspector_variant: default_ai_elements_inspector_variant(),
+            show_assistant_header: true,
+            show_header_timestamp: false,
+            turn_meta_model_position: default_turn_meta_model_position(),
+            turn_meta_show_tokens: true,
+            turn_meta_show_cached: true,
+            turn_meta_show_cost: true,
+            turn_meta_show_duration: true,
+            turn_meta_show_timestamp: true,
+            show_agent_avatar: true,
+            show_user_avatar: false,
+            chatcn_trace_variant: default_chatcn_trace_variant(),
+            uistacks_connectors_variant: default_uistacks_connectors_variant(),
+            chatcn_show_connectors_strip: false,
+            uistacks_review_stack_variant: default_uistacks_review_stack_variant(),
+            uistacks_redacted_mode: default_uistacks_redacted_mode(),
+            uistacks_chat_search_variant: default_uistacks_chat_search_variant(),
+            chatcn_show_chat_search: false,
+            uistacks_prompt_attachments_style: default_uistacks_prompt_attachments_style(),
+            uistacks_mention_prompt_style: default_uistacks_mention_prompt_style(),
         }
     }
 }
@@ -1550,6 +1609,14 @@ fn default_chatcn_generation_stats_variant() -> String { "panel".into() }
 fn default_ai_elements_artifact_variant() -> String { "card".into() }
 fn default_ai_elements_file_tree_variant() -> String { "expanded".into() }
 fn default_ai_elements_inspector_variant() -> String { "schema".into() }
+fn default_turn_meta_model_position() -> String { "top".into() }
+fn default_chatcn_trace_variant() -> String { "chatcn".into() }
+fn default_uistacks_connectors_variant() -> String { "uistacks_strip".into() }
+fn default_uistacks_review_stack_variant() -> String { "stacked".into() }
+fn default_uistacks_redacted_mode() -> String { "blur".into() }
+fn default_uistacks_chat_search_variant() -> String { "floating".into() }
+fn default_uistacks_prompt_attachments_style() -> String { "strip".into() }
+fn default_uistacks_mention_prompt_style() -> String { "pills".into() }
 
 fn default_chat_style_preset() -> String { "zenko_minimal".into() }
 fn default_welcome_layout() -> String { "centered_composer".into() }

@@ -175,7 +175,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_trace_density: 'default',
     chatcn_show_feedback: false,
     chatcn_feedback_mode: 'chips',
-    chatcn_show_read_aloud: false,
+    chatcn_show_read_aloud: true,
     chatcn_show_cost_display: false,
     chatcn_cost_variant: 'message',
     chatcn_show_sources: true,
@@ -240,6 +240,25 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     ai_elements_artifact_variant: 'card',
     ai_elements_file_tree_variant: 'expanded',
     ai_elements_inspector_variant: 'schema',
+    show_assistant_header: true,
+    show_header_timestamp: false,
+    turn_meta_model_position: 'top',
+    turn_meta_show_tokens: true,
+    turn_meta_show_cached: true,
+    turn_meta_show_cost: true,
+    turn_meta_show_duration: true,
+    turn_meta_show_timestamp: true,
+    show_agent_avatar: true,
+    show_user_avatar: false,
+    chatcn_trace_variant: 'chatcn',
+    uistacks_connectors_variant: 'uistacks_strip',
+    chatcn_show_connectors_strip: false,
+    uistacks_review_stack_variant: 'stacked',
+    uistacks_redacted_mode: 'blur',
+    uistacks_chat_search_variant: 'floating',
+    chatcn_show_chat_search: false,
+    uistacks_prompt_attachments_style: 'strip',
+    uistacks_mention_prompt_style: 'pills',
   },
   dashboard: {
     layout: 'bento_grid',
@@ -463,6 +482,7 @@ export function applyUiCustomization(cfg: UiCustomization) {
   root.dataset.codeWrap = cfg.components?.chat_page?.code_wrap_lines ? 'true' : 'false'
   root.dataset.emphasisStyle = cfg.components?.chat_page?.emphasis_style || 'accent'
   root.dataset.headingStyle = cfg.components?.chat_page?.heading_style || 'accent'
+  root.dataset.markdownStyle = cfg.components?.chat_page?.markdown_style || 'default'
   root.dataset.tableStyle = cfg.surface.table_style || 'borderless'
   root.dataset.tooltipStyle = cfg.surface.tooltip_style || 'accent_edge'
   root.dataset.tooltipShape = cfg.surface.tooltip_shape || 'pill'

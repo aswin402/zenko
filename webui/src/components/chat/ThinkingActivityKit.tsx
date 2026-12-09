@@ -24,6 +24,7 @@ import {
   type LoaderVariant as BeuiLoaderVariant,
 } from '@/components/beui-kit/components/motion/loader'
 import { AiElementsShimmer } from '@/components/ai-elements'
+import { UiStacksThinkingState } from '@/components/uistacks'
 
 /**
  * Separated, modular Thinking Animation, Loading Bar/Dot Loader, and Live State Animation kit.
@@ -291,6 +292,16 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         />
       </div>
     ),
+    uistacks_thinking_state: () => (
+      <div
+        data-slot="thinking-indicator"
+        data-variant="uistacks_thinking_state"
+        className={cn('inline-flex items-center gap-2', thinkingChrome, className)}
+      >
+        {loaderNode}
+        <UiStacksThinkingState active={true} label={label} />
+      </div>
+    ),
     ai_elements_shimmer: () => (
       <div
         data-slot="thinking-indicator"
@@ -418,6 +429,24 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
           states={cycleStates && cycleStates.length > 1 ? cycleStates : undefined}
           elapsedLabel={secondsLabel}
           showBuiltInLoader={false}
+        />
+      </div>
+    )
+  }
+
+  if (variant === 'uistacks_thinking_state') {
+    return (
+      <div
+        role="status"
+        data-slot="chatcn-calm-status"
+        data-variant="uistacks_thinking_state"
+        className={cn('inline-flex items-center gap-2', runStatusChrome, className)}
+      >
+        {showLoader ? <ThinkingLoaderGlyph chatSlot={chatSlot} forceShow /> : null}
+        <UiStacksThinkingState
+          active={isRunning}
+          label={meta.label}
+          elapsedLabel={secondsLabel}
         />
       </div>
     )

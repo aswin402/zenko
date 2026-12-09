@@ -40,3 +40,19 @@ export {
   UiStacksRunSchedule,
   UiStacksScheduledTask,
 } from './agent-ops'
+
+export {
+  UiStacksAttachment,
+  UiStacksChatFeedbackForm,
+  UiStacksChatSearch,
+  UiStacksCitation,
+  UiStacksFeedback,
+  UiStacksMentionPrompt,
+  UiStacksPromptAttachments,
+  UiStacksPromptComposerDocked,
+  UiStacksRedactedText,
+  UiStacksReviewStack,
+  type UiStacksAttachmentItem,
+  type UiStacksInlineCitationProps,
+  type UiStacksReviewCard,
+} from './extensions'

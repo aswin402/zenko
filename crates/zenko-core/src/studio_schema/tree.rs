@@ -291,7 +291,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_message",
                 group: "Messages & Conversation",
                 label: "Message",
-                description: "Message layout rhythm (ChatCN & BeUI Message / Bubble), gutter avatars, turn metadata, and per-component border, radius & background.",
+                description: "Message layout rhythm (ChatCN & BeUI Message / Bubble), vertical turn spacing, and per-component border, radius & background.",
                 preview: "chatcn_message",
                 controls: &[
                     cards_ctrl(
@@ -300,30 +300,26 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Auto (user bubble + flat assistant prose), flat stream, compact log, BeUI Message, or BeUI Message Bubble.",
                         OPT_CHATCN_MESSAGE_LAYOUT,
                     ),
-                    toggle_ctrl(
-                        "components.chat_page.chatcn_show_avatars",
-                        "Show Gutter Avatars",
-                        "Display customizable user and agent avatars in the message gutter.",
-                    ),
-                    toggle_ctrl(
-                        "components.chat_page.chatcn_show_meta",
-                        "Show Turn Metadata",
-                        "Display relative timestamp, model name, token count, and latency in the unified turn footer.",
+                    cards_ctrl(
+                        "components.chat_page.turn_spacing",
+                        "Turn Spacing",
+                        "Vertical breathing room between user prompts and assistant replies.",
+                        OPT_TURN_SPACING,
                     ),
                     surface_chrome("components.chat_page.component_chrome.message"),
                 ],
             },
             StudioSubComponent {
-                id: "chatcn_avatars",
+                id: "chatcn_agent_avatar",
                 group: "Messages & Conversation",
-                label: "Avatars (User & Agent)",
-                description: "Select and customize your User profile avatar and Zenko Agent Fox avatar, container frames, borders, corner radius, and backgrounds.",
-                preview: "chatcn_avatars",
+                label: "Agent Avatar",
+                description: "Customize Zenko's Fox emblem avatar, container frame, visibility, border, corner radius, and background independently.",
+                preview: "chatcn_agent_avatar",
                 controls: &[
                     toggle_ctrl(
-                        "components.chat_page.chatcn_show_avatars",
-                        "Show Gutter Avatars",
-                        "Toggle user and agent avatars beside conversation turns.",
+                        "components.chat_page.show_agent_avatar",
+                        "Show Agent Avatar",
+                        "Display Zenko's avatar beside assistant messages in the conversation gutter.",
                     ),
                     cards_ctrl(
                         "motion.orb_style",
@@ -338,6 +334,20 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_AVATAR_FRAME,
                     ),
                     surface_chrome("components.chat_page.component_chrome.agent_avatar"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_user_avatar",
+                group: "Messages & Conversation",
+                label: "User Avatar",
+                description: "Customize your User profile avatar, container frame, visibility, border, corner radius, and background independently.",
+                preview: "chatcn_user_avatar",
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.show_user_avatar",
+                        "Show User Avatar",
+                        "Display your user avatar beside your prompts in the conversation gutter.",
+                    ),
                     cards_ctrl(
                         "components.chat_page.user_avatar",
                         "User Avatar Style",
@@ -351,6 +361,79 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_AVATAR_FRAME,
                     ),
                     surface_chrome("components.chat_page.component_chrome.user_avatar"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_turn_header",
+                group: "Messages & Conversation",
+                label: "Assistant Header & Model Badge",
+                description: "Classic Zenko turn header rendered directly above Worked for — displays Zenko, the active model badge (e.g. MiniMax-M3.1-Flash), and optional timestamp.",
+                preview: "chatcn_turn_header",
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.show_assistant_header",
+                        "Show Top Assistant Header",
+                        "Show the classic Zenko + model badge row directly above Worked for on every assistant turn.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.turn_meta_model_position",
+                        "Model Name Position",
+                        "Place the active model name in the top header (default), bottom footer, both, or hide.",
+                        OPT_TURN_META_MODEL_POSITION,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.model_badge_style",
+                        "Model Badge Style",
+                        "Visual framing for the model badge inside the assistant header.",
+                        OPT_MODEL_BADGE_STYLE,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.show_header_timestamp",
+                        "Show Timestamp in Top Header",
+                        "Display the turn clock timestamp beside the model badge in the top header.",
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.turn_header"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_turn_meta",
+                group: "Messages & Conversation",
+                label: "Turn Telemetry & Metadata",
+                description: "Show or hide any individual telemetry readout beneath assistant replies (tokens, cached tokens, USD cost, duration, and relative time).",
+                preview: "chatcn_turn_meta",
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.turn_meta_show_tokens",
+                        "Show Token Count (56k tok)",
+                        "Display total tokens processed during the turn.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.turn_meta_show_cached",
+                        "Show Cached Tokens (35k cached)",
+                        "Display prompt cache hits alongside total tokens.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.turn_meta_show_cost",
+                        "Show Turn Cost ($0.0044)",
+                        "Display estimated USD spend for the turn.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.turn_meta_show_duration",
+                        "Show Turn Duration (12.9 s)",
+                        "Display total wall-clock latency for the turn.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.turn_meta_show_timestamp",
+                        "Show Relative Time (31m ago)",
+                        "Display relative age timestamp in the turn footer.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.token_format",
+                        "Token Number Format",
+                        "Compact shorthand (56k), 1-decimal (56.2k), comma-grouped (56,210), or raw integer.",
+                        OPT_TOKEN_FORMAT,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.turn_meta"),
                 ],
             },
             StudioSubComponent {
@@ -490,8 +573,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_empty_state",
                 group: "Messages & Conversation",
-                label: "Empty State & Suggestions",
-                description: "New chat greeting placement and starter prompt suggestions style.",
+                label: "Empty State Greeting",
+                description: "New chat greeting placement, ambient glow, and container framing.",
                 preview: "chatcn_empty_state",
                 controls: &[
                     cards_ctrl(
@@ -500,13 +583,49 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Optically centered greeting + composer or top-aligned start.",
                         OPT_CHATCN_EMPTY_ALIGN,
                     ),
+                    toggle_ctrl(
+                        "components.chat_page.welcome_show_glow",
+                        "Show Ambient Welcome Glow",
+                        "Render a subtle theme-accent ambient glow behind the empty chat greeting.",
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_empty_state"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_suggestions",
+                group: "Messages & Conversation",
+                label: "Starter Suggestions",
+                description: "Starter prompt chips, rows, cards, or AI Elements suggestions shown on new chats.",
+                preview: "chatcn_suggestions",
+                controls: &[
                     cards_ctrl(
                         "components.chat_page.chatcn_suggestions_variant",
                         "Suggestions Style",
-                        "Compact pills, hairline rows, or 2-column starter cards.",
+                        "Compact pills, hairline rows, 2-column starter cards, or AI Elements capsule suggestions.",
                         OPT_CHATCN_SUGGESTIONS_VARIANT,
                     ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_empty_state"),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_suggestions"),
+                ],
+            },
+            StudioSubComponent {
+                id: "uistacks_chat_search",
+                group: "Messages & Conversation",
+                label: "In-Chat Search Bar",
+                description: "UIStacks conversation search bar with live hit counter and previous/next match navigation.",
+                preview: "uistacks_chat_search",
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_chat_search",
+                        "Show In-Chat Search Bar",
+                        "Pin a quick find-in-conversation search bar above the active chat transcript.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.uistacks_chat_search_variant",
+                        "Search Bar Style",
+                        "Floating rounded capsule or docked full-width inline bar.",
+                        OPT_UISTACKS_CHAT_SEARCH_VARIANT,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.uistacks_chat_search"),
                 ],
             },
 
@@ -754,6 +873,59 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     surface_chrome("components.chat_page.component_chrome.inline_chip"),
                 ],
             },
+            StudioSubComponent {
+                id: "uistacks_connectors_strip",
+                group: "Composer & Controls",
+                label: "Connectors Strip",
+                description: "UIStacks live MCP, Web Search, Browser, Telegram & LSP connector status strip above the composer.",
+                preview: "uistacks_connectors_strip",
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_connectors_strip",
+                        "Show Connectors Strip",
+                        "Display active workspace integrations above the prompt composer.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.uistacks_connectors_variant",
+                        "Connectors Strip Style",
+                        "Full connector pills, compact status dots, or minimal connected count pill.",
+                        OPT_UISTACKS_CONNECTORS_VARIANT,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.uistacks_connectors_strip"),
+                ],
+            },
+            StudioSubComponent {
+                id: "uistacks_prompt_attachments",
+                group: "Composer & Controls",
+                label: "Prompt Attachments Strip",
+                description: "UIStacks horizontal file/diff attachment strip rendered above the prompt textarea.",
+                preview: "uistacks_prompt_attachments",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.uistacks_prompt_attachments_style",
+                        "Attachments Strip Layout",
+                        "Full attachment chip strip with Attach CTA or ultra-compact file pills.",
+                        OPT_UISTACKS_PROMPT_ATTACHMENTS_STYLE,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.uistacks_prompt_attachments"),
+                ],
+            },
+            StudioSubComponent {
+                id: "uistacks_mention_prompt",
+                group: "Composer & Controls",
+                label: "Mention Prompt Bar",
+                description: "UIStacks interactive `@workspace`, `@git-diff`, `@memories`, and `@skills` scope toggle bar.",
+                preview: "uistacks_mention_prompt",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.uistacks_mention_prompt_style",
+                        "Mention Bar Style",
+                        "Interactive scope toggle pills or compact inline prompt bar.",
+                        OPT_UISTACKS_MENTION_PROMPT_STYLE,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.uistacks_mention_prompt"),
+                ],
+            },
 
             // ── Group 4: Live Activity & Reasoning ───────────────────────────
             StudioSubComponent {
@@ -880,14 +1052,21 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_trace",
                 group: "Live Activity & Reasoning",
                 label: "Trace",
-                description: "Structured vertical execution trace timeline connecting multi-step tool calls with timings.",
+                description: "Structured vertical execution trace timeline (ChatCN Trace, shadcn Trace, or AI Elements Chain of Thought).",
                 preview: "chatcn_trace",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_trace_density",
-                    "Trace Row Density",
-                    "Default comfortable spacing or compact high-density trace rows.",
-                    OPT_CHATCN_TRACE_DENSITY,
-                ),
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_trace_variant",
+                        "Trace Component",
+                        "ChatCN Trace timeline, shadcn collapsible span card, or AI Elements Chain of Thought.",
+                        OPT_CHATCN_TRACE_VARIANT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_trace_density",
+                        "Trace Row Density",
+                        "Default comfortable spacing or compact high-density trace rows.",
+                        OPT_CHATCN_TRACE_DENSITY,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_trace"),
                 ],
             },
@@ -911,15 +1090,56 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_markdown",
                 group: "Markdown & Rich Content",
                 label: "Markdown",
-                description: "Editorial typography scale, lists, blockquotes, links, and task checkboxes.",
+                description: "Classic Zenko Markdown theme & variants — accent headings, bold emphasis highlights, editorial prose rhythm, tinted inline code, and animated links.",
                 preview: "chatcn_markdown",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_markdown_density",
-                    "Prose Density",
-                    "Default 15/24 editorial scale or comfortable 16/26 reading scale.",
-                    OPT_CHATCN_MARKDOWN_DENSITY,
-                ),
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.markdown_style",
+                        "Markdown Theme Variant",
+                        "Classic Zenko theme with accent headings & emphasis, ChatCN monochrome, Compact Technical Docs, Editorial Accent Rail, or Developer Mono.",
+                        OPT_MARKDOWN_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.heading_style",
+                        "Heading Style",
+                        "Theme Accent, Accent Left Bar, Accent Hairline, Soft Accent Tint, or Neutral Foreground.",
+                        OPT_HEADING_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.emphasis_style",
+                        "Bold Emphasis Style",
+                        "Theme Accent, Kobra Marker, Soft Accent Pill, Marker Pen Stroke, or Neutral Bold.",
+                        OPT_EMPHASIS_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.prose_density",
+                        "Prose Rhythm",
+                        "Compact Technical, Comfortable default, or Editorial Relaxed line-height & spacing.",
+                        OPT_PROSE_DENSITY,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_markdown_density",
+                        "Markdown Type Scale",
+                        "Default 15/24 scale or Comfortable 16/26 reading scale.",
+                        OPT_CHATCN_MARKDOWN_DENSITY,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_markdown"),
+                ],
+            },
+            StudioSubComponent {
+                id: "uistacks_redacted_text",
+                group: "Markdown & Rich Content",
+                label: "Redacted Text",
+                description: "UIStacks click-to-reveal redaction span for masked API keys, secrets, and sensitive prose.",
+                preview: "uistacks_redacted_text",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.uistacks_redacted_mode",
+                        "Redaction Mask Style",
+                        "Optical privacy blur, solid dot mask (••••), or explicit `[REDACTED]` label pill.",
+                        OPT_UISTACKS_REDACTED_MODE,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.uistacks_redacted_text"),
                 ],
             },
             StudioSubComponent {
@@ -1657,19 +1877,67 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
-                id: "ai_elements_schema_env",
+                id: "uistacks_review_stack",
                 group: "Planning, Agents & Git",
-                label: "AI Elements: Schema, Env & Package",
-                description: "Official shadcn/ui AI Elements structured developer inspectors for API schemas, masked environment variables, and package upgrades.",
-                preview: "ai_elements_schema_env",
+                label: "Review Stack",
+                description: "UIStacks interactive card stack for stepping through proposed file edits and agent actions with Accept / Skip.",
+                preview: "uistacks_review_stack",
                 controls: &[
                     cards_ctrl(
-                        "components.chat_page.ai_elements_inspector_variant",
-                        "Inspector Component",
-                        "Switch between AI Elements Schema Display, Environment Variables, and Package Info.",
-                        OPT_AI_ELEMENTS_INSPECTOR_VARIANT,
+                        "components.chat_page.uistacks_review_stack_variant",
+                        "Review Stack Layout",
+                        "Layered card deck or compact review queue list.",
+                        OPT_UISTACKS_REVIEW_STACK_VARIANT,
                     ),
-                    surface_chrome("components.chat_page.component_chrome.ai_elements_schema_env"),
+                    surface_chrome("components.chat_page.component_chrome.uistacks_review_stack"),
+                ],
+            },
+            StudioSubComponent {
+                id: "ai_elements_schema",
+                group: "Planning, Agents & Git",
+                label: "AI Elements: Schema Display",
+                description: "Official shadcn/ui AI Elements structured HTTP method + typed JSON API schema inspector.",
+                preview: "ai_elements_schema",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.ai_elements_artifact_variant",
+                        "Schema Panel Density",
+                        "Full framed schema card or compact inline inspector.",
+                        OPT_AI_ELEMENTS_ARTIFACT_VARIANT,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.ai_elements_schema"),
+                ],
+            },
+            StudioSubComponent {
+                id: "ai_elements_env",
+                group: "Planning, Agents & Git",
+                label: "AI Elements: Environment Variables",
+                description: "Official shadcn/ui AI Elements masked secret & environment variable inspector with reveal and copy.",
+                preview: "ai_elements_env",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.uistacks_redacted_mode",
+                        "Secret Mask Style",
+                        "Choose how masked environment values display before reveal.",
+                        OPT_UISTACKS_REDACTED_MODE,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.ai_elements_env"),
+                ],
+            },
+            StudioSubComponent {
+                id: "ai_elements_package",
+                group: "Planning, Agents & Git",
+                label: "AI Elements: Package Info",
+                description: "Official shadcn/ui AI Elements dependency version upgrade & release diff card.",
+                preview: "ai_elements_package",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.ai_elements_artifact_variant",
+                        "Package Card Density",
+                        "Full framed package card or compact inline version row.",
+                        OPT_AI_ELEMENTS_ARTIFACT_VARIANT,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.ai_elements_package"),
                 ],
             },
 
@@ -1779,8 +2047,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "sidebar_frame",
                 group: "Sidebar Container",
-                label: "Frame & Collapsed Rail",
-                description: "Container geometry, collapsed rail style, border, corner radius, and background for the left menubar.",
+                label: "Sidebar Frame",
+                description: "Container geometry, border, corner radius, and background for the expanded left menubar.",
                 preview: "left_menubar",
                 controls: &[
                     cards_ctrl(
@@ -1789,13 +2057,23 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Flush panel, detached floating card, compact rail, animated nav, or frosted responsive sidebar.",
                         OPT_SIDEBAR_FRAME,
                     ),
+                    surface_chrome("components.chat_page.component_chrome.sidebar_frame"),
+                ],
+            },
+            StudioSubComponent {
+                id: "sidebar_collapsed_rail",
+                group: "Sidebar Container",
+                label: "Collapsed Rail",
+                description: "Compact icon rail style, border, corner radius, and background shown when the left sidebar is collapsed.",
+                preview: "left_menubar",
+                controls: &[
                     cards_ctrl(
                         "components.left_menubar.collapsed_rail_style",
                         "Collapsed Rail Style",
                         "Floating icon rail, flush edge rail, or minimal corner toggle when sidebar is collapsed.",
                         OPT_COLLAPSED_RAIL_STYLE,
                     ),
-                    surface_chrome("components.chat_page.component_chrome.sidebar_frame"),
+                    surface_chrome("components.chat_page.component_chrome.sidebar_collapsed_rail"),
                 ],
             },
             StudioSubComponent {
@@ -1857,8 +2135,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "dock_shell",
                 group: "Dock Container",
-                label: "Dock Frame & Indicator",
-                description: "Shell geometry, active view highlight, border, corner radius, and background for the right dock.",
+                label: "Dock Shell",
+                description: "Shell geometry, border, corner radius, and background for the right floating workspace dock.",
                 preview: "right_menubar",
                 controls: &[
                     cards_ctrl(
@@ -1867,13 +2145,23 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Floating capsule, attached rail, frosted glass, vertical tooltip dock, or minimal strip.",
                         OPT_DOCK_SHELL,
                     ),
+                    surface_chrome("components.chat_page.component_chrome.dock_shell"),
+                ],
+            },
+            StudioSubComponent {
+                id: "dock_indicator",
+                group: "Dock Container",
+                label: "Active View Indicator",
+                description: "Spring-animated highlight style, border, corner radius, and background marking the active workspace view.",
+                preview: "right_menubar",
+                controls: &[
                     cards_ctrl(
                         "components.right_menubar.active_indicator",
                         "Active View Indicator",
                         "Spring-animated highlight marking the active workspace view.",
                         OPT_DOCK_INDICATOR,
                     ),
-                    surface_chrome("components.chat_page.component_chrome.dock_shell"),
+                    surface_chrome("components.chat_page.component_chrome.dock_indicator"),
                 ],
             },
             StudioSubComponent {
@@ -1917,10 +2205,10 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
         preview: "buttons",
         sub_components: &[
             StudioSubComponent {
-                id: "scrollbars_progress",
+                id: "scrollbars_style",
                 group: "Scrollbars & Motion",
-                label: "Scrollbars, Smooth Scroll & Reveal",
-                description: "Slim theme scrollbars, BeUI Smooth Scroll, BeUI Scroll Reveal, progress meters, and container border, radius & background.",
+                label: "Scrollbars",
+                description: "Slim theme-matched scrollbars and Lenis inertia scrolling.",
                 preview: "scrollbars_progress",
                 controls: &[
                     cards_ctrl(
@@ -1929,16 +2217,26 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Slim vertical scrollbar inheriting active theme tokens.",
                         OPT_SCROLLBAR_STYLE,
                     ),
+                    toggle_ctrl(
+                        "motion.smooth_scroll",
+                        "Smooth Scroll Inertia",
+                        "Enable Lenis inertia smooth scrolling on scrollable views.",
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.scrollbars"),
+                ],
+            },
+            StudioSubComponent {
+                id: "scroll_effects",
+                group: "Scrollbars & Motion",
+                label: "Smooth Scroll & Reveal",
+                description: "BeUI Smooth Scroll, BeUI Scroll Reveal, fade masks, and scroll progress meters.",
+                preview: "scrollbars_progress",
+                controls: &[
                     cards_ctrl(
                         "surface.scroll_indicator",
                         "Scroll Effect & Indicator",
                         "Choose BeUI Smooth Scroll, BeUI Scroll Reveal, fade masks, or scroll progress meters.",
                         OPT_SCROLL_INDICATOR,
-                    ),
-                    toggle_ctrl(
-                        "motion.smooth_scroll",
-                        "Smooth Scroll Inertia",
-                        "Enable Lenis inertia smooth scrolling on scrollable views.",
                     ),
                     surface_chrome("components.chat_page.component_chrome.scroll_container"),
                 ],
@@ -2268,10 +2566,10 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
-                id: "modals_popovers",
+                id: "modals_style",
                 group: "Overlays & Feedback",
-                label: "Modals, Popovers & Morph Popover",
-                description: "Dialog transitions, BeUI Popover, BeUI Morph Popover, and command palette with border, radius & background controls.",
+                label: "Modals & Dialogs",
+                description: "Dialog transitions, border, corner radius, and background for workspace dialogs.",
                 preview: "modals_popovers_only",
                 controls: &[
                     StudioControl {
@@ -2285,6 +2583,16 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
+                    surface_chrome("components.chat_page.component_chrome.modal"),
+                ],
+            },
+            StudioSubComponent {
+                id: "popovers_style",
+                group: "Overlays & Feedback",
+                label: "Popovers & Morph Popover",
+                description: "Gooey liquid, BeUI Popover, BeUI Morph Popover, or crisp floating popover cards.",
+                preview: "modals_popovers_only",
+                controls: &[
                     StudioControl {
                         path: "surface.popover_style",
                         label: "Popover Style",
@@ -2296,6 +2604,16 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
+                    surface_chrome("components.chat_page.component_chrome.popover"),
+                ],
+            },
+            StudioSubComponent {
+                id: "command_palette_style",
+                group: "Overlays & Feedback",
+                label: "Command Palette (⌘K)",
+                description: "Global fuzzy search & command launcher style, border, corner radius, and background.",
+                preview: "modals_popovers_only",
+                controls: &[
                     StudioControl {
                         path: "surface.command_palette_style",
                         label: "Command Palette (⌘K)",
@@ -2307,7 +2625,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
-                    surface_chrome("components.chat_page.component_chrome.popover"),
+                    surface_chrome("components.chat_page.component_chrome.command_palette"),
                 ],
             },
         ],

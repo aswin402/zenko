@@ -71,6 +71,7 @@ import {
   AiElementsConfirmation,
   AiElementsTool,
 } from '@/components/ai-elements'
+import { UiStacksApprovalRequest } from '@/components/uistacks'
 
 /* ============================================================================
  * Deterministic Tool Classification & Human Summary Tables (Zero Regex)
@@ -1295,6 +1296,30 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
               />
             )
           }
+          if (approvalStyle === 'uistacks_approval_request') {
+            return (
+              <UiStacksApprovalRequest
+                key={app.id}
+                overline={app.tool_name}
+                title={`Allow ${desc.verb}?`}
+                description={app.args_preview?.slice(0, 120) || `Permission required for ${app.tool_name}.`}
+                risk={app.risk === 'dangerous' ? 'high' : 'low'}
+                details={
+                  app.args_preview
+                    ? [{ label: 'Arguments', value: app.args_preview.slice(0, 160), mono: true }]
+                    : undefined
+                }
+                onApprove={
+                  onResolveApproval
+                    ? (scope) =>
+                        onResolveApproval(app.id, scope === 'always' ? 'always_allow' : 'approve')
+                    : undefined
+                }
+                onDeny={onResolveApproval ? () => onResolveApproval(app.id, 'deny') : undefined}
+                className={approvalChrome}
+              />
+            )
+          }
           if (approvalStyle === 'beui_tool_approval') {
             return (
               <BeuiToolApproval
@@ -1357,6 +1382,10 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         cadence={streaming && cadence}
         caret={caret}
         density={markdownDensity}
+        markdownStyle={chatSlot.markdown_style || 'default'}
+        headingStyle={chatSlot.heading_style}
+        emphasisStyle={chatSlot.emphasis_style}
+        proseDensity={chatSlot.prose_density}
         codeBlock={codeBlockOpts}
         richBlocks={richBlockOpts}
       >

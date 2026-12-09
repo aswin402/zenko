@@ -878,6 +878,7 @@ export interface ComponentSlots {
     code_block_style?:
       | 'aui_code_runner'
       | 'chatcn_code_block'
+      | 'shadcn_code_block'
       | 'beui_code_block'
       | 'chatcn_snippet'
       | 'kobra_code'
@@ -932,6 +933,7 @@ export interface ComponentSlots {
       | 'chatcn_source_document'
       | 'ai_elements_sources'
       | 'uistacks_citation_row'
+      | 'uistacks_citation'
       | 'kokonut_citations'
       | 'minimal_pills'
     token_format?: 'compact_whole' | 'compact_decimal' | 'grouped' | 'raw'
@@ -1022,7 +1024,12 @@ export interface ComponentSlots {
       | 'transparent'
     code_wrap_lines?: boolean
     divider_style?: 'classic_line' | 'chatcn_divider' | 'dotted_label'
-    markdown_style?: 'default' | 'chatcn_markdown' | 'compact_docs'
+    markdown_style?:
+      | 'default'
+      | 'chatcn_markdown'
+      | 'compact_docs'
+      | 'editorial_warm'
+      | 'terminal_mono'
     notice_banner_style?: 'chatcn_banners' | 'compact_strip' | 'minimal_inline'
     selection_toolbar_style?: 'chatcn_floating' | 'compact_pill' | 'hidden'
     rich_blocks_style?: 'chatcn_rich' | 'compact_cards' | 'raw_code'
@@ -1038,12 +1045,14 @@ export interface ComponentSlots {
       | 'timer'
       | 'motif'
       | 'transitions_thinking_states'
+      | 'uistacks_thinking_state'
       | 'ai_elements_shimmer'
       | 'beui_shimmer'
       | 'beui_loader'
       | 'pulse_glow'
     chatcn_run_status_variant?:
       | 'transitions_states'
+      | 'uistacks_thinking_state'
       | 'plain'
       | 'badge'
       | 'beui_progress'
@@ -1051,10 +1060,21 @@ export interface ComponentSlots {
     chatcn_markdown_density?: 'default' | 'comfortable'
     chatcn_streaming_cadence?: boolean
     chatcn_streaming_caret?: boolean
-    chatcn_composer_variant?: 'default' | 'floating' | 'minimal' | 'hero' | 'beui_prompt_input'
+    chatcn_composer_variant?:
+      | 'default'
+      | 'floating'
+      | 'minimal'
+      | 'hero'
+      | 'beui_prompt_input'
+      | 'uistacks_docked'
     chatcn_composer_width?: 'compact' | 'balanced' | 'wide' | 'match_stream'
     chatcn_send_button_shape?: 'round' | 'square'
-    chatcn_context_meter_variant?: 'ring' | 'bar' | 'ai_elements_context' | 'beui_meter'
+    chatcn_context_meter_variant?:
+      | 'ring'
+      | 'bar'
+      | 'uistacks_meter'
+      | 'ai_elements_context'
+      | 'beui_meter'
     chatcn_empty_state_align?: 'center' | 'top'
     chatcn_suggestions_variant?: 'chips' | 'rows' | 'cards' | 'ai_elements_suggestions'
     chatcn_show_avatars?: boolean
@@ -1074,9 +1094,10 @@ export interface ComponentSlots {
     // Full ChatCN Component Suite Controls
     chatcn_specialized_tools?: boolean
     chatcn_trace_grouping?: boolean
+    chatcn_trace_variant?: 'chatcn' | 'shadcn_trace' | 'ai_elements_cot'
     chatcn_trace_density?: 'default' | 'compact'
     chatcn_show_feedback?: boolean
-    chatcn_feedback_mode?: 'chips' | 'popover'
+    chatcn_feedback_mode?: 'chips' | 'popover' | 'uistacks_feedback' | 'uistacks_feedback_form'
     chatcn_show_read_aloud?: boolean
     chatcn_show_cost_display?: boolean
     chatcn_cost_variant?: 'message' | 'run'
@@ -1098,7 +1119,7 @@ export interface ComponentSlots {
     chatcn_enable_mermaid?: boolean
     chatcn_enable_json_viewer?: boolean
     chatcn_enable_ansi?: boolean
-    chatcn_file_card_variant?: 'default' | 'compact'
+    chatcn_file_card_variant?: 'default' | 'compact' | 'uistacks_attachment'
     chatcn_agent_card_variant?: 'card' | 'row' | 'ai_elements_agent'
     chatcn_rate_limit_variant?: 'inline' | 'docked'
     agent_tree_rail_style?: 'curved' | 'straight' | 'dotted' | 'step_nodes' | 'minimal'
@@ -1151,16 +1172,20 @@ export interface ComponentSlots {
     composer_menu_density?: 'compact' | 'comfortable'
     chatcn_mode_switcher_variant?: 'menu_chips' | 'exclusive' | 'pills'
     chatcn_inline_code_variant?: 'pill' | 'accent' | 'plain'
-    chatcn_table_variant?: 'default' | 'striped' | 'bordered'
+    chatcn_table_variant?: 'default' | 'uistacks_streaming_table' | 'striped' | 'bordered'
     chatcn_snippet_variant?: 'chatcn' | 'ai_elements_snippet'
     chatcn_changed_files_variant?: 'card' | 'plain' | 'ai_elements_file_tree'
     chatcn_test_results_variant?: 'chatcn' | 'ai_elements_tests' | 'compact'
     chatcn_stack_trace_variant?: 'card' | 'compact' | 'ai_elements_stack'
-    chatcn_plan_variant?: 'chatcn' | 'ai_elements_plan'
+    chatcn_plan_variant?: 'chatcn' | 'uistacks_plan_card' | 'ai_elements_plan'
     chatcn_task_variant?: 'chatcn' | 'ai_elements_task'
-    chatcn_checkpoint_variant?: 'chatcn' | 'ai_elements_checkpoint'
+    chatcn_checkpoint_variant?: 'chatcn' | 'uistacks_restore_points' | 'ai_elements_checkpoint'
     chatcn_commit_variant?: 'chatcn' | 'ai_elements_commit'
-    chatcn_questionnaire_variant?: 'card' | 'compact'
+    chatcn_questionnaire_variant?:
+      | 'card'
+      | 'shadcn_questionnaire'
+      | 'uistacks_clarifying_question'
+      | 'compact'
     chatcn_research_variant?: 'card' | 'plain' | 'ai_elements_cot'
     chatcn_retrieved_chunks_variant?: 'score' | 'rank' | 'compact'
     chatcn_follow_ups_variant?: 'list' | 'chips' | 'ai_elements_suggestions'
@@ -1170,6 +1195,24 @@ export interface ComponentSlots {
     ai_elements_artifact_variant?: 'card' | 'compact'
     ai_elements_file_tree_variant?: 'expanded' | 'compact'
     ai_elements_inspector_variant?: 'schema' | 'env' | 'package'
+    show_assistant_header?: boolean
+    show_header_timestamp?: boolean
+    turn_meta_model_position?: 'top' | 'bottom' | 'both' | 'hidden'
+    turn_meta_show_tokens?: boolean
+    turn_meta_show_cached?: boolean
+    turn_meta_show_cost?: boolean
+    turn_meta_show_duration?: boolean
+    turn_meta_show_timestamp?: boolean
+    show_agent_avatar?: boolean
+    show_user_avatar?: boolean
+    uistacks_connectors_variant?: 'uistacks_strip' | 'compact_dots' | 'minimal_count' | 'hidden'
+    chatcn_show_connectors_strip?: boolean
+    uistacks_review_stack_variant?: 'stacked' | 'compact_list'
+    uistacks_redacted_mode?: 'blur' | 'blocks' | 'pill'
+    uistacks_chat_search_variant?: 'floating' | 'inline_bar'
+    chatcn_show_chat_search?: boolean
+    uistacks_prompt_attachments_style?: 'strip' | 'compact'
+    uistacks_mention_prompt_style?: 'pills' | 'inline_menu'
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'
@@ -1382,6 +1425,7 @@ export interface UiCustomization {
     command_palette_style?: 'default' | 'easeui_palette'
     toast_style?:
       | 'default'
+      | 'shadcn_toast'
       | 'beui_toast_stack'
       | 'chatcn_agent_notification'
       | 'uistacks_memory_toast'
@@ -1425,6 +1469,8 @@ export interface UiCustomization {
       | 'easeui_table'
     tooltip_style?:
       | 'accent_edge'
+      | 'shadcn_tooltip'
+      | 'chatcn_tooltip'
       | 'kobra_hover_card'
       | 'skiper101_arrow'
       | 'skiper43_vercel'

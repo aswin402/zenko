@@ -82,6 +82,15 @@ import {
   AiElementsSources,
   AiElementsSuggestions,
 } from '@/components/ai-elements'
+import {
+  UiStacksChatFeedbackForm,
+  UiStacksChatSearch,
+  UiStacksChecksList,
+  UiStacksCitation,
+  UiStacksCitationRow,
+  UiStacksFeedback,
+  UiStacksPlanCard,
+} from '@/components/uistacks'
 import { SystemNotice } from '@/components/ui/chatcn/system-notice'
 import { RateLimitBanner } from '@/components/ui/chatcn/rate-limit-banner'
 import { SafetyNotice } from '@/components/ui/chatcn/safety-notice'
@@ -101,6 +110,78 @@ export const CHAT_WIDTH_CLASS: Record<ComponentSlots['chat_page']['content_width
   balanced: 'max-w-[780px]',
   wide: 'max-w-[960px]',
   full: 'max-w-none',
+}
+
+const TURN_SPACING_GAP: Record<string, string> = {
+  compact: 'gap-4',
+  balanced: 'gap-6',
+  airy: 'gap-9',
+}
+
+export const MODEL_BADGE_CLASS: Record<
+  Exclude<NonNullable<ComponentSlots['chat_page']['model_badge_style']>, 'hidden'>,
+  string
+> = {
+  bordered_chip:
+    'rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 font-mono text-[11px] text-[var(--muted)]',
+  border_only:
+    'rounded-md border border-[var(--border)] bg-transparent px-2 py-0.5 font-mono text-[11px] text-[var(--muted)]',
+  soft_fill:
+    'rounded-md border border-transparent bg-[var(--card)] px-2 py-0.5 font-mono text-[11px] text-[var(--muted)]',
+  accent_tint:
+    'rounded-md border border-[var(--accent)]/35 bg-[color-mix(in_srgb,var(--accent)_11%,transparent)] px-2 py-0.5 font-mono text-[11px] text-[var(--accent)]',
+  minimal_text: 'px-0.5 py-0.5 font-mono text-[11px] text-[var(--muted)]',
+}
+
+export function ZenkoAssistantHeader({
+  model,
+  timestamp,
+  chatSlot,
+  className,
+}: {
+  model?: string
+  timestamp?: string
+  chatSlot: ComponentSlots['chat_page']
+  className?: string
+}) {
+  if (chatSlot.show_assistant_header === false) return null
+  const modelPos = chatSlot.turn_meta_model_position || 'top'
+  const showModelTop = modelPos === 'top' || modelPos === 'both'
+  const badgeStyle = chatSlot.model_badge_style || 'bordered_chip'
+  const shortModel = model ? shortModelDisplay(model) : ''
+  const headerChrome = resolveComponentChrome(chatSlot, 'turn_header', {
+    padIfStyled: 'px-2 py-1',
+  })
+  const exactTimestamp = timestamp
+    ? new Date(timestamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    : ''
+
+  return (
+    <div
+      data-slot="assistant-turn-header"
+      className={cn('mb-1.5 flex flex-wrap items-center gap-2 text-[12.5px]', headerChrome, className)}
+    >
+      <span className="font-medium text-[var(--fg)]/88">Zenko</span>
+      {showModelTop && shortModel && badgeStyle !== 'hidden' ? (
+        <span
+          data-slot="assistant-model-badge"
+          className={MODEL_BADGE_CLASS[badgeStyle] || MODEL_BADGE_CLASS.bordered_chip}
+        >
+          {shortModel}
+        </span>
+      ) : null}
+      {chatSlot.show_header_timestamp && timestamp ? (
+        <ZenkoTooltip label={exactTimestamp} side="top">
+          <time
+            dateTime={timestamp}
+            className="text-[11.5px] tabular-nums text-[var(--muted)]/75"
+          >
+            {formatTurnTimestamp(timestamp, chatSlot.timestamp_format)}
+          </time>
+        </ZenkoTooltip>
+      ) : null}
+    </div>
+  )
 }
 
 export interface LiveToolItem {
@@ -639,6 +720,7 @@ export function ChatStream({
   centeredComposer?: ReactNode
 }) {
   const [editingEventId, setEditingEventId] = useState<string | null>(null)
+  const [chatSearchQuery, setChatSearchQuery] = useState('')
   const blocks = useMemo(() => groupEvents(events), [events])
   const chatSlot = ui.components.chat_page
   const chatBgKey = chatSlot.background || 'clean'
@@ -652,12 +734,20 @@ export function ChatStream({
   const isBeuiMessageLayout = rawMessageLayout === 'beui_message' || rawMessageLayout === 'beui_bubble'
   const messageLayout: MessageLayout =
     rawMessageLayout === 'flat' || rawMessageLayout === 'compact' ? rawMessageLayout : 'auto'
-  const showAvatars = Boolean(chatSlot.chatcn_show_avatars)
+  const showAgentAvatar =
+    chatSlot.show_agent_avatar !== undefined
+      ? chatSlot.show_agent_avatar
+      : chatSlot.chatcn_show_avatars !== false
+  const showUserAvatar =
+    chatSlot.show_user_avatar !== undefined
+      ? chatSlot.show_user_avatar
+      : Boolean(chatSlot.chatcn_show_avatars)
   const showMeta = Boolean(chatSlot.chatcn_show_meta)
   const showMessageActions = chatSlot.chatcn_show_message_actions !== false
   const showFeedback = Boolean(chatSlot.chatcn_show_feedback)
-  const feedbackMode = (chatSlot.chatcn_feedback_mode || 'chips') as 'chips' | 'popover'
-  const showReadAloud = Boolean(chatSlot.chatcn_show_read_aloud)
+  const rawFeedbackMode = chatSlot.chatcn_feedback_mode || 'chips'
+  const feedbackMode = (rawFeedbackMode === 'popover' ? 'popover' : 'chips') as 'chips' | 'popover'
+  const showReadAloud = chatSlot.chatcn_show_read_aloud !== false
   const showCostDisplay = Boolean(chatSlot.chatcn_show_cost_display)
   const costVariant = (chatSlot.chatcn_cost_variant || 'message') as 'message' | 'run'
   const showSources = chatSlot.chatcn_show_sources !== false
@@ -670,15 +760,25 @@ export function ChatStream({
   const showAgentNotifications = chatSlot.chatcn_show_agent_notifications !== false
   const showPlan = chatSlot.chatcn_show_plan !== false
   const showTodoList = chatSlot.chatcn_show_todo_list !== false
+  const showChatSearch = Boolean(chatSlot.chatcn_show_chat_search)
   const useBeuiScroller = chatSlot.scroller_style === 'beui_scroller'
   const useBeuiCitations = chatSlot.citations_style === 'beui_kit_citations'
   const useAiElementsSources = chatSlot.citations_style === 'ai_elements_sources'
+  const useUiStacksCitationRow = chatSlot.citations_style === 'uistacks_citation_row'
+  const useUiStacksCitation = chatSlot.citations_style === 'uistacks_citation'
   const useAiElementsPlan = chatSlot.chatcn_plan_variant === 'ai_elements_plan'
+  const useUiStacksPlan = chatSlot.chatcn_plan_variant === 'uistacks_plan_card'
   const useBeuiTodo = chatSlot.task_list_style === 'beui_todo'
+  const useUiStacksChecks = chatSlot.task_list_style === 'uistacks_checks_list'
   const messageChrome = resolveComponentChrome(chatSlot, 'message')
   const sourcesChrome = resolveComponentChrome(chatSlot, 'sources')
   const todoChrome = resolveComponentChrome(chatSlot, 'todo_list')
   const scrollerChrome = resolveComponentChrome(chatSlot, 'scroller')
+  const turnMetaChrome = resolveComponentChrome(chatSlot, 'turn_meta', { padIfStyled: 'px-2 py-0.5' })
+  const actionsChrome = resolveComponentChrome(chatSlot, 'chatcn_message_actions', {
+    padIfStyled: 'px-2 py-1',
+  })
+  const chatSearchChrome = resolveComponentChrome(chatSlot, 'uistacks_chat_search')
   const rateLimitVariant = (chatSlot.chatcn_rate_limit_variant || 'inline') as 'inline' | 'docked'
   const emptyAlign = (chatSlot.chatcn_empty_state_align || 'center') as 'center' | 'top'
   const rawSuggestionsVariant = chatSlot.chatcn_suggestions_variant || 'chips'
@@ -919,7 +1019,7 @@ export function ChatStream({
                   <ConversationDivider>{dayLabel}</ConversationDivider>
                 ) : null}
                 <Message from="user" layout={messageLayout} latest={isLatestBlock}>
-                  {showAvatars ? <ZenkoChatGutterAvatar role="user" ui={ui} /> : null}
+                  {showUserAvatar ? <ZenkoChatGutterAvatar role="user" ui={ui} /> : null}
                   {isEditing ? (
                     <MessageEdit
                       defaultValue={text}
@@ -1029,42 +1129,56 @@ export function ChatStream({
                 }${grp.cost_usd > 0 ? ` · $${grp.cost_usd.toFixed(4)}` : ''}`
               : undefined
 
-          // Single unified bottom metadata row (zero duplication between upper MessageMeta & footer)
+          // Customizable bottom turn metadata (model moved to top header by default; every field toggleable)
           const showCostBadges = ui.widgets?.show_cost_badges !== false
           const showTurnTimestamps = ui.widgets?.show_timestamps !== false
+          const modelPos = chatSlot.turn_meta_model_position || 'top'
+          const showModelBottom = modelPos === 'bottom' || modelPos === 'both'
+          const showTokensMeta = chatSlot.turn_meta_show_tokens !== false && showCostBadges
+          const showCachedMeta = chatSlot.turn_meta_show_cached !== false && showCostBadges
+          const showCostMeta = chatSlot.turn_meta_show_cost !== false && showCostBadges
+          const showDurationMeta = chatSlot.turn_meta_show_duration !== false
+          const showTimestampMeta = chatSlot.turn_meta_show_timestamp !== false && showTurnTimestamps
+
           const metaParts: ReactNode[] = []
-          if (shortModel && (showMeta || showCostBadges)) {
+          if (shortModel && showModelBottom) {
             metaParts.push(
               <span key="model" className="text-[var(--muted)]/85">
                 {shortModel}
               </span>,
             )
           }
-          if (showCostBadges && grp.tokens > 0) {
+          if (showTokensMeta && grp.tokens > 0) {
             metaParts.push(
               <ZenkoTooltip key="tokens" label={exactTokenTitle || ''} side="top">
                 <span className="tabular-nums">
                   {formatTokenCount(grp.tokens, tokenFormat)} tok
-                  {grp.cache_read > 0 ? ` · ${formatTokenCount(grp.cache_read, tokenFormat)} cached` : ''}
-                  {grp.cost_usd > 0 ? ` · $${grp.cost_usd.toFixed(4)}` : ''}
                 </span>
               </ZenkoTooltip>,
             )
-          } else if (showMeta && grp.cost_usd > 0) {
+          }
+          if (showCachedMeta && grp.cache_read > 0) {
+            metaParts.push(
+              <span key="cached" className="tabular-nums">
+                {formatTokenCount(grp.cache_read, tokenFormat)} cached
+              </span>,
+            )
+          }
+          if (showCostMeta && grp.cost_usd > 0) {
             metaParts.push(
               <span key="cost" className="tabular-nums">
                 ${grp.cost_usd.toFixed(4)}
               </span>,
             )
           }
-          if (formattedDuration && (showMeta || showCostBadges)) {
+          if (showDurationMeta && formattedDuration) {
             metaParts.push(
               <span key="duration" className="tabular-nums">
                 {formattedDuration}
               </span>,
             )
           }
-          if (relativeStamp && (showMeta || showTurnTimestamps)) {
+          if (showTimestampMeta && relativeStamp) {
             metaParts.push(
               <ZenkoTooltip key="time" label={exactTimestamp} side="top">
                 <time dateTime={grp.timestamp} className="tabular-nums">
@@ -1076,7 +1190,13 @@ export function ChatStream({
 
           const tokenMetaNode =
             metaParts.length > 0 || (showCostDisplay && (grp.cost_usd > 0 || grp.tokens > 0)) ? (
-              <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+              <span
+                data-slot="turn-meta-footer"
+                className={cn(
+                  'inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] tabular-nums text-[var(--muted)]/75',
+                  turnMetaChrome,
+                )}
+              >
                 {metaParts.map((part, idx) => (
                   <span key={idx} className="inline-flex items-center gap-1.5">
                     {idx > 0 ? <span aria-hidden="true" className="opacity-50">·</span> : null}
@@ -1108,13 +1228,50 @@ export function ChatStream({
                     prevUser.parent_id ?? null,
                   )
               : undefined
+          const turnCheckpoint = prevUser
+            ? checkpoints.find((c) => c.event_id === prevUser.id)
+            : undefined
+          const classicSkillAction =
+            grp.skillCruds.length > 0 ? (
+              <SkillCrudMenuButton
+                sessionId={sessionId}
+                operations={grp.skillCruds}
+                popoverStyle={ui.surface.popover_style === 'crisp' ? 'crisp' : 'gooey'}
+                skillVersion={skillVersion}
+                onNotify={onSkillNotify}
+              />
+            ) : null
+          const classicCheckpointAction =
+            showCheckpoints && turnCheckpoint && onRewindCheckpoint ? (
+              <CheckpointMenuButton
+                sessionId={sessionId}
+                checkpoints={checkpoints}
+                turnCheckpointId={turnCheckpoint.id}
+                popoverStyle={ui.surface.popover_style === 'crisp' ? 'crisp' : 'gooey'}
+                restorePointsStyle={chatSlot.restore_points_style || 'uistacks_restore_points'}
+                onRewind={onRewindCheckpoint}
+              />
+            ) : null
+          const feedbackControlNode =
+            showFeedback && answerText.trim() ? (
+              rawFeedbackMode === 'uistacks_feedback' ? (
+                <UiStacksFeedback />
+              ) : rawFeedbackMode === 'uistacks_feedback_form' ? (
+                <UiStacksChatFeedbackForm className="mt-2 w-full max-w-md" />
+              ) : (
+                <MessageFeedback reasonMode={feedbackMode} />
+              )
+            ) : null
           const extraFooterActions =
-            (showReadAloud && answerText.trim()) || (showFeedback && answerText.trim()) ? (
+            (showReadAloud && answerText.trim()) ||
+            classicSkillAction ||
+            classicCheckpointAction ||
+            (feedbackControlNode && rawFeedbackMode !== 'uistacks_feedback_form') ? (
               <span className="inline-flex items-center gap-1">
                 {showReadAloud && answerText.trim() ? <ReadAloud text={answerText} /> : null}
-                {showFeedback && answerText.trim() ? (
-                  <MessageFeedback reasonMode={feedbackMode} />
-                ) : null}
+                {classicSkillAction}
+                {classicCheckpointAction}
+                {rawFeedbackMode !== 'uistacks_feedback_form' ? feedbackControlNode : null}
               </span>
             ) : undefined
 
@@ -1125,8 +1282,13 @@ export function ChatStream({
               layout={messageLayout}
               latest={isLatestBlock}
             >
-              {showAvatars ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
+              {showAgentAvatar ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
               <MessageContent className={isBeuiMessageLayout ? undefined : messageChrome}>
+                <ZenkoAssistantHeader
+                  model={grp.model}
+                  timestamp={grp.timestamp}
+                  chatSlot={chatSlot}
+                />
                 <AgentResponseFlow
                   mode={chatcnMode}
                   timeline={grp.timeline}
@@ -1142,7 +1304,27 @@ export function ChatStream({
                 />
                 {showPlan && grp.plan && grp.plan.steps.length > 0 ? (
                   <div className="mt-3">
-                    {useAiElementsPlan ? (
+                    {useUiStacksPlan ? (
+                      <UiStacksPlanCard
+                        title={grp.plan.goal || 'Execution Plan'}
+                        tasks={grp.plan.steps.map((s, idx) => ({
+                          id: s.id,
+                          session_id: sessionId || 'session',
+                          title: s.title,
+                          description: s.verification || '',
+                          status:
+                            s.status === 'completed'
+                              ? 'done'
+                              : s.status === 'in_progress'
+                                ? 'in_progress'
+                                : 'pending',
+                          depends_on: [],
+                          priority: idx,
+                          created_at: grp.timestamp,
+                          updated_at: grp.timestamp,
+                        }))}
+                      />
+                    ) : useAiElementsPlan ? (
                       <AiElementsPlan
                         title={grp.plan.goal || 'Execution Plan'}
                         steps={grp.plan.steps.map((s) => ({
@@ -1173,7 +1355,29 @@ export function ChatStream({
                 ) : null}
                 {turnSources.length > 0 ? (
                   <div className="mt-3">
-                    {useAiElementsSources ? (
+                    {useUiStacksCitationRow ? (
+                      <UiStacksCitationRow
+                        sources={turnSources.map((s, idx) => ({
+                          id: s.id || `${grp.key}-src-${idx}`,
+                          title: s.title || s.domain || s.url,
+                          domain: s.domain || s.url,
+                          href: s.url,
+                        }))}
+                        className={sourcesChrome}
+                      />
+                    ) : useUiStacksCitation ? (
+                      <div className={cn('flex flex-wrap items-center gap-1.5', sourcesChrome)}>
+                        {turnSources.map((s, idx) => (
+                          <UiStacksCitation
+                            key={s.id || `${grp.key}-cit-${idx}`}
+                            index={idx + 1}
+                            title={s.title || s.domain || s.url}
+                            domain={s.domain || s.url}
+                            href={s.url}
+                          />
+                        ))}
+                      </div>
+                    ) : useAiElementsSources ? (
                       <AiElementsSources sources={turnSources} className={sourcesChrome} />
                     ) : useBeuiCitations ? (
                       <BeuiCitations
@@ -1197,37 +1401,31 @@ export function ChatStream({
                     ))}
                   </div>
                 ) : null}
-                {grp.skillCruds.length > 0 || (showMemoryChips && memories.length > 0) ? (
+                {showMemoryChips && memories.length > 0 ? (
                   <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    {grp.skillCruds.length > 0 ? (
-                      <SkillCrudMenuButton
-                        sessionId={sessionId}
-                        operations={grp.skillCruds}
-                        skillVersion={skillVersion}
-                        onNotify={onSkillNotify}
-                      />
-                    ) : null}
-                    {showMemoryChips && memories.length > 0 ? (
-                      <MemoryChip
-                        memories={memories.map((mem, i) => ({
-                          id: `${grp.key}-m-${i}`,
-                          text: mem.text,
-                        }))}
-                      />
-                    ) : null}
+                    <MemoryChip
+                      memories={memories.map((mem, i) => ({
+                        id: `${grp.key}-m-${i}`,
+                        text: mem.text,
+                      }))}
+                    />
                   </div>
                 ) : null}
               </MessageContent>
               {showMessageActions && answerText.trim() ? (
-                <AssistantMessageFooter
-                  style={chatSlot.message_actions_style || 'aui_message_actions'}
-                  citationsStyle={chatSlot.citations_style || 'beui_citations'}
-                  text={answerText}
-                  citations={citations}
-                  extraActions={extraFooterActions}
-                  tokenMeta={tokenMetaNode}
-                  onRegenerate={handleRegenerateTurn}
-                />
+                <>
+                  <AssistantMessageFooter
+                    style={chatSlot.message_actions_style || 'aui_message_actions'}
+                    citationsStyle={chatSlot.citations_style || 'beui_citations'}
+                    chromeClass={actionsChrome}
+                    text={answerText}
+                    citations={citations}
+                    extraActions={extraFooterActions}
+                    tokenMeta={tokenMetaNode}
+                    onRegenerate={handleRegenerateTurn}
+                  />
+                  {rawFeedbackMode === 'uistacks_feedback_form' ? feedbackControlNode : null}
+                </>
               ) : tokenMetaNode ? (
                 <div className="mt-1.5 flex items-center">{tokenMetaNode}</div>
               ) : null}
@@ -1237,7 +1435,9 @@ export function ChatStream({
 
         {/* Session TodoList (active milestones) */}
         {showTodoList && sessionTasks.length > 0 ? (
-          useBeuiTodo ? (
+          useUiStacksChecks ? (
+            <UiStacksChecksList title="Session Tasks" tasks={sessionTasks} className={todoChrome} />
+          ) : useBeuiTodo ? (
             <BeuiTodoList
               title="Session Tasks"
               defaultOpen={sessionTasks.some((t) => t.status === 'in_progress')}
@@ -1286,7 +1486,7 @@ export function ChatStream({
             }
             latest={true}
           >
-            {showAvatars ? (
+            {showAgentAvatar ? (
               <ZenkoChatGutterAvatar
                 role="assistant"
                 ui={ui}
@@ -1294,6 +1494,11 @@ export function ChatStream({
               />
             ) : null}
             <MessageContent>
+              <ZenkoAssistantHeader
+                model={activeModel}
+                timestamp={turnStartedAt ? new Date(turnStartedAt).toISOString() : undefined}
+                chatSlot={chatSlot}
+              />
               <AgentResponseFlow
                 mode={chatcnMode}
                 timeline={effectiveLiveTimeline}
@@ -1366,11 +1571,40 @@ export function ChatStream({
     </>
   )
 
+  const searchMatchCount = useMemo(() => {
+    const q = chatSearchQuery.trim().toLowerCase()
+    if (!q) return 0
+    return visibleBlocks.reduce((acc, b) => {
+      if (b.kind === 'user') {
+        return acc + (String(b.event.content_json?.text || '').toLowerCase().includes(q) ? 1 : 0)
+      }
+      if (b.kind === 'assistant') {
+        return acc + ((b.group.finalText || b.group.text).toLowerCase().includes(q) ? 1 : 0)
+      }
+      return acc
+    }, 0)
+  }, [chatSearchQuery, visibleBlocks])
+
+  const turnGapClass = TURN_SPACING_GAP[chatSlot.turn_spacing || 'balanced'] || 'gap-6'
+
   return (
     <Conversation
       data-chat-bg={chatBgKey}
       className="zenko-chat-bg min-h-0 flex-1"
     >
+      {showChatSearch ? (
+        <div className="mx-auto w-full px-5 pt-3 sm:px-14 md:px-16">
+          <div className={cn('mx-auto w-full', columnWidthClass)}>
+            <UiStacksChatSearch
+              query={chatSearchQuery}
+              onQueryChange={setChatSearchQuery}
+              totalMatches={searchMatchCount}
+              variant={(chatSlot.uistacks_chat_search_variant || 'floating') as 'floating' | 'inline_bar'}
+              className={chatSearchChrome}
+            />
+          </div>
+        </div>
+      ) : null}
       {useBeuiScroller ? (
         <BeuiMessageScroller
           followOutput={true}
@@ -1378,7 +1612,8 @@ export function ChatStream({
         >
           <div
             className={cn(
-              'mx-auto flex w-full flex-col gap-6 px-5 pb-6 pt-6 sm:px-14 md:px-16',
+              'mx-auto flex w-full flex-col px-5 pb-6 pt-6 sm:px-14 md:px-16',
+              turnGapClass,
               columnWidthClass,
             )}
           >
@@ -1388,7 +1623,7 @@ export function ChatStream({
       ) : (
         <ConversationContent
           viewportClassName="px-5 pb-6 pt-6 sm:px-14 md:px-16"
-          className={columnWidthClass}
+          className={cn(columnWidthClass, turnGapClass)}
         >
           {transcriptBody}
         </ConversationContent>

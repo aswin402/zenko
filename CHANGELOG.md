@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.149] - 2026-12-10
+
+Restored Zenko's classic top assistant turn header (`Zenko` + model badge right above `Worked for ...`), moved the active model name (`MiniMax-M3.1-Flash`) to the top header by default, restored the classic bottom message actions bar while keeping `Read Aloud` enabled by default, added granular per-field toggles for every bottom turn telemetry readout (`tokens`, `cached`, `cost`, `duration`, `relative time`), restored Zenko's classic Markdown theme with 5 theme variants + heading/emphasis/prose controls, separated all combined Studio components (including independent **Agent Avatar** and **User Avatar**), and integrated all 5 `shadcn` component variants (`code-block`, `questionnaire`, `toast`, `tooltip`, `trace`) plus all 20 `@uistacks-pro` / `uistacks.dev` primitives as selectable Studio options and dedicated components.
+
+### Added
+- **Classic Top Assistant Header & Customizable Turn Telemetry (`webui/src/components/chat/ChatStream.tsx`, `crates/zenko-core/src/ui.rs`, `crates/zenko-core/src/studio_schema/{mod,tree}.rs`):**
+  - Restored `ZenkoAssistantHeader` directly above `Worked for ...` on both completed and live turns showing `Zenko`, the customizable model badge (`MiniMax-M3.1-Flash`), and optional clock timestamp.
+  - Added **Assistant Header & Model Badge** (`chatcn_turn_header`) with `turn_meta_model_position` (`top` default | `bottom` | `both` | `hidden`) and `model_badge_style`.
+  - Added **Turn Telemetry & Metadata** (`chatcn_turn_meta`) allowing individual show/hide toggles for `Tokens` (`56k tok`), `Cached Tokens` (`35k cached`), `Turn Cost` (`$0.0044`), `Turn Duration` (`12.9 s`), `Relative Time` (`31m ago`), and `Token Number Format` with zero orphaned `·` separators.
+- **Classic Bottom Message Actions Bar + Read Aloud (`webui/src/components/chat/ChatStream.tsx`, `crates/zenko-core/src/ui.rs`):**
+  - Restored the classic pre-rewrite bottom action strip (`Copy`, `Regenerate`, inline `SkillCrudMenuButton`, inline `CheckpointMenuButton`) while keeping `ReadAloud` enabled by default (`chatcn_show_read_aloud: true`) and keeping thumbs feedback optional.
+- **Classic Zenko Markdown Theme & Variants (`webui/src/components/ui/chatcn/markdown.tsx`, `webui/src/index.css`, `webui/src/lib/api.ts`, `webui/src/components/chat/AgentResponseFlow.tsx`):**
+  - Restored `.zenko-prose` styling directly onto ChatCN `<Markdown>` with 5 selectable themes (`Zenko Classic Theme`, `ChatCN Clean Monochrome`, `Compact Technical Docs`, `Editorial Accent Rail`, `Developer Mono Docs`) plus live **Heading Style**, **Bold Emphasis Style**, **Prose Rhythm**, and **Markdown Type Scale** controls.
+- **Separated Combined Studio Components (`crates/zenko-core/src/studio_schema/tree.rs`, `webui/src/components/views/{ChatCnStudioPreviews,ChatCnRichPreviews}.tsx`):**
+  - Split **Avatars (User & Agent)** into independent **Agent Avatar** (`chatcn_agent_avatar`, `show_agent_avatar`) and **User Avatar** (`chatcn_user_avatar`, `show_user_avatar`).
+  - Split **Empty State & Suggestions** into **Empty State Greeting** + **Starter Suggestions**; split **AI Elements: Schema, Env & Package** into 3 dedicated inspector items; split **Left Menubar** (`Sidebar Frame` / `Collapsed Rail`), **Right Dock** (`Dock Shell` / `Active View Indicator`), **Scrollbars** (`Scrollbars` / `Smooth Scroll & Reveal`), and **Overlays** (`Modals & Dialogs` / `Popovers & Morph Popover` / `Command Palette (⌘K)`).
+- **Full 20-Component UIStacks Suite & 5 shadcn Variants (`webui/src/components/uistacks/extensions.tsx`, `webui/src/components/ui/shadcn-variants.tsx`, `webui/src/components/ui/Tooltip.tsx`, `webui/src/App.tsx`):**
+  - Built the remaining 10 theme-bound UIStacks primitives (`UiStacksCitation`, `UiStacksFeedback`, `UiStacksChatFeedbackForm`, `UiStacksAttachment`, `UiStacksPromptAttachments`, `UiStacksReviewStack`, `UiStacksPromptComposerDocked`, `UiStacksMentionPrompt`, `UiStacksRedactedText`, `UiStacksChatSearch`) and wired all 20 UIStacks primitives + `shadcn` (`code-block`, `questionnaire`, `toast`, `tooltip`, `trace`) as selectable Studio options and dedicated components with independent Border, Corner Radius & Background controls.
+
 ## [0.1.148] - 2026-12-09
 
 Fixed the duplicate loading dots animation bug when `Transitions.dev Thinking States` is active, added full dot & progress-bar color customization (presets + custom active & resting hex pickers) for **Thinking Loader & Progress Bar** and **Loaders**, built an official zero-dependency **shadcn/ui AI Elements** (`elements.ai-sdk.dev`) component kit bound strictly to Zenko's theme tokens, and added rich style/variant options across every single Chat Page component so zero Studio items lack customization options.

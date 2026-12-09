@@ -5,6 +5,7 @@ import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { CodeBlock, type CodeBlockOptions } from "@/components/ui/chatcn/code-block"
 import { CodeBlock as BeuiCodeBlock } from "@/components/beui-kit/components/agents/code-block"
+import { ShadcnCodeBlock } from "@/components/ui/shadcn-variants"
 import { InlineCode } from "@/components/ui/chatcn/inline-code"
 import { Table } from "@/components/ui/chatcn/table"
 import { MathFormula } from "@/components/ui/chatcn/math"
@@ -89,7 +90,7 @@ const SPECIALIZED_FENCE_RENDERERS: Readonly<Record<string, FenceRenderer>> = {
   snippet: (code) => <Snippet code={code.trim()} className="my-5" />,
 }
 
-const heading = "text-chatcn-fg font-semibold text-balance scroll-mt-20"
+const heading = "font-semibold text-balance scroll-mt-20"
 
 function textOf(children: React.ReactNode): string | null {
   if (typeof children === "string") return children
@@ -120,6 +121,18 @@ function MarkdownCode({
   const specialized = language ? SPECIALIZED_FENCE_RENDERERS[language.toLowerCase()] : undefined
   const customBlock = specialized?.(code, settings)
   if (customBlock) return <>{customBlock}</>
+
+  if (settings.codeBlock.style === "shadcn_code_block") {
+    return (
+      <ShadcnCodeBlock
+        code={code}
+        language={language || "text"}
+        showLineNumbers={settings.codeBlock.showLineNumbers}
+        defaultWrap={settings.codeBlock.defaultWrap}
+        className={cn("my-5", settings.codeBlock.chromeClass)}
+      />
+    )
+  }
 
   if (settings.codeBlock.style === "beui_code_block") {
     return (
@@ -219,7 +232,7 @@ const baseComponents: Components = {
   ),
   p: ({ children }) => <p className="my-4 text-pretty">{children}</p>,
   a: MarkdownLink,
-  strong: ({ children }) => <strong className="text-chatcn-fg font-semibold">{children}</strong>,
+  strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
   em: ({ children }) => <em className="italic">{children}</em>,
   del: ({ children }) => (
     <del className="text-chatcn-fg-subtle decoration-chatcn-fg-subtle">{children}</del>
@@ -287,6 +300,10 @@ interface MarkdownProps extends Omit<React.ComponentProps<"div">, "children"> {
   }
   richBlocks?: MarkdownRichOptions
   density?: "default" | "comfortable"
+  markdownStyle?: string
+  headingStyle?: string
+  emphasisStyle?: string
+  proseDensity?: string
   components?: Components
 }
 
@@ -299,6 +316,10 @@ function Markdown({
   codeBlock,
   richBlocks,
   density = "default",
+  markdownStyle = "default",
+  headingStyle,
+  emphasisStyle,
+  proseDensity,
   components: overrides,
   className,
   ...props
@@ -331,16 +352,23 @@ function Markdown({
   )
   const empty = shown.text.trim().length === 0
 
+  const useClassicZenkoTheme = markdownStyle !== "chatcn_markdown"
+
   return (
     <SettingsContext.Provider value={settings}>
       <div
         ref={ref}
         data-slot="markdown"
+        data-markdown-style={markdownStyle}
+        data-heading-style={headingStyle}
+        data-emphasis-style={emphasisStyle}
+        data-prose-density={proseDensity}
         data-streaming={live ? "" : undefined}
         data-caret={live && caret ? (waiting ? "waiting" : "streaming") : undefined}
         aria-busy={live || undefined}
         className={cn(
           "text-chatcn-fg min-w-0 break-words",
+          useClassicZenkoTheme && "zenko-prose",
           density === "comfortable" ? "chatcn-text-16 leading-[1.625rem]" : "chatcn-text-15",
           className,
         )}

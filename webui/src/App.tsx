@@ -2680,6 +2680,36 @@ export default function App() {
                         ? 'var(--success)'
                         : 'var(--accent)'
 
+                  if (toastStyle === 'shadcn_toast') {
+                    return (
+                      <motion.div
+                        key={t.id}
+                        initial={{ opacity: 0, y: yOffset, scale: 0.97 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: yOffset, scale: 0.97 }}
+                        className="pointer-events-auto flex w-full items-start justify-between gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] p-3.5 text-[var(--fg)] shadow-lg"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[12.5px] font-semibold tracking-tight text-[var(--fg)]">
+                            {t.kind === 'error'
+                              ? 'Action failed'
+                              : t.kind === 'success'
+                                ? 'Saved'
+                                : 'Notification'}
+                          </div>
+                          <div className="mt-0.5 text-[12px] text-[var(--muted)]">{t.message}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
+                          className="shrink-0 cursor-pointer rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--fg)] hover:border-[var(--accent)]"
+                        >
+                          Dismiss
+                        </button>
+                      </motion.div>
+                    )
+                  }
+
                   if (toastStyle === 'chatcn_agent_notification') {
                     return (
                       <div key={t.id} className="pointer-events-auto">
