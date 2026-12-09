@@ -308,6 +308,9 @@ export const ZModeControl = memo(function ZModeControl({
   composerStyle,
   popoverStyle = 'gooey',
   triggerClassName,
+  menuPanelClassName,
+  menuAnimation,
+  menuDensity = 'compact',
   open = false,
   onOpenChange,
 }: {
@@ -318,6 +321,9 @@ export const ZModeControl = memo(function ZModeControl({
   composerStyle: ComponentSlots['composer']
   popoverStyle?: 'gooey' | 'crisp'
   triggerClassName?: string
+  menuPanelClassName?: string
+  menuAnimation?: string
+  menuDensity?: 'compact' | 'comfortable'
   open?: boolean
   onOpenChange?: (next: boolean) => void
 }) {
@@ -501,7 +507,15 @@ export const ZModeControl = memo(function ZModeControl({
           align="start"
           sideOffset={10}
           panelRadius={14}
-          gooStrength={popoverStyle === 'gooey' ? 7 : 0}
+          gooStrength={
+            menuAnimation === 'gooey_morph'
+              ? 8
+              : menuAnimation
+                ? 0
+                : popoverStyle === 'gooey'
+                  ? 7
+                  : 0
+          }
         >
           <PopoverTrigger>
             <button
@@ -520,7 +534,13 @@ export const ZModeControl = memo(function ZModeControl({
               />
             </button>
           </PopoverTrigger>
-          <PopoverContent className="w-76 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl">
+          <PopoverContent
+            className={cn(
+              'w-76 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl',
+              menuPanelClassName,
+            )}
+          >
+            <div data-composer-menu-anim={menuAnimation || undefined}>
             <div className="mb-1 flex items-center justify-between px-2 py-1">
               <div className="flex items-center gap-1.5">
                 <Zap size={12} style={{ color: 'var(--zmode-accent)' }} />
@@ -541,7 +561,8 @@ export const ZModeControl = memo(function ZModeControl({
                     type="button"
                     onClick={() => handleSelectMode(m.id)}
                     className={cn(
-                      'flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--card)]',
+                      'flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--card)]',
+                      menuDensity === 'comfortable' ? 'py-2.5' : 'py-1.5',
                       selected && 'bg-[var(--card)]',
                     )}
                   >
@@ -584,6 +605,7 @@ export const ZModeControl = memo(function ZModeControl({
                 </button>
               </div>
             )}
+            </div>
           </PopoverContent>
         </Popover>
       </ZenkoTooltip>

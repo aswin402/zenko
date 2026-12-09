@@ -6,6 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/motion/pop
 import { ZenkoTooltip } from "@/components/ui/Tooltip";
 import { UiStacksEffortHeat, UiStacksEffortSlider } from "@/components/uistacks";
 import { ChatCnReasoningEffort } from "@/components/chatcn";
+import { EffortDial } from "@/components/ui/chatcn/effort-dial";
 
 export const FALLBACK_THINKING_LEVELS: readonly ThinkingLevelDescriptor[] = [
   {
@@ -92,14 +93,38 @@ export const ThinkingDepthInlineSection = memo(function ThinkingDepthInlineSecti
   onChange,
   compact = false,
   selectorStyle = "grid_pills",
+  innerClassName,
 }: {
   levels?: readonly ThinkingLevelDescriptor[];
   value?: ReasoningEffort | null;
   onChange?: (effort: ReasoningEffort | null) => Promise<void> | void;
   compact?: boolean;
   selectorStyle?: ComponentSlots["composer"]["thinking_selector_style"];
+  innerClassName?: string;
 }) {
   const list = levels.length > 0 ? levels : FALLBACK_THINKING_LEVELS;
+
+  if (selectorStyle === "chatcn_effort_dial") {
+    return (
+      <div
+        className={cn(
+          "flex flex-col gap-1.5",
+          compact ? "pt-1.5" : "mt-2 border-t border-[var(--border)] pt-2",
+        )}
+      >
+        <EffortDial
+          label="Reasoning Effort"
+          value={value ?? "auto"}
+          options={list.map((l) => ({ value: l.id, label: l.label, description: l.tagline }))}
+          onValueChange={(nextId) => {
+            const found = list.find((l) => l.id === nextId);
+            void onChange?.(found ? found.effort : null);
+          }}
+          className={cn("w-full justify-center rounded-xl px-3 py-2", innerClassName)}
+        />
+      </div>
+    );
+  }
 
   if (selectorStyle === "chatcn_reasoning_effort") {
     return (
@@ -108,6 +133,7 @@ export const ThinkingDepthInlineSection = memo(function ThinkingDepthInlineSecti
         value={value}
         onChange={onChange}
         compact={compact}
+        innerClassName={innerClassName}
       />
     );
   }
@@ -119,6 +145,7 @@ export const ThinkingDepthInlineSection = memo(function ThinkingDepthInlineSecti
         value={value}
         onChange={onChange}
         compact={compact}
+        innerClassName={innerClassName}
       />
     );
   }
@@ -130,6 +157,7 @@ export const ThinkingDepthInlineSection = memo(function ThinkingDepthInlineSecti
         value={value}
         onChange={onChange}
         compact={compact}
+        innerClassName={innerClassName}
       />
     );
   }
@@ -169,6 +197,7 @@ export const ThinkingDepthInlineSection = memo(function ThinkingDepthInlineSecti
                 selected
                   ? "border-[var(--accent)]/55 text-[var(--fg)]"
                   : "border-[var(--border)]/80 bg-[var(--bg)]/60 text-[var(--muted)] hover:border-[var(--muted)]/50 hover:text-[var(--fg)]",
+                innerClassName,
               )}
               style={
                 selected

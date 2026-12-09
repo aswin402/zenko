@@ -14,6 +14,9 @@ import type { NormalizedToolStep } from '@/components/chat/ChatElements'
 import type { ToolDisplayState } from '@/lib/chatcn-types'
 import { ToolCall, type ToolCallProps } from '@/components/ui/chatcn/tool-call'
 import { ToolWebFetch } from '@/components/ui/chatcn/tool-web-fetch'
+import { ToolWebSearch, webSearchResultsFrom } from '@/components/ui/chatcn/tool-web-search'
+import { ToolBrowser, type BrowserActionKind, type BrowserStep } from '@/components/ui/chatcn/tool-browser'
+import { ToolMemory, type MemoryAction } from '@/components/ui/chatcn/tool-memory'
 import { ToolFileRead } from '@/components/ui/chatcn/tool-file-read'
 import { ToolFileEdit } from '@/components/ui/chatcn/tool-file-edit'
 import { ToolFileWrite } from '@/components/ui/chatcn/tool-file-write'
@@ -21,7 +24,7 @@ import { ToolSearchCode, codeMatchesFrom } from '@/components/ui/chatcn/tool-sea
 import { ToolBash } from '@/components/ui/chatcn/tool-bash'
 import { ToolCodeExec } from '@/components/ui/chatcn/tool-code-exec'
 import { ToolMcp, isMcpToolName, parseMcpToolName } from '@/components/ui/chatcn/tool-mcp'
-import { ToolFallback } from '@/components/ui/chatcn/tool-fallback'
+import { ToolFallback, type ToolBaseProps } from '@/components/ui/chatcn/tool-fallback'
 import { CommitCard } from '@/components/ui/chatcn/commit-card'
 import { Subagent } from '@/components/ui/chatcn/subagent'
 import { DiffViewer } from '@/components/ui/chatcn/diff-viewer'
@@ -322,6 +325,9 @@ type SpecializedKind =
   | 'search_code'
   | 'bash'
   | 'web_fetch'
+  | 'web_search'
+  | 'browser'
+  | 'memory'
   | 'code_exec'
   | 'commit'
   | 'subagent'
@@ -348,10 +354,17 @@ const SPECIALIZED_KIND_MAP: Readonly<Record<string, SpecializedKind>> = {
   pty_exec: 'bash',
   web_fetch: 'web_fetch',
   fetch_url: 'web_fetch',
-  zsearch: 'web_fetch',
-  web_search: 'web_fetch',
-  zbrowser: 'web_fetch',
-  zcrawl: 'web_fetch',
+  zsearch: 'web_search',
+  web_search: 'web_search',
+  zbrowser: 'browser',
+  zcrawl: 'browser',
+  browser_use: 'browser',
+  browser_action: 'browser',
+  memory_manage: 'memory',
+  save_memory: 'memory',
+  update_memory: 'memory',
+  forget_memory: 'memory',
+  project_brain: 'memory',
   code_exec: 'code_exec',
   python_exec: 'code_exec',
   git_commit: 'commit',
@@ -360,10 +373,42 @@ const SPECIALIZED_KIND_MAP: Readonly<Record<string, SpecializedKind>> = {
   invoke_subagent: 'subagent',
 }
 
+const BROWSER_ACTION_MAP: Readonly<Record<string, BrowserActionKind>> = {
+  navigate: 'navigate',
+  goto: 'navigate',
+  open: 'navigate',
+  back: 'back',
+  click: 'click',
+  hover: 'hover',
+  type: 'type',
+  fill: 'type',
+  select: 'select',
+  key: 'key',
+  press: 'key',
+  scroll: 'scroll',
+  wait: 'wait',
+  screenshot: 'screenshot',
+}
+
+const MEMORY_ACTION_MAP: Readonly<Record<string, MemoryAction>> = {
+  save: 'save',
+  add: 'save',
+  store: 'save',
+  create: 'save',
+  remember: 'save',
+  update: 'update',
+  edit: 'update',
+  patch: 'update',
+  forget: 'forget',
+  delete: 'forget',
+  remove: 'forget',
+}
+
 interface ToolRenderCtx {
   tool: NormalizedToolStep
   args: Record<string, unknown>
-  base: Omit<ToolCallProps, 'children'>
+  base: ToolBaseProps
+  fallbackBase: Omit<ToolCallProps, 'children'>
   showCommitCards: boolean
   showSubagents: boolean
 }
@@ -431,6 +476,66 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
       />
     )
   },
+  web_search: ({ tool, args, base }) => {
+    const outObj = asObj(tool.content)
+    const parsed = webSearchResultsFrom(
+      Array.isArray(outObj.results) ? outObj.results : outObj,
+    )
+    const fallbackSources =
+      parsed.length > 0 ? parsed : extractSourcesFromTurn([tool], '')
+    return (
+      <ToolWebSearch
+        {...base}
+        query={pickStr(args, ['query', 'q', 'topic', 'pattern'])}
+        results={fallbackSources}
+      />
+    )
+  },
+  browser: ({ tool, args, base }) => {
+    const outObj = asObj(tool.content)
+    const rawAction = (pickStr(args, ['action', 'kind', 'command']) || 'navigate').toLowerCase()
+    const kind: BrowserActionKind = BROWSER_ACTION_MAP[rawAction] ?? 'navigate'
+    const url = pickStr(outObj, ['url']) ?? pickStr(args, ['url', 'href'])
+    const step: BrowserStep = {
+      kind,
+      url,
+      target: pickStr(args, ['target', 'selector', 'element', 'label']),
+      text: pickStr(args, ['text', 'value', 'query']),
+      status:
+        tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'done',
+    }
+    return (
+      <ToolBrowser
+        {...base}
+        url={url}
+        pageTitle={pickStr(outObj, ['title', 'pageTitle'])}
+        screenshot={pickStr(outObj, ['screenshot', 'screenshotUrl', 'image'])}
+        steps={[step]}
+      />
+    )
+  },
+  memory: ({ tool, args, base }) => {
+    const outObj = asObj(tool.content)
+    const rawAction = (pickStr(args, ['action', 'op', 'mode']) || 'save').toLowerCase()
+    const action: MemoryAction =
+      tool.name.toLowerCase().includes('forget')
+        ? 'forget'
+        : tool.name.toLowerCase().includes('update')
+          ? 'update'
+          : (MEMORY_ACTION_MAP[rawAction] ?? 'save')
+    return (
+      <ToolMemory
+        {...base}
+        action={action}
+        memory={
+          pickStr(args, ['memory', 'content', 'fact', 'value', 'note', 'text']) ??
+          pickStr(outObj, ['memory', 'content', 'summary']) ??
+          tool.content?.slice(0, 320)
+        }
+        previous={pickStr(args, ['previous', 'old_value', 'before'])}
+      />
+    )
+  },
   code_exec: ({ tool, args, base }) => (
     <ToolCodeExec
       {...base}
@@ -440,9 +545,9 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
       stderr={tool.status === 'error' ? tool.content : undefined}
     />
   ),
-  commit: ({ tool, args, base, showCommitCards }) => {
+  commit: ({ tool, args, fallbackBase, showCommitCards }) => {
     if (!showCommitCards) {
-      return <ToolFallback {...base} input={tool.raw_args ?? tool.args_preview} output={tool.content} />
+      return <ToolFallback {...fallbackBase} input={tool.raw_args ?? tool.args_preview} output={tool.content} />
     }
     const outObj = asObj(tool.content)
     return (
@@ -455,9 +560,9 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
       />
     )
   },
-  subagent: ({ tool, args, base, showSubagents }) => {
+  subagent: ({ tool, args, fallbackBase, showSubagents }) => {
     if (!showSubagents) {
-      return <ToolFallback {...base} input={tool.raw_args ?? tool.args_preview} output={tool.content} />
+      return <ToolFallback {...fallbackBase} input={tool.raw_args ?? tool.args_preview} output={tool.content} />
     }
     return (
       <Subagent
@@ -591,11 +696,8 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
     )
   }
 
-  const base: Omit<ToolCallProps, 'children'> = {
+  const specializedBase: ToolBaseProps = {
     name: tool.name,
-    title: humanChatCnToolTitle(tool.name),
-    detail: extractChatCnToolDetail(tool),
-    icon: TOOL_ICON_TABLE[lower] ?? (isMcpToolName(tool.name) ? <PlugIcon className="size-3.5" /> : <ToolIcon className="size-3.5" />),
     state,
     variant: chatcnVariant,
     className: chromeClass,
@@ -610,21 +712,29 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
     onRetry: onRetryTool ? () => onRetryTool(tool.name, tool.args_preview) : undefined,
   }
 
+  const base: Omit<ToolCallProps, 'children'> = {
+    ...specializedBase,
+    name: tool.name,
+    title: humanChatCnToolTitle(tool.name),
+    detail: extractChatCnToolDetail(tool),
+    icon: TOOL_ICON_TABLE[lower] ?? (isMcpToolName(tool.name) ? <PlugIcon className="size-3.5" /> : <ToolIcon className="size-3.5" />),
+  }
+
   if (specialized) {
     // Check git commit sub-action on generic git tool
     if (showCommitCards && (lower === 'git' || lower === 'git_tool') && pickStr(args, ['action']) === 'commit') {
-      return <>{SPECIALIZED_RENDERERS.commit({ tool, args, base, showCommitCards, showSubagents })}</>
+      return <>{SPECIALIZED_RENDERERS.commit({ tool, args, base: specializedBase, fallbackBase: base, showCommitCards, showSubagents })}</>
     }
     const kind = SPECIALIZED_KIND_MAP[lower]
     if (kind) {
-      return <>{SPECIALIZED_RENDERERS[kind]({ tool, args, base, showCommitCards, showSubagents })}</>
+      return <>{SPECIALIZED_RENDERERS[kind]({ tool, args, base: specializedBase, fallbackBase: base, showCommitCards, showSubagents })}</>
     }
     if (isMcpToolName(tool.name)) {
       const parsed = parseMcpToolName(tool.name)
       if (parsed) {
         return (
           <ToolMcp
-            {...base}
+            {...specializedBase}
             server={parsed.server}
             tool={parsed.tool}
             input={tool.raw_args ?? args}

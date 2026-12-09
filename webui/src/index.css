@@ -2269,3 +2269,104 @@ html, body, #root {
   .t-mslider-fill,
   .t-mslider-dots--on { transition: none !important; }
 }
+
+/* ============================================================================
+ * Transitions.dev Menu Dropdown (05-menu-dropdown.md) & Thinking Progress Bars
+ * ========================================================================== */
+:root {
+  --dropdown-open-dur: 240ms;
+  --dropdown-close-dur: 150ms;
+  --dropdown-pre-scale: 0.96;
+  --dropdown-closing-scale: 0.985;
+  --dropdown-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes zenko-dropdown-in {
+  from {
+    opacity: 0;
+    transform: scale(var(--dropdown-pre-scale));
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes zenko-dropdown-spring {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.94);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(-1px) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes zenko-dropdown-blur-rise {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0) scale(1);
+  }
+}
+
+[data-composer-menu-anim="transitions_dropdown"] {
+  transform-origin: bottom left;
+  animation: zenko-dropdown-in var(--dropdown-open-dur) var(--dropdown-ease) both;
+}
+[data-composer-menu-anim="spring_pop"] {
+  transform-origin: bottom center;
+  animation: zenko-dropdown-spring 260ms cubic-bezier(0.34, 1.36, 0.64, 1) both;
+}
+[data-composer-menu-anim="blur_rise"] {
+  transform-origin: bottom left;
+  animation: zenko-dropdown-blur-rise 220ms var(--dropdown-ease) both;
+}
+[data-composer-menu-anim="instant"] {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* Thinking progress bar loaders (indeterminate, pulse, segmented) */
+@keyframes zenko-bar-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
+}
+@keyframes zenko-bar-breathe {
+  0%, 100% { opacity: 0.35; transform: scaleX(0.45); }
+  50% { opacity: 1; transform: scaleX(1); }
+}
+@keyframes zenko-bar-seg {
+  0%, 60%, 100% { opacity: 0.24; }
+  25% { opacity: 1; }
+}
+
+.zenko-bar-indeterminate {
+  animation: zenko-bar-slide var(--zenko-loader-cycle, 1200ms) cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.zenko-bar-pulse {
+  animation: zenko-bar-breathe var(--zenko-loader-cycle, 1200ms) ease-in-out infinite;
+}
+.zenko-bar-seg {
+  animation: zenko-bar-seg var(--zenko-loader-cycle, 1200ms) ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-composer-menu-anim],
+  .zenko-bar-indeterminate,
+  .zenko-bar-pulse,
+  .zenko-bar-seg {
+    animation: none !important;
+    transition: none !important;
+  }
+}

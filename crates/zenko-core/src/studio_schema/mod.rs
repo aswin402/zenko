@@ -173,9 +173,32 @@ pub(crate) const OPT_WORKED_FOR_STYLE: &[StudioOption] = &[
 pub(crate) const OPT_CHATCN_THINKING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "label", label: "Shimmer Label", hint: "Quiet shimmering `Thinking` text sweep (Default)" },
     StudioOption { value: "timer", label: "Shimmer + Timer", hint: "Shimmering label alongside a live tabular seconds counter" },
-    StudioOption { value: "motif", label: "Caret Motif", hint: "Minimal blinking square caret without label text" },
+    StudioOption { value: "transitions_thinking_states", label: "Transitions.dev Thinking States", hint: "Shimmering status line that cross-blurs smoothly between reasoning phases" },
     StudioOption { value: "beui_shimmer", label: "BeUI Thinking Shimmer", hint: "BeUI animated gradient sweep thinking indicator" },
-    StudioOption { value: "beui_loader", label: "BeUI Motion Loader", hint: "BeUI kinetic micro-loader paired with shimmer status" },
+    StudioOption { value: "pulse_glow", label: "Soft Accent Pulse", hint: "Gentle breathing accent typography for quiet thinking cues" },
+    StudioOption { value: "motif", label: "Caret Motif", hint: "Minimal blinking square caret without label text" },
+];
+
+pub(crate) const OPT_CHATCN_THINKING_LOADER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "matrix_scan", label: "Matrix Dot — Scan", hint: "Transitions.dev 4×4 Matrix Dot Loader sweeping left-to-right (Default)" },
+    StudioOption { value: "matrix_twinkle", label: "Matrix Dot — Twinkle", hint: "Transitions.dev 4×4 Matrix Dot Loader with organic randomized twinkle" },
+    StudioOption { value: "matrix_orbit", label: "Matrix Dot — Orbit", hint: "Transitions.dev 4×4 Matrix Dot Loader orbiting clockwise around a steady core" },
+    StudioOption { value: "matrix_pulse", label: "Matrix Dot — Pulse", hint: "Transitions.dev 4×4 Matrix Dot Loader pulsing radially from center out" },
+    StudioOption { value: "bar_indeterminate", label: "Sliding Progress Bar", hint: "Sleek indeterminate horizontal progress bar gliding along the thinking row" },
+    StudioOption { value: "bar_pulse", label: "Breathing Hairline Bar", hint: "Minimal breathing accent hairline progress strip" },
+    StudioOption { value: "bar_segmented", label: "Segmented Telemetry Bar", hint: "4-segment sequential loading bar" },
+    StudioOption { value: "beui_dot_matrix", label: "BeUI Dot Matrix", hint: "BeUI 3×3 diagonal shimmering dot matrix" },
+    StudioOption { value: "beui_bars", label: "BeUI Equalizer Bars", hint: "BeUI kinetic vertical equalizer bars" },
+    StudioOption { value: "beui_dots", label: "BeUI Bouncing Dots", hint: "BeUI rhythmic 3-dot pulse" },
+    StudioOption { value: "beui_helix", label: "BeUI Helix", hint: "BeUI twin-strand DNA helix motion loader" },
+    StudioOption { value: "beui_spinner", label: "BeUI Arc Spinner", hint: "Clean precision ring spinner" },
+    StudioOption { value: "none", label: "None (Text Only)", hint: "Hide loader glyph / progress bar completely" },
+];
+
+pub(crate) const OPT_LOADER_SPEED: &[StudioOption] = &[
+    StudioOption { value: "fast", label: "Fast (800ms)", hint: "Snappy, high-energy animation cadence" },
+    StudioOption { value: "normal", label: "Balanced (1200ms)", hint: "Default Transitions.dev studio cadence" },
+    StudioOption { value: "calm", label: "Calm (1800ms)", hint: "Slow, meditative breathing tempo" },
 ];
 
 pub(crate) const OPT_CHATCN_REASONING_VARIANT: &[StudioOption] = &[
@@ -193,9 +216,24 @@ pub(crate) const OPT_CHATCN_TOOL_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CHATCN_RUN_STATUS_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "transitions_states", label: "Transitions.dev Thinking States", hint: "Shimmering live state (`Thinking` / `Searching` / `Working` / `Writing`) swapping vertically through blur" },
     StudioOption { value: "plain", label: "Plain Shimmer", hint: "Quiet icon + shimmering verb + elapsed seconds (`Writing 3s`) (Default)" },
     StudioOption { value: "badge", label: "Status Badge", hint: "Compact pill badge with status glyph, label & elapsed time" },
     StudioOption { value: "beui_progress", label: "BeUI Agent Progress", hint: "BeUI animated live verb + tabular elapsed progress indicator" },
+    StudioOption { value: "live_bar", label: "State + Progress Bar", hint: "Live phase label paired with an animated sliding progress bar" },
+];
+
+pub(crate) const OPT_COMPOSER_MENU_ANIMATION: &[StudioOption] = &[
+    StudioOption { value: "transitions_dropdown", label: "Transitions.dev Dropdown", hint: "Origin-aware scale + fade growing smoothly from the trigger (Default)" },
+    StudioOption { value: "spring_pop", label: "Spring Pop", hint: "Crisp physical spring pop-in with subtle lift" },
+    StudioOption { value: "blur_rise", label: "Cross-Blur Rise", hint: "Soft optical cross-blur sliding cleanly upward" },
+    StudioOption { value: "gooey_morph", label: "Gooey Morph", hint: "Liquid gooey popover reveal from the trigger" },
+    StudioOption { value: "instant", label: "Instant (No Motion)", hint: "Zero transition delay for immediate keyboard workflows" },
+];
+
+pub(crate) const OPT_COMPOSER_MENU_DENSITY: &[StudioOption] = &[
+    StudioOption { value: "compact", label: "Compact", hint: "Dense rows fitting more models, commands & context options at once" },
+    StudioOption { value: "comfortable", label: "Comfortable", hint: "Generous vertical padding and breathing room per menu row" },
 ];
 
 pub(crate) const OPT_CHATCN_MESSAGE_LAYOUT: &[StudioOption] = &[
@@ -424,6 +462,7 @@ pub(crate) const OPT_CONTEXT_METER: &[StudioOption] = &[
 pub(crate) const OPT_THINKING_SELECTOR_STYLE: &[StudioOption] = &[
     StudioOption { value: "grid_pills", label: "Signal Grid Pills (Default)", hint: "5-column Auto / Fast / Balanced / Deep / Max selector with signal bars" },
     StudioOption { value: "chatcn_reasoning_effort", label: "ChatCN Reasoning Effort", hint: "Crisp segmented effort bar with active accent pill & token-depth bars" },
+    StudioOption { value: "chatcn_effort_dial", label: "ChatCN Effort Dial", hint: "Tactile rotary detent dial with rolling drum label & spring snap" },
     StudioOption { value: "uistacks_effort_slider", label: "UIStacks Effort Slider", hint: "Tactile spring-snapping effort slider with detents & live depth readout" },
     StudioOption { value: "uistacks_effort_heat", label: "UIStacks Effort Heat", hint: "Graduated thermal intensity cells visualizing reasoning depth & token budget" },
 ];
@@ -815,6 +854,10 @@ pub(crate) const OPT_TABLE_STYLE: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_LOADER_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "transitions_matrix_scan", label: "Matrix Dot — Scan (Transitions.dev)", hint: "4×4 micro-dot matrix sweeping cleanly across columns" },
+    StudioOption { value: "transitions_matrix_twinkle", label: "Matrix Dot — Twinkle (Transitions.dev)", hint: "4×4 micro-dot matrix with organic shimmer twinkle" },
+    StudioOption { value: "transitions_matrix_orbit", label: "Matrix Dot — Orbit (Transitions.dev)", hint: "4×4 micro-dot perimeter orbit around a steady core" },
+    StudioOption { value: "transitions_matrix_pulse", label: "Matrix Dot — Pulse (Transitions.dev)", hint: "4×4 micro-dot radial center-out pulse" },
     StudioOption { value: "dot-matrix", label: "Dot Matrix", hint: "3×3 diagonal shimmering wave" },
     StudioOption { value: "dots", label: "Bouncing Dots", hint: "Classic rhythmic 3-dot pulse" },
     StudioOption { value: "bars", label: "Equalizer Bars", hint: "Vertical pulsing signal bars" },

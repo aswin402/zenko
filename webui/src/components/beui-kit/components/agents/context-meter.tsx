@@ -335,8 +335,10 @@ export function ContextMeter({
     />
   );
 
+  const hasCustomSurface = Boolean(className && className.includes("zchrome-"));
+
   return (
-    <div ref={rootRef} className={cn("relative inline-flex", className)} {...props}>
+    <div ref={rootRef} className="relative inline-flex" {...props}>
       {/* Reserves the pill's room: both surfaces are absolute, so the page
           around the meter never moves while it opens. */}
       <div aria-hidden inert className={cn(ROW, "invisible rounded-full border border-transparent")}>
@@ -357,11 +359,12 @@ export function ContextMeter({
             onClick={(event) => setOpen(true, event.detail === 0)}
             // The pill is what the panel folds back into, so its transition is the close.
             transition={fold}
-            style={{ borderRadius: PILL_RADIUS }}
+            style={hasCustomSurface ? undefined : { borderRadius: PILL_RADIUS }}
             className={cn(
               ROW,
               anchor,
-              "z-10 border border-border bg-background text-foreground outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring",
+              "z-10 rounded-full border border-border bg-background text-foreground outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring",
+              className,
             )}
           >
             <motion.span layout="position" className="flex items-center gap-1.5">
@@ -373,10 +376,11 @@ export function ContextMeter({
             key="panel"
             layoutId={surfaceId}
             transition={morph}
-            style={{ borderRadius: PANEL_RADIUS }}
+            style={hasCustomSurface ? undefined : { borderRadius: PANEL_RADIUS }}
             className={cn(
               anchor,
-              "pointer-events-none z-30 w-72 max-w-[calc(100vw-2rem)] overflow-hidden border border-border bg-background text-foreground",
+              "pointer-events-none z-30 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-border bg-background text-foreground",
+              className,
             )}
           >
             {/* The panel covers the returning pill for the whole fold, so its

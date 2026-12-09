@@ -91,6 +91,9 @@ interface PermissionModeProps {
   disabled?: boolean
   side?: "top" | "bottom"
   className?: string
+  menuPanelClassName?: string
+  menuAnimation?: string
+  menuDensity?: "compact" | "comfortable"
 }
 
 /**
@@ -108,6 +111,9 @@ function PermissionMode({
   disabled,
   side = "top",
   className,
+  menuPanelClassName,
+  menuAnimation,
+  menuDensity = "compact",
 }: PermissionModeProps) {
   const [valueState, setValueState] = React.useState(defaultValue ?? modes[0]?.id ?? "")
   const value = valueProp ?? valueState
@@ -185,7 +191,11 @@ function PermissionMode({
           />
         </Button>
       </MenuTrigger>
-      <MenuContent side={side} className="w-80">
+      <MenuContent
+        side={side}
+        data-composer-menu-anim={menuAnimation || undefined}
+        className={cn("w-80", menuPanelClassName)}
+      >
         {confirming ? (
           <RiskyConfirm
             mode={confirming}
@@ -207,7 +217,10 @@ function PermissionMode({
                   value={mode.id}
                   disabled={mode.disabled}
                   closeOnClick={false}
-                  className="items-start gap-2.5 py-2"
+                  className={cn(
+                    "items-start gap-2.5",
+                    menuDensity === "comfortable" ? "py-2.5" : "py-1.5",
+                  )}
                 >
                   <span
                     aria-hidden="true"

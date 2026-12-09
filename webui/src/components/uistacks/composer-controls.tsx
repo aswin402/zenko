@@ -214,12 +214,14 @@ export function UiStacksEffortSlider({
   onChange,
   compact = false,
   className,
+  innerClassName,
 }: {
   levels: readonly ThinkingLevelDescriptor[]
   value: ReasoningEffort | null
   onChange?: (effort: ReasoningEffort | null) => Promise<void> | void
   compact?: boolean
   className?: string
+  innerClassName?: string
 }) {
   const reduce = useUiStacksReduce()
   const activeId = value ?? 'auto'
@@ -274,6 +276,7 @@ export function UiStacksEffortSlider({
         className={cn(
           'relative rounded-[12px] border border-[var(--border)] bg-[var(--bg)]/80 px-3 py-2.5',
           FOCUS_RING,
+          innerClassName,
         )}
       >
         <div className="relative h-5 flex items-center">
@@ -348,12 +351,14 @@ export function UiStacksEffortHeat({
   onChange,
   compact = false,
   className,
+  innerClassName,
 }: {
   levels: readonly ThinkingLevelDescriptor[]
   value: ReasoningEffort | null
   onChange?: (effort: ReasoningEffort | null) => Promise<void> | void
   compact?: boolean
   className?: string
+  innerClassName?: string
 }) {
   const activeId = value ?? 'auto'
   const currentIndex = Math.max(
@@ -381,7 +386,7 @@ export function UiStacksEffortHeat({
         </span>
       </div>
 
-      <div className="grid grid-cols-5 gap-1.5">
+      <div className={cn('grid grid-cols-5 gap-1.5', innerClassName)}>
         {levels.map((lvl, idx) => {
           const lit = idx <= currentIndex
           const selected = idx === currentIndex

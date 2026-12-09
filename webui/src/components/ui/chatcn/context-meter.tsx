@@ -50,6 +50,8 @@ interface ContextMeterProps extends Omit<React.ComponentProps<"button">, "childr
   model?: React.ReactNode
   /** Show the percentage next to the ring. Default true. */
   showLabel?: boolean
+  /** Optional class for the inner breakdown popover surface. */
+  panelClassName?: string
 }
 
 /* -------------------------------------------------------------------------------------------------
@@ -227,6 +229,7 @@ function ContextMeter({
   onCompact,
   model,
   showLabel = true,
+  panelClassName,
   className,
   ...props
 }: ContextMeterProps) {
@@ -273,7 +276,12 @@ function ContextMeter({
         {compaction ? <span className="text-chatcn-fg-subtle">Compacted</span> : null}
       </PopoverTrigger>
 
-      <PopoverContent aria-label="Context window" side="bottom" align="end" className="w-72 p-0">
+      <PopoverContent
+        aria-label="Context window"
+        side="bottom"
+        align="end"
+        className={cn("w-72 p-0", panelClassName)}
+      >
         <div className="flex flex-col gap-3 p-3.5">
           <div className="flex items-start gap-2.5">
             <ContextWindowIcon

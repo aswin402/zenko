@@ -269,6 +269,10 @@ export const PromptComposer = memo(function PromptComposer({
   const contextMeterChrome = resolveComponentChrome(chatSlot, 'context_meter')
   const sendButtonChrome = resolveComponentChrome(chatSlot, 'send_button')
   const inlineChipChrome = resolveComponentChrome(chatSlot, 'inline_chip')
+  const menuPanelChrome = resolveComponentChrome(chatSlot, 'prompt_menu_panel')
+  const reasoningEffortChrome = resolveComponentChrome(chatSlot, 'chatcn_reasoning_effort')
+  const menuAnim = chatSlot?.composer_menu_animation || 'transitions_dropdown'
+  const menuDensity = (chatSlot?.composer_menu_density || 'compact') as 'compact' | 'comfortable'
   const showAttach = chatSlot?.chatcn_show_attach_button !== false
   const showModelPicker = chatSlot?.chatcn_show_model_picker !== false
   const showPermission = chatSlot?.chatcn_show_permission_mode !== false
@@ -276,6 +280,8 @@ export const PromptComposer = memo(function PromptComposer({
   const showContextMeter = chatSlot?.chatcn_show_context_meter !== false
   const showInlineChips = chatSlot?.chatcn_show_inline_chips !== false
   const thinkingSelectorStyle = composerStyle.thinking_selector_style || 'chatcn_reasoning_effort'
+  const modelPickerStyle = composerStyle.model_picker_style || 'chatcn_model_picker'
+  const zmodeButtonStyle = composerStyle.concise_button_style || 'minimal_ghost'
 
   const activeMentionChips = useMemo(
     () =>
@@ -410,7 +416,12 @@ export const PromptComposer = memo(function PromptComposer({
                         </PromptInputButton>
                       </PopoverTrigger>
                     </Tooltip>
-                    <PopoverContent side="top" align="start" className="w-64 p-1.5">
+                    <PopoverContent
+                      side="top"
+                      align="start"
+                      data-composer-menu-anim={menuAnim}
+                      className={cn('w-64 p-1.5', menuPanelChrome)}
+                    >
                       <div className="flex flex-col gap-0.5">
                         {CONTEXT_MENTION_ITEMS.map((item) => {
                           const Icon = item.icon
@@ -426,7 +437,10 @@ export const PromptComposer = memo(function PromptComposer({
                                 )
                                 setAttachOpen(false)
                               }}
-                              className="flex w-full cursor-pointer items-start gap-2.5 rounded-chatcn-sm px-2.5 py-2 text-left transition-colors hover:bg-chatcn-fill-hover"
+                              className={cn(
+                                'flex w-full cursor-pointer items-start gap-2.5 rounded-chatcn-sm px-2.5 text-left transition-colors hover:bg-chatcn-fill-hover',
+                                menuDensity === 'comfortable' ? 'py-2.5' : 'py-1.5',
+                              )}
                             >
                               <Icon className="mt-0.5 size-3.5 shrink-0 text-chatcn-fg-subtle" />
                               <span className="flex min-w-0 flex-col">
@@ -461,11 +475,15 @@ export const PromptComposer = memo(function PromptComposer({
                         setConciseOpen(false)
                       }
                     }}
-                    pickerStyle="chatcn_model_picker"
+                    pickerStyle={modelPickerStyle}
                     triggerChrome="minimal_bare"
                     pillClass={modelPickerChrome}
                     showThinkingControl={true}
                     thinkingSelectorStyle={thinkingSelectorStyle}
+                    reasoningEffortChrome={reasoningEffortChrome}
+                    menuPanelClassName={menuPanelChrome}
+                    menuAnimation={menuAnim}
+                    menuDensity={menuDensity}
                     thinkingLevels={thinkingLevels}
                     thinkingEffort={thinkingEffort}
                     onSelectThinkingEffort={onSelectThinkingEffort}
@@ -479,6 +497,9 @@ export const PromptComposer = memo(function PromptComposer({
                     onValueChange={(next) => onChangePermission(next as ZenkoPermissionMode)}
                     side="top"
                     className={permissionChrome}
+                    menuPanelClassName={menuPanelChrome}
+                    menuAnimation={menuAnim}
+                    menuDensity={menuDensity}
                   />
                 ) : null}
 
@@ -490,11 +511,17 @@ export const PromptComposer = memo(function PromptComposer({
                     onSelectZMode={onSelectZMode}
                     composerStyle={{
                       ...composerStyle,
-                      concise_button_style: 'minimal_ghost',
-                      concise_button_chrome: 'minimal_bare',
+                      concise_button_style: zmodeButtonStyle,
+                      concise_button_chrome:
+                        zmodeButtonStyle === 'minimal_ghost'
+                          ? 'minimal_bare'
+                          : composerStyle.concise_button_chrome || 'bordered_filled',
                     }}
                     popoverStyle={popoverStyle}
                     triggerClassName={zmodeChrome}
+                    menuPanelClassName={menuPanelChrome}
+                    menuAnimation={menuAnim}
+                    menuDensity={menuDensity}
                     open={conciseOpen}
                     onOpenChange={(next) => {
                       setConciseOpen(next)
@@ -533,6 +560,7 @@ export const PromptComposer = memo(function PromptComposer({
                       variant={contextMeterVariant === 'bar' ? 'bar' : 'ring'}
                       model={activeModel}
                       className={contextMeterChrome}
+                      panelClassName={contextMeterChrome}
                     />
                   )
                 ) : null}

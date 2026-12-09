@@ -51,27 +51,21 @@ import {
 } from '@/components/chat/ChatCnToolRenderer'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import { ToolCall } from '@/components/ui/chatcn/tool-call'
-import {
-  ThinkingIndicator,
-  type ThinkingIndicatorVariant,
-} from '@/components/ui/chatcn/thinking-indicator'
-import { RunStatus } from '@/components/ui/chatcn/run-status'
 import { ShimmerText } from '@/components/ui/chatcn/shimmer-text'
-import { formatChatcnDuration, useChatcnElapsed } from '@/hooks/use-chatcn-elapsed'
+import { useChatcnElapsed } from '@/hooks/use-chatcn-elapsed'
+import {
+  LiveStateStatusRow,
+  ThinkingAnimationRow,
+  type AgentLivePhase,
+} from '@/components/chat/ThinkingActivityKit'
 import { AgentActivity as BeuiAgentActivity } from '@/components/beui-kit/components/agents/agent-activity'
 import { ReasoningText as BeuiReasoningText } from '@/components/beui-kit/components/agents/loading-states/reasoning-text'
-import { ThinkingShimmer as BeuiThinkingShimmer } from '@/components/beui-kit/components/agents/loading-states/thinking-shimmer'
-import { AgentProgress as BeuiAgentProgress } from '@/components/beui-kit/components/agents/loading-states/agent-progress'
 import { ApprovalCard as BeuiApprovalCard } from '@/components/beui-kit/components/agents/approval-card'
 import {
   ToolApproval as BeuiToolApproval,
   ToolApprovalCode as BeuiToolApprovalCode,
 } from '@/components/beui-kit/components/agents/tool-approval'
 import { StreamingResponse as BeuiStreamingResponse } from '@/components/beui-kit/components/agents/streaming-response'
-import {
-  Loader as BeuiLoader,
-  type LoaderVariant as BeuiLoaderVariant,
-} from '@/components/beui-kit/components/motion/loader'
 
 /* ============================================================================
  * Deterministic Tool Classification & Human Summary Tables (Zero Regex)
@@ -1094,24 +1088,15 @@ function CompletedWorkedForDrawer({
 }
 
 /* ============================================================================
- * Calm Status Line (Mode 2 Live State)
+ * Live Phase Derivation (Mode 2 Calm Live State)
  * ========================================================================== */
-
-type CalmPhase = 'thinking' | 'searching' | 'working' | 'writing'
-
-const CALM_PHASE_META: Record<CalmPhase, { label: string; icon: typeof Pencil }> = {
-  thinking: { label: 'Thinking', icon: Sparkles },
-  searching: { label: 'Searching', icon: Search },
-  working: { label: 'Working', icon: Wrench },
-  writing: { label: 'Writing', icon: Pencil },
-}
 
 function deriveCalmPhase(opts: {
   isRunning: boolean
   liveText: string
   liveThinking: string
   activeToolName?: string
-}): CalmPhase {
+}): AgentLivePhase {
   if (opts.liveText.trim().length > 0) return 'writing'
   if (opts.activeToolName) {
     const n = opts.activeToolName.toLowerCase()
@@ -1122,70 +1107,6 @@ function deriveCalmPhase(opts: {
   }
   return 'thinking'
 }
-
-const CalmStatusRow = memo(function CalmStatusRow({
-  isRunning,
-  phase,
-  startedAt,
-  durationMs,
-  variant = 'plain',
-  chromeClass,
-}: {
-  isRunning: boolean
-  phase: CalmPhase
-  startedAt?: number
-  durationMs?: number
-  variant?: 'plain' | 'badge' | 'beui_progress'
-  chromeClass?: string
-}) {
-  const { ms } = useChatcnElapsed({ running: isRunning, startedAt, durationMs })
-  const meta = CALM_PHASE_META[phase]
-  const Icon = meta.icon
-  const secondsLabel =
-    ms !== undefined && ms >= 1000
-      ? formatChatcnDuration(ms, { precise: false }).replace(/\u00a0/g, '')
-      : undefined
-
-  if (variant === 'beui_progress') {
-    if (!isRunning) return null
-    return (
-      <BeuiAgentProgress
-        label={meta.label}
-        elapsedSeconds={ms !== undefined ? Math.floor(ms / 1000) : 0}
-        className={chromeClass}
-      />
-    )
-  }
-
-  if (variant === 'badge') {
-    return (
-      <RunStatus
-        status={isRunning ? 'running' : 'done'}
-        label={isRunning ? meta.label : 'Done'}
-        startedAt={startedAt}
-        durationMs={durationMs}
-        variant="badge"
-        className={chromeClass}
-      />
-    )
-  }
-
-  if (!isRunning) return null
-
-  return (
-    <div
-      role="status"
-      data-slot="chatcn-calm-status"
-      className={cn('chatcn-text-14 flex h-6 items-center gap-2 select-none', chromeClass)}
-    >
-      <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
-      <ShimmerText active={isRunning}>{meta.label}</ShimmerText>
-      {secondsLabel ? (
-        <span className="chatcn-text-13 text-chatcn-fg-subtle tabular-nums">{secondsLabel}</span>
-      ) : null}
-    </div>
-  )
-})
 
 /* ============================================================================
  * Main 3-Mode Agent Response Flow
@@ -1224,28 +1145,12 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   onResolveApproval,
   onRetryTool,
 }: AgentResponseFlowProps) {
-  const rawThinkingVariant = chatSlot.chatcn_thinking_variant || 'label'
-  const thinkingVariant: ThinkingIndicatorVariant =
-    rawThinkingVariant === 'timer' || rawThinkingVariant === 'motif'
-      ? rawThinkingVariant
-      : 'label'
-  const runStatusVariant = (chatSlot.chatcn_run_status_variant || 'plain') as
-    | 'plain'
-    | 'badge'
-    | 'beui_progress'
   const markdownDensity = (chatSlot.chatcn_markdown_density || 'default') as 'default' | 'comfortable'
   const cadence = chatSlot.chatcn_streaming_cadence !== false
   const caret = chatSlot.chatcn_streaming_caret !== false
-  const loaderVariant = (chatSlot.loader_variant || 'dot-matrix') as BeuiLoaderVariant
   const approvalStyle = chatSlot.approval_style || 'chatcn_approval'
   const streamingStyle = chatSlot.streaming_style || 'chatcn_streaming_text'
 
-  const thinkingChrome = resolveComponentChrome(chatSlot, 'thinking_indicator', {
-    padIfStyled: 'px-2.5 py-1',
-  })
-  const runStatusChrome = resolveComponentChrome(chatSlot, 'run_status', {
-    padIfStyled: 'px-2.5 py-1',
-  })
   const approvalChrome = resolveComponentChrome(chatSlot, 'approval')
   const codeBlockChrome = resolveComponentChrome(chatSlot, 'code_block')
   const streamingChrome = resolveComponentChrome(chatSlot, 'streaming', {
@@ -1304,38 +1209,9 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
     return match
   }
 
-  const renderThinkingIndicatorNode = (label: string) => {
-    if (rawThinkingVariant === 'beui_shimmer') {
-      return (
-        <div className={cn('inline-flex items-center', thinkingChrome)}>
-          <BeuiThinkingShimmer>{label}</BeuiThinkingShimmer>
-        </div>
-      )
-    }
-    if (rawThinkingVariant === 'beui_loader') {
-      return (
-        <div
-          className={cn(
-            'inline-flex items-center gap-2 text-xs text-[var(--muted)]',
-            thinkingChrome,
-          )}
-        >
-          <BeuiLoader variant={loaderVariant} size={16} />
-          <BeuiThinkingShimmer>{label}</BeuiThinkingShimmer>
-        </div>
-      )
-    }
-    return (
-      <ThinkingIndicator
-        active={true}
-        variant={thinkingVariant}
-        label={label}
-        startedAt={startedAt}
-        delay={0}
-        className={thinkingChrome}
-      />
-    )
-  }
+  const renderThinkingIndicatorNode = (label: string) => (
+    <ThinkingAnimationRow label={label} startedAt={startedAt} chatSlot={chatSlot} />
+  )
 
   const renderUnmatchedApprovals = () => {
     const remaining = pendingApprovals.filter((a) => !matchedApprovalIds.has(a.id))
@@ -1534,13 +1410,12 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
     calm_status: () => (
       <div data-slot="chatcn-flow-calm" className="flex w-full min-w-0 flex-col gap-2.5">
         <div className={cn('min-w-0', workChrome)}>
-          <CalmStatusRow
+          <LiveStateStatusRow
             isRunning={isRunning}
             phase={calmPhase}
             startedAt={startedAt}
             durationMs={thoughtDurationMs}
-            variant={runStatusVariant}
-            chromeClass={runStatusChrome}
+            chatSlot={chatSlot}
           />
         </div>
         {renderUnmatchedApprovals()}

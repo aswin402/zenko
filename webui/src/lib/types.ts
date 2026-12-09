@@ -654,6 +654,7 @@ export interface ComponentSlots {
     thinking_selector_style?:
       | 'grid_pills'
       | 'chatcn_reasoning_effort'
+      | 'chatcn_effort_dial'
       | 'uistacks_effort_slider'
       | 'uistacks_effort_heat'
     connectors_strip_style?: 'uistacks_strip' | 'compact_dots' | 'minimal_count' | 'hidden'
@@ -902,6 +903,10 @@ export interface ComponentSlots {
       | 'minimal_links'
     show_day_separators?: boolean
     loader_variant:
+      | 'transitions_matrix_scan'
+      | 'transitions_matrix_twinkle'
+      | 'transitions_matrix_orbit'
+      | 'transitions_matrix_pulse'
       | 'dot-matrix'
       | 'dots'
       | 'bars'
@@ -1025,8 +1030,20 @@ export interface ComponentSlots {
     chatcn_message_layout?: 'auto' | 'flat' | 'compact' | 'beui_message' | 'beui_bubble'
     chatcn_reasoning_variant?: 'minimal' | 'inline' | 'card' | 'beui_reasoning'
     chatcn_tool_variant?: 'inline' | 'card' | 'beui_activity' | 'beui_tool_result'
-    chatcn_thinking_variant?: 'label' | 'timer' | 'motif' | 'beui_shimmer' | 'beui_loader'
-    chatcn_run_status_variant?: 'plain' | 'badge' | 'beui_progress'
+    chatcn_thinking_variant?:
+      | 'label'
+      | 'timer'
+      | 'motif'
+      | 'transitions_thinking_states'
+      | 'beui_shimmer'
+      | 'beui_loader'
+      | 'pulse_glow'
+    chatcn_run_status_variant?:
+      | 'transitions_states'
+      | 'plain'
+      | 'badge'
+      | 'beui_progress'
+      | 'live_bar'
     chatcn_markdown_density?: 'default' | 'comfortable'
     chatcn_streaming_cadence?: boolean
     chatcn_streaming_caret?: boolean
@@ -1090,6 +1107,33 @@ export interface ComponentSlots {
     worked_for_default_open?: boolean
     chatcn_show_attach_button?: boolean
     chatcn_show_model_picker?: boolean
+    chatcn_thinking_show_loader?: boolean
+    chatcn_thinking_loader_style?:
+      | 'matrix_scan'
+      | 'matrix_twinkle'
+      | 'matrix_orbit'
+      | 'matrix_pulse'
+      | 'bar_indeterminate'
+      | 'bar_pulse'
+      | 'bar_segmented'
+      | 'beui_dot_matrix'
+      | 'beui_bars'
+      | 'beui_dots'
+      | 'beui_helix'
+      | 'beui_spinner'
+      | 'none'
+    chatcn_matrix_rounded?: boolean
+    chatcn_thinking_loader_speed?: 'fast' | 'normal' | 'calm'
+    chatcn_run_status_show_icon?: boolean
+    chatcn_run_status_show_timer?: boolean
+    chatcn_run_status_show_loader?: boolean
+    composer_menu_animation?:
+      | 'transitions_dropdown'
+      | 'spring_pop'
+      | 'blur_rise'
+      | 'gooey_morph'
+      | 'instant'
+    composer_menu_density?: 'compact' | 'comfortable'
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'

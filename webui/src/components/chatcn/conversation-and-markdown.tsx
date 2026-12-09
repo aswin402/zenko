@@ -376,11 +376,13 @@ export const ChatCnReasoningEffort = memo(function ChatCnReasoningEffort({
   value = null,
   onChange,
   compact = false,
+  innerClassName,
 }: {
   levels: readonly ThinkingLevelDescriptor[]
   value?: ReasoningEffort | null
   onChange?: (effort: ReasoningEffort | null) => Promise<void> | void
   compact?: boolean
+  innerClassName?: string
 }) {
   const activeId = value ?? 'auto'
   const current = levels.find((l) => l.id === activeId) || levels[0]
@@ -400,7 +402,12 @@ export const ChatCnReasoningEffort = memo(function ChatCnReasoningEffort({
         </span>
         <span className="font-mono text-[10px] text-[var(--fg)]">{current?.label}</span>
       </div>
-      <div className="flex items-center gap-1 rounded-[10px] border border-[var(--border)] bg-[var(--bg)]/80 p-1">
+      <div
+        className={cn(
+          'flex items-center gap-1 rounded-[10px] border border-[var(--border)] bg-[var(--bg)]/80 p-1',
+          innerClassName,
+        )}
+      >
         {levels.map((lvl) => {
           const selected = lvl.id === activeId
           const bars = EFFORT_LEVEL_WEIGHT[lvl.id] ?? 2
@@ -455,6 +462,8 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
   onSelect,
   loading = false,
   footer,
+  className,
+  density = 'compact',
 }: {
   activeProvider: string
   activeModel: string
@@ -466,6 +475,8 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
   onSelect: (providerId: string, modelId: string) => void
   loading?: boolean
   footer?: ReactNode
+  className?: string
+  density?: 'compact' | 'comfortable'
 }) {
   const [search, setSearch] = useState('')
   const filtered = useMemo(() => {
@@ -479,7 +490,11 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
   return (
     <div
       data-slot="chatcn-model-picker"
-      className="flex w-[340px] max-w-[92vw] flex-col rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-2.5 text-[12px] shadow-[0_20px_50px_rgba(0,0,0,0.52)]"
+      data-density={density}
+      className={cn(
+        'flex w-[340px] max-w-[92vw] flex-col rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-2.5 text-[12px] shadow-[0_20px_50px_rgba(0,0,0,0.52)]',
+        className,
+      )}
     >
       <div className="relative mb-2">
         <Search
@@ -540,7 +555,8 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
                 type="button"
                 onClick={() => onSelect(browsingProvider, m.id)}
                 className={cn(
-                  'flex w-full cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2.5 py-1.5 text-left transition-colors',
+                  'flex w-full cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2.5 text-left transition-colors',
+                  density === 'comfortable' ? 'py-2' : 'py-1.5',
                   selected
                     ? 'bg-[var(--card)] text-[var(--fg)]'
                     : 'text-[var(--fg)]/85 hover:bg-[var(--card)]/70',

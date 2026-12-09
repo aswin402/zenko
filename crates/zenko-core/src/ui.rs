@@ -1240,6 +1240,26 @@ pub struct ChatPageSlotConfig {
     pub chatcn_show_attach_button: bool,
     #[serde(default = "default_true_ui")]
     pub chatcn_show_model_picker: bool,
+    // ─── Separated Thinking Animation, Loader Bar & Live State Controls ──────
+    #[serde(default = "default_true_ui")]
+    pub chatcn_thinking_show_loader: bool,
+    #[serde(default = "default_chatcn_thinking_loader_style")]
+    pub chatcn_thinking_loader_style: String,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_matrix_rounded: bool,
+    #[serde(default = "default_chatcn_thinking_loader_speed")]
+    pub chatcn_thinking_loader_speed: String,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_run_status_show_icon: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_run_status_show_timer: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_run_status_show_loader: bool,
+    // ─── Composer Menus & Popover Motion ─────────────────────────────────────
+    #[serde(default = "default_composer_menu_animation")]
+    pub composer_menu_animation: String,
+    #[serde(default = "default_composer_menu_density")]
+    pub composer_menu_density: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1393,6 +1413,15 @@ impl Default for ChatPageSlotConfig {
             worked_for_default_open: false,
             chatcn_show_attach_button: true,
             chatcn_show_model_picker: true,
+            chatcn_thinking_show_loader: true,
+            chatcn_thinking_loader_style: default_chatcn_thinking_loader_style(),
+            chatcn_matrix_rounded: true,
+            chatcn_thinking_loader_speed: default_chatcn_thinking_loader_speed(),
+            chatcn_run_status_show_icon: true,
+            chatcn_run_status_show_timer: true,
+            chatcn_run_status_show_loader: true,
+            composer_menu_animation: default_composer_menu_animation(),
+            composer_menu_density: default_composer_menu_density(),
         }
     }
 }
@@ -1422,6 +1451,10 @@ fn default_chatcn_rate_limit_variant() -> String { "inline".into() }
 fn default_agent_tree_rail_style() -> String { "curved".into() }
 fn default_agent_tree_density() -> String { "balanced".into() }
 fn default_worked_for_style() -> String { "minimal".into() }
+fn default_chatcn_thinking_loader_style() -> String { "matrix_scan".into() }
+fn default_chatcn_thinking_loader_speed() -> String { "normal".into() }
+fn default_composer_menu_animation() -> String { "transitions_dropdown".into() }
+fn default_composer_menu_density() -> String { "compact".into() }
 
 fn default_chat_style_preset() -> String { "zenko_minimal".into() }
 fn default_welcome_layout() -> String { "centered_composer".into() }

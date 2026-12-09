@@ -24,6 +24,10 @@ import { AnimatedToastStack as BeuiAnimatedToastStack } from '@/components/beui-
 import { Checkbox as BeuiCheckbox } from '@/components/beui-kit/components/motion/checkbox'
 import { Loader as BeuiLoader, type LoaderVariant as BeuiLoaderVariant } from '@/components/beui-kit/components/motion/loader'
 import {
+  TransitionsMatrixLoader,
+  type MatrixVariant,
+} from '@/components/transitions/TransitionsPack'
+import {
   Popover as BeuiPopover,
   PopoverContent as BeuiPopoverContent,
   PopoverTrigger as BeuiPopoverTrigger,
@@ -187,8 +191,17 @@ function CheckboxPreview({ ui }: { ui: UiCustomization }) {
   )
 }
 
+const TRANSITIONS_MATRIX_LOADERS: Readonly<Record<string, MatrixVariant>> = {
+  transitions_matrix_scan: 'scan',
+  transitions_matrix_twinkle: 'twinkle',
+  transitions_matrix_orbit: 'orbit',
+  transitions_matrix_pulse: 'pulse',
+}
+
 function LoaderPreview({ ui }: { ui: UiCustomization }) {
-  const variant = (ui.components.chat_page.loader_variant || 'dot-matrix') as BeuiLoaderVariant
+  const variant = ui.components.chat_page.loader_variant || 'transitions_matrix_scan'
+  const matrixVariant = TRANSITIONS_MATRIX_LOADERS[variant]
+  const rounded = ui.components.chat_page.chatcn_matrix_rounded !== false
   const chrome = resolveComponentChrome(ui.components.chat_page, 'loader', {
     padIfStyled: 'px-4 py-3',
   })
@@ -196,13 +209,26 @@ function LoaderPreview({ ui }: { ui: UiCustomization }) {
   return (
     <div className="flex w-full max-w-[540px] flex-col items-center gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface)]/70 p-5">
       <div className="font-mono text-[11px] text-[var(--muted)]">
-        Active BeUI Loader: <span style={{ color: 'var(--accent)' }}>{variant}</span>
+        Active Loader: <span style={{ color: 'var(--accent)' }}>{variant}</span>
       </div>
       <div className={cn('inline-flex items-center gap-4 rounded-lg border border-[var(--border)] bg-[var(--card)] px-5 py-3', chrome)}>
-        <BeuiLoader variant={variant} size={22} />
+        {matrixVariant ? (
+          <span
+            style={{
+              ['--matrix-base' as string]: 'color-mix(in srgb, var(--muted) 32%, transparent)',
+              ['--matrix-active' as string]: 'var(--accent)',
+            }}
+          >
+            <TransitionsMatrixLoader variant={matrixVariant} rounded={rounded} />
+          </span>
+        ) : (
+          <BeuiLoader variant={variant as BeuiLoaderVariant} size={22} />
+        )}
         <div className="flex flex-col">
           <span className="text-sm font-medium text-[var(--fg)]">Zenko is thinking</span>
-          <span className="font-mono text-[11px] text-[var(--muted)]">60fps kinetic micro-loader</span>
+          <span className="font-mono text-[11px] text-[var(--muted)]">
+            {matrixVariant ? 'Transitions.dev 4×4 Matrix Dot Loader' : '60fps kinetic micro-loader'}
+          </span>
         </div>
       </div>
     </div>

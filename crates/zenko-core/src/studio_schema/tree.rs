@@ -544,14 +544,20 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "prompt_model_picker",
                 group: "Composer & Controls",
-                label: "Model Picker Trigger",
-                description: "Independent model selector pill inside the composer toolbar.",
+                label: "Model Picker & Menu",
+                description: "Independent model selector pill and dropdown layout inside the composer toolbar.",
                 preview: "prompt_model_picker",
                 controls: &[
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_model_picker",
                         "Show Model Picker",
                         "Display the active provider & model picker inside the prompt bar.",
+                    ),
+                    cards_ctrl(
+                        "components.composer.model_picker_style",
+                        "Model Menu Style",
+                        "ChatCN grouped picker, Provider Drilldown, Split Pane, Compact Tabs, or RareUI Morph Picker.",
+                        OPT_MODEL_PICKER,
                     ),
                     surface_chrome("components.chat_page.component_chrome.prompt_model_picker"),
                 ],
@@ -575,7 +581,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "prompt_zmode",
                 group: "Composer & Controls",
                 label: "ZMode Switcher",
-                description: "Lite / Balanced / High / Ultra ZMode efficiency control inside the composer toolbar.",
+                description: "Lite / Balanced / High / Ultra ZMode efficiency control and popover inside the composer toolbar.",
                 preview: "prompt_zmode",
                 controls: &[
                     toggle_ctrl(
@@ -583,7 +589,89 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Show ZMode Selector",
                         "Show Lite / Balanced / High / Ultra ZMode switcher in the composer toolbar.",
                     ),
+                    cards_ctrl(
+                        "components.composer.concise_button_style",
+                        "ZMode Button Style",
+                        "Minimal Ghost, Split Cycle + Menu, Accent Solid, Soft Accent Tint, Mono Terminal, or Inline Mode Bar.",
+                        OPT_CONCISE_BUTTON_STYLE,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.prompt_zmode"),
+                ],
+            },
+            StudioSubComponent {
+                id: "prompt_menu_panel",
+                group: "Composer & Controls",
+                label: "Composer Menus & Animations",
+                description: "Dropdown motion (Transitions.dev Dropdown, Spring Pop, Cross-Blur Rise, Gooey Morph), menu row density, and panel border, corner radius & background for Model Picker, @Context, Permission, and ZMode menus.",
+                preview: "prompt_menu_panel",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.composer_menu_animation",
+                        "Menu Open Animation",
+                        "Transition choreography when opening Model Picker, @Context, Permission, or ZMode popovers.",
+                        OPT_COMPOSER_MENU_ANIMATION,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_menu_density",
+                        "Menu Item Density",
+                        "Compact dense rows or comfortable padded menu options.",
+                        OPT_COMPOSER_MENU_DENSITY,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.prompt_menu_panel"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_mention_menu",
+                group: "Composer & Controls",
+                label: "Mention Menu (@)",
+                description: "Searchable `@` reference menu for inserting files, symbols, workspace folders, memories, and skills.",
+                preview: "chatcn_mention_menu",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.composer_menu_animation",
+                        "Menu Animation",
+                        "Opening transition for the @mention popup list.",
+                        OPT_COMPOSER_MENU_ANIMATION,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_menu_density",
+                        "Menu Density",
+                        "Row padding inside the mention menu.",
+                        OPT_COMPOSER_MENU_DENSITY,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_mention_menu"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_slash_menu",
+                group: "Composer & Controls",
+                label: "Slash Command Menu (/)",
+                description: "Keyboard-first `/` command palette popup inside the composer for skills, workflows, and session actions.",
+                preview: "chatcn_slash_menu",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.composer_menu_animation",
+                        "Menu Animation",
+                        "Opening transition for the slash command popup.",
+                        OPT_COMPOSER_MENU_ANIMATION,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_menu_density",
+                        "Menu Density",
+                        "Row padding inside the slash command menu.",
+                        OPT_COMPOSER_MENU_DENSITY,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_slash_menu"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_mode_switcher",
+                group: "Composer & Controls",
+                label: "Agent Mode Switcher",
+                description: "Segmented composer mode bar switching cleanly between Ask, Agent, and Plan workflows.",
+                preview: "chatcn_mode_switcher",
+                controls: &[
+                    surface_chrome("components.chat_page.component_chrome.chatcn_mode_switcher"),
                 ],
             },
             StudioSubComponent {
@@ -658,23 +746,85 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_thinking_indicator",
                 group: "Live Activity & Reasoning",
-                label: "Thinking Indicator",
-                description: "ChatCN shimmer or BeUI Thinking Shimmer / Motion Loader animation with per-component border, radius & background.",
+                label: "Thinking Animation",
+                description: "Customize the thinking label typography & animation style independently (Shimmer, Timer, Transitions.dev Thinking States, BeUI Shimmer, Pulse, or Caret) and toggle the companion loader on or off.",
                 preview: "chatcn_thinking_indicator",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.chatcn_thinking_variant",
-                        "Indicator Variant",
-                        "ChatCN Shimmer, Timer, Caret Motif, BeUI Thinking Shimmer, or BeUI Motion Loader.",
+                        "Thinking Animation Style",
+                        "Choose how the Thinking text itself animates while the agent reasons.",
                         OPT_CHATCN_THINKING_VARIANT,
                     ),
-                    cards_ctrl(
-                        "components.chat_page.loader_variant",
-                        "BeUI Loader Glyph",
-                        "Micro-animation used when BeUI Motion Loader is selected.",
-                        OPT_LOADER_VARIANT,
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_thinking_show_loader",
+                        "Show Loading Bar / Dot Loader",
+                        "Pair the thinking animation with your chosen Matrix Dot Loader, Progress Bar, or BeUI Loader (turn off for text-only).",
                     ),
                     surface_chrome("components.chat_page.component_chrome.thinking_indicator"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_thinking_loader",
+                group: "Live Activity & Reasoning",
+                label: "Thinking Loader & Progress Bar",
+                description: "Dedicated loading animation paired with thinking and live status — Transitions.dev 4×4 Matrix Dot Loader (Scan, Twinkle, Orbit, Pulse), sliding/breathing/segmented progress bars, BeUI micro-loaders, or completely hidden.",
+                preview: "chatcn_thinking_loader",
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_thinking_show_loader",
+                        "Enable Loader / Progress Bar",
+                        "Add or remove the animated loader glyph or loading bar alongside thinking rows.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_thinking_loader_style",
+                        "Loader & Bar Style",
+                        "Pick a Transitions.dev Matrix Dot pattern, horizontal progress bar variant, BeUI micro-loader, or None.",
+                        OPT_CHATCN_THINKING_LOADER_STYLE,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_matrix_rounded",
+                        "Circular Matrix Dots",
+                        "Use rounded circular dots (ON) or crisp pixel squares (OFF) for the Transitions.dev Matrix Dot Loader.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_thinking_loader_speed",
+                        "Animation Cadence",
+                        "Control the cycle speed of the Matrix Dot Loader and horizontal progress bars.",
+                        OPT_LOADER_SPEED,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.thinking_loader"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_run_status",
+                group: "Live Activity & Reasoning",
+                label: "Live State Animation",
+                description: "Customize live phase transitions (`Thinking` → `Searching` → `Working` → `Writing`) with Transitions.dev Thinking States cross-blur, Plain Shimmer, Status Badge, BeUI Agent Progress, or State + Progress Bar.",
+                preview: "chatcn_run_status",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_run_status_variant",
+                        "Live State Style",
+                        "How live agent phases animate and transition between Thinking, Searching, Working, and Writing.",
+                        OPT_CHATCN_RUN_STATUS_VARIANT,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_run_status_show_loader",
+                        "Show Loader Alongside State",
+                        "Display your configured Matrix Dot Loader or progress bar next to live phase transitions.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_run_status_show_icon",
+                        "Show Phase Icon",
+                        "Display contextual icons (sparkle, search, wrench, pencil) for each live phase.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_run_status_show_timer",
+                        "Show Elapsed Timer",
+                        "Show live tabular elapsed seconds alongside the active state.",
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.run_status"),
                 ],
             },
             StudioSubComponent {
@@ -705,22 +855,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_CHATCN_REASONING_VARIANT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.reasoning"),
-                ],
-            },
-            StudioSubComponent {
-                id: "chatcn_run_status",
-                group: "Live Activity & Reasoning",
-                label: "Run Status & Agent Progress",
-                description: "Calm animated phase readout (`Writing 3s` / `Thinking`) or BeUI Agent Progress with border, radius & background controls.",
-                preview: "chatcn_run_status",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.chatcn_run_status_variant",
-                        "Status Presentation",
-                        "Plain shimmer row, compact badge, or BeUI Agent Progress.",
-                        OPT_CHATCN_RUN_STATUS_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.run_status"),
                 ],
             },
             StudioSubComponent {
@@ -981,7 +1115,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_tool_web_fetch",
                 group: "Specialized Tools",
                 label: "Tool: Web Fetch",
-                description: "Dedicated renderer for web_fetch, zsearch, and zbrowser tool calls showing URL, HTTP status, title, and excerpt.",
+                description: "Dedicated renderer for web_fetch and URL extraction calls showing URL, HTTP status, title, and excerpt.",
                 preview: "chatcn_tool_web_fetch",
                 controls: &[cards_ctrl(
                     "components.chat_page.chatcn_tool_variant",
@@ -990,6 +1124,51 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     OPT_CHATCN_TOOL_VARIANT,
                 ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_tool_web_fetch"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_tool_web_search",
+                group: "Specialized Tools",
+                label: "Tool: Web Search",
+                description: "Dedicated renderer for `zsearch` / `web_search` showing query, result count, domain tiles, and expandable snippets.",
+                preview: "chatcn_tool_web_search",
+                controls: &[cards_ctrl(
+                    "components.chat_page.chatcn_tool_variant",
+                    "Container Variant",
+                    "Inline row or card presentation.",
+                    OPT_CHATCN_TOOL_VARIANT,
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_tool_web_search"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_tool_browser",
+                group: "Specialized Tools",
+                label: "Tool: Browser / Computer Use",
+                description: "Dedicated renderer for `zbrowser` and `zcrawl` showing live navigation steps, action timeline, and captured viewport frames.",
+                preview: "chatcn_tool_browser",
+                controls: &[cards_ctrl(
+                    "components.chat_page.chatcn_tool_variant",
+                    "Container Variant",
+                    "Inline row or card presentation.",
+                    OPT_CHATCN_TOOL_VARIANT,
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_tool_browser"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_tool_memory",
+                group: "Specialized Tools",
+                label: "Tool: Memory Update",
+                description: "Dedicated renderer for `memory_manage` and `project_brain` showing saved, updated (before/after), or forgotten facts with Undo.",
+                preview: "chatcn_tool_memory",
+                controls: &[cards_ctrl(
+                    "components.chat_page.chatcn_tool_variant",
+                    "Container Variant",
+                    "Inline row or card presentation.",
+                    OPT_CHATCN_TOOL_VARIANT,
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_tool_memory"),
                 ],
             },
             StudioSubComponent {
@@ -1119,6 +1298,36 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     surface_chrome("components.chat_page.component_chrome.chatcn_tool_fallback"),
                 ],
             },
+            StudioSubComponent {
+                id: "chatcn_changed_files",
+                group: "Specialized Tools",
+                label: "Changed Files Summary",
+                description: "End-of-turn modified file manifest listing created, edited, and deleted files with +add/-del counts and review actions.",
+                preview: "chatcn_changed_files",
+                controls: &[
+                    surface_chrome("components.chat_page.component_chrome.chatcn_changed_files"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_test_results",
+                group: "Specialized Tools",
+                label: "Test Results",
+                description: "Structured unit & integration test run report with pass/fail/skip counts, failing assertions, and re-run trigger.",
+                preview: "chatcn_test_results",
+                controls: &[
+                    surface_chrome("components.chat_page.component_chrome.chatcn_test_results"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_stack_trace",
+                group: "Specialized Tools",
+                label: "Stack Trace",
+                description: "Clean collapsible error & stack frame inspector highlighting workspace code frames while folding vendor frames.",
+                preview: "chatcn_stack_trace",
+                controls: &[
+                    surface_chrome("components.chat_page.component_chrome.chatcn_stack_trace"),
+                ],
+            },
 
             // ── Group 7: Planning, Agents & Git ──────────────────────────────
             StudioSubComponent {
@@ -1235,6 +1444,66 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "Render git commit tool outputs as structured ChatCN CommitCard receipts.",
                 ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_commit_card"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_research_progress",
+                group: "Planning, Agents & Git",
+                label: "Research Progress",
+                description: "Deep-research step tracker displaying active search queries, collected source counts, and live synthesis status.",
+                preview: "chatcn_research_progress",
+                controls: &[
+                    surface_chrome("components.chat_page.component_chrome.chatcn_research_progress"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_retrieved_chunks",
+                group: "Planning, Agents & Git",
+                label: "Retrieved Context Chunks",
+                description: "RAG / Knowledge Graph retrieval inspector displaying matched document chunks, relevance scores, and source paths.",
+                preview: "chatcn_retrieved_chunks",
+                controls: &[
+                    surface_chrome("components.chat_page.component_chrome.chatcn_retrieved_chunks"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_follow_ups",
+                group: "Planning, Agents & Git",
+                label: "Suggested Follow-Ups",
+                description: "Contextual next-step prompt suggestions rendered neatly beneath completed assistant replies.",
+                preview: "chatcn_follow_ups",
+                controls: &[
+                    surface_chrome("components.chat_page.component_chrome.chatcn_follow_ups"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_confirmation_card",
+                group: "Planning, Agents & Git",
+                label: "Confirmation Card",
+                description: "High-clarity confirmation card for destructive, external, or production-impacting agent actions.",
+                preview: "chatcn_confirmation_card",
+                controls: &[
+                    surface_chrome("components.chat_page.component_chrome.chatcn_confirmation_card"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_background_run",
+                group: "Planning, Agents & Git",
+                label: "Background Run Status",
+                description: "Live background daemon & long-running subagent status pill with elapsed timer and open/cancel controls.",
+                preview: "chatcn_background_run",
+                controls: &[
+                    surface_chrome("components.chat_page.component_chrome.chatcn_background_run"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_generation_stats",
+                group: "Planning, Agents & Git",
+                label: "Generation Stats",
+                description: "Compact streaming telemetry strip displaying TTFT, tokens/sec throughput, output tokens, and model latency.",
+                preview: "chatcn_generation_stats",
+                controls: &[
+                    surface_chrome("components.chat_page.component_chrome.chatcn_generation_stats"),
                 ],
             },
 
@@ -1619,14 +1888,19 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "loaders_style",
                 group: "Controls & Disclosure",
                 label: "Loaders",
-                description: "BeUI kinetic micro-loaders (dot-matrix, comet, helix, dither, spinner, bars) with border, radius & background controls.",
+                description: "Transitions.dev 4×4 Matrix Dot Loaders (Scan, Twinkle, Orbit, Pulse) and BeUI kinetic micro-loaders with border, radius & background controls.",
                 preview: "beui_loader",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.loader_variant",
                         "Loader Animation",
-                        "Select the active BeUI loader animation style.",
+                        "Select Transitions.dev Matrix Dot Loader or BeUI kinetic loader animation style.",
                         OPT_LOADER_VARIANT,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_matrix_rounded",
+                        "Circular Matrix Dots",
+                        "Toggle rounded circular dots vs crisp square pixels for Matrix Dot Loaders.",
                     ),
                     surface_chrome("components.chat_page.component_chrome.loader"),
                 ],

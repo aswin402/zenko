@@ -78,6 +78,10 @@ interface ModelPickerProps {
   onSelectThinkingEffort?: (effort: ReasoningEffort | null) => Promise<void> | void
   showThinkingControl?: boolean
   thinkingSelectorStyle?: ComponentSlots['composer']['thinking_selector_style']
+  reasoningEffortChrome?: string
+  menuPanelClassName?: string
+  menuAnimation?: string
+  menuDensity?: 'compact' | 'comfortable'
   inlinePreview?: boolean
 }
 
@@ -104,6 +108,10 @@ export function ModelPicker({
   onSelectThinkingEffort,
   showThinkingControl = true,
   thinkingSelectorStyle = 'grid_pills',
+  reasoningEffortChrome,
+  menuPanelClassName,
+  menuAnimation,
+  menuDensity = 'compact',
   inlinePreview = false,
 }: ModelPickerProps) {
   const effectiveTriggerClass = cn(
@@ -532,6 +540,7 @@ export function ModelPicker({
               value={thinkingEffort}
               onChange={onSelectThinkingEffort}
               selectorStyle={thinkingSelectorStyle}
+              innerClassName={reasoningEffortChrome}
             />
           )}
         </div>
@@ -575,6 +584,8 @@ export function ModelPicker({
         onBrowseProvider={enterProvider}
         onSelect={pickModel}
         loading={loading}
+        className={menuPanelClassName}
+        density={menuDensity}
         footer={
           showThinkingControl ? (
             <ThinkingDepthInlineSection
@@ -582,6 +593,7 @@ export function ModelPicker({
               value={thinkingEffort}
               onChange={onSelectThinkingEffort}
               selectorStyle={thinkingSelectorStyle}
+              innerClassName={reasoningEffortChrome}
             />
           ) : undefined
         }
@@ -591,6 +603,7 @@ export function ModelPicker({
       className={cn(
         'rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-2.5 shadow-[0_18px_48px_rgba(0,0,0,0.45)]',
         pickerStyle === 'split_pane' ? 'w-[470px] max-w-[90vw]' : 'w-[330px] max-w-[90vw]',
+        menuPanelClassName,
       )}
     >
       {pickerStyle === 'split_pane' ? (
@@ -644,6 +657,7 @@ export function ModelPicker({
           value={thinkingEffort}
           onChange={onSelectThinkingEffort}
           selectorStyle={thinkingSelectorStyle}
+          innerClassName={reasoningEffortChrome}
         />
       )}
     </div>
@@ -699,7 +713,7 @@ export function ModelPicker({
     return (
       <div className="inline-flex flex-col items-start gap-2.5">
         {triggerPillButton}
-        {popoverBody}
+        <div data-composer-menu-anim={menuAnimation || undefined}>{popoverBody}</div>
       </div>
     )
   }
@@ -711,10 +725,11 @@ export function ModelPicker({
       <AnimatePresence>
         {open && (
           <motion.div
-            initial={{ opacity: 0, y: 6, scale: 0.98 }}
+            initial={menuAnimation === 'instant' ? false : { opacity: 0, y: 6, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 6, scale: 0.98 }}
-            transition={SPRING_PANEL}
+            exit={menuAnimation === 'instant' ? undefined : { opacity: 0, y: 6, scale: 0.98 }}
+            transition={menuAnimation === 'instant' ? { duration: 0 } : SPRING_PANEL}
+            data-composer-menu-anim={menuAnimation || undefined}
             className="absolute bottom-9 left-0 z-50"
           >
             {popoverBody}

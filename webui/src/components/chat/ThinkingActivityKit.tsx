@@ -1,0 +1,437 @@
+'use client'
+
+import { memo, type CSSProperties, type ReactNode } from 'react'
+import { Pencil, Search, Sparkles, Wrench } from 'lucide-react'
+import type { ComponentSlots } from '@/lib/types'
+import { resolveComponentChrome } from '@/lib/chrome'
+import { cn } from '@/lib/utils'
+import {
+  TransitionsMatrixLoader,
+  TransitionsThinkingStates,
+  type MatrixVariant,
+} from '@/components/transitions/TransitionsPack'
+import {
+  ThinkingIndicator,
+  type ThinkingIndicatorVariant,
+} from '@/components/ui/chatcn/thinking-indicator'
+import { RunStatus } from '@/components/ui/chatcn/run-status'
+import { ShimmerText } from '@/components/ui/chatcn/shimmer-text'
+import { formatChatcnDuration, useChatcnElapsed } from '@/hooks/use-chatcn-elapsed'
+import { ThinkingShimmer as BeuiThinkingShimmer } from '@/components/beui-kit/components/agents/loading-states/thinking-shimmer'
+import { AgentProgress as BeuiAgentProgress } from '@/components/beui-kit/components/agents/loading-states/agent-progress'
+import {
+  Loader as BeuiLoader,
+  type LoaderVariant as BeuiLoaderVariant,
+} from '@/components/beui-kit/components/motion/loader'
+
+/**
+ * Separated, modular Thinking Animation, Loading Bar/Dot Loader, and Live State Animation kit.
+ *
+ * Three independent customizable pillars:
+ * 1. `ThinkingLoaderGlyph` — Transitions.dev Matrix Dot Loader (scan/twinkle/orbit/pulse),
+ *    animated progress bars (sliding/breathing/segmented), or BeUI loaders — toggleable ON/OFF.
+ * 2. `ThinkingAnimationRow` — Thinking label animation style (Shimmer, Timer, Transitions.dev
+ *    Thinking States, BeUI Shimmer, Soft Pulse, Caret Motif) paired with optional `ThinkingLoaderGlyph`.
+ * 3. `LiveStateStatusRow` — Live phase transitions (`Thinking` / `Searching` / `Working` / `Writing`)
+ *    powered by Transitions.dev Thinking States, ChatCN Shimmer, Badge, BeUI AgentProgress, or Live Bar.
+ */
+
+const LOADER_SPEED_MS: Readonly<Record<string, number>> = {
+  fast: 800,
+  normal: 1200,
+  calm: 1800,
+}
+
+const MATRIX_STYLE_MAP: Readonly<Record<string, MatrixVariant>> = {
+  matrix_scan: 'scan',
+  matrix_twinkle: 'twinkle',
+  matrix_orbit: 'orbit',
+  matrix_pulse: 'pulse',
+}
+
+const BEUI_LOADER_STYLE_MAP: Readonly<Record<string, BeuiLoaderVariant>> = {
+  beui_dot_matrix: 'dot-matrix',
+  beui_bars: 'bars',
+  beui_dots: 'dots',
+  beui_helix: 'helix',
+  beui_spinner: 'spinner',
+}
+
+export const DEFAULT_THINKING_CYCLE_STATES: readonly string[] = [
+  'Thinking…',
+  'Analyzing context…',
+  'Evaluating next step…',
+]
+
+export const DEFAULT_AGENT_STATE_CYCLE: readonly string[] = [
+  'Thinking',
+  'Searching workspace',
+  'Working on changes',
+  'Writing response',
+]
+
+export type AgentLivePhase = 'thinking' | 'searching' | 'working' | 'writing'
+
+export const AGENT_PHASE_META: Readonly<Record<AgentLivePhase, { label: string; icon: typeof Pencil }>> = {
+  thinking: { label: 'Thinking', icon: Sparkles },
+  searching: { label: 'Searching', icon: Search },
+  working: { label: 'Working', icon: Wrench },
+  writing: { label: 'Writing', icon: Pencil },
+}
+
+export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
+  chatSlot,
+  forceShow = false,
+  className,
+}: {
+  chatSlot: ComponentSlots['chat_page']
+  forceShow?: boolean
+  className?: string
+}) {
+  const show = forceShow || chatSlot.chatcn_thinking_show_loader !== false
+  const style = chatSlot.chatcn_thinking_loader_style || 'matrix_scan'
+  if (!show || style === 'none') return null
+
+  const cycleMs = LOADER_SPEED_MS[chatSlot.chatcn_thinking_loader_speed || 'normal'] ?? 1200
+  const rounded = chatSlot.chatcn_matrix_rounded !== false
+  const loaderChrome = resolveComponentChrome(chatSlot, 'thinking_loader', {
+    padIfStyled: 'px-1.5 py-1',
+  })
+
+  const matrixVariant = MATRIX_STYLE_MAP[style]
+  if (matrixVariant) {
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style={style}
+        className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
+        style={
+          {
+            '--matrix-cycle': `${cycleMs}ms`,
+            '--matrix-base': 'color-mix(in srgb, var(--muted) 32%, transparent)',
+            '--matrix-active': 'var(--accent)',
+          } as CSSProperties
+        }
+      >
+        <TransitionsMatrixLoader variant={matrixVariant} rounded={rounded} cycleMs={cycleMs} />
+      </span>
+    )
+  }
+
+  if (style === 'bar_indeterminate') {
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style={style}
+        aria-hidden="true"
+        className={cn(
+          'relative inline-flex h-1.5 w-14 shrink-0 overflow-hidden rounded-full bg-[var(--border)]/80',
+          loaderChrome,
+          className,
+        )}
+        style={{ '--zenko-loader-cycle': `${cycleMs}ms` } as CSSProperties}
+      >
+        <span className="zenko-bar-indeterminate block h-full w-6 rounded-full bg-[var(--accent)]" />
+      </span>
+    )
+  }
+
+  if (style === 'bar_pulse') {
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style={style}
+        aria-hidden="true"
+        className={cn(
+          'inline-flex h-1 w-12 shrink-0 items-center overflow-hidden rounded-full bg-[var(--border)]/65',
+          loaderChrome,
+          className,
+        )}
+        style={{ '--zenko-loader-cycle': `${cycleMs}ms` } as CSSProperties}
+      >
+        <span className="zenko-bar-pulse block h-full w-full origin-center rounded-full bg-[var(--accent)]" />
+      </span>
+    )
+  }
+
+  if (style === 'bar_segmented') {
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style={style}
+        aria-hidden="true"
+        className={cn('inline-flex shrink-0 items-center gap-1', loaderChrome, className)}
+        style={{ '--zenko-loader-cycle': `${cycleMs}ms` } as CSSProperties}
+      >
+        {[0, 1, 2, 3].map((i) => (
+          <span
+            key={i}
+            className="zenko-bar-seg block h-1.5 w-2.5 rounded-full bg-[var(--accent)]"
+            style={{ animationDelay: `${Math.round((cycleMs / 4) * i)}ms` }}
+          />
+        ))}
+      </span>
+    )
+  }
+
+  const beuiVar = BEUI_LOADER_STYLE_MAP[style]
+  if (beuiVar) {
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style={style}
+        className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
+      >
+        <BeuiLoader variant={beuiVar} size={15} />
+      </span>
+    )
+  }
+
+  return null
+})
+
+export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
+  label = 'Thinking',
+  states,
+  startedAt,
+  chatSlot,
+  className,
+}: {
+  label?: string
+  states?: readonly string[]
+  startedAt?: number
+  chatSlot: ComponentSlots['chat_page']
+  className?: string
+}) {
+  const rawVariant = chatSlot.chatcn_thinking_variant || 'label'
+  const thinkingChrome = resolveComponentChrome(chatSlot, 'thinking_indicator', {
+    padIfStyled: 'px-2.5 py-1',
+  })
+  const showLoader = chatSlot.chatcn_thinking_show_loader !== false
+  const loaderNode = showLoader ? <ThinkingLoaderGlyph chatSlot={chatSlot} /> : null
+
+  const RENDERERS: Record<string, () => ReactNode> = {
+    transitions_thinking_states: () => (
+      <div
+        data-slot="thinking-indicator"
+        data-variant="transitions_thinking_states"
+        className={cn('inline-flex items-center gap-2.5 text-[13.5px]', thinkingChrome, className)}
+      >
+        {loaderNode}
+        <TransitionsThinkingStates
+          label={label}
+          states={states && states.length > 1 ? states : DEFAULT_THINKING_CYCLE_STATES}
+        />
+      </div>
+    ),
+    beui_shimmer: () => (
+      <div
+        data-slot="thinking-indicator"
+        data-variant="beui_shimmer"
+        className={cn('inline-flex items-center gap-2', thinkingChrome, className)}
+      >
+        {loaderNode}
+        <BeuiThinkingShimmer>{label}</BeuiThinkingShimmer>
+      </div>
+    ),
+    beui_loader: () => (
+      <div
+        data-slot="thinking-indicator"
+        data-variant="beui_loader"
+        className={cn('inline-flex items-center gap-2 text-xs text-[var(--muted)]', thinkingChrome, className)}
+      >
+        {loaderNode ?? <BeuiLoader variant="dot-matrix" size={15} />}
+        <BeuiThinkingShimmer>{label}</BeuiThinkingShimmer>
+      </div>
+    ),
+    pulse_glow: () => (
+      <div
+        data-slot="thinking-indicator"
+        data-variant="pulse_glow"
+        className={cn(
+          'inline-flex items-center gap-2 text-[13.5px] font-medium text-[var(--accent)] animate-pulse',
+          thinkingChrome,
+          className,
+        )}
+      >
+        {loaderNode}
+        <span>{label}…</span>
+      </div>
+    ),
+  }
+
+  const customRenderer = RENDERERS[rawVariant]
+  if (customRenderer) return <>{customRenderer()}</>
+
+  const chatcnVariant: ThinkingIndicatorVariant =
+    rawVariant === 'timer' || rawVariant === 'motif' ? rawVariant : 'label'
+
+  return (
+    <div
+      data-slot="thinking-indicator"
+      data-variant={chatcnVariant}
+      className={cn('inline-flex items-center gap-2', thinkingChrome, className)}
+    >
+      {loaderNode}
+      <ThinkingIndicator
+        active={true}
+        variant={chatcnVariant}
+        label={label}
+        startedAt={startedAt}
+        delay={0}
+      />
+    </div>
+  )
+})
+
+export const LiveStateStatusRow = memo(function LiveStateStatusRow({
+  isRunning,
+  phase,
+  cycleStates,
+  startedAt,
+  durationMs,
+  chatSlot,
+  className,
+}: {
+  isRunning: boolean
+  phase: AgentLivePhase
+  cycleStates?: readonly string[]
+  startedAt?: number
+  durationMs?: number
+  chatSlot: ComponentSlots['chat_page']
+  className?: string
+}) {
+  const variant = chatSlot.chatcn_run_status_variant || 'plain'
+  const showIcon = chatSlot.chatcn_run_status_show_icon !== false
+  const showTimer = chatSlot.chatcn_run_status_show_timer !== false
+  const showLoader = chatSlot.chatcn_run_status_show_loader !== false
+  const runStatusChrome = resolveComponentChrome(chatSlot, 'run_status', {
+    padIfStyled: 'px-2.5 py-1',
+  })
+
+  const { ms } = useChatcnElapsed({ running: isRunning, startedAt, durationMs })
+  const meta = AGENT_PHASE_META[phase]
+  const Icon = meta.icon
+  const secondsLabel =
+    showTimer && ms !== undefined && ms >= 1000
+      ? formatChatcnDuration(ms, { precise: false }).replace(/\u00a0/g, '')
+      : undefined
+
+  if (!isRunning && variant !== 'badge') return null
+
+  if (variant === 'transitions_states') {
+    return (
+      <div
+        role="status"
+        data-slot="chatcn-calm-status"
+        data-variant="transitions_states"
+        className={cn(
+          'chatcn-text-14 inline-flex min-h-6 items-center gap-2.5 select-none',
+          runStatusChrome,
+          className,
+        )}
+      >
+        {showLoader ? (
+          <ThinkingLoaderGlyph chatSlot={chatSlot} forceShow />
+        ) : showIcon ? (
+          <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
+        ) : null}
+        <TransitionsThinkingStates
+          label={meta.label}
+          states={cycleStates && cycleStates.length > 1 ? cycleStates : undefined}
+          elapsedLabel={secondsLabel}
+        />
+      </div>
+    )
+  }
+
+  if (variant === 'beui_progress') {
+    return (
+      <div
+        data-slot="chatcn-calm-status"
+        data-variant="beui_progress"
+        className={cn('inline-flex items-center gap-2', runStatusChrome, className)}
+      >
+        {showLoader ? <ThinkingLoaderGlyph chatSlot={chatSlot} forceShow /> : null}
+        <BeuiAgentProgress
+          label={meta.label}
+          elapsedSeconds={showTimer && ms !== undefined ? Math.floor(ms / 1000) : 0}
+        />
+      </div>
+    )
+  }
+
+  if (variant === 'badge') {
+    return (
+      <RunStatus
+        status={isRunning ? 'running' : 'done'}
+        label={isRunning ? meta.label : 'Done'}
+        startedAt={showTimer ? startedAt : undefined}
+        durationMs={showTimer ? durationMs : undefined}
+        variant="badge"
+        className={cn(runStatusChrome, className)}
+      />
+    )
+  }
+
+  if (variant === 'live_bar') {
+    const cycleMs = LOADER_SPEED_MS[chatSlot.chatcn_thinking_loader_speed || 'normal'] ?? 1200
+    return (
+      <div
+        role="status"
+        data-slot="chatcn-calm-status"
+        data-variant="live_bar"
+        className={cn(
+          'flex w-full max-w-xs flex-col gap-1.5 select-none',
+          runStatusChrome,
+          className,
+        )}
+      >
+        <div className="flex items-center justify-between gap-2 text-[13px]">
+          <span className="inline-flex items-center gap-2">
+            {showLoader ? (
+              <ThinkingLoaderGlyph chatSlot={chatSlot} forceShow />
+            ) : showIcon ? (
+              <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
+            ) : null}
+            <ShimmerText active={isRunning}>{meta.label}</ShimmerText>
+          </span>
+          {secondsLabel ? (
+            <span className="font-mono text-[11.5px] tabular-nums text-[var(--muted)]">
+              {secondsLabel}
+            </span>
+          ) : null}
+        </div>
+        <span
+          aria-hidden="true"
+          className="relative block h-1 w-full overflow-hidden rounded-full bg-[var(--border)]/75"
+          style={{ '--zenko-loader-cycle': `${cycleMs}ms` } as CSSProperties}
+        >
+          <span className="zenko-bar-indeterminate block h-full w-1/3 rounded-full bg-[var(--accent)]" />
+        </span>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      role="status"
+      data-slot="chatcn-calm-status"
+      data-variant="plain"
+      className={cn(
+        'chatcn-text-14 inline-flex h-6 items-center gap-2 select-none',
+        runStatusChrome,
+        className,
+      )}
+    >
+      {showLoader ? <ThinkingLoaderGlyph chatSlot={chatSlot} /> : null}
+      {showIcon ? (
+        <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
+      ) : null}
+      <ShimmerText active={isRunning}>{meta.label}</ShimmerText>
+      {secondsLabel ? (
+        <span className="chatcn-text-13 text-chatcn-fg-subtle tabular-nums">{secondsLabel}</span>
+      ) : null}
+    </div>
+  )
+})
