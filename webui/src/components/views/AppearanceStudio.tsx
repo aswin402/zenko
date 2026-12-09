@@ -30,8 +30,12 @@ import {
 import {
   deriveAgentFlowPillar,
   derivePillarFromFlowMode,
+  getComponentChrome,
+  hasCustomChrome,
   PILLAR_DEFAULT_MODE,
   PILLAR_FLOW_MODES,
+  resolveComponentChrome,
+  syncComponentChromeStyleTag,
 } from '@/lib/chrome'
 import { EASE_OUT } from '@/lib/ease'
 import type {
@@ -71,8 +75,10 @@ import {
   ColorSelectorLabel,
   ColorSelectorList,
 } from '@/components/motion/color-selector'
-import { InlineSlider } from '@/components/motion/range-slider-inline'
+import { ElasticSlider } from '@/components/sliders/ElasticSlider'
+import { ScrubField } from '@/components/sliders/ScrubField'
 import { ThemeToggle } from '@/components/motion/theme-toggle'
+import { ComponentChromePanel } from '@/components/views/ComponentChromePanel'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { CustomFontStudio } from '@/components/ui/CustomFontStudio'
 import { ThemeSelector } from '@/components/ui/ThemeSelector'
@@ -316,6 +322,10 @@ function isControlModified(ui: UiCustomization, ctrl: StudioControl): boolean {
   if (ctrl.kind === 'icon_overrides') {
     return Object.keys(ui.icons.overrides || {}).length > 0
   }
+  if (ctrl.kind === 'surface_chrome') {
+    const key = ctrl.path.split('.').pop() || ''
+    return hasCustomChrome(getComponentChrome(ui.components.chat_page, key))
+  }
   const cur = getEffectiveControlValue(ui, ctrl.path)
   const base = getDefaultControlValue(ctrl.path)
   if (base === undefined || cur === undefined) return false
@@ -451,6 +461,10 @@ export function AppearanceStudio({
   useEffect(() => {
     setReplayTick((t) => t + 1)
   }, [selected])
+
+  useEffect(() => {
+    syncComponentChromeStyleTag(ui.components?.chat_page?.component_chrome)
+  }, [ui.components?.chat_page?.component_chrome])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -694,6 +708,13 @@ export function AppearanceStudio({
           draft.icons.overrides = {}
           continue
         }
+        if (ctrl.kind === 'surface_chrome') {
+          const key = ctrl.path.split('.').pop()
+          if (key && draft.components.chat_page.component_chrome) {
+            delete draft.components.chat_page.component_chrome[key]
+          }
+          continue
+        }
         const defVal = getDefaultControlValue(ctrl.path)
         if (defVal !== undefined) {
           setByPath(draft, ctrl.path, structuredClone(defVal))
@@ -923,40 +944,77 @@ export function AppearanceStudio({
       )
     }
 
+    if (ctrl.kind === 'surface_chrome') {
+      const key = ctrl.path.split('.').pop() || ''
+      const chromeVal = getComponentChrome(ui.components.chat_page, key)
+      return (
+        <ComponentChromePanel
+          key={ctrl.path}
+          controlPath={ctrl.path}
+          chrome={chromeVal}
+          highlighted={isHighlighted}
+          onChange={(nextChrome) =>
+            onPatchUi((draft) => {
+              if (!draft.components.chat_page.component_chrome) {
+                draft.components.chat_page.component_chrome = {}
+              }
+              if (hasCustomChrome(nextChrome)) {
+                draft.components.chat_page.component_chrome[key] = nextChrome
+              } else {
+                delete draft.components.chat_page.component_chrome[key]
+              }
+            })
+          }
+        />
+      )
+    }
+
     if (ctrl.kind === 'range') {
       const numVal = Number(currentVal ?? ctrl.min ?? 0)
       const step = ctrl.step ?? 1
+      const commitVal = (v: number) =>
+        onPatchUi((draft) =>
+          setByPath(
+            draft,
+            ctrl.path,
+            Number.isInteger(step)
+              ? Math.round(v)
+              : Number(v.toFixed(step < 0.1 ? 2 : 1)),
+          ),
+        )
       return (
         <div
           key={ctrl.path}
           data-studio-control={ctrl.path}
           className={cn(
-            'flex flex-col gap-2 px-4 py-3.5',
+            'flex flex-col gap-2.5 px-4 py-3.5',
             isHighlighted && 'bg-[color-mix(in_srgb,var(--accent)_7%,transparent)]',
           )}
         >
-          <p className="text-[11.5px] text-[var(--muted)]">{ctrl.description}</p>
-          <InlineSlider
-            label={ctrl.label}
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-[var(--fg)]">{ctrl.label}</div>
+              <p className="mt-0.5 text-[11.5px] text-[var(--muted)]">{ctrl.description}</p>
+            </div>
+            <ScrubField
+              label=""
+              suffix={ctrl.unit}
+              size="sm"
+              min={ctrl.min ?? 0}
+              max={ctrl.max ?? 24}
+              step={step}
+              value={numVal}
+              onChange={commitVal}
+            />
+          </div>
+          <ElasticSlider
+            compact
             min={ctrl.min ?? 0}
             max={ctrl.max ?? 24}
             step={step}
+            unit={ctrl.unit}
             value={numVal}
-            format={(v) =>
-              `${Number.isInteger(step) ? Math.round(v) : step < 0.1 ? v.toFixed(2) : v.toFixed(1)}${ctrl.unit}`
-            }
-            onValueChange={(v) =>
-              onPatchUi((draft) =>
-                setByPath(
-                  draft,
-                  ctrl.path,
-                  Number.isInteger(step)
-                    ? Math.round(v)
-                    : Number(v.toFixed(step < 0.1 ? 2 : 1)),
-                ),
-              )
-            }
-            className="border border-[var(--border)]/75 bg-[var(--bg)]"
+            onChange={commitVal}
           />
         </div>
       )
@@ -1029,6 +1087,15 @@ export function AppearanceStudio({
   /** Renders the serene single Hero Showcase Canvas (inspired by ultra-minimal dark-room stages). */
   const renderHeroShowcase = () => {
     if (!activeCategory || !activeSub) return null
+    const subChromeCtrl = activeSub.controls.find((c) => c.kind === 'surface_chrome')
+    const subChromeKey = subChromeCtrl ? subChromeCtrl.path.split('.').pop() || '' : ''
+    const wrapStageChrome =
+      (activeCategory.id === 'workspace_views' ||
+        activeCategory.id === 'zenko_browser' ||
+        (activeCategory.id === 'foundation' && subChromeKey === activeSub.id)) &&
+      subChromeKey
+        ? resolveComponentChrome(ui.components.chat_page, subChromeKey, { padIfStyled: 'p-3' })
+        : ''
 
     return (
       <div className="relative flex min-h-[280px] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border border-[var(--border)]/55 bg-[var(--surface)]/72 px-6 py-10 sm:min-h-[320px] sm:px-10 sm:py-12">
@@ -1053,7 +1120,7 @@ export function AppearanceStudio({
             animate={{ opacity: 1, y: 0 }}
             exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
             transition={{ duration: reduce ? 0 : 0.16, ease: EASE_OUT }}
-            className="flex w-full items-center justify-center"
+            className={cn('flex w-full items-center justify-center', wrapStageChrome)}
           >
             {renderStudioPreview(activeSub.preview, previewContext)}
           </motion.div>

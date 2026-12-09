@@ -11,6 +11,7 @@ import type {
   ZModeDescriptor,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { resolveComponentChrome } from '@/lib/chrome'
 import { FALLBACK_ZMODES } from '@/components/chat/ZModeControl'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/motion/popover'
 import { ThemeToggle } from '@/components/motion/theme-toggle'
@@ -152,6 +153,9 @@ export const FloatingDock = memo(function FloatingDock({
   const activeZModeLabel =
     effectiveZModes.find((m) => m.id === zmode)?.label || zmode
 
+  const dockShellChrome = resolveComponentChrome(ui.components.chat_page, 'dock_shell')
+  const dockQuickChrome = resolveComponentChrome(ui.components.chat_page, 'dock_quick_controls')
+
   const renderQuickControls = (btnRadius = 'rounded-[11px]') => {
     if (!hasQuickControls) return null
     return (
@@ -186,6 +190,7 @@ export const FloatingDock = memo(function FloatingDock({
                     policyOpen
                       ? 'text-[var(--accent)]'
                       : 'text-[var(--muted)] hover:bg-[var(--card)]/80 hover:text-[var(--fg)]',
+                    dockQuickChrome,
                   )}
                   style={
                     policyOpen
@@ -379,6 +384,7 @@ export const FloatingDock = memo(function FloatingDock({
     slot.dock_style !== 'vengeance_glass_dock' &&
       slot.dock_style !== 'skiper98_vtooltip' &&
       DOCK_BG_OVERRIDE[slot.dock_bg_style || 'inherit'],
+    dockShellChrome,
   )
 
   if (slot.dock_style === 'vengeance_glass_dock') {

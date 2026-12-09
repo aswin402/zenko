@@ -28,7 +28,6 @@ import type {
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { CHAT_WIDTH_CLASS } from '@/components/chat/ChatStream'
-import { buildChatCnChromeAttrs } from '@/components/chat/ChatCnToolRenderer'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { ZModeControl } from '@/components/chat/ZModeControl'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
@@ -262,20 +261,21 @@ export const PromptComposer = memo(function PromptComposer({
       : COMPOSER_WIDTH_CLASS[composerWidthKey] || 'max-w-[780px]'
   const sendShape = (chatSlot?.chatcn_send_button_shape || 'round') as 'round' | 'square'
   const contextMeterVariant = chatSlot?.chatcn_context_meter_variant || 'ring'
+  const promptInputChrome = resolveComponentChrome(chatSlot, 'prompt_input')
+  const attachChrome = resolveComponentChrome(chatSlot, 'prompt_attach')
+  const modelPickerChrome = resolveComponentChrome(chatSlot, 'prompt_model_picker')
+  const permissionChrome = resolveComponentChrome(chatSlot, 'prompt_permission')
+  const zmodeChrome = resolveComponentChrome(chatSlot, 'prompt_zmode')
   const contextMeterChrome = resolveComponentChrome(chatSlot, 'context_meter')
   const sendButtonChrome = resolveComponentChrome(chatSlot, 'send_button')
   const inlineChipChrome = resolveComponentChrome(chatSlot, 'inline_chip')
+  const showAttach = chatSlot?.chatcn_show_attach_button !== false
+  const showModelPicker = chatSlot?.chatcn_show_model_picker !== false
   const showPermission = chatSlot?.chatcn_show_permission_mode !== false
   const showZMode = chatSlot?.chatcn_show_zmode !== false
   const showContextMeter = chatSlot?.chatcn_show_context_meter !== false
   const showInlineChips = chatSlot?.chatcn_show_inline_chips !== false
   const thinkingSelectorStyle = composerStyle.thinking_selector_style || 'chatcn_reasoning_effort'
-
-  const composerChromeAttrs = buildChatCnChromeAttrs(chatSlot, {
-    border: chatSlot?.chatcn_composer_border,
-    corners: chatSlot?.chatcn_composer_corners,
-    surface: chatSlot?.chatcn_composer_bg,
-  })
 
   const activeMentionChips = useMemo(
     () =>
@@ -319,7 +319,6 @@ export const PromptComposer = memo(function PromptComposer({
 
   return (
     <div
-      {...composerChromeAttrs}
       className={cn(
         'w-full',
         compactWrapper ? 'px-0 py-0' : 'px-5 pb-5 pt-2 sm:px-14 md:px-16',
@@ -389,81 +388,89 @@ export const PromptComposer = memo(function PromptComposer({
           className={cn(
             isBeuiPromptShell &&
               'rounded-[22px] border border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--card)_86%,var(--bg))] shadow-[0_8px_30px_-14px_color-mix(in_srgb,var(--fg)_16%,transparent)] backdrop-blur-md transition-shadow focus-within:border-[color-mix(in_srgb,var(--accent)_52%,var(--border-strong))]',
+            promptInputChrome,
           )}
         >
           <PromptInputTextarea placeholder={placeholder} />
 
           {composerVariant === 'minimal' ? (
-            <PromptInputSubmit shape={sendShape} />
+            <PromptInputSubmit shape={sendShape} className={sendButtonChrome} />
           ) : (
             <PromptInputToolbar>
               <PromptInputTools className="flex-wrap">
-                <Popover open={attachOpen} onOpenChange={setAttachOpen}>
-                  <Tooltip content="Insert context reference">
-                    <PopoverTrigger asChild>
-                      <PromptInputButton aria-label="Insert context reference">
-                        <Paperclip className="size-4" />
-                      </PromptInputButton>
-                    </PopoverTrigger>
-                  </Tooltip>
-                  <PopoverContent side="top" align="start" className="w-64 p-1.5">
-                    <div className="flex flex-col gap-0.5">
-                      {CONTEXT_MENTION_ITEMS.map((item) => {
-                        const Icon = item.icon
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              onChange(
-                                value && !value.endsWith(' ')
-                                  ? `${value} ${item.insert}`
-                                  : `${value}${item.insert}`,
-                              )
-                              setAttachOpen(false)
-                            }}
-                            className="flex w-full cursor-pointer items-start gap-2.5 rounded-chatcn-sm px-2.5 py-2 text-left transition-colors hover:bg-chatcn-fill-hover"
-                          >
-                            <Icon className="mt-0.5 size-3.5 shrink-0 text-chatcn-fg-subtle" />
-                            <span className="flex min-w-0 flex-col">
-                              <span className="chatcn-text-13 font-medium text-chatcn-fg">
-                                {item.label}
+                {showAttach ? (
+                  <Popover open={attachOpen} onOpenChange={setAttachOpen}>
+                    <Tooltip content="Insert context reference">
+                      <PopoverTrigger asChild>
+                        <PromptInputButton
+                          aria-label="Insert context reference"
+                          className={attachChrome}
+                        >
+                          <Paperclip className="size-4" />
+                        </PromptInputButton>
+                      </PopoverTrigger>
+                    </Tooltip>
+                    <PopoverContent side="top" align="start" className="w-64 p-1.5">
+                      <div className="flex flex-col gap-0.5">
+                        {CONTEXT_MENTION_ITEMS.map((item) => {
+                          const Icon = item.icon
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => {
+                                onChange(
+                                  value && !value.endsWith(' ')
+                                    ? `${value} ${item.insert}`
+                                    : `${value}${item.insert}`,
+                                )
+                                setAttachOpen(false)
+                              }}
+                              className="flex w-full cursor-pointer items-start gap-2.5 rounded-chatcn-sm px-2.5 py-2 text-left transition-colors hover:bg-chatcn-fill-hover"
+                            >
+                              <Icon className="mt-0.5 size-3.5 shrink-0 text-chatcn-fg-subtle" />
+                              <span className="flex min-w-0 flex-col">
+                                <span className="chatcn-text-13 font-medium text-chatcn-fg">
+                                  {item.label}
+                                </span>
+                                <span className="chatcn-text-12 text-chatcn-fg-subtle">
+                                  {item.hint}
+                                </span>
                               </span>
-                              <span className="chatcn-text-12 text-chatcn-fg-subtle">
-                                {item.hint}
-                              </span>
-                            </span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </PopoverContent>
-                </Popover>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </PopoverContent>
+                  </Popover>
+                ) : null}
 
-                <ModelPicker
-                  activeProvider={activeProvider}
-                  activeModel={activeModel}
-                  providers={providers}
-                  configuredProviders={configuredProviders}
-                  activeModels={models}
-                  onSelectProviderModel={onSelectProviderModel}
-                  open={modelOpen}
-                  onOpenChange={(next) => {
-                    setModelOpen(next)
-                    if (next) {
-                      setAttachOpen(false)
-                      setConciseOpen(false)
-                    }
-                  }}
-                  pickerStyle="chatcn_model_picker"
-                  triggerChrome="minimal_bare"
-                  pillClass=""
-                  showThinkingControl={true}
-                  thinkingSelectorStyle={thinkingSelectorStyle}
-                  thinkingLevels={thinkingLevels}
-                  thinkingEffort={thinkingEffort}
-                  onSelectThinkingEffort={onSelectThinkingEffort}
-                />
+                {showModelPicker ? (
+                  <ModelPicker
+                    activeProvider={activeProvider}
+                    activeModel={activeModel}
+                    providers={providers}
+                    configuredProviders={configuredProviders}
+                    activeModels={models}
+                    onSelectProviderModel={onSelectProviderModel}
+                    open={modelOpen}
+                    onOpenChange={(next) => {
+                      setModelOpen(next)
+                      if (next) {
+                        setAttachOpen(false)
+                        setConciseOpen(false)
+                      }
+                    }}
+                    pickerStyle="chatcn_model_picker"
+                    triggerChrome="minimal_bare"
+                    pillClass={modelPickerChrome}
+                    showThinkingControl={true}
+                    thinkingSelectorStyle={thinkingSelectorStyle}
+                    thinkingLevels={thinkingLevels}
+                    thinkingEffort={thinkingEffort}
+                    onSelectThinkingEffort={onSelectThinkingEffort}
+                  />
+                ) : null}
 
                 {showPermission ? (
                   <PermissionMode
@@ -471,6 +478,7 @@ export const PromptComposer = memo(function PromptComposer({
                     value={permissionMode}
                     onValueChange={(next) => onChangePermission(next as ZenkoPermissionMode)}
                     side="top"
+                    className={permissionChrome}
                   />
                 ) : null}
 
@@ -486,6 +494,7 @@ export const PromptComposer = memo(function PromptComposer({
                       concise_button_chrome: 'minimal_bare',
                     }}
                     popoverStyle={popoverStyle}
+                    triggerClassName={zmodeChrome}
                     open={conciseOpen}
                     onOpenChange={(next) => {
                       setConciseOpen(next)

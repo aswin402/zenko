@@ -2174,3 +2174,98 @@ html, body, #root {
   --chatcn-fill: color-mix(in srgb, var(--accent) 6%, var(--card));
   --chatcn-bg-subtle: color-mix(in srgb, var(--accent) 3%, var(--bg));
 }
+
+/* ============================================================================
+ * Transitions.dev Magnetic Slider (38-magnetic-slider.md)
+ * Namespaced `.t-mslider*` motion tokens strictly mapped to Zenko theme colors.
+ * ========================================================================== */
+:root {
+  --mslider-snap: 380ms;
+  --mslider-grab: 180ms;
+  --mslider-grab-scale: 1.08;
+  --mslider-h: 26px;
+  --mslider-thumb: 22px;
+  --mslider-inset: 2px;
+  --mslider-track: var(--bg);
+  --mslider-fill: color-mix(in srgb, var(--accent) 26%, var(--surface));
+  --mslider-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --mslider-snap-ease: cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+
+.t-mslider {
+  position: relative;
+  height: var(--mslider-h);
+  touch-action: none;
+  cursor: grab;
+}
+.t-mslider:active { cursor: grabbing; }
+.t-mslider-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--mslider-track);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.t-mslider-dots {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 11px;
+  pointer-events: none;
+}
+.t-mslider-dot {
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+}
+.t-mslider-dots--on .t-mslider-dot {
+  background: color-mix(in srgb, var(--accent) 75%, var(--fg));
+}
+.t-mslider-fill,
+.t-mslider-dots--on {
+  position: absolute;
+  inset: 0;
+  clip-path: inset(0 var(--cut, 50%) 0 0 round 999px 0 0 999px);
+}
+.t-mslider-fill { background: var(--mslider-fill); }
+.t-mslider-thumb {
+  position: absolute;
+  top: 50%;
+  left: var(--mslider-inset);
+  width: var(--mslider-thumb);
+  height: var(--mslider-thumb);
+  border-radius: 50%;
+  background: var(--fg);
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22), 0 3px 8px rgba(0, 0, 0, 0.18);
+  transform: translate(var(--x, 0px), -50%) scale(1);
+  transition: transform var(--mslider-grab) var(--mslider-ease);
+  pointer-events: none;
+}
+.t-mslider.is-grabbed .t-mslider-thumb {
+  transform: translate(var(--x, 0px), -50%) scale(var(--mslider-grab-scale));
+  transition: none;
+}
+.t-mslider.is-grabbed .t-mslider-fill,
+.t-mslider.is-grabbed .t-mslider-dots--on { transition: none; }
+.t-mslider.is-snapping .t-mslider-thumb {
+  transition: transform var(--mslider-snap) var(--mslider-snap-ease);
+}
+.t-mslider.is-snapping .t-mslider-fill,
+.t-mslider.is-snapping .t-mslider-dots--on {
+  transition: clip-path var(--mslider-snap) var(--mslider-snap-ease);
+}
+.t-mslider.is-min .t-mslider-fill,
+.t-mslider.is-min .t-mslider-dots--on {
+  clip-path: inset(0 100% 0 0 round 999px 0 0 999px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .t-mslider-thumb,
+  .t-mslider-fill,
+  .t-mslider-dots--on { transition: none !important; }
+}

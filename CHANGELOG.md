@@ -4,6 +4,32 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.146] - 2026-12-09
+
+Added full independent **Border**, **Corner Radius**, and **Background** visual slider customization across every single WebUI component (powered by `ElasticSlider`, `ScrubField`, and `MagneticSlider`), removed all global component chrome cascading so components strictly share only Global Theme Colors, Fonts & Icons, separated every sub-component inside the Chat Input Box into its own customizable item, added dedicated **Agent Tree Rail & Steps** and **Worked For Summary** customization pages, and fixed theme & variant reactivity on agent execution trees.
+
+### Added
+- **Tactile Visual Slider Suite (`webui/src/components/sliders/{ElasticSlider,ScrubField,MagneticSlider}.tsx`, `webui/src/index.css`):**
+  - Integrated `ElasticSlider` (`uibrik/elastic-slider` rubber-band stretch physics), `ScrubField` (`@react-bits/ScrubField-TS-TW` horizontal scrubbable numeric chip with Shift/Alt precision & click-to-type), and `MagneticSlider` (`transitions.dev` `.t-mslider*` motion tokens with magnetic stop overshoot & `prefers-reduced-motion` guard).
+  - Built `ComponentChromePanel` (`webui/src/components/views/ComponentChromePanel.tsx`) replacing old dropdown selects and global-inheritance boilerplate across all components with direct visual **Border** (style Magnetic Slider, exact `px` ScrubField, borderless/transparent/custom color), **Corner Radius** (`0px–32px` Elastic Slider, ScrubField, `Pill` snap), and **Background** (surface Magnetic Slider, `0%–100%` opacity Elastic Slider, ScrubField, transparent/custom fill color).
+  - Upgraded all numeric `range` controls in `AppearanceStudio` to use `ElasticSlider` + `ScrubField`.
+- **Dynamic Scoped `.zchrome-<key>` CSS Engine (`crates/zenko-core/src/ui.rs`, `webui/src/lib/{chrome,api,types}.ts`):**
+  - Extended `SurfaceChromeOverride` with `border_width_px`, `border_color`, `radius_px`, `bg_color`, and `bg_opacity` (fully backwards-compatible) and added `buildComponentChromeCss()` / `syncComponentChromeStyleTag()` to emit live scoped `.zchrome-<key>` CSS rules (including `box-shadow: none` override for truly borderless ChatCN surfaces).
+- **Agent Tree Rail & Worked For Customization (`webui/src/components/chat/AgentResponseFlow.tsx`, `crates/zenko-core/src/studio_schema/{mod,tree}.rs`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Added dedicated **Agent Tree Rail & Steps** (`chatcn_tree_rail`) customization: connector style (`Curved Elbow`, `Straight Rail`, `Dotted Guide`, `Step Nodes`, `Borderless Indent`), row spacing (`Compact`, `Balanced`, `Spacious`), step icon toggle, step duration toggle, and independent Border / Corner Radius / Background.
+  - Added dedicated **Worked For Summary** (`chatcn_worked_for`) customization: summary style (`Minimal Line`, `Compact Pill`, `Hairline Bar`, `Collapsible Card`), duration toggle, action breakdown toggle, expanded-by-default toggle, and independent Border / Corner Radius / Background.
+- **Separated Chat Input Box Sub-Components (`webui/src/components/chat/{PromptComposer,ModelPicker,ZModeControl}.tsx`, `crates/zenko-core/src/studio_schema/tree.rs`):**
+  - Split **Prompt Input Shell**, **Attach / Context Trigger**, **Model Picker Trigger**, **Permission Mode Selector**, **ZMode Switcher**, **Reasoning Effort**, **Context Meter**, **Inline Chips**, and **Send Button** into independent Studio components with isolated `.zchrome-*` hooks and live previews.
+
+### Fixed & Changed
+- **Fixed Image 1 Tree Rail, Thought & Tool Customization + Theme Sync (`webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/lib/api.ts`, `webui/src/components/chat/ModelPicker.tsx`):**
+  - Wired `ThoughtTreeRow` to visually honor all `chatcn_reasoning_variant` styles (`minimal`, `inline`, `card`, `beui_reasoning`) + independent `reasoning` chrome, and `ToolTreeRow` to honor all `chatcn_tool_variant` styles (`inline`, `card`, `beui_activity`, `beui_tool_result`) + independent `tool_call` chrome directly on tool rows.
+  - Refreshed `--border-strong` explicitly inside `applyUiCustomization()` so switching Global Themes immediately updates tree-rail connectors and borders.
+  - Fixed `ModelPicker` discarding `pillClass` whenever `triggerChrome !== 'bordered_filled'`.
+- **Removed Global Component Chrome Cascading (`crates/zenko-core/src/studio_schema/tree.rs`, `webui/src/components/chat/{ChatStream,PromptComposer}.tsx`, `webui/src/components/views/ChatCnRichPreviews.tsx`):**
+  - Replaced global `Borders, Corners & Backgrounds` (`chatcn_surface_chrome`) with **Chat Canvas & Column** (`chatcn_canvas_layout`) and removed cascading `[data-chatcn-border]` / `[data-chatcn-corners]` / `[data-chatcn-surface]` attributes.
+  - Added a `zenko-core` invariant test verifying every component exposes independent `ControlKind::SurfaceChrome` with zero global component chrome controls.
+
 ## [0.1.145] - 2026-12-09
 
 Upgraded all three Agent Working Modes (`Interleaved Trace`, `Calm Live Status`, `Vertical Stream`) with a unified single-turn curved tree-rail response flow (inspired by `jahed/ai-agent-response`), fixed duplicate assistant messages & avatars during mid-turn interim updates or context compaction, tucked `Context compacted` checkpoints directly inside the collapsible `Worked for` drawer, auto-collapsed all completed thinking/tools/interim notes/compactions into a single `Worked for` disclosure above clean output markdown, and unwrapped deferred `invoke_tool` calls to show real tool names & target chips.

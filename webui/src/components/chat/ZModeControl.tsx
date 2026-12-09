@@ -307,6 +307,7 @@ export const ZModeControl = memo(function ZModeControl({
   onSelectZMode,
   composerStyle,
   popoverStyle = 'gooey',
+  triggerClassName,
   open = false,
   onOpenChange,
 }: {
@@ -316,6 +317,7 @@ export const ZModeControl = memo(function ZModeControl({
   onSelectZMode?: (mode: ZMode) => Promise<void> | void
   composerStyle: ComponentSlots['composer']
   popoverStyle?: 'gooey' | 'crisp'
+  triggerClassName?: string
   open?: boolean
   onOpenChange?: (next: boolean) => void
 }) {
@@ -449,6 +451,7 @@ export const ZModeControl = memo(function ZModeControl({
         shapeClass,
         recipe.containerClass,
         isEmphasized ? recipe.activeTextClass : recipe.inactiveTextClass,
+        triggerClassName,
       )}
     >
       {/* Left Action: 1-Click ZMode Cycle (Lite -> Balanced -> High -> Ultra) */}

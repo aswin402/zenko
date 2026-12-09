@@ -862,7 +862,7 @@ fn default_new_session_style() -> String { "vermilion_soft".into() }
 fn default_session_item_style() -> String { "soft_fill".into() }
 fn default_collapsed_rail_style() -> String { "floating_pill".into() }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SurfaceChromeOverride {
     #[serde(default = "default_inherit_str")]
     pub border: String,
@@ -870,6 +870,16 @@ pub struct SurfaceChromeOverride {
     pub radius: String,
     #[serde(default = "default_inherit_str")]
     pub bg: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_width_px: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_px: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg_opacity: Option<u8>,
 }
 
 impl Default for SurfaceChromeOverride {
@@ -878,6 +888,11 @@ impl Default for SurfaceChromeOverride {
             border: default_inherit_str(),
             radius: default_inherit_str(),
             bg: default_inherit_str(),
+            border_width_px: None,
+            border_color: None,
+            radius_px: None,
+            bg_color: None,
+            bg_opacity: None,
         }
     }
 }
@@ -1204,6 +1219,27 @@ pub struct ChatPageSlotConfig {
     pub chatcn_agent_card_variant: String,
     #[serde(default = "default_chatcn_rate_limit_variant")]
     pub chatcn_rate_limit_variant: String,
+    // ─── Agent Tree Rail & Worked-For Disclosure Controls ────────────────────
+    #[serde(default = "default_agent_tree_rail_style")]
+    pub agent_tree_rail_style: String,
+    #[serde(default = "default_true_ui")]
+    pub agent_tree_show_icons: bool,
+    #[serde(default = "default_true_ui")]
+    pub agent_tree_show_durations: bool,
+    #[serde(default = "default_agent_tree_density")]
+    pub agent_tree_density: String,
+    #[serde(default = "default_worked_for_style")]
+    pub worked_for_style: String,
+    #[serde(default = "default_true_ui")]
+    pub worked_for_show_duration: bool,
+    #[serde(default = "default_true_ui")]
+    pub worked_for_show_summary: bool,
+    #[serde(default)]
+    pub worked_for_default_open: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_attach_button: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_model_picker: bool,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1347,6 +1383,16 @@ impl Default for ChatPageSlotConfig {
             chatcn_file_card_variant: default_chatcn_file_card_variant(),
             chatcn_agent_card_variant: default_chatcn_agent_card_variant(),
             chatcn_rate_limit_variant: default_chatcn_rate_limit_variant(),
+            agent_tree_rail_style: default_agent_tree_rail_style(),
+            agent_tree_show_icons: true,
+            agent_tree_show_durations: true,
+            agent_tree_density: default_agent_tree_density(),
+            worked_for_style: default_worked_for_style(),
+            worked_for_show_duration: true,
+            worked_for_show_summary: true,
+            worked_for_default_open: false,
+            chatcn_show_attach_button: true,
+            chatcn_show_model_picker: true,
         }
     }
 }
@@ -1373,6 +1419,9 @@ fn default_chatcn_cost_variant() -> String { "message".into() }
 fn default_chatcn_file_card_variant() -> String { "default".into() }
 fn default_chatcn_agent_card_variant() -> String { "card".into() }
 fn default_chatcn_rate_limit_variant() -> String { "inline".into() }
+fn default_agent_tree_rail_style() -> String { "curved".into() }
+fn default_agent_tree_density() -> String { "balanced".into() }
+fn default_worked_for_style() -> String { "minimal".into() }
 
 fn default_chat_style_preset() -> String { "zenko_minimal".into() }
 fn default_welcome_layout() -> String { "centered_composer".into() }

@@ -18,7 +18,7 @@
  * Strictly inherits Zenko's global 60/30/10 CSS theme tokens, global icon pack,
  * and per-component border, corner radius, and background overrides.
  */
-import { memo, useMemo, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Brain,
   ChevronDown,
@@ -285,7 +285,12 @@ function formatCompactDuration(ms?: number): string {
 
 export function summarizeWorkEntries(
   entries: readonly ExecutionTimelineEntry[],
-  opts?: { totalDurationMs?: number; includeWorkedPrefix?: boolean },
+  opts?: {
+    totalDurationMs?: number
+    includeWorkedPrefix?: boolean
+    showDuration?: boolean
+    showSummary?: boolean
+  },
 ): string {
   const counts: Record<ActionBucket, number> = {
     read: 0,
@@ -333,11 +338,13 @@ export function summarizeWorkEntries(
     phrases.push(`${toolTotal} step${toolTotal === 1 ? '' : 's'}`)
   }
 
-  const summary = phrases.join(' · ')
+  const showDur = opts?.showDuration !== false
+  const showSum = opts?.showSummary !== false
+  const summary = showSum ? phrases.join(' · ') : ''
   if (!opts?.includeWorkedPrefix) {
     return summary || 'working'
   }
-  const dur = formatCompactDuration(estimatedMs)
+  const dur = showDur ? formatCompactDuration(estimatedMs) : ''
   if (dur && summary) return `Worked for ${dur} · ${summary}`
   if (dur) return `Worked for ${dur}`
   if (summary) return `Worked · ${summary}`
@@ -385,44 +392,119 @@ function splitIntoWorkPhases(entries: readonly ExecutionTimelineEntry[]): WorkPh
  * Curved Tree-Rail Row Renderers (21st.dev `ai-agent-response` visual grammar)
  * ========================================================================== */
 
+type TreeRailStyle = 'curved' | 'straight' | 'dotted' | 'step_nodes' | 'minimal'
+type TreeRailDensity = 'compact' | 'balanced' | 'spacious'
+
+const TREE_DENSITY_PAD: Readonly<Record<TreeRailDensity, string>> = {
+  compact: 'py-[1px]',
+  balanced: 'py-[3px]',
+  spacious: 'py-[6px]',
+}
+
 function TreeRailRow({
   isLast,
+  railStyle = 'curved',
+  density = 'balanced',
   children,
 }: {
   isLast: boolean
+  railStyle?: TreeRailStyle
+  density?: TreeRailDensity
   children: ReactNode
 }) {
+  const padCls = TREE_DENSITY_PAD[density] || TREE_DENSITY_PAD.balanced
+  const indentCls = railStyle === 'minimal' ? 'pl-2' : 'pl-6'
   return (
-    <div className="relative flex min-w-0 items-start pl-6">
-      {/* Vertical continuous trunk down to sibling rows */}
-      {!isLast ? (
+    <div
+      data-slot="agent-tree-row"
+      data-rail-style={railStyle}
+      className={cn('relative flex min-w-0 items-start', indentCls)}
+    >
+      {railStyle === 'curved' ? (
+        <>
+          {!isLast ? (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-[7px] top-0 bottom-0 w-px bg-[var(--border-strong)]/65"
+            />
+          ) : null}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-[7px] top-0 h-[15px] w-3.5 rounded-bl-[8px] border-b border-l border-[var(--border-strong)]/65"
+          />
+        </>
+      ) : null}
+
+      {railStyle === 'straight' ? (
+        <>
+          <span
+            aria-hidden="true"
+            className={cn(
+              'pointer-events-none absolute left-[7px] top-0 w-px bg-[var(--border-strong)]/70',
+              isLast ? 'h-[14px]' : 'bottom-0',
+            )}
+          />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-[7px] top-[14px] h-px w-3 bg-[var(--border-strong)]/70"
+          />
+        </>
+      ) : null}
+
+      {railStyle === 'dotted' ? (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute left-[7px] top-0 bottom-0 w-px bg-[var(--border-strong)]/65"
+          className={cn(
+            'pointer-events-none absolute left-[7px] top-0 border-l border-dashed border-[var(--border-strong)]/75',
+            isLast ? 'h-[15px]' : 'bottom-0',
+          )}
         />
       ) : null}
-      {/* Curved elbow branch from trunk to this item */}
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute left-[7px] top-0 h-[15px] w-3.5 rounded-bl-[8px] border-b border-l border-[var(--border-strong)]/65"
-      />
-      <div className="min-w-0 flex-1 py-[3px]">{children}</div>
+
+      {railStyle === 'step_nodes' ? (
+        <>
+          {!isLast ? (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-[7px] top-[14px] bottom-0 w-px bg-[var(--border-strong)]/55"
+            />
+          ) : null}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-[4.5px] top-[11px] size-[6px] rounded-full border border-[var(--accent)] bg-[var(--bg)]"
+          />
+        </>
+      ) : null}
+
+      <div className={cn('min-w-0 flex-1', padCls)}>{children}</div>
     </div>
   )
+}
+
+const THOUGHT_VARIANT_CONTAINER: Readonly<Record<string, string>> = {
+  minimal: '',
+  inline: 'border-l-2 border-[var(--accent)]/55 pl-2.5',
+  card: 'rounded-lg border border-[var(--border)] bg-[var(--card)]/75 px-2.5 py-1.5',
+  beui_reasoning: '',
 }
 
 const ThoughtTreeRow = memo(function ThoughtTreeRow({
   entry,
   startedAt,
-  isBeuiReasoning,
+  variant = 'minimal',
+  showIcons = true,
+  showDurations = true,
   chromeClass,
 }: {
   entry: Extract<ExecutionTimelineEntry, { kind: 'thinking' }>
   startedAt?: number
-  isBeuiReasoning: boolean
+  variant?: string
+  showIcons?: boolean
+  showDurations?: boolean
   chromeClass?: string
 }) {
   const isStreaming = Boolean(entry.active)
+  const isBeuiReasoning = variant === 'beui_reasoning'
   const [userExpanded, setUserExpanded] = useState(false)
   const open = isStreaming || userExpanded
   const { ms } = useChatcnElapsed({
@@ -430,10 +512,15 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
     startedAt: isStreaming ? startedAt : undefined,
     durationMs: entry.durationMs,
   })
-  const durLabel = formatCompactDuration(ms ?? entry.durationMs)
+  const durLabel = showDurations ? formatCompactDuration(ms ?? entry.durationMs) : ''
+  const variantCls = THOUGHT_VARIANT_CONTAINER[variant] || ''
 
   return (
-    <div data-slot="reasoning" className={cn('min-w-0', chromeClass)}>
+    <div
+      data-slot="reasoning"
+      data-variant={variant}
+      className={cn('min-w-0', variantCls, chromeClass)}
+    >
       <button
         type="button"
         onClick={() => {
@@ -446,13 +533,15 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
             : 'cursor-pointer text-[var(--muted)] hover:text-[var(--fg)]',
         )}
       >
-        <Brain
-          aria-hidden="true"
-          className={cn(
-            'size-3.5 shrink-0',
-            isStreaming ? 'text-[var(--accent)] animate-pulse' : 'text-[var(--muted)]/85',
-          )}
-        />
+        {showIcons ? (
+          <Brain
+            aria-hidden="true"
+            className={cn(
+              'size-3.5 shrink-0',
+              isStreaming ? 'text-[var(--accent)] animate-pulse' : 'text-[var(--muted)]/85',
+            )}
+          />
+        ) : null}
         {isStreaming ? (
           isBeuiReasoning ? (
             <BeuiReasoningText
@@ -487,6 +576,13 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   )
 })
 
+const TOOL_ROW_VARIANT_CONTAINER: Readonly<Record<string, string>> = {
+  inline: '',
+  card: 'rounded-lg border border-[var(--border)] bg-[var(--card)]/75 px-2.5 py-1.5',
+  beui_tool_result: 'rounded-lg border border-[var(--border)]/80 bg-[var(--surface)]/70 px-2.5 py-1.5',
+  beui_activity: '',
+}
+
 const ToolTreeRow = memo(function ToolTreeRow({
   tool: rawTool,
   chatSlot,
@@ -505,10 +601,15 @@ const ToolTreeRow = memo(function ToolTreeRow({
   const Icon = desc.icon
   const target = extractTargetLabel(tool)
   const [expanded, setExpanded] = useState(Boolean(approval))
-  const durLabel = formatCompactDuration(tool.duration_ms)
+  const showIcons = chatSlot.agent_tree_show_icons !== false
+  const showDurations = chatSlot.agent_tree_show_durations !== false
+  const durLabel = showDurations ? formatCompactDuration(tool.duration_ms) : ''
   const rawToolVariant = chatSlot.chatcn_tool_variant || 'inline'
-  const toolChrome = resolveComponentChrome(chatSlot, 'tool_call')
+  const toolChrome = resolveComponentChrome(chatSlot, 'tool_call', {
+    padIfStyled: 'px-2.5 py-1.5',
+  })
   const fileDiffChrome = resolveComponentChrome(chatSlot, 'file_diff')
+  const rowVariantCls = TOOL_ROW_VARIANT_CONTAINER[rawToolVariant] || ''
 
   if (approval) {
     return (
@@ -530,22 +631,28 @@ const ToolTreeRow = memo(function ToolTreeRow({
   }
 
   return (
-    <div data-slot="agent-tool-row" className="min-w-0">
+    <div
+      data-slot="agent-tool-row"
+      data-variant={rawToolVariant}
+      className={cn('min-w-0', rowVariantCls, toolChrome)}
+    >
       <button
         type="button"
         onClick={() => setExpanded((o) => !o)}
         className="group/tool flex w-full min-w-0 cursor-pointer items-center gap-2 text-left text-[13px] leading-5 text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
       >
-        {tool.status === 'running' ? (
-          <Loader2
-            aria-hidden="true"
-            className="size-3.5 shrink-0 animate-spin text-[var(--accent)]"
-          />
-        ) : tool.status === 'error' ? (
-          <CircleX aria-hidden="true" className="size-3.5 shrink-0 text-[var(--destructive)]" />
-        ) : (
-          <Icon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/85" />
-        )}
+        {showIcons ? (
+          tool.status === 'running' ? (
+            <Loader2
+              aria-hidden="true"
+              className="size-3.5 shrink-0 animate-spin text-[var(--accent)]"
+            />
+          ) : tool.status === 'error' ? (
+            <CircleX aria-hidden="true" className="size-3.5 shrink-0 text-[var(--destructive)]" />
+          ) : (
+            <Icon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/85" />
+          )
+        ) : null}
 
         <span className="shrink-0 font-normal text-[var(--muted)] group-hover/tool:text-[var(--fg)]">
           {desc.verb}
@@ -554,7 +661,9 @@ const ToolTreeRow = memo(function ToolTreeRow({
         {target.text ? (
           target.isFile ? (
             <span className="inline-flex max-w-[340px] min-w-0 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--fg)]/90">
-              <FileText aria-hidden="true" className="size-3 shrink-0 text-[var(--muted)]" />
+              {showIcons ? (
+                <FileText aria-hidden="true" className="size-3 shrink-0 text-[var(--muted)]" />
+              ) : null}
               <span className="truncate">{target.text}</span>
             </span>
           ) : (
@@ -664,11 +773,15 @@ function buildFlatRailItems({
   onResolveApproval?: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
   onRetryTool?: (toolName: string, argsPreview?: string) => void
 }): FlatRailItem[] {
-  const isBeuiReasoning = chatSlot.chatcn_reasoning_variant === 'beui_reasoning'
+  const reasoningVariant = chatSlot.chatcn_reasoning_variant || 'minimal'
+  const showIcons = chatSlot.agent_tree_show_icons !== false
+  const showDurations = chatSlot.agent_tree_show_durations !== false
   const reasoningChrome = resolveComponentChrome(chatSlot, 'reasoning', {
     padIfStyled: 'px-2.5 py-1.5',
   })
-  const toolChrome = resolveComponentChrome(chatSlot, 'tool_call')
+  const toolChrome = resolveComponentChrome(chatSlot, 'tool_call', {
+    padIfStyled: 'px-2.5 py-1.5',
+  })
   const useBeuiActivity = chatSlot.chatcn_tool_variant === 'beui_activity'
   const items: FlatRailItem[] = []
 
@@ -680,7 +793,9 @@ function buildFlatRailItems({
           <ThoughtTreeRow
             entry={entry}
             startedAt={startedAt}
-            isBeuiReasoning={isBeuiReasoning}
+            variant={reasoningVariant}
+            showIcons={showIcons}
+            showDurations={showDurations}
             chromeClass={reasoningChrome}
           />
         ),
@@ -773,6 +888,12 @@ function PhaseWorkBlock({
     onRetryTool,
   })
 
+  const railStyle = (chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle
+  const railDensity = (chatSlot.agent_tree_density || 'balanced') as TreeRailDensity
+  const treeRailChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', {
+    padIfStyled: 'px-2.5 py-2',
+  })
+
   if (items.length === 0) return null
 
   return (
@@ -795,9 +916,17 @@ function PhaseWorkBlock({
       </button>
 
       {open ? (
-        <div className="mt-1 flex flex-col">
+        <div
+          data-slot="agent-tree-rail"
+          className={cn('mt-1 flex flex-col', treeRailChrome)}
+        >
           {items.map((item, idx) => (
-            <TreeRailRow key={item.key} isLast={idx === items.length - 1}>
+            <TreeRailRow
+              key={item.key}
+              isLast={idx === items.length - 1}
+              railStyle={railStyle}
+              density={railDensity}
+            >
               {item.node}
             </TreeRailRow>
           ))}
@@ -810,6 +939,19 @@ function PhaseWorkBlock({
 /* ============================================================================
  * Completed Turn Collapsible "Worked for" Disclosure
  * ========================================================================== */
+
+type WorkedForStyle = 'minimal' | 'pill' | 'bar' | 'card'
+
+const WORKED_FOR_BUTTON_CLASSES: Readonly<Record<WorkedForStyle, string>> = {
+  minimal:
+    'inline-flex min-w-0 cursor-pointer items-center gap-1.5 py-0.5 text-left text-[13px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+  pill:
+    'inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 px-3 py-1 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
+  bar:
+    'flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border)]/80 bg-[var(--surface)]/55 px-3 py-1.5 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
+  card:
+    'flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] font-medium text-[var(--fg)]/85 transition-colors hover:text-[var(--fg)]',
+}
 
 function CompletedWorkedForDrawer({
   phases,
@@ -830,40 +972,86 @@ function CompletedWorkedForDrawer({
   onResolveApproval?: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
   onRetryTool?: (toolName: string, argsPreview?: string) => void
 }) {
-  const [open, setOpen] = useState(false)
+  const defaultOpenPref = Boolean(chatSlot.worked_for_default_open)
+  const [open, setOpen] = useState(defaultOpenPref)
+  useEffect(() => {
+    setOpen(defaultOpenPref)
+  }, [defaultOpenPref])
+
+  const workedStyle = (chatSlot.worked_for_style || 'minimal') as WorkedForStyle
+  const railStyle = (chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle
+  const railDensity = (chatSlot.agent_tree_density || 'balanced') as TreeRailDensity
   const workChrome = resolveComponentChrome(chatSlot, 'agent_work', {
     padIfStyled: 'px-3 py-2',
+  })
+  const workedForChrome = resolveComponentChrome(chatSlot, 'worked_for', {
+    padIfStyled: 'px-3 py-1.5',
+  })
+  const treeRailChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', {
+    padIfStyled: 'px-2.5 py-2',
   })
   const headerText = useMemo(
     () =>
       summarizeWorkEntries(allEntries, {
         totalDurationMs,
         includeWorkedPrefix: true,
+        showDuration: chatSlot.worked_for_show_duration !== false,
+        showSummary: chatSlot.worked_for_show_summary !== false,
       }),
-    [allEntries, totalDurationMs],
+    [
+      allEntries,
+      totalDurationMs,
+      chatSlot.worked_for_show_duration,
+      chatSlot.worked_for_show_summary,
+    ],
   )
+
+  const isCardShell = workedStyle === 'card'
+  const isRightChevron = workedStyle === 'bar' || workedStyle === 'card'
 
   return (
     <div
       data-slot="worked-for-disclosure"
+      data-worked-style={workedStyle}
       data-open={open ? 'true' : 'false'}
-      className={cn('min-w-0', workChrome)}
+      className={cn(
+        'min-w-0',
+        isCardShell && 'rounded-xl border border-[var(--border)] bg-[var(--surface)]/65',
+        isCardShell ? workedForChrome : workChrome,
+      )}
     >
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="flex min-w-0 cursor-pointer items-center gap-1.5 py-0.5 text-left text-[13px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
-      >
-        {open ? (
-          <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
-        ) : (
-          <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+        className={cn(
+          WORKED_FOR_BUTTON_CLASSES[workedStyle] || WORKED_FOR_BUTTON_CLASSES.minimal,
+          !isCardShell && workedForChrome,
         )}
+      >
+        {!isRightChevron ? (
+          open ? (
+            <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+          ) : (
+            <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+          )
+        ) : null}
         <span className="truncate">{headerText}</span>
+        {isRightChevron ? (
+          open ? (
+            <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+          ) : (
+            <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+          )
+        ) : null}
       </button>
 
       {open ? (
-        <div className="mt-2 flex flex-col gap-3">
+        <div
+          className={cn(
+            'flex flex-col gap-3',
+            isCardShell ? 'border-t border-[var(--border)]/70 px-3 py-2.5' : 'mt-2',
+          )}
+        >
           {phases.map((phase) => {
             const items = buildFlatRailItems({
               entries: phase.workEntries,
@@ -875,9 +1063,17 @@ function CompletedWorkedForDrawer({
             return (
               <div key={phase.id} className="flex flex-col gap-2">
                 {items.length > 0 ? (
-                  <div className="flex flex-col">
+                  <div
+                    data-slot="agent-tree-rail"
+                    className={cn('flex flex-col', treeRailChrome)}
+                  >
                     {items.map((item, idx) => (
-                      <TreeRailRow key={item.key} isLast={idx === items.length - 1}>
+                      <TreeRailRow
+                        key={item.key}
+                        isLast={idx === items.length - 1}
+                        railStyle={railStyle}
+                        density={railDensity}
+                      >
                         {item.node}
                       </TreeRailRow>
                     ))}
@@ -1400,9 +1596,22 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
                   : 'Thinking',
             )}
             {flatItems.length > 0 ? (
-              <div className="flex flex-col">
+              <div
+                data-slot="agent-tree-rail"
+                className={cn(
+                  'flex flex-col',
+                  resolveComponentChrome(chatSlot, 'agent_tree_rail', {
+                    padIfStyled: 'px-2.5 py-2',
+                  }),
+                )}
+              >
                 {flatItems.map((item, idx) => (
-                  <TreeRailRow key={item.key} isLast={idx === flatItems.length - 1}>
+                  <TreeRailRow
+                    key={item.key}
+                    isLast={idx === flatItems.length - 1}
+                    railStyle={(chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle}
+                    density={(chatSlot.agent_tree_density || 'balanced') as TreeRailDensity}
+                  >
                     {item.node}
                   </TreeRailRow>
                 ))}

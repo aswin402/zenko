@@ -37,41 +37,13 @@ const fn toggle_ctrl(
     }
 }
 
-const fn chrome_border(path: &'static str) -> StudioControl {
+const fn surface_chrome(path: &'static str) -> StudioControl {
     StudioControl {
         path,
-        label: "Border Override",
-        description: "Fine-tune outer border independently (inherits your active global theme tokens).",
-        kind: ControlKind::Cards,
-        options: OPT_CHROME_BORDER,
-        min: None,
-        max: None,
-        step: None,
-        unit: "",
-    }
-}
-
-const fn chrome_radius(path: &'static str) -> StudioControl {
-    StudioControl {
-        path,
-        label: "Corner Radius Override",
-        description: "Customize this component's corner radius independently.",
-        kind: ControlKind::Cards,
-        options: OPT_CHROME_RADIUS,
-        min: None,
-        max: None,
-        step: None,
-        unit: "",
-    }
-}
-
-const fn chrome_bg(path: &'static str) -> StudioControl {
-    StudioControl {
-        path,
-        label: "Background Override",
-        description: "Override interior surface fill independently (strictly inheriting global 60/30/10 theme).",
-        kind: ControlKind::Cards,
-        options: OPT_CHROME_BG,
+        label: "Border, Corner Radius & Background",
+        description: "Customize this component's border, corner radius, and background independently.",
+        kind: ControlKind::SurfaceChrome,
+        options: &[],
         min: None,
         max: None,
         step: None,
@@ -212,55 +184,98 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
         description: "Complete official ChatCN component suite inheriting your global 60/30/10 theme & icon pack, with dedicated controls for Agent Working Modes, Borders, Corners, Backgrounds, Composer, Messages, Markdown, Specialized Tools, Planning, Agents, and Notices.",
         preview: "chatcn_mode_overview",
         sub_components: &[
-            // ── Group 1: Layout, Chrome & Modes ──────────────────────────────
+            // ── Group 1: Agent Work Flow & Canvas ────────────────────────────
             StudioSubComponent {
                 id: "chatcn_mode",
-                group: "Modes & Surface Chrome",
+                group: "Agent Work Flow & Canvas",
                 label: "Agent Working Mode",
-                description: "Choose how Zenko renders live single-turn thinking, curved tree-rail tool calls, context compaction, and the completed 'Worked for' disclosure.",
+                description: "Choose how Zenko renders live single-turn thinking, tool calls, context compaction, and final output.",
                 preview: "chatcn_mode_overview",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.chatcn_mode",
                         "Working Mode",
-                        "Interleaved Trace (multi-phase curved tree-rail), Calm Live Status (single animated verb), or Vertical Stream (thinking -> live stream -> tools -> output). All modes collapse into 'Worked for' once complete.",
+                        "Interleaved Trace (multi-phase tree-rail), Calm Live Status (single animated verb), or Vertical Stream (thinking -> live stream -> tools -> output).",
                         OPT_CHATCN_MODE,
                     ),
-                    chrome_border("components.chat_page.component_chrome.agent_work.border"),
-                    chrome_radius("components.chat_page.component_chrome.agent_work.radius"),
-                    chrome_bg("components.chat_page.component_chrome.agent_work.bg"),
+                    surface_chrome("components.chat_page.component_chrome.agent_work"),
                 ],
             },
             StudioSubComponent {
-                id: "chatcn_surface_chrome",
-                group: "Modes & Surface Chrome",
-                label: "Borders, Corners & Backgrounds",
-                description: "Customize Chat Page canvas background, surface fills, outer borders, corner geometry, and reading column width (strictly inheriting your active global 60/30/10 theme).",
-                preview: "chatcn_surface_chrome",
+                id: "chatcn_tree_rail",
+                group: "Agent Work Flow & Canvas",
+                label: "Agent Tree Rail & Steps",
+                description: "Customize the connector rail, spacing density, icons, timings, border, corner radius, and background of the agent execution tree.",
+                preview: "chatcn_tree_rail",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.agent_tree_rail_style",
+                        "Tree Rail Connector",
+                        "Curved elbows, straight guide, dotted line, step nodes, or borderless indent.",
+                        OPT_AGENT_TREE_RAIL_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.agent_tree_density",
+                        "Row Spacing",
+                        "Compact, balanced, or spacious vertical rhythm between thought and tool steps.",
+                        OPT_AGENT_TREE_DENSITY,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.agent_tree_show_icons",
+                        "Show Step Icons",
+                        "Display brain, file, search, and terminal glyphs next to each tree row.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.agent_tree_show_durations",
+                        "Show Step Timings",
+                        "Display per-thought and per-tool execution durations (e.g. 976ms, 1.3s).",
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.agent_tree_rail"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_worked_for",
+                group: "Agent Work Flow & Canvas",
+                label: "Worked For Summary",
+                description: "Customize the collapsible 'Worked for 14s · ran 3 commands' disclosure shown above completed agent replies.",
+                preview: "chatcn_worked_for",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.worked_for_style",
+                        "Summary Style",
+                        "Minimal inline row, compact pill badge, hairline bar, or collapsible card.",
+                        OPT_WORKED_FOR_STYLE,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.worked_for_show_duration",
+                        "Show Total Duration",
+                        "Include total elapsed work time (e.g. 'Worked for 14s').",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.worked_for_show_summary",
+                        "Show Action Breakdown",
+                        "Include concise tool & compaction counts (e.g. 'ran 3 commands · compacted context').",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.worked_for_default_open",
+                        "Expanded by Default",
+                        "Keep completed steps expanded instead of auto-collapsing into the summary row.",
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.worked_for"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_canvas_layout",
+                group: "Agent Work Flow & Canvas",
+                label: "Chat Canvas & Column",
+                description: "Configure the conversation page backdrop texture and reading column width.",
+                preview: "chatcn_canvas_layout",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.background",
                         "Chat Page Background",
                         "Subtle ambient canvas treatment behind the conversation stream.",
                         OPT_CHAT_BACKGROUND,
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.chatcn_surface_bg",
-                        "Component Surface Fill",
-                        "Surface fill treatment across composer, user bubbles, cards, code blocks, and notices.",
-                        OPT_CHATCN_SURFACE_BG,
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.chatcn_border_style",
-                        "Component Borders",
-                        "Outer border treatment across ChatCN surfaces, composer, cards, and panels.",
-                        OPT_CHATCN_BORDER_STYLE,
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.chatcn_corner_style",
-                        "Component Corners",
-                        "Corner radius scale for composer, bubbles, code blocks, tool cards, and notices.",
-                        OPT_CHATCN_CORNER_STYLE,
                     ),
                     cards_ctrl(
                         "components.chat_page.content_width",
@@ -295,9 +310,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Show Turn Metadata",
                         "Display relative timestamp, model name, token count, and latency in the unified turn footer.",
                     ),
-                    chrome_border("components.chat_page.component_chrome.message.border"),
-                    chrome_radius("components.chat_page.component_chrome.message.radius"),
-                    chrome_bg("components.chat_page.component_chrome.message.bg"),
+                    surface_chrome("components.chat_page.component_chrome.message"),
                 ],
             },
             StudioSubComponent {
@@ -324,9 +337,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Container shape & framing behind the Zenko agent avatar.",
                         OPT_AVATAR_FRAME,
                     ),
-                    chrome_border("components.chat_page.component_chrome.agent_avatar.border"),
-                    chrome_radius("components.chat_page.component_chrome.agent_avatar.radius"),
-                    chrome_bg("components.chat_page.component_chrome.agent_avatar.bg"),
+                    surface_chrome("components.chat_page.component_chrome.agent_avatar"),
                     cards_ctrl(
                         "components.chat_page.user_avatar",
                         "User Avatar Style",
@@ -339,9 +350,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Container shape & framing behind your user avatar.",
                         OPT_AVATAR_FRAME,
                     ),
-                    chrome_border("components.chat_page.component_chrome.user_avatar.border"),
-                    chrome_radius("components.chat_page.component_chrome.user_avatar.radius"),
-                    chrome_bg("components.chat_page.component_chrome.user_avatar.bg"),
+                    surface_chrome("components.chat_page.component_chrome.user_avatar"),
                 ],
             },
             StudioSubComponent {
@@ -363,6 +372,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Minimal chevron line, inline vertical guide, or structured card.",
                         OPT_CHATCN_REASONING_VARIANT,
                     ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_message_parts"),
                 ],
             },
             StudioSubComponent {
@@ -383,6 +393,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Show Message Actions",
                         "Display copy, regenerate, and footer actions under conversation turns.",
                     ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_message_actions"),
                 ],
             },
             StudioSubComponent {
@@ -403,6 +414,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Inline quick-pick chips or a structured popover form on thumbs down.",
                         OPT_CHATCN_FEEDBACK_MODE,
                     ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_message_feedback"),
                 ],
             },
             StudioSubComponent {
@@ -415,7 +427,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_show_read_aloud",
                     "Enable Read Aloud",
                     "Show the Read Aloud playback control in assistant message actions.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_read_aloud"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_scroll_to_bottom",
@@ -435,9 +449,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Show Scroll To Bottom",
                         "Display the floating scroll-to-bottom control when reading older messages.",
                     ),
-                    chrome_border("components.chat_page.component_chrome.scroller.border"),
-                    chrome_radius("components.chat_page.component_chrome.scroller.radius"),
-                    chrome_bg("components.chat_page.component_chrome.scroller.bg"),
+                    surface_chrome("components.chat_page.component_chrome.scroller"),
                 ],
             },
             StudioSubComponent {
@@ -450,7 +462,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_show_dividers",
                     "Show Day Dividers",
                     "Render date separators between turns from different days.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_conversation_divider"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_checkpoint",
@@ -462,7 +476,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_show_checkpoints",
                     "Show Workspace Checkpoints",
                     "Render ChatCN Checkpoint restore controls on turns with saved workspace snapshots.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_checkpoint"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_empty_state",
@@ -483,6 +499,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Compact pills, hairline rows, or 2-column starter cards.",
                         OPT_CHATCN_SUGGESTIONS_VARIANT,
                     ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_empty_state"),
                 ],
             },
 
@@ -490,8 +507,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_prompt_input",
                 group: "Composer & Controls",
-                label: "Prompt Input Box",
-                description: "ChatCN auto-resizing prompt composer with compact width presets, border, corner, and surface customization.",
+                label: "Prompt Input Shell",
+                description: "Outer prompt box container layout, width, border, corner radius, and background — independent from inner toolbar controls.",
                 preview: "chatcn_prompt_input",
                 controls: &[
                     cards_ctrl(
@@ -503,37 +520,70 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.chatcn_composer_variant",
                         "Composer Variant",
-                        "Default card, floating translucent, minimal single-row, or hero empty-state composer.",
+                        "Default card, floating translucent, minimal single-row, hero, or BeUI Prompt Input.",
                         OPT_CHATCN_COMPOSER_VARIANT,
                     ),
-                    cards_ctrl(
-                        "components.chat_page.chatcn_composer_border",
-                        "Prompt Box Border",
-                        "Override composer border style independently from the rest of the chat page.",
-                        OPT_CHATCN_COMPOSER_CHROME_BORDER,
+                    surface_chrome("components.chat_page.component_chrome.prompt_input"),
+                ],
+            },
+            StudioSubComponent {
+                id: "prompt_attach_btn",
+                group: "Composer & Controls",
+                label: "Attach / Context Trigger",
+                description: "Paperclip @context reference trigger button inside the composer toolbar.",
+                preview: "prompt_attach_btn",
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_attach_button",
+                        "Show Attach Button",
+                        "Display the context attachment popover trigger inside the prompt bar.",
                     ),
-                    cards_ctrl(
-                        "components.chat_page.chatcn_composer_corners",
-                        "Prompt Box Corners",
-                        "Override composer corner radius independently.",
-                        OPT_CHATCN_CORNER_STYLE,
+                    surface_chrome("components.chat_page.component_chrome.prompt_attach"),
+                ],
+            },
+            StudioSubComponent {
+                id: "prompt_model_picker",
+                group: "Composer & Controls",
+                label: "Model Picker Trigger",
+                description: "Independent model selector pill inside the composer toolbar.",
+                preview: "prompt_model_picker",
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_model_picker",
+                        "Show Model Picker",
+                        "Display the active provider & model picker inside the prompt bar.",
                     ),
-                    cards_ctrl(
-                        "components.chat_page.chatcn_composer_bg",
-                        "Prompt Box Background",
-                        "Override composer background fill independently.",
-                        OPT_CHATCN_COMPOSER_CHROME_BG,
-                    ),
+                    surface_chrome("components.chat_page.component_chrome.prompt_model_picker"),
+                ],
+            },
+            StudioSubComponent {
+                id: "prompt_permission_mode",
+                group: "Composer & Controls",
+                label: "Permission Mode Selector",
+                description: "Autonomous / Balanced / Strict / Plan execution mode control inside the composer toolbar.",
+                preview: "prompt_permission_mode",
+                controls: &[
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_permission_mode",
                         "Show Permission Mode",
                         "Show Autonomous / Balanced / Strict / Plan selector in the composer toolbar.",
                     ),
+                    surface_chrome("components.chat_page.component_chrome.prompt_permission"),
+                ],
+            },
+            StudioSubComponent {
+                id: "prompt_zmode",
+                group: "Composer & Controls",
+                label: "ZMode Switcher",
+                description: "Lite / Balanced / High / Ultra ZMode efficiency control inside the composer toolbar.",
+                preview: "prompt_zmode",
+                controls: &[
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_zmode",
                         "Show ZMode Selector",
                         "Show Lite / Balanced / High / Ultra ZMode switcher in the composer toolbar.",
                     ),
+                    surface_chrome("components.chat_page.component_chrome.prompt_zmode"),
                 ],
             },
             StudioSubComponent {
@@ -549,9 +599,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Circular orb or rounded square Send / Stop button.",
                         OPT_CHATCN_SEND_SHAPE,
                     ),
-                    chrome_border("components.chat_page.component_chrome.send_button.border"),
-                    chrome_radius("components.chat_page.component_chrome.send_button.radius"),
-                    chrome_bg("components.chat_page.component_chrome.send_button.bg"),
+                    surface_chrome("components.chat_page.component_chrome.send_button"),
                 ],
             },
             StudioSubComponent {
@@ -565,7 +613,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "Effort Selector Style",
                     "ChatCN segmented Reasoning Effort control or signal grid pills.",
                     OPT_THINKING_SELECTOR_STYLE,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_reasoning_effort"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_context_meter",
@@ -585,9 +635,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "ChatCN 16px pie ring, horizontal progress bar, or BeUI animated Context Meter.",
                         OPT_CHATCN_CONTEXT_METER,
                     ),
-                    chrome_border("components.chat_page.component_chrome.context_meter.border"),
-                    chrome_radius("components.chat_page.component_chrome.context_meter.radius"),
-                    chrome_bg("components.chat_page.component_chrome.context_meter.bg"),
+                    surface_chrome("components.chat_page.component_chrome.context_meter"),
                 ],
             },
             StudioSubComponent {
@@ -602,9 +650,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Show Inline Context Chips",
                         "Render active @context mentions as compact removable inline chips.",
                     ),
-                    chrome_border("components.chat_page.component_chrome.inline_chip.border"),
-                    chrome_radius("components.chat_page.component_chrome.inline_chip.radius"),
-                    chrome_bg("components.chat_page.component_chrome.inline_chip.bg"),
+                    surface_chrome("components.chat_page.component_chrome.inline_chip"),
                 ],
             },
 
@@ -628,9 +674,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Micro-animation used when BeUI Motion Loader is selected.",
                         OPT_LOADER_VARIANT,
                     ),
-                    chrome_border("components.chat_page.component_chrome.thinking_indicator.border"),
-                    chrome_radius("components.chat_page.component_chrome.thinking_indicator.radius"),
-                    chrome_bg("components.chat_page.component_chrome.thinking_indicator.bg"),
+                    surface_chrome("components.chat_page.component_chrome.thinking_indicator"),
                 ],
             },
             StudioSubComponent {
@@ -643,7 +687,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_streaming_caret",
                     "Show Streaming Caret",
                     "Display the live blinking caret mark while assistant prose streams.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_streaming_caret"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_reasoning",
@@ -658,9 +704,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Minimal chevron line, inline vertical guide, structured card, or BeUI Reasoning Text.",
                         OPT_CHATCN_REASONING_VARIANT,
                     ),
-                    chrome_border("components.chat_page.component_chrome.reasoning.border"),
-                    chrome_radius("components.chat_page.component_chrome.reasoning.radius"),
-                    chrome_bg("components.chat_page.component_chrome.reasoning.bg"),
+                    surface_chrome("components.chat_page.component_chrome.reasoning"),
                 ],
             },
             StudioSubComponent {
@@ -676,9 +720,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Plain shimmer row, compact badge, or BeUI Agent Progress.",
                         OPT_CHATCN_RUN_STATUS_VARIANT,
                     ),
-                    chrome_border("components.chat_page.component_chrome.run_status.border"),
-                    chrome_radius("components.chat_page.component_chrome.run_status.radius"),
-                    chrome_bg("components.chat_page.component_chrome.run_status.bg"),
+                    surface_chrome("components.chat_page.component_chrome.run_status"),
                 ],
             },
             StudioSubComponent {
@@ -692,7 +734,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "Trace Row Density",
                     "Default comfortable spacing or compact high-density trace rows.",
                     OPT_CHATCN_TRACE_DENSITY,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_trace"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_trace_group",
@@ -704,7 +748,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_trace_grouping",
                     "Group Multi-Step Traces",
                     "Wrap runs of 3+ tool calls in a collapsible ChatCN TraceGroup summary.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_trace_group"),
+                ],
             },
 
             // ── Group 5: Markdown & Rich Content ─────────────────────────────
@@ -719,7 +765,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "Prose Density",
                     "Default 15/24 editorial scale or comfortable 16/26 reading scale.",
                     OPT_CHATCN_MARKDOWN_DENSITY,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_markdown"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_streaming_text",
@@ -739,9 +787,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Smooth Streaming Cadence",
                         "Release bursty token chunks at a calm, steady reading pace.",
                     ),
-                    chrome_border("components.chat_page.component_chrome.streaming.border"),
-                    chrome_radius("components.chat_page.component_chrome.streaming.radius"),
-                    chrome_bg("components.chat_page.component_chrome.streaming.bg"),
+                    surface_chrome("components.chat_page.component_chrome.streaming"),
                 ],
             },
             StudioSubComponent {
@@ -767,9 +813,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Wrap Long Lines",
                         "Wrap long lines inside code blocks instead of horizontal scrolling.",
                     ),
-                    chrome_border("components.chat_page.component_chrome.code_block.border"),
-                    chrome_radius("components.chat_page.component_chrome.code_block.radius"),
-                    chrome_bg("components.chat_page.component_chrome.code_block.bg"),
+                    surface_chrome("components.chat_page.component_chrome.code_block"),
                 ],
             },
             StudioSubComponent {
@@ -778,12 +822,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 label: "Inline Code",
                 description: "Monospace inline code tokens inside prose with click-to-copy feedback.",
                 preview: "chatcn_inline_code",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_corner_style",
-                    "Chip Corners",
-                    "Corner radius inherited from Chat Page corner geometry.",
-                    OPT_CHATCN_CORNER_STYLE,
-                )],
+                controls: &[
+                    surface_chrome("components.chat_page.component_chrome.chatcn_inline_code"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_table",
@@ -791,12 +832,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 label: "Table",
                 description: "Responsive GFM data tables with horizontal scroll, sticky header, and CSV/Markdown copy.",
                 preview: "chatcn_table",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_border_style",
-                    "Table Borders",
-                    "Outer and hairline border treatment derived from Chat Page border style.",
-                    OPT_CHATCN_BORDER_STYLE,
-                )],
+                controls: &[
+                    surface_chrome("components.chat_page.component_chrome.chatcn_table"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_math",
@@ -808,7 +846,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_enable_math",
                     "Render Math Blocks (KaTeX)",
                     "Render fenced math/latex blocks with KaTeX instead of raw code.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_math"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_mermaid",
@@ -820,7 +860,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_enable_mermaid",
                     "Render Mermaid Diagrams",
                     "Render fenced mermaid blocks as live theme-matched interactive SVG diagrams.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_mermaid"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_file_card",
@@ -833,7 +875,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "File Card Variant",
                     "Full metadata card or compact single-line pill.",
                     OPT_CHATCN_FILE_CARD_VARIANT,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_file_card"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_json_viewer",
@@ -845,7 +889,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_enable_json_viewer",
                     "Interactive JSON Viewer",
                     "Render fenced JSON blocks with the collapsible searchable JSON tree viewer.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_json_viewer"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_ansi_output",
@@ -857,7 +903,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_enable_ansi",
                     "Render ANSI Terminal Blocks",
                     "Render fenced ansi/terminal blocks and bash outputs with ANSI color parsing.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_ansi_output"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_snippet",
@@ -865,12 +913,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 label: "Snippet",
                 description: "Single-line copyable CLI command snippet box with optional package manager tabs.",
                 preview: "chatcn_snippet",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_border_style",
-                    "Snippet Border",
-                    "Border treatment inherited from Chat Page border style.",
-                    OPT_CHATCN_BORDER_STYLE,
-                )],
+                controls: &[
+                    surface_chrome("components.chat_page.component_chrome.chatcn_snippet"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_sources",
@@ -890,9 +935,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Show Sources Drawer",
                         "Auto-collect and display cited URLs from web research tool calls under assistant turns.",
                     ),
-                    chrome_border("components.chat_page.component_chrome.sources.border"),
-                    chrome_radius("components.chat_page.component_chrome.sources.radius"),
-                    chrome_bg("components.chat_page.component_chrome.sources.bg"),
+                    surface_chrome("components.chat_page.component_chrome.sources"),
                 ],
             },
 
@@ -915,9 +958,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Use Specialized Tool Renderers",
                         "Automatically dispatch file, bash, web, code-exec, search, and MCP tools to dedicated views.",
                     ),
-                    chrome_border("components.chat_page.component_chrome.tool_call.border"),
-                    chrome_radius("components.chat_page.component_chrome.tool_call.radius"),
-                    chrome_bg("components.chat_page.component_chrome.tool_call.bg"),
+                    surface_chrome("components.chat_page.component_chrome.tool_call"),
                 ],
             },
             StudioSubComponent {
@@ -933,9 +974,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "ChatCN inline tool approval, BeUI Approval Card, or BeUI Tool Approval disclosure.",
                         OPT_APPROVAL_STYLE_CHATCN,
                     ),
-                    chrome_border("components.chat_page.component_chrome.approval.border"),
-                    chrome_radius("components.chat_page.component_chrome.approval.radius"),
-                    chrome_bg("components.chat_page.component_chrome.approval.bg"),
+                    surface_chrome("components.chat_page.component_chrome.approval"),
                 ],
             },
             StudioSubComponent {
@@ -949,7 +988,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "Container Variant",
                     "Inline row or card presentation.",
                     OPT_CHATCN_TOOL_VARIANT,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_tool_web_fetch"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_tool_file_read",
@@ -962,7 +1003,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "Container Variant",
                     "Inline row or card presentation.",
                     OPT_CHATCN_TOOL_VARIANT,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_tool_file_read"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_tool_file_edit",
@@ -983,9 +1026,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Inline row, card, BeUI Activity, or BeUI Tool Result.",
                         OPT_CHATCN_TOOL_VARIANT,
                     ),
-                    chrome_border("components.chat_page.component_chrome.file_diff.border"),
-                    chrome_radius("components.chat_page.component_chrome.file_diff.radius"),
-                    chrome_bg("components.chat_page.component_chrome.file_diff.bg"),
+                    surface_chrome("components.chat_page.component_chrome.file_diff"),
                 ],
             },
             StudioSubComponent {
@@ -999,7 +1040,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "Container Variant",
                     "Inline row or card presentation.",
                     OPT_CHATCN_TOOL_VARIANT,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_tool_file_write"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_tool_search_code",
@@ -1012,7 +1055,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "Container Variant",
                     "Inline row or card presentation.",
                     OPT_CHATCN_TOOL_VARIANT,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_tool_search_code"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_tool_bash",
@@ -1025,7 +1070,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "Container Variant",
                     "Inline row or card presentation.",
                     OPT_CHATCN_TOOL_VARIANT,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_tool_bash"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_tool_code_exec",
@@ -1038,7 +1085,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "Container Variant",
                     "Inline row or card presentation.",
                     OPT_CHATCN_TOOL_VARIANT,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_tool_code_exec"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_tool_mcp",
@@ -1051,7 +1100,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "Container Variant",
                     "Inline row or card presentation.",
                     OPT_CHATCN_TOOL_VARIANT,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_tool_mcp"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_tool_fallback",
@@ -1064,7 +1115,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "Container Variant",
                     "Inline row or card presentation.",
                     OPT_CHATCN_TOOL_VARIANT,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_tool_fallback"),
+                ],
             },
 
             // ── Group 7: Planning, Agents & Git ──────────────────────────────
@@ -1078,7 +1131,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_show_plan",
                     "Show Execution Plans",
                     "Render structured agent execution plans inline using ChatCN Plan.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_plan"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_todo_list",
@@ -1098,9 +1153,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Show Session Todo List",
                         "Render live session checklists inside the conversation stream.",
                     ),
-                    chrome_border("components.chat_page.component_chrome.todo_list.border"),
-                    chrome_radius("components.chat_page.component_chrome.todo_list.radius"),
-                    chrome_bg("components.chat_page.component_chrome.todo_list.bg"),
+                    surface_chrome("components.chat_page.component_chrome.todo_list"),
                 ],
             },
             StudioSubComponent {
@@ -1113,7 +1166,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_show_todo_list",
                     "Enable Task Rows",
                     "Render individual expandable task entries in the stream.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_task"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_subagent",
@@ -1125,7 +1180,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_show_subagents",
                     "Show Subagent Cards",
                     "Render delegated subagent tool calls using ChatCN Subagent.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_subagent"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_handoff",
@@ -1137,7 +1194,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_show_subagents",
                     "Show Agent Handoffs",
                     "Display ChatCN Handoff connectors when orchestrating specialist agents.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_handoff"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_agent_card",
@@ -1150,7 +1209,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "Agent Card Variant",
                     "Full profile card or compact horizontal strip.",
                     OPT_CHATCN_AGENT_CARD_VARIANT,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_agent_card"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_questionnaire",
@@ -1158,12 +1219,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 label: "Questionnaire",
                 description: "Interactive clarification questionnaire allowing single/multi choice and custom answers inline.",
                 preview: "chatcn_questionnaire",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_border_style",
-                    "Card Borders",
-                    "Border treatment inherited from Chat Page border style.",
-                    OPT_CHATCN_BORDER_STYLE,
-                )],
+                controls: &[
+                    surface_chrome("components.chat_page.component_chrome.chatcn_questionnaire"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_commit_card",
@@ -1175,7 +1233,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_show_commit_cards",
                     "Show Commit Cards",
                     "Render git commit tool outputs as structured ChatCN CommitCard receipts.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_commit_card"),
+                ],
             },
 
             // ── Group 8: Notices, Memory & Telemetry ─────────────────────────
@@ -1189,7 +1249,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_show_memory_chips",
                     "Show Memory & Skill Chips",
                     "Display recalled `zenko://memories` and `zenko://skills` chips on turns.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_memory_chip"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_cost_display",
@@ -1209,6 +1271,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Quiet inline message readout or expandable run-level breakdown pill.",
                         OPT_CHATCN_COST_VARIANT,
                     ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_cost_display"),
                 ],
             },
             StudioSubComponent {
@@ -1221,7 +1284,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_show_system_notices",
                     "Show System Notices",
                     "Display inline ChatCN SystemNotice banners for session & compaction events.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_system_notice"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_rate_limit_banner",
@@ -1234,7 +1299,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "Banner Placement",
                     "Inline banner in the message stream or docked bar above the prompt composer.",
                     OPT_CHATCN_RATE_LIMIT_VARIANT,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_rate_limit_banner"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_safety_notice",
@@ -1246,7 +1313,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_show_safety_notices",
                     "Show Safety Notices",
                     "Display ChatCN SafetyNotice cards when Zenko Shield or a safety policy blocks an action.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_safety_notice"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_agent_notification",
@@ -1258,7 +1327,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "components.chat_page.chatcn_show_agent_notifications",
                     "Enable Agent Notifications",
                     "Show ChatCN AgentNotification cards when background jobs or subagents complete.",
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_agent_notification"),
+                ],
             },
         ],
     },
@@ -1273,8 +1344,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "sidebar_frame",
                 group: "Sidebar Container",
-                label: "Frame, Borders, Corners & Rail",
-                description: "Container geometry, border, corner radius, background overrides, and collapsed rail style for the left menubar.",
+                label: "Frame & Collapsed Rail",
+                description: "Container geometry, collapsed rail style, border, corner radius, and background for the left menubar.",
                 preview: "left_menubar",
                 controls: &[
                     cards_ctrl(
@@ -1284,34 +1355,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_SIDEBAR_FRAME,
                     ),
                     cards_ctrl(
-                        "components.left_menubar.sidebar_border_style",
-                        "Sidebar Border",
-                        "Control hairline edge separation between sidebar and chat canvas.",
-                        OPT_SIDEBAR_BORDER_STYLE,
-                    ),
-                    cards_ctrl(
-                        "components.left_menubar.sidebar_bg_style",
-                        "Sidebar Background",
-                        "Override sidebar surface fill (secondary matte, canvas match, card, or frosted glass).",
-                        OPT_SIDEBAR_BG_STYLE,
-                    ),
-                    StudioControl {
-                        path: "surface.radius_px",
-                        label: "Corner Radius",
-                        description: "Corner rounding for detached sidebar cards and pills.",
-                        kind: ControlKind::Range,
-                        options: &[],
-                        min: Some(0.0),
-                        max: Some(20.0),
-                        step: Some(1.0),
-                        unit: "px",
-                    },
-                    cards_ctrl(
                         "components.left_menubar.collapsed_rail_style",
                         "Collapsed Rail Style",
                         "Floating icon rail, flush edge rail, or minimal corner toggle when sidebar is collapsed.",
                         OPT_COLLAPSED_RAIL_STYLE,
                     ),
+                    surface_chrome("components.chat_page.component_chrome.sidebar_frame"),
                 ],
             },
             StudioSubComponent {
@@ -1325,7 +1374,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     "CTA Variant",
                     "Inherits global accent and corner radius.",
                     OPT_NEW_SESSION,
-                )],
+                ),
+                    surface_chrome("components.chat_page.component_chrome.new_session_btn"),
+                ],
             },
             StudioSubComponent {
                 id: "session_items",
@@ -1355,6 +1406,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Show Relative Timestamps on Rows",
                         "Display subtle updated-time metadata beneath chat titles.",
                     ),
+                    surface_chrome("components.chat_page.component_chrome.session_items"),
                 ],
             },
         ],
@@ -1370,8 +1422,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "dock_shell",
                 group: "Dock Container",
-                label: "Dock Frame, Borders & Indicator",
-                description: "Shell geometry, border, corner radius, background overrides, and active view highlight for the right dock.",
+                label: "Dock Frame & Indicator",
+                description: "Shell geometry, active view highlight, border, corner radius, and background for the right dock.",
                 preview: "right_menubar",
                 controls: &[
                     cards_ctrl(
@@ -1381,23 +1433,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_DOCK_SHELL,
                     ),
                     cards_ctrl(
-                        "components.right_menubar.dock_border_style",
-                        "Dock Border",
-                        "Control hairline border weight or hide dock outline.",
-                        OPT_DOCK_BORDER_STYLE,
-                    ),
-                    cards_ctrl(
-                        "components.right_menubar.dock_bg_style",
-                        "Dock Background",
-                        "Choose surface, card, frosted glass, or transparent dock backdrop.",
-                        OPT_DOCK_BG_STYLE,
-                    ),
-                    cards_ctrl(
                         "components.right_menubar.active_indicator",
                         "Active View Indicator",
                         "Spring-animated highlight marking the active workspace view.",
                         OPT_DOCK_INDICATOR,
                     ),
+                    surface_chrome("components.chat_page.component_chrome.dock_shell"),
                 ],
             },
             StudioSubComponent {
@@ -1427,6 +1468,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Pin Execution Policy",
                         "Pin an Execution Policy selector inside the right dock.",
                     ),
+                    surface_chrome("components.chat_page.component_chrome.dock_quick_controls"),
                 ],
             },
         ],
@@ -1463,9 +1505,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Smooth Scroll Inertia",
                         "Enable Lenis inertia smooth scrolling on scrollable views.",
                     ),
-                    chrome_border("components.chat_page.component_chrome.scroll_container.border"),
-                    chrome_radius("components.chat_page.component_chrome.scroll_container.radius"),
-                    chrome_bg("components.chat_page.component_chrome.scroll_container.bg"),
+                    surface_chrome("components.chat_page.component_chrome.scroll_container"),
                 ],
             },
             StudioSubComponent {
@@ -1519,6 +1559,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
+                    surface_chrome("components.chat_page.component_chrome.buttons"),
                 ],
             },
             StudioSubComponent {
@@ -1539,9 +1580,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
-                    chrome_border("components.chat_page.component_chrome.tabs.border"),
-                    chrome_radius("components.chat_page.component_chrome.tabs.radius"),
-                    chrome_bg("components.chat_page.component_chrome.tabs.bg"),
+                    surface_chrome("components.chat_page.component_chrome.tabs"),
                 ],
             },
             StudioSubComponent {
@@ -1557,9 +1596,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Choose BeUI Animated Badge, minimal monochrome pill, or accent outline.",
                         OPT_BADGE_STYLE,
                     ),
-                    chrome_border("components.chat_page.component_chrome.animated_badge.border"),
-                    chrome_radius("components.chat_page.component_chrome.animated_badge.radius"),
-                    chrome_bg("components.chat_page.component_chrome.animated_badge.bg"),
+                    surface_chrome("components.chat_page.component_chrome.animated_badge"),
                 ],
             },
             StudioSubComponent {
@@ -1575,9 +1612,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Choose BeUI animated spring checkbox, crisp square, or soft circle.",
                         OPT_CHECKBOX_STYLE,
                     ),
-                    chrome_border("components.chat_page.component_chrome.checkbox.border"),
-                    chrome_radius("components.chat_page.component_chrome.checkbox.radius"),
-                    chrome_bg("components.chat_page.component_chrome.checkbox.bg"),
+                    surface_chrome("components.chat_page.component_chrome.checkbox"),
                 ],
             },
             StudioSubComponent {
@@ -1593,9 +1628,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Select the active BeUI loader animation style.",
                         OPT_LOADER_VARIANT,
                     ),
-                    chrome_border("components.chat_page.component_chrome.loader.border"),
-                    chrome_radius("components.chat_page.component_chrome.loader.radius"),
-                    chrome_bg("components.chat_page.component_chrome.loader.bg"),
+                    surface_chrome("components.chat_page.component_chrome.loader"),
                 ],
             },
             StudioSubComponent {
@@ -1614,7 +1647,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     max: None,
                     step: None,
                     unit: "",
-                }],
+                },
+                    surface_chrome("components.chat_page.component_chrome.accordion_style"),
+                ],
             },
             StudioSubComponent {
                 id: "link_hover",
@@ -1632,7 +1667,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     max: None,
                     step: None,
                     unit: "",
-                }],
+                },
+                    surface_chrome("components.chat_page.component_chrome.link_hover"),
+                ],
             },
             StudioSubComponent {
                 id: "motion_speed",
@@ -1674,6 +1711,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
+                    surface_chrome("components.chat_page.component_chrome.motion_speed"),
                 ],
             },
             StudioSubComponent {
@@ -1694,9 +1732,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
-                    chrome_border("components.chat_page.component_chrome.alert.border"),
-                    chrome_radius("components.chat_page.component_chrome.alert.radius"),
-                    chrome_bg("components.chat_page.component_chrome.alert.bg"),
+                    surface_chrome("components.chat_page.component_chrome.alert"),
                 ],
             },
             StudioSubComponent {
@@ -1728,9 +1764,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
-                    chrome_border("components.chat_page.component_chrome.toast.border"),
-                    chrome_radius("components.chat_page.component_chrome.toast.radius"),
-                    chrome_bg("components.chat_page.component_chrome.toast.bg"),
+                    surface_chrome("components.chat_page.component_chrome.toast"),
                 ],
             },
             StudioSubComponent {
@@ -1784,6 +1818,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
+                    surface_chrome("components.chat_page.component_chrome.hover_hints"),
                 ],
             },
             StudioSubComponent {
@@ -1826,9 +1861,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
-                    chrome_border("components.chat_page.component_chrome.popover.border"),
-                    chrome_radius("components.chat_page.component_chrome.popover.radius"),
-                    chrome_bg("components.chat_page.component_chrome.popover.bg"),
+                    surface_chrome("components.chat_page.component_chrome.popover"),
                 ],
             },
         ],
@@ -1921,6 +1954,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: Some(1.0),
                         unit: "px",
                     },
+                    surface_chrome("components.chat_page.component_chrome.dashboard_layout"),
                 ],
             },
             StudioSubComponent {
@@ -1963,6 +1997,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
+                    surface_chrome("components.chat_page.component_chrome.dashboard_charts"),
                 ],
             },
             StudioSubComponent {
@@ -2005,6 +2040,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
+                    surface_chrome("components.chat_page.component_chrome.dashboard_heatmap"),
                 ],
             },
             StudioSubComponent {
@@ -2069,6 +2105,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
+                    surface_chrome("components.chat_page.component_chrome.dashboard_modules"),
                 ],
             },
             StudioSubComponent {
@@ -2188,6 +2225,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
+                    surface_chrome("components.chat_page.component_chrome.knowledge_graph"),
                 ],
             },
             StudioSubComponent {
@@ -2206,7 +2244,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     max: None,
                     step: None,
                     unit: "",
-                }],
+                },
+                    surface_chrome("components.chat_page.component_chrome.cron_cards"),
+                ],
             },
             StudioSubComponent {
                 id: "agent_builder",
@@ -2224,7 +2264,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     max: None,
                     step: None,
                     unit: "",
-                }],
+                },
+                    surface_chrome("components.chat_page.component_chrome.agent_builder"),
+                ],
             },
             StudioSubComponent {
                 id: "agent_roster",
@@ -2242,7 +2284,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     max: None,
                     step: None,
                     unit: "",
-                }],
+                },
+                    surface_chrome("components.chat_page.component_chrome.agent_roster"),
+                ],
             },
             StudioSubComponent {
                 id: "model_fallback",
@@ -2260,7 +2304,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     max: None,
                     step: None,
                     unit: "",
-                }],
+                },
+                    surface_chrome("components.chat_page.component_chrome.model_fallback"),
+                ],
             },
             StudioSubComponent {
                 id: "mcp_servers",
@@ -2278,7 +2324,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     max: None,
                     step: None,
                     unit: "",
-                }],
+                },
+                    surface_chrome("components.chat_page.component_chrome.mcp_servers"),
+                ],
             },
         ],
     },
@@ -2319,6 +2367,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
+                    surface_chrome("components.chat_page.component_chrome.browser_chrome"),
                 ],
             },
             StudioSubComponent {
@@ -2361,6 +2410,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: Some(0.05),
                         unit: "",
                     },
+                    surface_chrome("components.chat_page.component_chrome.browser_beam"),
                 ],
             },
             StudioSubComponent {
@@ -2436,6 +2486,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         step: None,
                         unit: "",
                     },
+                    surface_chrome("components.chat_page.component_chrome.browser_cursor"),
                 ],
             },
         ],
@@ -2496,6 +2547,30 @@ mod tests {
                 preset.execution_flow_mode
             );
             assert!(!preset.entries.is_empty(), "preset `{}` must have entries", preset.id);
+        }
+    }
+
+    #[test]
+    fn every_component_has_independent_surface_chrome_and_no_global_component_chrome() {
+        for cat in STUDIO_SCHEMA {
+            for sub in cat.sub_components {
+                for ctrl in sub.controls {
+                    assert!(
+                        ctrl.path != "components.chat_page.chatcn_border_style"
+                            && ctrl.path != "components.chat_page.chatcn_corner_style"
+                            && ctrl.path != "components.chat_page.chatcn_surface_bg",
+                        "global component chrome `{}` must not exist; every component owns its own surface_chrome",
+                        ctrl.path
+                    );
+                }
+                if sub.id != "chatcn_canvas_layout" {
+                    assert!(
+                        sub.controls.iter().any(|c| matches!(c.kind, ControlKind::SurfaceChrome)),
+                        "component `{}` must expose independent Border/Radius/Background surface_chrome",
+                        sub.id
+                    );
+                }
+            }
         }
     }
 }

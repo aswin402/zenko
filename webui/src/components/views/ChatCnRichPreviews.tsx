@@ -5,11 +5,11 @@
  * Every preview strictly inherits Zenko's active global 60/30/10 theme, icon family,
  * and Chat Page chrome settings (borders, corners, backgrounds).
  */
-import { useEffect, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import type { UiCustomization } from '@/lib/types'
 import { resolveComponentChrome } from '@/lib/chrome'
+import { cn } from '@/lib/utils'
 import {
-  buildChatCnChromeAttrs,
   parseUnifiedDiffToBeuiLines,
 } from '@/components/chat/ChatCnToolRenderer'
 import { AgentActivity as BeuiAgentActivity } from '@/components/beui-kit/components/agents/agent-activity'
@@ -58,6 +58,8 @@ import { RateLimitBanner } from '@/components/ui/chatcn/rate-limit-banner'
 import { SafetyNotice } from '@/components/ui/chatcn/safety-notice'
 import { AgentNotification } from '@/components/ui/chatcn/agent-notification'
 
+export const PreviewChromeKeyContext = createContext<string | null>(null)
+
 export function ChatCnPreviewStage({
   ui,
   children,
@@ -68,14 +70,16 @@ export function ChatCnPreviewStage({
   maxWidth?: string
 }) {
   const chatSlot = ui.components.chat_page
-  const chromeAttrs = buildChatCnChromeAttrs(chatSlot)
+  const autoChromeKey = useContext(PreviewChromeKeyContext)
+  const autoChrome = autoChromeKey
+    ? resolveComponentChrome(chatSlot, autoChromeKey, { padIfStyled: 'p-2.5' })
+    : ''
   return (
     <div
-      {...chromeAttrs}
       data-chat-bg={chatSlot.background || 'clean'}
       className={`zenko-chat-bg w-full ${maxWidth} rounded-chatcn-xl bg-chatcn-bg p-6 shadow-chatcn-border`}
     >
-      {children}
+      {autoChrome ? <div className={cn('min-w-0', autoChrome)}>{children}</div> : children}
     </div>
   )
 }
@@ -822,6 +826,22 @@ export function renderChatCnRichStudioPreview(
     ),
   }
 
+  const EXPLICIT_RICH_CHROME_KEYS = new Set([
+    'chatcn_streaming_text',
+    'chatcn_code_block',
+    'chatcn_sources',
+    'chatcn_tool_call',
+    'chatcn_approval',
+    'chatcn_tool_file_edit',
+    'chatcn_todo_list',
+  ])
+
   const fn = MAP[previewKey]
-  return fn ? fn() : null
+  if (!fn) return null
+  if (EXPLICIT_RICH_CHROME_KEYS.has(previewKey)) return fn()
+  return (
+    <PreviewChromeKeyContext.Provider value={previewKey}>
+      {fn()}
+    </PreviewChromeKeyContext.Provider>
+  )
 }

@@ -4,6 +4,7 @@ import {
   resolveMonoFontStack,
   resolveUiFontStack,
 } from './fonts'
+import { syncComponentChromeStyleTag } from './chrome'
 
 export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
   composer: {
@@ -198,6 +199,16 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_file_card_variant: 'default',
     chatcn_agent_card_variant: 'card',
     chatcn_rate_limit_variant: 'inline',
+    agent_tree_rail_style: 'curved',
+    agent_tree_show_icons: true,
+    agent_tree_show_durations: true,
+    agent_tree_density: 'balanced',
+    worked_for_style: 'minimal',
+    worked_for_show_duration: true,
+    worked_for_show_summary: true,
+    worked_for_default_open: false,
+    chatcn_show_attach_button: true,
+    chatcn_show_model_picker: true,
   },
   dashboard: {
     layout: 'bento_grid',
@@ -363,6 +374,7 @@ export function applyUiCustomization(cfg: UiCustomization) {
   set('--surface', c.surface)
   set('--card', c.card)
   set('--border', c.border)
+  set('--border-strong', `color-mix(in srgb, ${c.foreground} 18%, ${c.border})`)
   set('--fg', c.foreground)
   set('--muted', c.muted)
   set('--primary', c.primary)
@@ -437,6 +449,7 @@ export function applyUiCustomization(cfg: UiCustomization) {
   root.dataset.themeTransition = cfg.motion.theme_transition || 'circle-blur'
   root.dataset.themeToggleIcon = cfg.motion.theme_toggle_icon || 'default'
 
+  syncComponentChromeStyleTag(cfg.components?.chat_page?.component_chrome)
   updateDynamicFoxFavicon(c.accent)
 }
 

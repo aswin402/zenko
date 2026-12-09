@@ -4,18 +4,24 @@
  * Specialized Tools, Planning, Agents, and Notices).
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import { FolderSearch, Pencil, RotateCcw, Terminal } from 'lucide-react'
+import { FolderSearch, Hand, ListChecks, Paperclip, Pencil, RotateCcw, Terminal, Zap } from 'lucide-react'
 import type {
   ModelInfo,
+  PermissionMode as ZenkoPermissionMode,
   ProviderDescriptor,
   ReasoningEffort as ZenkoReasoningEffort,
   UiCustomization,
+  ZMode,
   ZModeDescriptor,
 } from '@/lib/types'
 import { ChatCnAgentFlow, ZenkoChatGutterAvatar } from '@/components/chat/ChatStream'
 import { PromptComposer } from '@/components/chat/PromptComposer'
+import { ModelPicker } from '@/components/chat/ModelPicker'
+import { ZModeControl } from '@/components/chat/ZModeControl'
 import { AssistantMessageFooter } from '@/components/chat/ChatElements'
 import { ThinkingDepthInlineSection } from '@/components/chat/ThinkingControl'
+import { PromptInputButton } from '@/components/ui/chatcn/prompt-input'
+import { PermissionMode } from '@/components/ui/chatcn/permission-mode'
 import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { cn } from '@/lib/utils'
@@ -31,6 +37,7 @@ import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionCha
 import type { NormalizedToolStep } from '@/components/chat/ChatElements'
 import {
   ChatCnPreviewStage,
+  PreviewChromeKeyContext,
   renderChatCnRichStudioPreview,
 } from '@/components/views/ChatCnRichPreviews'
 import {
@@ -319,22 +326,203 @@ function ChatCnModeOverviewPreview({ ui, replayTick = 0 }: { ui: UiCustomization
   )
 }
 
-function ChatCnSurfaceChromePreview({ ui }: { ui: UiCustomization }) {
+function ChatCnTreeRailPreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const treeTimeline: ExecutionTimelineEntry[] = [
+    { id: 'tr-th1', kind: 'thinking', text: SAMPLE_THOUGHT, durationMs: 976 },
+    { id: 'tr-tl1', kind: 'tools', tools: SAMPLE_TOOLS_1.slice(0, 2) },
+    {
+      id: 'tr-th2',
+      kind: 'thinking',
+      text: 'Found unpinned JWT verify call; checking RFC 7519 mitigation & patching.',
+      durationMs: 1300,
+    },
+    { id: 'tr-tl2', kind: 'tools', tools: [SAMPLE_TOOLS_1[2]] },
+    {
+      id: 'tr-cp',
+      kind: 'compaction',
+      compactedEventsCount: 14,
+      estimatedTokensBefore: 18200,
+      estimatedTokensAfter: 10000,
+    },
+    { id: 'tr-th3', kind: 'thinking', text: 'Verifying regression suite passes cleanly.', durationMs: 1400 },
+  ]
+  return (
+    <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
+      <ChatCnAgentFlow
+        mode="interleaved"
+        timeline={treeTimeline}
+        aggregatedThinking={SAMPLE_THOUGHT}
+        aggregatedTools={SAMPLE_TOOLS_1}
+        finalText=""
+        isLive={true}
+        isRunning={true}
+        startedAt={Date.now() - 4200}
+        thoughtDurationMs={1400}
+        chatSlot={chatSlot}
+      />
+    </ChatCnPreviewStage>
+  )
+}
+
+function ChatCnWorkedForPreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  return (
+    <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
+      <ChatCnAgentFlow
+        mode="interleaved"
+        timeline={SAMPLE_TIMELINE}
+        aggregatedThinking={SAMPLE_THOUGHT}
+        aggregatedTools={[...SAMPLE_TOOLS_1, ...SAMPLE_TOOLS_2]}
+        finalText={SAMPLE_FINAL_OUTPUT}
+        isLive={false}
+        isRunning={false}
+        thoughtDurationMs={2200}
+        turnDurationMs={14000}
+        chatSlot={chatSlot}
+      />
+    </ChatCnPreviewStage>
+  )
+}
+
+function ChatCnCanvasLayoutPreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
   const layout = (chatSlot.chatcn_message_layout || 'auto') as MessageLayout
   return (
     <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
       <div className="flex flex-col gap-4">
-        <Message from="user" layout={layout}>
-          <MessageContent>Show how borders, corners, and surface backgrounds look together.</MessageContent>
-        </Message>
-        <div className="rounded-chatcn-lg bg-chatcn-card p-4 shadow-chatcn-sm">
-          <div className="chatcn-text-14 font-medium text-chatcn-fg">ChatCN Surface Card</div>
-          <p className="mt-1 chatcn-text-13 text-chatcn-fg-muted">
-            Borders, corner radius, canvas backdrop, and surface fill all bind live to your global
-            60/30/10 theme tokens.
-          </p>
+        <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+          <span>canvas: {chatSlot.background || 'clean'}</span>
+          <span>width: {chatSlot.content_width || 'balanced'}</span>
         </div>
+        <Message from="user" layout={layout}>
+          <MessageContent>Preview the conversation canvas texture and reading column width.</MessageContent>
+        </Message>
+        <Message from="assistant" layout={layout} latest>
+          <MessageContent>
+            Each component inside the chat stream owns its own independent border, corner radius,
+            and background — while sharing your global theme, icons, and typography.
+          </MessageContent>
+        </Message>
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function PromptAttachPreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const chrome = resolveComponentChrome(chatSlot, 'prompt_attach')
+  const visible = chatSlot.chatcn_show_attach_button !== false
+  return (
+    <ChatCnPreviewStage ui={ui}>
+      <div className="flex items-center justify-between gap-4">
+        <span className="chatcn-text-13 text-chatcn-fg-muted">
+          {visible
+            ? 'Context reference trigger inside the prompt toolbar'
+            : 'Attach button hidden in prompt toolbar'}
+        </span>
+        {visible ? (
+          <PromptInputButton aria-label="Insert context reference" className={chrome}>
+            <Paperclip className="size-4" />
+          </PromptInputButton>
+        ) : null}
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function PromptModelPickerPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
+  const { ui } = ctx
+  const chatSlot = ui.components.chat_page
+  const [open, setOpen] = useState(false)
+  const chrome = resolveComponentChrome(chatSlot, 'prompt_model_picker')
+  const visible = chatSlot.chatcn_show_model_picker !== false
+  return (
+    <ChatCnPreviewStage ui={ui}>
+      <div className="flex items-center justify-between gap-4">
+        <span className="chatcn-text-13 text-chatcn-fg-muted">
+          {visible ? 'Independent model selector pill' : 'Model picker hidden in prompt toolbar'}
+        </span>
+        {visible ? (
+          <ModelPicker
+            activeProvider={ctx.providers[0]?.id || 'anthropic'}
+            activeModel={ctx.activeModel || 'claude-sonnet-4-6'}
+            providers={ctx.providers}
+            configuredProviders={ctx.configuredProviders}
+            activeModels={ctx.models}
+            onSelectProviderModel={() => {}}
+            open={open}
+            onOpenChange={setOpen}
+            pickerStyle="chatcn_model_picker"
+            triggerChrome="minimal_bare"
+            pillClass={chrome}
+            showThinkingControl={true}
+            thinkingSelectorStyle={ui.components.composer.thinking_selector_style || 'chatcn_reasoning_effort'}
+          />
+        ) : null}
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function PromptPermissionPreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const [perm, setPerm] = useState<ZenkoPermissionMode>('autonomous')
+  const chrome = resolveComponentChrome(chatSlot, 'prompt_permission')
+  const visible = chatSlot.chatcn_show_permission_mode !== false
+  return (
+    <ChatCnPreviewStage ui={ui}>
+      <div className="flex items-center justify-between gap-4">
+        <span className="chatcn-text-13 text-chatcn-fg-muted">
+          {visible ? 'Independent execution permission trigger' : 'Permission mode hidden in toolbar'}
+        </span>
+        {visible ? (
+          <PermissionMode
+            modes={[
+              { id: 'autonomous', label: 'Autonomous', icon: <Zap className="size-3.5" /> },
+              { id: 'balanced', label: 'Balanced', icon: <Pencil className="size-3.5" /> },
+              { id: 'strict', label: 'Strict', icon: <Hand className="size-3.5" /> },
+              { id: 'plan', label: 'Plan', icon: <ListChecks className="size-3.5" /> },
+            ]}
+            value={perm}
+            onValueChange={(v) => setPerm(v as ZenkoPermissionMode)}
+            side="bottom"
+            className={chrome}
+          />
+        ) : null}
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function PromptZModePreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
+  const { ui } = ctx
+  const chatSlot = ui.components.chat_page
+  const [mode, setMode] = useState<ZMode>('balanced')
+  const [open, setOpen] = useState(false)
+  const chrome = resolveComponentChrome(chatSlot, 'prompt_zmode')
+  const visible = chatSlot.chatcn_show_zmode !== false
+  return (
+    <ChatCnPreviewStage ui={ui}>
+      <div className="flex items-center justify-between gap-4">
+        <span className="chatcn-text-13 text-chatcn-fg-muted">
+          {visible ? 'Independent ZMode profile switcher' : 'ZMode switcher hidden in toolbar'}
+        </span>
+        {visible ? (
+          <ZModeControl
+            zmodes={ctx.zmodes || []}
+            zmode={mode}
+            onSelectZMode={setMode}
+            composerStyle={{
+              ...ui.components.composer,
+              concise_button_style: 'minimal_ghost',
+              concise_button_chrome: 'minimal_bare',
+            }}
+            triggerClassName={chrome}
+            open={open}
+            onOpenChange={setOpen}
+          />
+        ) : null}
       </div>
     </ChatCnPreviewStage>
   )
@@ -555,9 +743,12 @@ function ChatCnSendButtonPreview({ ui }: { ui: UiCustomization }) {
 function ChatCnReasoningEffortPreview({ ui }: { ui: UiCustomization }) {
   const [effort, setEffort] = useState<ZenkoReasoningEffort | null>('medium')
   const selectorStyle = ui.components.composer.thinking_selector_style || 'grid_pills'
+  const chrome = resolveComponentChrome(ui.components.chat_page, 'chatcn_reasoning_effort', {
+    padIfStyled: 'p-2.5',
+  })
   return (
     <ChatCnPreviewStage ui={ui}>
-      <div className="w-full min-w-0">
+      <div className={cn('w-full min-w-0', chrome)}>
         <ThinkingDepthInlineSection
           value={effort}
           onChange={setEffort}
@@ -605,9 +796,12 @@ export function renderChatCnStudioPreview(
   const chatSlot = ui.components.chat_page
 
   const MAP: Record<string, () => ReactNode> = {
-    // ── Modes & Surface Chrome ───────────────────────────────────────────────
+    // ── Agent Work Flow & Canvas ─────────────────────────────────────────────
     chatcn_mode_overview: () => <ChatCnModeOverviewPreview ui={ui} replayTick={replayTick} />,
-    chatcn_surface_chrome: () => <ChatCnSurfaceChromePreview ui={ui} />,
+    chatcn_tree_rail: () => <ChatCnTreeRailPreview ui={ui} />,
+    chatcn_worked_for: () => <ChatCnWorkedForPreview ui={ui} />,
+    chatcn_canvas_layout: () => <ChatCnCanvasLayoutPreview ui={ui} />,
+    chatcn_surface_chrome: () => <ChatCnCanvasLayoutPreview ui={ui} />,
 
     // ── Messages & Conversation ──────────────────────────────────────────────
     chatcn_message: () => <ChatCnMessagePreview ui={ui} />,
@@ -753,6 +947,10 @@ export function renderChatCnStudioPreview(
 
     // ── Composer & Controls ──────────────────────────────────────────────────
     chatcn_prompt_input: () => <ChatCnPromptInputPreview ctx={ctx} />,
+    prompt_attach_btn: () => <PromptAttachPreview ui={ui} />,
+    prompt_model_picker: () => <PromptModelPickerPreview ctx={ctx} />,
+    prompt_permission_mode: () => <PromptPermissionPreview ui={ui} />,
+    prompt_zmode: () => <PromptZModePreview ctx={ctx} />,
     chatcn_send_button: () => <ChatCnSendButtonPreview ui={ui} />,
     chatcn_reasoning_effort: () => <ChatCnReasoningEffortPreview ui={ui} />,
     chatcn_context_meter: () => {
@@ -902,7 +1100,37 @@ export function renderChatCnStudioPreview(
     ),
   }
 
+  const EXPLICIT_MAIN_CHROME_KEYS = new Set([
+    'chatcn_mode_overview',
+    'chatcn_tree_rail',
+    'chatcn_worked_for',
+    'chatcn_canvas_layout',
+    'chatcn_surface_chrome',
+    'chatcn_message',
+    'chatcn_avatars',
+    'chatcn_scroll_to_bottom',
+    'chatcn_prompt_input',
+    'prompt_attach_btn',
+    'prompt_model_picker',
+    'prompt_permission_mode',
+    'prompt_zmode',
+    'chatcn_send_button',
+    'chatcn_reasoning_effort',
+    'chatcn_context_meter',
+    'chatcn_inline_chip',
+    'chatcn_thinking_indicator',
+    'chatcn_reasoning',
+    'chatcn_run_status',
+  ])
+
   const fn = MAP[previewKey]
-  if (fn) return fn()
+  if (fn) {
+    if (EXPLICIT_MAIN_CHROME_KEYS.has(previewKey)) return fn()
+    return (
+      <PreviewChromeKeyContext.Provider value={previewKey}>
+        {fn()}
+      </PreviewChromeKeyContext.Provider>
+    )
+  }
   return renderChatCnRichStudioPreview(previewKey, ui, replayTick)
 }

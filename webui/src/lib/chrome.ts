@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react'
 import type {
   AgentFlowPillar,
   ArtifactDisplayStyle,
@@ -8,58 +9,101 @@ import type {
 } from './types'
 import { cn } from './utils'
 
-const BORDER_CLASS_MAP: Record<string, string> = {
-  inherit: '',
-  hairline: '!border !border-solid !border-[var(--border)]',
-  crisp: '!border !border-solid !border-[var(--border-strong)]',
-  accent_edge: '!border !border-solid !border-[color-mix(in_srgb,var(--accent)_48%,var(--border))]',
-  accent_left: '!border-y-0 !border-r-0 !border-l-2 !border-solid !border-l-[var(--accent)] !rounded-l-none',
-  accent_focus:
-    '!border !border-solid !border-[var(--border)] !border-t-[color-mix(in_srgb,var(--accent)_58%,var(--border))]',
-  top_rule: '!border-x-0 !border-b-0 !border-t !border-solid !border-t-[var(--border)] !rounded-none',
-  dashed: '!border !border-dashed !border-[var(--border-strong)]',
-  none: '!border-0 !shadow-none',
+const CHROME_STYLE_EL_ID = 'zenko-component-chrome-rules'
+
+const BORDER_PRESET_SPECS: Readonly<
+  Record<string, { width: string; style: string; color: string; sides?: 'left' | 'top' | 'all' }>
+> = {
+  none: { width: '0px', style: 'none', color: 'transparent', sides: 'all' },
+  hairline: { width: '1px', style: 'solid', color: 'var(--border)', sides: 'all' },
+  crisp: { width: '1.5px', style: 'solid', color: 'var(--border-strong)', sides: 'all' },
+  bold: { width: '2px', style: 'solid', color: 'var(--border-strong)', sides: 'all' },
+  accent_edge: {
+    width: '1px',
+    style: 'solid',
+    color: 'color-mix(in srgb, var(--accent) 52%, var(--border))',
+    sides: 'all',
+  },
+  accent_left: { width: '2px', style: 'solid', color: 'var(--accent)', sides: 'left' },
+  accent_focus: {
+    width: '1px',
+    style: 'solid',
+    color: 'color-mix(in srgb, var(--accent) 58%, var(--border))',
+    sides: 'all',
+  },
+  top_rule: { width: '1px', style: 'solid', color: 'var(--border)', sides: 'top' },
+  dashed: { width: '1px', style: 'dashed', color: 'var(--border-strong)', sides: 'all' },
+  dotted: { width: '1px', style: 'dotted', color: 'var(--border-strong)', sides: 'all' },
 }
 
-const BG_CLASS_MAP: Record<string, string> = {
-  inherit: '',
-  transparent: '!bg-transparent',
-  canvas: '!bg-[var(--bg)]',
-  canvas_match: '!bg-[var(--bg)]',
-  surface: '!bg-[var(--surface)]',
-  surface_tint: '!bg-[color-mix(in_srgb,var(--surface)_72%,transparent)]',
-  card: '!bg-[var(--card)]',
-  card_solid: '!bg-[var(--card)]',
-  glass: '!bg-[color-mix(in_srgb,var(--card)_72%,transparent)] backdrop-blur-md',
-  accent_tint: '!bg-[color-mix(in_srgb,var(--accent)_11%,var(--card))]',
-  accent_wash: '!bg-[color-mix(in_srgb,var(--accent)_11%,var(--card))]',
-  tinted: '!bg-[color-mix(in_srgb,var(--accent)_11%,var(--card))]',
-  accent_solid: '!bg-[var(--accent)] !text-[var(--primary-fg)]',
+const BG_PRESET_COLORS: Readonly<Record<string, { color: string; glass?: boolean; fg?: string }>> = {
+  transparent: { color: 'transparent' },
+  canvas: { color: 'var(--bg)' },
+  canvas_match: { color: 'var(--bg)' },
+  surface: { color: 'var(--surface)' },
+  surface_tint: { color: 'color-mix(in srgb, var(--surface) 72%, transparent)' },
+  card: { color: 'var(--card)' },
+  card_solid: { color: 'var(--card)' },
+  glass: { color: 'color-mix(in srgb, var(--card) 72%, transparent)', glass: true },
+  accent_tint: { color: 'color-mix(in srgb, var(--accent) 12%, var(--card))' },
+  accent_wash: { color: 'color-mix(in srgb, var(--accent) 12%, var(--card))' },
+  tinted: { color: 'color-mix(in srgb, var(--accent) 12%, var(--card))' },
+  accent_solid: { color: 'var(--accent)', fg: 'var(--primary-fg)' },
 }
 
-const RADIUS_CLASS_MAP: Record<string, string> = {
-  inherit: '',
-  none: '!rounded-none',
-  sharp: '!rounded-[4px]',
-  subtle: '!rounded-[8px]',
-  rounded: '!rounded-[12px]',
-  soft: '!rounded-[16px]',
-  pill: '!rounded-full',
+const RADIUS_PRESET_PX: Readonly<Record<string, number>> = {
+  none: 0,
+  sharp: 4,
+  subtle: 8,
+  rounded: 12,
+  soft: 16,
+  pill: 9999,
 }
 
-export function resolveBorderClass(border?: string | null): string {
-  if (!border) return ''
-  return BORDER_CLASS_MAP[border] || ''
+export function sanitizeChromeKey(key: string): string {
+  let out = ''
+  for (let i = 0; i < key.length; i++) {
+    const ch = key[i]
+    const ok =
+      (ch >= 'a' && ch <= 'z') ||
+      (ch >= 'A' && ch <= 'Z') ||
+      (ch >= '0' && ch <= '9') ||
+      ch === '_' ||
+      ch === '-'
+    out += ok ? ch : '_'
+  }
+  return out || 'component'
 }
 
-export function resolveRadiusClass(radius?: string | null): string {
-  if (!radius) return ''
-  return RADIUS_CLASS_MAP[radius] || ''
-}
-
-export function resolveBgClass(bg?: string | null): string {
-  if (!bg) return ''
-  return BG_CLASS_MAP[bg] || ''
+export function sanitizeChromeColor(raw?: string | null): string | null {
+  if (!raw) return null
+  const trimmed = String(raw).trim()
+  if (!trimmed || trimmed === 'inherit' || trimmed === 'default' || trimmed.length > 96) {
+    return null
+  }
+  const lower = trimmed.toLowerCase()
+  if (lower.includes('url(') || lower.includes('expression(') || lower.includes(';') || lower.includes('{') || lower.includes('}')) {
+    return null
+  }
+  for (let i = 0; i < trimmed.length; i++) {
+    const c = trimmed.charCodeAt(i)
+    const ok =
+      (c >= 48 && c <= 57) ||
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      c === 35 || // #
+      c === 40 || // (
+      c === 41 || // )
+      c === 37 || // %
+      c === 44 || // ,
+      c === 46 || // .
+      c === 32 || // space
+      c === 45 || // -
+      c === 95 || // _
+      c === 47 // /
+    if (!ok) return null
+  }
+  return trimmed
 }
 
 export function getComponentChrome(
@@ -71,6 +115,11 @@ export function getComponentChrome(
     border: entry?.border || 'inherit',
     radius: entry?.radius || 'inherit',
     bg: entry?.bg || 'inherit',
+    border_width_px: typeof entry?.border_width_px === 'number' ? entry.border_width_px : undefined,
+    border_color: entry?.border_color || undefined,
+    radius_px: typeof entry?.radius_px === 'number' ? entry.radius_px : undefined,
+    bg_color: entry?.bg_color || undefined,
+    bg_opacity: typeof entry?.bg_opacity === 'number' ? entry.bg_opacity : undefined,
   }
 }
 
@@ -79,8 +128,214 @@ export function hasCustomChrome(chrome: SurfaceChromeOverride | undefined): bool
   return (
     Boolean(chrome.border && chrome.border !== 'inherit') ||
     Boolean(chrome.radius && chrome.radius !== 'inherit') ||
-    Boolean(chrome.bg && chrome.bg !== 'inherit')
+    Boolean(chrome.bg && chrome.bg !== 'inherit') ||
+    chrome.border_width_px !== undefined ||
+    Boolean(sanitizeChromeColor(chrome.border_color)) ||
+    chrome.radius_px !== undefined ||
+    Boolean(sanitizeChromeColor(chrome.bg_color)) ||
+    chrome.bg_opacity !== undefined
   )
+}
+
+function buildChromeDeclarations(chrome: SurfaceChromeOverride): string[] {
+  const decls: string[] = []
+
+  // 1. Border (supports preset, exact px width, style, and custom color)
+  const borderPreset = chrome.border && chrome.border !== 'inherit' ? chrome.border : undefined
+  const spec = borderPreset ? BORDER_PRESET_SPECS[borderPreset] : undefined
+  const customBorderColor = sanitizeChromeColor(chrome.border_color)
+  const hasWidth = typeof chrome.border_width_px === 'number' && Number.isFinite(chrome.border_width_px)
+
+  if (borderPreset === 'none' || (hasWidth && (chrome.border_width_px as number) <= 0)) {
+    decls.push('border: 0px none transparent !important')
+    decls.push('box-shadow: none !important')
+  } else if (spec || hasWidth || customBorderColor) {
+    const w = hasWidth
+      ? `${Math.max(0, Math.min(6, chrome.border_width_px as number))}px`
+      : spec?.width || '1px'
+    const st = spec?.style && spec.style !== 'none' ? spec.style : 'solid'
+    const col = customBorderColor || spec?.color || 'var(--border)'
+    if (spec?.sides === 'left') {
+      decls.push('border-top: 0px none transparent !important')
+      decls.push('border-right: 0px none transparent !important')
+      decls.push('border-bottom: 0px none transparent !important')
+      decls.push(`border-left: ${w} ${st} ${col} !important`)
+    } else if (spec?.sides === 'top') {
+      decls.push('border-left: 0px none transparent !important')
+      decls.push('border-right: 0px none transparent !important')
+      decls.push('border-bottom: 0px none transparent !important')
+      decls.push(`border-top: ${w} ${st} ${col} !important`)
+    } else {
+      decls.push(`border: ${w} ${st} ${col} !important`)
+    }
+    decls.push('box-shadow: none !important')
+  }
+
+  // 2. Corner Radius (exact slider px takes priority over named preset)
+  const hasRadiusPx = typeof chrome.radius_px === 'number' && Number.isFinite(chrome.radius_px)
+  const radiusPreset = chrome.radius && chrome.radius !== 'inherit' ? RADIUS_PRESET_PX[chrome.radius] : undefined
+  if (hasRadiusPx) {
+    const px = chrome.radius_px as number
+    decls.push(`border-radius: ${px >= 999 ? '9999px' : `${Math.max(0, Math.min(48, Math.round(px)))}px`} !important`)
+  } else if (radiusPreset !== undefined) {
+    decls.push(`border-radius: ${radiusPreset}px !important`)
+  }
+
+  // 3. Background (preset, transparent, custom color, and opacity slider 0..100%)
+  const bgPresetKey = chrome.bg && chrome.bg !== 'inherit' ? chrome.bg : undefined
+  const bgPreset = bgPresetKey ? BG_PRESET_COLORS[bgPresetKey] : undefined
+  const customBgColor = sanitizeChromeColor(chrome.bg_color)
+  const hasOpacity = typeof chrome.bg_opacity === 'number' && Number.isFinite(chrome.bg_opacity)
+
+  if (bgPresetKey === 'transparent' || customBgColor === 'transparent' || (hasOpacity && (chrome.bg_opacity as number) <= 0)) {
+    decls.push('background-color: transparent !important')
+    decls.push('background-image: none !important')
+  } else if (bgPreset || customBgColor || hasOpacity) {
+    const baseColor = customBgColor || bgPreset?.color || 'var(--surface)'
+    const op = hasOpacity ? Math.max(0, Math.min(100, Math.round(chrome.bg_opacity as number))) : 100
+    const resolvedBg =
+      op < 100 ? `color-mix(in srgb, ${baseColor} ${op}%, transparent)` : baseColor
+    decls.push(`background-color: ${resolvedBg} !important`)
+    if (bgPreset?.glass) {
+      decls.push('backdrop-filter: blur(12px) !important')
+    }
+    if (bgPreset?.fg && !customBgColor) {
+      decls.push(`color: ${bgPreset.fg} !important`)
+    }
+  }
+
+  return decls
+}
+
+export function buildComponentChromeCss(
+  map: Record<string, SurfaceChromeOverride> | undefined,
+): string {
+  if (!map) return ''
+  const rules: string[] = []
+  for (const [rawKey, entry] of Object.entries(map)) {
+    if (!entry || !hasCustomChrome(entry)) continue
+    const decls = buildChromeDeclarations(entry)
+    if (decls.length === 0) continue
+    const cls = `zchrome-${sanitizeChromeKey(rawKey)}`
+    rules.push(`.${cls} { ${decls.join('; ')}; }`)
+  }
+  return rules.join('\n')
+}
+
+export function syncComponentChromeStyleTag(
+  map: Record<string, SurfaceChromeOverride> | undefined,
+): void {
+  if (typeof document === 'undefined') return
+  const css = buildComponentChromeCss(map)
+  let el = document.getElementById(CHROME_STYLE_EL_ID) as HTMLStyleElement | null
+  if (!css) {
+    if (el) el.textContent = ''
+    return
+  }
+  if (!el) {
+    el = document.createElement('style')
+    el.id = CHROME_STYLE_EL_ID
+    document.head.appendChild(el)
+  }
+  if (el.textContent !== css) {
+    el.textContent = css
+  }
+}
+
+export function resolveComponentChromeStyle(
+  chatSlot: ComponentSlots['chat_page'] | undefined,
+  key: string,
+): CSSProperties | undefined {
+  const chrome = getComponentChrome(chatSlot, key)
+  if (!hasCustomChrome(chrome)) return undefined
+  const style: CSSProperties = {}
+  const borderPreset = chrome.border && chrome.border !== 'inherit' ? chrome.border : undefined
+  const spec = borderPreset ? BORDER_PRESET_SPECS[borderPreset] : undefined
+  const customBorderColor = sanitizeChromeColor(chrome.border_color)
+  const hasWidth = typeof chrome.border_width_px === 'number' && Number.isFinite(chrome.border_width_px)
+  if (borderPreset === 'none' || (hasWidth && (chrome.border_width_px as number) <= 0)) {
+    style.border = '0px none transparent'
+    style.boxShadow = 'none'
+  } else if (spec || hasWidth || customBorderColor) {
+    const w = hasWidth
+      ? `${Math.max(0, Math.min(6, chrome.border_width_px as number))}px`
+      : spec?.width || '1px'
+    const st = spec?.style && spec.style !== 'none' ? spec.style : 'solid'
+    const col = customBorderColor || spec?.color || 'var(--border)'
+    style.border = `${w} ${st} ${col}`
+    style.boxShadow = 'none'
+  }
+  const hasRadiusPx = typeof chrome.radius_px === 'number' && Number.isFinite(chrome.radius_px)
+  const radiusPreset = chrome.radius && chrome.radius !== 'inherit' ? RADIUS_PRESET_PX[chrome.radius] : undefined
+  if (hasRadiusPx) {
+    const px = chrome.radius_px as number
+    style.borderRadius = px >= 999 ? '9999px' : `${Math.max(0, Math.min(48, Math.round(px)))}px`
+  } else if (radiusPreset !== undefined) {
+    style.borderRadius = `${radiusPreset}px`
+  }
+  const bgPresetKey = chrome.bg && chrome.bg !== 'inherit' ? chrome.bg : undefined
+  const bgPreset = bgPresetKey ? BG_PRESET_COLORS[bgPresetKey] : undefined
+  const customBgColor = sanitizeChromeColor(chrome.bg_color)
+  const hasOpacity = typeof chrome.bg_opacity === 'number' && Number.isFinite(chrome.bg_opacity)
+  if (bgPresetKey === 'transparent' || customBgColor === 'transparent' || (hasOpacity && (chrome.bg_opacity as number) <= 0)) {
+    style.backgroundColor = 'transparent'
+  } else if (bgPreset || customBgColor || hasOpacity) {
+    const baseColor = customBgColor || bgPreset?.color || 'var(--surface)'
+    const op = hasOpacity ? Math.max(0, Math.min(100, Math.round(chrome.bg_opacity as number))) : 100
+    style.backgroundColor =
+      op < 100 ? `color-mix(in srgb, ${baseColor} ${op}%, transparent)` : baseColor
+  }
+  return style
+}
+
+export function resolveBorderClass(border?: string | null): string {
+  if (!border || border === 'inherit') return ''
+  const MAP: Record<string, string> = {
+    hairline: '!border !border-solid !border-[var(--border)]',
+    crisp: '!border-[1.5px] !border-solid !border-[var(--border-strong)]',
+    bold: '!border-2 !border-solid !border-[var(--border-strong)]',
+    accent_edge: '!border !border-solid !border-[color-mix(in_srgb,var(--accent)_48%,var(--border))]',
+    accent_left: '!border-y-0 !border-r-0 !border-l-2 !border-solid !border-l-[var(--accent)] !rounded-l-none',
+    accent_focus:
+      '!border !border-solid !border-[var(--border)] !border-t-[color-mix(in_srgb,var(--accent)_58%,var(--border))]',
+    top_rule: '!border-x-0 !border-b-0 !border-t !border-solid !border-t-[var(--border)] !rounded-none',
+    dashed: '!border !border-dashed !border-[var(--border-strong)]',
+    dotted: '!border !border-dotted !border-[var(--border-strong)]',
+    none: '!border-0 !shadow-none',
+  }
+  return MAP[border] || ''
+}
+
+export function resolveRadiusClass(radius?: string | null): string {
+  if (!radius || radius === 'inherit') return ''
+  const MAP: Record<string, string> = {
+    none: '!rounded-none',
+    sharp: '!rounded-[4px]',
+    subtle: '!rounded-[8px]',
+    rounded: '!rounded-[12px]',
+    soft: '!rounded-[16px]',
+    pill: '!rounded-full',
+  }
+  return MAP[radius] || ''
+}
+
+export function resolveBgClass(bg?: string | null): string {
+  if (!bg || bg === 'inherit') return ''
+  const MAP: Record<string, string> = {
+    transparent: '!bg-transparent',
+    canvas: '!bg-[var(--bg)]',
+    canvas_match: '!bg-[var(--bg)]',
+    surface: '!bg-[var(--surface)]',
+    surface_tint: '!bg-[color-mix(in_srgb,var(--surface)_72%,transparent)]',
+    card: '!bg-[var(--card)]',
+    card_solid: '!bg-[var(--card)]',
+    glass: '!bg-[color-mix(in_srgb,var(--card)_72%,transparent)] backdrop-blur-md',
+    accent_tint: '!bg-[color-mix(in_srgb,var(--accent)_11%,var(--card))]',
+    accent_wash: '!bg-[color-mix(in_srgb,var(--accent)_11%,var(--card))]',
+    tinted: '!bg-[color-mix(in_srgb,var(--accent)_11%,var(--card))]',
+    accent_solid: '!bg-[var(--accent)] !text-[var(--primary-fg)]',
+  }
+  return MAP[bg] || ''
 }
 
 export function resolveComponentChrome(
@@ -89,13 +344,24 @@ export function resolveComponentChrome(
   options?: { padIfStyled?: string; radiusClass?: string },
 ): string {
   const chrome = getComponentChrome(chatSlot, key)
+  if (!hasCustomChrome(chrome)) return ''
+  const scopedCls = `zchrome-${sanitizeChromeKey(key)}`
   const borderCls = resolveBorderClass(chrome.border)
-  const radiusCls = resolveRadiusClass(chrome.radius)
-  const bgCls = resolveBgClass(chrome.bg)
-  if (!borderCls && !radiusCls && !bgCls) return ''
+  const radiusCls = chrome.radius_px !== undefined ? '' : resolveRadiusClass(chrome.radius)
+  const bgCls =
+    chrome.bg_color || chrome.bg_opacity !== undefined ? '' : resolveBgClass(chrome.bg)
+  const hasVisualBox =
+    Boolean(borderCls && chrome.border !== 'none') ||
+    (chrome.border_width_px !== undefined && chrome.border_width_px > 0) ||
+    Boolean(sanitizeChromeColor(chrome.border_color)) ||
+    Boolean(bgCls && chrome.bg !== 'transparent') ||
+    Boolean(sanitizeChromeColor(chrome.bg_color)) ||
+    (chrome.bg_opacity !== undefined && chrome.bg_opacity > 0)
+
   return cn(
+    scopedCls,
     radiusCls || options?.radiusClass,
-    borderCls || bgCls ? options?.padIfStyled : undefined,
+    hasVisualBox ? options?.padIfStyled : undefined,
     borderCls,
     bgCls,
   )

@@ -84,7 +84,6 @@ import { AgentNotifications } from '@/components/ui/chatcn/agent-notification'
 import { Plan } from '@/components/ui/chatcn/plan'
 import { TodoList } from '@/components/ui/chatcn/todo-list'
 import {
-  buildChatCnChromeAttrs,
   extractSourcesFromTurn,
   unwrapNormalizedTool,
 } from '@/components/chat/ChatCnToolRenderer'
@@ -637,7 +636,6 @@ export function ChatStream({
   const [editingEventId, setEditingEventId] = useState<string | null>(null)
   const blocks = useMemo(() => groupEvents(events), [events])
   const chatSlot = ui.components.chat_page
-  const chromeAttrs = buildChatCnChromeAttrs(chatSlot)
   const chatBgKey = chatSlot.background || 'clean'
   const columnWidthClass = CHAT_WIDTH_CLASS[chatSlot.content_width] || CHAT_WIDTH_CLASS.balanced
 
@@ -804,7 +802,6 @@ export function ChatStream({
   if (isEmpty) {
     return (
       <div
-        {...chromeAttrs}
         data-chat-bg={chatBgKey}
         className="zenko-chat-bg flex min-h-0 flex-1 flex-col overflow-y-auto chatcn-scroll"
       >
@@ -1335,7 +1332,6 @@ export function ChatStream({
 
   return (
     <Conversation
-      {...chromeAttrs}
       data-chat-bg={chatBgKey}
       className="zenko-chat-bg min-h-0 flex-1"
     >

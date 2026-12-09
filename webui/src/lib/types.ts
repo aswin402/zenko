@@ -564,6 +564,11 @@ export interface SurfaceChromeOverride {
   border?: string
   radius?: string
   bg?: string
+  border_width_px?: number
+  border_color?: string
+  radius_px?: number
+  bg_color?: string
+  bg_opacity?: number
 }
 
 export type AgentFlowPillar = 'chain' | 'parallel_cards' | 'unified_thinking'
@@ -1075,6 +1080,16 @@ export interface ComponentSlots {
     chatcn_file_card_variant?: 'default' | 'compact'
     chatcn_agent_card_variant?: 'card' | 'row'
     chatcn_rate_limit_variant?: 'inline' | 'docked'
+    agent_tree_rail_style?: 'curved' | 'straight' | 'dotted' | 'step_nodes' | 'minimal'
+    agent_tree_show_icons?: boolean
+    agent_tree_show_durations?: boolean
+    agent_tree_density?: 'compact' | 'balanced' | 'spacious'
+    worked_for_style?: 'minimal' | 'pill' | 'bar' | 'card'
+    worked_for_show_duration?: boolean
+    worked_for_show_summary?: boolean
+    worked_for_default_open?: boolean
+    chatcn_show_attach_button?: boolean
+    chatcn_show_model_picker?: boolean
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'
@@ -1159,7 +1174,7 @@ export interface StudioControl {
   path: string
   label: string
   description: string
-  kind: 'cards' | 'toggle' | 'range' | 'icon_overrides' | 'color'
+  kind: 'cards' | 'toggle' | 'range' | 'icon_overrides' | 'color' | 'surface_chrome'
   options: StudioOption[]
   min?: number | null
   max?: number | null

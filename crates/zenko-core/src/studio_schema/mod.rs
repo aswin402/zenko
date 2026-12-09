@@ -20,6 +20,7 @@ pub enum ControlKind {
     Range,
     IconOverrides,
     Color,
+    SurfaceChrome,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -146,6 +147,27 @@ pub(crate) const OPT_CHATCN_MODE: &[StudioOption] = &[
     StudioOption { value: "interleaved", label: "Interleaved Trace", hint: "Single-turn curved tree-rail thoughts, unwrapped tools & context compaction; auto-folds prior phases and collapses into 'Worked for' once done" },
     StudioOption { value: "calm_status", label: "Calm Live Status", hint: "Single animated Writing / Searching / Working status while running; collapses full trace & compaction into 'Worked for' once done" },
     StudioOption { value: "vertical_stream", label: "Vertical Stream", hint: "Thinking animation -> live thinking stream -> curved-rail tools & compaction -> output; collapses into 'Worked for' once complete" },
+];
+
+pub(crate) const OPT_AGENT_TREE_RAIL_STYLE: &[StudioOption] = &[
+    StudioOption { value: "curved", label: "Curved Elbow", hint: "Smooth curved branch elbows connecting each thought, tool, and compaction step (Default)" },
+    StudioOption { value: "straight", label: "Straight Rail", hint: "Clean crisp vertical guide line with perpendicular ticks" },
+    StudioOption { value: "dotted", label: "Dotted Guide", hint: "Subtle dashed vertical guide rail along execution steps" },
+    StudioOption { value: "step_nodes", label: "Step Nodes", hint: "Vertical rail anchored with small circular node markers per step" },
+    StudioOption { value: "minimal", label: "Borderless Indent", hint: "Clean indented rows without connector lines" },
+];
+
+pub(crate) const OPT_AGENT_TREE_DENSITY: &[StudioOption] = &[
+    StudioOption { value: "compact", label: "Compact", hint: "Tighter row spacing for long multi-step traces" },
+    StudioOption { value: "balanced", label: "Balanced", hint: "Comfortable default rhythm between thought and tool steps" },
+    StudioOption { value: "spacious", label: "Spacious", hint: "Airy vertical breathing room per execution row" },
+];
+
+pub(crate) const OPT_WORKED_FOR_STYLE: &[StudioOption] = &[
+    StudioOption { value: "minimal", label: "Minimal Line", hint: "Quiet chevron + 'Worked for 14s · summary' inline row (Default)" },
+    StudioOption { value: "pill", label: "Compact Pill", hint: "Rounded capsule summary badge that expands the work tree below" },
+    StudioOption { value: "bar", label: "Hairline Bar", hint: "Full-width subtle summary strip with right-aligned chevron" },
+    StudioOption { value: "card", label: "Collapsible Card", hint: "Structured card container framing both the summary header and expanded tree" },
 ];
 
 pub(crate) const OPT_CHATCN_THINKING_VARIANT: &[StudioOption] = &[

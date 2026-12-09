@@ -12,6 +12,7 @@ import type {
   UiCustomization,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { resolveComponentChrome } from '@/lib/chrome'
 import { ZenkoFoxLogo } from '@/components/beui/ZenkoFoxLogo'
 import { ZenkoIcon } from '@/components/beui/ZenkoIcon'
 import { SidebarNav, type SidebarSection } from '@/components/motion-brew/sidebar-nav'
@@ -351,6 +352,8 @@ function CollapsedSidebarRail({
       : COLLAPSED_STYLE_OVERRIDE[collapsedStyle]
   const borderOverride = SIDEBAR_BORDER_OVERRIDE[slot.sidebar_border_style || 'inherit']
   const bgOverride = SIDEBAR_BG_OVERRIDE[slot.sidebar_bg_style || 'inherit']
+  const sidebarChrome = resolveComponentChrome(ui.components.chat_page, 'sidebar_frame')
+  const newChatChrome = resolveComponentChrome(ui.components.chat_page, 'new_session_btn')
 
   if (collapsedStyle === 'minimal_toggle') {
     return (
@@ -366,6 +369,7 @@ function CollapsedSidebarRail({
               'group flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 shadow-[0_8px_24px_rgba(0,0,0,0.28)] transition-colors hover:bg-[var(--card)]',
               borderOverride,
               bgOverride,
+              sidebarChrome,
             )}
           >
             <span className="group-hover:hidden">
@@ -383,7 +387,10 @@ function CollapsedSidebarRail({
             transition={SPRING_PRESS}
             onClick={onNewChat}
             aria-label="New Chat"
-            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 text-[var(--accent)] shadow-[0_8px_24px_rgba(0,0,0,0.28)] transition-colors hover:border-[var(--accent)]/55 hover:bg-[var(--card)]"
+            className={cn(
+              'flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 text-[var(--accent)] shadow-[0_8px_24px_rgba(0,0,0,0.28)] transition-colors hover:border-[var(--accent)]/55 hover:bg-[var(--card)]',
+              newChatChrome,
+            )}
           >
             <ZenkoIcon slot="edit" icons={ui.icons} size={15} />
           </motion.button>
@@ -405,6 +412,7 @@ function CollapsedSidebarRail({
         railFrame,
         borderOverride,
         bgOverride,
+        sidebarChrome,
       )}
     >
       <ZenkoTooltip label="Expand sidebar" side="right">
@@ -538,8 +546,12 @@ export const Sidebar = memo(function Sidebar({
     FRAME_CLASS[slot.frame_style] || FRAME_CLASS.flush_border,
     SIDEBAR_BORDER_OVERRIDE[slot.sidebar_border_style || 'inherit'],
     SIDEBAR_BG_OVERRIDE[slot.sidebar_bg_style || 'inherit'],
+    resolveComponentChrome(ui.components.chat_page, 'sidebar_frame'),
   )
-  const newChatClass = NEW_CHAT_CLASS[slot.new_session_style] || NEW_CHAT_CLASS.vermilion_soft
+  const newChatClass = cn(
+    NEW_CHAT_CLASS[slot.new_session_style] || NEW_CHAT_CLASS.vermilion_soft,
+    resolveComponentChrome(ui.components.chat_page, 'new_session_btn'),
+  )
 
   const [focusSearchNonce, setFocusSearchNonce] = useState(0)
   const [expandProjectRequest, setExpandProjectRequest] = useState<{

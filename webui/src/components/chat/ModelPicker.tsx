@@ -106,10 +106,12 @@ export function ModelPicker({
   thinkingSelectorStyle = 'grid_pills',
   inlinePreview = false,
 }: ModelPickerProps) {
-  const effectiveTriggerClass =
+  const effectiveTriggerClass = cn(
     triggerChrome === 'bordered_filled'
-      ? pillClass
-      : MODEL_TRIGGER_CHROME_CLASS[triggerChrome] || pillClass
+      ? undefined
+      : MODEL_TRIGGER_CHROME_CLASS[triggerChrome],
+    pillClass,
+  )
   const containerRef = useRef<HTMLDivElement>(null)
   const [step, setStep] = useState<'providers' | 'models'>('providers')
   const [browsingProvider, setBrowsingProvider] = useState<string>(activeProvider)
