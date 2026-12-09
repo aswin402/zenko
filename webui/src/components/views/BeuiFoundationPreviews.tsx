@@ -27,6 +27,7 @@ import {
   TransitionsMatrixLoader,
   type MatrixVariant,
 } from '@/components/transitions/TransitionsPack'
+import { resolveThinkingLoaderColors } from '@/components/chat/ThinkingActivityKit'
 import {
   Popover as BeuiPopover,
   PopoverContent as BeuiPopoverContent,
@@ -202,6 +203,7 @@ function LoaderPreview({ ui }: { ui: UiCustomization }) {
   const variant = ui.components.chat_page.loader_variant || 'transitions_matrix_scan'
   const matrixVariant = TRANSITIONS_MATRIX_LOADERS[variant]
   const rounded = ui.components.chat_page.chatcn_matrix_rounded !== false
+  const dotColors = resolveThinkingLoaderColors(ui.components.chat_page)
   const chrome = resolveComponentChrome(ui.components.chat_page, 'loader', {
     padIfStyled: 'px-4 py-3',
   })
@@ -215,14 +217,16 @@ function LoaderPreview({ ui }: { ui: UiCustomization }) {
         {matrixVariant ? (
           <span
             style={{
-              ['--matrix-base' as string]: 'color-mix(in srgb, var(--muted) 32%, transparent)',
-              ['--matrix-active' as string]: 'var(--accent)',
+              ['--matrix-base' as string]: dotColors.base,
+              ['--matrix-active' as string]: dotColors.active,
             }}
           >
             <TransitionsMatrixLoader variant={matrixVariant} rounded={rounded} />
           </span>
         ) : (
-          <BeuiLoader variant={variant as BeuiLoaderVariant} size={22} />
+          <span style={{ color: dotColors.active }}>
+            <BeuiLoader variant={variant as BeuiLoaderVariant} size={22} />
+          </span>
         )}
         <div className="flex flex-col">
           <span className="text-sm font-medium text-[var(--fg)]">Zenko is thinking</span>

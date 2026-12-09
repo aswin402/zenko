@@ -49,6 +49,7 @@ import {
 } from '@/components/ui/chatcn/permission-mode'
 import { ContextMeter } from '@/components/ui/chatcn/context-meter'
 import { ContextMeter as BeuiContextMeter } from '@/components/beui-kit/components/agents/context-meter'
+import { AiElementsContext } from '@/components/ai-elements'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { QueuedMessages } from '@/components/ui/chatcn/queued-messages'
 import type { UiStacksConnectorItem } from '@/components/uistacks'
@@ -551,6 +552,15 @@ export const PromptComposer = memo(function PromptComposer({
                       }
                       limit={contextLimit}
                       className={contextMeterChrome}
+                    />
+                  ) : contextMeterVariant === 'ai_elements_context' ? (
+                    <AiElementsContext
+                      usedTokens={activeContextTokens}
+                      maxTokens={contextLimit}
+                      model={activeModel}
+                      segments={contextSegments}
+                      className={contextMeterChrome}
+                      panelClassName={contextMeterChrome}
                     />
                   ) : (
                     <ContextMeter

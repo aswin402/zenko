@@ -23,6 +23,7 @@ import {
   Loader as BeuiLoader,
   type LoaderVariant as BeuiLoaderVariant,
 } from '@/components/beui-kit/components/motion/loader'
+import { AiElementsShimmer } from '@/components/ai-elements'
 
 /**
  * Separated, modular Thinking Animation, Loading Bar/Dot Loader, and Live State Animation kit.
@@ -55,6 +56,49 @@ const BEUI_LOADER_STYLE_MAP: Readonly<Record<string, BeuiLoaderVariant>> = {
   beui_dots: 'dots',
   beui_helix: 'helix',
   beui_spinner: 'spinner',
+}
+
+const LOADER_DOT_PALETTES: Readonly<Record<string, { active: string; base: string }>> = {
+  theme_accent: {
+    active: 'var(--accent)',
+    base: 'color-mix(in srgb, var(--muted) 32%, transparent)',
+  },
+  foreground: {
+    active: 'var(--fg)',
+    base: 'color-mix(in srgb, var(--fg) 22%, transparent)',
+  },
+  muted: {
+    active: 'var(--muted)',
+    base: 'color-mix(in srgb, var(--muted) 22%, transparent)',
+  },
+  dual_contrast: {
+    active: 'var(--accent)',
+    base: 'color-mix(in srgb, var(--fg) 30%, transparent)',
+  },
+  emerald: {
+    active: '#10b981',
+    base: 'rgba(16, 185, 129, 0.24)',
+  },
+  cyan: {
+    active: '#06b6d4',
+    base: 'rgba(6, 182, 212, 0.24)',
+  },
+  amber: {
+    active: '#f59e0b',
+    base: 'rgba(245, 158, 11, 0.24)',
+  },
+}
+
+export function resolveThinkingLoaderColors(chatSlot?: ComponentSlots['chat_page']): {
+  active: string
+  base: string
+} {
+  const tone = chatSlot?.chatcn_thinking_loader_dot_tone || 'theme_accent'
+  const palette = LOADER_DOT_PALETTES[tone] || LOADER_DOT_PALETTES.theme_accent
+  return {
+    active: chatSlot?.chatcn_thinking_loader_active_color?.trim() || palette.active,
+    base: chatSlot?.chatcn_thinking_loader_base_color?.trim() || palette.base,
+  }
 }
 
 export const DEFAULT_THINKING_CYCLE_STATES: readonly string[] = [
@@ -94,6 +138,7 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
 
   const cycleMs = LOADER_SPEED_MS[chatSlot.chatcn_thinking_loader_speed || 'normal'] ?? 1200
   const rounded = chatSlot.chatcn_matrix_rounded !== false
+  const dotColors = resolveThinkingLoaderColors(chatSlot)
   const loaderChrome = resolveComponentChrome(chatSlot, 'thinking_loader', {
     padIfStyled: 'px-1.5 py-1',
   })
@@ -104,12 +149,13 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
       <span
         data-slot="thinking-loader"
         data-loader-style={style}
+        data-dot-tone={chatSlot.chatcn_thinking_loader_dot_tone || 'theme_accent'}
         className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
         style={
           {
             '--matrix-cycle': `${cycleMs}ms`,
-            '--matrix-base': 'color-mix(in srgb, var(--muted) 32%, transparent)',
-            '--matrix-active': 'var(--accent)',
+            '--matrix-base': dotColors.base,
+            '--matrix-active': dotColors.active,
           } as CSSProperties
         }
       >
@@ -125,13 +171,21 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
         data-loader-style={style}
         aria-hidden="true"
         className={cn(
-          'relative inline-flex h-1.5 w-14 shrink-0 overflow-hidden rounded-full bg-[var(--border)]/80',
+          'relative inline-flex h-1.5 w-14 shrink-0 overflow-hidden rounded-full',
           loaderChrome,
           className,
         )}
-        style={{ '--zenko-loader-cycle': `${cycleMs}ms` } as CSSProperties}
+        style={
+          {
+            '--zenko-loader-cycle': `${cycleMs}ms`,
+            backgroundColor: dotColors.base,
+          } as CSSProperties
+        }
       >
-        <span className="zenko-bar-indeterminate block h-full w-6 rounded-full bg-[var(--accent)]" />
+        <span
+          className="zenko-bar-indeterminate block h-full w-6 rounded-full"
+          style={{ backgroundColor: dotColors.active }}
+        />
       </span>
     )
   }
@@ -143,13 +197,21 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
         data-loader-style={style}
         aria-hidden="true"
         className={cn(
-          'inline-flex h-1 w-12 shrink-0 items-center overflow-hidden rounded-full bg-[var(--border)]/65',
+          'inline-flex h-1 w-12 shrink-0 items-center overflow-hidden rounded-full',
           loaderChrome,
           className,
         )}
-        style={{ '--zenko-loader-cycle': `${cycleMs}ms` } as CSSProperties}
+        style={
+          {
+            '--zenko-loader-cycle': `${cycleMs}ms`,
+            backgroundColor: dotColors.base,
+          } as CSSProperties
+        }
       >
-        <span className="zenko-bar-pulse block h-full w-full origin-center rounded-full bg-[var(--accent)]" />
+        <span
+          className="zenko-bar-pulse block h-full w-full origin-center rounded-full"
+          style={{ backgroundColor: dotColors.active }}
+        />
       </span>
     )
   }
@@ -166,8 +228,11 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
         {[0, 1, 2, 3].map((i) => (
           <span
             key={i}
-            className="zenko-bar-seg block h-1.5 w-2.5 rounded-full bg-[var(--accent)]"
-            style={{ animationDelay: `${Math.round((cycleMs / 4) * i)}ms` }}
+            className="zenko-bar-seg block h-1.5 w-2.5 rounded-full"
+            style={{
+              backgroundColor: dotColors.active,
+              animationDelay: `${Math.round((cycleMs / 4) * i)}ms`,
+            }}
           />
         ))}
       </span>
@@ -181,6 +246,7 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
         data-slot="thinking-loader"
         data-loader-style={style}
         className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
+        style={{ color: dotColors.active }}
       >
         <BeuiLoader variant={beuiVar} size={15} />
       </span>
@@ -221,7 +287,18 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         <TransitionsThinkingStates
           label={label}
           states={states && states.length > 1 ? states : DEFAULT_THINKING_CYCLE_STATES}
+          showBuiltInLoader={false}
         />
+      </div>
+    ),
+    ai_elements_shimmer: () => (
+      <div
+        data-slot="thinking-indicator"
+        data-variant="ai_elements_shimmer"
+        className={cn('inline-flex items-center gap-2.5', thinkingChrome, className)}
+      >
+        {loaderNode}
+        <AiElementsShimmer>{label}</AiElementsShimmer>
       </div>
     ),
     beui_shimmer: () => (
@@ -340,6 +417,7 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
           label={meta.label}
           states={cycleStates && cycleStates.length > 1 ? cycleStates : undefined}
           elapsedLabel={secondsLabel}
+          showBuiltInLoader={false}
         />
       </div>
     )
@@ -376,6 +454,7 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
 
   if (variant === 'live_bar') {
     const cycleMs = LOADER_SPEED_MS[chatSlot.chatcn_thinking_loader_speed || 'normal'] ?? 1200
+    const dotColors = resolveThinkingLoaderColors(chatSlot)
     return (
       <div
         role="status"
@@ -404,10 +483,18 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
         </div>
         <span
           aria-hidden="true"
-          className="relative block h-1 w-full overflow-hidden rounded-full bg-[var(--border)]/75"
-          style={{ '--zenko-loader-cycle': `${cycleMs}ms` } as CSSProperties}
+          className="relative block h-1 w-full overflow-hidden rounded-full"
+          style={
+            {
+              '--zenko-loader-cycle': `${cycleMs}ms`,
+              backgroundColor: dotColors.base,
+            } as CSSProperties
+          }
         >
-          <span className="zenko-bar-indeterminate block h-full w-1/3 rounded-full bg-[var(--accent)]" />
+          <span
+            className="zenko-bar-indeterminate block h-full w-1/3 rounded-full"
+            style={{ backgroundColor: dotColors.active }}
+          />
         </span>
       </div>
     )

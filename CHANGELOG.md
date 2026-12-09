@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.148] - 2026-12-09
+
+Fixed the duplicate loading dots animation bug when `Transitions.dev Thinking States` is active, added full dot & progress-bar color customization (presets + custom active & resting hex pickers) for **Thinking Loader & Progress Bar** and **Loaders**, built an official zero-dependency **shadcn/ui AI Elements** (`elements.ai-sdk.dev`) component kit bound strictly to Zenko's theme tokens, and added rich style/variant options across every single Chat Page component so zero Studio items lack customization options.
+
+### Fixed
+- **Zero Duplicate Loading Dots (`webui/src/components/transitions/TransitionsPack.tsx`, `webui/src/components/chat/ThinkingActivityKit.tsx`, `webui/src/components/chat/ChatElements.tsx`):**
+  - Removed the hardcoded built-in second `<TransitionsMatrixLoader variant="orbit" />` from `TransitionsThinkingStates` by default (`showBuiltInLoader = false`), ensuring `<ThinkingLoaderGlyph>` is the single source of truth across `Thinking Animation` and `Live State Animation` (and hiding all dots cleanly when the loader toggle is turned OFF).
+- **Zero Optionless Studio Components (`crates/zenko-core/src/studio_schema/{mod,tree}.rs`):**
+  - Added declarative style/variant selectors to all 14 Chat Page components that previously only exposed Border/Radius/Background (`chatcn_mode_switcher`, `chatcn_inline_code`, `chatcn_table`, `chatcn_snippet`, `chatcn_changed_files`, `chatcn_test_results`, `chatcn_stack_trace`, `chatcn_questionnaire`, `chatcn_research_progress`, `chatcn_retrieved_chunks`, `chatcn_follow_ups`, `chatcn_confirmation_card`, `chatcn_background_run`, `chatcn_generation_stats`) and added a permanent Rust schema test enforcing every `chat_page` component exposes at least one style or behavior option.
+
+### Added
+- **Thinking Loader Dot & Progress Bar Color Customization (`webui/src/components/views/LoaderDotColorPicker.tsx`, `webui/src/components/views/AppearanceStudio.tsx`, `webui/src/components/chat/ThinkingActivityKit.tsx`, `webui/src/components/views/BeuiFoundationPreviews.tsx`, `crates/zenko-core/src/ui.rs`):**
+  - Added curated tone presets (`Theme Accent`, `Pure Ink`, `Quiet Muted`, `Accent + Ink`, `Emerald`, `Arctic Cyan`, `Amber Forge`, `Custom Hex`) plus interactive **Active Dots / Bar Fill** and **Resting Dots / Track** color swatches and full `ColorPicker` controls applied live to Transitions.dev Matrix Dot Loaders, horizontal progress bars, and BeUI loaders.
+- **Official shadcn/ui AI Elements Kit & Options (`webui/src/components/ai-elements/{shimmer-and-cot,tools-and-planning,code-and-inspectors,index}.tsx`, `webui/src/components/chat/{AgentResponseFlow,ChatCnToolRenderer,ChatStream,PromptComposer}.tsx`, `webui/src/components/views/{ChatCnStudioPreviews,ChatCnRichPreviews}.tsx`):**
+  - Added 21 theme-bound **shadcn/ui AI Elements** (`elements.ai-sdk.dev`) primitives with zero extra npm dependencies and wired them as selectable options across Thinking (`AI Elements Shimmer`), Reasoning (`AI Elements Chain of Thought`), Tool Calls (`AI Elements Tool`), Approvals (`AI Elements Confirmation`), Sources (`AI Elements Sources`), Todo/Queue (`AI Elements Queue`), Context Meter (`AI Elements Context`), Suggestions & Follow-Ups (`AI Elements Suggestions`), Checkpoints (`AI Elements Checkpoint`), Plans (`AI Elements Plan`), Tasks (`AI Elements Task`), Commits (`AI Elements Commit`), Agent Cards (`AI Elements Agent`), Changed Files (`AI Elements File Tree`), Test Results (`AI Elements Test Results`), Stack Trace (`AI Elements Stack Trace`), and Snippets (`AI Elements Snippet`).
+  - Added 3 dedicated AI Elements Studio items with options and independent chrome: **AI Elements: Artifact Canvas**, **AI Elements: File Tree**, and **AI Elements: Schema, Env & Package**.
+
 ## [0.1.147] - 2026-12-09
 
 Fixed the `Message Parts` Studio preview, fixed `Reasoning Effort` and `Context Meter` chrome applying cleanly to their inner interactive controls instead of outer wrapper frames, separated & categorized **Thinking Animation**, **Thinking Loader & Progress Bar** (including Transitions.dev **Matrix Dot Loader** and animated progress bars with add/remove toggle), and **Live State Animation** (including Transitions.dev **Thinking States** cross-blur transitions), added full Composer Menu & Animation customization across Model Picker / `@Context` / Permission / ZMode popovers, and integrated 16 additional Radix `@chatcn` AI Agent Elements into Zenko's Chat Page, specialized tool dispatcher, and Appearance Studio.

@@ -36,6 +36,7 @@ import {
   FileDiff as BeuiFileDiff,
   type FileDiffLine,
 } from '@/components/beui-kit/components/agents/file-diff'
+import { AiElementsTool } from '@/components/ai-elements'
 import type { Source } from '@/components/ui/chatcn/sources'
 import {
   FileCodeIcon,
@@ -632,7 +633,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   onRetryTool,
 }: {
   tool: NormalizedToolStep
-  variant?: 'inline' | 'card' | 'beui_activity' | 'beui_tool_result'
+  variant?: 'inline' | 'card' | 'ai_elements_tool' | 'beui_activity' | 'beui_tool_result'
   diffStyle?: string
   chromeClass?: string
   fileDiffChromeClass?: string
@@ -666,6 +667,26 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
         />
       )
     }
+  }
+
+  if (variant === 'ai_elements_tool' && !approval) {
+    const detail = extractChatCnToolDetail(tool)
+    return (
+      <AiElementsTool
+        name={detail ? `${humanChatCnToolTitle(tool.name)} · ${detail}` : humanChatCnToolTitle(tool.name)}
+        state={
+          tool.status === 'running'
+            ? 'running'
+            : tool.status === 'error'
+              ? 'error'
+              : 'completed'
+        }
+        input={Object.keys(args).length > 0 ? args : tool.args_preview || undefined}
+        output={tool.status === 'error' ? undefined : tool.diff || tool.content}
+        errorText={tool.status === 'error' ? tool.content || 'Tool execution failed' : undefined}
+        className={chromeClass}
+      />
+    )
   }
 
   if (variant === 'beui_tool_result' && !approval) {

@@ -1249,6 +1249,12 @@ pub struct ChatPageSlotConfig {
     pub chatcn_matrix_rounded: bool,
     #[serde(default = "default_chatcn_thinking_loader_speed")]
     pub chatcn_thinking_loader_speed: String,
+    #[serde(default = "default_chatcn_thinking_loader_dot_tone")]
+    pub chatcn_thinking_loader_dot_tone: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chatcn_thinking_loader_active_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chatcn_thinking_loader_base_color: Option<String>,
     #[serde(default = "default_true_ui")]
     pub chatcn_run_status_show_icon: bool,
     #[serde(default = "default_true_ui")]
@@ -1260,6 +1266,49 @@ pub struct ChatPageSlotConfig {
     pub composer_menu_animation: String,
     #[serde(default = "default_composer_menu_density")]
     pub composer_menu_density: String,
+    // ─── AI Elements & Component Variant Selectors ───────────────────────────
+    #[serde(default = "default_chatcn_mode_switcher_variant")]
+    pub chatcn_mode_switcher_variant: String,
+    #[serde(default = "default_chatcn_inline_code_variant")]
+    pub chatcn_inline_code_variant: String,
+    #[serde(default = "default_chatcn_table_variant")]
+    pub chatcn_table_variant: String,
+    #[serde(default = "default_chatcn_snippet_variant")]
+    pub chatcn_snippet_variant: String,
+    #[serde(default = "default_chatcn_changed_files_variant")]
+    pub chatcn_changed_files_variant: String,
+    #[serde(default = "default_chatcn_test_results_variant")]
+    pub chatcn_test_results_variant: String,
+    #[serde(default = "default_chatcn_stack_trace_variant")]
+    pub chatcn_stack_trace_variant: String,
+    #[serde(default = "default_chatcn_plan_variant")]
+    pub chatcn_plan_variant: String,
+    #[serde(default = "default_chatcn_task_variant")]
+    pub chatcn_task_variant: String,
+    #[serde(default = "default_chatcn_checkpoint_variant")]
+    pub chatcn_checkpoint_variant: String,
+    #[serde(default = "default_chatcn_commit_variant")]
+    pub chatcn_commit_variant: String,
+    #[serde(default = "default_chatcn_questionnaire_variant")]
+    pub chatcn_questionnaire_variant: String,
+    #[serde(default = "default_chatcn_research_variant")]
+    pub chatcn_research_variant: String,
+    #[serde(default = "default_chatcn_retrieved_chunks_variant")]
+    pub chatcn_retrieved_chunks_variant: String,
+    #[serde(default = "default_chatcn_follow_ups_variant")]
+    pub chatcn_follow_ups_variant: String,
+    #[serde(default = "default_chatcn_confirmation_variant")]
+    pub chatcn_confirmation_variant: String,
+    #[serde(default = "default_chatcn_background_run_variant")]
+    pub chatcn_background_run_variant: String,
+    #[serde(default = "default_chatcn_generation_stats_variant")]
+    pub chatcn_generation_stats_variant: String,
+    #[serde(default = "default_ai_elements_artifact_variant")]
+    pub ai_elements_artifact_variant: String,
+    #[serde(default = "default_ai_elements_file_tree_variant")]
+    pub ai_elements_file_tree_variant: String,
+    #[serde(default = "default_ai_elements_inspector_variant")]
+    pub ai_elements_inspector_variant: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1417,11 +1466,35 @@ impl Default for ChatPageSlotConfig {
             chatcn_thinking_loader_style: default_chatcn_thinking_loader_style(),
             chatcn_matrix_rounded: true,
             chatcn_thinking_loader_speed: default_chatcn_thinking_loader_speed(),
+            chatcn_thinking_loader_dot_tone: default_chatcn_thinking_loader_dot_tone(),
+            chatcn_thinking_loader_active_color: None,
+            chatcn_thinking_loader_base_color: None,
             chatcn_run_status_show_icon: true,
             chatcn_run_status_show_timer: true,
             chatcn_run_status_show_loader: true,
             composer_menu_animation: default_composer_menu_animation(),
             composer_menu_density: default_composer_menu_density(),
+            chatcn_mode_switcher_variant: default_chatcn_mode_switcher_variant(),
+            chatcn_inline_code_variant: default_chatcn_inline_code_variant(),
+            chatcn_table_variant: default_chatcn_table_variant(),
+            chatcn_snippet_variant: default_chatcn_snippet_variant(),
+            chatcn_changed_files_variant: default_chatcn_changed_files_variant(),
+            chatcn_test_results_variant: default_chatcn_test_results_variant(),
+            chatcn_stack_trace_variant: default_chatcn_stack_trace_variant(),
+            chatcn_plan_variant: default_chatcn_plan_variant(),
+            chatcn_task_variant: default_chatcn_task_variant(),
+            chatcn_checkpoint_variant: default_chatcn_checkpoint_variant(),
+            chatcn_commit_variant: default_chatcn_commit_variant(),
+            chatcn_questionnaire_variant: default_chatcn_questionnaire_variant(),
+            chatcn_research_variant: default_chatcn_research_variant(),
+            chatcn_retrieved_chunks_variant: default_chatcn_retrieved_chunks_variant(),
+            chatcn_follow_ups_variant: default_chatcn_follow_ups_variant(),
+            chatcn_confirmation_variant: default_chatcn_confirmation_variant(),
+            chatcn_background_run_variant: default_chatcn_background_run_variant(),
+            chatcn_generation_stats_variant: default_chatcn_generation_stats_variant(),
+            ai_elements_artifact_variant: default_ai_elements_artifact_variant(),
+            ai_elements_file_tree_variant: default_ai_elements_file_tree_variant(),
+            ai_elements_inspector_variant: default_ai_elements_inspector_variant(),
         }
     }
 }
@@ -1453,8 +1526,30 @@ fn default_agent_tree_density() -> String { "balanced".into() }
 fn default_worked_for_style() -> String { "minimal".into() }
 fn default_chatcn_thinking_loader_style() -> String { "matrix_scan".into() }
 fn default_chatcn_thinking_loader_speed() -> String { "normal".into() }
+fn default_chatcn_thinking_loader_dot_tone() -> String { "theme_accent".into() }
 fn default_composer_menu_animation() -> String { "transitions_dropdown".into() }
 fn default_composer_menu_density() -> String { "compact".into() }
+fn default_chatcn_mode_switcher_variant() -> String { "menu_chips".into() }
+fn default_chatcn_inline_code_variant() -> String { "pill".into() }
+fn default_chatcn_table_variant() -> String { "default".into() }
+fn default_chatcn_snippet_variant() -> String { "chatcn".into() }
+fn default_chatcn_changed_files_variant() -> String { "card".into() }
+fn default_chatcn_test_results_variant() -> String { "chatcn".into() }
+fn default_chatcn_stack_trace_variant() -> String { "card".into() }
+fn default_chatcn_plan_variant() -> String { "chatcn".into() }
+fn default_chatcn_task_variant() -> String { "chatcn".into() }
+fn default_chatcn_checkpoint_variant() -> String { "chatcn".into() }
+fn default_chatcn_commit_variant() -> String { "chatcn".into() }
+fn default_chatcn_questionnaire_variant() -> String { "card".into() }
+fn default_chatcn_research_variant() -> String { "card".into() }
+fn default_chatcn_retrieved_chunks_variant() -> String { "score".into() }
+fn default_chatcn_follow_ups_variant() -> String { "list".into() }
+fn default_chatcn_confirmation_variant() -> String { "chatcn".into() }
+fn default_chatcn_background_run_variant() -> String { "card".into() }
+fn default_chatcn_generation_stats_variant() -> String { "panel".into() }
+fn default_ai_elements_artifact_variant() -> String { "card".into() }
+fn default_ai_elements_file_tree_variant() -> String { "expanded".into() }
+fn default_ai_elements_inspector_variant() -> String { "schema".into() }
 
 fn default_chat_style_preset() -> String { "zenko_minimal".into() }
 fn default_welcome_layout() -> String { "centered_composer".into() }

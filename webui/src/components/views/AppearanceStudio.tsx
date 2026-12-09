@@ -79,6 +79,7 @@ import { ElasticSlider } from '@/components/sliders/ElasticSlider'
 import { ScrubField } from '@/components/sliders/ScrubField'
 import { ThemeToggle } from '@/components/motion/theme-toggle'
 import { ComponentChromePanel } from '@/components/views/ComponentChromePanel'
+import { LoaderDotColorPicker } from '@/components/views/LoaderDotColorPicker'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { CustomFontStudio } from '@/components/ui/CustomFontStudio'
 import { ThemeSelector } from '@/components/ui/ThemeSelector'
@@ -886,6 +887,50 @@ export function AppearanceStudio({
             />
           </button>
         </div>
+      )
+    }
+
+    if (ctrl.kind === 'cards' && ctrl.path === 'components.chat_page.chatcn_thinking_loader_dot_tone') {
+      const options = filterControlOptionsForUi(ctrl, ui)
+      const chatSlot = ui.components.chat_page
+      return (
+        <LoaderDotColorPicker
+          key={ctrl.path}
+          controlPath={ctrl.path}
+          label={ctrl.label}
+          description={ctrl.description}
+          options={options}
+          tone={String(currentVal || 'theme_accent')}
+          activeColor={chatSlot.chatcn_thinking_loader_active_color}
+          baseColor={chatSlot.chatcn_thinking_loader_base_color}
+          highlighted={isHighlighted}
+          onSelectTone={(nextTone) =>
+            onPatchUi((draft) => {
+              draft.components.chat_page.chatcn_thinking_loader_dot_tone = nextTone as any
+              if (nextTone !== 'custom') {
+                draft.components.chat_page.chatcn_thinking_loader_active_color = undefined
+                draft.components.chat_page.chatcn_thinking_loader_base_color = undefined
+              }
+            })
+          }
+          onChangeActiveColor={(hex) =>
+            onPatchUi((draft) => {
+              draft.components.chat_page.chatcn_thinking_loader_active_color = hex
+            })
+          }
+          onChangeBaseColor={(hex) =>
+            onPatchUi((draft) => {
+              draft.components.chat_page.chatcn_thinking_loader_base_color = hex
+            })
+          }
+          onReset={() =>
+            onPatchUi((draft) => {
+              draft.components.chat_page.chatcn_thinking_loader_dot_tone = 'theme_accent'
+              draft.components.chat_page.chatcn_thinking_loader_active_color = undefined
+              draft.components.chat_page.chatcn_thinking_loader_base_color = undefined
+            })
+          }
+        />
       )
     }
 

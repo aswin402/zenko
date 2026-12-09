@@ -34,6 +34,12 @@ import { MentionMenu } from '@/components/ui/chatcn/mention-menu'
 import { SlashMenu } from '@/components/ui/chatcn/slash-menu'
 import { ModeChips, ModeSwitcher } from '@/components/ui/chatcn/mode-switcher'
 import { Markdown } from '@/components/ui/chatcn/markdown'
+import {
+  AiElementsChainOfThought,
+  AiElementsCheckpoint,
+  AiElementsContext,
+  AiElementsSuggestions,
+} from '@/components/ai-elements'
 import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { cn } from '@/lib/utils'
@@ -675,12 +681,61 @@ function ChatCnSlashMenuPreview({ ui, replayTick = 0 }: { ui: UiCustomization; r
 
 function ChatCnModeSwitcherPreview({ ui }: { ui: UiCustomization }) {
   const [modes, setModes] = useState<string[]>(['web-search', 'deep-research'])
+  const variant = ui.components.chat_page.chatcn_mode_switcher_variant || 'menu_chips'
   const chrome = resolveComponentChrome(ui.components.chat_page, 'chatcn_mode_switcher')
+
+  if (variant === 'pills') {
+    const opts = [
+      { id: 'web-search', label: 'Web Search' },
+      { id: 'deep-research', label: 'Deep Research' },
+      { id: 'canvas', label: 'Canvas' },
+      { id: 'image', label: 'Image' },
+    ]
+    return (
+      <ChatCnPreviewStage ui={ui}>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {opts.map((m) => {
+            const active = modes.includes(m.id)
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() =>
+                  setModes((prev) =>
+                    prev.includes(m.id) ? prev.filter((x) => x !== m.id) : [...prev, m.id],
+                  )
+                }
+                className={cn(
+                  'cursor-pointer rounded-full border px-3 py-1 text-[12px] transition-colors',
+                  active
+                    ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] font-medium text-[var(--fg)]'
+                    : 'border-[var(--border)] bg-[var(--surface)]/70 text-[var(--muted)] hover:text-[var(--fg)]',
+                  chrome,
+                )}
+              >
+                {m.label}
+              </button>
+            )
+          })}
+        </div>
+      </ChatCnPreviewStage>
+    )
+  }
+
   return (
     <ChatCnPreviewStage ui={ui}>
       <div className="flex flex-wrap items-center gap-2.5">
-        <ModeSwitcher value={modes} onValueChange={setModes} side="bottom" className={chrome} />
-        <ModeChips value={modes} onValueChange={setModes} />
+        <ModeSwitcher
+          exclusive={variant === 'exclusive'}
+          value={variant === 'exclusive' ? modes.slice(0, 1) : modes}
+          onValueChange={setModes}
+          side="bottom"
+          className={chrome}
+        />
+        <ModeChips
+          value={variant === 'exclusive' ? modes.slice(0, 1) : modes}
+          onValueChange={setModes}
+        />
       </div>
     </ChatCnPreviewStage>
   )
@@ -919,16 +974,19 @@ function ChatCnThinkingLoaderPreview({ ui, replayTick = 0 }: { ui: UiCustomizati
   const enabled = chatSlot.chatcn_thinking_show_loader !== false
   const style = chatSlot.chatcn_thinking_loader_style || 'matrix_scan'
   const speed = chatSlot.chatcn_thinking_loader_speed || 'normal'
+  const tone = chatSlot.chatcn_thinking_loader_dot_tone || 'theme_accent'
   const isHidden = !enabled || style === 'none'
 
   return (
     <ChatCnPreviewStage ui={ui} key={`tl-${replayTick}`}>
       <div className="flex flex-col gap-3">
-        <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
           <span>
             loader: <span style={{ color: 'var(--accent)' }}>{isHidden ? 'hidden' : style}</span>
           </span>
-          <span>speed: {speed}</span>
+          <span>
+            tone: {tone} · speed: {speed}
+          </span>
         </div>
         <div className="flex items-center gap-3 py-2">
           {isHidden ? (
@@ -1161,42 +1219,70 @@ export function renderChatCnStudioPreview(
         </div>
       </ChatCnPreviewStage>
     ),
-    chatcn_checkpoint: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <Checkpoint
-          label="Before refactoring ChatStream"
-          time="2m ago"
-          messages={4}
-          files={[
-            { path: 'webui/src/components/chat/ChatStream.tsx', additions: 142, deletions: 48 },
-            { path: 'webui/src/components/chat/PromptComposer.tsx', additions: 34, deletions: 12 },
-          ]}
-          onRestore={() => {}}
-        />
-      </ChatCnPreviewStage>
-    ),
-    chatcn_empty_state: () => (
-      <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
-        <EmptyState
-          title="What are we building?"
-          description="Ask Zenko anything — code, debug, research, or orchestrate tasks."
-          align={(chatSlot.chatcn_empty_state_align || 'center') as 'center' | 'top'}
-          className="min-h-0 py-8"
-        >
-          <Suggestions
-            variant={(chatSlot.chatcn_suggestions_variant || 'chips') as 'chips' | 'rows' | 'cards'}
-            className="mt-6"
+    chatcn_checkpoint: () => {
+      const cpVariant = chatSlot.chatcn_checkpoint_variant || 'chatcn'
+      const cpChrome = resolveComponentChrome(chatSlot, 'chatcn_checkpoint', { padIfStyled: 'px-2.5 py-1.5' })
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {cpVariant === 'ai_elements_checkpoint' ? (
+            <AiElementsCheckpoint
+              label="Before refactoring ChatStream"
+              time="2m ago"
+              onRestore={() => {}}
+              className={cpChrome}
+            />
+          ) : (
+            <Checkpoint
+              label="Before refactoring ChatStream"
+              time="2m ago"
+              messages={4}
+              files={[
+                { path: 'webui/src/components/chat/ChatStream.tsx', additions: 142, deletions: 48 },
+                { path: 'webui/src/components/chat/PromptComposer.tsx', additions: 34, deletions: 12 },
+              ]}
+              onRestore={() => {}}
+              className={cpChrome}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_empty_state: () => {
+      const sugVar = chatSlot.chatcn_suggestions_variant || 'chips'
+      return (
+        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
+          <EmptyState
+            title="What are we building?"
+            description="Ask Zenko anything — code, debug, research, or orchestrate tasks."
+            align={(chatSlot.chatcn_empty_state_align || 'center') as 'center' | 'top'}
+            className="min-h-0 py-8"
           >
-            <Suggestion icon={<FolderSearch className="size-3.5" />} value="Inspect workspace">
-              Inspect this workspace
-            </Suggestion>
-            <Suggestion icon={<Terminal className="size-3.5" />} value="Check git diff">
-              Check git status &amp; diff
-            </Suggestion>
-          </Suggestions>
-        </EmptyState>
-      </ChatCnPreviewStage>
-    ),
+            {sugVar === 'ai_elements_suggestions' ? (
+              <AiElementsSuggestions
+                className="mt-6 justify-center"
+                items={[
+                  'Inspect this workspace',
+                  'Check git status & diff',
+                  'Audit startup RAM usage',
+                ]}
+              />
+            ) : (
+              <Suggestions
+                variant={(sugVar === 'rows' || sugVar === 'cards' ? sugVar : 'chips')}
+                className="mt-6"
+              >
+                <Suggestion icon={<FolderSearch className="size-3.5" />} value="Inspect workspace">
+                  Inspect this workspace
+                </Suggestion>
+                <Suggestion icon={<Terminal className="size-3.5" />} value="Check git diff">
+                  Check git status &amp; diff
+                </Suggestion>
+              </Suggestions>
+            )}
+          </EmptyState>
+        </ChatCnPreviewStage>
+      )
+    },
 
     // ── Composer & Controls ──────────────────────────────────────────────────
     chatcn_prompt_input: () => <ChatCnPromptInputPreview ctx={ctx} />,
@@ -1229,6 +1315,20 @@ export function renderChatCnStudioPreview(
                   { key: 'messages', label: 'History', tokens: 32_000 },
                 ]}
                 className={meterChrome}
+              />
+            ) : variant === 'ai_elements_context' ? (
+              <AiElementsContext
+                usedTokens={68_400}
+                maxTokens={200_000}
+                model={ctx.activeModel || 'claude-sonnet-4-6'}
+                className={meterChrome}
+                panelClassName={meterChrome}
+                segments={[
+                  { key: 'system', label: 'System (KV frozen)', tokens: 14_200 },
+                  { key: 'memory', label: 'Memory & Skills', tokens: 12_800 },
+                  { key: 'tools', label: 'Tools', tokens: 9_400 },
+                  { key: 'messages', label: 'History', tokens: 32_000 },
+                ]}
               />
             ) : (
               <ContextMeter
@@ -1292,7 +1392,29 @@ export function renderChatCnStudioPreview(
       const chrome = resolveComponentChrome(chatSlot, 'reasoning', { padIfStyled: 'px-3 py-2' })
       return (
         <ChatCnPreviewStage ui={ui} key={`r-${replayTick}`}>
-          {rawVar === 'beui_reasoning' ? (
+          {rawVar === 'ai_elements_cot' ? (
+            <AiElementsChainOfThought
+              title="Chain of Thought"
+              durationLabel="2.0s"
+              className={chrome}
+              steps={[
+                {
+                  id: 'cot-1',
+                  label: 'Inspecting JWT verification path',
+                  description: SAMPLE_THOUGHT,
+                  status: 'complete',
+                  kind: 'search',
+                  badges: ['src/middleware/auth.ts', 'RFC 7519'],
+                },
+                {
+                  id: 'cot-2',
+                  label: 'Pinning HS256 algorithm allowlist and validating regression suite',
+                  status: 'active',
+                  kind: 'thought',
+                },
+              ]}
+            />
+          ) : rawVar === 'beui_reasoning' ? (
             <div className={cn('flex flex-col gap-2', chrome)}>
               <BeuiReasoningText
                 phrases={['Analyzing query plan…', 'Checking index selectivity…', 'Drafting optimization…']}
@@ -1348,6 +1470,7 @@ export function renderChatCnStudioPreview(
     'chatcn_surface_chrome',
     'chatcn_message',
     'chatcn_message_parts',
+    'chatcn_checkpoint',
     'chatcn_avatars',
     'chatcn_scroll_to_bottom',
     'chatcn_prompt_input',

@@ -472,11 +472,18 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 label: "Checkpoint",
                 description: "Inline workspace restore point marker allowing safe code/chat rewind from any turn.",
                 preview: "chatcn_checkpoint",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_show_checkpoints",
-                    "Show Workspace Checkpoints",
-                    "Render ChatCN Checkpoint restore controls on turns with saved workspace snapshots.",
-                ),
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_checkpoints",
+                        "Show Workspace Checkpoints",
+                        "Render Checkpoint restore controls on turns with saved workspace snapshots.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_checkpoint_variant",
+                        "Checkpoint Style",
+                        "ChatCN Checkpoint with file diffs or shadcn/ui AI Elements Checkpoint bookmark bar.",
+                        OPT_CHATCN_CHECKPOINT_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_checkpoint"),
                 ],
             },
@@ -668,9 +675,15 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_mode_switcher",
                 group: "Composer & Controls",
                 label: "Agent Mode Switcher",
-                description: "Segmented composer mode bar switching cleanly between Ask, Agent, and Plan workflows.",
+                description: "Segmented composer mode bar switching cleanly between Web Search, Deep Research, Canvas, and Agent workflows.",
                 preview: "chatcn_mode_switcher",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_mode_switcher_variant",
+                        "Mode Switcher Layout",
+                        "Dropdown menu + active chips, single exclusive mode toggle, or inline segmented pills.",
+                        OPT_CHATCN_MODE_SWITCHER_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_mode_switcher"),
                 ],
             },
@@ -792,6 +805,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Animation Cadence",
                         "Control the cycle speed of the Matrix Dot Loader and horizontal progress bars.",
                         OPT_LOADER_SPEED,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_thinking_loader_dot_tone",
+                        "Dot & Progress Bar Colors",
+                        "Choose a preset palette or pick custom active and resting hex colors for the animated dots & bars.",
+                        OPT_THINKING_LOADER_DOT_TONE,
                     ),
                     surface_chrome("components.chat_page.component_chrome.thinking_loader"),
                 ],
@@ -957,6 +976,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 description: "Monospace inline code tokens inside prose with click-to-copy feedback.",
                 preview: "chatcn_inline_code",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_inline_code_variant",
+                        "Inline Code Style",
+                        "Bordered surface pill, subtle accent-tinted token, or clean plain monospace.",
+                        OPT_CHATCN_INLINE_CODE_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_inline_code"),
                 ],
             },
@@ -967,6 +992,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 description: "Responsive GFM data tables with horizontal scroll, sticky header, and CSV/Markdown copy.",
                 preview: "chatcn_table",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_table_variant",
+                        "Table Layout",
+                        "Clean horizontal rules, zebra-striped rows, or structured bordered grid.",
+                        OPT_CHATCN_TABLE_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_table"),
                 ],
             },
@@ -1045,9 +1076,15 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_snippet",
                 group: "Markdown & Rich Content",
                 label: "Snippet",
-                description: "Single-line copyable CLI command snippet box with optional package manager tabs.",
+                description: "Single-line copyable CLI command snippet box (ChatCN or shadcn/ui AI Elements Snippet).",
                 preview: "chatcn_snippet",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_snippet_variant",
+                        "Snippet Component",
+                        "ChatCN Snippet strip or shadcn/ui AI Elements input-group command bar.",
+                        OPT_CHATCN_SNIPPET_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_snippet"),
                 ],
             },
@@ -1301,10 +1338,16 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_changed_files",
                 group: "Specialized Tools",
-                label: "Changed Files Summary",
-                description: "End-of-turn modified file manifest listing created, edited, and deleted files with +add/-del counts and review actions.",
+                label: "Changed Files & File Tree",
+                description: "End-of-turn modified file manifest (ChatCN Card/Plain) or shadcn/ui AI Elements interactive File Tree.",
                 preview: "chatcn_changed_files",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_changed_files_variant",
+                        "Changed Files Style",
+                        "ChatCN Card with diff bars, ChatCN Plain list, or shadcn/ui AI Elements File Tree.",
+                        OPT_CHATCN_CHANGED_FILES_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_changed_files"),
                 ],
             },
@@ -1312,9 +1355,15 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_test_results",
                 group: "Specialized Tools",
                 label: "Test Results",
-                description: "Structured unit & integration test run report with pass/fail/skip counts, failing assertions, and re-run trigger.",
+                description: "Structured unit & integration test run report (ChatCN or shadcn/ui AI Elements Test Results).",
                 preview: "chatcn_test_results",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_test_results_variant",
+                        "Test Results Style",
+                        "ChatCN interactive test suite, shadcn/ui AI Elements progress summary, or compact strip.",
+                        OPT_CHATCN_TEST_RESULTS_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_test_results"),
                 ],
             },
@@ -1322,9 +1371,15 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_stack_trace",
                 group: "Specialized Tools",
                 label: "Stack Trace",
-                description: "Clean collapsible error & stack frame inspector highlighting workspace code frames while folding vendor frames.",
+                description: "Clean collapsible error & stack frame inspector (ChatCN Card/Compact or shadcn/ui AI Elements Stack Trace).",
                 preview: "chatcn_stack_trace",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_stack_trace_variant",
+                        "Stack Trace Style",
+                        "ChatCN Card, ChatCN Compact, or shadcn/ui AI Elements Stack Trace.",
+                        OPT_CHATCN_STACK_TRACE_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_stack_trace"),
                 ],
             },
@@ -1334,27 +1389,34 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_plan",
                 group: "Planning, Agents & Git",
                 label: "Plan",
-                description: "Structured execution plan card showing numbered steps, progress, and approval/execution state.",
+                description: "Structured execution plan card (ChatCN Plan or shadcn/ui AI Elements Plan with streaming shimmer).",
                 preview: "chatcn_plan",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_show_plan",
-                    "Show Execution Plans",
-                    "Render structured agent execution plans inline using ChatCN Plan.",
-                ),
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_plan",
+                        "Show Execution Plans",
+                        "Render structured agent execution plans inline.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_plan_variant",
+                        "Plan Component",
+                        "ChatCN Plan or shadcn/ui AI Elements collapsible Plan card.",
+                        OPT_CHATCN_PLAN_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_plan"),
                 ],
             },
             StudioSubComponent {
                 id: "chatcn_todo_list",
                 group: "Planning, Agents & Git",
-                label: "Todo List",
-                description: "Session task checklist (ChatCN TodoList or BeUI Todo List) with per-component border, radius & background.",
+                label: "Todo List & Queue",
+                description: "Session task checklist (ChatCN TodoList, shadcn/ui AI Elements Queue, or BeUI Todo List).",
                 preview: "chatcn_todo_list",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.task_list_style",
                         "Todo List Component",
-                        "ChatCN TodoList or BeUI animated clip-resize Todo List.",
+                        "ChatCN TodoList, shadcn/ui AI Elements Queue, or BeUI animated Todo List.",
                         OPT_TODO_STYLE_CHATCN,
                     ),
                     toggle_ctrl(
@@ -1369,13 +1431,20 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_task",
                 group: "Planning, Agents & Git",
                 label: "Task",
-                description: "Individual collapsible task row with status glyph, elapsed timer, and expandable work log.",
+                description: "Individual collapsible task row (ChatCN Task or shadcn/ui AI Elements Task with file chips).",
                 preview: "chatcn_task",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_show_todo_list",
-                    "Enable Task Rows",
-                    "Render individual expandable task entries in the stream.",
-                ),
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_todo_list",
+                        "Enable Task Rows",
+                        "Render individual expandable task entries in the stream.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_task_variant",
+                        "Task Component",
+                        "ChatCN Task row or shadcn/ui AI Elements collapsible Task with inline file chips.",
+                        OPT_CHATCN_TASK_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_task"),
                 ],
             },
@@ -1429,6 +1498,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 description: "Interactive clarification questionnaire allowing single/multi choice and custom answers inline.",
                 preview: "chatcn_questionnaire",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_questionnaire_variant",
+                        "Questionnaire Layout",
+                        "Structured decision cards or compact inline choices.",
+                        OPT_CHATCN_QUESTIONNAIRE_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_questionnaire"),
                 ],
             },
@@ -1436,13 +1511,20 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_commit_card",
                 group: "Planning, Agents & Git",
                 label: "Commit Card",
-                description: "Structured git commit & pull request receipt displaying commit SHA, branch, message, and changed files.",
+                description: "Structured git commit receipt (ChatCN CommitCard or shadcn/ui AI Elements Commit).",
                 preview: "chatcn_commit_card",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_show_commit_cards",
-                    "Show Commit Cards",
-                    "Render git commit tool outputs as structured ChatCN CommitCard receipts.",
-                ),
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_commit_cards",
+                        "Show Commit Cards",
+                        "Render git commit tool outputs as structured commit receipts.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_commit_variant",
+                        "Commit Component",
+                        "ChatCN CommitCard or shadcn/ui AI Elements collapsible Commit.",
+                        OPT_CHATCN_COMMIT_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_commit_card"),
                 ],
             },
@@ -1450,9 +1532,15 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_research_progress",
                 group: "Planning, Agents & Git",
                 label: "Research Progress",
-                description: "Deep-research step tracker displaying active search queries, collected source counts, and live synthesis status.",
+                description: "Deep-research step tracker (ChatCN Card/Plain or shadcn/ui AI Elements Chain of Thought).",
                 preview: "chatcn_research_progress",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_research_variant",
+                        "Research Tracker Style",
+                        "ChatCN framed card, borderless plain tracker, or shadcn/ui AI Elements Chain of Thought.",
+                        OPT_CHATCN_RESEARCH_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_research_progress"),
                 ],
             },
@@ -1463,6 +1551,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 description: "RAG / Knowledge Graph retrieval inspector displaying matched document chunks, relevance scores, and source paths.",
                 preview: "chatcn_retrieved_chunks",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_retrieved_chunks_variant",
+                        "Chunk Ordering & Density",
+                        "Sort by relevance score, original retrieval order, or compact 2-line passages.",
+                        OPT_CHATCN_RETRIEVED_CHUNKS_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_retrieved_chunks"),
                 ],
             },
@@ -1470,9 +1564,15 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_follow_ups",
                 group: "Planning, Agents & Git",
                 label: "Suggested Follow-Ups",
-                description: "Contextual next-step prompt suggestions rendered neatly beneath completed assistant replies.",
+                description: "Contextual next-step prompt suggestions (ChatCN List/Chips or shadcn/ui AI Elements Suggestions).",
                 preview: "chatcn_follow_ups",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_follow_ups_variant",
+                        "Follow-Ups Style",
+                        "ChatCN hairline rows, wrapped chips, or shadcn/ui AI Elements capsule suggestions.",
+                        OPT_CHATCN_FOLLOW_UPS_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_follow_ups"),
                 ],
             },
@@ -1480,9 +1580,15 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_confirmation_card",
                 group: "Planning, Agents & Git",
                 label: "Confirmation Card",
-                description: "High-clarity confirmation card for destructive, external, or production-impacting agent actions.",
+                description: "High-clarity confirmation card for sensitive actions (ChatCN ConfirmationCard or shadcn/ui AI Elements Confirmation).",
                 preview: "chatcn_confirmation_card",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_confirmation_variant",
+                        "Confirmation Style",
+                        "ChatCN ConfirmationCard receipt or shadcn/ui AI Elements Alert Confirmation bar.",
+                        OPT_CHATCN_CONFIRMATION_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_confirmation_card"),
                 ],
             },
@@ -1490,9 +1596,15 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_background_run",
                 group: "Planning, Agents & Git",
                 label: "Background Run Status",
-                description: "Live background daemon & long-running subagent status pill with elapsed timer and open/cancel controls.",
+                description: "Live background daemon & subagent status (ChatCN Card/Row or shadcn/ui AI Elements Queue).",
                 preview: "chatcn_background_run",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_background_run_variant",
+                        "Background Run Style",
+                        "ChatCN progress card, dense row item, or shadcn/ui AI Elements Queue.",
+                        OPT_CHATCN_BACKGROUND_RUN_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_background_run"),
                 ],
             },
@@ -1503,7 +1615,61 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 description: "Compact streaming telemetry strip displaying TTFT, tokens/sec throughput, output tokens, and model latency.",
                 preview: "chatcn_generation_stats",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_generation_stats_variant",
+                        "Stats Presentation",
+                        "Full breakdown panel, inline telemetry line, or clickable popover pill.",
+                        OPT_CHATCN_GENERATION_STATS_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_generation_stats"),
+                ],
+            },
+            StudioSubComponent {
+                id: "ai_elements_artifact",
+                group: "Planning, Agents & Git",
+                label: "AI Elements: Artifact Canvas",
+                description: "Official shadcn/ui AI Elements framed artifact header, toolbar actions, and generated document canvas.",
+                preview: "ai_elements_artifact",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.ai_elements_artifact_variant",
+                        "Artifact Frame Style",
+                        "Full framed Artifact card or compact workspace artifact panel.",
+                        OPT_AI_ELEMENTS_ARTIFACT_VARIANT,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.ai_elements_artifact"),
+                ],
+            },
+            StudioSubComponent {
+                id: "ai_elements_file_tree",
+                group: "Planning, Agents & Git",
+                label: "AI Elements: File Tree",
+                description: "Official shadcn/ui AI Elements interactive collapsible workspace directory & file tree.",
+                preview: "ai_elements_file_tree",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.ai_elements_file_tree_variant",
+                        "File Tree Presentation",
+                        "Expanded interactive folder tree or compact workspace manifest.",
+                        OPT_AI_ELEMENTS_FILE_TREE_VARIANT,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.ai_elements_file_tree"),
+                ],
+            },
+            StudioSubComponent {
+                id: "ai_elements_schema_env",
+                group: "Planning, Agents & Git",
+                label: "AI Elements: Schema, Env & Package",
+                description: "Official shadcn/ui AI Elements structured developer inspectors for API schemas, masked environment variables, and package upgrades.",
+                preview: "ai_elements_schema_env",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.ai_elements_inspector_variant",
+                        "Inspector Component",
+                        "Switch between AI Elements Schema Display, Environment Variables, and Package Info.",
+                        OPT_AI_ELEMENTS_INSPECTOR_VARIANT,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.ai_elements_schema_env"),
                 ],
             },
 
@@ -1901,6 +2067,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "components.chat_page.chatcn_matrix_rounded",
                         "Circular Matrix Dots",
                         "Toggle rounded circular dots vs crisp square pixels for Matrix Dot Loaders.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_thinking_loader_dot_tone",
+                        "Dot & Loader Colors",
+                        "Customize active and resting dot colors for Transitions.dev Matrix Dot Loaders.",
+                        OPT_THINKING_LOADER_DOT_TONE,
                     ),
                     surface_chrome("components.chat_page.component_chrome.loader"),
                 ],
@@ -2841,6 +3013,13 @@ mod tests {
                     assert!(
                         sub.controls.iter().any(|c| matches!(c.kind, ControlKind::SurfaceChrome)),
                         "component `{}` must expose independent Border/Radius/Background surface_chrome",
+                        sub.id
+                    );
+                }
+                if cat.id == "chat_page" {
+                    assert!(
+                        sub.controls.iter().any(|c| !matches!(c.kind, ControlKind::SurfaceChrome)),
+                        "chat_page component `{}` must expose at least one style or behavior option in addition to surface_chrome",
                         sub.id
                     );
                 }

@@ -66,6 +66,11 @@ import {
   ToolApprovalCode as BeuiToolApprovalCode,
 } from '@/components/beui-kit/components/agents/tool-approval'
 import { StreamingResponse as BeuiStreamingResponse } from '@/components/beui-kit/components/agents/streaming-response'
+import {
+  AiElementsChainOfThought,
+  AiElementsConfirmation,
+  AiElementsTool,
+} from '@/components/ai-elements'
 
 /* ============================================================================
  * Deterministic Tool Classification & Human Summary Tables (Zero Regex)
@@ -509,6 +514,31 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   const durLabel = showDurations ? formatCompactDuration(ms ?? entry.durationMs) : ''
   const variantCls = THOUGHT_VARIANT_CONTAINER[variant] || ''
 
+  if (variant === 'ai_elements_cot') {
+    const lines = entry.text
+      .split(/\n+/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+    return (
+      <AiElementsChainOfThought
+        title={isStreaming ? 'Thinking' : 'Chain of Thought'}
+        durationLabel={durLabel || undefined}
+        defaultOpen={isStreaming}
+        className={chromeClass}
+        steps={
+          lines.length > 0
+            ? lines.slice(0, 6).map((line, idx) => ({
+                id: `${entry.id}-cot-${idx}`,
+                label: line,
+                status: isStreaming && idx === lines.length - 1 ? 'active' : 'complete',
+                kind: 'thought',
+              }))
+            : [{ id: `${entry.id}-cot-0`, label: 'Reasoning…', status: isStreaming ? 'active' : 'complete' }]
+        }
+      />
+    )
+  }
+
   return (
     <div
       data-slot="reasoning"
@@ -620,6 +650,21 @@ const ToolTreeRow = memo(function ToolTreeRow({
         onApprove={onResolveApproval}
         onDeny={onResolveApproval ? (id) => onResolveApproval(id, 'deny') : undefined}
         onRetryTool={onRetryTool}
+      />
+    )
+  }
+
+  if (rawToolVariant === 'ai_elements_tool') {
+    return (
+      <AiElementsTool
+        name={target.text ? `${desc.verb} · ${target.text}` : desc.verb}
+        state={
+          tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'completed'
+        }
+        input={tool.raw_args ?? tool.args_preview}
+        output={tool.status === 'error' ? undefined : tool.diff || tool.content}
+        errorText={tool.status === 'error' ? tool.content : undefined}
+        className={toolChrome}
       />
     )
   }
@@ -1220,6 +1265,21 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       <div className="flex flex-col gap-2">
         {remaining.map((app) => {
           const desc = getToolDescriptor(app.tool_name)
+          if (approvalStyle === 'ai_elements_confirmation') {
+            return (
+              <AiElementsConfirmation
+                key={app.id}
+                title={`Approve ${desc.verb}?`}
+                description={app.args_preview || `Permission required for ${app.tool_name}.`}
+                status="pending"
+                onApprove={
+                  onResolveApproval ? () => onResolveApproval(app.id, 'approve') : undefined
+                }
+                onReject={onResolveApproval ? () => onResolveApproval(app.id, 'deny') : undefined}
+                className={approvalChrome}
+              />
+            )
+          }
           if (approvalStyle === 'beui_approval_card') {
             return (
               <BeuiApprovalCard

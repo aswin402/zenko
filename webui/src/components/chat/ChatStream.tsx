@@ -77,6 +77,11 @@ import { MessageFeedback } from '@/components/ui/chatcn/message-feedback'
 import { ReadAloud } from '@/components/ui/chatcn/read-aloud'
 import { CostDisplay } from '@/components/ui/chatcn/cost-display'
 import { Sources } from '@/components/ui/chatcn/sources'
+import {
+  AiElementsPlan,
+  AiElementsSources,
+  AiElementsSuggestions,
+} from '@/components/ai-elements'
 import { SystemNotice } from '@/components/ui/chatcn/system-notice'
 import { RateLimitBanner } from '@/components/ui/chatcn/rate-limit-banner'
 import { SafetyNotice } from '@/components/ui/chatcn/safety-notice'
@@ -667,6 +672,8 @@ export function ChatStream({
   const showTodoList = chatSlot.chatcn_show_todo_list !== false
   const useBeuiScroller = chatSlot.scroller_style === 'beui_scroller'
   const useBeuiCitations = chatSlot.citations_style === 'beui_kit_citations'
+  const useAiElementsSources = chatSlot.citations_style === 'ai_elements_sources'
+  const useAiElementsPlan = chatSlot.chatcn_plan_variant === 'ai_elements_plan'
   const useBeuiTodo = chatSlot.task_list_style === 'beui_todo'
   const messageChrome = resolveComponentChrome(chatSlot, 'message')
   const sourcesChrome = resolveComponentChrome(chatSlot, 'sources')
@@ -674,10 +681,12 @@ export function ChatStream({
   const scrollerChrome = resolveComponentChrome(chatSlot, 'scroller')
   const rateLimitVariant = (chatSlot.chatcn_rate_limit_variant || 'inline') as 'inline' | 'docked'
   const emptyAlign = (chatSlot.chatcn_empty_state_align || 'center') as 'center' | 'top'
-  const suggestionsVariant = (chatSlot.chatcn_suggestions_variant || 'chips') as
-    | 'chips'
-    | 'rows'
-    | 'cards'
+  const rawSuggestionsVariant = chatSlot.chatcn_suggestions_variant || 'chips'
+  const suggestionsVariant = (
+    rawSuggestionsVariant === 'rows' || rawSuggestionsVariant === 'cards'
+      ? rawSuggestionsVariant
+      : 'chips'
+  ) as 'chips' | 'rows' | 'cards'
 
   // Reset inline edit state when switching chats
   useEffect(() => {
@@ -816,26 +825,40 @@ export function ChatStream({
           composer={centeredComposer}
         >
           {setupCompleted ? (
-            <Suggestions
-              variant={suggestionsVariant}
-              className={cn(
-                centeredComposer ? 'mt-4' : 'mt-8',
-                emptyAlign === 'center' && suggestionsVariant === 'chips'
-                  ? 'items-center [&>[role=group]]:justify-center'
-                  : 'w-full',
-              )}
-            >
-              {DEFAULT_STARTERS.map((s) => (
-                <Suggestion
-                  key={s.label}
-                  icon={s.icon}
-                  value={s.prompt}
-                  onSelect={onQuickPrompt}
-                >
-                  {s.label}
-                </Suggestion>
-              ))}
-            </Suggestions>
+            rawSuggestionsVariant === 'ai_elements_suggestions' ? (
+              <AiElementsSuggestions
+                items={DEFAULT_STARTERS.map((s) => s.label)}
+                onSelect={(label) => {
+                  const found = DEFAULT_STARTERS.find((s) => s.label === label)
+                  onQuickPrompt(found ? found.prompt : label)
+                }}
+                className={cn(
+                  centeredComposer ? 'mt-4' : 'mt-8',
+                  emptyAlign === 'center' && 'justify-center',
+                )}
+              />
+            ) : (
+              <Suggestions
+                variant={suggestionsVariant}
+                className={cn(
+                  centeredComposer ? 'mt-4' : 'mt-8',
+                  emptyAlign === 'center' && suggestionsVariant === 'chips'
+                    ? 'items-center [&>[role=group]]:justify-center'
+                    : 'w-full',
+                )}
+              >
+                {DEFAULT_STARTERS.map((s) => (
+                  <Suggestion
+                    key={s.label}
+                    icon={s.icon}
+                    value={s.prompt}
+                    onSelect={onQuickPrompt}
+                  >
+                    {s.label}
+                  </Suggestion>
+                ))}
+              </Suggestions>
+            )
           ) : (
             <div className="mt-6">
               <button
@@ -1119,27 +1142,40 @@ export function ChatStream({
                 />
                 {showPlan && grp.plan && grp.plan.steps.length > 0 ? (
                   <div className="mt-3">
-                    <Plan
-                      title={grp.plan.goal || 'Execution Plan'}
-                      state={
-                        grp.plan.steps.every((s) => s.status === 'completed')
-                          ? 'done'
-                          : grp.plan.steps.some((s) => s.status === 'in_progress')
-                            ? 'running'
-                            : 'approved'
-                      }
-                      steps={grp.plan.steps.map((s) => ({
-                        id: s.id,
-                        title: s.title,
-                        detail: s.verification || undefined,
-                        status: ZENKO_TASK_STATUS_MAP[s.status] ?? 'pending',
-                      }))}
-                    />
+                    {useAiElementsPlan ? (
+                      <AiElementsPlan
+                        title={grp.plan.goal || 'Execution Plan'}
+                        steps={grp.plan.steps.map((s) => ({
+                          id: s.id,
+                          title: s.title,
+                          done: s.status === 'completed',
+                        }))}
+                      />
+                    ) : (
+                      <Plan
+                        title={grp.plan.goal || 'Execution Plan'}
+                        state={
+                          grp.plan.steps.every((s) => s.status === 'completed')
+                            ? 'done'
+                            : grp.plan.steps.some((s) => s.status === 'in_progress')
+                              ? 'running'
+                              : 'approved'
+                        }
+                        steps={grp.plan.steps.map((s) => ({
+                          id: s.id,
+                          title: s.title,
+                          detail: s.verification || undefined,
+                          status: ZENKO_TASK_STATUS_MAP[s.status] ?? 'pending',
+                        }))}
+                      />
+                    )}
                   </div>
                 ) : null}
                 {turnSources.length > 0 ? (
                   <div className="mt-3">
-                    {useBeuiCitations ? (
+                    {useAiElementsSources ? (
+                      <AiElementsSources sources={turnSources} className={sourcesChrome} />
+                    ) : useBeuiCitations ? (
                       <BeuiCitations
                         citations={turnSources.map((s, idx) => ({
                           id: s.id || `${grp.key}-src-${idx}`,

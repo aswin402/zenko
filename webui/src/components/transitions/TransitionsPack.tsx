@@ -82,11 +82,13 @@ export function TransitionsThinkingStates({
   label,
   states,
   elapsedLabel,
+  showBuiltInLoader = false,
   className,
 }: {
   label: string;
   states?: readonly string[];
   elapsedLabel?: string;
+  showBuiltInLoader?: boolean;
   className?: string;
 }) {
   const reduced = useReducedMotion() === true;
@@ -128,7 +130,7 @@ export function TransitionsThinkingStates({
 
   return (
     <span className={cn("inline-flex items-center gap-2.5 text-[13px]", className)}>
-      <TransitionsMatrixLoader variant="orbit" rounded />
+      {showBuiltInLoader ? <TransitionsMatrixLoader variant="orbit" rounded /> : null}
       <span className="t-think text-left font-medium" role="status">
         <span className="t-think-sizer" aria-hidden="true">
           {longest}

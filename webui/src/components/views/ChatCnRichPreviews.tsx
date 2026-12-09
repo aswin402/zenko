@@ -64,6 +64,26 @@ import { ConfirmationCard } from '@/components/ui/chatcn/confirmation-card'
 import { BackgroundRun } from '@/components/ui/chatcn/background-run'
 import { GenerationStats } from '@/components/ui/chatcn/generation-stats'
 import { MemoryChip } from '@/components/ui/chatcn/memory-chip'
+import {
+  AiElementsAgent,
+  AiElementsArtifact,
+  AiElementsChainOfThought,
+  AiElementsCommit,
+  AiElementsConfirmation,
+  AiElementsEnvironmentVariables,
+  AiElementsFileTree,
+  AiElementsPackageInfo,
+  AiElementsPlan,
+  AiElementsQueue,
+  AiElementsSchemaDisplay,
+  AiElementsSnippet,
+  AiElementsSources,
+  AiElementsStackTrace,
+  AiElementsSuggestions,
+  AiElementsTask,
+  AiElementsTestResults,
+  AiElementsTool,
+} from '@/components/ai-elements'
 import { CostDisplay } from '@/components/ui/chatcn/cost-display'
 import { SystemNotice } from '@/components/ui/chatcn/system-notice'
 import { RateLimitBanner } from '@/components/ui/chatcn/rate-limit-banner'
@@ -211,7 +231,6 @@ export function renderChatCnRichStudioPreview(
   const rawToolVariant = chatSlot.chatcn_tool_variant || 'inline'
   const toolVariant: 'inline' | 'card' = rawToolVariant === 'card' ? 'card' : 'inline'
   const fileVariant = (chatSlot.chatcn_file_card_variant || 'default') as 'default' | 'compact'
-  const agentVariant = (chatSlot.chatcn_agent_card_variant || 'card') as 'card' | 'row'
   const costVariant = (chatSlot.chatcn_cost_variant || 'message') as 'message' | 'run'
   const rateLimitVariant = (chatSlot.chatcn_rate_limit_variant || 'inline') as 'inline' | 'docked'
   const codeBlockChrome = resolveComponentChrome(chatSlot, 'code_block')
@@ -246,45 +265,66 @@ export function renderChatCnRichStudioPreview(
         )}
       </ChatCnPreviewStage>
     ),
-    chatcn_inline_code: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <p className="chatcn-text-15 text-chatcn-fg leading-relaxed">
-          Call <InlineCode>just verify</InlineCode> after updating{' '}
-          <InlineCode>crates/zenko-core/src/ui.rs</InlineCode> to rebuild{' '}
-          <InlineCode>webui/dist</InlineCode> and verify all workspace tests.
-        </p>
-      </ChatCnPreviewStage>
-    ),
-    chatcn_table: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <Table>
-          <thead>
-            <tr>
-              <th>Metric</th>
-              <th>Before</th>
-              <th>After</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>P95 Query Latency</td>
-              <td>4,120 ms</td>
-              <td>140 ms</td>
-            </tr>
-            <tr>
-              <td>Rows Scanned</td>
-              <td>18,400</td>
-              <td>20</td>
-            </tr>
-            <tr>
-              <td>Memory RSS</td>
-              <td>94 MB</td>
-              <td>38 MB</td>
-            </tr>
-          </tbody>
-        </Table>
-      </ChatCnPreviewStage>
-    ),
+    chatcn_inline_code: () => {
+      const codeVar = chatSlot.chatcn_inline_code_variant || 'pill'
+      const icChrome = resolveComponentChrome(chatSlot, 'chatcn_inline_code')
+      const icClass = cn(
+        codeVar === 'accent' &&
+          'border border-[var(--accent)]/40 bg-[var(--accent)]/12 text-[var(--accent)]',
+        codeVar === 'plain' && 'border-transparent bg-transparent shadow-none px-0.5',
+        icChrome,
+      )
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <p className="chatcn-text-15 text-chatcn-fg leading-relaxed">
+            Call <InlineCode className={icClass}>just verify</InlineCode> after updating{' '}
+            <InlineCode className={icClass}>crates/zenko-core/src/ui.rs</InlineCode> to rebuild{' '}
+            <InlineCode className={icClass}>webui/dist</InlineCode> and verify all workspace tests.
+          </p>
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_table: () => {
+      const tblVar = chatSlot.chatcn_table_variant || 'default'
+      const tblChrome = resolveComponentChrome(chatSlot, 'chatcn_table')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <Table
+            className={cn(
+              tblVar === 'striped' && '[&_tbody_tr:nth-child(even)]:bg-[var(--surface)]/75',
+              tblVar === 'bordered' &&
+                '[&_th]:border [&_td]:border [&_th]:border-[var(--border)] [&_td]:border-[var(--border)]',
+              tblChrome,
+            )}
+          >
+            <thead>
+              <tr>
+                <th>Metric</th>
+                <th>Before</th>
+                <th>After</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>P95 Query Latency</td>
+                <td>4,120 ms</td>
+                <td>140 ms</td>
+              </tr>
+              <tr>
+                <td>Rows Scanned</td>
+                <td>18,400</td>
+                <td>20</td>
+              </tr>
+              <tr>
+                <td>Memory RSS</td>
+                <td>94 MB</td>
+                <td>38 MB</td>
+              </tr>
+            </tbody>
+          </Table>
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_math: () => (
       <ChatCnPreviewStage ui={ui}>
         <div className="flex flex-col gap-3">
@@ -338,14 +378,41 @@ export function renderChatCnRichStudioPreview(
         />
       </ChatCnPreviewStage>
     ),
-    chatcn_snippet: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <Snippet code="just verify && cargo run -- serve" prefix="$" />
-      </ChatCnPreviewStage>
-    ),
+    chatcn_snippet: () => {
+      const snVar = chatSlot.chatcn_snippet_variant || 'chatcn'
+      const snChrome = resolveComponentChrome(chatSlot, 'chatcn_snippet')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {snVar === 'ai_elements_snippet' ? (
+            <AiElementsSnippet code="just verify && cargo run -- serve" prefix="$" className={snChrome} />
+          ) : (
+            <Snippet code="just verify && cargo run -- serve" prefix="$" className={snChrome} />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_sources: () => (
       <ChatCnPreviewStage ui={ui}>
-        {chatSlot.citations_style === 'beui_kit_citations' ? (
+        {chatSlot.citations_style === 'ai_elements_sources' ? (
+          <AiElementsSources
+            defaultOpen
+            className={sourcesChrome}
+            sources={[
+              {
+                id: '1',
+                url: 'https://elements.ai-sdk.dev',
+                title: 'shadcn/ui AI Elements — Official Registry',
+                domain: 'elements.ai-sdk.dev',
+              },
+              {
+                id: '2',
+                url: 'https://github.com/aswin402/zenko',
+                title: 'Zenko — Native Rust Autonomous Agent',
+                domain: 'github.com',
+              },
+            ]}
+          />
+        ) : chatSlot.citations_style === 'beui_kit_citations' ? (
           <BeuiCitations
             defaultOpen
             className={sourcesChrome}
@@ -389,7 +456,16 @@ export function renderChatCnRichStudioPreview(
     // ── Specialized Tools ────────────────────────────────────────────────────
     chatcn_tool_call: () => (
       <ChatCnPreviewStage ui={ui}>
-        {rawToolVariant === 'beui_activity' ? (
+        {rawToolVariant === 'ai_elements_tool' ? (
+          <AiElementsTool
+            name="search_files · src/lib/runs.ts"
+            state="completed"
+            defaultOpen
+            className={toolChrome}
+            input={{ path: 'src', query: 'getRuns' }}
+            output={'src/lib/runs.ts:14  export async function getRuns() {\n  return db.runs.findMany({ take: 20 })\n}'}
+          />
+        ) : rawToolVariant === 'beui_activity' ? (
           <BeuiAgentActivity
             status="complete"
             duration={2}
@@ -446,7 +522,16 @@ export function renderChatCnRichStudioPreview(
       const style = chatSlot.approval_style || 'chatcn_approval'
       return (
         <ChatCnPreviewStage ui={ui}>
-          {style === 'beui_approval_card' ? (
+          {style === 'ai_elements_confirmation' ? (
+            <AiElementsConfirmation
+              title="Approve shell_exec?"
+              description="Run cargo test --workspace inside /workspace/zenko"
+              status="pending"
+              onApprove={() => {}}
+              onReject={() => {}}
+              className={approvalChrome}
+            />
+          ) : style === 'beui_approval_card' ? (
             <BeuiApprovalCard
               title="Approve shell_exec?"
               description="Run cargo test --workspace inside /workspace/zenko"
@@ -703,91 +788,200 @@ export function renderChatCnRichStudioPreview(
         />
       </ChatCnPreviewStage>
     ),
-    chatcn_changed_files: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <ChangedFiles
-          variant="card"
-          className={resolveComponentChrome(chatSlot, 'chatcn_changed_files')}
-          defaultValue="webui/src/components/chat/ThinkingActivityKit.tsx"
-          reviewed={['crates/zenko-core/src/ui.rs']}
-          files={[
-            { path: 'webui/src/components/chat/ThinkingActivityKit.tsx', status: 'added', additions: 437, deletions: 0 },
-            { path: 'webui/src/components/chat/AgentResponseFlow.tsx', status: 'modified', additions: 14, deletions: 139 },
-            { path: 'crates/zenko-core/src/ui.rs', status: 'modified', additions: 42, deletions: 4 },
-          ]}
-        />
-      </ChatCnPreviewStage>
-    ),
-    chatcn_test_results: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <TestResults
-          title="cargo test --workspace"
-          durationMs={1420}
-          onRerunFailed={() => {}}
-          className={resolveComponentChrome(chatSlot, 'chatcn_test_results')}
-          tests={[
-            {
-              id: 't-1',
-              name: 'studio_schema_enforces_global_theme_colors_and_fonts_only',
-              file: 'crates/zenko-core/src/studio_schema/tree.rs',
-              status: 'passed',
-              durationMs: 12,
-            },
-            {
-              id: 't-2',
-              name: 'every_component_has_independent_surface_chrome',
-              file: 'crates/zenko-core/src/studio_schema/tree.rs',
-              status: 'passed',
-              durationMs: 18,
-            },
-            {
-              id: 't-3',
-              name: 'rejects_unpinned_jwt_none_algorithm',
-              file: 'src/middleware/auth.test.ts',
-              status: 'failed',
-              durationMs: 44,
-              error: {
-                message: 'Expected HTTP 401 Unauthorized, received 200 OK',
-                expected: '401',
-                actual: '200',
-              },
-            },
-          ]}
-        />
-      </ChatCnPreviewStage>
-    ),
-    chatcn_stack_trace: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <StackTrace
-          variant="card"
-          appRoot="/workspace/zenko/"
-          className={resolveComponentChrome(chatSlot, 'chatcn_stack_trace')}
-          trace={`TypeError: Cannot read properties of undefined (reading 'algorithms')
+    chatcn_changed_files: () => {
+      const cfVar = chatSlot.chatcn_changed_files_variant || 'card'
+      const cfChrome = resolveComponentChrome(chatSlot, 'chatcn_changed_files')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {cfVar === 'ai_elements_file_tree' ? (
+            <AiElementsFileTree
+              className={cfChrome}
+              defaultSelected="webui/src/components/chat/ThinkingActivityKit.tsx"
+              nodes={[
+                {
+                  path: 'webui',
+                  name: 'webui/src/components',
+                  kind: 'folder',
+                  children: [
+                    { path: 'webui/src/components/chat/ThinkingActivityKit.tsx', name: 'ThinkingActivityKit.tsx', kind: 'file', badge: '+437' },
+                    { path: 'webui/src/components/chat/AgentResponseFlow.tsx', name: 'AgentResponseFlow.tsx', kind: 'file', badge: '+14 -139' },
+                  ],
+                },
+                {
+                  path: 'crates',
+                  name: 'crates/zenko-core/src',
+                  kind: 'folder',
+                  children: [
+                    { path: 'crates/zenko-core/src/ui.rs', name: 'ui.rs', kind: 'file', badge: '+95' },
+                  ],
+                },
+              ]}
+            />
+          ) : (
+            <ChangedFiles
+              variant={cfVar === 'plain' ? 'plain' : 'card'}
+              className={cfChrome}
+              defaultValue="webui/src/components/chat/ThinkingActivityKit.tsx"
+              reviewed={['crates/zenko-core/src/ui.rs']}
+              files={[
+                { path: 'webui/src/components/chat/ThinkingActivityKit.tsx', status: 'added', additions: 437, deletions: 0 },
+                { path: 'webui/src/components/chat/AgentResponseFlow.tsx', status: 'modified', additions: 14, deletions: 139 },
+                { path: 'crates/zenko-core/src/ui.rs', status: 'modified', additions: 42, deletions: 4 },
+              ]}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_test_results: () => {
+      const trVar = chatSlot.chatcn_test_results_variant || 'chatcn'
+      const trChrome = resolveComponentChrome(chatSlot, 'chatcn_test_results')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {trVar === 'ai_elements_tests' ? (
+            <AiElementsTestResults
+              title="cargo test --workspace"
+              passed={2}
+              failed={1}
+              durationMs={1420}
+              className={trChrome}
+              cases={[
+                { id: 't-1', name: 'studio_schema_enforces_global_theme_colors', status: 'passed', durationMs: 12 },
+                { id: 't-2', name: 'every_component_has_independent_surface_chrome', status: 'passed', durationMs: 18 },
+                { id: 't-3', name: 'rejects_unpinned_jwt_none_algorithm', status: 'failed', durationMs: 44 },
+              ]}
+            />
+          ) : trVar === 'compact' ? (
+            <div
+              className={cn(
+                'flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/80 px-3.5 py-2.5 text-xs',
+                trChrome,
+              )}
+            >
+              <span className="font-mono font-medium text-[var(--fg)]">cargo test --workspace</span>
+              <span className="flex items-center gap-2 font-mono text-[11px]">
+                <span className="text-[var(--success)]">2 passed</span>
+                <span className="text-[var(--destructive)]">1 failed</span>
+                <span className="text-[var(--muted)]">1.4s</span>
+              </span>
+            </div>
+          ) : (
+            <TestResults
+              title="cargo test --workspace"
+              durationMs={1420}
+              onRerunFailed={() => {}}
+              className={trChrome}
+              tests={[
+                {
+                  id: 't-1',
+                  name: 'studio_schema_enforces_global_theme_colors_and_fonts_only',
+                  file: 'crates/zenko-core/src/studio_schema/tree.rs',
+                  status: 'passed',
+                  durationMs: 12,
+                },
+                {
+                  id: 't-2',
+                  name: 'every_component_has_independent_surface_chrome',
+                  file: 'crates/zenko-core/src/studio_schema/tree.rs',
+                  status: 'passed',
+                  durationMs: 18,
+                },
+                {
+                  id: 't-3',
+                  name: 'rejects_unpinned_jwt_none_algorithm',
+                  file: 'src/middleware/auth.test.ts',
+                  status: 'failed',
+                  durationMs: 44,
+                  error: {
+                    message: 'Expected HTTP 401 Unauthorized, received 200 OK',
+                    expected: '401',
+                    actual: '200',
+                  },
+                },
+              ]}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_stack_trace: () => {
+      const stVar = chatSlot.chatcn_stack_trace_variant || 'card'
+      const stChrome = resolveComponentChrome(chatSlot, 'chatcn_stack_trace')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {stVar === 'ai_elements_stack' ? (
+            <AiElementsStackTrace
+              errorType="TypeError"
+              message="Cannot read properties of undefined (reading 'algorithms')"
+              className={stChrome}
+              frames={[
+                { fn: 'verifyToken', file: 'src/middleware/auth.ts:42:18' },
+                { fn: 'authenticateRequest', file: 'src/server/router.ts:118:24' },
+                { fn: 'processTicksAndRejections', file: 'node:internal/process/task_queues:95:5', internal: true },
+              ]}
+            />
+          ) : (
+            <StackTrace
+              variant={stVar === 'compact' ? 'compact' : 'card'}
+              appRoot="/workspace/zenko/"
+              className={stChrome}
+              trace={`TypeError: Cannot read properties of undefined (reading 'algorithms')
     at verifyToken (/workspace/zenko/src/middleware/auth.ts:42:18)
     at authenticateRequest (/workspace/zenko/src/server/router.ts:118:24)
     at processTicksAndRejections (node:internal/process/task_queues:95:5)`}
-        />
-      </ChatCnPreviewStage>
-    ),
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
 
     // ── Planning, Agents & Git ───────────────────────────────────────────────
-    chatcn_plan: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <Plan
-          title="Optimize runs endpoint latency"
-          description="Trim eager log joins and cap pagination to 20 rows."
-          state="running"
-          steps={[
-            { id: '1', title: 'Inspect getRuns query in src/lib/runs.ts', status: 'done' },
-            { id: '2', title: 'Remove eager logs join and add limit=20', status: 'in-progress' },
-            { id: '3', title: 'Run integration tests and verify P95 < 200ms', status: 'pending' },
-          ]}
-        />
-      </ChatCnPreviewStage>
-    ),
+    chatcn_plan: () => {
+      const plVar = chatSlot.chatcn_plan_variant || 'chatcn'
+      const plChrome = resolveComponentChrome(chatSlot, 'chatcn_plan')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {plVar === 'ai_elements_plan' ? (
+            <AiElementsPlan
+              title="Optimize runs endpoint latency"
+              description="Trim eager log joins and cap pagination to 20 rows."
+              isStreaming
+              className={plChrome}
+              steps={[
+                { id: '1', title: 'Inspect getRuns query in src/lib/runs.ts', done: true },
+                { id: '2', title: 'Remove eager logs join and add limit=20', done: false },
+                { id: '3', title: 'Run integration tests and verify P95 < 200ms', done: false },
+              ]}
+            />
+          ) : (
+            <Plan
+              title="Optimize runs endpoint latency"
+              description="Trim eager log joins and cap pagination to 20 rows."
+              state="running"
+              className={plChrome}
+              steps={[
+                { id: '1', title: 'Inspect getRuns query in src/lib/runs.ts', status: 'done' },
+                { id: '2', title: 'Remove eager logs join and add limit=20', status: 'in-progress' },
+                { id: '3', title: 'Run integration tests and verify P95 < 200ms', status: 'pending' },
+              ]}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_todo_list: () => (
       <ChatCnPreviewStage ui={ui}>
-        {chatSlot.task_list_style === 'beui_todo' ? (
+        {chatSlot.task_list_style === 'ai_elements_queue' ? (
+          <AiElementsQueue
+            title="Session Queue"
+            className={todoChrome}
+            items={[
+              { id: '1', title: 'Fix duplicate loading dots animation', completed: true },
+              { id: '2', title: 'Wire shadcn/ui AI Elements options', description: 'Live in Studio & Chat', completed: false },
+              { id: '3', title: 'Run full workspace verification', completed: false },
+            ]}
+          />
+        ) : chatSlot.task_list_style === 'beui_todo' ? (
           <BeuiTodoList
             title="Session Tasks"
             defaultOpen
@@ -816,19 +1010,35 @@ export function renderChatCnRichStudioPreview(
         )}
       </ChatCnPreviewStage>
     ),
-    chatcn_task: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <div className="flex flex-col gap-2">
-          <Task status="done" title="Index workspace symbols" durationMs={840} detail="184 files" />
-          <Task
-            status="in-progress"
-            title="Verify Rust & WebUI build"
-            activeTitle="Verifying Rust & WebUI build"
-            detail="Running cargo test --workspace"
-          />
-        </div>
-      </ChatCnPreviewStage>
-    ),
+    chatcn_task: () => {
+      const tkVar = chatSlot.chatcn_task_variant || 'chatcn'
+      const tkChrome = resolveComponentChrome(chatSlot, 'chatcn_task')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {tkVar === 'ai_elements_task' ? (
+            <AiElementsTask
+              title="Found 3 matching workspace files"
+              className={tkChrome}
+              items={[
+                { id: '1', text: 'Read thinking animation kit', file: 'ThinkingActivityKit.tsx' },
+                { id: '2', text: 'Updated studio schema options', file: 'studio_schema/tree.rs' },
+                { id: '3', text: 'Verified live preview registry', file: 'ChatCnRichPreviews.tsx' },
+              ]}
+            />
+          ) : (
+            <div className={cn('flex flex-col gap-2', tkChrome)}>
+              <Task status="done" title="Index workspace symbols" durationMs={840} detail="184 files" />
+              <Task
+                status="in-progress"
+                title="Verify Rust & WebUI build"
+                activeTitle="Verifying Rust & WebUI build"
+                detail="Running cargo test --workspace"
+              />
+            </div>
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_subagent: () => (
       <ChatCnPreviewStage ui={ui}>
         <Subagent
@@ -857,170 +1067,396 @@ export function renderChatCnRichStudioPreview(
         />
       </ChatCnPreviewStage>
     ),
-    chatcn_agent_card: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <AgentCard
-          name="Zenko Lead Engineer"
-          description="Autonomous Rust & TypeScript systems engineer with workspace and browser tools."
-          model="claude-sonnet-4-6"
-          tools={['read_file', 'edit_file', 'shell_exec', 'knowledge_graph', 'zsearch']}
-          status="running"
-          variant={agentVariant}
-        />
-      </ChatCnPreviewStage>
-    ),
-    chatcn_questionnaire: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <Questionnaire
-          title="Before applying the migration"
-          questions={[
-            {
-              id: 'scope',
-              type: 'single',
-              title: 'Which target should be updated?',
-              options: [
-                { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
-                { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended' },
-              ],
-            },
-          ]}
-        />
-      </ChatCnPreviewStage>
-    ),
-    chatcn_commit_card: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <CommitCard
-          state="created"
-          className={resolveComponentChrome(chatSlot, 'chatcn_commit_card')}
-          message="fix(chat): eliminate duplicate thinking shimmer and wire full ChatCN suite"
-          sha="9394809"
-          branch="main"
-          files={[
-            { path: 'webui/src/components/chat/ChatStream.tsx', status: 'modified', additions: 142, deletions: 48 },
-            { path: 'webui/src/components/chat/PromptComposer.tsx', status: 'modified', additions: 34, deletions: 12 },
-          ]}
-        />
-      </ChatCnPreviewStage>
-    ),
-    chatcn_research_progress: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <ResearchProgress
-          title="Benchmark local Rust embedding indexes under 64 MB RAM"
-          status="running"
-          phase="reading"
-          sourcesFound={18}
-          sourcesRead={9}
-          startedAt={Date.now() - 14_000}
-          className={resolveComponentChrome(chatSlot, 'chatcn_research_progress')}
-          plan={[
-            { id: 'rp-1', title: 'Collect SQLite vec0 & FTS5 hybrid benchmarks', status: 'done' },
-            { id: 'rp-2', title: 'Compare memory footprints across 10k–100k nodes', status: 'active' },
-            { id: 'rp-3', title: 'Synthesize implementation recommendations', status: 'pending' },
-          ]}
-          current={{
-            kind: 'read',
-            text: 'SQLite WAL page cache tuning under bounded RSS',
-            url: 'https://sqlite.org/wal.html',
-          }}
-          onCancel={() => {}}
-        />
-      </ChatCnPreviewStage>
-    ),
-    chatcn_retrieved_chunks: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <RetrievedChunks
-          title="Knowledge Graph & Vault Retrieval"
-          query="SQLite WAL bounded cache mimalloc"
-          threshold={0.72}
-          className={resolveComponentChrome(chatSlot, 'chatcn_retrieved_chunks')}
-          chunks={[
-            {
-              id: 'rc-1',
-              source: 'AGENTS.md',
-              location: 'Section 4 · Low-RAM Discipline',
-              score: 0.94,
-              tokens: 128,
-              used: true,
-              text: 'Use mimalloc, rustls (zero OpenSSL), bounded Tokio workers, SQLite WAL with bounded cache, and event-driven async tasks.',
-            },
-            {
-              id: 'rc-2',
-              source: 'crates/zenko-memory/src/db.rs',
-              location: 'L48-L62',
-              score: 0.86,
-              tokens: 94,
-              used: true,
-              text: 'PRAGMA journal_mode = WAL; PRAGMA cache_size = -8000; PRAGMA busy_timeout = 5000;',
-            },
-          ]}
-        />
-      </ChatCnPreviewStage>
-    ),
-    chatcn_follow_ups: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <FollowUps
-          label="Suggested next steps"
-          className={resolveComponentChrome(chatSlot, 'chatcn_follow_ups')}
-          items={[
-            'Run cargo test across zenko-core and zenko-runtime',
-            'Profile VmRSS before and after WAL checkpointing',
-            'Inspect Knowledge Graph links for memory_manage',
-          ]}
-          onSelect={() => {}}
-        />
-      </ChatCnPreviewStage>
-    ),
-    chatcn_confirmation_card: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <ConfirmationCard
-          title="Tag and push release v0.1.147"
-          source="Requested by Release Orchestrator"
-          description="Creates annotated git tag v0.1.147 on main and pushes commits + tag to origin."
-          confirmLabel="Push release"
-          armDelayMs={0}
-          className={resolveComponentChrome(chatSlot, 'chatcn_confirmation_card')}
-          details={[
-            { label: 'Branch', value: 'main', detail: 'fast-forward clean' },
-            { label: 'Checks', value: 'just verify passed', detail: '0 warnings · all tests green' },
-          ]}
-          onConfirm={() => ({ reference: 'v0.1.147' })}
-          onCancel={() => {}}
-        />
-      </ChatCnPreviewStage>
-    ),
-    chatcn_background_run: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <BackgroundRun
-          title="Index workspace Knowledge Graph & skills"
-          status="running"
-          context="zenko · main"
-          step="Linking 42 skill nodes to entity clusters"
-          steps={{ done: 5, total: 8 }}
-          startedAt={Date.now() - 18_000}
-          className={resolveComponentChrome(chatSlot, 'chatcn_background_run')}
-          onOpen={() => {}}
-          onCancel={() => {}}
-        />
-      </ChatCnPreviewStage>
-    ),
-    chatcn_generation_stats: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <GenerationStats
-          variant="panel"
-          model="MiniMax-M3.1-Flash"
-          ttftMs={240}
-          tokensPerSecond={92.4}
-          inputTokens={18_420}
-          cachedInputTokens={12_800}
-          outputTokens={1_140}
-          reasoningTokens={420}
-          durationMs={12_340}
-          cost={0.0084}
-          finishReason="stop"
-          className={resolveComponentChrome(chatSlot, 'chatcn_generation_stats')}
-        />
-      </ChatCnPreviewStage>
-    ),
+    chatcn_agent_card: () => {
+      const agChrome = resolveComponentChrome(chatSlot, 'chatcn_agent_card')
+      const rawAgentVar = chatSlot.chatcn_agent_card_variant || 'card'
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {rawAgentVar === 'ai_elements_agent' ? (
+            <AiElementsAgent
+              name="Zenko Lead Engineer"
+              model="claude-sonnet-4-6"
+              instructions="Autonomous Rust & TypeScript systems engineer maintaining strict 60/30/10 theme fidelity and zero-warning builds."
+              tools={['read_file', 'edit_file', 'shell_exec', 'knowledge_graph', 'zsearch']}
+              className={agChrome}
+            />
+          ) : (
+            <AgentCard
+              name="Zenko Lead Engineer"
+              description="Autonomous Rust & TypeScript systems engineer with workspace and browser tools."
+              model="claude-sonnet-4-6"
+              tools={['read_file', 'edit_file', 'shell_exec', 'knowledge_graph', 'zsearch']}
+              status="running"
+              variant={rawAgentVar === 'row' ? 'row' : 'card'}
+              className={agChrome}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_questionnaire: () => {
+      const qVar = chatSlot.chatcn_questionnaire_variant || 'card'
+      const qChrome = resolveComponentChrome(chatSlot, 'chatcn_questionnaire')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <Questionnaire
+            title="Before applying the migration"
+            className={cn(qVar === 'compact' && 'p-2.5 text-xs', qChrome)}
+            questions={[
+              {
+                id: 'scope',
+                type: 'single',
+                title: 'Which target should be updated?',
+                options: [
+                  {
+                    id: 'local',
+                    label: 'Local workspace only',
+                    description: qVar === 'compact' ? undefined : 'Fastest iteration',
+                  },
+                  {
+                    id: 'workspace_and_ci',
+                    label: 'Workspace + CI checks',
+                    description: qVar === 'compact' ? undefined : 'Recommended',
+                  },
+                ],
+              },
+            ]}
+          />
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_commit_card: () => {
+      const cmVar = chatSlot.chatcn_commit_variant || 'chatcn'
+      const cmChrome = resolveComponentChrome(chatSlot, 'chatcn_commit_card')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {cmVar === 'ai_elements_commit' ? (
+            <AiElementsCommit
+              sha="624a7dc"
+              message="feat(webui): separated thinking/loader/state kit & AI elements"
+              author="Zenko"
+              className={cmChrome}
+              files={[
+                { path: 'webui/src/components/chat/ThinkingActivityKit.tsx', status: 'A', additions: 437, deletions: 0 },
+                { path: 'webui/src/components/chat/PromptComposer.tsx', status: 'M', additions: 34, deletions: 12 },
+              ]}
+            />
+          ) : (
+            <CommitCard
+              state="created"
+              className={cmChrome}
+              message="fix(chat): eliminate duplicate thinking shimmer and wire full ChatCN suite"
+              sha="9394809"
+              branch="main"
+              files={[
+                { path: 'webui/src/components/chat/ChatStream.tsx', status: 'modified', additions: 142, deletions: 48 },
+                { path: 'webui/src/components/chat/PromptComposer.tsx', status: 'modified', additions: 34, deletions: 12 },
+              ]}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_research_progress: () => {
+      const rpVar = chatSlot.chatcn_research_variant || 'card'
+      const rpChrome = resolveComponentChrome(chatSlot, 'chatcn_research_progress')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {rpVar === 'ai_elements_cot' ? (
+            <AiElementsChainOfThought
+              title="Researching local Rust embedding indexes"
+              durationLabel="14s"
+              className={rpChrome}
+              steps={[
+                {
+                  id: 'rp-cot-1',
+                  label: 'Searching SQLite vec0 & FTS5 hybrid benchmarks',
+                  kind: 'search',
+                  status: 'complete',
+                  badges: ['sqlite.org/wal.html', '18 sources found'],
+                },
+                {
+                  id: 'rp-cot-2',
+                  label: 'Comparing memory footprints across 10k–100k nodes',
+                  kind: 'thought',
+                  status: 'active',
+                  badges: ['9 read'],
+                },
+              ]}
+            />
+          ) : (
+            <ResearchProgress
+              title="Benchmark local Rust embedding indexes under 64 MB RAM"
+              status="running"
+              phase="reading"
+              variant={rpVar === 'plain' ? 'plain' : 'card'}
+              sourcesFound={18}
+              sourcesRead={9}
+              startedAt={Date.now() - 14_000}
+              className={rpChrome}
+              plan={[
+                { id: 'rp-1', title: 'Collect SQLite vec0 & FTS5 hybrid benchmarks', status: 'done' },
+                { id: 'rp-2', title: 'Compare memory footprints across 10k–100k nodes', status: 'active' },
+                { id: 'rp-3', title: 'Synthesize implementation recommendations', status: 'pending' },
+              ]}
+              current={{
+                kind: 'read',
+                text: 'SQLite WAL page cache tuning under bounded RSS',
+                url: 'https://sqlite.org/wal.html',
+              }}
+              onCancel={() => {}}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_retrieved_chunks: () => {
+      const rcVar = chatSlot.chatcn_retrieved_chunks_variant || 'score'
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <RetrievedChunks
+            title="Knowledge Graph & Vault Retrieval"
+            query="SQLite WAL bounded cache mimalloc"
+            threshold={0.72}
+            sort={rcVar === 'rank' ? 'rank' : 'score'}
+            lineClamp={rcVar === 'compact' ? 2 : 3}
+            className={resolveComponentChrome(chatSlot, 'chatcn_retrieved_chunks')}
+            chunks={[
+              {
+                id: 'rc-1',
+                source: 'AGENTS.md',
+                location: 'Section 4 · Low-RAM Discipline',
+                score: 0.94,
+                tokens: 128,
+                used: true,
+                text: 'Use mimalloc, rustls (zero OpenSSL), bounded Tokio workers, SQLite WAL with bounded cache, and event-driven async tasks.',
+              },
+              {
+                id: 'rc-2',
+                source: 'crates/zenko-memory/src/db.rs',
+                location: 'L48-L62',
+                score: 0.86,
+                tokens: 94,
+                used: true,
+                text: 'PRAGMA journal_mode = WAL; PRAGMA cache_size = -8000; PRAGMA busy_timeout = 5000;',
+              },
+            ]}
+          />
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_follow_ups: () => {
+      const fuVar = chatSlot.chatcn_follow_ups_variant || 'list'
+      const fuChrome = resolveComponentChrome(chatSlot, 'chatcn_follow_ups')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {fuVar === 'ai_elements_suggestions' ? (
+            <AiElementsSuggestions
+              className={fuChrome}
+              items={[
+                'Run cargo test across zenko-core and zenko-runtime',
+                'Profile VmRSS before and after WAL checkpointing',
+                'Inspect Knowledge Graph links for memory_manage',
+              ]}
+              onSelect={() => {}}
+            />
+          ) : (
+            <FollowUps
+              label="Suggested next steps"
+              variant={fuVar === 'chips' ? 'chips' : 'list'}
+              className={fuChrome}
+              items={[
+                'Run cargo test across zenko-core and zenko-runtime',
+                'Profile VmRSS before and after WAL checkpointing',
+                'Inspect Knowledge Graph links for memory_manage',
+              ]}
+              onSelect={() => {}}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_confirmation_card: () => {
+      const cfVar = chatSlot.chatcn_confirmation_variant || 'chatcn'
+      const cfChrome = resolveComponentChrome(chatSlot, 'chatcn_confirmation_card')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {cfVar === 'ai_elements_confirmation' ? (
+            <AiElementsConfirmation
+              title="Tag and push release v0.1.148?"
+              description="Creates annotated git tag v0.1.148 on main and pushes commits + tag to origin."
+              className={cfChrome}
+              onApprove={() => {}}
+              onReject={() => {}}
+            />
+          ) : (
+            <ConfirmationCard
+              title="Tag and push release v0.1.148"
+              source="Requested by Release Orchestrator"
+              description="Creates annotated git tag v0.1.148 on main and pushes commits + tag to origin."
+              confirmLabel="Push release"
+              armDelayMs={0}
+              className={cfChrome}
+              details={[
+                { label: 'Branch', value: 'main', detail: 'fast-forward clean' },
+                { label: 'Checks', value: 'just verify passed', detail: '0 warnings · all tests green' },
+              ]}
+              onConfirm={() => ({ reference: 'v0.1.148' })}
+              onCancel={() => {}}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_background_run: () => {
+      const brVar = chatSlot.chatcn_background_run_variant || 'card'
+      const brChrome = resolveComponentChrome(chatSlot, 'chatcn_background_run')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {brVar === 'ai_elements_queue' ? (
+            <AiElementsQueue
+              title="Background Runs"
+              className={brChrome}
+              items={[
+                { id: 'r1', title: 'Index workspace Knowledge Graph & skills', description: '5 of 8 steps · zenko/main', completed: false },
+                { id: 'r2', title: 'Sweep stale Cargo artifacts', description: 'Reclaimed 620 MB', completed: true },
+              ]}
+            />
+          ) : brVar === 'row' ? (
+            <div
+              className={cn(
+                'flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/80 px-3 py-2 text-xs',
+                brChrome,
+              )}
+            >
+              <span className="truncate font-medium text-[var(--fg)]">
+                Index workspace Knowledge Graph &amp; skills
+              </span>
+              <span className="shrink-0 font-mono text-[11px] text-[var(--accent)]">5/8 · 18s</span>
+            </div>
+          ) : (
+            <BackgroundRun
+              title="Index workspace Knowledge Graph & skills"
+              status="running"
+              context="zenko · main"
+              step="Linking 42 skill nodes to entity clusters"
+              steps={{ done: 5, total: 8 }}
+              startedAt={Date.now() - 18_000}
+              className={brChrome}
+              onOpen={() => {}}
+              onCancel={() => {}}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_generation_stats: () => {
+      const gsVar = (chatSlot.chatcn_generation_stats_variant || 'panel') as 'panel' | 'inline' | 'popover'
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <GenerationStats
+            variant={gsVar}
+            model="MiniMax-M3.1-Flash"
+            ttftMs={240}
+            tokensPerSecond={92.4}
+            inputTokens={18_420}
+            cachedInputTokens={12_800}
+            outputTokens={1_140}
+            reasoningTokens={420}
+            durationMs={12_340}
+            cost={0.0084}
+            finishReason="stop"
+            className={resolveComponentChrome(chatSlot, 'chatcn_generation_stats')}
+          />
+        </ChatCnPreviewStage>
+      )
+    },
+    ai_elements_artifact: () => {
+      const artVar = chatSlot.ai_elements_artifact_variant || 'card'
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <AiElementsArtifact
+            title="Architecture Audit Report"
+            description={artVar === 'compact' ? undefined : 'Generated from workspace crates · 28.4 MB VmRSS'}
+            className={resolveComponentChrome(chatSlot, 'ai_elements_artifact')}
+          >
+            <p className="leading-relaxed text-[var(--muted)]">
+              All 10 workspace crates compile cleanly with zero warnings, bounded Tokio workers,
+              SQLite WAL, and embedded React 19 WebUI assets via rust-embed.
+            </p>
+          </AiElementsArtifact>
+        </ChatCnPreviewStage>
+      )
+    },
+    ai_elements_file_tree: () => {
+      const ftVar = chatSlot.ai_elements_file_tree_variant || 'expanded'
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <AiElementsFileTree
+            className={resolveComponentChrome(chatSlot, 'ai_elements_file_tree')}
+            defaultSelected="webui/src/components/ai-elements/index.ts"
+            nodes={
+              ftVar === 'compact'
+                ? [
+                    { path: 'Cargo.toml', name: 'Cargo.toml', kind: 'file', badge: 'v0.1.148' },
+                    { path: 'webui/src/components/ai-elements/index.ts', name: 'ai-elements/index.ts', kind: 'file', badge: '21 exports' },
+                    { path: 'crates/zenko-core/src/ui.rs', name: 'zenko-core/src/ui.rs', kind: 'file', badge: 'schema' },
+                  ]
+                : [
+                    {
+                      path: 'webui/src/components/ai-elements',
+                      name: 'ai-elements',
+                      kind: 'folder',
+                      children: [
+                        { path: 'webui/src/components/ai-elements/shimmer-and-cot.tsx', name: 'shimmer-and-cot.tsx', kind: 'file' },
+                        { path: 'webui/src/components/ai-elements/tools-and-planning.tsx', name: 'tools-and-planning.tsx', kind: 'file' },
+                        { path: 'webui/src/components/ai-elements/code-and-inspectors.tsx', name: 'code-and-inspectors.tsx', kind: 'file' },
+                        { path: 'webui/src/components/ai-elements/index.ts', name: 'index.ts', kind: 'file', badge: 'barrel' },
+                      ],
+                    },
+                  ]
+            }
+          />
+        </ChatCnPreviewStage>
+      )
+    },
+    ai_elements_schema_env: () => {
+      const inspVar = chatSlot.ai_elements_inspector_variant || 'schema'
+      const inspChrome = resolveComponentChrome(chatSlot, 'ai_elements_schema_env')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {inspVar === 'env' ? (
+            <AiElementsEnvironmentVariables
+              className={inspChrome}
+              variables={[
+                { key: 'ZENKO_PORT', value: '7878' },
+                { key: 'OPENROUTER_API_KEY', value: 'sk-or-v1-redacted-token', secret: true },
+                { key: 'ZENKO_LOG_LEVEL', value: 'info' },
+              ]}
+            />
+          ) : inspVar === 'package' ? (
+            <AiElementsPackageInfo
+              name="zenko-webui"
+              currentVersion="0.1.147"
+              newVersion="0.1.148"
+              description="Embedded React 19 + Tailwind v4 WebUI with ChatCN, BeUI, Transitions.dev, and shadcn/ui AI Elements."
+              className={inspChrome}
+            />
+          ) : (
+            <AiElementsSchemaDisplay
+              method="POST"
+              path="/api/ui/customization"
+              className={inspChrome}
+              fields={[
+                { name: 'chatcn_thinking_loader_dot_tone', type: 'string', required: true, description: 'Dot & progress bar color palette or custom hex' },
+                { name: 'chatcn_reasoning_variant', type: 'enum', description: 'minimal | inline | card | ai_elements_cot | beui_reasoning' },
+                { name: 'component_chrome', type: 'Record<string, SurfaceChrome>', description: 'Independent Border, Corner Radius & Background per component' },
+              ]}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
 
     // ── Notices, Memory & Telemetry ──────────────────────────────────────────
     chatcn_memory_chip: () => (
@@ -1096,6 +1532,9 @@ export function renderChatCnRichStudioPreview(
   const EXPLICIT_RICH_CHROME_KEYS = new Set([
     'chatcn_streaming_text',
     'chatcn_code_block',
+    'chatcn_inline_code',
+    'chatcn_table',
+    'chatcn_snippet',
     'chatcn_sources',
     'chatcn_tool_call',
     'chatcn_approval',
@@ -1108,7 +1547,11 @@ export function renderChatCnRichStudioPreview(
     'chatcn_changed_files',
     'chatcn_test_results',
     'chatcn_stack_trace',
+    'chatcn_plan',
     'chatcn_todo_list',
+    'chatcn_task',
+    'chatcn_agent_card',
+    'chatcn_questionnaire',
     'chatcn_commit_card',
     'chatcn_research_progress',
     'chatcn_retrieved_chunks',
@@ -1116,6 +1559,9 @@ export function renderChatCnRichStudioPreview(
     'chatcn_confirmation_card',
     'chatcn_background_run',
     'chatcn_generation_stats',
+    'ai_elements_artifact',
+    'ai_elements_file_tree',
+    'ai_elements_schema_env',
   ])
 
   const fn = MAP[previewKey]

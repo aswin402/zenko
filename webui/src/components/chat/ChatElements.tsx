@@ -319,6 +319,7 @@ export function LoadingStatusBar({
       <TransitionsThinkingStates
         label={label}
         elapsedLabel={elapsedLabel}
+        showBuiltInLoader={true}
       />,
     )
   }

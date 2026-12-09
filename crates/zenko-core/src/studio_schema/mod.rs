@@ -174,6 +174,7 @@ pub(crate) const OPT_CHATCN_THINKING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "label", label: "Shimmer Label", hint: "Quiet shimmering `Thinking` text sweep (Default)" },
     StudioOption { value: "timer", label: "Shimmer + Timer", hint: "Shimmering label alongside a live tabular seconds counter" },
     StudioOption { value: "transitions_thinking_states", label: "Transitions.dev Thinking States", hint: "Shimmering status line that cross-blurs smoothly between reasoning phases" },
+    StudioOption { value: "ai_elements_shimmer", label: "AI Elements Shimmer", hint: "shadcn/ui AI Elements motion linear-gradient text shimmer sweep" },
     StudioOption { value: "beui_shimmer", label: "BeUI Thinking Shimmer", hint: "BeUI animated gradient sweep thinking indicator" },
     StudioOption { value: "pulse_glow", label: "Soft Accent Pulse", hint: "Gentle breathing accent typography for quiet thinking cues" },
     StudioOption { value: "motif", label: "Caret Motif", hint: "Minimal blinking square caret without label text" },
@@ -201,16 +202,29 @@ pub(crate) const OPT_LOADER_SPEED: &[StudioOption] = &[
     StudioOption { value: "calm", label: "Calm (1800ms)", hint: "Slow, meditative breathing tempo" },
 ];
 
+pub(crate) const OPT_THINKING_LOADER_DOT_TONE: &[StudioOption] = &[
+    StudioOption { value: "theme_accent", label: "Theme Accent", hint: "Inherits your active global theme accent color (Default)" },
+    StudioOption { value: "foreground", label: "Pure Ink", hint: "High-contrast monochrome ink dots matching primary text" },
+    StudioOption { value: "muted", label: "Quiet Muted", hint: "Subtle low-glare neutral dots" },
+    StudioOption { value: "dual_contrast", label: "Accent + Ink", hint: "Active theme accent sweeping over crisp bright-tinted resting dots" },
+    StudioOption { value: "emerald", label: "Emerald", hint: "Calm emerald signal dots & progress fill" },
+    StudioOption { value: "cyan", label: "Arctic Cyan", hint: "Crisp cyan telemetry dots & progress fill" },
+    StudioOption { value: "amber", label: "Amber Forge", hint: "Warm amber pulse dots & progress fill" },
+    StudioOption { value: "custom", label: "Custom Hex", hint: "Use your custom picked active & resting dot colors below" },
+];
+
 pub(crate) const OPT_CHATCN_REASONING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "minimal", label: "Minimal Line", hint: "Quiet `Thought for 2 s >` inline chevron disclosure (Default)" },
     StudioOption { value: "inline", label: "Inline Guide", hint: "Icon trigger with vertical guide rule along expanded thoughts" },
     StudioOption { value: "card", label: "Structured Card", hint: "Self-contained collapsible reasoning container" },
+    StudioOption { value: "ai_elements_cot", label: "AI Elements Chain of Thought", hint: "shadcn/ui AI Elements vertical step-by-step Chain of Thought with badges" },
     StudioOption { value: "beui_reasoning", label: "BeUI Reasoning Text", hint: "BeUI animated reasoning status phrases + collapsible thought drawer" },
 ];
 
 pub(crate) const OPT_CHATCN_TOOL_VARIANT: &[StudioOption] = &[
     StudioOption { value: "inline", label: "Inline Row", hint: "Borderless single-line row with icon, target, duration & expandable guide (Default)" },
     StudioOption { value: "card", label: "Card", hint: "Structured collapsible container per tool call" },
+    StudioOption { value: "ai_elements_tool", label: "AI Elements Tool", hint: "shadcn/ui AI Elements collapsible tool card with status badge, Parameters & Result" },
     StudioOption { value: "beui_activity", label: "BeUI Agent Activity", hint: "BeUI collapsible chronological activity stream grouping tools & timings" },
     StudioOption { value: "beui_tool_result", label: "BeUI Tool Result", hint: "BeUI structured tool result disclosure card with syntax-highlighted output" },
 ];
@@ -258,6 +272,7 @@ pub(crate) const OPT_CHATCN_SUGGESTIONS_VARIANT: &[StudioOption] = &[
     StudioOption { value: "chips", label: "Chips", hint: "Compact rounded starter pills (Default)" },
     StudioOption { value: "rows", label: "Rows", hint: "Clean full-width hairline prompt rows with trailing arrow" },
     StudioOption { value: "cards", label: "Cards", hint: "2-column starter cards with icon & title" },
+    StudioOption { value: "ai_elements_suggestions", label: "AI Elements Suggestions", hint: "shadcn/ui AI Elements rounded capsule prompt suggestion strip" },
 ];
 
 pub(crate) const OPT_CHATCN_COMPOSER_VARIANT: &[StudioOption] = &[
@@ -276,17 +291,20 @@ pub(crate) const OPT_CHATCN_SEND_SHAPE: &[StudioOption] = &[
 pub(crate) const OPT_CHATCN_CONTEXT_METER: &[StudioOption] = &[
     StudioOption { value: "ring", label: "Pie Ring", hint: "16px pie-sector ring gauge + percentage with breakdown popover (Default)" },
     StudioOption { value: "bar", label: "Progress Bar", hint: "Compact horizontal bar + token ratio readout with breakdown popover" },
+    StudioOption { value: "ai_elements_context", label: "AI Elements Context", hint: "shadcn/ui AI Elements SVG ring trigger with progress bar & token breakdown popover" },
     StudioOption { value: "beui_meter", label: "BeUI Context Meter", hint: "BeUI animated numeric context meter with segmented token breakdown tooltip" },
 ];
 
 pub(crate) const OPT_APPROVAL_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "chatcn_approval", label: "ChatCN Inline Tool Approval", hint: "Inline permission prompt attached to tool rows (Default)" },
+    StudioOption { value: "ai_elements_confirmation", label: "AI Elements Confirmation", hint: "shadcn/ui AI Elements alert-framed confirmation with Approve / Reject actions" },
     StudioOption { value: "beui_approval_card", label: "BeUI Approval Card", hint: "BeUI structured approval card with Approve / Reject controls" },
     StudioOption { value: "beui_tool_approval", label: "BeUI Tool Approval", hint: "BeUI collapsible tool approval disclosure with syntax-highlighted arguments" },
 ];
 
 pub(crate) const OPT_SOURCES_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "chatcn_source_document", label: "ChatCN Sources Drawer", hint: "Collapsible citation drawer beneath grounded replies (Default)" },
+    StudioOption { value: "ai_elements_sources", label: "AI Elements Sources", hint: "shadcn/ui AI Elements 'Used N sources' collapsible link list" },
     StudioOption { value: "beui_kit_citations", label: "BeUI Citations", hint: "BeUI favicon stack & expandable numbered source list" },
 ];
 
@@ -312,6 +330,7 @@ pub(crate) const OPT_STREAMING_STYLE_CHATCN: &[StudioOption] = &[
 
 pub(crate) const OPT_TODO_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "chatcn_todo_list", label: "ChatCN Todo List", hint: "Collapsible session task checklist (Default)" },
+    StudioOption { value: "ai_elements_queue", label: "AI Elements Queue", hint: "shadcn/ui AI Elements collapsible task queue with status dots" },
     StudioOption { value: "beui_todo", label: "BeUI Todo List", hint: "BeUI animated clip-resize task checklist with rolling progress counter" },
 ];
 
@@ -400,6 +419,124 @@ pub(crate) const OPT_CHATCN_FILE_CARD_VARIANT: &[StudioOption] = &[
 pub(crate) const OPT_CHATCN_AGENT_CARD_VARIANT: &[StudioOption] = &[
     StudioOption { value: "card", label: "Profile Card", hint: "Rich card with monogram, model, status badge & tool chips" },
     StudioOption { value: "row", label: "Compact Row", hint: "Single horizontal strip for rosters and handoffs" },
+    StudioOption { value: "ai_elements_agent", label: "AI Elements Agent", hint: "shadcn/ui AI Elements agent header, model badge, instructions & tool list" },
+];
+
+pub(crate) const OPT_CHATCN_MODE_SWITCHER_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "menu_chips", label: "Menu + Active Chips", hint: "Tools dropdown paired with removable active mode chips (Default)" },
+    StudioOption { value: "exclusive", label: "Single Active Mode", hint: "Exclusive switcher allowing one active agent mode at a time" },
+    StudioOption { value: "pills", label: "Inline Mode Pills", hint: "Direct segmented mode pills directly inside the composer" },
+];
+
+pub(crate) const OPT_CHATCN_INLINE_CODE_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "pill", label: "Surface Pill", hint: "Subtle bordered monospace badge with click-to-copy (Default)" },
+    StudioOption { value: "accent", label: "Accent Tint", hint: "Monospace token lightly tinted with your active global accent" },
+    StudioOption { value: "plain", label: "Minimal Mono", hint: "Clean borderless monospace span blending into prose" },
+];
+
+pub(crate) const OPT_CHATCN_TABLE_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "default", label: "Clean Rules", hint: "Crisp horizontal rules and sticky header (Default)" },
+    StudioOption { value: "striped", label: "Zebra Striped", hint: "Alternating subtle row tinting for wide metrics tables" },
+    StudioOption { value: "bordered", label: "Framed Grid", hint: "Structured vertical and horizontal grid dividers" },
+];
+
+pub(crate) const OPT_CHATCN_SNIPPET_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chatcn", label: "ChatCN Snippet", hint: "Compact copyable shell command strip (Default)" },
+    StudioOption { value: "ai_elements_snippet", label: "AI Elements Snippet", hint: "shadcn/ui AI Elements input-group command bar with copy icon" },
+];
+
+pub(crate) const OPT_CHATCN_CHANGED_FILES_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "card", label: "ChatCN Card", hint: "Framed review list with +add/-del change bars (Default)" },
+    StudioOption { value: "plain", label: "ChatCN Plain", hint: "Borderless embedded list for side panels" },
+    StudioOption { value: "ai_elements_file_tree", label: "AI Elements File Tree", hint: "shadcn/ui AI Elements collapsible folder/file workspace tree" },
+];
+
+pub(crate) const OPT_CHATCN_TEST_RESULTS_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chatcn", label: "ChatCN Test Suite", hint: "Filterable suite tree with inline failure stack traces (Default)" },
+    StudioOption { value: "ai_elements_tests", label: "AI Elements Test Results", hint: "shadcn/ui AI Elements progress bar + pass/fail badge summary" },
+    StudioOption { value: "compact", label: "Compact Summary", hint: "Single-pass compact status strip showing pass/fail totals" },
+];
+
+pub(crate) const OPT_CHATCN_STACK_TRACE_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "card", label: "ChatCN Card", hint: "Framed stack inspector folding vendor frames (Default)" },
+    StudioOption { value: "compact", label: "ChatCN Compact", hint: "Minimal inline frame list for embedding" },
+    StudioOption { value: "ai_elements_stack", label: "AI Elements Stack Trace", hint: "shadcn/ui AI Elements collapsible error header with copy & frame paths" },
+];
+
+pub(crate) const OPT_CHATCN_PLAN_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chatcn", label: "ChatCN Plan", hint: "Numbered execution plan with step states (Default)" },
+    StudioOption { value: "ai_elements_plan", label: "AI Elements Plan", hint: "shadcn/ui AI Elements collapsible plan card with shimmering title" },
+];
+
+pub(crate) const OPT_CHATCN_TASK_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chatcn", label: "ChatCN Task Row", hint: "Expandable task row with elapsed duration (Default)" },
+    StudioOption { value: "ai_elements_task", label: "AI Elements Task", hint: "shadcn/ui AI Elements collapsible task trace with file badges" },
+];
+
+pub(crate) const OPT_CHATCN_CHECKPOINT_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chatcn", label: "ChatCN Checkpoint", hint: "Restore marker with changed-file diff counts (Default)" },
+    StudioOption { value: "ai_elements_checkpoint", label: "AI Elements Checkpoint", hint: "shadcn/ui AI Elements inline bookmark divider with Restore button" },
+];
+
+pub(crate) const OPT_CHATCN_COMMIT_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chatcn", label: "ChatCN Commit Card", hint: "Branch receipt with file list and status badge (Default)" },
+    StudioOption { value: "ai_elements_commit", label: "AI Elements Commit", hint: "shadcn/ui AI Elements collapsible commit hash, copy & diff stats" },
+];
+
+pub(crate) const OPT_CHATCN_QUESTIONNAIRE_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "card", label: "Structured Card", hint: "Full option cards with descriptions and selection state (Default)" },
+    StudioOption { value: "compact", label: "Compact Choices", hint: "Tighter inline decision list for quick confirmations" },
+];
+
+pub(crate) const OPT_CHATCN_RESEARCH_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "card", label: "ChatCN Progress Card", hint: "Framed live research card with source counters & plan (Default)" },
+    StudioOption { value: "plain", label: "ChatCN Plain", hint: "Borderless embedded research tracker" },
+    StudioOption { value: "ai_elements_cot", label: "AI Elements Chain of Thought", hint: "shadcn/ui AI Elements step-by-step Chain of Thought search timeline" },
+];
+
+pub(crate) const OPT_CHATCN_RETRIEVED_CHUNKS_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "score", label: "Sorted by Relevance", hint: "Highest similarity chunks first with cutoff line (Default)" },
+    StudioOption { value: "rank", label: "Retrieval Order", hint: "Original rank order returned by the vector/FTS retriever" },
+    StudioOption { value: "compact", label: "Compact Passages", hint: "2-line clamped passages for denser RAG audits" },
+];
+
+pub(crate) const OPT_CHATCN_FOLLOW_UPS_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "list", label: "ChatCN Rows", hint: "Full-width hairline next-step question rows (Default)" },
+    StudioOption { value: "chips", label: "ChatCN Chips", hint: "Compact wrapped follow-up pills" },
+    StudioOption { value: "ai_elements_suggestions", label: "AI Elements Suggestions", hint: "shadcn/ui AI Elements rounded capsule suggestion buttons" },
+];
+
+pub(crate) const OPT_CHATCN_CONFIRMATION_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chatcn", label: "ChatCN Confirmation Card", hint: "Detailed receipt card with metadata rows and armed confirm (Default)" },
+    StudioOption { value: "ai_elements_confirmation", label: "AI Elements Confirmation", hint: "shadcn/ui AI Elements compact alert-framed Approve / Reject bar" },
+];
+
+pub(crate) const OPT_CHATCN_BACKGROUND_RUN_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "card", label: "ChatCN Run Card", hint: "Full status card with progress edge and Open/Cancel actions (Default)" },
+    StudioOption { value: "row", label: "ChatCN Compact Row", hint: "Dense single-row run item for lists and sidebars" },
+    StudioOption { value: "ai_elements_queue", label: "AI Elements Queue", hint: "shadcn/ui AI Elements collapsible background task queue" },
+];
+
+pub(crate) const OPT_CHATCN_GENERATION_STATS_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "panel", label: "Breakdown Panel", hint: "Full TTFT, tok/s, cache read, reasoning tokens & cost panel (Default)" },
+    StudioOption { value: "inline", label: "Inline Telemetry Line", hint: "Single quiet tabular readout tucked beneath assistant turns" },
+    StudioOption { value: "popover", label: "Popover Pill", hint: "Compact info pill opening full breakdown on click" },
+];
+
+pub(crate) const OPT_AI_ELEMENTS_ARTIFACT_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "card", label: "AI Elements Artifact Card", hint: "Full framed artifact panel with header bar, actions & body (Default)" },
+    StudioOption { value: "compact", label: "Compact Artifact", hint: "Tighter artifact header for inline workspace previews" },
+];
+
+pub(crate) const OPT_AI_ELEMENTS_FILE_TREE_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "expanded", label: "Expanded Tree", hint: "Interactive workspace directory tree open to source files (Default)" },
+    StudioOption { value: "compact", label: "Compact File List", hint: "Dense workspace manifest with file change badges" },
+];
+
+pub(crate) const OPT_AI_ELEMENTS_INSPECTOR_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "schema", label: "API Schema Display", hint: "shadcn/ui AI Elements HTTP method + typed schema field viewer (Default)" },
+    StudioOption { value: "env", label: "Environment Variables", hint: "shadcn/ui AI Elements masked secret & env variable inspector" },
+    StudioOption { value: "package", label: "Package Info", hint: "shadcn/ui AI Elements dependency version upgrade card" },
 ];
 
 pub(crate) const OPT_CHATCN_RATE_LIMIT_VARIANT: &[StudioOption] = &[
