@@ -113,6 +113,99 @@ function pickNum(obj: Record<string, unknown>, keys: readonly string[]): number 
   return undefined
 }
 
+/**
+ * Deterministic zero-regex scanner for extracting a JSON string property even from
+ * truncated SSE `args_preview` snippets where `JSON.parse` fails.
+ */
+export function extractJsonStringField(
+  src: string | undefined,
+  keys: readonly string[],
+): string | undefined {
+  if (!src) return undefined
+  for (const key of keys) {
+    const token = `"${key}"`
+    let idx = src.indexOf(token)
+    while (idx !== -1) {
+      let pos = idx + token.length
+      while (pos < src.length && (src[pos] === ' ' || src[pos] === '\t' || src[pos] === '\n')) {
+        pos++
+      }
+      if (src[pos] === ':') {
+        pos++
+        while (pos < src.length && (src[pos] === ' ' || src[pos] === '\t' || src[pos] === '\n')) {
+          pos++
+        }
+        if (src[pos] === '"') {
+          pos++
+          let out = ''
+          while (pos < src.length) {
+            const ch = src[pos]
+            if (ch === '\\' && pos + 1 < src.length) {
+              out += src[pos + 1]
+              pos += 2
+              continue
+            }
+            if (ch === '"') break
+            out += ch
+            pos++
+          }
+          if (out.trim()) return out.trim()
+        }
+      }
+      idx = src.indexOf(token, idx + token.length)
+    }
+  }
+  return undefined
+}
+
+export function unwrapNormalizedTool(tool: NormalizedToolStep): NormalizedToolStep {
+  const lower = (tool.name || '').trim().toLowerCase()
+  if (lower !== 'invoke_tool') return tool
+  const outer = asObj(tool.raw_args ?? tool.args_preview)
+  const innerName =
+    pickStr(outer, ['tool', 'tool_name', 'name']) ??
+    extractJsonStringField(tool.args_preview, ['tool', 'tool_name', 'name'])
+  if (!innerName) return tool
+  const innerRaw = outer.args ?? outer.arguments ?? outer.input
+  let innerPreview = ''
+  if (typeof innerRaw === 'string') {
+    innerPreview = innerRaw
+  } else if (innerRaw && typeof innerRaw === 'object') {
+    try {
+      const s = JSON.stringify(innerRaw)
+      innerPreview = s.length > 260 ? `${s.slice(0, 260)}…` : s
+    } catch {
+      innerPreview = ''
+    }
+  } else if (tool.args_preview) {
+    const argsMarker = tool.args_preview.indexOf('"args"')
+    if (argsMarker !== -1) {
+      const braceIdx = tool.args_preview.indexOf('{', argsMarker)
+      if (braceIdx !== -1) innerPreview = tool.args_preview.slice(braceIdx)
+    }
+  }
+  return {
+    ...tool,
+    name: innerName,
+    raw_args: innerRaw ?? tool.raw_args,
+    args_preview: innerPreview || tool.args_preview,
+  }
+}
+
+export function extractBatchToolSummary(args: Record<string, unknown>): string | undefined {
+  const calls = Array.isArray(args.calls) ? args.calls : null
+  if (!calls || calls.length === 0) return undefined
+  const names: string[] = []
+  for (const c of calls) {
+    if (c && typeof c === 'object') {
+      const n = pickStr(c as Record<string, unknown>, ['tool', 'name', 'tool_name'])
+      if (n && !names.includes(n)) names.push(n)
+    }
+  }
+  const preview = names.slice(0, 3).join(', ')
+  return preview ? `${calls.length} calls · ${preview}` : `${calls.length} calls`
+}
+
 export function mapToolDisplayState(
   tool: NormalizedToolStep,
   approval?: ApprovalRecord,
@@ -420,7 +513,7 @@ export function parseUnifiedDiffToBeuiLines(patch: string): FileDiffLine[] {
  * inline diffs, BeUI ToolResult, BeUI FileDiff, MCP servers, CommitCard, Subagent, and ToolFallback.
  */
 export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
-  tool,
+  tool: rawTool,
   variant = 'inline',
   diffStyle,
   chromeClass,
@@ -446,6 +539,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   onDeny?: (id: string) => void
   onRetryTool?: (toolName: string, argsPreview?: string) => void
 }) {
+  const tool = unwrapNormalizedTool(rawTool)
   const state = mapToolDisplayState(tool, approval)
   const args = asObj(tool.raw_args ?? tool.args_preview)
   const lower = tool.name.toLowerCase()

@@ -217,14 +217,19 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_mode",
                 group: "Modes & Surface Chrome",
                 label: "Agent Working Mode",
-                description: "Choose how Zenko renders live thinking, tool calls, and streaming output across the chat stream.",
+                description: "Choose how Zenko renders live single-turn thinking, curved tree-rail tool calls, context compaction, and the completed 'Worked for' disclosure.",
                 preview: "chatcn_mode_overview",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_mode",
-                    "Working Mode",
-                    "Interleaved Trace (Thought > + inline tools + interim text), Calm Live Status (Writing 3s), or Vertical Stream (Thinking -> live thinking stream -> tools -> output).",
-                    OPT_CHATCN_MODE,
-                )],
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_mode",
+                        "Working Mode",
+                        "Interleaved Trace (multi-phase curved tree-rail), Calm Live Status (single animated verb), or Vertical Stream (thinking -> live stream -> tools -> output). All modes collapse into 'Worked for' once complete.",
+                        OPT_CHATCN_MODE,
+                    ),
+                    chrome_border("components.chat_page.component_chrome.agent_work.border"),
+                    chrome_radius("components.chat_page.component_chrome.agent_work.radius"),
+                    chrome_bg("components.chat_page.component_chrome.agent_work.bg"),
+                ],
             },
             StudioSubComponent {
                 id: "chatcn_surface_chrome",

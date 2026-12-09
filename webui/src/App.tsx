@@ -702,14 +702,47 @@ export default function App() {
           detail: ev.detail || '',
           model: ev.model || null,
         })
+        if (ev.stage === 'compaction') {
+          const raw = String(ev.detail || '')
+          // Deterministic parser for: "Compacted 14 events (18200 -> 10000 tok, model=...)"
+          let eventsCount = 0
+          let beforeTok = 0
+          let afterTok = 0
+          const words = raw.split(/\s+/)
+          for (let i = 0; i < words.length; i++) {
+            if (words[i] === 'events' && i > 0) {
+              const n = Number.parseInt(words[i - 1], 10)
+              if (Number.isFinite(n)) eventsCount = n
+            }
+            if (words[i] === '->' && i > 0 && i + 1 < words.length) {
+              const b = Number.parseInt(words[i - 1].replace('(', ''), 10)
+              const a = Number.parseInt(words[i + 1], 10)
+              if (Number.isFinite(b)) beforeTok = b
+              if (Number.isFinite(a)) afterTok = a
+            }
+          }
+          setLiveTimeline((prev) => [
+            ...prev.map((entry) =>
+              entry.kind === 'thinking' && entry.active ? { ...entry, active: false } : entry,
+            ),
+            {
+              id: `live-compact-${Date.now()}-${prev.length}`,
+              kind: 'compaction',
+              compactedEventsCount: eventsCount,
+              estimatedTokensBefore: beforeTok,
+              estimatedTokensAfter: afterTok,
+              model: ev.model || undefined,
+            },
+          ])
+        }
       },
       brainstorm_recorded: (ev, sid) => {
         if (!sid || ev.session_id !== sid) return
-        loadSession(sid)
+        loadSession(sid, { preserveLive: true })
       },
       plan_updated: (ev, sid) => {
         if (!sid || ev.session_id !== sid) return
-        loadSession(sid)
+        loadSession(sid, { preserveLive: true })
       },
       clarification_requested: (ev, sid) => {
         if (!ev.clarification) return

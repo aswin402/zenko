@@ -4,6 +4,26 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.145] - 2026-12-09
+
+Upgraded all three Agent Working Modes (`Interleaved Trace`, `Calm Live Status`, `Vertical Stream`) with a unified single-turn curved tree-rail response flow (inspired by `jahed/ai-agent-response`), fixed duplicate assistant messages & avatars during mid-turn interim updates or context compaction, tucked `Context compacted` checkpoints directly inside the collapsible `Worked for` drawer, auto-collapsed all completed thinking/tools/interim notes/compactions into a single `Worked for` disclosure above clean output markdown, and unwrapped deferred `invoke_tool` calls to show real tool names & target chips.
+
+### Fixed
+- **Single Message & Single Avatar per Turn (`webui/src/components/chat/ChatStream.tsx`, `webui/src/App.tsx`):**
+  - Stopped `groupEvents()` from splitting one assistant turn into two separate assistant messages (with duplicate avatars and footers) when mid-turn `compaction_checkpoint` events or interim prose arrive before the turn finishes.
+  - Merged trailing in-flight persisted assistant blocks seamlessly into the active live assistant `<Message>` during mid-turn reloads (`plan_updated`, `brainstorm_recorded`, SSE resync) so the agent avatar is rendered strictly once per turn.
+  - Wired `orchestrator_updated` (`stage === 'compaction'`) events directly into `liveTimeline` so live context compactions appear inside the active work trace instead of disconnecting the stream.
+- **Unwrapped Deferred `invoke_tool` & `batch_tools` Labels (`webui/src/components/chat/ChatCnToolRenderer.tsx`, `webui/src/components/chat/AgentResponseFlow.tsx`):**
+  - Replaced generic `Invoke tool` rows with `unwrapNormalizedTool()` and a zero-regex deterministic JSON scanner fallback (`extractJsonStringField`) so even truncated live SSE `invoke_tool` previews unwrap cleanly to real verbs & targets (e.g. `Fetch spreadjam.com`, `Read auth.ts`, `Search RFC 7519`), and `batch_tools` summarizes inner call counts & tools.
+
+### Changed & Added
+- **Curved Tree-Rail Agent Response Flow & Completed `Worked for` Auto-Collapse (`webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/components/chat/AgentExecutionChain.tsx`):**
+  - Built `AgentResponseFlow` strictly inheriting Zenko's global 60/30/10 theme tokens, global icon pack, and per-component `component_chrome.agent_work` Border, Corner Radius & Background overrides across all three working modes (`interleaved`, `calm_status`, `vertical_stream`).
+  - Live turns stream thinking in-place then auto-fold into `Thought process Xs`, connect tools & context compactions along a curved left tree-rail with compact file chips (`[📄 auth.ts]`), and auto-fold earlier completed work phases into concise action summaries (`> read 2 files · searched 1 time`) above interim progress notes within the same message.
+  - Completed turns across all three modes auto-collapse all thoughts, tool calls, interim progress notes, and `Context compacted` events into one clickable **`Worked for Xs · summary`** disclosure so only the clean final output markdown renders by default.
+- **Appearance Studio Schema & Interactive Preview (`crates/zenko-core/src/studio_schema/{mod,tree}.rs`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Updated `Agent Working Mode` (`chatcn_mode`) descriptions, added per-component Border, Corner Radius & Background controls (`component_chrome.agent_work.{border,radius,bg}`), and upgraded `ChatCnModeOverviewPreview` with multi-phase live working vs. collapsed `Worked for` inspection controls.
+
 ## [0.1.144] - 2026-12-08
 
 Deduplicated the assistant turn metadata footer into a single unified bottom telemetry bar, added full User & Agent avatar selection and per-avatar customization in Appearance Studio, fixed Temporary Chat mode restoring your previous active session when toggled off, and integrated all 28 official `@beui/*` components as selectable Chat Page & Foundation options with independent per-component Border, Corner Radius, and Background customization.

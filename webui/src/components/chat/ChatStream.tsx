@@ -1,14 +1,11 @@
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   CheckCircle2,
   Compass,
   FileText,
   FolderSearch,
   Pencil,
-  Search,
-  Sparkles,
   Terminal,
-  Wrench,
 } from 'lucide-react'
 import { formatTokenCount } from '@/lib/api'
 import { extractCitationsFromTurn } from '@/lib/citations'
@@ -36,19 +33,15 @@ import {
   type NormalizedToolStep,
 } from '@/components/chat/ChatElements'
 import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
-import { AgentActivity as BeuiAgentActivity } from '@/components/beui-kit/components/agents/agent-activity'
-import { ReasoningText as BeuiReasoningText } from '@/components/beui-kit/components/agents/loading-states/reasoning-text'
-import { ThinkingShimmer as BeuiThinkingShimmer } from '@/components/beui-kit/components/agents/loading-states/thinking-shimmer'
-import { AgentProgress as BeuiAgentProgress } from '@/components/beui-kit/components/agents/loading-states/agent-progress'
-import { ApprovalCard as BeuiApprovalCard } from '@/components/beui-kit/components/agents/approval-card'
-import { ToolApproval as BeuiToolApproval, ToolApprovalCode as BeuiToolApprovalCode } from '@/components/beui-kit/components/agents/tool-approval'
+import {
+  AgentResponseFlow,
+  type AgentResponseFlowProps,
+} from '@/components/chat/AgentResponseFlow'
 import { Citations as BeuiCitations } from '@/components/beui-kit/components/agents/citations'
 import { Message as BeuiMessage, MessageContent as BeuiMessageContent } from '@/components/beui-kit/components/agents/message'
 import { MessageBubble as BeuiMessageBubble, MessageBubbleContent as BeuiMessageBubbleContent } from '@/components/beui-kit/components/agents/message-bubble'
 import { MessageScroller as BeuiMessageScroller } from '@/components/beui-kit/components/agents/message-scroller'
-import { StreamingResponse as BeuiStreamingResponse } from '@/components/beui-kit/components/agents/streaming-response'
 import { TodoList as BeuiTodoList } from '@/components/beui-kit/components/agents/todo-list'
-import { Loader as BeuiLoader, type LoaderVariant as BeuiLoaderVariant } from '@/components/beui-kit/components/motion/loader'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { CheckpointMenuButton } from '@/components/chat/Phase6Bar'
@@ -79,15 +72,6 @@ import { EmptyState } from '@/components/ui/chatcn/empty-state'
 import { Suggestion, Suggestions } from '@/components/ui/chatcn/suggestions'
 import { ConversationDivider } from '@/components/ui/chatcn/conversation-divider'
 import { ContextCompactionDivider } from '@/components/ui/chatcn/context-meter'
-import { Markdown } from '@/components/ui/chatcn/markdown'
-import { Reasoning, type ReasoningVariant } from '@/components/ui/chatcn/reasoning'
-import { ToolCall } from '@/components/ui/chatcn/tool-call'
-import {
-  ThinkingIndicator,
-  type ThinkingIndicatorVariant,
-} from '@/components/ui/chatcn/thinking-indicator'
-import { RunStatus } from '@/components/ui/chatcn/run-status'
-import { ShimmerText } from '@/components/ui/chatcn/shimmer-text'
 import { MemoryChip } from '@/components/ui/chatcn/memory-chip'
 import { MessageFeedback } from '@/components/ui/chatcn/message-feedback'
 import { ReadAloud } from '@/components/ui/chatcn/read-aloud'
@@ -97,16 +81,16 @@ import { SystemNotice } from '@/components/ui/chatcn/system-notice'
 import { RateLimitBanner } from '@/components/ui/chatcn/rate-limit-banner'
 import { SafetyNotice } from '@/components/ui/chatcn/safety-notice'
 import { AgentNotifications } from '@/components/ui/chatcn/agent-notification'
-import { Trace, TraceItem } from '@/components/ui/chatcn/trace'
-import { TraceGroup } from '@/components/ui/chatcn/trace-group'
 import { Plan } from '@/components/ui/chatcn/plan'
 import { TodoList } from '@/components/ui/chatcn/todo-list'
 import {
-  ChatCnToolRenderer,
   buildChatCnChromeAttrs,
   extractSourcesFromTurn,
+  unwrapNormalizedTool,
 } from '@/components/chat/ChatCnToolRenderer'
-import { formatChatcnDuration, useChatcnElapsed } from '@/hooks/use-chatcn-elapsed'
+
+export { AgentResponseFlow as ChatCnAgentFlow }
+export type { AgentResponseFlowProps as ChatCnAgentFlowProps }
 
 export const CHAT_WIDTH_CLASS: Record<ComponentSlots['chat_page']['content_width'], string> = {
   narrow: 'max-w-[680px]',
@@ -223,77 +207,6 @@ function compactArgsPreview(args: unknown): string {
   }
 }
 
-const TOOL_TITLE_TABLE: Readonly<Record<string, string>> = {
-  read_file: 'Read file',
-  file_read: 'Read file',
-  write_file: 'Write file',
-  edit_file: 'Edit file',
-  patch_file: 'Edit file',
-  search_files: 'Search code',
-  grep_search: 'Search code',
-  ripgrep: 'Search code',
-  code_search: 'Search code',
-  glob: 'Find files',
-  list_dir: 'List directory',
-  shell_exec: 'Run command',
-  shell: 'Run command',
-  run_command: 'Run command',
-  web_search: 'Search web',
-  zsearch: 'Search web',
-  web_fetch: 'Fetch page',
-  zbrowser: 'Browse web',
-  memory_manage: 'Memory',
-  skill_manage: 'Skill',
-  knowledge_graph: 'Knowledge graph',
-  arch_map: 'Architecture map',
-  context_fs: 'Context FS',
-}
-
-function humanToolTitle(name: string): string {
-  const key = name.trim().toLowerCase()
-  const mapped = TOOL_TITLE_TABLE[key]
-  if (mapped) return mapped
-  const words = name.replace(/^tool[-_]/i, '').replace(/[_-]+/g, ' ').trim()
-  return words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Tool'
-}
-
-function tryParseJson(raw?: string): unknown {
-  if (!raw) return undefined
-  const t = raw.trim()
-  if (!t.startsWith('{') && !t.startsWith('[')) return t
-  try {
-    return JSON.parse(t)
-  } catch {
-    return t
-  }
-}
-
-function extractToolDetail(name: string, argsPreview?: string, rawArgs?: unknown): string | undefined {
-  const obj =
-    rawArgs && typeof rawArgs === 'object'
-      ? (rawArgs as Record<string, unknown>)
-      : (() => {
-          const parsed = tryParseJson(argsPreview)
-          return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-            ? (parsed as Record<string, unknown>)
-            : null
-        })()
-  if (obj) {
-    for (const k of ARG_PREVIEW_PRIORITY_KEYS) {
-      const v = obj[k]
-      if (typeof v === 'string' && v.trim()) {
-        const clean = v.trim().replace(/\s+/g, ' ')
-        return clean.length > 72 ? `${clean.slice(0, 72)}…` : clean
-      }
-    }
-  }
-  if (argsPreview && !argsPreview.trim().startsWith('{')) {
-    const clean = argsPreview.trim().replace(/\s+/g, ' ')
-    return clean.length > 72 ? `${clean.slice(0, 72)}…` : clean
-  }
-  return name.includes(':') ? name.split(':').slice(1).join(':') : undefined
-}
-
 const SYSTEM_NOTE_ATTACHERS: Readonly<
   Record<string, (grp: AssistantGroup, ev: SessionEvent) => void>
 > = {
@@ -341,6 +254,16 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
       if (pendingFinal) {
         current.finalText = pendingFinal.text
         pendingFinal = null
+      } else {
+        // If no post-tool final text arrived, promote the latest interim note as the clean answer
+        for (let i = current.timeline.length - 1; i >= 0; i--) {
+          const item = current.timeline[i]
+          if (item.kind === 'note' && item.text.trim()) {
+            current.finalText = item.text
+            current.timeline.splice(i, 1)
+            break
+          }
+        }
       }
       blocks.push({ kind: 'assistant', group: current })
       current = null
@@ -373,19 +296,44 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
     return current
   }
 
-  for (const ev of events) {
+  for (let evIdx = 0; evIdx < events.length; evIdx++) {
+    const ev = events[evIdx]
     if (ev.role === 'system') {
       if (ev.kind === 'compaction_checkpoint') {
-        flush()
-        blocks.push({
-          kind: 'compaction_checkpoint',
+        const compactionEntry: Extract<ExecutionTimelineEntry, { kind: 'compaction' }> = {
           id: ev.id,
-          compacted_events_count: Number(ev.content_json?.compacted_events_count || 0),
-          estimated_tokens_before: Number(ev.content_json?.estimated_tokens_before || 0),
-          estimated_tokens_after: Number(ev.content_json?.estimated_tokens_after || 0),
+          kind: 'compaction',
+          compactedEventsCount: Number(ev.content_json?.compacted_events_count || 0),
+          estimatedTokensBefore: Number(ev.content_json?.estimated_tokens_before || 0),
+          estimatedTokensAfter: Number(ev.content_json?.estimated_tokens_after || 0),
           model: String(ev.content_json?.model || 'compactor'),
           summary: String(ev.content_json?.summary || ''),
-        })
+        }
+        // Keep mid-turn compaction (or pre-turn compaction followed by assistant work)
+        // INSIDE the same AssistantGroup so it renders inside `Worked for` and NEVER
+        // splits one turn into two messages with duplicate avatars!
+        let nextNonSystemRole: string | null = null
+        for (let j = evIdx + 1; j < events.length; j++) {
+          if (events[j].role !== 'system') {
+            nextNonSystemRole = events[j].role
+            break
+          }
+        }
+        if (current || nextNonSystemRole === 'assistant' || nextNonSystemRole === 'tool') {
+          const grp = ensureCurrent(ev)
+          promotePendingToNote(grp)
+          grp.timeline.push(compactionEntry)
+        } else {
+          blocks.push({
+            kind: 'compaction_checkpoint',
+            id: ev.id,
+            compacted_events_count: compactionEntry.compactedEventsCount,
+            estimated_tokens_before: compactionEntry.estimatedTokensBefore,
+            estimated_tokens_after: compactionEntry.estimatedTokensAfter,
+            model: compactionEntry.model || 'compactor',
+            summary: compactionEntry.summary || '',
+          })
+        }
         continue
       }
       const attacher = SYSTEM_NOTE_ATTACHERS[String(ev.content_json?.note_kind || '')]
@@ -457,15 +405,16 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
         content: String(ev.content_json?.content || ''),
       }
       grp.tools.push(toolRecord)
-      const normalizedTool: NormalizedToolStep = {
+      const normalizedTool: NormalizedToolStep = unwrapNormalizedTool({
         id: callId || `${grp.key}-tool-${toolIdx}`,
         name: toolRecord.name,
         args_preview: toolRecord.args_preview,
+        raw_args: toolRecord.raw_args,
         status: toolRecord.is_error ? 'error' : 'ok',
         duration_ms: toolRecord.duration_ms,
         diff: toolRecord.diff,
         content: toolRecord.content,
-      }
+      })
       const lastEntry = grp.timeline[grp.timeline.length - 1]
       if (lastEntry && lastEntry.kind === 'tools') {
         lastEntry.tools.push(normalizedTool)
@@ -493,98 +442,6 @@ function computeGroupThoughtMs(group: AssistantGroup): number {
   if (toolsMs > 0) return toolsMs
   return group.thinking.length > 0 ? Math.max(1000, Math.round((group.thinking.length / 180) * 1000)) : 0
 }
-
-/* ============================================================================
- * Calm Status Line (Mode 2 — matches ChatCN `Writing 3s` screenshot)
- * ========================================================================== */
-
-type CalmPhase = 'thinking' | 'searching' | 'working' | 'writing'
-
-const CALM_PHASE_META: Record<CalmPhase, { label: string; icon: typeof Pencil }> = {
-  thinking: { label: 'Thinking', icon: Sparkles },
-  searching: { label: 'Searching', icon: Search },
-  working: { label: 'Working', icon: Wrench },
-  writing: { label: 'Writing', icon: Pencil },
-}
-
-function deriveCalmPhase(opts: {
-  isRunning: boolean
-  liveText: string
-  liveThinking: string
-  activeToolName?: string
-}): CalmPhase {
-  if (opts.liveText.trim().length > 0) return 'writing'
-  if (opts.activeToolName) {
-    const n = opts.activeToolName.toLowerCase()
-    if (n.includes('search') || n.includes('fetch') || n.includes('browse') || n.includes('grep')) {
-      return 'searching'
-    }
-    return 'working'
-  }
-  return 'thinking'
-}
-
-const CalmStatusRow = memo(function CalmStatusRow({
-  isRunning,
-  phase,
-  startedAt,
-  durationMs,
-  variant = 'plain',
-  chromeClass,
-}: {
-  isRunning: boolean
-  phase: CalmPhase
-  startedAt?: number
-  durationMs?: number
-  variant?: 'plain' | 'badge' | 'beui_progress'
-  chromeClass?: string
-}) {
-  const { ms } = useChatcnElapsed({ running: isRunning, startedAt, durationMs })
-  const meta = CALM_PHASE_META[phase]
-  const Icon = meta.icon
-  const secondsLabel =
-    ms !== undefined && ms >= 1000 ? formatChatcnDuration(ms, { precise: false }).replace(/\u00a0/g, '') : undefined
-
-  if (variant === 'beui_progress') {
-    if (!isRunning) return null
-    return (
-      <BeuiAgentProgress
-        label={meta.label}
-        elapsedSeconds={ms !== undefined ? Math.floor(ms / 1000) : 0}
-        className={chromeClass}
-      />
-    )
-  }
-
-  if (variant === 'badge') {
-    return (
-      <RunStatus
-        status={isRunning ? 'running' : 'done'}
-        label={isRunning ? meta.label : 'Done'}
-        startedAt={startedAt}
-        durationMs={durationMs}
-        variant="badge"
-        className={chromeClass}
-      />
-    )
-  }
-
-  if (!isRunning) return null
-
-  return (
-    <div
-      role="status"
-      data-slot="chatcn-calm-status"
-      className={cn('chatcn-text-14 flex h-6 items-center gap-2 select-none', chromeClass)}
-    >
-      <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
-      <ShimmerText active={isRunning}>{meta.label}</ShimmerText>
-      {secondsLabel ? (
-        <span className="chatcn-text-13 text-chatcn-fg-subtle tabular-nums">{secondsLabel}</span>
-      ) : null}
-    </div>
-  )
-})
 
 function shortModelDisplay(model?: string): string {
   if (!model) return ''
@@ -648,471 +505,6 @@ export function ZenkoChatGutterAvatar({
     </MessageAvatar>
   )
 }
-
-/* ============================================================================
- * 3-Mode ChatCN Agent Flow Component (reused live + in Appearance Studio)
- * ========================================================================== */
-
-export interface ChatCnAgentFlowProps {
-  mode: 'interleaved' | 'calm_status' | 'vertical_stream'
-  timeline: readonly ExecutionTimelineEntry[]
-  aggregatedThinking: string
-  aggregatedTools: readonly NormalizedToolStep[]
-  finalText: string
-  isLive: boolean
-  isRunning: boolean
-  startedAt?: number
-  thoughtDurationMs?: number
-  chatSlot: ComponentSlots['chat_page']
-  pendingApprovals?: readonly ApprovalRecord[]
-  onResolveApproval?: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
-  onRetryTool?: (toolName: string, argsPreview?: string) => void
-}
-
-export const ChatCnAgentFlow = memo(function ChatCnAgentFlow({
-  mode,
-  timeline,
-  aggregatedThinking,
-  aggregatedTools,
-  finalText,
-  isLive,
-  isRunning,
-  startedAt,
-  thoughtDurationMs,
-  chatSlot,
-  pendingApprovals = [],
-  onResolveApproval,
-  onRetryTool,
-}: ChatCnAgentFlowProps) {
-  const rawReasoningVariant = chatSlot.chatcn_reasoning_variant || 'minimal'
-  const reasoningVariant: ReasoningVariant =
-    rawReasoningVariant === 'inline' || rawReasoningVariant === 'card'
-      ? rawReasoningVariant
-      : 'minimal'
-  const isBeuiReasoning = rawReasoningVariant === 'beui_reasoning'
-  const rawToolVariant = chatSlot.chatcn_tool_variant || 'inline'
-  const toolVariant = rawToolVariant as 'inline' | 'card' | 'beui_activity' | 'beui_tool_result'
-  const rawThinkingVariant = chatSlot.chatcn_thinking_variant || 'label'
-  const thinkingVariant: ThinkingIndicatorVariant =
-    rawThinkingVariant === 'timer' || rawThinkingVariant === 'motif'
-      ? rawThinkingVariant
-      : 'label'
-  const runStatusVariant = (chatSlot.chatcn_run_status_variant || 'plain') as
-    | 'plain'
-    | 'badge'
-    | 'beui_progress'
-  const markdownDensity = (chatSlot.chatcn_markdown_density || 'default') as 'default' | 'comfortable'
-  const cadence = chatSlot.chatcn_streaming_cadence !== false
-  const caret = chatSlot.chatcn_streaming_caret !== false
-  const specializedTools = chatSlot.chatcn_specialized_tools !== false
-  const traceGrouping = Boolean(chatSlot.chatcn_trace_grouping)
-  const traceDensity = (chatSlot.chatcn_trace_density || 'default') as 'default' | 'compact'
-  const showCommitCards = chatSlot.chatcn_show_commit_cards !== false
-  const showSubagents = chatSlot.chatcn_show_subagents !== false
-  const loaderVariant = (chatSlot.loader_variant || 'dot-matrix') as BeuiLoaderVariant
-  const approvalStyle = chatSlot.approval_style || 'chatcn_approval'
-  const streamingStyle = chatSlot.streaming_style || 'chatcn_streaming_text'
-
-  const reasoningChrome = resolveComponentChrome(chatSlot, 'reasoning', { padIfStyled: 'px-3 py-2' })
-  const thinkingChrome = resolveComponentChrome(chatSlot, 'thinking_indicator', { padIfStyled: 'px-2.5 py-1' })
-  const runStatusChrome = resolveComponentChrome(chatSlot, 'run_status', { padIfStyled: 'px-2.5 py-1' })
-  const toolChrome = resolveComponentChrome(chatSlot, 'tool_call')
-  const fileDiffChrome = resolveComponentChrome(chatSlot, 'file_diff')
-  const approvalChrome = resolveComponentChrome(chatSlot, 'approval')
-  const codeBlockChrome = resolveComponentChrome(chatSlot, 'code_block')
-  const streamingChrome = resolveComponentChrome(chatSlot, 'streaming', { padIfStyled: 'px-3 py-2' })
-
-  const codeBlockOpts = useMemo(
-    () => ({
-      showLineNumbers: Boolean(chatSlot.chatcn_code_line_numbers),
-      defaultWrap: Boolean(chatSlot.chatcn_code_wrap),
-      style: chatSlot.code_block_style,
-      chromeClass: codeBlockChrome,
-    }),
-    [chatSlot.chatcn_code_line_numbers, chatSlot.chatcn_code_wrap, chatSlot.code_block_style, codeBlockChrome],
-  )
-  const richBlockOpts = useMemo(
-    () => ({
-      enableMath: chatSlot.chatcn_enable_math !== false,
-      enableMermaid: chatSlot.chatcn_enable_mermaid !== false,
-      enableJsonViewer: chatSlot.chatcn_enable_json_viewer !== false,
-      enableAnsi: chatSlot.chatcn_enable_ansi !== false,
-    }),
-    [
-      chatSlot.chatcn_enable_math,
-      chatSlot.chatcn_enable_mermaid,
-      chatSlot.chatcn_enable_json_viewer,
-      chatSlot.chatcn_enable_ansi,
-    ],
-  )
-
-  const runningTool = aggregatedTools.find((t) => t.status === 'running')
-  const calmPhase = deriveCalmPhase({
-    isRunning,
-    liveText: finalText,
-    liveThinking: aggregatedThinking,
-    activeToolName: runningTool?.name,
-  })
-
-  const matchedApprovalIds = new Set<string>()
-  const findApprovalForTool = (tool: NormalizedToolStep): ApprovalRecord | undefined => {
-    const match = pendingApprovals.find(
-      (a) => !matchedApprovalIds.has(a.id) && a.tool_name === tool.name,
-    )
-    if (match) matchedApprovalIds.add(match.id)
-    return match
-  }
-
-  const renderThinkingIndicatorNode = (label: string) => {
-    if (rawThinkingVariant === 'beui_shimmer') {
-      return (
-        <div className={cn('inline-flex items-center', thinkingChrome)}>
-          <BeuiThinkingShimmer>{label}</BeuiThinkingShimmer>
-        </div>
-      )
-    }
-    if (rawThinkingVariant === 'beui_loader') {
-      return (
-        <div className={cn('inline-flex items-center gap-2 text-xs text-[var(--muted)]', thinkingChrome)}>
-          <BeuiLoader variant={loaderVariant} size={16} />
-          <BeuiThinkingShimmer>{label}</BeuiThinkingShimmer>
-        </div>
-      )
-    }
-    return (
-      <ThinkingIndicator
-        active={true}
-        variant={thinkingVariant}
-        label={label}
-        startedAt={startedAt}
-        delay={0}
-        className={thinkingChrome}
-      />
-    )
-  }
-
-  const renderReasoningBlock = (opts: {
-    key?: string
-    text: string
-    streaming: boolean
-    durationMs?: number
-    variant: ReasoningVariant
-    defaultOpen: boolean
-  }) => {
-    if (isBeuiReasoning) {
-      if (opts.streaming) {
-        return (
-          <div key={opts.key} className={cn('flex flex-col gap-1.5', reasoningChrome)}>
-            <BeuiReasoningText
-              phrases={['Analyzing context…', 'Tracing dependencies…', 'Synthesizing plan…']}
-            />
-            {opts.text.trim() ? (
-              <p className="text-xs leading-relaxed text-[var(--muted)] whitespace-pre-wrap">
-                {opts.text}
-              </p>
-            ) : null}
-          </div>
-        )
-      }
-      return (
-        <Reasoning
-          key={opts.key}
-          text={opts.text}
-          state="done"
-          durationMs={opts.durationMs}
-          variant="inline"
-          defaultOpen={opts.defaultOpen}
-          className={reasoningChrome}
-        />
-      )
-    }
-    return (
-      <Reasoning
-        key={opts.key}
-        text={opts.text}
-        state={opts.streaming ? 'streaming' : 'done'}
-        startedAt={opts.streaming ? startedAt : undefined}
-        durationMs={opts.durationMs}
-        variant={opts.variant}
-        defaultOpen={opts.defaultOpen}
-        className={reasoningChrome}
-      />
-    )
-  }
-
-  const renderUnmatchedApprovals = () => {
-    const remaining = pendingApprovals.filter((a) => !matchedApprovalIds.has(a.id))
-    if (remaining.length === 0) return null
-    return (
-      <div className="flex flex-col gap-2">
-        {remaining.map((app) => {
-          if (approvalStyle === 'beui_approval_card') {
-            return (
-              <BeuiApprovalCard
-                key={app.id}
-                title={`Approve ${humanToolTitle(app.tool_name)}?`}
-                description={extractToolDetail(app.tool_name, app.args_preview) || `Permission required for ${app.tool_name}.`}
-                status="pending"
-                onApprove={onResolveApproval ? () => onResolveApproval(app.id, 'approve') : undefined}
-                onReject={onResolveApproval ? () => onResolveApproval(app.id, 'deny') : undefined}
-                className={approvalChrome}
-              />
-            )
-          }
-          if (approvalStyle === 'beui_tool_approval') {
-            return (
-              <BeuiToolApproval
-                key={app.id}
-                tool={app.tool_name}
-                title={`Allow ${humanToolTitle(app.tool_name)}?`}
-                description={extractToolDetail(app.tool_name, app.args_preview) || `Permission required for ${app.tool_name}.`}
-                status="pending"
-                parameters={
-                  app.args_preview
-                    ? [
-                        {
-                          id: 'args',
-                          label: 'Arguments',
-                          value: <BeuiToolApprovalCode code={app.args_preview} language="json" />,
-                        },
-                      ]
-                    : undefined
-                }
-                onApprove={onResolveApproval ? () => onResolveApproval(app.id, 'approve') : undefined}
-                onAlwaysAllow={onResolveApproval ? () => onResolveApproval(app.id, 'always_allow') : undefined}
-                onDeny={onResolveApproval ? () => onResolveApproval(app.id, 'deny') : undefined}
-                className={approvalChrome}
-              />
-            )
-          }
-          return (
-            <ToolCall
-              key={app.id}
-              name={app.tool_name}
-              title={humanToolTitle(app.tool_name)}
-              detail={extractToolDetail(app.tool_name, app.args_preview)}
-              state="approval-requested"
-              variant={toolVariant === 'card' ? 'card' : 'inline'}
-              input={tryParseJson(app.args_preview)}
-              approval={{ id: app.id, reason: `Permission required for ${app.tool_name}.` }}
-              className={approvalChrome}
-              onApprove={
-                onResolveApproval
-                  ? (id, scope) =>
-                      onResolveApproval(id, scope === 'always' ? 'always_allow' : 'approve')
-                  : undefined
-              }
-              onDeny={onResolveApproval ? (id) => onResolveApproval(id, 'deny') : undefined}
-            />
-          )
-        })}
-      </div>
-    )
-  }
-
-  const renderMarkdown = (text: string, streaming: boolean) => {
-    if (text.trim().length === 0) return null
-    const md = (
-      <Markdown
-        streaming={streaming}
-        cadence={streaming && cadence}
-        caret={caret}
-        density={markdownDensity}
-        codeBlock={codeBlockOpts}
-        richBlocks={richBlockOpts}
-      >
-        {text}
-      </Markdown>
-    )
-    if (streamingStyle === 'beui_streaming') {
-      return (
-        <BeuiStreamingResponse
-          status={streaming ? 'streaming' : 'complete'}
-          copyText={text}
-          className={streamingChrome}
-        >
-          {md}
-        </BeuiStreamingResponse>
-      )
-    }
-    return streamingChrome ? <div className={streamingChrome}>{md}</div> : md
-  }
-
-  const renderToolList = (tools: readonly NormalizedToolStep[], keyPrefix: string) => {
-    if (toolVariant === 'beui_activity' && tools.length > 0 && pendingApprovals.length === 0) {
-      const anyRunning = tools.some((t) => t.status === 'running')
-      const totalSec = Math.max(
-        1,
-        Math.round(tools.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0) / 1000),
-      )
-      return (
-        <BeuiAgentActivity
-          key={`${keyPrefix}-beui-activity`}
-          status={anyRunning ? 'working' : 'complete'}
-          duration={totalSec}
-          className={toolChrome}
-          items={tools.map((t) => {
-            const low = t.name.toLowerCase()
-            const action = low.includes('read')
-              ? 'read'
-              : low.includes('edit') || low.includes('write')
-                ? 'edit'
-                : 'run'
-            return {
-              id: t.id,
-              type: 'tool' as const,
-              action,
-              target: extractToolDetail(t.name, t.args_preview, t.raw_args) || humanToolTitle(t.name),
-            }
-          })}
-        />
-      )
-    }
-
-    const renderOne = (tool: NormalizedToolStep) => (
-      <ChatCnToolRenderer
-        key={tool.id}
-        tool={tool}
-        variant={toolVariant}
-        diffStyle={chatSlot.diff_style}
-        chromeClass={toolChrome}
-        fileDiffChromeClass={fileDiffChrome}
-        specialized={specializedTools}
-        showCommitCards={showCommitCards}
-        showSubagents={showSubagents}
-        approval={findApprovalForTool(tool)}
-        onApprove={onResolveApproval}
-        onDeny={onResolveApproval ? (id) => onResolveApproval(id, 'deny') : undefined}
-        onRetryTool={onRetryTool}
-      />
-    )
-
-    if (traceGrouping && tools.length >= 2) {
-      const anyRunning = tools.some((t) => t.status === 'running')
-      const anyError = tools.some((t) => t.status === 'error')
-      const groupStatus = anyRunning ? 'running' : anyError ? 'error' : 'done'
-      const totalMs = tools.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0)
-      return (
-        <TraceGroup
-          key={`${keyPrefix}-grp`}
-          status={groupStatus}
-          title={`${tools.length} tool calls`}
-          activeTitle={`Running ${tools.length} tool calls`}
-          current={runningTool ? humanToolTitle(runningTool.name) : undefined}
-          durationMs={totalMs > 0 ? totalMs : undefined}
-          defaultOpen={anyRunning || anyError}
-        >
-          <Trace density={traceDensity}>
-            {tools.map((tool) => (
-              <TraceItem key={tool.id}>{renderOne(tool)}</TraceItem>
-            ))}
-          </Trace>
-        </TraceGroup>
-      )
-    }
-
-    return (
-      <div key={keyPrefix} className="flex min-w-0 flex-col gap-0.5">
-        {tools.map(renderOne)}
-      </div>
-    )
-  }
-
-  // Declarative 3-mode renderer table (zero if/else ladders)
-  const MODE_RENDERERS: Record<ChatCnAgentFlowProps['mode'], () => ReactNode> = {
-    // 1. Interleaved Trace: Thought > + Specialized Tool rows + Interim Text + single Thinking shimmer
-    interleaved: () => {
-      const hasActiveThinking = timeline.some((e) => e.kind === 'thinking' && e.active)
-      const showTrailingThinking =
-        isLive &&
-        isRunning &&
-        finalText.trim().length === 0 &&
-        !hasActiveThinking &&
-        !runningTool
-
-      return (
-        <div data-slot="chatcn-flow-interleaved" className="flex w-full min-w-0 flex-col gap-2">
-          {timeline.map((entry) => {
-            if (entry.kind === 'thinking') {
-              return renderReasoningBlock({
-                key: entry.id,
-                text: entry.text,
-                streaming: Boolean(entry.active),
-                durationMs: entry.durationMs,
-                variant: reasoningVariant,
-                defaultOpen: false,
-              })
-            }
-            if (entry.kind === 'note') {
-              return (
-                <div key={entry.id} className="py-1">
-                  {renderMarkdown(entry.text, Boolean(entry.active && isLive && isRunning))}
-                </div>
-              )
-            }
-            return renderToolList(entry.tools, entry.id)
-          })}
-          {renderUnmatchedApprovals()}
-          {renderMarkdown(finalText, isLive && isRunning)}
-          {showTrailingThinking ? renderThinkingIndicatorNode('Thinking') : null}
-        </div>
-      )
-    },
-
-    // 2. Calm Status: Animated `Writing 3s` / `Thinking` line + clean streaming response
-    calm_status: () => (
-      <div data-slot="chatcn-flow-calm" className="flex w-full min-w-0 flex-col gap-2.5">
-        {isLive ? (
-          <CalmStatusRow
-            isRunning={isRunning}
-            phase={calmPhase}
-            startedAt={startedAt}
-            durationMs={thoughtDurationMs}
-            variant={runStatusVariant}
-            chromeClass={runStatusChrome}
-          />
-        ) : null}
-        {renderUnmatchedApprovals()}
-        {renderMarkdown(finalText, isLive && isRunning)}
-      </div>
-    ),
-
-    // 3. Vertical Stream: Thinking animation -> Live Thinking stream -> Tool Calls -> Output
-    vertical_stream: () => {
-      const thinkingActive =
-        isLive && isRunning && finalText.trim().length === 0 && !runningTool
-      const verticalReasoningVariant: ReasoningVariant =
-        reasoningVariant === 'minimal' ? 'inline' : reasoningVariant
-      return (
-        <div data-slot="chatcn-flow-vertical" className="flex w-full min-w-0 flex-col gap-3">
-          {isLive && isRunning
-            ? renderThinkingIndicatorNode(
-                runningTool
-                  ? humanToolTitle(runningTool.name)
-                  : finalText.trim().length > 0
-                    ? 'Writing'
-                    : 'Thinking',
-              )
-            : null}
-          {aggregatedThinking.trim().length > 0
-            ? renderReasoningBlock({
-                text: aggregatedThinking,
-                streaming: thinkingActive,
-                durationMs: thoughtDurationMs,
-                variant: verticalReasoningVariant,
-                defaultOpen: isLive,
-              })
-            : null}
-          {aggregatedTools.length > 0 ? renderToolList(aggregatedTools, 'vertical-tools') : null}
-          {renderUnmatchedApprovals()}
-          {renderMarkdown(finalText, isLive && isRunning)}
-        </div>
-      )
-    },
-  }
-
-  return <>{MODE_RENDERERS[mode]()}</>
-})
 
 /* ============================================================================
  * Default Empty-State Starter Suggestions
@@ -1296,21 +688,74 @@ export function ChatStream({
 
   const normalizedLiveTools = useMemo<NormalizedToolStep[]>(
     () =>
-      liveTools.map((t) => ({
-        id: t.call_id,
-        name: t.tool_name,
-        args_preview: t.args_preview,
-        status: t.status,
-        duration_ms: t.duration_ms,
-        diff: t.diff,
-        content: t.output_preview || '',
-      })),
+      liveTools.map((t) =>
+        unwrapNormalizedTool({
+          id: t.call_id,
+          name: t.tool_name,
+          args_preview: t.args_preview,
+          raw_args: t.raw_args,
+          status: t.status,
+          duration_ms: t.duration_ms,
+          diff: t.diff,
+          content: t.output_preview || '',
+        }),
+      ),
     [liveTools],
   )
 
+  const hasLiveTurn =
+    isRunning ||
+    liveThinking.trim().length > 0 ||
+    liveText.trim().length > 0 ||
+    liveTools.length > 0 ||
+    pendingApprovals.length > 0 ||
+    pendingClarifications.length > 0 ||
+    Boolean(liveTurnError) ||
+    Boolean(stoppedRun)
+
+  // Prevent duplicate assistant message / second avatar when SQLite refreshes mid-turn:
+  // if the agent is actively running AND the last block in `blocks` is an in-flight
+  // assistant group, merge it into the single live assistant turn!
+  const trailingInFlightGroup =
+    hasLiveTurn &&
+    isRunning &&
+    blocks.length > 0 &&
+    blocks[blocks.length - 1]?.kind === 'assistant'
+      ? (blocks[blocks.length - 1] as { kind: 'assistant'; group: AssistantGroup }).group
+      : null
+
+  const visibleBlocks = trailingInFlightGroup ? blocks.slice(0, -1) : blocks
+
   const effectiveLiveTimeline = useMemo<ExecutionTimelineEntry[]>(() => {
-    if (liveTimeline.length > 0) return liveTimeline
-    const fallback: ExecutionTimelineEntry[] = []
+    const baseEntries: ExecutionTimelineEntry[] = []
+    if (trailingInFlightGroup) {
+      baseEntries.push(...trailingInFlightGroup.timeline)
+      if (trailingInFlightGroup.finalText.trim()) {
+        baseEntries.push({
+          id: `${trailingInFlightGroup.key}-inflight-note`,
+          kind: 'note',
+          text: trailingInFlightGroup.finalText,
+        })
+      }
+    }
+    if (liveTimeline.length > 0) {
+      if (baseEntries.length === 0) return liveTimeline
+      const existingToolIds = new Set<string>()
+      for (const e of baseEntries) {
+        if (e.kind === 'tools') {
+          for (const t of e.tools) existingToolIds.add(t.id)
+        }
+      }
+      const dedupedLive = liveTimeline
+        .map((e) =>
+          e.kind === 'tools'
+            ? { ...e, tools: e.tools.filter((t) => !existingToolIds.has(t.id)) }
+            : e,
+        )
+        .filter((e) => e.kind !== 'tools' || e.tools.length > 0)
+      return [...baseEntries, ...dedupedLive]
+    }
+    const fallback: ExecutionTimelineEntry[] = [...baseEntries]
     const hasRunningTool = normalizedLiveTools.some((t) => t.status === 'running')
     if (liveThinking.trim()) {
       fallback.push({
@@ -1328,19 +773,33 @@ export function ChatStream({
       })
     }
     return fallback
-  }, [liveTimeline, liveThinking, normalizedLiveTools, isRunning, liveText])
+  }, [trailingInFlightGroup, liveTimeline, liveThinking, normalizedLiveTools, isRunning, liveText])
 
-  const hasLiveTurn =
-    isRunning ||
-    liveThinking.trim().length > 0 ||
-    liveText.trim().length > 0 ||
-    liveTools.length > 0 ||
-    pendingApprovals.length > 0 ||
-    pendingClarifications.length > 0 ||
-    Boolean(liveTurnError) ||
-    Boolean(stoppedRun)
+  const effectiveLiveThinking = trailingInFlightGroup?.thinking
+    ? liveThinking
+      ? `${trailingInFlightGroup.thinking}\n\n${liveThinking}`
+      : trailingInFlightGroup.thinking
+    : liveThinking
 
-  const isEmpty = blocks.length === 0 && !hasLiveTurn
+  const effectiveLiveTools = useMemo<NormalizedToolStep[]>(() => {
+    if (!trailingInFlightGroup) return normalizedLiveTools
+    const priorTools: NormalizedToolStep[] = trailingInFlightGroup.tools.map((t, i) =>
+      unwrapNormalizedTool({
+        id: t.call_id || `${trailingInFlightGroup.key}-t-${i}`,
+        name: t.name,
+        args_preview: t.args_preview,
+        raw_args: t.raw_args,
+        status: t.is_error ? 'error' : 'ok',
+        duration_ms: t.duration_ms,
+        diff: t.diff,
+        content: t.content,
+      }),
+    )
+    const seen = new Set(priorTools.map((t) => t.id))
+    return [...priorTools, ...normalizedLiveTools.filter((t) => !seen.has(t.id))]
+  }, [trailingInFlightGroup, normalizedLiveTools])
+
+  const isEmpty = visibleBlocks.length === 0 && !hasLiveTurn
 
   if (isEmpty) {
     return (
@@ -1400,8 +859,8 @@ export function ChatStream({
 
   const transcriptBody = (
     <>
-        {blocks.map((block, blockIdx) => {
-          const isLatestBlock = blockIdx === blocks.length - 1 && !hasLiveTurn
+        {visibleBlocks.map((block, blockIdx) => {
+          const isLatestBlock = blockIdx === visibleBlocks.length - 1 && !hasLiveTurn
 
           if (block.kind === 'compaction_checkpoint') {
             if (!showSystemNotices) return null
@@ -1516,8 +975,8 @@ export function ChatStream({
             content: t.content,
           }))
           const prevUser =
-            blockIdx > 0 && blocks[blockIdx - 1]?.kind === 'user'
-              ? (blocks[blockIdx - 1] as { kind: 'user'; event: SessionEvent }).event
+            blockIdx > 0 && visibleBlocks[blockIdx - 1]?.kind === 'user'
+              ? (visibleBlocks[blockIdx - 1] as { kind: 'user'; event: SessionEvent }).event
               : null
           const answerText = grp.finalText || grp.text
           const thoughtMs = computeGroupThoughtMs(grp)
@@ -1648,7 +1107,7 @@ export function ChatStream({
             >
               {showAvatars ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
               <MessageContent className={isBeuiMessageLayout ? undefined : messageChrome}>
-                <ChatCnAgentFlow
+                <AgentResponseFlow
                   mode={chatcnMode}
                   timeline={grp.timeline}
                   aggregatedThinking={grp.thinking}
@@ -1657,6 +1116,7 @@ export function ChatStream({
                   isLive={false}
                   isRunning={false}
                   thoughtDurationMs={thoughtMs > 0 ? thoughtMs : undefined}
+                  turnDurationMs={grp.durationMs > 0 ? grp.durationMs : undefined}
                   chatSlot={chatSlot}
                   onRetryTool={onRetryTool}
                 />
@@ -1801,11 +1261,11 @@ export function ChatStream({
               />
             ) : null}
             <MessageContent>
-              <ChatCnAgentFlow
+              <AgentResponseFlow
                 mode={chatcnMode}
                 timeline={effectiveLiveTimeline}
-                aggregatedThinking={liveThinking}
-                aggregatedTools={normalizedLiveTools}
+                aggregatedThinking={effectiveLiveThinking}
+                aggregatedTools={effectiveLiveTools}
                 finalText={liveText}
                 isLive={true}
                 isRunning={isRunning}

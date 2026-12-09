@@ -143,9 +143,9 @@ pub const CHAT_UI_STYLE_PRESETS: &[ChatUiStylePreset] = &[
 ];
 
 pub(crate) const OPT_CHATCN_MODE: &[StudioOption] = &[
-    StudioOption { value: "interleaved", label: "Interleaved Trace", hint: "Thought > + borderless tool rows + inline updates + Thinking shimmer" },
-    StudioOption { value: "calm_status", label: "Calm Live Status", hint: "Single animated Writing 3s / Thinking row + streaming prose, zero tool clutter" },
-    StudioOption { value: "vertical_stream", label: "Vertical Stream", hint: "Thinking animation -> live thinking stream -> tool calls -> output" },
+    StudioOption { value: "interleaved", label: "Interleaved Trace", hint: "Single-turn curved tree-rail thoughts, unwrapped tools & context compaction; auto-folds prior phases and collapses into 'Worked for' once done" },
+    StudioOption { value: "calm_status", label: "Calm Live Status", hint: "Single animated Writing / Searching / Working status while running; collapses full trace & compaction into 'Worked for' once done" },
+    StudioOption { value: "vertical_stream", label: "Vertical Stream", hint: "Thinking animation -> live thinking stream -> curved-rail tools & compaction -> output; collapses into 'Worked for' once complete" },
 ];
 
 pub(crate) const OPT_CHATCN_THINKING_VARIANT: &[StudioOption] = &[

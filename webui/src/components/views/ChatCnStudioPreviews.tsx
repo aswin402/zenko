@@ -80,62 +80,110 @@ export interface ChatCnPreviewCtx {
 }
 
 const SAMPLE_THOUGHT =
-  'Checking the production runs query first. If `getRuns` joins all logs eagerly, pagination alone will not fix latency until we strip the log join.'
+  'Checking `src/middleware/auth.ts` first to verify JWT algorithm pinning and token revocation coverage before patching.'
 
-const SAMPLE_DIFF = `--- a/src/lib/runs.ts
-+++ b/src/lib/runs.ts
-@@ -14,7 +14,7 @@
- export async function getRuns() {
--  return db.runs.findMany({ include: { logs: true } })
-+  return db.runs.findMany({ take: 20, orderBy: { createdAt: "desc" } })
+const SAMPLE_DIFF = `--- a/src/middleware/auth.ts
++++ b/src/middleware/auth.ts
+@@ -40,7 +40,7 @@
+ export function verifyToken(token: string) {
+-  return jwt.verify(token, SECRET)
++  return jwt.verify(token, SECRET, { algorithms: ['HS256'] })
  }`
 
 const SAMPLE_TOOLS_1: NormalizedToolStep[] = [
   {
     id: 't1',
-    name: 'search_files',
-    args_preview: '{"path":"src","query":"getRuns"}',
+    name: 'read_file',
+    args_preview: '{"path":"src/middleware/auth.ts"}',
     status: 'ok',
-    duration_ms: 632,
-    content: 'src/lib/runs.ts:14  export async function getRuns()',
+    duration_ms: 410,
+    content: 'export function verifyToken(token: string) {\n  return jwt.verify(token, SECRET)\n}',
   },
   {
     id: 't2',
     name: 'read_file',
-    args_preview: '{"path":"src/lib/runs.ts"}',
+    args_preview: '{"path":"src/middleware/auth.d.ts"}',
     status: 'ok',
-    duration_ms: 551,
-    content: 'export async function getRuns() {\n  return db.runs.findMany({ include: { logs: true } })\n}',
+    duration_ms: 190,
+    content: 'export declare function verifyToken(token: string): JwtPayload',
+  },
+  {
+    id: 't3',
+    name: 'invoke_tool',
+    args_preview: '{"tool":"web_search","args":{"query":"RFC 7519 algorithm confusion"}}',
+    status: 'ok',
+    duration_ms: 632,
+    content: 'RFC 7519 Section 6: Always pin accepted verification algorithms explicitly.',
   },
 ]
 
 const SAMPLE_TOOLS_2: NormalizedToolStep[] = [
   {
-    id: 't3',
+    id: 't4',
     name: 'edit_file',
-    args_preview: '{"path":"src/lib/runs.ts"}',
+    args_preview: '{"path":"src/middleware/auth.ts"}',
     status: 'ok',
     duration_ms: 808,
     diff: SAMPLE_DIFF,
-    content: 'Updated src/lib/runs.ts (+1 -1)',
+    content: 'Updated src/middleware/auth.ts (+1 -1)',
   },
   {
-    id: 't4',
+    id: 't5',
     name: 'shell_exec',
-    args_preview: '{"command":"pnpm test --filter web"}',
+    args_preview: '{"command":"pnpm test --filter auth"}',
     status: 'ok',
     duration_ms: 1900,
-    content: '✓ runs.test.ts (4 tests) 312ms\nAll tests passed.',
+    content: '✓ auth.test.ts (28 regression tests) 312ms\nAll tests passed.',
   },
 ]
 
-const SAMPLE_TIMELINE: ExecutionTimelineEntry[] = [
-  { id: 's-think', kind: 'thinking', text: SAMPLE_THOUGHT, durationMs: 2000 },
+const SAMPLE_FINAL_OUTPUT =
+  'All **28 regression tests** passed — forged `\'none\'`, RSA-keyed, and corrupt-header tokens now return a clean `401`. HS256 pinning and revocation checks are live in `src/middleware/auth.ts`.'
+
+const SAMPLE_TIMELINE_STEP_0: ExecutionTimelineEntry[] = [
+  { id: 's-think-0', kind: 'thinking', text: SAMPLE_THOUGHT, durationMs: 2200, active: true },
+  { id: 's-tools-0', kind: 'tools', tools: SAMPLE_TOOLS_1.slice(0, 2) },
+]
+
+const SAMPLE_TIMELINE_STEP_1: ExecutionTimelineEntry[] = [
+  { id: 's-think', kind: 'thinking', text: SAMPLE_THOUGHT, durationMs: 2200 },
   { id: 's-tools-1', kind: 'tools', tools: SAMPLE_TOOLS_1 },
   {
     id: 's-note',
     kind: 'note',
-    text: 'Found it. `getRuns` loads every run with all of its logs, about 18,000 rows in production, and the page only shows the latest 20 without any logs.',
+    text: 'Audit complete — one high-severity finding: **unpinned verify algorithms** at `src/middleware/auth.ts:42`. Pinning HS256 and running regression tests next.',
+  },
+  {
+    id: 's-compact',
+    kind: 'compaction',
+    compactedEventsCount: 14,
+    estimatedTokensBefore: 18200,
+    estimatedTokensAfter: 10000,
+  },
+  {
+    id: 's-tools-2',
+    kind: 'tools',
+    tools: [
+      SAMPLE_TOOLS_2[0],
+      { ...SAMPLE_TOOLS_2[1], status: 'running', duration_ms: undefined },
+    ],
+  },
+]
+
+const SAMPLE_TIMELINE: ExecutionTimelineEntry[] = [
+  { id: 's-think', kind: 'thinking', text: SAMPLE_THOUGHT, durationMs: 2200 },
+  { id: 's-tools-1', kind: 'tools', tools: SAMPLE_TOOLS_1 },
+  {
+    id: 's-note',
+    kind: 'note',
+    text: 'Audit complete — one high-severity finding: **unpinned verify algorithms** at `src/middleware/auth.ts:42`. Pinning HS256 and running regression tests next.',
+  },
+  {
+    id: 's-compact',
+    kind: 'compaction',
+    compactedEventsCount: 14,
+    estimatedTokensBefore: 18200,
+    estimatedTokensAfter: 10000,
   },
   { id: 's-tools-2', kind: 'tools', tools: SAMPLE_TOOLS_2 },
 ]
@@ -151,69 +199,117 @@ function ChatCnModeOverviewPreview({ ui, replayTick = 0 }: { ui: UiCustomization
     | 'vertical_stream'
   const layout = (chatSlot.chatcn_message_layout || 'auto') as MessageLayout
   const [step, setStep] = useState(0)
+  const [pinnedStage, setPinnedStage] = useState<'auto' | 'working' | 'done'>('auto')
 
   useEffect(() => {
+    setPinnedStage('auto')
     setStep(0)
     const timers = [
-      window.setTimeout(() => setStep(1), 650),
-      window.setTimeout(() => setStep(2), 1450),
-      window.setTimeout(() => setStep(3), 2300),
+      window.setTimeout(() => setStep(1), 950),
+      window.setTimeout(() => setStep(2), 2150),
+      window.setTimeout(() => setStep(3), 3350),
     ]
     return () => timers.forEach((t) => window.clearTimeout(t))
   }, [mode, replayTick])
 
+  const effectiveStep = pinnedStage === 'working' ? 1 : pinnedStage === 'done' ? 3 : step
+  const isRunning = effectiveStep < 3
   const isCalm = mode === 'calm_status'
   const isVertical = mode === 'vertical_stream'
 
   const userPrompt = isCalm
     ? 'Why do springs feel better than easing curves?'
-    : 'The runs page still takes about 4 seconds to load in production. Can you find out why and fix it?'
+    : 'Audit our JWT auth middleware for algorithm confusion and patch it with regression tests.'
+
+  const activeTimeline =
+    effectiveStep === 0
+      ? SAMPLE_TIMELINE_STEP_0
+      : effectiveStep === 1
+        ? SAMPLE_TIMELINE_STEP_1
+        : SAMPLE_TIMELINE
+
+  const activeTools =
+    effectiveStep === 0
+      ? SAMPLE_TOOLS_1.slice(0, 2)
+      : effectiveStep === 1
+        ? [
+            ...SAMPLE_TOOLS_1,
+            SAMPLE_TOOLS_2[0],
+            { ...SAMPLE_TOOLS_2[1], status: 'running' as const, duration_ms: undefined },
+          ]
+        : [...SAMPLE_TOOLS_1, ...SAMPLE_TOOLS_2]
 
   const verticalThinking =
-    step === 0
-      ? SAMPLE_THOUGHT.slice(0, 64)
-      : step === 1
-        ? SAMPLE_THOUGHT.slice(0, 128)
+    effectiveStep === 0
+      ? SAMPLE_THOUGHT.slice(0, 56)
+      : effectiveStep === 1
+        ? SAMPLE_THOUGHT.slice(0, 108)
         : SAMPLE_THOUGHT
 
   const calmText =
-    step === 0
+    effectiveStep === 0
       ? 'Springs feel natural because they **carry velocity**.'
-      : step === 1
+      : effectiveStep === 1
         ? 'Springs feel natural because they **carry velocity**. Interrupt one mid-flight and it picks up right where it was.'
         : CALM_STREAM_TEXT
 
+  const finalOutput = isCalm
+    ? calmText
+    : effectiveStep >= 2
+      ? SAMPLE_FINAL_OUTPUT
+      : ''
+
   return (
     <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
-      <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-4">
+        <div className="flex items-center justify-end gap-1 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setPinnedStage('working')}
+            className={cn(
+              'cursor-pointer rounded-md border px-2 py-0.5 transition-colors',
+              isRunning
+                ? 'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--fg)]'
+                : 'border-transparent text-[var(--muted)] hover:text-[var(--fg)]',
+            )}
+          >
+            Live working
+          </button>
+          <button
+            type="button"
+            onClick={() => setPinnedStage('done')}
+            className={cn(
+              'cursor-pointer rounded-md border px-2 py-0.5 transition-colors',
+              !isRunning
+                ? 'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--fg)]'
+                : 'border-transparent text-[var(--muted)] hover:text-[var(--fg)]',
+            )}
+          >
+            Completed (Worked for)
+          </button>
+        </div>
+
         <Message from="user" layout={layout}>
           {chatSlot.chatcn_show_avatars ? <ZenkoChatGutterAvatar role="user" ui={ui} /> : null}
           <MessageContent>{userPrompt}</MessageContent>
         </Message>
 
-        <Message from="assistant" layout={layout} state={step < 3 ? 'streaming' : 'done'} latest>
+        <Message from="assistant" layout={layout} state={isRunning ? 'streaming' : 'done'} latest>
           {chatSlot.chatcn_show_avatars ? (
-            <ZenkoChatGutterAvatar role="assistant" ui={ui} status={step < 3 ? 'running' : 'idle'} />
+            <ZenkoChatGutterAvatar role="assistant" ui={ui} status={isRunning ? 'running' : 'idle'} />
           ) : null}
           <MessageContent>
             <ChatCnAgentFlow
               mode={mode}
-              timeline={SAMPLE_TIMELINE}
+              timeline={activeTimeline}
               aggregatedThinking={isVertical ? verticalThinking : SAMPLE_THOUGHT}
-              aggregatedTools={[...SAMPLE_TOOLS_1, ...SAMPLE_TOOLS_2]}
-              finalText={
-                isCalm
-                  ? calmText
-                  : isVertical
-                    ? step >= 2
-                      ? 'Fixed `getRuns` by removing the eager `logs` join and limiting the query to 20 rows. Latency dropped from ~4 s to 140 ms.'
-                      : ''
-                    : ''
-              }
-              isLive={true}
-              isRunning={step < 3}
-              startedAt={Date.now() - 3000}
-              thoughtDurationMs={2000}
+              aggregatedTools={activeTools}
+              finalText={finalOutput}
+              isLive={isRunning}
+              isRunning={isRunning}
+              startedAt={Date.now() - 4000}
+              thoughtDurationMs={2200}
+              turnDurationMs={6140}
               chatSlot={chatSlot}
             />
           </MessageContent>

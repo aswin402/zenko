@@ -57,6 +57,15 @@ export type ExecutionTimelineEntry =
       text: string
       active?: boolean
     }
+  | {
+      id: string
+      kind: 'compaction'
+      compactedEventsCount: number
+      estimatedTokensBefore: number
+      estimatedTokensAfter: number
+      model?: string
+      summary?: string
+    }
 
 type ExecutionFlowMode = NonNullable<ComponentSlots['chat_page']['execution_flow_mode']>
 type ChainCardStyle = NonNullable<ComponentSlots['chat_page']['chain_card_style']>
@@ -661,6 +670,16 @@ function CompactRailRow({
         detail: entry.text.trim().slice(0, 96),
       }
     }
+    if (entry.kind === 'compaction') {
+      const saved = Math.max(0, entry.estimatedTokensBefore - entry.estimatedTokensAfter)
+      return {
+        tag: 'Context compacted',
+        detail:
+          saved > 0
+            ? `${Math.round(saved / 100) / 10}k tokens summarized · ${entry.compactedEventsCount} events`
+            : `${entry.compactedEventsCount} earlier events summarized`,
+      }
+    }
     const names = entry.tools.map((t) => t.name)
     const unique = Array.from(new Set(names))
     const errCount = entry.tools.filter((t) => t.status === 'error').length
@@ -696,6 +715,8 @@ function CompactRailRow({
           <BrainIcon size={11.5} className="shrink-0" style={{ color: 'var(--accent)' }} />
         ) : entry.kind === 'note' ? (
           <MessageSquare size={11.5} className="shrink-0" style={{ color: 'var(--accent)' }} />
+        ) : entry.kind === 'compaction' ? (
+          <Layers size={11.5} className="shrink-0 text-[var(--muted)]" />
         ) : (
           <Wrench size={11.5} className="shrink-0 text-[var(--muted)]" />
         )}
@@ -718,6 +739,10 @@ function CompactRailRow({
             <ChainThoughtNode entry={entry} chatSlot={chatSlot} defaultExpanded={true} compact />
           ) : entry.kind === 'note' ? (
             <ChainNoteNode entry={entry} compact />
+          ) : entry.kind === 'compaction' ? (
+            <div className="font-mono text-[11px] text-[var(--muted)]">
+              Compacted {entry.compactedEventsCount} earlier events into session summary.
+            </div>
           ) : (
             <ChainToolsNode
               tools={entry.tools}
@@ -1219,6 +1244,10 @@ export function AgentExecutionChain({
         />
       ) : entry.kind === 'note' ? (
         <ChainNoteNode entry={entry} compact={compact} />
+      ) : entry.kind === 'compaction' ? (
+        <div className="font-mono text-[11px] text-[var(--muted)]">
+          Context compacted · {entry.compactedEventsCount} earlier events summarized
+        </div>
       ) : (
         <ChainToolsNode
           tools={entry.tools}
@@ -1336,6 +1365,8 @@ export function AgentExecutionChain({
               <BrainIcon size={11.5} className="text-[var(--accent)]" />
             ) : entry.kind === 'note' ? (
               <MessageSquare size={11.5} className="text-[var(--fg)]" />
+            ) : entry.kind === 'compaction' ? (
+              <Layers size={11.5} className="text-[var(--muted)]" />
             ) : (
               <Wrench size={11.5} className="text-[var(--accent)]" />
             )
@@ -1344,7 +1375,9 @@ export function AgentExecutionChain({
               ? `Thought${entry.durationMs ? ` · ${formatShortMs(entry.durationMs)}` : ''}`
               : entry.kind === 'note'
                 ? 'Agent Update'
-                : `${entry.tools.length} ${entry.tools.length === 1 ? 'Tool Call' : 'Tool Calls'}`
+                : entry.kind === 'compaction'
+                  ? 'Context Compacted'
+                  : `${entry.tools.length} ${entry.tools.length === 1 ? 'Tool Call' : 'Tool Calls'}`
           return (
             <div key={entry.id} className="flex min-w-0 items-stretch gap-3">
               <div className="flex shrink-0 flex-col items-center">
@@ -1366,6 +1399,10 @@ export function AgentExecutionChain({
                   />
                 ) : entry.kind === 'note' ? (
                   <ChainNoteNode entry={entry} />
+                ) : entry.kind === 'compaction' ? (
+                  <div className="font-mono text-[11px] text-[var(--muted)]">
+                    Compacted {entry.compactedEventsCount} earlier events into session summary.
+                  </div>
                 ) : (
                   <ChainToolsNode
                     tools={entry.tools}
@@ -1569,6 +1606,19 @@ export function AgentExecutionChain({
                   defaultOpen
                 >
                   <p className="whitespace-pre-wrap text-[12px] text-[var(--fg)]/90">{entry.text}</p>
+                </ChatCnTrace>
+              )
+            }
+            if (entry.kind === 'compaction') {
+              return (
+                <ChatCnTrace
+                  key={entry.id}
+                  title="Context compacted"
+                  subtitle={`${entry.compactedEventsCount} earlier events summarized`}
+                >
+                  <p className="font-mono text-[11px] text-[var(--muted)]">
+                    Compacted {entry.compactedEventsCount} earlier events into session summary.
+                  </p>
                 </ChatCnTrace>
               )
             }
