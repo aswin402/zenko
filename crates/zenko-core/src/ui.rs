@@ -302,6 +302,8 @@ pub struct SurfaceCustomization {
     pub card_bg_style: String,
     #[serde(default = "default_scrollbar_style")]
     pub scrollbar_style: String,
+    #[serde(default = "default_scrollbar_width_px")]
+    pub scrollbar_width_px: u8,
     #[serde(default = "default_scroll_indicator")]
     pub scroll_indicator: String,
     #[serde(default = "default_input_caret_style")]
@@ -352,6 +354,7 @@ impl Default for SurfaceCustomization {
             card_border_style: default_card_border_style(),
             card_bg_style: default_card_bg_style(),
             scrollbar_style: default_scrollbar_style(),
+            scrollbar_width_px: default_scrollbar_width_px(),
             scroll_indicator: default_scroll_indicator(),
             input_caret_style: default_input_caret_style(),
             tabs_variant: default_tabs_variant(),
@@ -389,6 +392,9 @@ fn default_card_bg_style() -> String {
 }
 fn default_scrollbar_style() -> String {
     "accent_thin".to_string()
+}
+fn default_scrollbar_width_px() -> u8 {
+    4
 }
 fn default_scroll_indicator() -> String {
     "none".to_string()
@@ -1387,6 +1393,49 @@ pub struct ChatPageSlotConfig {
     pub chatcn_memory_chip_variant: String,
     #[serde(default = "default_chatcn_error_state_variant")]
     pub chatcn_error_state_variant: String,
+    // ─── Separated Active Rim Loader, Activity Badges & Independent Chat Primitives ─
+    #[serde(default = "default_composer_loader_color_tone")]
+    pub composer_loader_color_tone: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer_loader_color_primary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer_loader_color_secondary: Option<String>,
+    #[serde(default = "default_composer_loader_speed")]
+    pub composer_loader_speed: String,
+    #[serde(default = "default_composer_loader_strength")]
+    pub composer_loader_strength: f32,
+    #[serde(default = "default_true_ui")]
+    pub show_skill_badges: bool,
+    #[serde(default = "default_true_ui")]
+    pub show_graph_badges: bool,
+    #[serde(default = "default_true_ui")]
+    pub show_vault_badges: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_changed_files: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_brainstorm_cards: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_orchestrator_strip: bool,
+    #[serde(default = "default_link_hover_style")]
+    pub link_hover_style: String,
+    #[serde(default = "default_checkbox_style")]
+    pub chat_checkbox_style: String,
+    #[serde(default = "default_scrollbar_style")]
+    pub chat_scrollbar_style: String,
+    #[serde(default = "default_scrollbar_width_px")]
+    pub chat_scrollbar_width_px: u8,
+    #[serde(default = "default_scroll_indicator")]
+    pub chat_scroll_indicator: String,
+    #[serde(default = "default_tooltip_style")]
+    pub chat_tooltip_style: String,
+    #[serde(default = "default_tooltip_shape")]
+    pub chat_tooltip_shape: String,
+    #[serde(default = "default_tooltip_motion")]
+    pub chat_tooltip_motion: String,
+    #[serde(default = "default_true_ui")]
+    pub chat_show_hover_hints: bool,
+    #[serde(default = "default_popover_style")]
+    pub chat_popover_style: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1604,6 +1653,27 @@ impl Default for ChatPageSlotConfig {
             chatcn_tool_web_search_variant: default_chatcn_tool_web_search_variant(),
             chatcn_memory_chip_variant: default_chatcn_memory_chip_variant(),
             chatcn_error_state_variant: default_chatcn_error_state_variant(),
+            composer_loader_color_tone: default_composer_loader_color_tone(),
+            composer_loader_color_primary: None,
+            composer_loader_color_secondary: None,
+            composer_loader_speed: default_composer_loader_speed(),
+            composer_loader_strength: default_composer_loader_strength(),
+            show_skill_badges: true,
+            show_graph_badges: true,
+            show_vault_badges: true,
+            chatcn_show_changed_files: true,
+            chatcn_show_brainstorm_cards: true,
+            chatcn_show_orchestrator_strip: true,
+            link_hover_style: default_link_hover_style(),
+            chat_checkbox_style: default_checkbox_style(),
+            chat_scrollbar_style: default_scrollbar_style(),
+            chat_scrollbar_width_px: default_scrollbar_width_px(),
+            chat_scroll_indicator: default_scroll_indicator(),
+            chat_tooltip_style: default_tooltip_style(),
+            chat_tooltip_shape: default_tooltip_shape(),
+            chat_tooltip_motion: default_tooltip_motion(),
+            chat_show_hover_hints: true,
+            chat_popover_style: default_popover_style(),
         }
     }
 }
@@ -1678,6 +1748,9 @@ fn default_chatcn_tool_bash_variant() -> String { "chatcn".into() }
 fn default_chatcn_tool_web_search_variant() -> String { "chatcn".into() }
 fn default_chatcn_memory_chip_variant() -> String { "chatcn".into() }
 fn default_chatcn_error_state_variant() -> String { "aui_error_state".into() }
+fn default_composer_loader_color_tone() -> String { "theme_accent".into() }
+fn default_composer_loader_speed() -> String { "normal".into() }
+fn default_composer_loader_strength() -> f32 { 0.75 }
 
 fn default_chat_style_preset() -> String { "zenko_minimal".into() }
 fn default_welcome_layout() -> String { "centered_composer".into() }

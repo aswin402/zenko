@@ -10,7 +10,7 @@ import {
 import { formatTokenCount } from '@/lib/api'
 import { extractCitationsFromTurn } from '@/lib/citations'
 import { formatTurnTimestamp, resolveComponentChrome } from '@/lib/chrome'
-import { extractMemoryAndSkillChips, formatDayBucket } from '@/lib/elements'
+import { formatDayBucket } from '@/lib/elements'
 import type {
   ApprovalRecord,
   AskUserResolution,
@@ -24,6 +24,7 @@ import type {
   SessionEvent,
   SessionTask,
   SkillCrudOperation,
+  SubagentRecord,
   UiCustomization,
   WorkspaceCheckpoint,
 } from '@/lib/types'
@@ -61,7 +62,6 @@ import {
   MessageAvatar,
   MessageContent,
   MessageMeta,
-  MessageStatus,
   type MessageLayout,
 } from '@/components/ui/chatcn/message'
 import {
@@ -71,14 +71,28 @@ import {
 } from '@/components/ui/chatcn/message-actions'
 import { MessageEdit } from '@/components/ui/chatcn/message-edit'
 import { BranchNavigator } from '@/components/ui/chatcn/branch-navigator'
-import { MessageError } from '@/components/ui/chatcn/message-error'
 import { EmptyState } from '@/components/ui/chatcn/empty-state'
 import { Suggestion, Suggestions } from '@/components/ui/chatcn/suggestions'
 import { ConversationDivider } from '@/components/ui/chatcn/conversation-divider'
 import { DayDivider as AuiDayDivider } from '@/components/assistant-ui/elements/day-separator'
 import { Checkpoint } from '@/components/ui/chatcn/checkpoint'
+import {
+  BrainstormSpecCard,
+  buildTurnActivityBadges,
+  LiveOrchestratorPill,
+  StoppedRunRenderer,
+  TurnChangedFilesManifest,
+  TurnErrorRenderer,
+  ZenkoActivityBadgesBar,
+} from '@/components/chat/ZenkoActivityBadges'
+import { AiCssInlineCitations } from '@/components/aicss/AiCssKit'
+import { AuiAgentPlan, AuiConversationMap } from '@/components/assistant-ui/elements/extended-elements'
+import { TodoList as AuiTodoList } from '@/components/assistant-ui/elements/todo-list'
+import { KobraPlanCard, KobraTaskList } from '@/components/kobra'
+import { InteriorTaskSteps } from '@/components/interior/task-steps'
+import { DissolveTaskList } from '@/components/dissolve/task-check'
+import { Subagent } from '@/components/ui/chatcn/subagent'
 import { ContextCompactionDivider } from '@/components/ui/chatcn/context-meter'
-import { MemoryChip } from '@/components/ui/chatcn/memory-chip'
 import { MessageFeedback } from '@/components/ui/chatcn/message-feedback'
 import { ReadAloud } from '@/components/ui/chatcn/read-aloud'
 import { CostDisplay } from '@/components/ui/chatcn/cost-display'
@@ -435,27 +449,35 @@ function compactArgsPreview(args: unknown): string {
   }
 }
 
+const attachPlanNote = (grp: AssistantGroup, ev: SessionEvent) => {
+  if (ev.content_json?.plan) grp.plan = ev.content_json.plan as ExecutionPlan
+}
+
+const attachBrainstormNote = (grp: AssistantGroup, ev: SessionEvent) => {
+  const spec = ev.content_json?.spec ?? ev.content_json?.brainstorm
+  if (spec) grp.brainstorms.push(spec as BrainstormSpec)
+}
+
+const attachDecisionNote = (grp: AssistantGroup, ev: SessionEvent) => {
+  if (ev.content_json?.decision) {
+    grp.decisions.push(ev.content_json.decision as ClarificationDecisionNote)
+  }
+}
+
+const attachSkillCrudNote = (grp: AssistantGroup, ev: SessionEvent) => {
+  const op = ev.content_json?.op ?? ev.content_json?.skill_crud
+  if (op) grp.skillCruds.push(op as SkillCrudOperation)
+}
+
 const SYSTEM_NOTE_ATTACHERS: Readonly<
   Record<string, (grp: AssistantGroup, ev: SessionEvent) => void>
 > = {
-  plan: (grp, ev) => {
-    if (ev.content_json?.plan) grp.plan = ev.content_json.plan as ExecutionPlan
-  },
-  brainstorm: (grp, ev) => {
-    if (ev.content_json?.brainstorm) {
-      grp.brainstorms.push(ev.content_json.brainstorm as BrainstormSpec)
-    }
-  },
-  clarification_decision: (grp, ev) => {
-    if (ev.content_json?.decision) {
-      grp.decisions.push(ev.content_json.decision as ClarificationDecisionNote)
-    }
-  },
-  skill_crud: (grp, ev) => {
-    if (ev.content_json?.skill_crud) {
-      grp.skillCruds.push(ev.content_json.skill_crud as SkillCrudOperation)
-    }
-  },
+  execution_plan: attachPlanNote,
+  plan: attachPlanNote,
+  brainstorm_spec: attachBrainstormNote,
+  brainstorm: attachBrainstormNote,
+  clarification_decision: attachDecisionNote,
+  skill_crud: attachSkillCrudNote,
 }
 
 function groupEvents(events: SessionEvent[]): RenderBlock[] {
@@ -793,10 +815,12 @@ export function ChatStream({
   siblings,
   checkpoints = [],
   sessionTasks = [],
+  subagents = [],
   skillVersion = 0,
   onSkillNotify,
   pendingApprovals,
   pendingClarifications = [],
+  liveOrchestrator = null,
   liveThinking,
   liveText,
   liveTools,
@@ -827,6 +851,7 @@ export function ChatStream({
   siblings: Record<string, string[]>
   checkpoints?: WorkspaceCheckpoint[]
   sessionTasks?: SessionTask[]
+  subagents?: SubagentRecord[]
   skillVersion?: number
   onSkillNotify?: (message: string, tone: 'success' | 'error' | 'info') => void
   pendingApprovals: ApprovalRecord[]
@@ -894,7 +919,6 @@ export function ChatStream({
   const showCostDisplay = Boolean(chatSlot.chatcn_show_cost_display)
   const costVariant = (chatSlot.chatcn_cost_variant || 'message') as 'message' | 'run'
   const showSources = chatSlot.chatcn_show_sources !== false
-  const showMemoryChips = chatSlot.chatcn_show_memory_chips !== false
   const showScrollToBottom = chatSlot.chatcn_show_scroll_to_bottom !== false
   const showDividers = chatSlot.chatcn_show_dividers !== false
   const showCheckpoints = chatSlot.chatcn_show_checkpoints !== false
@@ -903,17 +927,28 @@ export function ChatStream({
   const showAgentNotifications = chatSlot.chatcn_show_agent_notifications !== false
   const showPlan = chatSlot.chatcn_show_plan !== false
   const showTodoList = chatSlot.chatcn_show_todo_list !== false
+  const showSubagents = chatSlot.chatcn_show_subagents !== false
+  const showBrainstorms = chatSlot.chatcn_show_brainstorm_cards !== false
+  const showOrchestratorStrip = chatSlot.chatcn_show_orchestrator_strip !== false
   const showChatSearch = Boolean(chatSlot.chatcn_show_chat_search)
   const useBeuiScroller = chatSlot.scroller_style === 'beui_scroller'
+  const useAuiConversationMap = chatSlot.scroller_style === 'aui_conversation_map'
+  const useAiCssCitations = chatSlot.citations_style === 'aicss_inline_citations'
   const useBeuiCitations = chatSlot.citations_style === 'beui_kit_citations'
   const useAiElementsSources = chatSlot.citations_style === 'ai_elements_sources'
   const useUiStacksCitationRow = chatSlot.citations_style === 'uistacks_citation_row'
   const useUiStacksCitation = chatSlot.citations_style === 'uistacks_citation'
   const useSmoothUiSources = chatSlot.citations_style === 'smoothui_sources'
   const useKokonutCitations = chatSlot.citations_style === 'kokonut_citations'
+  const useAuiPlan = chatSlot.chatcn_plan_variant === 'aui_agent_plan'
+  const useKobraPlan = chatSlot.chatcn_plan_variant === 'kobra_plan_card'
   const useAiElementsPlan = chatSlot.chatcn_plan_variant === 'ai_elements_plan'
   const useUiStacksPlan = chatSlot.chatcn_plan_variant === 'uistacks_plan_card'
   const useKokonutPlan = chatSlot.chatcn_plan_variant === 'kokonut_plan'
+  const useAuiTodo = chatSlot.task_list_style === 'aui_todo_list'
+  const useInteriorTasks = chatSlot.task_list_style === 'interior_task_steps'
+  const useDissolveTasks = chatSlot.task_list_style === 'dissolve_task_check'
+  const useKobraTasks = chatSlot.task_list_style === 'kobra_task_list'
   const useBeuiTodo = chatSlot.task_list_style === 'beui_todo'
   const useUiStacksChecks = chatSlot.task_list_style === 'uistacks_checks_list'
   const useSmoothUiTasks = chatSlot.task_list_style === 'smoothui_task_list'
@@ -1329,9 +1364,7 @@ export function ChatStream({
               : null
           const answerText = grp.finalText || grp.text
           const thoughtMs = computeGroupThoughtMs(grp)
-          const { memories } = extractMemoryAndSkillChips(
-            grp.tools.map((t) => ({ name: t.name, args_preview: t.args_preview })),
-          )
+          const activityBadges = buildTurnActivityBadges(grp.tools, grp.skillCruds, chatSlot)
           const turnSources = showSources ? extractSourcesFromTurn(grp.tools, answerText) : []
           const citations = showSources ? extractCitationsFromTurn(answerText, grp.tools) : []
           const tokenFormat = chatSlot.token_format || 'compact_whole'
@@ -1533,9 +1566,40 @@ export function ChatStream({
                 />
                 {showPlan && grp.plan && grp.plan.steps.length > 0 ? (
                   <div className="mt-3">
-                    {useKokonutPlan ? (
+                    {useAuiPlan ? (
+                      <AuiAgentPlan
+                        title={grp.plan.goal || 'Execution Plan'}
+                        className={resolveComponentChrome(chatSlot, 'chatcn_plan')}
+                        steps={grp.plan.steps.map((s) => ({
+                          id: s.id,
+                          title: s.title,
+                          status:
+                            s.status === 'completed'
+                              ? 'done'
+                              : s.status === 'in_progress'
+                                ? 'in_progress'
+                                : 'pending',
+                        }))}
+                      />
+                    ) : useKobraPlan ? (
+                      <KobraPlanCard
+                        goal={grp.plan.goal || 'Execution Plan'}
+                        className={resolveComponentChrome(chatSlot, 'chatcn_plan')}
+                        items={grp.plan.steps.map((s) => ({
+                          id: s.id,
+                          text: s.title,
+                          status:
+                            s.status === 'completed'
+                              ? 'done'
+                              : s.status === 'in_progress'
+                                ? 'active'
+                                : 'pending',
+                        }))}
+                      />
+                    ) : useKokonutPlan ? (
                       <KokonutPlan
                         title={grp.plan.goal || 'Execution Plan'}
+                        className={resolveComponentChrome(chatSlot, 'chatcn_plan')}
                         steps={grp.plan.steps.map((s) => ({
                           id: s.id,
                           title: s.title,
@@ -1551,6 +1615,7 @@ export function ChatStream({
                     ) : useUiStacksPlan ? (
                       <UiStacksPlanCard
                         title={grp.plan.goal || 'Execution Plan'}
+                        className={resolveComponentChrome(chatSlot, 'chatcn_plan')}
                         tasks={grp.plan.steps.map((s, idx) => ({
                           id: s.id,
                           session_id: sessionId || 'session',
@@ -1571,6 +1636,7 @@ export function ChatStream({
                     ) : useAiElementsPlan ? (
                       <AiElementsPlan
                         title={grp.plan.goal || 'Execution Plan'}
+                        className={resolveComponentChrome(chatSlot, 'chatcn_plan')}
                         steps={grp.plan.steps.map((s) => ({
                           id: s.id,
                           title: s.title,
@@ -1580,6 +1646,7 @@ export function ChatStream({
                     ) : (
                       <Plan
                         title={grp.plan.goal || 'Execution Plan'}
+                        className={resolveComponentChrome(chatSlot, 'chatcn_plan')}
                         state={
                           grp.plan.steps.every((s) => s.status === 'completed')
                             ? 'done'
@@ -1597,9 +1664,27 @@ export function ChatStream({
                     )}
                   </div>
                 ) : null}
+                {showBrainstorms && grp.brainstorms.length > 0 ? (
+                  <div className="flex flex-col gap-2">
+                    {grp.brainstorms.map((spec) => (
+                      <BrainstormSpecCard key={spec.id} spec={spec} />
+                    ))}
+                  </div>
+                ) : null}
+                <TurnChangedFilesManifest tools={grp.tools} chatSlot={chatSlot} />
                 {turnSources.length > 0 ? (
                   <div className="mt-3">
-                    {useSmoothUiSources ? (
+                    {useAiCssCitations ? (
+                      <AiCssInlineCitations
+                        sources={turnSources.map((s, idx) => ({
+                          id: s.id || `${grp.key}-src-${idx}`,
+                          title: s.title || s.domain || s.url,
+                          url: s.url,
+                          domain: s.domain || s.url,
+                        }))}
+                        className={sourcesChrome}
+                      />
+                    ) : useSmoothUiSources ? (
                       <SmoothUiSources
                         sources={turnSources.map((s, idx) => ({
                           id: s.id || `${grp.key}-src-${idx}`,
@@ -1665,16 +1750,7 @@ export function ChatStream({
                     ))}
                   </div>
                 ) : null}
-                {showMemoryChips && memories.length > 0 ? (
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    <MemoryChip
-                      memories={memories.map((mem, i) => ({
-                        id: `${grp.key}-m-${i}`,
-                        text: mem.text,
-                      }))}
-                    />
-                  </div>
-                ) : null}
+                <ZenkoActivityBadgesBar items={activityBadges} chatSlot={chatSlot} />
               </MessageContent>
               {showMessageActions && answerText.trim() ? (
                 <>
@@ -1699,7 +1775,62 @@ export function ChatStream({
 
         {/* Session TodoList (active milestones) */}
         {showTodoList && sessionTasks.length > 0 ? (
-          useSmoothUiTasks ? (
+          useAuiTodo ? (
+            <AuiTodoList
+              title="Session Tasks"
+              className={todoChrome}
+              items={sessionTasks.map((t) => ({
+                id: t.id,
+                text: t.title,
+                status:
+                  t.status === 'done'
+                    ? 'done'
+                    : t.status === 'in_progress'
+                      ? 'active'
+                      : 'pending',
+              }))}
+            />
+          ) : useInteriorTasks ? (
+            <InteriorTaskSteps
+              title="Session Tasks"
+              current={Math.max(
+                0,
+                sessionTasks.findIndex((t) => t.status === 'in_progress'),
+              )}
+              className={todoChrome}
+              steps={sessionTasks.map((t) => ({ id: t.id, label: t.title }))}
+            />
+          ) : useDissolveTasks ? (
+            <DissolveTaskList
+              title="Session Tasks"
+              className={todoChrome}
+              items={sessionTasks.map((t) => ({
+                id: t.id,
+                text: t.title,
+                status:
+                  t.status === 'done'
+                    ? 'done'
+                    : t.status === 'in_progress'
+                      ? 'active'
+                      : 'pending',
+              }))}
+            />
+          ) : useKobraTasks ? (
+            <KobraTaskList
+              title="Session Tasks"
+              className={todoChrome}
+              items={sessionTasks.map((t) => ({
+                id: t.id,
+                text: t.title,
+                status:
+                  t.status === 'done'
+                    ? 'done'
+                    : t.status === 'in_progress'
+                      ? 'active'
+                      : 'pending',
+              }))}
+            />
+          ) : useSmoothUiTasks ? (
             <SmoothUiTaskList
               title="Session Tasks"
               className={todoChrome}
@@ -1779,6 +1910,28 @@ export function ChatStream({
           )
         ) : null}
 
+        {/* Active Session Subagents */}
+        {showSubagents && subagents.length > 0 ? (
+          <div data-slot="session-subagents-strip" className="flex flex-col gap-2">
+            {subagents.slice(0, 4).map((sa) => (
+              <Subagent
+                key={sa.id}
+                name={sa.role || 'Subagent'}
+                status={
+                  sa.status === 'running'
+                    ? 'running'
+                    : sa.status === 'failed' || sa.status === 'killed'
+                      ? 'failed'
+                      : 'done'
+                }
+                task={sa.goal}
+                summary={sa.summary || undefined}
+                className={resolveComponentChrome(chatSlot, 'chatcn_subagent')}
+              />
+            ))}
+          </div>
+        ) : null}
+
         {/* Live Active Turn */}
         {hasLiveTurn ? (
           <Message
@@ -1803,11 +1956,18 @@ export function ChatStream({
               />
             ) : null}
             <MessageContent className={cn(agentSurfaceClass, agentMessageChrome)}>
-              <ZenkoAssistantHeader
-                model={activeModel}
-                timestamp={turnStartedAt ? new Date(turnStartedAt).toISOString() : undefined}
-                chatSlot={chatSlot}
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                <ZenkoAssistantHeader
+                  model={activeModel}
+                  timestamp={turnStartedAt ? new Date(turnStartedAt).toISOString() : undefined}
+                  chatSlot={chatSlot}
+                  className="mb-0"
+                />
+                {showOrchestratorStrip && isRunning ? (
+                  <LiveOrchestratorPill status={liveOrchestrator} />
+                ) : null}
+              </div>
+              <div className="mt-1.5">
               <AgentResponseFlow
                 mode={chatcnMode}
                 timeline={effectiveLiveTimeline}
@@ -1822,17 +1982,49 @@ export function ChatStream({
                 onResolveApproval={onResolveApproval}
                 onRetryTool={onRetryTool}
               />
+              </div>
+
+              {showBrainstorms && trailingInFlightGroup && trailingInFlightGroup.brainstorms.length > 0 ? (
+                <div className="mt-3 flex flex-col gap-2">
+                  {trailingInFlightGroup.brainstorms.map((spec) => (
+                    <BrainstormSpecCard key={spec.id} spec={spec} />
+                  ))}
+                </div>
+              ) : null}
+
+              <TurnChangedFilesManifest tools={effectiveLiveTools} chatSlot={chatSlot} />
+
+              <ZenkoActivityBadgesBar
+                items={buildTurnActivityBadges(
+                  effectiveLiveTools,
+                  trailingInFlightGroup?.skillCruds ?? [],
+                  chatSlot,
+                )}
+                chatSlot={chatSlot}
+              />
 
               {pendingClarifications.length > 0 && onResolveClarification ? (
-                <div className="mt-3 flex flex-col gap-2">
-                  {pendingClarifications.map((cl) => (
-                    <AskUserCard
-                      key={cl.id}
-                      item={cl}
-                      questionStyle="chatcn_questionnaire"
-                      onResolve={onResolveClarification}
-                    />
-                  ))}
+                <div className={cn('mt-3 flex flex-col gap-2', resolveComponentChrome(chatSlot, 'chatcn_questionnaire'))}>
+                  {pendingClarifications.map((cl) => {
+                    const qVar = chatSlot.chatcn_questionnaire_variant || 'card'
+                    const mappedStyle =
+                      qVar === 'uistacks_clarifying_question' ||
+                      qVar === 'beui_pro_questionnaire' ||
+                      qVar === 'kobra_question_card' ||
+                      qVar === 'aui_question_flow'
+                        ? qVar
+                        : qVar === 'aui_option_list'
+                          ? 'aui_question_flow'
+                          : 'chatcn_questionnaire'
+                    return (
+                      <AskUserCard
+                        key={cl.id}
+                        item={cl}
+                        questionStyle={mappedStyle}
+                        onResolve={onResolveClarification}
+                      />
+                    )
+                  })}
                 </div>
               ) : null}
 
@@ -1852,28 +2044,25 @@ export function ChatStream({
                       {liveTurnError.detail}
                     </SafetyNotice>
                   ) : (
-                    <MessageError
+                    <TurnErrorRenderer
                       title={liveTurnError.title}
-                      details={liveTurnError.detail}
-                      onRetry={!liveTurnError.retrying ? onRetryTurn : undefined}
+                      detail={liveTurnError.detail}
+                      retrying={liveTurnError.retrying}
+                      onRetry={onRetryTurn}
+                      chatSlot={chatSlot}
                     />
                   )}
                 </div>
               ) : null}
 
               {stoppedRun && !isRunning ? (
-                <div className="mt-2 flex items-center gap-2">
-                  <MessageStatus onContinue={onContinueStopped} />
-                  {onDiscardStopped ? (
-                    <button
-                      type="button"
-                      onClick={onDiscardStopped}
-                      className="chatcn-text-12 text-chatcn-fg-subtle hover:text-chatcn-fg cursor-pointer"
-                    >
-                      Dismiss
-                    </button>
-                  ) : null}
-                </div>
+                <StoppedRunRenderer
+                  words={stoppedRun.words}
+                  reason={stoppedRun.reason}
+                  onContinue={onContinueStopped}
+                  onDiscard={onDiscardStopped}
+                  chatSlot={chatSlot}
+                />
               ) : null}
             </MessageContent>
           </Message>
@@ -1926,6 +2115,28 @@ export function ChatStream({
       )}
 
       {showScrollToBottom && !useBeuiScroller ? <ScrollToBottom className={scrollerChrome} /> : null}
+      {useAuiConversationMap && visibleBlocks.length > 2 ? (() => {
+        const mapNodes = visibleBlocks
+          .filter((b) => b.kind === 'user' || b.kind === 'assistant')
+          .slice(-10)
+          .map((b, idx) => ({
+            id: b.kind === 'user' ? b.event.id : b.group.key,
+            role: b.kind === 'user' ? ('user' as const) : ('assistant' as const),
+            label:
+              b.kind === 'user'
+                ? String(b.event.content_json?.text || `User #${idx + 1}`).slice(0, 42)
+                : (b.group.finalText || b.group.text || `Reply #${idx + 1}`).slice(0, 42),
+          }))
+        return (
+          <div className="pointer-events-auto absolute right-4 top-1/2 z-20 hidden -translate-y-1/2 xl:block">
+            <AuiConversationMap
+              activeId={mapNodes[mapNodes.length - 1]?.id}
+              className={scrollerChrome}
+              nodes={mapNodes}
+            />
+          </div>
+        )
+      })() : null}
       {showAgentNotifications ? <AgentNotifications position="bottom-right" /> : null}
     </Conversation>
   )

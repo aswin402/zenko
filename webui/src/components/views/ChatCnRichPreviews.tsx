@@ -127,6 +127,7 @@ import KokonutAIToolApproval from '@/components/kokonutui/ai-tool-approval'
 import KokonutAIToolCalls from '@/components/kokonutui/ai-tool-calls'
 import { KokonutPlan, KokonutTerminal, KokonutTodo } from '@/components/kokonutui/ai-extended'
 import { AiCssInlineCitations, AiCssStreamingText } from '@/components/aicss/AiCssKit'
+import { ZenkoActivityBadgesBar, type ZenkoActivityBadgeItem } from '@/components/chat/ZenkoActivityBadges'
 import {
   AuiAgentPlan,
   AuiApprovalCard,
@@ -532,6 +533,12 @@ Removed the eager \`logs\` join from \`getRuns()\` and capped the listing query 
         proseDensity={chatSlot.prose_density || 'comfortable'}
         caret={chatSlot.chatcn_streaming_caret !== false}
         className={mdChrome}
+        linkHoverStyle={chatSlot.link_hover_style}
+        checkboxStyle={chatSlot.chat_checkbox_style}
+        table={{
+          variant: chatSlot.chatcn_table_variant || 'default',
+          chromeClass: resolveComponentChrome(chatSlot, 'chatcn_table'),
+        }}
         codeBlock={{
           style: chatSlot.code_block_style,
           showLineNumbers: Boolean(chatSlot.chatcn_code_line_numbers),
@@ -745,12 +752,8 @@ export function renderChatCnRichStudioPreview(
       return (
         <ChatCnPreviewStage ui={ui}>
           <Table
-            className={cn(
-              tblVar === 'striped' && '[&_tbody_tr:nth-child(even)]:bg-[var(--surface)]/75',
-              tblVar === 'bordered' &&
-                '[&_th]:border [&_td]:border [&_th]:border-[var(--border)] [&_td]:border-[var(--border)]',
-              tblChrome,
-            )}
+            variant={tblVar === 'striped' || tblVar === 'bordered' ? tblVar : 'default'}
+            className={tblChrome}
           >
             <thead>
               <tr>
@@ -2625,55 +2628,68 @@ export function renderChatCnRichStudioPreview(
 
     // ── Notices, Memory & Telemetry ──────────────────────────────────────────
     chatcn_memory_chip: () => {
-      const memVar = chatSlot.chatcn_memory_chip_variant || 'chatcn'
-      const memChrome = resolveComponentChrome(chatSlot, 'chatcn_memory_chip')
+      const sampleItems: ZenkoActivityBadgeItem[] = [
+        ...(chatSlot.show_skill_badges !== false
+          ? [
+              {
+                id: 's1',
+                category: 'skill' as const,
+                prefix: 'skill',
+                label: 'rust-pro',
+                action: 'updated',
+                mutated: true,
+                change: 'updated' as const,
+              },
+            ]
+          : []),
+        ...(chatSlot.chatcn_show_memory_chips !== false
+          ? [
+              {
+                id: 'm1',
+                category: 'memory' as const,
+                prefix: 'memory',
+                label: '60/30/10 Obsidian Vermilion',
+                action: 'saved',
+                mutated: true,
+                change: 'added' as const,
+              },
+            ]
+          : []),
+        ...(chatSlot.show_graph_badges !== false
+          ? [
+              {
+                id: 'g1',
+                category: 'graph' as const,
+                prefix: 'graph',
+                label: 'zenko-core',
+                action: 'linked',
+                mutated: true,
+                change: 'updated' as const,
+              },
+            ]
+          : []),
+        ...(chatSlot.show_vault_badges !== false
+          ? [
+              {
+                id: 'v1',
+                category: 'vault' as const,
+                prefix: 'vault',
+                label: 'aicss-research',
+                action: 'used',
+                mutated: false,
+                change: 'existing' as const,
+              },
+            ]
+          : []),
+      ]
       return (
         <ChatCnPreviewStage ui={ui}>
-          {memVar === 'aui_memory_chips' ? (
-            <AuiMemoryChips
-              label="Recalled memory"
-              className={memChrome}
-              chips={[
-                { id: 'm1', text: '60/30/10 Obsidian Vermilion', change: 'added' },
-                { id: 'm2', text: 'Verify with just verify', change: 'existing' },
-              ]}
-            />
-          ) : memVar === 'pill_glow' || memVar === 'minimal_outline' || memVar === 'segmented_tag' ? (
-            <div className="flex flex-wrap items-center gap-2">
-              {[
-                { kind: 'MEMORY', text: '60/30/10 Obsidian Vermilion' },
-                { kind: 'SKILL', text: 'rust-pro · just verify' },
-              ].map((item) => (
-                <span
-                  key={item.text}
-                  className={cn(
-                    'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px]',
-                    memVar === 'pill_glow' &&
-                      'border-[var(--accent)]/45 bg-[color-mix(in_srgb,var(--accent)_12%,var(--surface))] text-[var(--fg)]',
-                    memVar === 'minimal_outline' &&
-                      'border-[var(--border)] bg-transparent text-[var(--muted)]',
-                    memVar === 'segmented_tag' &&
-                      'border-[var(--border)] bg-[var(--surface)] p-0 pr-2.5 overflow-hidden text-[var(--fg)]',
-                    memChrome,
-                  )}
-                >
-                  {memVar === 'segmented_tag' ? (
-                    <span className="bg-[color-mix(in_srgb,var(--accent)_16%,var(--card))] px-2 py-1 text-[9.5px] font-semibold text-[var(--accent)]">
-                      {item.kind}
-                    </span>
-                  ) : null}
-                  <span>{item.text}</span>
-                </span>
-              ))}
-            </div>
+          {sampleItems.length > 0 ? (
+            <ZenkoActivityBadgesBar items={sampleItems} chatSlot={chatSlot} className="mt-0" />
           ) : (
-            <MemoryChip
-              className={memChrome}
-              memories={[
-                { id: 'm1', text: 'Strictly follow 60/30/10 Obsidian Vermilion theme tokens' },
-                { id: 'm2', text: 'Always verify builds with just verify before shipping' },
-              ]}
-            />
+            <span className="font-mono text-[11.5px] text-[var(--muted)]">
+              All Skills, Memory &amp; Activity badges hidden.
+            </span>
           )}
         </ChatCnPreviewStage>
       )

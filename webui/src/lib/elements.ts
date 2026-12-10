@@ -751,12 +751,12 @@ interface UnwrappedToolCall {
 }
 
 function unwrapInternalCalls(tool: {
-  name: string
+  name?: string
   args_preview?: string
   raw_args?: unknown
   is_error?: boolean
 }): UnwrappedToolCall[] {
-  if (tool.is_error) return []
+  if (tool.is_error || typeof tool.name !== 'string' || !tool.name.trim()) return []
   const lower = tool.name.toLowerCase()
   const obj = isRecordObject(tool.raw_args) ? tool.raw_args : parseJsonObjectSafe(tool.args_preview)
 

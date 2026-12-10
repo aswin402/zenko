@@ -3494,6 +3494,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
 
     scrollbars_progress: () => {
       const ind = ui.surface.scroll_indicator || 'none'
+      const sbWidth = Math.max(2, Math.min(12, Math.round(Number(ui.surface.scrollbar_width_px ?? 4))))
       if (ind === 'beui_smooth_scroll' || ind === 'beui_scroll_reveal') {
         return <BeuiScrollEffectPreview ui={ui} kind={ind} />
       }
@@ -3502,10 +3503,13 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         resolveComponentChrome(chatSlot, 'scroll_container'),
       )
       return (
-        <div className="flex w-full max-w-[580px] flex-col gap-2.5">
+        <div
+          className="flex w-full max-w-[580px] flex-col gap-2.5"
+          style={{ ['--scrollbar-size' as string]: `${sbWidth}px` }}
+        >
           <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
             <span>
-              scrollbar: {ui.surface.scrollbar_style || 'accent_thin'} · indicator: {ind}
+              scrollbar: {ui.surface.scrollbar_style || 'accent_thin'} · {sbWidth}px · indicator: {ind}
             </span>
             <span>smooth: {ui.motion.smooth_scroll !== false ? 'on' : 'off'}</span>
           </div>

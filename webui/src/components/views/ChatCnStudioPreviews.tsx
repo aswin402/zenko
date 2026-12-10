@@ -24,7 +24,11 @@ import {
 } from '@/components/chat/ChatStream'
 import { formatTokenCount } from '@/lib/api'
 import { PromptComposer } from '@/components/chat/PromptComposer'
+import { ComposerRimLoader } from '@/components/chat/ComposerRimLoader'
 import { ModelPicker } from '@/components/chat/ModelPicker'
+import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
+import { ScrollEffectsOverlay } from '@/components/skiperui/scroll-effects'
+import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ZModeControl } from '@/components/chat/ZModeControl'
 import { AssistantMessageFooter } from '@/components/chat/ChatElements'
 import { ThinkingDepthInlineSection } from '@/components/chat/ThinkingControl'
@@ -1708,6 +1712,226 @@ export function renderChatCnStudioPreview(
         />
       </ChatCnPreviewStage>
     ),
+    chatcn_scrollbar: () => {
+      const sbStyle = chatSlot.chat_scrollbar_style || 'accent_thin'
+      const sbWidth = Math.max(2, Math.min(12, Math.round(Number(chatSlot.chat_scrollbar_width_px ?? 4))))
+      const sbInd = chatSlot.chat_scroll_indicator || 'none'
+      const sbChrome = resolveComponentChrome(chatSlot, 'chatcn_scrollbar')
+      return (
+        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[580px]">
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+              <span>
+                chat scrollbar: <strong className="text-[var(--fg)]">{sbStyle}</strong> ·{' '}
+                <strong style={{ color: 'var(--accent)' }}>{sbWidth}px</strong>
+              </span>
+              <span>effect: {sbInd}</span>
+            </div>
+            <div
+              data-slot="chatcn-scrollbar-preview"
+              data-chat-scrollbar={sbStyle}
+              className={cn(
+                'relative overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]/75',
+                sbChrome,
+              )}
+              style={{ ['--chat-scrollbar-size' as string]: `${sbWidth}px` }}
+            >
+              <CompactScrollArea
+                autoHeight
+                smooth={ui.motion.smooth_scroll !== false}
+                viewportClassName="zenko-chat-scroll max-h-36 p-4 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88"
+              >
+                <p className="mb-2.5">
+                  Independent <strong>Chat Page scrollbar</strong> ({sbWidth}px wide, {sbStyle} tone) — separated from workspace Foundations so your chat stream has full styling freedom.
+                </p>
+                <p className="mb-2.5 text-[var(--muted)]">
+                  Applies directly to the main conversation stream plus Vertical Streaming scrollable thinking and tool call panes.
+                </p>
+                <p className="mb-2.5 text-[var(--muted)]">
+                  Adjust the width slider between 2px ultra-thin and 12px tactile drag handles.
+                </p>
+                <p className="font-mono text-[11px]" style={{ color: 'var(--accent)' }}>
+                  scroll viewport ready · {sbWidth}px thumb
+                </p>
+              </CompactScrollArea>
+              {sbInd !== 'none' && sbInd !== 'beui_smooth_scroll' && sbInd !== 'beui_scroll_reveal' ? (
+                <ScrollEffectsOverlay
+                  metrics={{ overflow: true, progress: 0.45, atTop: false, atBottom: false }}
+                  scrolling={true}
+                  modeOverride={sbInd}
+                />
+              ) : null}
+            </div>
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_tooltips: () => {
+      const tipStyle = chatSlot.chat_tooltip_style || 'accent_edge'
+      const tipShape = chatSlot.chat_tooltip_shape || 'pill'
+      const tipMotion = chatSlot.chat_tooltip_motion || 'spring'
+      const hintsOn = chatSlot.chat_show_hover_hints !== false
+      const tipChrome = resolveComponentChrome(chatSlot, 'chatcn_tooltips')
+      const shapeCls =
+        tipShape === 'sharp' ? 'rounded-[4px]' : tipShape === 'rounded' ? 'rounded-lg' : 'rounded-full'
+      return (
+        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[540px]">
+          <div
+            data-slot="chatcn-tooltips-preview"
+            data-chat-tooltip-style={tipStyle}
+            data-chat-tooltip-shape={tipShape}
+            data-chat-tooltip-motion={tipMotion}
+            className="flex flex-col items-center gap-3 py-2"
+          >
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1.5 border px-3 py-1 font-mono text-[11px] shadow-md',
+                  shapeCls,
+                  tipStyle === 'solid_ink'
+                    ? 'border-transparent bg-[var(--fg)] text-[var(--bg)]'
+                    : tipStyle === 'minimal_mono'
+                      ? 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)]'
+                      : tipStyle === 'soft_card'
+                        ? 'border-[var(--border)] bg-[var(--card)] text-[var(--fg)]'
+                        : 'border-[var(--accent)]/45 bg-[var(--surface)] text-[var(--fg)]',
+                  !hintsOn && 'opacity-40 line-through',
+                  tipChrome,
+                )}
+              >
+                <span>186,811 tokens · 130k cached · $0.012</span>
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <ZenkoTooltip label="Copy markdown response" side="top" disabled={!hintsOn}>
+                <button
+                  type="button"
+                  className="cursor-pointer rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11.5px] text-[var(--muted)] hover:text-[var(--fg)]"
+                >
+                  Hover for hint
+                </button>
+              </ZenkoTooltip>
+              <span className="font-mono text-[10.5px] text-[var(--muted)]">
+                {hintsOn ? `${tipStyle} · ${tipShape} · ${tipMotion}` : 'hints disabled'}
+              </span>
+            </div>
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
+    composer_rim_loader: () => {
+      const style = chatSlot.composer_loader_style || 'none'
+      const tone = chatSlot.composer_loader_color_tone || 'theme_accent'
+      const speed = chatSlot.composer_loader_speed || 'normal'
+      const strength = Math.round(Number(chatSlot.composer_loader_strength ?? 0.75) * 100)
+      return (
+        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
+              <span>
+                style: <strong className="text-[var(--fg)]">{style}</strong> · tone:{' '}
+                <strong style={{ color: 'var(--accent)' }}>{tone}</strong>
+              </span>
+              <span>
+                speed: {speed} · glow: {strength}%
+              </span>
+            </div>
+            <ComposerRimLoader
+              chatSlot={chatSlot}
+              active={true}
+              themeMode={ui.mode === 'light' ? 'light' : 'dark'}
+              radius={18}
+            >
+              <div
+                className={cn(
+                  'flex flex-col gap-2 rounded-[18px] border border-[var(--border)] bg-[var(--surface)] px-4 py-3',
+                  style === 'boardui_composer_loader' && 'bg-transparent',
+                )}
+              >
+                <div className="flex items-center justify-between text-[13px] text-[var(--muted)]">
+                  <span>Ask Zenko anything while the active rim runs…</span>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--primary-fg)]">
+                    Working
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 font-mono text-[10.5px] text-[var(--muted)]/80">
+                  <span>Claude Sonnet 4.6</span>
+                  <span>·</span>
+                  <span>Balanced</span>
+                  <span>·</span>
+                  <span>42% context</span>
+                </div>
+              </div>
+            </ComposerRimLoader>
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_link_hover: () => {
+      const linkStyle = chatSlot.link_hover_style || 'zenko_underline'
+      const linkChrome = resolveComponentChrome(chatSlot, 'chatcn_link_hover', {
+        padIfStyled: 'px-3 py-2',
+      })
+      return (
+        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[580px]">
+          <div
+            data-slot="chatcn-link-hover-preview"
+            data-link-hover={linkStyle}
+            className={cn('flex flex-col gap-2 text-[14px] leading-relaxed text-[var(--fg)]', linkChrome)}
+          >
+            <p>
+              Inspect the{' '}
+              <a
+                href="#architecture"
+                onClick={(e) => e.preventDefault()}
+                data-link-hover={linkStyle}
+                className={cn(
+                  'underline decoration-1 underline-offset-[0.22em] transition-colors hover:text-[var(--accent)]',
+                  linkStyle !== 'plain' && `zenko-link-${linkStyle}`,
+                )}
+              >
+                Zenko Architecture Guide
+              </a>{' '}
+              or read{' '}
+              <a
+                href="#rfc7519"
+                onClick={(e) => e.preventDefault()}
+                data-link-hover={linkStyle}
+                className={cn(
+                  'underline decoration-1 underline-offset-[0.22em] transition-colors hover:text-[var(--accent)]',
+                  linkStyle !== 'plain' && `zenko-link-${linkStyle}`,
+                )}
+              >
+                RFC 7519 JWT Spec
+              </a>{' '}
+              inside Chat Page markdown replies.
+            </p>
+            <span className="font-mono text-[10.5px] text-[var(--muted)]">
+              chat link hover: {linkStyle}
+            </span>
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_checkbox: () => {
+      const cbStyle = chatSlot.chat_checkbox_style || 'beui_checkbox'
+      const cbChrome = resolveComponentChrome(chatSlot, 'chatcn_checkbox', {
+        padIfStyled: 'p-3',
+      })
+      return (
+        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[520px]">
+          <div
+            data-slot="chatcn-checkbox-preview"
+            data-checkbox-style={cbStyle}
+            className={cn('flex flex-col gap-1', cbChrome)}
+          >
+            <Markdown checkboxStyle={cbStyle}>
+              {`- [x] Stream thinking & latest tool calls vertically\n- [x] Render Markdown tables using selected table kit\n- [ ] Verify independent chat primitives`}
+            </Markdown>
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
 
     // ── Composer & Controls ──────────────────────────────────────────────────
     chatcn_prompt_input: () => <ChatCnPromptInputPreview ctx={ctx} />,
@@ -2231,6 +2455,11 @@ export function renderChatCnStudioPreview(
     'chatcn_empty_state',
     'chatcn_suggestions',
     'uistacks_chat_search',
+    'chatcn_scrollbar',
+    'chatcn_tooltips',
+    'composer_rim_loader',
+    'chatcn_link_hover',
+    'chatcn_checkbox',
     'uistacks_connectors_strip',
     'uistacks_prompt_attachments',
     'uistacks_mention_prompt',

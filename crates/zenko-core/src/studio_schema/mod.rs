@@ -367,6 +367,22 @@ pub(crate) const OPT_COMPOSER_LOADER_STYLE: &[StudioOption] = &[
     StudioOption { value: "none", label: "Off / Clean (Default)", hint: "Keep the composer rim static while the agent works" },
     StudioOption { value: "boardui_composer_loader", label: "BoardUI Composer Loader", hint: "Iridescent SVG light band & inward bloom orbiting the composer rim while working" },
     StudioOption { value: "libraries_border_beam", label: "Libraries.dev Border Beam", hint: "Luminous BorderBeam light runner traveling along the prompt input border" },
+    StudioOption { value: "conic_sweep", label: "Conic Prism Sweep", hint: "Smooth continuous 360° conic-gradient rim border gliding around the composer" },
+    StudioOption { value: "dual_comet", label: "Dual Orbital Comets", hint: "Two opposing luminous comets chasing symmetrically around the prompt perimeter" },
+    StudioOption { value: "pulse_halo", label: "Breathing Rim Halo", hint: "Soft ambient edge corona breathing calmly while Zenko thinks and runs tools" },
+    StudioOption { value: "dashed_marching", label: "Precision Marching Dashes", hint: "Crisp architectural SVG marching dashes tracing the composer edge" },
+    StudioOption { value: "shimmer_top_bar", label: "Top Rim Laser Bar", hint: "Sleek kinetic scanning light bar sweeping along the top composer rim" },
+];
+
+pub(crate) const OPT_COMPOSER_LOADER_COLOR_TONE: &[StudioOption] = &[
+    StudioOption { value: "theme_accent", label: "Theme Accent (Default)", hint: "Strictly inherits your active 60/30/10 global theme accent color" },
+    StudioOption { value: "iridescent", label: "Iridescent Prism", hint: "BoardUI signature teal -> sky -> magenta -> mint refraction spectrum" },
+    StudioOption { value: "vermilion_ember", label: "Vermilion Ember", hint: "Obsidian Vermilion warm amber-to-crimson luminous trail" },
+    StudioOption { value: "ocean", label: "Ocean Cyan", hint: "Cool cyan, cobalt, and deep indigo refractive spectrum" },
+    StudioOption { value: "sunset", label: "Sunset Coral", hint: "Golden amber, coral orange, and rose perimeter glow" },
+    StudioOption { value: "emerald", label: "Emerald Pulse", hint: "Crisp emerald, mint, and teal status energy" },
+    StudioOption { value: "mono", label: "Neutral Silver", hint: "Minimal monochrome foreground shimmer for distraction-free focus" },
+    StudioOption { value: "custom", label: "Custom Colors", hint: "Pick your own primary and secondary hex colors for the active rim loader" },
 ];
 
 pub(crate) const OPT_SEND_BUTTON_EFFECT: &[StudioOption] = &[
@@ -737,11 +753,12 @@ pub(crate) const OPT_CHATCN_RATE_LIMIT_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CHATCN_MEMORY_CHIP_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "chatcn", label: "ChatCN Memory Chip", hint: "ChatCN self-improvement & memory recall pill with View disclosure (Default)" },
+    StudioOption { value: "chatcn", label: "ChatCN Memory Chip", hint: "ChatCN self-improvement, skill & memory recall pills with expandable view (Default)" },
     StudioOption { value: "aui_memory_chips", label: "Assistant-UI Memory Chips", hint: "Assistant-UI elements/memory-chips expandable vault & learned-fact chips" },
-    StudioOption { value: "pill_glow", label: "Soft Accent Pill", hint: "Subtle accent-tinted recall badge with memory source icon" },
+    StudioOption { value: "beui_animated_badge", label: "BeUI Animated Badges", hint: "BeUI animated kinetic status badges for loaded skills, memory updates & graph nodes" },
+    StudioOption { value: "pill_glow", label: "Soft Accent Pill", hint: "Subtle accent-tinted recall badge with category icon & mutation status" },
     StudioOption { value: "minimal_outline", label: "Hairline Outline", hint: "Quiet monochrome hairline recall chip matching model badges" },
-    StudioOption { value: "segmented_tag", label: "Split Kind Tag", hint: "Two-part `MEMORY | key` structured recall tag" },
+    StudioOption { value: "segmented_tag", label: "Split Kind Tag", hint: "Two-part `SKILL | memory` structured recall tag with update indicator" },
 ];
 
 pub(crate) const OPT_CHATCN_ERROR_STATE_VARIANT: &[StudioOption] = &[

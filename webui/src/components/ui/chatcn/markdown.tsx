@@ -10,6 +10,20 @@ import { CopyCommand } from "@/components/aimran/copy-command"
 import { ShadcnCodeBlock } from "@/components/ui/shadcn-variants"
 import { InlineCode } from "@/components/ui/chatcn/inline-code"
 import { Table } from "@/components/ui/chatcn/table"
+import { DataTable as AuiDataTable } from "@/components/assistant-ui/elements/data-table"
+import { HalaskaCopyInput, HalaskaTable } from "@/components/halaska/halaska-kit"
+import { UiStacksStreamingTable } from "@/components/uistacks"
+import {
+  Table as EaseTable,
+  TableBody as EaseTableBody,
+  TableCell as EaseTableCell,
+  TableHead as EaseTableHead,
+  TableHeader as EaseTableHeader,
+  TableRow as EaseTableRow,
+} from "@/components/easeui/table"
+import { KobraCodeBlock } from "@/components/kobra"
+import { CodeBlock as EaseCodeBlock } from "@/components/easeui/code-block"
+import { extractMarkdownTableData } from "@/lib/elements"
 import { MathFormula } from "@/components/ui/chatcn/math"
 import { Mermaid } from "@/components/ui/chatcn/mermaid"
 import { JsonViewer } from "@/components/ui/chatcn/json-viewer"
@@ -28,17 +42,26 @@ interface MarkdownRichOptions {
   enableAnsi?: boolean
 }
 
+interface MarkdownTableOptions {
+  variant?: string
+  chromeClass?: string
+}
+
 interface MarkdownSettings {
   codeBlock: Pick<CodeBlockOptions, "showLineNumbers" | "collapseAfter" | "defaultWrap"> & {
     style?: string
     chromeClass?: string
   }
+  table: MarkdownTableOptions
   richBlocks: MarkdownRichOptions
+  linkHoverStyle?: string
+  checkboxStyle?: string
   streaming: boolean
 }
 
 const SettingsContext = React.createContext<MarkdownSettings>({
   codeBlock: {},
+  table: {},
   richBlocks: {},
   streaming: false,
 })
@@ -171,6 +194,46 @@ function MarkdownCode({
     )
   }
 
+  if (settings.codeBlock.style === "kobra_code_block" || settings.codeBlock.style === "kobra_code") {
+    return (
+      <KobraCodeBlock
+        code={code}
+        language={language || "text"}
+        className={cn("my-5", settings.codeBlock.chromeClass)}
+      />
+    )
+  }
+
+  if (settings.codeBlock.style === "easeui_code_block" || settings.codeBlock.style === "easeui_code") {
+    return (
+      <EaseCodeBlock
+        code={code}
+        label={language || "code"}
+        className={cn("my-5", settings.codeBlock.chromeClass)}
+      />
+    )
+  }
+
+  if (settings.codeBlock.style === "halaska_copy_input" && !code.includes("\n")) {
+    return (
+      <div className="my-4">
+        <HalaskaCopyInput
+          value={code}
+          className={settings.codeBlock.chromeClass}
+        />
+      </div>
+    )
+  }
+
+  if (settings.codeBlock.style === "chatcn_snippet" && !code.includes("\n")) {
+    return (
+      <Snippet
+        code={code}
+        className={cn("my-4", settings.codeBlock.chromeClass)}
+      />
+    )
+  }
+
   return (
     <CodeBlock
       code={code}
@@ -189,11 +252,13 @@ function MarkdownLink({
   children,
   className,
 }: React.ComponentProps<"a"> & { node?: unknown }) {
+  const settings = React.useContext(SettingsContext)
   const cleanHref = safeHref(href)
   const linkClass = cn(
     "text-chatcn-fg decoration-chatcn-border-strong underline decoration-1 underline-offset-[0.22em]",
     "ease-chatcn-standard hover:decoration-chatcn-accent transition-[text-decoration-color] duration-150",
     "chatcn-focus rounded-[2px] [overflow-wrap:anywhere]",
+    settings.linkHoverStyle && settings.linkHoverStyle !== "plain" && `zenko-link-${settings.linkHoverStyle}`,
     className,
   )
   if (!cleanHref) {
@@ -203,6 +268,7 @@ function MarkdownLink({
   return (
     <a
       data-slot="markdown-link"
+      data-link-hover={settings.linkHoverStyle || "zenko_underline"}
       href={cleanHref}
       className={linkClass}
       {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
@@ -218,10 +284,19 @@ function MarkdownInput({
   type,
   checked,
 }: React.ComponentProps<"input"> & { node?: unknown }) {
+  const settings = React.useContext(SettingsContext)
   if (type !== "checkbox") return <input type={type} className={className} readOnly />
+  const cbStyle = settings.checkboxStyle || "beui_checkbox"
+  const shapeCls =
+    cbStyle === "soft_circle"
+      ? "rounded-full"
+      : cbStyle === "crisp_square"
+        ? "rounded-[2px]"
+        : "rounded-[4px]"
   return (
     <span
       data-slot="markdown-task"
+      data-checkbox-style={cbStyle}
       className="relative me-2 inline-grid size-3.5 place-items-center align-[-0.125em]"
     >
       <input
@@ -231,7 +306,8 @@ function MarkdownInput({
         disabled
         readOnly
         className={cn(
-          "peer absolute inset-0 m-0 appearance-none rounded-[4px]",
+          "peer absolute inset-0 m-0 appearance-none transition-transform duration-150",
+          shapeCls,
           "shadow-[inset_0_0_0_1px_var(--chatcn-border-strong)]",
           "checked:bg-chatcn-accent checked:shadow-none forced-colors:appearance-auto",
           className,
@@ -243,6 +319,95 @@ function MarkdownInput({
         className="text-chatcn-accent-fg pointer-events-none relative size-3 opacity-0 peer-checked:opacity-100 forced-colors:hidden"
       />
     </span>
+  )
+}
+
+function MarkdownTable({ children }: { children?: React.ReactNode }) {
+  const settings = React.useContext(SettingsContext)
+  const variant = settings.table.variant || "default"
+  const chrome = settings.table.chromeClass
+
+  if (
+    variant === "aui_data_table" ||
+    variant === "halaska_table" ||
+    variant === "uistacks_streaming_table" ||
+    variant === "easeui_table"
+  ) {
+    const extracted = extractMarkdownTableData(children)
+    if (extracted && extracted.columns.length > 0) {
+      if (variant === "aui_data_table") {
+        return (
+          <div className="my-5" data-chatcn-table-variant="aui_data_table">
+            <AuiDataTable
+              columns={extracted.columns}
+              rows={extracted.rows}
+              className={chrome}
+            />
+          </div>
+        )
+      }
+      if (variant === "halaska_table") {
+        const colLabels = extracted.columns.map((c) => c.label)
+        const matrixRows = extracted.rows.map((r) =>
+          extracted.columns.map((c) => String(r[c.key] ?? "")),
+        )
+        return (
+          <div className="my-5" data-chatcn-table-variant="halaska_table">
+            <HalaskaTable columns={colLabels} rows={matrixRows} className={chrome} />
+          </div>
+        )
+      }
+      if (variant === "uistacks_streaming_table") {
+        const colLabels = extracted.columns.map((c) => c.label)
+        const matrixRows = extracted.rows.map((r) =>
+          extracted.columns.map((c) => String(r[c.key] ?? "")),
+        )
+        return (
+          <div className="my-5" data-chatcn-table-variant="uistacks_streaming_table">
+            <UiStacksStreamingTable
+              columns={colLabels}
+              rows={matrixRows}
+              className={chrome}
+            />
+          </div>
+        )
+      }
+      if (variant === "easeui_table") {
+        return (
+          <div className="my-5" data-chatcn-table-variant="easeui_table">
+            <EaseTable className={chrome}>
+              <EaseTableHeader>
+                <EaseTableRow>
+                  {extracted.columns.map((c) => (
+                    <EaseTableHead key={c.key}>{c.label}</EaseTableHead>
+                  ))}
+                </EaseTableRow>
+              </EaseTableHeader>
+              <EaseTableBody>
+                {extracted.rows.map((r, rIdx) => (
+                  <EaseTableRow key={rIdx}>
+                    {extracted.columns.map((c) => (
+                      <EaseTableCell key={c.key}>{String(r[c.key] ?? "")}</EaseTableCell>
+                    ))}
+                  </EaseTableRow>
+                ))}
+              </EaseTableBody>
+            </EaseTable>
+          </div>
+        )
+      }
+    }
+  }
+
+  const chatcnVariant: "default" | "striped" | "bordered" =
+    variant === "striped" || variant === "bordered" ? variant : "default"
+
+  return (
+    <div className="my-5" data-chatcn-table-variant={chatcnVariant}>
+      <Table variant={chatcnVariant} className={chrome}>
+        {children}
+      </Table>
+    </div>
   )
 }
 
@@ -286,7 +451,7 @@ const baseComponents: Components = {
   pre: ({ children }) => <>{children}</>,
   code: MarkdownCode,
   input: MarkdownInput,
-  table: ({ children }) => <Table className="my-5">{children}</Table>,
+  table: MarkdownTable,
 }
 
 const caretRoot = "[data-slot=markdown][data-caret] > [data-slot=markdown-content]"
@@ -323,12 +488,15 @@ interface MarkdownProps extends Omit<React.ComponentProps<"div">, "children"> {
     style?: string
     chromeClass?: string
   }
+  table?: MarkdownTableOptions
   richBlocks?: MarkdownRichOptions
   density?: "default" | "comfortable"
   markdownStyle?: string
   headingStyle?: string
   emphasisStyle?: string
   proseDensity?: string
+  linkHoverStyle?: string
+  checkboxStyle?: string
   components?: Components
 }
 
@@ -339,12 +507,15 @@ function Markdown({
   caret = true,
   announce = true,
   codeBlock,
+  table,
   richBlocks,
   density = "default",
   markdownStyle = "default",
   headingStyle,
   emphasisStyle,
   proseDensity,
+  linkHoverStyle,
+  checkboxStyle,
   components: overrides,
   className,
   ...props
@@ -368,8 +539,15 @@ function Markdown({
   }, [shown.text, live])
 
   const settings = React.useMemo<MarkdownSettings>(
-    () => ({ codeBlock: codeBlock ?? {}, richBlocks: richBlocks ?? {}, streaming: live }),
-    [codeBlock, richBlocks, live],
+    () => ({
+      codeBlock: codeBlock ?? {},
+      table: table ?? {},
+      richBlocks: richBlocks ?? {},
+      linkHoverStyle,
+      checkboxStyle,
+      streaming: live,
+    }),
+    [codeBlock, table, richBlocks, linkHoverStyle, checkboxStyle, live],
   )
   const merged = React.useMemo(
     () => (overrides ? { ...baseComponents, ...overrides } : baseComponents),

@@ -272,6 +272,25 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     uistacks_mention_prompt_style: 'pills',
     chatcn_memory_chip_variant: 'chatcn',
     chatcn_error_state_variant: 'aui_error_state',
+    composer_loader_color_tone: 'theme_accent',
+    composer_loader_speed: 'normal',
+    composer_loader_strength: 0.75,
+    show_skill_badges: true,
+    show_graph_badges: true,
+    show_vault_badges: true,
+    chatcn_show_changed_files: true,
+    chatcn_show_brainstorm_cards: true,
+    chatcn_show_orchestrator_strip: true,
+    link_hover_style: 'zenko_underline',
+    chat_checkbox_style: 'beui_checkbox',
+    chat_scrollbar_style: 'accent_thin',
+    chat_scrollbar_width_px: 4,
+    chat_scroll_indicator: 'none',
+    chat_tooltip_style: 'accent_edge',
+    chat_tooltip_shape: 'pill',
+    chat_tooltip_motion: 'spring',
+    chat_show_hover_hints: true,
+    chat_popover_style: 'gooey',
   },
   dashboard: {
     layout: 'bento_grid',
@@ -335,6 +354,7 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
       card_border_style: 'inherit',
       card_bg_style: 'inherit',
       scrollbar_style: 'accent_thin',
+      scrollbar_width_px: 4,
       scroll_indicator: 'none',
       input_caret_style: 'skiper106_smooth',
       tabs_variant: 'pill',
@@ -485,6 +505,23 @@ export function applyUiCustomization(cfg: UiCustomization) {
   root.dataset.borderContrast = cfg.surface.border_contrast || 'normal'
   root.dataset.bgPattern = cfg.surface.bg_pattern
   root.dataset.scrollbar = cfg.surface.scrollbar_style || 'accent_thin'
+  const sbWidth = Math.max(2, Math.min(12, Math.round(Number(cfg.surface.scrollbar_width_px ?? 4))))
+  set('--scrollbar-size', `${sbWidth}px`)
+  const chatSbWidth = Math.max(
+    2,
+    Math.min(12, Math.round(Number(cfg.components?.chat_page?.chat_scrollbar_width_px ?? sbWidth))),
+  )
+  set('--chat-scrollbar-size', `${chatSbWidth}px`)
+  root.dataset.chatScrollbar =
+    cfg.components?.chat_page?.chat_scrollbar_style || cfg.surface.scrollbar_style || 'accent_thin'
+  root.dataset.chatLinkHover =
+    cfg.components?.chat_page?.link_hover_style || cfg.surface.link_hover_style || 'zenko_underline'
+  root.dataset.chatTooltipStyle =
+    cfg.components?.chat_page?.chat_tooltip_style || cfg.surface.tooltip_style || 'accent_edge'
+  root.dataset.chatTooltipShape =
+    cfg.components?.chat_page?.chat_tooltip_shape || cfg.surface.tooltip_shape || 'pill'
+  root.dataset.chatTooltipMotion =
+    cfg.components?.chat_page?.chat_tooltip_motion || cfg.surface.tooltip_motion || 'spring'
   root.dataset.scrollIndicator = cfg.surface.scroll_indicator || 'none'
   root.dataset.inputCaret = cfg.surface.input_caret_style || 'skiper106_smooth'
   root.dataset.tabsVariant = cfg.surface.tabs_variant || 'pill'

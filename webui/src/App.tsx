@@ -1719,7 +1719,11 @@ export default function App() {
               onSelectConnector={() => setActiveView('setup')}
               composerStyle={ui.components.composer}
               chatSlot={ui.components.chat_page}
-              popoverStyle={ui.surface.popover_style === 'crisp' ? 'crisp' : 'gooey'}
+              popoverStyle={
+                (ui.components.chat_page.chat_popover_style || ui.surface.popover_style) === 'crisp'
+                  ? 'crisp'
+                  : 'gooey'
+              }
             />
           )
 
@@ -1776,6 +1780,9 @@ export default function App() {
               siblings={siblings}
               checkpoints={sessionCheckpoints}
               sessionTasks={sessionTasks}
+              subagents={subagents.filter(
+                (a) => activeSessionId && a.parent_session_id === activeSessionId,
+              )}
               skillVersion={skillVersion}
               onSkillNotify={(message, tone) => toast(message, tone)}
               pendingApprovals={pendingApprovals}

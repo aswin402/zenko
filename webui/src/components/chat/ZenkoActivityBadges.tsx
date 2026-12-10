@@ -1,0 +1,672 @@
+'use client'
+
+import { memo, useMemo, useState } from 'react'
+import {
+  BookOpen,
+  Bot,
+  Brain,
+  ChevronDown,
+  ChevronRight,
+  Database,
+  FileText,
+  Layers,
+  Network,
+  RotateCcw,
+  Sparkles,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react'
+import { extractMemoryAndSkillChips, extractJsonField, parseUnifiedDiff } from '@/lib/elements'
+import { resolveComponentChrome } from '@/lib/chrome'
+import type {
+  BrainstormSpec,
+  ComponentSlots,
+  OrchestratorStatus,
+  SkillCrudOperation,
+} from '@/lib/types'
+import { cn } from '@/lib/utils'
+import { MemoryChip } from '@/components/ui/chatcn/memory-chip'
+import { MemoryChips as AuiMemoryChips } from '@/components/assistant-ui/elements/memory-chips'
+import { AnimatedBadge } from '@/components/beui-kit/components/motion/animated-badge'
+import { ChangedFiles } from '@/components/ui/chatcn/changed-files'
+import { FileTree as AuiFileTree } from '@/components/assistant-ui/elements/file-tree'
+import { AiElementsFileTree } from '@/components/ai-elements'
+import { ErrorState as AuiErrorState } from '@/components/assistant-ui/elements/error-state'
+import { StoppedRun as AuiStoppedRun } from '@/components/assistant-ui/elements/stopped-run'
+import {
+  Alert as EaseAlert,
+  AlertDescription as EaseAlertDescription,
+  AlertTitle as EaseAlertTitle,
+} from '@/components/easeui/alert'
+import {
+  Alert as BeuiMotionAlert,
+  AlertContent as BeuiMotionAlertContent,
+  AlertDescription as BeuiMotionAlertDescription,
+  AlertIcon as BeuiMotionAlertIcon,
+  AlertTitle as BeuiMotionAlertTitle,
+} from '@/components/beui-kit/components/motion/alert'
+import { MessageError } from '@/components/ui/chatcn/message-error'
+import { MessageStatus } from '@/components/ui/chatcn/message'
+
+export type ActivityBadgeCategory = 'skill' | 'memory' | 'graph' | 'vault' | 'subagent'
+
+export interface ZenkoActivityBadgeItem {
+  id: string
+  category: ActivityBadgeCategory
+  prefix: string
+  label: string
+  action?: string
+  mutated: boolean
+  change: 'existing' | 'added' | 'updated' | 'deleted'
+}
+
+const CATEGORY_ICON_MAP: Readonly<Record<ActivityBadgeCategory, LucideIcon>> = {
+  skill: Sparkles,
+  memory: Brain,
+  graph: Network,
+  vault: BookOpen,
+  subagent: Bot,
+}
+
+const KIND_TO_CATEGORY: Readonly<Record<string, ActivityBadgeCategory>> = {
+  skill: 'skill',
+  memory: 'memory',
+  graph: 'graph',
+  brain: 'graph',
+  okf: 'graph',
+  research_vault: 'vault',
+  workflow: 'vault',
+  loop: 'vault',
+  host: 'vault',
+  sessions: 'memory',
+}
+
+export function buildTurnActivityBadges(
+  tools: readonly {
+    name: string
+    args_preview?: string
+    raw_args?: unknown
+    content?: string
+    is_error?: boolean
+  }[],
+  skillCruds: readonly SkillCrudOperation[] = [],
+  chatSlot?: ComponentSlots['chat_page'],
+): ZenkoActivityBadgeItem[] {
+  const showMemory = chatSlot?.chatcn_show_memory_chips !== false
+  const showSkills = chatSlot?.show_skill_badges !== false
+  const showGraph = chatSlot?.show_graph_badges !== false
+  const showVault = chatSlot?.show_vault_badges !== false
+  const showSubagents = chatSlot?.chatcn_show_subagents !== false
+
+  const extracted = extractMemoryAndSkillChips(tools)
+  const items: ZenkoActivityBadgeItem[] = []
+  const seen = new Set<string>()
+
+  const pushUnique = (item: ZenkoActivityBadgeItem) => {
+    const allowed =
+      (item.category === 'memory' && showMemory) ||
+      (item.category === 'skill' && showSkills) ||
+      (item.category === 'graph' && showGraph) ||
+      (item.category === 'vault' && showVault) ||
+      (item.category === 'subagent' && showSubagents)
+    if (!allowed) return
+    const key = `${item.category}:${item.label.toLowerCase()}`
+    if (seen.has(key)) return
+    seen.add(key)
+    items.push(item)
+  }
+
+  for (const crud of skillCruds) {
+    const label = (crud.slug || crud.name || 'skill').trim()
+    const act = (crud.action || 'updated').trim()
+    pushUnique({
+      id: `skill-crud-${crud.slug}-${act}-${items.length}`,
+      category: 'skill',
+      prefix: 'skill',
+      label,
+      action: act,
+      mutated: true,
+      change: act === 'delete' ? 'deleted' : act === 'create' ? 'added' : 'updated',
+    })
+  }
+
+  for (const b of extracted.badges) {
+    const category = KIND_TO_CATEGORY[b.kind] || 'vault'
+    pushUnique({
+      id: b.id,
+      category,
+      prefix: b.prefix,
+      label: b.label,
+      action: b.change !== 'existing' ? b.actionLabel || 'updated' : b.actionLabel,
+      mutated: b.change !== 'existing',
+      change: b.change ?? 'existing',
+    })
+  }
+
+  for (const t of tools) {
+    const lower = (t.name || '').toLowerCase()
+    if (lower === 'subagent' || lower === 'spawn_subagent' || lower === 'invoke_subagent') {
+      const role = extractJsonField(t.args_preview, ['role', 'name', 'agent']) || 'subagent'
+      pushUnique({
+        id: `subagent-${role}-${items.length}`,
+        category: 'subagent',
+        prefix: 'agent',
+        label: role,
+        action: t.is_error ? 'failed' : 'ran',
+        mutated: true,
+        change: 'updated',
+      })
+    }
+  }
+
+  return items.slice(0, 10)
+}
+
+/**
+ * Renders live turn activity badges for Skills, Memory updates, Knowledge Graph,
+ * Research Vault, Workflows, and Subagents — honoring all 6 badge styles + chrome.
+ */
+export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
+  items,
+  chatSlot,
+  className,
+}: {
+  items: readonly ZenkoActivityBadgeItem[]
+  chatSlot?: ComponentSlots['chat_page']
+  className?: string
+}) {
+  if (items.length === 0) return null
+  const variant = chatSlot?.chatcn_memory_chip_variant || 'chatcn'
+  const chrome = resolveComponentChrome(chatSlot, 'chatcn_memory_chip')
+
+  if (variant === 'aui_memory_chips') {
+    return (
+      <div data-slot="zenko-activity-badges" data-variant="aui_memory_chips" className={cn('mt-3', className)}>
+        <AuiMemoryChips
+          label="Turn activity"
+          className={chrome}
+          chips={items.map((it) => ({
+            id: it.id,
+            text: it.mutated && it.action ? `${it.prefix}: ${it.label} · ${it.action}` : `${it.prefix}: ${it.label}`,
+            change: it.change === 'deleted' ? 'updated' : it.change,
+          }))}
+        />
+      </div>
+    )
+  }
+
+  if (variant === 'beui_animated_badge') {
+    return (
+      <div
+        data-slot="zenko-activity-badges"
+        data-variant="beui_animated_badge"
+        className={cn('mt-3 flex flex-wrap items-center gap-1.5', className)}
+      >
+        {items.map((it) => {
+          const Icon = CATEGORY_ICON_MAP[it.category] || Database
+          return (
+            <AnimatedBadge
+              key={it.id}
+              status={it.mutated ? 'info' : 'neutral'}
+              size="sm"
+              icon={<Icon className="size-3 text-[var(--accent)]" />}
+              className={chrome}
+            >
+              <span>
+                {it.prefix}: {it.label}
+                {it.mutated && it.action ? ` · ${it.action}` : ''}
+              </span>
+            </AnimatedBadge>
+          )
+        })}
+      </div>
+    )
+  }
+
+  if (variant === 'pill_glow' || variant === 'minimal_outline' || variant === 'segmented_tag') {
+    return (
+      <div
+        data-slot="zenko-activity-badges"
+        data-variant={variant}
+        className={cn('mt-3 flex flex-wrap items-center gap-1.5', className)}
+      >
+        {items.map((it) => {
+          const Icon = CATEGORY_ICON_MAP[it.category] || Database
+          if (variant === 'segmented_tag') {
+            return (
+              <span
+                key={it.id}
+                className={cn(
+                  'inline-flex items-center overflow-hidden rounded-md border border-[var(--border)] bg-[var(--surface)] font-mono text-[11px]',
+                  chrome,
+                )}
+              >
+                <span className="inline-flex items-center gap-1 bg-[color-mix(in_srgb,var(--accent)_14%,var(--card))] px-2 py-0.5 text-[10px] font-semibold tracking-wider text-[var(--accent)] uppercase">
+                  <Icon className="size-2.5" />
+                  {it.prefix}
+                </span>
+                <span className="px-2 py-0.5 text-[var(--fg)]/90">
+                  {it.label}
+                  {it.mutated && it.action ? (
+                    <span className="ml-1 text-[var(--muted)]">· {it.action}</span>
+                  ) : null}
+                </span>
+              </span>
+            )
+          }
+          if (variant === 'minimal_outline') {
+            return (
+              <span
+                key={it.id}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-transparent px-2.5 py-0.5 font-mono text-[11px] text-[var(--muted)]',
+                  chrome,
+                )}
+              >
+                <Icon className="size-3 text-[var(--accent)]/85" />
+                <span className="text-[var(--fg)]/85">{it.label}</span>
+                {it.mutated && it.action ? (
+                  <span className="text-[10px] text-[var(--accent)]">{it.action}</span>
+                ) : null}
+              </span>
+            )
+          }
+          return (
+            <span
+              key={it.id}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)]/30 bg-[color-mix(in_srgb,var(--accent)_10%,var(--surface))] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--fg)]',
+                chrome,
+              )}
+            >
+              <Icon className="size-3 shrink-0 text-[var(--accent)]" />
+              <span>{it.prefix}:</span>
+              <span className="truncate max-w-[160px]">{it.label}</span>
+              {it.mutated && it.action ? (
+                <span className="rounded-full bg-[color-mix(in_srgb,var(--accent)_16%,transparent)] px-1.5 py-px font-mono text-[10px] text-[var(--accent)]">
+                  {it.action}
+                </span>
+              ) : null}
+            </span>
+          )
+        })}
+      </div>
+    )
+  }
+
+  return (
+    <div
+      data-slot="zenko-activity-badges"
+      data-variant="chatcn"
+      className={cn('mt-3 flex flex-wrap items-center gap-2', className)}
+    >
+      {items.map((it) => {
+        const badgeText =
+          it.mutated && it.action
+            ? `${it.prefix}: ${it.label} · ${it.action}`
+            : `${it.prefix}: ${it.label}`
+        return (
+          <MemoryChip
+            key={it.id}
+            kind={it.change === 'deleted' ? 'forgotten' : it.mutated ? 'updated' : 'referenced'}
+            label={badgeText}
+            className={cn(
+              'rounded-full border border-[var(--border)]/75 bg-[var(--surface)]/75 px-2.5 py-0.5',
+              chrome,
+            )}
+            memories={[{ id: it.id, text: badgeText }]}
+          />
+        )
+      })}
+    </div>
+  )
+})
+
+/* ── Live Orchestrator Stage Pill ──────────────────────────────────────────── */
+
+export const LiveOrchestratorPill = memo(function LiveOrchestratorPill({
+  status,
+  className,
+}: {
+  status?: OrchestratorStatus | null
+  className?: string
+}) {
+  if (!status || !status.stage) return null
+  return (
+    <span
+      data-slot="live-orchestrator-pill"
+      className={cn(
+        'inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/85 px-2 py-0.5 font-mono text-[10.5px] text-[var(--muted)]',
+        className,
+      )}
+      title={status.detail || `${status.tier} · ${status.stage}`}
+    >
+      <Zap className="size-2.5 shrink-0 text-[var(--accent)]" />
+      <span className="uppercase tracking-wider text-[var(--fg)]/80">{status.tier}</span>
+      <span className="opacity-45">·</span>
+      <span className="truncate max-w-[140px]">{status.stage}</span>
+    </span>
+  )
+})
+
+/* ── Brainstorm Spec Card (previously parsed in ChatStream but never rendered!) ── */
+
+export const BrainstormSpecCard = memo(function BrainstormSpecCard({
+  spec,
+  className,
+}: {
+  spec: BrainstormSpec
+  className?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const chosen = spec.options.find((o) => o.id === spec.selected_option_id)
+
+  return (
+    <div
+      data-slot="brainstorm-spec-card"
+      className={cn(
+        'mt-3 overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
+        className,
+      )}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-[var(--card)]/65"
+      >
+        <span className="inline-flex min-w-0 items-center gap-2">
+          <Layers className="size-3.5 shrink-0 text-[var(--accent)]" />
+          <span className="truncate text-[12.5px] font-medium text-[var(--fg)]">
+            Design Spec{chosen ? ` · ${chosen.title}` : ''}
+          </span>
+          {spec.stage ? (
+            <span className="rounded-full border border-[var(--border)] bg-[var(--card)] px-1.5 py-px font-mono text-[10px] uppercase text-[var(--muted)]">
+              {spec.stage}
+            </span>
+          ) : null}
+        </span>
+        {open ? (
+          <ChevronDown className="size-3.5 shrink-0 text-[var(--muted)]" />
+        ) : (
+          <ChevronRight className="size-3.5 shrink-0 text-[var(--muted)]" />
+        )}
+      </button>
+      {open ? (
+        <div className="flex flex-col gap-2 border-t border-[var(--border)]/65 px-3 py-2.5 text-[12px] text-[var(--muted)]">
+          <p className="text-[var(--fg)]/90">{spec.problem}</p>
+          {spec.selection_rationale ? (
+            <p className="border-l-2 border-[var(--accent)]/55 pl-2.5 text-[11.5px]">
+              {spec.selection_rationale}
+            </p>
+          ) : null}
+          {spec.invariants.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              {spec.invariants.slice(0, 5).map((inv, idx) => (
+                <span
+                  key={idx}
+                  className="rounded-md border border-[var(--border)] bg-[var(--card)]/70 px-2 py-0.5 font-mono text-[10.5px] text-[var(--fg)]/80"
+                >
+                  {inv}
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+})
+
+/* ── Turn Changed Files Manifest ──────────────────────────────────────────── */
+
+const EDIT_TOOL_NAMES = new Set([
+  'edit_file',
+  'file_edit',
+  'patch_file',
+  'apply_patch',
+  'write_file',
+  'file_write',
+  'create_file',
+])
+
+export const TurnChangedFilesManifest = memo(function TurnChangedFilesManifest({
+  tools,
+  chatSlot,
+}: {
+  tools: readonly {
+    name: string
+    args_preview?: string
+    raw_args?: unknown
+    diff?: string | null
+    is_error?: boolean
+  }[]
+  chatSlot: ComponentSlots['chat_page']
+}) {
+  const files = useMemo(() => {
+    const byPath = new Map<
+      string,
+      { path: string; status: 'added' | 'modified' | 'deleted'; additions: number; deletions: number }
+    >()
+    for (const t of tools) {
+      if (t.is_error) continue
+      const lower = (t.name || '').toLowerCase()
+      if (!t.diff && !EDIT_TOOL_NAMES.has(lower)) continue
+      const parsed = t.diff ? parseUnifiedDiff(t.diff) : null
+      const argPath = extractJsonField(t.args_preview, ['path', 'file_path', 'file', 'target'])
+      const filePath = (argPath || parsed?.filename || '').trim()
+      if (!filePath || filePath === 'patch.diff') continue
+      const prev = byPath.get(filePath)
+      const isCreate = lower === 'write_file' || lower === 'file_write' || lower === 'create_file'
+      byPath.set(filePath, {
+        path: filePath,
+        status: prev?.status || (isCreate && !t.diff ? 'added' : 'modified'),
+        additions: (prev?.additions || 0) + (parsed?.additions || 0),
+        deletions: (prev?.deletions || 0) + (parsed?.deletions || 0),
+      })
+    }
+    return Array.from(byPath.values())
+  }, [tools])
+
+  if (chatSlot.chatcn_show_changed_files === false || files.length === 0) return null
+
+  const variant = chatSlot.chatcn_changed_files_variant || 'card'
+  const chrome = resolveComponentChrome(chatSlot, 'chatcn_changed_files')
+
+  return (
+    <div data-slot="turn-changed-files" className="mt-3">
+      {variant === 'aui_file_tree' ? (
+        <AuiFileTree
+          title={`Changed files (${files.length})`}
+          visibleCount={files.length}
+          totalAdditions={files.reduce((sum, f) => sum + f.additions, 0)}
+          totalDeletions={files.reduce((sum, f) => sum + f.deletions, 0)}
+          className={chrome}
+          nodes={files.map((f) => ({
+            name: f.path,
+            path: f.path,
+            depth: 0,
+            kind: 'file' as const,
+            additions: f.additions,
+            deletions: f.deletions,
+          }))}
+        />
+      ) : variant === 'ai_elements_file_tree' ? (
+        <AiElementsFileTree
+          className={chrome}
+          nodes={files.map((f) => ({
+            name: f.path,
+            path: f.path,
+            kind: 'file' as const,
+          }))}
+        />
+      ) : (
+        <ChangedFiles
+          variant={variant === 'plain' ? 'plain' : 'card'}
+          files={files}
+          className={chrome}
+        />
+      )}
+    </div>
+  )
+})
+
+/* ── Customizable Error State & Stopped Run Renderers ─────────────────────── */
+
+export const TurnErrorRenderer = memo(function TurnErrorRenderer({
+  title,
+  detail,
+  retrying,
+  onRetry,
+  chatSlot,
+}: {
+  title: string
+  detail: string
+  retrying?: boolean
+  onRetry?: () => void
+  chatSlot: ComponentSlots['chat_page']
+}) {
+  const variant = chatSlot.chatcn_error_state_variant || 'aui_error_state'
+  const chrome = resolveComponentChrome(chatSlot, 'chatcn_error_state', {
+    padIfStyled: 'px-3 py-2',
+  })
+
+  if (variant === 'aui_error_state') {
+    return (
+      <AuiErrorState
+        title={title}
+        detail={detail}
+        retrying={Boolean(retrying)}
+        onRetry={() => {
+          if (!retrying) onRetry?.()
+        }}
+        className={chrome}
+      />
+    )
+  }
+
+  if (variant === 'easeui_alert') {
+    return (
+      <EaseAlert variant="destructive" className={chrome}>
+        <div className="min-w-0 flex-1">
+          <EaseAlertTitle>{title}</EaseAlertTitle>
+          <EaseAlertDescription>{detail}</EaseAlertDescription>
+        </div>
+        {onRetry && !retrying ? (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--fg)] hover:border-[var(--accent)]"
+          >
+            <RotateCcw className="size-3" />
+            Retry
+          </button>
+        ) : null}
+      </EaseAlert>
+    )
+  }
+
+  if (variant === 'beui_alert') {
+    return (
+      <BeuiMotionAlert variant="destructive" className={chrome}>
+        <BeuiMotionAlertIcon />
+        <BeuiMotionAlertContent>
+          <BeuiMotionAlertTitle>{title}</BeuiMotionAlertTitle>
+          <BeuiMotionAlertDescription>{detail}</BeuiMotionAlertDescription>
+        </BeuiMotionAlertContent>
+        {onRetry && !retrying ? (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--fg)] hover:border-[var(--accent)]"
+          >
+            <RotateCcw className="size-3" />
+            Retry
+          </button>
+        ) : null}
+      </BeuiMotionAlert>
+    )
+  }
+
+  if (variant === 'compact_bar') {
+    return (
+      <div
+        data-slot="compact-error-bar"
+        className={cn(
+          'flex items-center justify-between gap-3 rounded-[var(--radius)] border border-[var(--destructive)]/40 bg-[color-mix(in_srgb,var(--destructive)_8%,var(--surface))] px-3 py-2 text-[12px]',
+          chrome,
+        )}
+      >
+        <span className="truncate text-[var(--fg)]">
+          {title} — {detail}
+        </span>
+        {onRetry && !retrying ? (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="shrink-0 cursor-pointer font-mono text-[11px] font-medium text-[var(--accent)] hover:underline"
+          >
+            Retry
+          </button>
+        ) : null}
+      </div>
+    )
+  }
+
+  return (
+    <MessageError
+      title={title}
+      details={detail}
+      onRetry={!retrying ? onRetry : undefined}
+      className={chrome}
+    />
+  )
+})
+
+export const StoppedRunRenderer = memo(function StoppedRunRenderer({
+  words,
+  reason,
+  onContinue,
+  onDiscard,
+  chatSlot,
+}: {
+  words: readonly string[]
+  reason: string
+  onContinue?: () => void
+  onDiscard?: () => void
+  chatSlot: ComponentSlots['chat_page']
+}) {
+  const variant = chatSlot.chatcn_error_state_variant || 'aui_error_state'
+  const chrome = resolveComponentChrome(chatSlot, 'chatcn_error_state')
+
+  if (variant === 'aui_stopped_run') {
+    return (
+      <div className="mt-2.5">
+        <AuiStoppedRun
+          words={words.length > 0 ? words : ['Generation', 'paused']}
+          reason={reason}
+          onContinue={onContinue}
+          onDiscard={onDiscard}
+          className={chrome}
+        />
+      </div>
+    )
+  }
+
+  return (
+    <div className={cn('mt-2 flex items-center gap-2', chrome)}>
+      <MessageStatus onContinue={onContinue} />
+      {onDiscard ? (
+        <button
+          type="button"
+          onClick={onDiscard}
+          className="chatcn-text-12 text-chatcn-fg-subtle hover:text-chatcn-fg cursor-pointer"
+        >
+          Dismiss
+        </button>
+      ) : null}
+    </div>
+  )
+})
+
+export { FileText as _ActivityFileIcon }

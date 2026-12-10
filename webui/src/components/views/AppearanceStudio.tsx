@@ -80,6 +80,7 @@ import { ScrubField } from '@/components/sliders/ScrubField'
 import { ThemeToggle } from '@/components/motion/theme-toggle'
 import { ComponentChromePanel } from '@/components/views/ComponentChromePanel'
 import { LoaderDotColorPicker } from '@/components/views/LoaderDotColorPicker'
+import { RimLoaderColorPicker } from '@/components/views/RimLoaderColorPicker'
 import { TreeRailColorPicker } from '@/components/views/TreeRailColorPicker'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { CustomFontStudio } from '@/components/ui/CustomFontStudio'
@@ -888,6 +889,50 @@ export function AppearanceStudio({
             />
           </button>
         </div>
+      )
+    }
+
+    if (ctrl.kind === 'cards' && ctrl.path === 'components.chat_page.composer_loader_color_tone') {
+      const options = filterControlOptionsForUi(ctrl, ui)
+      const chatSlot = ui.components.chat_page
+      return (
+        <RimLoaderColorPicker
+          key={ctrl.path}
+          controlPath={ctrl.path}
+          label={ctrl.label}
+          description={ctrl.description}
+          options={options}
+          tone={String(currentVal || 'theme_accent')}
+          primaryColor={chatSlot.composer_loader_color_primary}
+          secondaryColor={chatSlot.composer_loader_color_secondary}
+          highlighted={isHighlighted}
+          onSelectTone={(nextTone) =>
+            onPatchUi((draft) => {
+              draft.components.chat_page.composer_loader_color_tone = nextTone as any
+              if (nextTone !== 'custom') {
+                draft.components.chat_page.composer_loader_color_primary = undefined
+                draft.components.chat_page.composer_loader_color_secondary = undefined
+              }
+            })
+          }
+          onChangePrimaryColor={(hex) =>
+            onPatchUi((draft) => {
+              draft.components.chat_page.composer_loader_color_primary = hex
+            })
+          }
+          onChangeSecondaryColor={(hex) =>
+            onPatchUi((draft) => {
+              draft.components.chat_page.composer_loader_color_secondary = hex
+            })
+          }
+          onReset={() =>
+            onPatchUi((draft) => {
+              draft.components.chat_page.composer_loader_color_tone = 'theme_accent'
+              draft.components.chat_page.composer_loader_color_primary = undefined
+              draft.components.chat_page.composer_loader_color_secondary = undefined
+            })
+          }
+        />
       )
     }
 

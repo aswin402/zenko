@@ -78,6 +78,8 @@ interface TableProps extends Omit<React.ComponentProps<"figure">, "children" | "
   caption?: string
   /** Max height before the body scrolls under the sticky header. Default 400 px. */
   maxHeight?: number | string
+  /** Visual layout variant (`default`, `striped`, or `bordered`). */
+  variant?: "default" | "striped" | "bordered"
   /** Hide copy and expand. */
   hideActions?: boolean
   onCopy?: (format: TableFormat, text: string) => void
@@ -104,10 +106,12 @@ function proseColumns({ headers, rows }: TableData) {
 function TableGrid({
   children,
   data,
+  variant = "default",
   tableRef,
 }: {
   children?: React.ReactNode
   data?: TableData
+  variant?: "default" | "striped" | "bordered"
   tableRef?: React.Ref<HTMLTableElement>
 }) {
   const numeric = React.useMemo(() => (data ? numericColumns(data) : []), [data])
@@ -115,6 +119,7 @@ function TableGrid({
   return (
     <table
       ref={tableRef}
+      data-table-variant={variant}
       className={cn(
         "chatcn-text-14 w-full border-separate border-spacing-0 text-start",
         // Header: sticky, quiet, never wraps.
@@ -123,6 +128,10 @@ function TableGrid({
         "[&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-10",
         // Body: hairline rows, transparent cells so per-component table background & corners shine through.
         "[&_td]:border-chatcn-border [&_td]:bg-transparent [&_td]:border-b [&_td]:px-3 [&_td]:py-2.5 [&_td]:align-top [&_td]:tabular-nums",
+        variant === "striped" &&
+          "[&_tbody_tr:nth-child(even)_td]:bg-[color-mix(in_srgb,var(--fg)_3%,transparent)]",
+        variant === "bordered" &&
+          "[&_th:not(:last-child)]:border-e [&_td:not(:last-child)]:border-e",
         "[@media(hover:hover)]:[&_tbody_tr:hover_td]:bg-[linear-gradient(var(--chatcn-alpha-200),var(--chatcn-alpha-200))]",
         "[&_tbody_tr:last-child_td]:border-b-0 [&_td]:text-pretty",
         // No column narrower than a short phrase: wide tables scroll instead of stacking words.
@@ -252,6 +261,7 @@ function Table({
   data,
   caption,
   maxHeight = 400,
+  variant = "default",
   hideActions = false,
   onCopy,
   className,
@@ -355,7 +365,7 @@ function Table({
           )}
           style={{ maxHeight: typeof maxHeight === "number" ? `${maxHeight}px` : maxHeight }}
         >
-          <TableGrid tableRef={tableRef} data={data}>
+          <TableGrid tableRef={tableRef} data={data} variant={variant}>
             {children}
           </TableGrid>
         </section>
@@ -396,7 +406,7 @@ function Table({
           </DialogHeader>
           <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
             <div className="rounded-chatcn-lg shadow-chatcn-border chatcn-scroll min-h-0 overflow-auto">
-              <TableGrid data={data}>{children}</TableGrid>
+              <TableGrid data={data} variant={variant}>{children}</TableGrid>
             </div>
           </div>
         </DialogContent>

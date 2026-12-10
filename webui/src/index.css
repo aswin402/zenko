@@ -997,21 +997,49 @@ html, body, #root {
   box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 60%, transparent);
 }
 
-/* Slim theme-colored scrollbars across WebKit & Firefox (customizable via data-scrollbar) */
+/* Slim theme-colored scrollbars across WebKit & Firefox (customizable via data-scrollbar & --scrollbar-size) */
 :root {
   --scrollbar-size: 4px;
+  --chat-scrollbar-size: 4px;
   --scrollbar-thumb: color-mix(in srgb, var(--accent) 54%, transparent);
   --scrollbar-thumb-hover: color-mix(in srgb, var(--accent) 88%, transparent);
+  --chat-scrollbar-thumb: color-mix(in srgb, var(--accent) 54%, transparent);
+  --chat-scrollbar-thumb-hover: color-mix(in srgb, var(--accent) 88%, transparent);
 }
 [data-scrollbar="muted_thin"] {
-  --scrollbar-size: 4px;
   --scrollbar-thumb: color-mix(in srgb, var(--muted) 42%, transparent);
   --scrollbar-thumb-hover: color-mix(in srgb, var(--muted) 74%, transparent);
 }
 [data-scrollbar="minimal"] {
-  --scrollbar-size: 3px;
   --scrollbar-thumb: color-mix(in srgb, var(--accent) 36%, transparent);
   --scrollbar-thumb-hover: color-mix(in srgb, var(--accent) 80%, transparent);
+}
+[data-chat-scrollbar="muted_thin"] {
+  --chat-scrollbar-thumb: color-mix(in srgb, var(--muted) 42%, transparent);
+  --chat-scrollbar-thumb-hover: color-mix(in srgb, var(--muted) 74%, transparent);
+}
+[data-chat-scrollbar="minimal"] {
+  --chat-scrollbar-thumb: color-mix(in srgb, var(--accent) 32%, transparent);
+  --chat-scrollbar-thumb-hover: color-mix(in srgb, var(--accent) 76%, transparent);
+}
+.zenko-chat-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--chat-scrollbar-thumb) transparent;
+}
+.zenko-chat-scroll::-webkit-scrollbar {
+  width: var(--chat-scrollbar-size);
+  height: var(--chat-scrollbar-size);
+}
+.zenko-chat-scroll::-webkit-scrollbar-track,
+.zenko-chat-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.zenko-chat-scroll::-webkit-scrollbar-thumb {
+  background: var(--chat-scrollbar-thumb);
+  border-radius: 9999px;
+}
+.zenko-chat-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--chat-scrollbar-thumb-hover);
 }
 
 * {
@@ -2100,12 +2128,12 @@ html, body, #root {
 @utility chatcn-spin { animation: chatcn-spin 0.8s linear infinite; }
 @utility chatcn-scroll {
   scrollbar-width: thin;
-  scrollbar-color: var(--chatcn-scrollbar) transparent;
-  &:hover { scrollbar-color: var(--chatcn-scrollbar-hover) transparent; }
-  &::-webkit-scrollbar { width: 10px; height: 10px; }
+  scrollbar-color: var(--chat-scrollbar-thumb, var(--chatcn-scrollbar)) transparent;
+  &:hover { scrollbar-color: var(--chat-scrollbar-thumb-hover, var(--chatcn-scrollbar-hover)) transparent; }
+  &::-webkit-scrollbar { width: var(--chat-scrollbar-size, 6px); height: var(--chat-scrollbar-size, 6px); }
   &::-webkit-scrollbar-track, &::-webkit-scrollbar-corner { background: transparent; }
-  &::-webkit-scrollbar-thumb { background-color: var(--chatcn-scrollbar); background-clip: content-box; border: 3px solid transparent; border-radius: 9999px; }
-  &::-webkit-scrollbar-thumb:hover { background-color: var(--chatcn-scrollbar-hover); }
+  &::-webkit-scrollbar-thumb { background-color: var(--chat-scrollbar-thumb, var(--chatcn-scrollbar)); border-radius: 9999px; }
+  &::-webkit-scrollbar-thumb:hover { background-color: var(--chat-scrollbar-thumb-hover, var(--chatcn-scrollbar-hover)); }
 }
 @utility chatcn-scroll-fade {
   @supports (animation-timeline: scroll()) {
@@ -2464,6 +2492,42 @@ html, body, #root {
   animation: chatcn-shimmer 1.8s linear infinite;
 }
 
+@keyframes zenko-rim-spin-kf {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes zenko-rim-dash-kf {
+  from { stroke-dashoffset: 100; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes zenko-rim-breathe-kf {
+  0%, 100% { transform: scale(1); filter: brightness(0.9); }
+  50% { transform: scale(1.004); filter: brightness(1.18); }
+}
+@keyframes zenko-rim-march-kf {
+  from { stroke-dashoffset: 24; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes zenko-rim-laser-kf {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(340%); }
+}
+.zenko-rim-spin {
+  animation: zenko-rim-spin-kf 4s linear infinite;
+}
+.zenko-rim-dash {
+  animation: zenko-rim-dash-kf 4s linear infinite;
+}
+.zenko-rim-breathe {
+  animation: zenko-rim-breathe-kf 3.2s ease-in-out infinite;
+}
+.zenko-rim-march {
+  animation: zenko-rim-march-kf 4.8s linear infinite;
+}
+.zenko-rim-laser {
+  animation: zenko-rim-laser-kf 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-composer-menu-anim],
   .zenko-bar-indeterminate,
@@ -2472,7 +2536,12 @@ html, body, #root {
   .bui-composer-loader-rect,
   .aicss-orb-swirl,
   .aicss-stream-word,
-  .aicss-shimmer-label {
+  .aicss-shimmer-label,
+  .zenko-rim-spin,
+  .zenko-rim-dash,
+  .zenko-rim-breathe,
+  .zenko-rim-march,
+  .zenko-rim-laser {
     animation: none !important;
     transition: none !important;
   }

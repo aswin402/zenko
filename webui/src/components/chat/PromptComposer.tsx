@@ -50,8 +50,8 @@ import {
 import { ContextMeter, ContextMeterMenuBody } from '@/components/ui/chatcn/context-meter'
 import { ContextMeter as BeuiContextMeter } from '@/components/beui-kit/components/agents/context-meter'
 import { AiElementsContext } from '@/components/ai-elements'
-import { BoardUiChip, BoardUiComposerLoader } from '@/components/boardui/BoardUiKit'
-import { ComposerBeam } from '@/components/ui/ComposerBeam'
+import { BoardUiChip } from '@/components/boardui/BoardUiKit'
+import { ComposerRimLoader } from '@/components/chat/ComposerRimLoader'
 import { LibrariesMetalFx } from '@/components/libraries/LibrariesDevKit'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { QueuedMessages } from '@/components/ui/chatcn/queued-messages'
@@ -832,28 +832,16 @@ export const PromptComposer = memo(function PromptComposer({
           )
 
           const loaderActive = isRunning || previewActiveLoader
-          if (composerLoaderStyle === 'boardui_composer_loader') {
-            return (
-              <BoardUiComposerLoader active={loaderActive} surface={true} radius={20}>
-                {promptInputEl}
-              </BoardUiComposerLoader>
-            )
-          }
-          if (composerLoaderStyle === 'libraries_border_beam') {
-            return (
-              <ComposerBeam
-                animation="border_beam_md"
-                trigger={previewActiveLoader ? 'always' : 'while_working'}
-                colorVariant={composerStyle.beam_color_variant || 'theme_accent'}
-                strength={composerStyle.beam_strength ?? 0.7}
-                isWorking={loaderActive}
-                themeMode={themeMode}
-              >
-                {promptInputEl}
-              </ComposerBeam>
-            )
-          }
-          return promptInputEl
+          return (
+            <ComposerRimLoader
+              chatSlot={chatSlot}
+              active={loaderActive}
+              themeMode={themeMode}
+              radius={20}
+            >
+              {promptInputEl}
+            </ComposerRimLoader>
+          )
         })()}
       </div>
     </div>

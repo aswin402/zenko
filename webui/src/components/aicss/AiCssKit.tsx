@@ -11,7 +11,7 @@
  * - `AiCssReasoningEffort` (`reasoning-effort`)
  */
 
-import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ArrowUpRight, Brain, ChevronDown, Sparkles } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import type { ReasoningEffort, ThinkingLevelDescriptor } from '@/lib/types'
@@ -98,6 +98,9 @@ export interface AiCssThinkingReasoningProps {
   durationLabel?: string
   streaming?: boolean
   defaultOpen?: boolean
+  /** Enable bounded auto-scrolling viewport with vertical fade mask (`aicss.dev/r/thinking-reasoning.json`). */
+  scrollable?: boolean
+  maxHeightPx?: number
   className?: string
 }
 
@@ -107,18 +110,39 @@ export function AiCssThinkingReasoning({
   durationLabel,
   streaming = false,
   defaultOpen = false,
+  scrollable = false,
+  maxHeightPx = 168,
   className,
 }: AiCssThinkingReasoningProps) {
   const [open, setOpen] = useState(defaultOpen || streaming)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const pinnedRef = useRef(true)
 
   useEffect(() => {
     if (streaming) setOpen(true)
   }, [streaming])
 
+  const useScrollViewport = scrollable || streaming
+
+  useEffect(() => {
+    if (!open || !useScrollViewport) return
+    const el = scrollRef.current
+    if (!el || !pinnedRef.current) return
+    el.scrollTop = el.scrollHeight
+  }, [content, open, useScrollViewport])
+
+  const handleScroll = () => {
+    const el = scrollRef.current
+    if (!el) return
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    pinnedRef.current = distFromBottom <= 24
+  }
+
   return (
     <div
       data-slot="aicss-thinking-reasoning"
       data-streaming={streaming ? 'true' : undefined}
+      data-scrollable={useScrollViewport ? 'true' : undefined}
       className={cn(
         'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
         className,
@@ -159,8 +183,27 @@ export function AiCssThinkingReasoning({
       </button>
 
       {open ? (
-        <div className="border-t border-[var(--border)]/65 px-3 py-2.5">
-          <div className="border-l border-[var(--accent)]/45 pl-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]">
+        <div className="border-t border-[var(--border)]/65 px-3 py-2">
+          <div
+            ref={scrollRef}
+            onScroll={handleScroll}
+            data-slot="aicss-thinking-scroll"
+            className={cn(
+              'zenko-chat-scroll border-l border-[var(--accent)]/45 pl-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]',
+              useScrollViewport && 'overflow-y-auto pr-1.5 py-1.5',
+            )}
+            style={
+              useScrollViewport
+                ? {
+                    maxHeight: `${maxHeightPx}px`,
+                    maskImage:
+                      'linear-gradient(to bottom, transparent 0px, black 16px, black calc(100% - 12px), transparent 100%)',
+                    WebkitMaskImage:
+                      'linear-gradient(to bottom, transparent 0px, black 16px, black calc(100% - 12px), transparent 100%)',
+                  }
+                : undefined
+            }
+          >
             {content}
           </div>
         </div>
