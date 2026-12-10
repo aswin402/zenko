@@ -56,7 +56,7 @@ export function UiStacksCitation({
   const reduce = useUiStacksReduce()
 
   return (
-    <span data-uistacks="citation" className={cn('relative inline-flex items-baseline', className)}>
+    <span data-uistacks="citation" className="relative inline-flex items-baseline">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -66,6 +66,7 @@ export function UiStacksCitation({
           'mx-0.5 inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] leading-none font-medium text-[var(--muted)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--fg)]',
           open && 'border-[var(--accent)]/60 bg-[color-mix(in_srgb,var(--accent)_12%,var(--surface))] text-[var(--accent)]',
           FOCUS_RING,
+          className,
         )}
       >
         <span className="tabular-nums">{index}</span>
@@ -386,13 +387,16 @@ export function UiStacksPromptAttachments({
   return (
     <div
       data-uistacks="prompt-attachments"
-      className={cn(
-        'flex flex-wrap items-center gap-1.5 rounded-[var(--radius)] border border-[var(--border)]/80 bg-[var(--surface)]/65 p-2',
-        className,
-      )}
+      className="flex flex-wrap items-center gap-1.5"
     >
       {items.map((item) => (
-        <UiStacksAttachment key={item.id} item={item} compact onRemove={onRemove} />
+        <UiStacksAttachment
+          key={item.id}
+          item={item}
+          compact
+          onRemove={onRemove}
+          className={className}
+        />
       ))}
       {onAdd ? (
         <button
@@ -495,14 +499,19 @@ export function UiStacksReviewStack({
   if (!current) return null
 
   return (
-    <div data-uistacks="review-stack" className={cn('relative pt-2', className)}>
+    <div data-uistacks="review-stack" className="relative pt-2">
       {items.length > 1 ? (
         <div
           aria-hidden="true"
           className="mx-3 h-2 rounded-t-[var(--radius)] border border-b-0 border-[var(--border)]/60 bg-[var(--card)]/55"
         />
       ) : null}
-      <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3.5 shadow-sm">
+      <div
+        className={cn(
+          'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3.5 shadow-sm',
+          className,
+        )}
+      >
         <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-[10.5px] text-[var(--muted)]">
             Review {safeIdx + 1} / {items.length}

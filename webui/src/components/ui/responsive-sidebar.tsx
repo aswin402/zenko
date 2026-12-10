@@ -56,6 +56,8 @@ export interface ResponsiveSidebarProps {
   footer?: (collapsed: boolean) => ReactNode
   /** Active row highlight style matching Zenko's Left Menubar customization. */
   sessionItemStyle?: ResponsiveSessionItemStyle
+  /** Optional per-component surface chrome class for session rows. */
+  sessionItemChrome?: string
   /** Enable smooth scroll inertia on the item list. */
   smoothScroll?: boolean
   /** Disable tooltip portals when rendered inside Studio previews. */
@@ -99,6 +101,7 @@ export function ResponsiveSidebar({
   collapsedBody,
   footer,
   sessionItemStyle = 'soft_fill',
+  sessionItemChrome,
   smoothScroll = true,
   inlinePreview = false,
   ariaLabel = 'Workspace navigation',
@@ -219,6 +222,7 @@ export function ResponsiveSidebar({
                   isActive
                     ? activeClass
                     : 'text-[var(--muted)] hover:bg-[var(--card)]/65 hover:text-[var(--fg)]',
+                  sessionItemChrome,
                 )}
               >
                 {isCollapsed ? (

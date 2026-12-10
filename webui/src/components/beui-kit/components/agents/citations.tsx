@@ -363,13 +363,16 @@ export function Citations({
   }, [resolvedPrefix]);
 
   return (
-    <div className={cn("w-full text-sm", className)}>
+    <div className="w-full text-sm">
       <button
         type="button"
         aria-expanded={currentOpen}
         aria-controls={contentId}
         onClick={() => setOpen(!currentOpen)}
-        className="group -ml-1 flex min-h-8 items-center gap-2 rounded-full px-1 text-left text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        className={cn(
+          "group -ml-1 inline-flex min-h-8 cursor-pointer items-center gap-2 rounded-full border border-transparent px-2 text-left text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          className,
+        )}
       >
         <BookOpenText className="size-4" />
         <span className="font-medium">{title ?? t("title")}</span>

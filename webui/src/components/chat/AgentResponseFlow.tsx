@@ -75,9 +75,21 @@ import { UiStacksApprovalRequest } from '@/components/uistacks'
 import { KokonutReasoning } from '@/components/kokonutui/ai-extended'
 import KokonutAIToolCalls from '@/components/kokonutui/ai-tool-calls'
 import KokonutAIToolApproval from '@/components/kokonutui/ai-tool-approval'
-import { TransitionsStreamingText } from '@/components/transitions/TransitionsPack'
+import { TransitionsReasoningStream, TransitionsStreamingText } from '@/components/transitions/TransitionsPack'
 import { SmoothUiResponse } from '@/components/smoothui/ai-extras'
 import { StreamingResponse as RareUiStreamingResponse } from '@/components/rareui/streaming-response'
+import { AiCssStreamingText, AiCssThinkingReasoning } from '@/components/aicss/AiCssKit'
+import { AuiApprovalCard } from '@/components/assistant-ui/elements/extended-elements'
+import { StreamingText as AuiStreamingText } from '@/components/assistant-ui/elements/streaming-text'
+import { ToolCall as AuiToolCall } from '@/components/assistant-ui/elements/tool-call'
+import { PermissionGrant as AuiPermissionGrant } from '@/components/assistant-ui/elements/permission-grant'
+import { KobraReasoningSteps, KobraStreamingText } from '@/components/kobra'
+import { Stretchtext } from '@/components/aimran/stretchtext'
+import { InteriorStreamingText } from '@/components/interior/streaming-text'
+import { StreamingResponse as EaseStreamingResponse } from '@/components/easeui/streaming-response'
+import { ToolChip as EaseToolChip } from '@/components/easeui/tool-chip'
+import { ToolApproval as EaseToolApproval } from '@/components/easeui/tool-approval'
+import { splitIntoStreamingSegments } from '@/lib/elements'
 
 /* ============================================================================
  * Deterministic Tool Classification & Human Summary Tables (Zero Regex)
@@ -415,6 +427,9 @@ export function resolveTreeRailColor(chatSlot?: ComponentSlots['chat_page']): st
   const custom = chatSlot?.agent_tree_rail_color?.trim()
   if (custom) return custom
   const tone = chatSlot?.agent_tree_rail_color_tone || 'theme_border'
+  if (tone === 'theme_border' && chatSlot?.agent_tree_rail_style === 'hierarchy_line') {
+    return 'color-mix(in srgb, var(--border) 62%, transparent)'
+  }
   return TREE_RAIL_COLOR_PALETTE[tone] || TREE_RAIL_COLOR_PALETTE.theme_border
 }
 
@@ -439,7 +454,7 @@ function TreeRailRow({
 }) {
   const padCls = TREE_DENSITY_PAD[density] || TREE_DENSITY_PAD.balanced
   const indentCls =
-    railStyle === 'minimal' ? 'pl-2' : railStyle === 'hierarchy_line' ? 'pl-4' : 'pl-6'
+    railStyle === 'minimal' ? 'pl-2' : railStyle === 'hierarchy_line' ? 'pl-3' : 'pl-6'
   return (
     <div
       data-slot="agent-tree-row"
@@ -450,7 +465,7 @@ function TreeRailRow({
       {railStyle === 'hierarchy_line' ? (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute left-[6px] top-0 bottom-0 w-px"
+          className="pointer-events-none absolute left-[3px] top-0 bottom-0 w-px origin-left scale-x-[0.8]"
           style={{ backgroundColor: railColor }}
         />
       ) : null}
@@ -556,6 +571,47 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   })
   const durLabel = showDurations ? formatCompactDuration(ms ?? entry.durationMs) : ''
   const variantCls = THOUGHT_VARIANT_CONTAINER[variant] || ''
+
+  if (variant === 'aicss_thinking_reasoning') {
+    return (
+      <AiCssThinkingReasoning
+        title={isStreaming ? 'Thinking' : 'Thought process'}
+        content={entry.text}
+        durationLabel={durLabel || undefined}
+        streaming={isStreaming}
+        className={chromeClass}
+      />
+    )
+  }
+
+  if (variant === 'kobra_reasoning') {
+    return (
+      <KobraReasoningSteps
+        thinking={entry.text}
+        durationLabel={durLabel || undefined}
+        defaultOpen={isStreaming}
+        className={chromeClass}
+      />
+    )
+  }
+
+  if (variant === 'transitions_reasoning') {
+    return <TransitionsReasoningStream text={entry.text} className={chromeClass} />
+  }
+
+  if (variant === 'aimran_stretchtext') {
+    return (
+      <Stretchtext
+        className={chromeClass}
+        kicker="Thought process"
+        segments={[
+          { kind: 'text', text: 'Inspecting ' },
+          { kind: 'expand', id: 'trace', trigger: 'reasoning trace', detail: entry.text || 'Evaluating next step.' },
+          { kind: 'text', text: durLabel ? ` (${durLabel}).` : '.' },
+        ]}
+      />
+    )
+  }
 
   if (variant === 'kokonut_reasoning') {
     return (
@@ -705,6 +761,33 @@ const ToolTreeRow = memo(function ToolTreeRow({
         onApprove={onResolveApproval}
         onDeny={onResolveApproval ? (id) => onResolveApproval(id, 'deny') : undefined}
         onRetryTool={onRetryTool}
+      />
+    )
+  }
+
+  if (rawToolVariant === 'aui_tool_call') {
+    return (
+      <AuiToolCall
+        label={target.text ? `${desc.verb} · ${target.text}` : desc.verb}
+        activeLabel={`${desc.verb}…`}
+        query={target.text || tool.name}
+        request={tool.args_preview || JSON.stringify(tool.raw_args || {})}
+        result={tool.diff || tool.content || ''}
+        running={tool.status === 'running'}
+        failed={tool.status === 'error'}
+        open={expanded}
+        onOpenChange={setExpanded}
+        className={toolChrome}
+      />
+    )
+  }
+
+  if (rawToolVariant === 'easeui_tool_chip') {
+    return (
+      <EaseToolChip
+        label={target.text ? `${desc.verb} · ${target.text}` : desc.verb}
+        status={tool.status === 'running' ? 'running' : 'done'}
+        className={toolChrome}
       />
     )
   }
@@ -1355,6 +1438,58 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       <div className="flex flex-col gap-2">
         {remaining.map((app) => {
           const desc = getToolDescriptor(app.tool_name)
+          if (approvalStyle === 'aui_approval_card') {
+            return (
+              <AuiApprovalCard
+                key={app.id}
+                toolName={app.tool_name}
+                summary={`Allow ${desc.verb}?`}
+                command={app.args_preview || app.tool_name}
+                risk={app.risk === 'dangerous' ? 'high' : 'medium'}
+                onApprove={
+                  onResolveApproval ? () => onResolveApproval(app.id, 'approve') : undefined
+                }
+                onApproveAlways={
+                  onResolveApproval ? () => onResolveApproval(app.id, 'always_allow') : undefined
+                }
+                onDeny={onResolveApproval ? () => onResolveApproval(app.id, 'deny') : undefined}
+                className={approvalChrome}
+              />
+            )
+          }
+          if (approvalStyle === 'aui_permission_grant') {
+            return (
+              <AuiPermissionGrant
+                key={app.id}
+                capability={app.tool_name}
+                requester="Zenko Agent"
+                reach={[app.args_preview || `Execute ${app.tool_name}`]}
+                scope="pending"
+                onGrant={(decision) =>
+                  onResolveApproval?.(
+                    app.id,
+                    decision === 'denied' ? 'deny' : decision === 'always' ? 'always_allow' : 'approve',
+                  )
+                }
+                className={approvalChrome}
+              />
+            )
+          }
+          if (approvalStyle === 'easeui_tool_approval' || approvalStyle === 'easeui_approval') {
+            return (
+              <EaseToolApproval
+                key={app.id}
+                title={`Allow ${desc.verb}?`}
+                description={app.args_preview || app.tool_name}
+                status="pending"
+                onApprove={
+                  onResolveApproval ? () => onResolveApproval(app.id, 'approve') : undefined
+                }
+                onDeny={onResolveApproval ? () => onResolveApproval(app.id, 'deny') : undefined}
+                className={approvalChrome}
+              />
+            )
+          }
           if (approvalStyle === 'kokonut_approval') {
             return (
               <KokonutAIToolApproval
@@ -1506,6 +1641,35 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         {text}
       </Markdown>
     )
+    if (streaming && streamingStyle === 'aicss_streaming_text') {
+      return <AiCssStreamingText text={text} streaming={true} className={streamingChrome} />
+    }
+    if (streaming && streamingStyle === 'aui_streaming_text') {
+      const { segments, wordCount } = splitIntoStreamingSegments(text)
+      return (
+        <AuiStreamingText
+          segments={segments}
+          count={wordCount}
+          streaming={true}
+          className={streamingChrome}
+        />
+      )
+    }
+    if (streaming && streamingStyle === 'interior_stream') {
+      return (
+        <InteriorStreamingText text={text} liveAppend={true} className={streamingChrome} />
+      )
+    }
+    if (streaming && streamingStyle === 'kobra_stream') {
+      return <KobraStreamingText text={text} streaming={true} className={streamingChrome} />
+    }
+    if (streaming && streamingStyle === 'easeui_stream') {
+      return (
+        <EaseStreamingResponse status="streaming" className={streamingChrome}>
+          {md}
+        </EaseStreamingResponse>
+      )
+    }
     if (streaming && streamingStyle === 'transitions_stream') {
       return (
         <div className={streamingChrome}>

@@ -8,14 +8,26 @@ const MIN_COLUMN_WIDTH = 80;
 
 export function Table({ className, ...props }: HTMLAttributes<HTMLTableElement>) {
   return (
-    <div className="zenko-thin-scroll w-full overflow-x-auto rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)]">
-      <table className={cn("w-full border-collapse text-sm", className)} {...props} />
+    <div
+      className={cn(
+        "zenko-thin-scroll w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)]",
+        className,
+      )}
+    >
+      <div className="w-full overflow-x-auto">
+        <table className="w-full border-collapse text-sm" {...props} />
+      </div>
     </div>
   );
 }
 
 export function TableHeader({ className, ...props }: HTMLAttributes<HTMLTableSectionElement>) {
-  return <thead className={cn("bg-[var(--surface)]", className)} {...props} />;
+  return (
+    <thead
+      className={cn("bg-[color-mix(in_srgb,var(--fg)_3.5%,transparent)]", className)}
+      {...props}
+    />
+  );
 }
 
 export function TableBody({ className, ...props }: HTMLAttributes<HTMLTableSectionElement>) {

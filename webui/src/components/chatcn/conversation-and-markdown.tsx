@@ -198,9 +198,26 @@ export const ChatCnConversationDivider = memo(function ChatCnConversationDivider
 }: {
   label: string
   meta?: string
-  styleVariant?: 'classic_line' | 'chatcn_divider' | 'pill_badge' | 'dotted_label' | 'accent_hairline'
+  styleVariant?: 'classic_line' | 'chatcn_divider' | 'aui_day_separator' | 'pill_badge' | 'dotted_label' | 'accent_hairline'
   className?: string
 }) {
+  if (styleVariant === 'aui_day_separator') {
+    return (
+      <div
+        data-slot="aui-day-separator"
+        role="separator"
+        className={cn('my-4 flex items-center gap-3', className)}
+      >
+        <div className="h-px flex-1 bg-[var(--border)]/75" />
+        <span className="font-mono text-[10.5px] font-medium tracking-[0.06em] text-[var(--muted)]">
+          {label}
+          {meta ? ` · ${meta}` : ''}
+        </span>
+        <div className="h-px flex-1 bg-[var(--border)]/75" />
+      </div>
+    )
+  }
+
   if (styleVariant === 'dotted_label') {
     return (
       <div

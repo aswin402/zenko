@@ -35,6 +35,8 @@ import {
   LibrariesThinkingOrb,
   type ThinkingOrbState,
 } from '@/components/libraries/LibrariesDevKit'
+import { AiCssOrb } from '@/components/aicss/AiCssKit'
+import { PixelLoader as EaseUiPixelLoader } from '@/components/easeui/pixel-loader'
 import {
   Popover as BeuiPopover,
   PopoverContent as BeuiPopoverContent,
@@ -241,7 +243,13 @@ function LoaderPreview({ ui }: { ui: UiCustomization }) {
         Active Loader: <span style={{ color: 'var(--accent)' }}>{variant}</span>
       </div>
       <div className={cn('inline-flex items-center gap-4 rounded-lg border border-[var(--border)] bg-[var(--card)] px-5 py-3', chrome)}>
-        {variant === 'libraries_thinking_orb' ? (
+        {variant === 'aicss_orb' ? (
+          <AiCssOrb size={24} color={dotColors.active} />
+        ) : variant === 'easeui_pixel_loader' ? (
+          <span style={{ color: dotColors.active }}>
+            <EaseUiPixelLoader label="" />
+          </span>
+        ) : variant === 'libraries_thinking_orb' ? (
           <LibrariesThinkingOrb
             state={orbState}
             size={24}
@@ -265,13 +273,17 @@ function LoaderPreview({ ui }: { ui: UiCustomization }) {
         <div className="flex flex-col">
           <span className="text-sm font-medium text-[var(--fg)]">Zenko is thinking</span>
           <span className="font-mono text-[11px] text-[var(--muted)]">
-            {variant === 'libraries_thinking_orb'
-              ? `Libraries.dev ThinkingOrb · ${orbState}`
-              : variant === 'halaska_orb'
-                ? 'Halaska concentric orbital ring'
-                : matrixVariant
-                  ? 'Transitions.dev 4×4 Matrix Dot Loader'
-                  : '60fps kinetic micro-loader'}
+            {variant === 'aicss_orb'
+              ? 'AICSS pure-CSS swirling plasma orb'
+              : variant === 'easeui_pixel_loader'
+                ? 'EaseUI crisp pixel-grid loader'
+                : variant === 'libraries_thinking_orb'
+                  ? `Libraries.dev ThinkingOrb · ${orbState}`
+                  : variant === 'halaska_orb'
+                    ? 'Halaska concentric orbital ring'
+                    : matrixVariant
+                      ? 'Transitions.dev 4×4 Matrix Dot Loader'
+                      : '60fps kinetic micro-loader'}
           </span>
         </div>
       </div>

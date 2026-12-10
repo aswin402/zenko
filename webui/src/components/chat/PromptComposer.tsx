@@ -62,6 +62,9 @@ import {
 } from '@/components/uistacks'
 import SmoothUiContextMeter from '@/components/smoothui/ai-context-meter'
 import KokonutContextMeter from '@/components/kokonutui/ai-context-meter'
+import { AuiContextDisplay } from '@/components/assistant-ui/elements/extended-elements'
+import { BeuiProContextMeter } from '@/components/beui-pro'
+import { UiArcUsageMeter } from '@/components/uiarc/usage-meter'
 
 const COMPOSER_WIDTH_CLASS: Record<string, string> = {
   compact: 'max-w-[680px]',
@@ -267,9 +270,15 @@ export const PromptComposer = memo(function PromptComposer({
   const isUiStacksDockedShell = rawComposerVariant === 'uistacks_docked'
   const isTweenlyAiInput = rawComposerVariant === 'tweenly_ai_input'
   const isEasyUiPromptInput = rawComposerVariant === 'easyui_prompt_input'
+  const isMotionBrewPrompt = rawComposerVariant === 'motion_brew_prompt'
+  const isBeuiProInput = rawComposerVariant === 'beui_pro_input'
   const composerVariant: PromptInputVariant = isBeuiPromptShell
     ? 'floating'
-    : isUiStacksDockedShell || isTweenlyAiInput || isEasyUiPromptInput
+    : isUiStacksDockedShell ||
+        isTweenlyAiInput ||
+        isEasyUiPromptInput ||
+        isMotionBrewPrompt ||
+        isBeuiProInput
       ? 'default'
       : (rawComposerVariant as PromptInputVariant)
   const composerLoaderStyle = chatSlot?.composer_loader_style || 'none'
@@ -482,6 +491,10 @@ export const PromptComposer = memo(function PromptComposer({
               'rounded-[26px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_90%,var(--card))] shadow-[0_14px_34px_-18px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.06)] transition-all focus-within:border-[var(--accent)]/60 focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--accent)_14%,transparent)]',
             isEasyUiPromptInput &&
               'rounded-[14px] border border-[var(--border-strong)] bg-[var(--card)] shadow-xs transition-all focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20',
+            isMotionBrewPrompt &&
+              'rounded-[24px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_92%,var(--bg))] shadow-[0_12px_32px_-16px_rgba(0,0,0,0.5)] transition-all focus-within:border-[var(--accent)]/60 focus-within:shadow-[0_16px_38px_-16px_color-mix(in_srgb,var(--accent)_28%,transparent)]',
+            isBeuiProInput &&
+              'rounded-[16px] border border-[var(--border-strong)] bg-[var(--surface)] shadow-[0_4px_20px_-10px_rgba(0,0,0,0.45)] transition-all focus-within:border-[var(--accent)]/70',
             composerLoaderStyle === 'boardui_composer_loader' && 'bg-transparent shadow-none',
             promptInputChrome,
           )}
@@ -627,14 +640,97 @@ export const PromptComposer = memo(function PromptComposer({
 
               <PromptInputActions>
                 {showContextMeter ? (
-                  contextMeterVariant === 'smoothui_meter' ? (
+                  contextMeterVariant === 'aui_context_display' ? (
+                    <AuiContextDisplay
+                      used={activeContextTokens}
+                      limit={contextLimit}
+                      model={activeModel}
+                      segments={meterSegmentsList}
+                      menuAnimation={menuAnim}
+                      className={contextMeterChrome}
+                      panelClassName={contextMeterMenuChrome}
+                    />
+                  ) : contextMeterVariant === 'beui_pro_context_meter' ? (
+                    <Popover>
+                      <PopoverTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label="Open context breakdown"
+                          className="inline-flex cursor-pointer items-center border-0 bg-transparent p-0 outline-none"
+                        >
+                          <BeuiProContextMeter
+                            used={activeContextTokens}
+                            limit={contextLimit}
+                            segments={meterSegmentsList.map((s) => ({
+                              id: s.key,
+                              label: s.label,
+                              tokens: s.tokens,
+                            }))}
+                            className={contextMeterChrome}
+                          />
+                        </button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        side="top"
+                        align="end"
+                        data-composer-menu-anim={menuAnim}
+                        className={cn('w-72 p-0', contextMeterMenuChrome)}
+                      >
+                        <ContextMeterMenuBody
+                          limit={contextLimit}
+                          used={activeContextTokens}
+                          segments={meterSegmentsList}
+                          model={activeModel}
+                          menuStyle={contextMeterMenuStyle}
+                        />
+                      </PopoverContent>
+                    </Popover>
+                  ) : contextMeterVariant === 'uiarc_usage_meter' ? (
+                    <Popover>
+                      <PopoverTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label="Open context usage arc"
+                          className={cn(
+                            'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--card)]/85 px-2.5 font-mono text-[11px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]/55',
+                            contextMeterChrome,
+                          )}
+                        >
+                          <span className="size-2 rounded-full bg-[var(--accent)]" />
+                          <span className="tabular-nums">
+                            {Math.min(100, Math.round((activeContextTokens / Math.max(1, contextLimit)) * 100))}%
+                          </span>
+                        </button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        side="top"
+                        align="end"
+                        data-composer-menu-anim={menuAnim}
+                        className={cn('w-80 p-0', contextMeterMenuChrome)}
+                      >
+                        <UiArcUsageMeter
+                          compact
+                          title="Context Window"
+                          primaryValue={`${Math.min(100, Math.round((activeContextTokens / Math.max(1, contextLimit)) * 100))}%`}
+                          primaryCaption={activeModel || 'Context'}
+                          primaryPct={Math.min(100, Math.round((activeContextTokens / Math.max(1, contextLimit)) * 100))}
+                          segments={meterSegmentsList.map((s) => ({
+                            id: s.key,
+                            label: s.label,
+                            valueLabel: `${Math.round(s.tokens / 1000)}k`,
+                            pct: Math.min(100, Math.round((s.tokens / Math.max(1, contextLimit)) * 100)),
+                          }))}
+                        />
+                      </PopoverContent>
+                    </Popover>
+                  ) : contextMeterVariant === 'smoothui_meter' ? (
                     <Popover>
                       <PopoverTrigger asChild>
                         <div className="inline-flex items-center">
                           <SmoothUiContextMeter
                             used={activeContextTokens}
                             limit={contextLimit}
-                            chrome="minimal_bare"
+                            chrome="bordered_filled"
                             className={contextMeterChrome}
                           />
                         </div>
@@ -661,6 +757,7 @@ export const PromptComposer = memo(function PromptComposer({
                       limit={contextLimit}
                       model={activeModel}
                       className={contextMeterChrome}
+                      panelClassName={contextMeterMenuChrome}
                       segments={meterSegmentsList.map((s) => ({
                         id: s.label,
                         label: s.label,
@@ -673,7 +770,7 @@ export const PromptComposer = memo(function PromptComposer({
                         <button
                           type="button"
                           aria-label="Open context breakdown"
-                          className="inline-flex cursor-pointer items-center bg-transparent p-0 outline-none"
+                          className="inline-flex cursor-pointer items-center border-0 bg-transparent p-0 outline-none"
                         >
                           <UiStacksContextMeter
                             used={activeContextTokens}
@@ -702,6 +799,7 @@ export const PromptComposer = memo(function PromptComposer({
                       segments={meterSegmentsList}
                       limit={contextLimit}
                       className={contextMeterChrome}
+                      panelClassName={contextMeterMenuChrome}
                     />
                   ) : contextMeterVariant === 'ai_elements_context' ? (
                     <AiElementsContext

@@ -354,6 +354,10 @@ function CollapsedSidebarRail({
   const borderOverride = SIDEBAR_BORDER_OVERRIDE[slot.sidebar_border_style || 'inherit']
   const bgOverride = SIDEBAR_BG_OVERRIDE[slot.sidebar_bg_style || 'inherit']
   const sidebarChrome = resolveComponentChrome(ui.components.chat_page, 'sidebar_frame')
+  const collapsedRailChrome = resolveComponentChrome(
+    ui.components.chat_page,
+    'sidebar_collapsed_rail',
+  )
   const newChatChrome = resolveComponentChrome(ui.components.chat_page, 'new_session_btn')
 
   if (collapsedStyle === 'minimal_toggle') {
@@ -371,6 +375,7 @@ function CollapsedSidebarRail({
               borderOverride,
               bgOverride,
               sidebarChrome,
+              collapsedRailChrome,
             )}
           >
             <span className="group-hover:hidden">
@@ -414,6 +419,7 @@ function CollapsedSidebarRail({
         borderOverride,
         bgOverride,
         sidebarChrome,
+        collapsedRailChrome,
       )}
     >
       <ZenkoTooltip label="Expand sidebar" side="right">
@@ -639,6 +645,7 @@ export const Sidebar = memo(function Sidebar({
       activeSessionId={activeSessionId}
       activeViewIsChat={activeView === 'chat'}
       sessionItemStyle={slot.session_item_style}
+      sessionItemChrome={resolveComponentChrome(ui.components.chat_page, 'session_items')}
       showSearch={slot.show_search !== false}
       showProjects={slot.show_projects !== false}
       showTimestamps={Boolean(slot.show_chat_timestamps)}
@@ -697,6 +704,7 @@ export const Sidebar = memo(function Sidebar({
         items={respItems}
         activeId={activeView === 'chat' ? activeSessionId : null}
         sessionItemStyle={slot.session_item_style}
+      sessionItemChrome={resolveComponentChrome(ui.components.chat_page, 'session_items')}
         smoothScroll={ui.motion.smooth_scroll !== false}
         inlinePreview={inlinePreview}
         onSelectItem={onSelectSession}
@@ -849,6 +857,7 @@ export const Sidebar = memo(function Sidebar({
         mobile="sidebar"
         user={null}
         sessionItemStyle={slot.session_item_style}
+      sessionItemChrome={resolveComponentChrome(ui.components.chat_page, 'session_items')}
         smoothScroll={ui.motion.smooth_scroll !== false}
         onDeleteChild={!inlinePreview ? onDeleteSession : undefined}
         onNavigate={(id) => {

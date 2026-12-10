@@ -54,6 +54,18 @@ import { LibrariesMetalFx } from '@/components/libraries/LibrariesDevKit'
 import SmoothUiContextMeter from '@/components/smoothui/ai-context-meter'
 import KokonutContextMeter from '@/components/kokonutui/ai-context-meter'
 import { KokonutReasoning } from '@/components/kokonutui/ai-extended'
+import { AiCssThinkingReasoning } from '@/components/aicss/AiCssKit'
+import {
+  AuiContextDisplay,
+  AuiConversationMap,
+} from '@/components/assistant-ui/elements/extended-elements'
+import { RunActivity as AuiRunActivity } from '@/components/assistant-ui/elements/run-activity'
+import { ToolTimeline as AuiToolTimeline } from '@/components/assistant-ui/elements/tool-timeline'
+import { BeuiProContextMeter } from '@/components/beui-pro'
+import { UiArcUsageMeter } from '@/components/uiarc/usage-meter'
+import { KobraReasoningSteps } from '@/components/kobra'
+import { TransitionsReasoningStream } from '@/components/transitions/TransitionsPack'
+import { Stretchtext } from '@/components/aimran/stretchtext'
 import { AgentActivity as BeuiAgentActivity } from '@/components/beui-kit/components/agents/agent-activity'
 import {
   ToolResult as BeuiToolResult,
@@ -1506,6 +1518,21 @@ export function renderChatCnStudioPreview(
     ),
     chatcn_scroll_to_bottom: () => {
       const scrollerChrome = resolveComponentChrome(chatSlot, 'scroller')
+      if (chatSlot.scroller_style === 'aui_conversation_map') {
+        return (
+          <ChatCnPreviewStage ui={ui}>
+            <AuiConversationMap
+              className={scrollerChrome}
+              activeId="t3"
+              nodes={[
+                { id: 't1', role: 'user', label: 'Audit per-component chrome keys', detail: '12:04' },
+                { id: 't2', role: 'tools', label: 'Read 4 files · ran studio_schema tests', detail: '3.2s' },
+                { id: 't3', role: 'assistant', label: 'Fixed table frame & sources trigger chrome', detail: 'Now' },
+              ]}
+            />
+          </ChatCnPreviewStage>
+        )
+      }
       if (chatSlot.scroller_style === 'beui_scroller') {
         return (
           <ChatCnPreviewStage ui={ui}>
@@ -1715,7 +1742,84 @@ export function renderChatCnStudioPreview(
             <span className="chatcn-text-13 text-chatcn-fg-muted">
               Click gauge to open the independently styled Context Meter Menu
             </span>
-            {variant === 'smoothui_meter' ? (
+            {variant === 'aui_context_display' ? (
+              <AuiContextDisplay
+                used={68_400}
+                limit={200_000}
+                model={ctx.activeModel || 'claude-sonnet-4-6'}
+                segments={sampleSegments}
+                menuAnimation={menuAnim}
+                className={meterChrome}
+                panelClassName={menuChrome}
+              />
+            ) : variant === 'beui_pro_context_meter' ? (
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button type="button" className="inline-flex cursor-pointer border-0 bg-transparent p-0 outline-none">
+                    <BeuiProContextMeter
+                      used={68_400}
+                      limit={200_000}
+                      segments={sampleSegments.map((s) => ({
+                        id: s.key,
+                        label: s.label,
+                        tokens: s.tokens,
+                      }))}
+                      className={meterChrome}
+                    />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent
+                  side="bottom"
+                  align="end"
+                  data-composer-menu-anim={menuAnim}
+                  className={cn('w-72 p-0', menuChrome)}
+                >
+                  <ContextMeterMenuBody
+                    limit={200_000}
+                    used={68_400}
+                    segments={sampleSegments}
+                    model={ctx.activeModel || 'claude-sonnet-4-6'}
+                    menuStyle={menuStyle}
+                  />
+                </PopoverContent>
+              </Popover>
+            ) : variant === 'uiarc_usage_meter' ? (
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    className={cn(
+                      'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--card)]/85 px-2.5 font-mono text-[11px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]/55',
+                      meterChrome,
+                    )}
+                  >
+                    <span className="size-2 rounded-full bg-[var(--accent)]" />
+                    <span className="tabular-nums">34%</span>
+                    <span className="text-[var(--muted)]">68.4k/200k</span>
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent
+                  side="bottom"
+                  align="end"
+                  data-composer-menu-anim={menuAnim}
+                  className={cn('w-80 p-0', menuChrome)}
+                >
+                  <UiArcUsageMeter
+                    compact
+                    title="Context Window"
+                    primaryValue="34%"
+                    primaryCaption={ctx.activeModel || 'claude-sonnet-4-6'}
+                    primaryPct={34}
+                    segments={sampleSegments.map((s) => ({
+                      id: s.key,
+                      label: s.label,
+                      valueLabel: `${(s.tokens / 1000).toFixed(1)}k`,
+                      pct: Math.round((s.tokens / 200_000) * 100),
+                    }))}
+                  />
+                </PopoverContent>
+              </Popover>
+            ) : variant === 'smoothui_meter' ? (
               <Popover>
                 <PopoverTrigger asChild>
                   <div className="inline-flex items-center">
@@ -1749,6 +1853,7 @@ export function renderChatCnStudioPreview(
                 limit={200_000}
                 model={ctx.activeModel || 'claude-sonnet-4-6'}
                 className={meterChrome}
+                panelClassName={menuChrome}
                 segments={sampleSegments.map((s) => ({
                   id: s.key,
                   label: s.label,
@@ -1758,7 +1863,7 @@ export function renderChatCnStudioPreview(
             ) : variant === 'uistacks_meter' ? (
               <Popover>
                 <PopoverTrigger asChild>
-                  <button type="button" className="inline-flex cursor-pointer bg-transparent p-0">
+                  <button type="button" className="inline-flex cursor-pointer border-0 bg-transparent p-0 outline-none">
                     <UiStacksContextMeter used={68_400} limit={200_000} className={meterChrome} />
                   </button>
                 </PopoverTrigger>
@@ -1782,6 +1887,7 @@ export function renderChatCnStudioPreview(
                 limit={200_000}
                 segments={sampleSegments}
                 className={meterChrome}
+                panelClassName={menuChrome}
               />
             ) : variant === 'ai_elements_context' ? (
               <AiElementsContext
@@ -1937,7 +2043,35 @@ export function renderChatCnStudioPreview(
       const chrome = resolveComponentChrome(chatSlot, 'reasoning', { padIfStyled: 'px-3 py-2' })
       return (
         <ChatCnPreviewStage ui={ui} key={`r-${replayTick}`}>
-          {rawVar === 'kokonut_reasoning' ? (
+          {rawVar === 'aicss_thinking_reasoning' ? (
+            <AiCssThinkingReasoning
+              title="Thought process"
+              content={SAMPLE_THOUGHT}
+              durationLabel="2.0s"
+              streaming={false}
+              defaultOpen
+              className={chrome}
+            />
+          ) : rawVar === 'kobra_reasoning' ? (
+            <KobraReasoningSteps
+              thinking={SAMPLE_THOUGHT}
+              durationLabel="2.0s"
+              defaultOpen
+              className={chrome}
+            />
+          ) : rawVar === 'transitions_reasoning' ? (
+            <TransitionsReasoningStream text={SAMPLE_THOUGHT} className={chrome} />
+          ) : rawVar === 'aimran_stretchtext' ? (
+            <Stretchtext
+              className={chrome}
+              kicker="Tap the underlined reasoning"
+              segments={[
+                { kind: 'text', text: 'Checked ' },
+                { kind: 'expand', id: 'jwt', trigger: 'JWT verification', detail: SAMPLE_THOUGHT },
+                { kind: 'text', text: ' before pinning HS256.' },
+              ]}
+            />
+          ) : rawVar === 'kokonut_reasoning' ? (
             <KokonutReasoning
               title="Thought process"
               content={SAMPLE_THOUGHT}
@@ -1994,7 +2128,37 @@ export function renderChatCnStudioPreview(
       const compact = chatSlot.chatcn_trace_density === 'compact'
       return (
         <ChatCnPreviewStage ui={ui}>
-          {trVar === 'shadcn_trace' ? (
+          {trVar === 'aui_tool_timeline' ? (
+            <AuiToolTimeline
+              open={true}
+              onOpenChange={() => {}}
+              visibleSteps={3}
+              streaming={false}
+              restingLabel="Completed 3 steps"
+              activeLabel="Running steps…"
+              stats={[{ file: 'src/lib/runs.ts', added: 12, removed: 4 }]}
+              className={trChrome}
+              steps={[
+                { id: 's1', verb: 'Search', chip: 'src/lib/runs.ts', icon: FolderSearch },
+                { id: 's2', verb: 'Edit', chip: 'src/lib/runs.ts', icon: Pencil },
+                { id: 's3', verb: 'Run', chip: 'cargo test --workspace', icon: Terminal },
+              ]}
+            />
+          ) : trVar === 'aui_run_activity' ? (
+            <AuiRunActivity
+              status="complete"
+              statusLabel="Completed run"
+              durationLabel="1.1s"
+              open={true}
+              onOpenChange={() => {}}
+              className={trChrome}
+              entries={[
+                { id: 'a1', kind: 'tool', label: 'Search code · src/lib/runs.ts', content: 'Found 3 query references.' },
+                { id: 'a2', kind: 'tool', label: 'Edit file · src/lib/runs.ts', content: 'Removed eager logs join and added limit=20.' },
+                { id: 'a3', kind: 'tool', label: 'Run tests · cargo test --workspace', content: 'All workspace tests passed.' },
+              ]}
+            />
+          ) : trVar === 'shadcn_trace' ? (
             <ShadcnTrace
               title="Execution Trace"
               compact={compact}

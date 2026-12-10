@@ -154,6 +154,7 @@ export const FloatingDock = memo(function FloatingDock({
     effectiveZModes.find((m) => m.id === zmode)?.label || zmode
 
   const dockShellChrome = resolveComponentChrome(ui.components.chat_page, 'dock_shell')
+  const dockIndicatorChrome = resolveComponentChrome(ui.components.chat_page, 'dock_indicator')
   const dockQuickChrome = resolveComponentChrome(ui.components.chat_page, 'dock_quick_controls')
 
   const renderQuickControls = (btnRadius = 'rounded-[11px]') => {
@@ -333,7 +334,7 @@ export const FloatingDock = memo(function FloatingDock({
         <motion.span
           layoutId={layoutId}
           transition={reduce ? { duration: 0 } : SPRING_LAYOUT}
-          className="pointer-events-none absolute inset-0 rounded-[11px]"
+          className={cn('pointer-events-none absolute inset-0 rounded-[11px]', dockIndicatorChrome)}
           style={{ backgroundColor: 'var(--primary)' }}
         />
       )
@@ -343,7 +344,10 @@ export const FloatingDock = memo(function FloatingDock({
         <motion.span
           layoutId={layoutId}
           transition={reduce ? { duration: 0 } : SPRING_LAYOUT}
-          className="pointer-events-none absolute right-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full"
+          className={cn(
+            'pointer-events-none absolute right-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full',
+            dockIndicatorChrome,
+          )}
           style={{ backgroundColor: 'var(--accent)' }}
         />
       )
@@ -353,7 +357,10 @@ export const FloatingDock = memo(function FloatingDock({
         <motion.span
           layoutId={layoutId}
           transition={reduce ? { duration: 0 } : SPRING_LAYOUT}
-          className="pointer-events-none absolute bottom-1 h-1 w-1 rounded-full"
+          className={cn(
+            'pointer-events-none absolute bottom-1 h-1 w-1 rounded-full',
+            dockIndicatorChrome,
+          )}
           style={{ backgroundColor: 'var(--accent)' }}
         />
       )
@@ -362,7 +369,10 @@ export const FloatingDock = memo(function FloatingDock({
       <motion.span
         layoutId={layoutId}
         transition={reduce ? { duration: 0 } : SPRING_LAYOUT}
-        className="pointer-events-none absolute inset-0 rounded-[11px] border"
+        className={cn(
+          'pointer-events-none absolute inset-0 rounded-[11px] border',
+          dockIndicatorChrome,
+        )}
         style={{
           backgroundColor: 'color-mix(in srgb, var(--accent) 14%, transparent)',
           borderColor: 'color-mix(in srgb, var(--accent) 52%, transparent)',

@@ -2490,6 +2490,8 @@ export interface SidebarNavProps {
   footer?: (collapsed: boolean) => React.ReactNode;
   /** Active highlight style applied to session/child items from Theme Studio. */
   sessionItemStyle?: SidebarSessionItemStyle;
+  /** Optional per-component surface chrome class for session rows. */
+  sessionItemChrome?: string;
   /** Optional delete action shown on hover for child session rows. */
   onDeleteChild?: (id: string) => void;
   /** Enable Lenis smooth scrolling on the inner list. */
@@ -2759,6 +2761,7 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
       collapsedBody,
       footer,
       sessionItemStyle = "soft_fill",
+      sessionItemChrome,
       onDeleteChild,
       smoothScroll = false,
       mobile = "auto",
@@ -3216,7 +3219,10 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
                                         aria-current={on ? "page" : undefined}
                                         onFocus={() => setHover(key)}
                                         onClick={() => go(kid.id)}
-                                        className="relative flex h-full w-full cursor-pointer items-center rounded-[var(--radius-sm)] pl-9 pr-7 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/40"
+                                        className={cn(
+                                          "relative flex h-full w-full cursor-pointer items-center rounded-[var(--radius-sm)] pl-9 pr-7 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/40",
+                                          sessionItemChrome,
+                                        )}
                                       >
                                         {on && activeTone && pill("active", activeTone)}
                                         {hover === key &&

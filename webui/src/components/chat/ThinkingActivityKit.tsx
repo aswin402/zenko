@@ -31,6 +31,14 @@ import {
   type ThinkingOrbState,
 } from '@/components/libraries/LibrariesDevKit'
 import { AiStatus as RareUiAiStatus } from '@/components/rareui/ai-status'
+import { AiCssOrb } from '@/components/aicss/AiCssKit'
+import { PixelLoader as EaseUiPixelLoader } from '@/components/easeui/pixel-loader'
+import { ThinkingIndicator as AuiThinkingIndicator } from '@/components/assistant-ui/elements/thinking-indicator'
+import { GenerationLoader as AuiGenerationLoader } from '@/components/assistant-ui/elements/loading-state'
+import { RunActivity as AuiRunActivity } from '@/components/assistant-ui/elements/run-activity'
+import { BeuiProThinkingLoader } from '@/components/beui-pro'
+import KokonutAILoading from '@/components/kokonutui/ai-loading'
+import { UiStacksGenerationProgress } from '@/components/uistacks'
 
 /**
  * Separated, modular Thinking Animation, Loading Bar/Dot Loader, and Live State Animation kit.
@@ -279,6 +287,73 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
     )
   }
 
+  if (style === 'aicss_orb') {
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style={style}
+        className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
+      >
+        <AiCssOrb size={18} color={dotColors.active} />
+      </span>
+    )
+  }
+
+  if (style === 'easeui_pixel_loader') {
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style={style}
+        className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
+        style={{ color: dotColors.active }}
+      >
+        <EaseUiPixelLoader label="" />
+      </span>
+    )
+  }
+
+  if (style === 'aui_loading_dots' || style === 'aui_loading_squares') {
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style={style}
+        className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
+        style={{ color: dotColors.active }}
+      >
+        <AuiGenerationLoader
+          label=""
+          tick={0}
+          inline
+          variant={style === 'aui_loading_squares' ? 'squares' : 'dots'}
+        />
+      </span>
+    )
+  }
+
+  if (style === 'beui_pro_thinking') {
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style={style}
+        className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
+      >
+        <BeuiProThinkingLoader label="" active />
+      </span>
+    )
+  }
+
+  if (style === 'kokonut_loading') {
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style={style}
+        className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
+      >
+        <KokonutAILoading label="" active />
+      </span>
+    )
+  }
+
   if (style === 'halaska_orb') {
     return (
       <span
@@ -334,6 +409,67 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
   const loaderNode = showLoader ? <ThinkingLoaderGlyph chatSlot={chatSlot} /> : null
 
   const RENDERERS: Record<string, () => ReactNode> = {
+    aicss_thinking_reasoning: () => {
+      const dotColors = resolveThinkingLoaderColors(chatSlot)
+      return (
+        <div
+          data-slot="thinking-indicator"
+          data-variant="aicss_thinking_reasoning"
+          className={cn(
+            'inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)]/75 px-3 py-1 text-[13px]',
+            thinkingChrome,
+            className,
+          )}
+        >
+          <AiCssOrb size={15} color={dotColors.active} />
+          <span className="aicss-shimmer-label font-medium">{label}…</span>
+        </div>
+      )
+    },
+    aicss_orb: () => {
+      const dotColors = resolveThinkingLoaderColors(chatSlot)
+      return (
+        <AiCssOrb
+          size={18}
+          color={dotColors.active}
+          pill
+          label={label}
+          className={cn(thinkingChrome, className)}
+        />
+      )
+    },
+    aui_thinking_indicator: () => (
+      <div
+        data-slot="thinking-indicator"
+        data-variant="aui_thinking_indicator"
+        className={cn('inline-flex items-center gap-2', thinkingChrome, className)}
+      >
+        <AuiThinkingIndicator label={label} />
+      </div>
+    ),
+    easeui_pixel_loader: () => (
+      <div
+        data-slot="thinking-indicator"
+        data-variant="easeui_pixel_loader"
+        className={cn('inline-flex items-center gap-2', thinkingChrome, className)}
+      >
+        <EaseUiPixelLoader label={label} showElapsed />
+      </div>
+    ),
+    beui_pro_thinking: () => (
+      <BeuiProThinkingLoader
+        label={`${label}…`}
+        active
+        className={cn(thinkingChrome, className)}
+      />
+    ),
+    kokonut_loading: () => (
+      <KokonutAILoading
+        label={`${label}…`}
+        active
+        className={cn(thinkingChrome, className)}
+      />
+    ),
     transitions_thinking_states: () => (
       <div
         data-slot="thinking-indicator"
@@ -507,6 +643,54 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
       : undefined
 
   if (!isRunning && variant !== 'badge') return null
+
+  if (variant === 'aui_run_activity') {
+    return (
+      <div
+        role="status"
+        data-slot="chatcn-calm-status"
+        data-variant="aui_run_activity"
+        className={cn('w-full max-w-md', className)}
+      >
+        <AuiRunActivity
+          status={isRunning ? 'running' : 'complete'}
+          statusLabel={meta.label}
+          durationLabel={secondsLabel}
+          open={false}
+          onOpenChange={() => {}}
+          entries={[
+            { id: 'ra-1', kind: 'tool', label: 'Inspecting workspace context', content: 'Loaded active workspace files.' },
+            { id: 'ra-2', kind: 'commentary', label: `${meta.label}…`, content: isRunning ? 'Streaming live step.' : 'Completed step.' },
+          ]}
+          className={runStatusChrome}
+        />
+      </div>
+    )
+  }
+
+  if (variant === 'aicss_orb') {
+    const dotColors = resolveThinkingLoaderColors(chatSlot)
+    return (
+      <AiCssOrb
+        size={18}
+        color={dotColors.active}
+        pill
+        label={secondsLabel ? `${meta.label} · ${secondsLabel}` : meta.label}
+        className={cn(runStatusChrome, className)}
+      />
+    )
+  }
+
+  if (variant === 'uistacks_generation_progress') {
+    return (
+      <UiStacksGenerationProgress
+        title={meta.label}
+        status={isRunning ? 'generating' : 'done'}
+        elapsedLabel={secondsLabel}
+        className={cn(runStatusChrome, className)}
+      />
+    )
+  }
 
   if (variant === 'transitions_states') {
     return (

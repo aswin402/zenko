@@ -68,6 +68,8 @@ export interface ContextMeterProps
   align?: "start" | "end";
   /** Override any built-in string, e.g. for translation. */
   labels?: Partial<ContextMeterMessages>;
+  /** Optional chrome class for the expanded panel (independent from trigger). */
+  panelClassName?: string;
 }
 
 type Level = "normal" | "warning" | "danger";
@@ -234,6 +236,7 @@ export function ContextMeter({
   align = "start",
   labels,
   className,
+  panelClassName,
   ...props
 }: ContextMeterProps) {
   const t = useMessages("contextMeter", contextMeterMessages, labels);
@@ -376,11 +379,11 @@ export function ContextMeter({
             key="panel"
             layoutId={surfaceId}
             transition={morph}
-            style={hasCustomSurface ? undefined : { borderRadius: PANEL_RADIUS }}
+            style={panelClassName?.includes("zchrome-") ? undefined : { borderRadius: PANEL_RADIUS }}
             className={cn(
               anchor,
               "pointer-events-none z-30 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-border bg-background text-foreground",
-              className,
+              panelClassName,
             )}
           >
             {/* The panel covers the returning pill for the whole fold, so its

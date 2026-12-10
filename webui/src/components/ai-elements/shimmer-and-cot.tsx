@@ -186,14 +186,14 @@ export const AiElementsSources = memo(function AiElementsSources({
   if (sources.length === 0) return null
 
   return (
-    <div
-      data-slot="ai-elements-sources"
-      className={cn('not-prose text-xs text-[var(--accent)]', className)}
-    >
+    <div data-slot="ai-elements-sources" className="not-prose text-xs text-[var(--accent)]">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-[var(--accent)] transition-opacity hover:opacity-85"
+        className={cn(
+          'inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-2 py-1 font-medium text-[var(--accent)] transition-opacity hover:opacity-85',
+          className,
+        )}
       >
         <span>
           Used {sources.length} {sources.length === 1 ? 'source' : 'sources'}

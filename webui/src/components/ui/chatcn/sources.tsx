@@ -132,14 +132,15 @@ function Sources({
       defaultOpen={defaultOpen}
       onOpenChange={onOpenChange}
       data-slot="sources"
-      className={cn("group/sources chatcn-text-14 min-w-0", className)}
+      className="group/sources chatcn-text-14 min-w-0"
       {...props}
     >
       <Collapsible.Trigger
         className={cn(
-          "chatcn-focus rounded-chatcn-md inline-flex h-8 items-center gap-2 ps-1.5 pe-2 select-none",
+          "chatcn-focus rounded-chatcn-md inline-flex h-8 cursor-pointer items-center gap-2 border border-transparent ps-1.5 pe-2.5 select-none",
           "text-chatcn-fg-muted hover:bg-chatcn-fill-hover hover:text-chatcn-fg ease-chatcn-standard transition-colors duration-150",
           "data-[state=open]:text-chatcn-fg pointer-coarse:h-11",
+          className,
         )}
       >
         <span className="flex items-center">

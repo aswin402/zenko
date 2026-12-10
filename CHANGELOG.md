@@ -4,6 +4,33 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.153] - 2026-12-11
+
+Refined the **Agent Tree Rail** `hierarchy_line` thickness to match the crisp left sidebar dropdown line, restored all missing component variants across Appearance Studio, added all 5 **AICSS (`aicss.dev`)** primitives and all 19 **Assistant-UI (`assistant-ui`)** elements (plus a dedicated **Error State & Stopped Run** section), eliminated extra outer wrapper `div` border bugs on **Context Meter Trigger**, **Prompt Attachments Strip**, and other components, fixed **Streaming Text & Response** preview switching across all 11 options, and achieved 100% (137/137) working per-component **Border, Corner Radius & Background** customization across **Table**, **Sources & Citations**, and every Studio component.
+
+### Added
+- **AICSS (`aicss.dev`) Component Kit (`webui/src/components/aicss/AiCssKit.tsx`, `webui/src/index.css`):**
+  - Built 5 zero-dependency theme-bound AICSS primitives: `AiCssOrb` (`aicss_orb` for Agent Avatar, Thinking Loader & Live State), `AiCssThinkingReasoning` (`aicss_thinking_reasoning`), `AiCssStreamingText` (`aicss_streaming_text`), `AiCssInlineCitations` (`aicss_inline_citations`), and `AiCssReasoningEffort` (`aicss_reasoning_effort` for Model Mode / Reasoning Effort selection).
+- **Complete 19-Element Assistant-UI (`assistant-ui`) Integration (`webui/src/components/assistant-ui/elements/extended-elements.tsx` + existing `elements/*`):**
+  - Added the 5 missing elements (`AuiRetrievalChunks`, `AuiAgentPlan`, `AuiApprovalCard`, `AuiConversationMap`, `AuiContextDisplay`) and wired all 19 requested Assistant-UI elements (`streaming-text`, `error-state`, `tool-call`, `run-activity`, `tool-timeline`, `terminal-block`, `code-diff`, `reviewable-diff`, `file-tree`, `web-search`, `retrieval-chunks`, `memory-chips`, `agent-plan`, `approval-card`, `option-list`, `question-flow`, `todo-list`, `conversation-map`, `context-display`, plus `data-table`, `day-separator`, `code-runner`, `stopped-run`) into Appearance Studio and live Chat Page renderers.
+  - Added a dedicated **Error State & Stopped Run** (`chatcn_error_state`) component under **Notices, Memory & Telemetry** and variant selector for **Memory Chip** (`chatcn_memory_chip_variant`).
+- **Restored All Previously Missing Kit Variants (`crates/zenko-core/src/studio_schema/mod.rs`, `webui/src/components/views/{ChatCnRichPreviews,ChatCnStudioPreviews}.tsx`, `webui/src/components/chat/{AgentResponseFlow,ThinkingActivityKit,PromptComposer,ChatCnToolRenderer}.tsx`):**
+  - Exposed all existing Kobra, EaseUI, Interior, Dissolve, BeUI-Pro, AIMRAN, UIArc, Motion Brew, UIStacks, and KokonutUI options that were previously omitted from active `OPT_*` tables in the Rust Studio schema.
+
+### Fixed
+- **Slimmer Agent Tree Rail Hierarchy Line (`webui/src/components/chat/AgentResponseFlow.tsx`):**
+  - Refined `hierarchy_line` rail geometry (`left-[3px] w-px scale-x-[0.8]`, `pl-3`, subtle `color-mix(in srgb, var(--border) 62%, transparent)` default) to match the fine hierarchy connector line in the left navigation dropdown menu.
+- **Eliminated Extra Outer `div` Borders (`webui/src/components/{smoothui/ai-context-meter,uistacks/extensions,kokonutui/{ai-diff-review,ai-tool-approval},views/AppearanceStudio}.tsx`):**
+  - Moved `zchrome-*` directly onto visible `<button>` / card / chip elements instead of outer wrapper `<div>` containers on `SmoothUiContextMeter`, `UiStacksPromptAttachments`, `UiStacksReviewStack`, `KokonutAIDiffReview`, and `KokonutAIToolApproval`, and removed the redundant `wrapStageChrome` outer stage wrapper in `AppearanceStudio.tsx`.
+  - Added independent `panelClassName` props on `BeuiContextMeter` and `KokonutContextMeter` so Context Meter Trigger and Context Meter Menu style independently.
+- **Working Per-Component Border, Corner Radius & Background Across All 137 Components (`webui/src/lib/chrome.ts`, `webui/src/components/ui/chatcn/{table,sources}.tsx`, `webui/src/components/views/StudioPreviews.tsx`, `webui/src/components/chat/{Sidebar,SidebarChatExplorer}.tsx`, `webui/src/components/beui/FloatingDock.tsx`):**
+  - Cleared `background-image: none !important` whenever a custom or solid background override is active in `chrome.ts`.
+  - Fixed **Table** chrome across all 5 variants (`chatcn`, `aui_data_table`, `halaska_table`, `uistacks_streaming_table`, `easeui_table`) by placing `className` directly on the framed table container and keeping `<th>`/`<td>` backgrounds translucent/transparent so custom frames and backgrounds show cleanly.
+  - Fixed **Sources & Citations** chrome across all 8 variants by placing `className` directly on visible trigger pill/card elements instead of unstyled outer wrappers.
+  - Wired all remaining unwired `surface_chrome` keys across Studio previews, Left Menubar session items (`SidebarChatExplorer`, `ResponsiveSidebar`, `SidebarNav`), collapsed sidebar rail, and Right Dock indicator (137/137 wired, 0 unwired).
+- **Streaming Text & Response Preview Reactivity (`webui/src/components/views/ChatCnRichPreviews.tsx`):**
+  - Updated `StreamingTextPreview` to reset and re-animate cleanly on every variant change (`[replayTick, styleKey]` + keyed instances) across all 11 streaming styles.
+
 ## [0.1.152] - 2026-12-10
 
 Added full **Agent Tree Rail & Steps** connector line color customization (presets + custom hex picker), built two new interactive magnetic **Reasoning Effort** sliders matching both calibrated tick-ruler and thermal flame-capsule designs alongside **Transitions.dev Magnetic Slider**, and wired complete component option sets across **Kryptonite UI**, **AIMRAN Copy Command**, **Transitions.dev Streaming Text**, **SmoothUI**, **Skiper41 Progressive Blur**, **RareUI**, and **KokonutUI** into Appearance Studio and live Chat Page surfaces.

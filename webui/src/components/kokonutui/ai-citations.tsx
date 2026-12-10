@@ -219,7 +219,7 @@ export default function KokonutAICitations({
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className={cn('relative', parts ? 'w-full' : 'inline-block', className)} ref={rootRef}>
+      <div className={cn('relative', parts ? 'w-full' : 'inline-block')} ref={rootRef}>
         {parts && parts.length > 0 && (
           <p className="text-pretty text-[14.5px] leading-7 text-[var(--fg)]/92">
             {parts.map((part, index) => {
@@ -345,7 +345,10 @@ export default function KokonutAICitations({
             <button
               aria-controls={listId}
               aria-expanded={listOpen}
-              className="group/sources inline-flex cursor-pointer items-center gap-2 rounded-full border border-[var(--border)]/75 bg-[var(--card)]/70 py-1 pr-2.5 pl-1 text-[11.5px] text-[var(--muted)] outline-none transition-colors hover:border-[var(--accent)]/45 hover:text-[var(--fg)] focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+              className={cn(
+                'group/sources inline-flex cursor-pointer items-center gap-2 rounded-full border border-[var(--border)]/75 bg-[var(--card)]/70 py-1 pr-2.5 pl-1 text-[11.5px] text-[var(--muted)] outline-none transition-colors hover:border-[var(--accent)]/45 hover:text-[var(--fg)] focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50',
+                className,
+              )}
               onClick={() => setListOpen((open) => !open)}
               type="button"
             >

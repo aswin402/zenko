@@ -3175,12 +3175,17 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
 
     restore_points: () => <RestorePointsPreview ui={ui} />,
 
-    cron_cards: () => <CronCardsPreview ui={ui} onToast={ctx.onTestToast} />,
+    cron_cards: () => (
+      <div className={cn('w-full max-w-[620px]', resolveComponentChrome(chatSlot, 'cron_cards', { padIfStyled: 'p-2.5' }))}>
+        <CronCardsPreview ui={ui} onToast={ctx.onTestToast} />
+      </div>
+    ),
 
     agent_roster: () => {
       const rosterStyle = ui.components.workspace_views?.agent_roster_style || 'uistacks_agent_roster'
+      const rosterChrome = resolveComponentChrome(chatSlot, 'agent_roster', { padIfStyled: 'p-2.5' })
       return (
-        <div className="w-full max-w-[620px]">
+        <div className={cn('w-full max-w-[620px]', rosterChrome)}>
           {rosterStyle === 'chatcn_subagent' ? (
             <div className="flex flex-col gap-2">
               <ChatCnHandoff
@@ -3201,11 +3206,23 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       )
     },
 
-    model_fallback: () => <ModelFallbackPreview ui={ui} activeModel={activeModel} />,
+    model_fallback: () => (
+      <div className={cn('w-full max-w-[620px]', resolveComponentChrome(chatSlot, 'model_fallback', { padIfStyled: 'p-2.5' }))}>
+        <ModelFallbackPreview ui={ui} activeModel={activeModel} />
+      </div>
+    ),
 
-    mcp_servers: () => <McpServersPreview ui={ui} />,
+    mcp_servers: () => (
+      <div className={cn('w-full max-w-[620px]', resolveComponentChrome(chatSlot, 'mcp_servers', { padIfStyled: 'p-2.5' }))}>
+        <McpServersPreview ui={ui} />
+      </div>
+    ),
 
-    agent_builder: () => <AgentBuilderPreview ui={ui} onToast={ctx.onTestToast} />,
+    agent_builder: () => (
+      <div className={cn('w-full max-w-[620px]', resolveComponentChrome(chatSlot, 'agent_builder', { padIfStyled: 'p-2.5' }))}>
+        <AgentBuilderPreview ui={ui} onToast={ctx.onTestToast} />
+      </div>
+    ),
 
     concise_button: () => <ZModeButtonPreview ctx={ctx} />,
 
@@ -3480,7 +3497,10 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       if (ind === 'beui_smooth_scroll' || ind === 'beui_scroll_reveal') {
         return <BeuiScrollEffectPreview ui={ui} kind={ind} />
       }
-      const scrollChrome = resolveComponentChrome(chatSlot, 'scroll_container')
+      const scrollChrome = cn(
+        resolveComponentChrome(chatSlot, 'scrollbars'),
+        resolveComponentChrome(chatSlot, 'scroll_container'),
+      )
       return (
         <div className="flex w-full max-w-[580px] flex-col gap-2.5">
           <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
@@ -3562,7 +3582,12 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     motion_speed: () => <MotionSpeedPreview ui={ui} />,
 
     theme_transition: () => (
-      <div className="flex w-full max-w-[540px] flex-col items-center gap-3.5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 p-5 text-center">
+      <div
+        className={cn(
+          'flex w-full max-w-[540px] flex-col items-center gap-3.5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 p-5 text-center',
+          resolveComponentChrome(chatSlot, 'motion_speed'),
+        )}
+      >
         <div className="font-mono text-[11px] text-[var(--muted)]">
           Skiper26 reveal: <span style={{ color: 'var(--accent)' }}>{themeTransition}</span>
         </div>
@@ -3680,59 +3705,80 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       </div>
     ),
 
-    buttons: () => (
+    buttons: () => {
+      const btnChrome = resolveComponentChrome(chatSlot, 'buttons')
+      return (
       <div className="flex flex-wrap items-center justify-center gap-3 py-2">
         {ui.buttons.style === 'libraries_metal_fx' ? (
           <LibrariesMetalFx preset="chromatic" variant="button" strength={0.95}>
             <button
               type="button"
-              className="inline-flex cursor-pointer items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-[var(--fg)]"
+              className={cn(
+                'inline-flex cursor-pointer items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-[var(--fg)]',
+                btnChrome,
+              )}
             >
               <ZenkoIcon slot="sparkle" icons={ui.icons} size={14} /> Primary MetalFx
             </button>
           </LibrariesMetalFx>
         ) : ui.buttons.style === 'vengeance_liquid' ? (
-          <LiquidButton>
+          <LiquidButton className={btnChrome}>
             <ZenkoIcon slot="sparkle" icons={ui.icons} size={14} /> Primary Liquid
           </LiquidButton>
         ) : ui.buttons.style === 'vengeance_animated' ? (
-          <AnimatedButton>
+          <AnimatedButton className={btnChrome}>
             <ZenkoIcon slot="sparkle" icons={ui.icons} size={14} /> Primary Animated
           </AnimatedButton>
         ) : (
           <button
             type="button"
-            className="z-btn z-btn-primary transition-transform duration-150 hover:-translate-y-0.5 active:scale-95"
+            className={cn(
+              'z-btn z-btn-primary transition-transform duration-150 hover:-translate-y-0.5 active:scale-95',
+              btnChrome,
+            )}
           >
             <ZenkoIcon slot="sparkle" icons={ui.icons} size={14} /> Primary
           </button>
         )}
         <button
           type="button"
-          className="z-btn z-btn-vermilion-soft transition-transform duration-150 hover:-translate-y-0.5 active:scale-95"
+          className={cn(
+            'z-btn z-btn-vermilion-soft transition-transform duration-150 hover:-translate-y-0.5 active:scale-95',
+            btnChrome,
+          )}
         >
           <ZenkoIcon slot="plus" icons={ui.icons} size={14} /> Accent Soft
         </button>
         <button
           type="button"
-          className="z-btn z-btn-secondary transition-transform duration-150 hover:-translate-y-0.5 active:scale-95"
+          className={cn(
+            'z-btn z-btn-secondary transition-transform duration-150 hover:-translate-y-0.5 active:scale-95',
+            btnChrome,
+          )}
         >
           <ZenkoIcon slot="terminal" icons={ui.icons} size={14} /> Secondary
         </button>
         <button
           type="button"
-          className="z-btn z-btn-ghost transition-transform duration-150 hover:-translate-y-0.5 active:scale-95"
+          className={cn(
+            'z-btn z-btn-ghost transition-transform duration-150 hover:-translate-y-0.5 active:scale-95',
+            btnChrome,
+          )}
         >
           Ghost
         </button>
         <button
           type="button"
-          className="z-btn z-btn-danger transition-transform duration-150 hover:-translate-y-0.5 active:scale-95"
+          className={cn(
+            'z-btn z-btn-danger transition-transform duration-150 hover:-translate-y-0.5 active:scale-95',
+            btnChrome,
+          )}
         >
           Danger
         </button>
       </div>
-    ),
+      )
+    },
 
     card_surfaces: () => (
       <div className="flex w-full max-w-[600px] flex-col gap-3.5">
@@ -3799,7 +3845,12 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         )
 
       return (
-        <div className="flex w-full max-w-[560px] flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 p-5">
+        <div
+          className={cn(
+            'flex w-full max-w-[560px] flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 p-5',
+            resolveComponentChrome(chatSlot, 'link_hover'),
+          )}
+        >
           <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
             <span>Hover any link below</span>
             <span style={{ color: 'var(--accent)' }}>{linkHoverStyle}</span>
@@ -3874,7 +3925,9 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       )
     },
 
-    hover_hints: () => (
+    hover_hints: () => {
+      const hintChrome = resolveComponentChrome(chatSlot, 'hover_hints')
+      return (
       <div className="flex w-full max-w-[580px] flex-col items-center gap-5">
         {ui.surface.show_hover_hints === false ? (
           <div className="rounded-xl border border-dashed border-[var(--border)] px-5 py-4 font-mono text-[11.5px] text-[var(--muted)]">
@@ -3882,9 +3935,9 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           </div>
         ) : (
           <div className="flex flex-wrap items-center justify-center gap-3">
-            <ZenkoTooltipBadge label="Dashboard" />
-            <ZenkoTooltipBadge label="Chat Workbench" />
-            <ZenkoTooltipBadge label="Customization" shortcut="⌘." />
+            <ZenkoTooltipBadge label="Dashboard" className={hintChrome} />
+            <ZenkoTooltipBadge label="Chat Workbench" className={hintChrome} />
+            <ZenkoTooltipBadge label="Customization" shortcut="⌘." className={hintChrome} />
           </div>
         )}
 
@@ -3910,13 +3963,30 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           style:{ui.surface.tooltip_style || 'accent_edge'} · shape:{ui.surface.tooltip_shape || 'pill'} · motion:{ui.surface.tooltip_motion || 'spring'}
         </span>
       </div>
-    ),
+      )
+    },
 
     dashboard_preview: () => <DashboardMiniPreview ui={ui} section="all" />,
-    dashboard_layout: () => <DashboardMiniPreview ui={ui} section="layout" />,
-    dashboard_charts: () => <DashboardMiniPreview ui={ui} section="charts" />,
-    dashboard_heatmap: () => <DashboardMiniPreview ui={ui} section="heatmap" />,
-    dashboard_modules: () => <DashboardMiniPreview ui={ui} section="modules" />,
+    dashboard_layout: () => (
+      <div className={cn('w-full', resolveComponentChrome(chatSlot, 'dashboard_layout', { padIfStyled: 'p-2.5' }))}>
+        <DashboardMiniPreview ui={ui} section="layout" />
+      </div>
+    ),
+    dashboard_charts: () => (
+      <div className={cn('w-full', resolveComponentChrome(chatSlot, 'dashboard_charts', { padIfStyled: 'p-2.5' }))}>
+        <DashboardMiniPreview ui={ui} section="charts" />
+      </div>
+    ),
+    dashboard_heatmap: () => (
+      <div className={cn('w-full', resolveComponentChrome(chatSlot, 'dashboard_heatmap', { padIfStyled: 'p-2.5' }))}>
+        <DashboardMiniPreview ui={ui} section="heatmap" />
+      </div>
+    ),
+    dashboard_modules: () => (
+      <div className={cn('w-full', resolveComponentChrome(chatSlot, 'dashboard_modules', { padIfStyled: 'p-2.5' }))}>
+        <DashboardMiniPreview ui={ui} section="modules" />
+      </div>
+    ),
 
     tasks_plans: () => {
       const taskStyle = chatSlot.task_list_style || 'aui_todo_list'
@@ -4202,8 +4272,10 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       )
     },
 
-    accordion_only: () => (
-      <div className="w-full max-w-[560px]">
+    accordion_only: () => {
+      const accChrome = resolveComponentChrome(chatSlot, 'accordion_style', { padIfStyled: 'p-2.5' })
+      return (
+      <div className={cn('w-full max-w-[560px]', accChrome)}>
         {ui.surface.accordion_style === 'rareui_faq' ? (
           <RareFaq
             defaultValue="faq-1"
@@ -4246,7 +4318,8 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           />
         )}
       </div>
-    ),
+      )
+    },
 
     alerts_only: () => {
       if ((ui.surface.alert_style || 'beui_alert') === 'beui_alert') {
@@ -4308,13 +4381,21 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         />
       </div>
     ),
-    command_palette_only: () => <OverlaysPreview ctx={ctx} section="palette" />,
+    command_palette_only: () => (
+      <div className={cn('w-full max-w-[560px]', resolveComponentChrome(chatSlot, 'command_palette', { padIfStyled: 'p-2' }))}>
+        <OverlaysPreview ctx={ctx} section="palette" />
+      </div>
+    ),
     modals_popovers_only: () => {
       const pop = ui.surface.popover_style || 'gooey'
       if (pop === 'beui_popover' || pop === 'beui_popover_morph') {
         return <BeuiPopoverPreview ui={ui} mode={pop} />
       }
-      const popChrome = resolveComponentChrome(chatSlot, 'popover')
+      const popChrome = cn(
+        resolveComponentChrome(chatSlot, 'popover'),
+        resolveComponentChrome(chatSlot, 'modal'),
+        resolveComponentChrome(chatSlot, 'command_palette'),
+      )
       return (
         <div className={popChrome}>
           <OverlaysPreview ctx={ctx} section="modals" />
@@ -4581,7 +4662,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         page_agent_hud: true,
       }
       return (
-        <div className="w-full max-w-[660px]">
+        <div className={cn('w-full max-w-[660px]', resolveComponentChrome(chatSlot, 'browser_chrome', { padIfStyled: 'p-2' }))}>
           <ZenkoBrowserLivePreview
             overlay={b}
             themeMode={activeMode}
@@ -4608,7 +4689,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         page_agent_hud: true,
       }
       return (
-        <div className="w-full max-w-[660px]">
+        <div className={cn('w-full max-w-[660px]', resolveComponentChrome(chatSlot, 'browser_beam', { padIfStyled: 'p-2' }))}>
           <ZenkoBrowserLivePreview
             overlay={b}
             themeMode={activeMode}
@@ -4635,7 +4716,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         page_agent_hud: true,
       }
       return (
-        <div className="w-full max-w-[660px]">
+        <div className={cn('w-full max-w-[660px]', resolveComponentChrome(chatSlot, 'browser_cursor', { padIfStyled: 'p-2' }))}>
           <ZenkoBrowserLivePreview
             overlay={b}
             themeMode={activeMode}

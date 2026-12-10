@@ -1169,15 +1169,6 @@ export function AppearanceStudio({
   /** Renders the serene single Hero Showcase Canvas (inspired by ultra-minimal dark-room stages). */
   const renderHeroShowcase = () => {
     if (!activeCategory || !activeSub) return null
-    const subChromeCtrl = activeSub.controls.find((c) => c.kind === 'surface_chrome')
-    const subChromeKey = subChromeCtrl ? subChromeCtrl.path.split('.').pop() || '' : ''
-    const wrapStageChrome =
-      (activeCategory.id === 'workspace_views' ||
-        activeCategory.id === 'zenko_browser' ||
-        (activeCategory.id === 'foundation' && subChromeKey === activeSub.id)) &&
-      subChromeKey
-        ? resolveComponentChrome(ui.components.chat_page, subChromeKey, { padIfStyled: 'p-3' })
-        : ''
 
     return (
       <div className="relative flex min-h-[280px] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border border-[var(--border)]/55 bg-[var(--surface)]/72 px-6 py-10 sm:min-h-[320px] sm:px-10 sm:py-12">
@@ -1202,7 +1193,7 @@ export function AppearanceStudio({
             animate={{ opacity: 1, y: 0 }}
             exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
             transition={{ duration: reduce ? 0 : 0.16, ease: EASE_OUT }}
-            className={cn('flex w-full items-center justify-center', wrapStageChrome)}
+            className="flex w-full items-center justify-center"
           >
             {renderStudioPreview(activeSub.preview, previewContext)}
           </motion.div>

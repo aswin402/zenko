@@ -2043,12 +2043,35 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 label: "Memory Chip",
                 description: "Compact self-improvement & memory recall pill showing memories and skills applied during a turn.",
                 preview: "chatcn_memory_chip",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_show_memory_chips",
-                    "Show Memory & Skill Chips",
-                    "Display recalled `zenko://memories` and `zenko://skills` chips on turns.",
-                ),
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_memory_chip_variant",
+                        "Memory Chip Style",
+                        "ChatCN MemoryChip, Assistant-UI MemoryChips, soft accent pill, hairline outline, or segmented tag.",
+                        OPT_CHATCN_MEMORY_CHIP_VARIANT,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_memory_chips",
+                        "Show Memory & Skill Chips",
+                        "Display recalled `zenko://memories` and `zenko://skills` chips on turns.",
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_memory_chip"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_error_state",
+                group: "Notices, Memory & Telemetry",
+                label: "Error State & Stopped Run",
+                description: "Structured provider failure, tool error, and interrupted-generation banner with Retry / Resume actions.",
+                preview: "chatcn_error_state",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_error_state_variant",
+                        "Error State Style",
+                        "Assistant-UI ErrorState, Assistant-UI StoppedRun, EaseUI Alert, BeUI Alert, or compact inline strip.",
+                        OPT_CHATCN_ERROR_STATE_VARIANT,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_error_state"),
                 ],
             },
             StudioSubComponent {

@@ -32,6 +32,7 @@ export interface KokonutContextMeterProps {
   defaultOpen?: boolean
   onOpenChange?: (open: boolean) => void
   className?: string
+  panelClassName?: string
 }
 
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
@@ -150,6 +151,7 @@ export default function KokonutContextMeter({
   defaultOpen = false,
   onOpenChange,
   className,
+  panelClassName,
 }: KokonutContextMeterProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -227,7 +229,10 @@ export default function KokonutContextMeter({
       {open && (
         <motion.div
           animate={{ opacity: 1, scale: 1, y: 0 }}
-          className="absolute right-0 bottom-full z-50 mb-2 w-72 origin-bottom-right rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] p-3 shadow-[0_14px_34px_rgba(0,0,0,0.42)]"
+          className={cn(
+            'absolute right-0 bottom-full z-50 mb-2 w-72 origin-bottom-right rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] p-3 shadow-[0_14px_34px_rgba(0,0,0,0.42)]',
+            panelClassName,
+          )}
           exit={{ opacity: 0, scale: 0.97, y: 4, transition: { duration: 0.12, ease: EASE_OUT } }}
           id={panelId}
           initial={{ opacity: 0, scale: 0.97, y: 4 }}

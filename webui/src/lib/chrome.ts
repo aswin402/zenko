@@ -196,6 +196,7 @@ function buildChromeDeclarations(chrome: SurfaceChromeOverride): string[] {
     const resolvedBg =
       op < 100 ? `color-mix(in srgb, ${baseColor} ${op}%, transparent)` : baseColor
     decls.push(`background-color: ${resolvedBg} !important`)
+    decls.push('background-image: none !important')
     if (bgPreset?.glass) {
       decls.push('backdrop-filter: blur(12px) !important')
     }
@@ -279,11 +280,13 @@ export function resolveComponentChromeStyle(
   const hasOpacity = typeof chrome.bg_opacity === 'number' && Number.isFinite(chrome.bg_opacity)
   if (bgPresetKey === 'transparent' || customBgColor === 'transparent' || (hasOpacity && (chrome.bg_opacity as number) <= 0)) {
     style.backgroundColor = 'transparent'
+    style.backgroundImage = 'none'
   } else if (bgPreset || customBgColor || hasOpacity) {
     const baseColor = customBgColor || bgPreset?.color || 'var(--surface)'
     const op = hasOpacity ? Math.max(0, Math.min(100, Math.round(chrome.bg_opacity as number))) : 100
     style.backgroundColor =
       op < 100 ? `color-mix(in srgb, ${baseColor} ${op}%, transparent)` : baseColor
+    style.backgroundImage = 'none'
   }
   return style
 }

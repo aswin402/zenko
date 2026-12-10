@@ -12,6 +12,7 @@ import {
   ThermalFlameEffortSlider,
   TransitionsMagneticEffortSlider,
 } from "@/components/chat/EffortSliders";
+import { AiCssReasoningEffort } from "@/components/aicss/AiCssKit";
 
 export const FALLBACK_THINKING_LEVELS: readonly ThinkingLevelDescriptor[] = [
   {
@@ -164,6 +165,18 @@ export const ThinkingDepthInlineSection = memo(function ThinkingDepthInlineSecti
           className={cn("w-full justify-center rounded-xl px-3 py-2", innerClassName)}
         />
       </div>
+    );
+  }
+
+  if (selectorStyle === "aicss_reasoning_effort") {
+    return (
+      <AiCssReasoningEffort
+        levels={list}
+        value={value}
+        onChange={onChange}
+        compact={compact}
+        innerClassName={innerClassName}
+      />
     );
   }
 

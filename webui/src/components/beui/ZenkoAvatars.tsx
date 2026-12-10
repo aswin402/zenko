@@ -5,6 +5,7 @@ import { ZenkoFoxLogo } from './ZenkoFoxLogo'
 import { ZenkoIcon } from './ZenkoIcon'
 import { HalaskaOrb } from '@/components/halaska/halaska-kit'
 import { LibrariesThinkingOrb } from '@/components/libraries/LibrariesDevKit'
+import { AiCssOrb } from '@/components/aicss/AiCssKit'
 
 /** Handcrafted pure-SVG Fox Emblems inspired by diverse Flaticon fox icon styles (32x32 viewBox). */
 const FOX_AVATAR_RENDERERS: Readonly<
@@ -182,6 +183,9 @@ const FOX_AVATAR_RENDERERS: Readonly<
   libraries_thinking_orb: (size, color) => (
     <LibrariesThinkingOrb state="working" size={size} color={color} />
   ),
+
+  // AICSS Plasma Orb emblem
+  aicss_orb: (size, color) => <AiCssOrb size={size} color={color} />,
 }
 
 /** Authentic User / Human / Profile vector avatars (24x24 viewBox, inheriting icon stroke & color). */

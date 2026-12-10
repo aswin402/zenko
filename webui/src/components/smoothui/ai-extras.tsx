@@ -162,12 +162,15 @@ export function SmoothUiSources({
   if (sources.length === 0) return null
 
   return (
-    <div data-slot="smoothui-sources" className={cn('inline-flex w-full flex-col gap-2', className)}>
+    <div data-slot="smoothui-sources" className="inline-flex w-full flex-col gap-2">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="inline-flex w-fit cursor-pointer items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--card)]/80 py-1 pr-3 pl-1.5 text-[12px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]/45"
+        className={cn(
+          'inline-flex w-fit cursor-pointer items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--card)]/80 py-1 pr-3 pl-1.5 text-[12px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]/45',
+          className,
+        )}
       >
         <span className="flex -space-x-1.5">
           {sources.slice(0, 4).map((src, idx) => (

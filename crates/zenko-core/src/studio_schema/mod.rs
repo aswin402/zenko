@@ -171,12 +171,17 @@ pub(crate) const OPT_TREE_RAIL_COLOR_TONE: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_TOOL_BASH_VARIANT: &[StudioOption] = &[
     StudioOption { value: "chatcn", label: "ChatCN Tool Bash", hint: "ChatCN shell command header with cwd, exit badge & ANSI output (Default)" },
+    StudioOption { value: "aui_terminal_block", label: "Assistant-UI Terminal Block", hint: "Assistant-UI elements/terminal-block with ANSI syntax output, exit status & copy" },
+    StudioOption { value: "aui_code_runner", label: "Assistant-UI Code Runner", hint: "Assistant-UI sandboxed script execution runner with stdout/stderr tabs" },
     StudioOption { value: "kokonut_terminal", label: "KokonutUI AI Terminal", hint: "KokonutUI terminal surface with command strip, exit pill & copy button" },
+    StudioOption { value: "aimran_copy_command", label: "AIMRAN Copy Command", hint: "AIMRAN sweeping highlight command strip with self-drawing SVG check" },
 ];
 
 pub(crate) const OPT_CHATCN_WEB_SEARCH_VARIANT: &[StudioOption] = &[
     StudioOption { value: "chatcn", label: "ChatCN Tool Web Search", hint: "ChatCN query row & expandable search result tiles (Default)" },
+    StudioOption { value: "aui_web_search", label: "Assistant-UI Web Search", hint: "Assistant-UI elements/web-search query badge & structured link results" },
     StudioOption { value: "rareui_web_search", label: "RareUI Web Search", hint: "RareUI globe progress ring, overlapping favicon stack & source cards" },
+    StudioOption { value: "uistacks_web_search", label: "UIStacks Web Search", hint: "UIStacks live search query progress pill & source domain tiles" },
 ];
 
 pub(crate) const OPT_AGENT_TREE_DENSITY: &[StudioOption] = &[
@@ -195,6 +200,8 @@ pub(crate) const OPT_WORKED_FOR_STYLE: &[StudioOption] = &[
 pub(crate) const OPT_CHATCN_THINKING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "label", label: "Shimmer Label", hint: "Quiet shimmering `Thinking` text sweep (Default)" },
     StudioOption { value: "timer", label: "Shimmer + Timer", hint: "Shimmering label alongside a live tabular seconds counter" },
+    StudioOption { value: "aicss_thinking_reasoning", label: "AICSS Thinking Reasoning", hint: "aicss.dev pure-CSS shimmering thought rail paired with orbital pulse" },
+    StudioOption { value: "aicss_orb", label: "AICSS Plasma Orb", hint: "aicss.dev swirling radial/conic plasma orb status pill" },
     StudioOption { value: "transitions_thinking_states", label: "Transitions.dev Thinking States", hint: "Shimmering status line that cross-blurs smoothly between reasoning phases" },
     StudioOption { value: "uistacks_thinking_state", label: "UIStacks Thinking State", hint: "Editorial UIStacks phase pill with smooth vertical crossfade & live clock" },
     StudioOption { value: "halaska_orb", label: "Halaska Orbit Pill", hint: "Halaska luminous orbital pill with active status label" },
@@ -202,6 +209,10 @@ pub(crate) const OPT_CHATCN_THINKING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "rareui_ai_status", label: "RareUI AI Status", hint: "RareUI animated morphing status icon with shimmer & live elapsed timer" },
     StudioOption { value: "ai_elements_shimmer", label: "AI Elements Shimmer", hint: "shadcn/ui AI Elements motion linear-gradient text shimmer sweep" },
     StudioOption { value: "beui_shimmer", label: "BeUI Thinking Shimmer", hint: "BeUI animated gradient sweep thinking indicator" },
+    StudioOption { value: "beui_pro_thinking", label: "BeUI Pro Thinking", hint: "BeUI Pro multi-stage thinking loader with live phase label" },
+    StudioOption { value: "aui_thinking_indicator", label: "Assistant-UI Thinking", hint: "Assistant-UI subtle animated dot-rail thinking indicator" },
+    StudioOption { value: "easeui_pixel_loader", label: "EaseUI Pixel Loader", hint: "EaseUI crisp pixel-grid loader paired with live elapsed clock" },
+    StudioOption { value: "kokonut_loading", label: "KokonutUI AI Loading", hint: "KokonutUI fluid waveform shimmer with cycling reasoning steps" },
     StudioOption { value: "pulse_glow", label: "Soft Accent Pulse", hint: "Gentle breathing accent typography for quiet thinking cues" },
     StudioOption { value: "motif", label: "Caret Motif", hint: "Minimal blinking square caret without label text" },
 ];
@@ -211,8 +222,14 @@ pub(crate) const OPT_CHATCN_THINKING_LOADER_STYLE: &[StudioOption] = &[
     StudioOption { value: "matrix_twinkle", label: "Matrix Dot — Twinkle", hint: "Transitions.dev 4×4 Matrix Dot Loader with organic randomized twinkle" },
     StudioOption { value: "matrix_orbit", label: "Matrix Dot — Orbit", hint: "Transitions.dev 4×4 Matrix Dot Loader orbiting clockwise around a steady core" },
     StudioOption { value: "matrix_pulse", label: "Matrix Dot — Pulse", hint: "Transitions.dev 4×4 Matrix Dot Loader pulsing radially from center out" },
+    StudioOption { value: "aicss_orb", label: "AICSS Plasma Orb", hint: "aicss.dev pure-CSS swirling plasma orb tuned for inline status rows" },
     StudioOption { value: "libraries_thinking_orb", label: "Libraries.dev Thinking Orb", hint: "9-state hand-tuned kinetic orb loader (Working, Searching, Solving, Weaving…)" },
     StudioOption { value: "halaska_orb", label: "Halaska Orbit Orb", hint: "Luminous concentric SVG orb with orbiting satellite ring" },
+    StudioOption { value: "easeui_pixel_loader", label: "EaseUI Pixel Grid", hint: "EaseUI crisp animated monochrome/accent pixel loader" },
+    StudioOption { value: "aui_loading_dots", label: "Assistant-UI Dots", hint: "Assistant-UI rhythmic 3-dot generation loader" },
+    StudioOption { value: "aui_loading_squares", label: "Assistant-UI Squares", hint: "Assistant-UI geometric square pulse loader" },
+    StudioOption { value: "beui_pro_thinking", label: "BeUI Pro Pulse", hint: "BeUI Pro kinetic ring & orbital pulse loader" },
+    StudioOption { value: "kokonut_loading", label: "KokonutUI Wave", hint: "KokonutUI harmonic wave-bar thinking loader" },
     StudioOption { value: "bar_indeterminate", label: "Sliding Progress Bar", hint: "Sleek indeterminate horizontal progress bar gliding along the thinking row" },
     StudioOption { value: "bar_pulse", label: "Breathing Hairline Bar", hint: "Minimal breathing accent hairline progress strip" },
     StudioOption { value: "bar_segmented", label: "Segmented Telemetry Bar", hint: "4-segment sequential loading bar" },
@@ -257,24 +274,34 @@ pub(crate) const OPT_CHATCN_REASONING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "minimal", label: "Minimal Line", hint: "Quiet `Thought for 2 s >` inline chevron disclosure (Default)" },
     StudioOption { value: "inline", label: "Inline Guide", hint: "Icon trigger with vertical guide rule along expanded thoughts" },
     StudioOption { value: "card", label: "Structured Card", hint: "Self-contained collapsible reasoning container" },
+    StudioOption { value: "aicss_thinking_reasoning", label: "AICSS Thinking Reasoning", hint: "aicss.dev shimmering header, orbital indicator & accented reasoning trace" },
     StudioOption { value: "ai_elements_cot", label: "AI Elements Chain of Thought", hint: "shadcn/ui AI Elements vertical step-by-step Chain of Thought with badges" },
     StudioOption { value: "kokonut_reasoning", label: "KokonutUI AI Reasoning", hint: "KokonutUI collapsible reasoning card with accent thought rail & timing badge" },
     StudioOption { value: "beui_reasoning", label: "BeUI Reasoning Text", hint: "BeUI animated reasoning status phrases + collapsible thought drawer" },
+    StudioOption { value: "kobra_reasoning", label: "Kobra Reasoning Steps", hint: "Kobra collapsible multi-step thought checklist with status glyphs" },
+    StudioOption { value: "transitions_reasoning", label: "Transitions.dev Reasoning Stream", hint: "Transitions.dev masked viewport stepping live reasoning smoothly upward" },
+    StudioOption { value: "aimran_stretchtext", label: "AIMRAN Stretchtext", hint: "AIMRAN inline expandable stretchtext prose revealing deeper thoughts in place" },
 ];
 
 pub(crate) const OPT_CHATCN_TOOL_VARIANT: &[StudioOption] = &[
     StudioOption { value: "inline", label: "Inline Row", hint: "Borderless single-line row with icon, target, duration & expandable guide (Default)" },
     StudioOption { value: "card", label: "Card", hint: "Structured collapsible container per tool call" },
+    StudioOption { value: "aui_tool_call", label: "Assistant-UI Tool Call", hint: "Assistant-UI elements/tool-call expandable request/result execution card" },
+    StudioOption { value: "aui_tool_timeline", label: "Assistant-UI Tool Timeline", hint: "Assistant-UI elements/tool-timeline vertical step rail with cumulative timing" },
     StudioOption { value: "kokonut_tool_calls", label: "KokonutUI AI Tool Calls", hint: "KokonutUI overlapping icon stack, folding tool rail & live step durations" },
     StudioOption { value: "ai_elements_tool", label: "AI Elements Tool", hint: "shadcn/ui AI Elements collapsible tool card with status badge, Parameters & Result" },
     StudioOption { value: "beui_activity", label: "BeUI Agent Activity", hint: "BeUI collapsible chronological activity stream grouping tools & timings" },
     StudioOption { value: "beui_tool_result", label: "BeUI Tool Result", hint: "BeUI structured tool result disclosure card with syntax-highlighted output" },
+    StudioOption { value: "easeui_tool_chip", label: "EaseUI Tool Chip", hint: "EaseUI compact status pill badge for concise tool invocations" },
 ];
 
 pub(crate) const OPT_CHATCN_RUN_STATUS_VARIANT: &[StudioOption] = &[
     StudioOption { value: "transitions_states", label: "Transitions.dev Thinking States", hint: "Shimmering live state (`Thinking` / `Searching` / `Working` / `Writing`) swapping vertically through blur" },
+    StudioOption { value: "aui_run_activity", label: "Assistant-UI Run Activity", hint: "Assistant-UI elements/run-activity live execution feed with step counters & timer" },
+    StudioOption { value: "aicss_orb", label: "AICSS Plasma Orb Status", hint: "aicss.dev swirling plasma orb pill with shimmering live phase label" },
     StudioOption { value: "rareui_ai_status", label: "RareUI AI Status", hint: "RareUI spring-morphing icon, shimmer label & live timer" },
     StudioOption { value: "uistacks_thinking_state", label: "UIStacks Thinking State", hint: "UIStacks phase status pill with smooth vertical crossfade & tabular timer" },
+    StudioOption { value: "uistacks_generation_progress", label: "UIStacks Generation Progress", hint: "UIStacks live token throughput & multi-stage generation progress bar" },
     StudioOption { value: "halaska_orb", label: "Halaska Orbit Pill", hint: "Halaska orbital status pill with animated orb and live action label" },
     StudioOption { value: "libraries_thinking_orb", label: "Libraries.dev Thinking Orb", hint: "Libraries.dev state-aware orb paired with live phase transition & timer" },
     StudioOption { value: "plain", label: "Plain Shimmer", hint: "Quiet icon + shimmering verb + elapsed seconds (`Writing 3s`) (Default)" },
@@ -367,6 +394,8 @@ pub(crate) const OPT_CHATCN_COMPOSER_VARIANT: &[StudioOption] = &[
     StudioOption { value: "uistacks_docked", label: "UIStacks Docked Composer", hint: "UIStacks bottom-docked hairline bar with inline toolbar & clean divider" },
     StudioOption { value: "tweenly_ai_input", label: "Tweenly AI Input", hint: "Sculpted rounded-3xl floating AI input with recessed inner focus halo" },
     StudioOption { value: "easyui_prompt_input", label: "EasyUI Prompt Input", hint: "Crisp architectural command frame with subtle accent focus ring & toolbar rail" },
+    StudioOption { value: "motion_brew_prompt", label: "Motion Brew Prompt", hint: "Motion Brew shimmer-edge composer with smooth focus elevation" },
+    StudioOption { value: "beui_pro_input", label: "BeUI Pro Input", hint: "BeUI Pro command-deck prompt input with elevated hairline frame" },
 ];
 
 pub(crate) const OPT_CHATCN_SEND_SHAPE: &[StudioOption] = &[
@@ -377,24 +406,31 @@ pub(crate) const OPT_CHATCN_SEND_SHAPE: &[StudioOption] = &[
 pub(crate) const OPT_CHATCN_CONTEXT_METER: &[StudioOption] = &[
     StudioOption { value: "ring", label: "Pie Ring", hint: "16px pie-sector ring gauge + percentage with breakdown popover (Default)" },
     StudioOption { value: "bar", label: "Progress Bar", hint: "Compact horizontal bar + token ratio readout with breakdown popover" },
+    StudioOption { value: "aui_context_display", label: "Assistant-UI Context Display", hint: "Assistant-UI elements/context-display gauge trigger with segmented breakdown popover" },
     StudioOption { value: "smoothui_meter", label: "SmoothUI AI Context Meter", hint: "SmoothUI spring threshold SVG ring with compact token ratio & hover breakdown" },
     StudioOption { value: "kokonut_meter", label: "KokonutUI AI Context Meter", hint: "KokonutUI 4×4 Bayer-dithered ring & segmented context capacity meter" },
     StudioOption { value: "uistacks_meter", label: "UIStacks Context Meter", hint: "UIStacks segmented capacity pill with tabular headroom & hover breakdown" },
     StudioOption { value: "ai_elements_context", label: "AI Elements Context", hint: "shadcn/ui AI Elements SVG ring trigger with progress bar & token breakdown popover" },
     StudioOption { value: "beui_meter", label: "BeUI Context Meter", hint: "BeUI animated numeric context meter with segmented token breakdown tooltip" },
+    StudioOption { value: "beui_pro_context_meter", label: "BeUI Pro Context Meter", hint: "BeUI Pro compact token-pressure ring pill" },
+    StudioOption { value: "uiarc_usage_meter", label: "UIArc Usage Meter", hint: "UIArc segmented arc telemetry meter with crisp tabular percentage" },
 ];
 
 pub(crate) const OPT_APPROVAL_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "chatcn_approval", label: "ChatCN Inline Tool Approval", hint: "Inline permission prompt attached to tool rows (Default)" },
+    StudioOption { value: "aui_approval_card", label: "Assistant-UI Approval Card", hint: "Assistant-UI elements/approval-card with risk badge, command preview & Allow/Always/Deny" },
+    StudioOption { value: "aui_permission_grant", label: "Assistant-UI Permission Grant", hint: "Assistant-UI structured scope grant & safety audit banner" },
     StudioOption { value: "kokonut_approval", label: "KokonutUI AI Tool Approval", hint: "KokonutUI structured approval with Don't-ask-again check & Hold-to-Allow for destructive calls" },
     StudioOption { value: "uistacks_approval_request", label: "UIStacks Approval Request", hint: "UIStacks risk pill, structured parameters, drawn SVG check/cross & resolution receipt" },
     StudioOption { value: "ai_elements_confirmation", label: "AI Elements Confirmation", hint: "shadcn/ui AI Elements alert-framed confirmation with Approve / Reject actions" },
     StudioOption { value: "beui_approval_card", label: "BeUI Approval Card", hint: "BeUI structured approval card with Approve / Reject controls" },
     StudioOption { value: "beui_tool_approval", label: "BeUI Tool Approval", hint: "BeUI collapsible tool approval disclosure with syntax-highlighted arguments" },
+    StudioOption { value: "easeui_tool_approval", label: "EaseUI Tool Approval", hint: "EaseUI minimal architectural tool confirmation strip" },
 ];
 
 pub(crate) const OPT_SOURCES_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "chatcn_source_document", label: "ChatCN Sources Drawer", hint: "Collapsible citation drawer beneath grounded replies (Default)" },
+    StudioOption { value: "aicss_inline_citations", label: "AICSS Inline Citations", hint: "aicss.dev interactive numbered citation chips with expandable source preview card" },
     StudioOption { value: "smoothui_sources", label: "SmoothUI AI Sources", hint: "SmoothUI pill-stacked expandable citations with smooth card reveal" },
     StudioOption { value: "kokonut_citations", label: "KokonutUI AI Sources", hint: "KokonutUI stacked site monograms & animated expandable citations list" },
     StudioOption { value: "uistacks_citation_row", label: "UIStacks Citation Row", hint: "UIStacks stacked favicon row expanding into linked source cards" },
@@ -409,37 +445,52 @@ pub(crate) const OPT_CODE_BLOCK_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "aimran_copy_command", label: "AIMRAN Copy Command", hint: "AIMRAN sweeping highlight & self-drawing SVG checkmark command bar" },
     StudioOption { value: "shadcn_code_block", label: "shadcn Code Block", hint: "Clean New-York shadcn code card with language badge, line numbers & wrap toggle" },
     StudioOption { value: "beui_code_block", label: "BeUI Code Block", hint: "BeUI animated streaming code block with rolling copy feedback" },
+    StudioOption { value: "kobra_code_block", label: "Kobra Code Block", hint: "Kobra editorial dark-room code card with filename tab & copy indicator" },
+    StudioOption { value: "easeui_code_block", label: "EaseUI Code Block", hint: "EaseUI minimalist hairline code card with smooth copy badge" },
     StudioOption { value: "halaska_copy_input", label: "Halaska CopyInput", hint: "Compact Halaska read-only copy bar ideal for endpoints, commands & short snippets" },
 ];
 
 pub(crate) const OPT_DIFF_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "chatcn_diff", label: "ChatCN File Edit Diff", hint: "Inline +add/-del header with expandable unified diff (Default)" },
+    StudioOption { value: "aui_code_diff", label: "Assistant-UI Code Diff", hint: "Assistant-UI elements/code-diff unified/split line-numbered patch viewer" },
+    StudioOption { value: "aui_reviewable_diff", label: "Assistant-UI Reviewable Diff", hint: "Assistant-UI elements/reviewable-diff with per-hunk Accept/Reject review actions" },
     StudioOption { value: "kokonut_diff", label: "KokonutUI AI Diff Review", hint: "KokonutUI multi-file reviewable diff with 5-block bar, Accept/Reject & Undo" },
     StudioOption { value: "beui_file_diff", label: "BeUI File Diff", hint: "BeUI structured line-numbered diff card with semantic addition/removal rails" },
+    StudioOption { value: "beui_pro_diff", label: "BeUI Pro Diff Review", hint: "BeUI Pro multi-file diff summary with change counters & collapsible patches" },
 ];
 
 pub(crate) const OPT_SCROLLER_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "chatcn_scroll", label: "ChatCN Scroll To Bottom", hint: "Floating jump-to-latest pill anchored over the stream (Default)" },
+    StudioOption { value: "aui_conversation_map", label: "Assistant-UI Conversation Map", hint: "@assistant-ui/conversation-map interactive turn mini-map rail for quick jumping" },
     StudioOption { value: "beui_scroller", label: "BeUI Message Scroller", hint: "BeUI follow-output scroller with spring jump button and turn preview rail" },
 ];
 
 pub(crate) const OPT_STREAMING_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "chatcn_streaming_text", label: "ChatCN Streaming Text", hint: "Cadence-smoothed streaming text reveal (Default)" },
+    StudioOption { value: "aicss_streaming_text", label: "AICSS Streaming Text", hint: "aicss.dev pure-CSS optical blur-fade word stream with accent pulse cursor" },
+    StudioOption { value: "aui_streaming_text", label: "Assistant-UI Streaming Text", hint: "Assistant-UI elements/streaming-text smooth token cadence stream" },
     StudioOption { value: "transitions_stream", label: "Transitions.dev Streaming Text", hint: "Transitions.dev optical cross-blur word reveal condensing cleanly into focus" },
     StudioOption { value: "smoothui_response", label: "SmoothUI AI Response", hint: "SmoothUI fluid blur-settling response stream with crisp copy action" },
     StudioOption { value: "rareui_streaming", label: "RareUI Streaming Response", hint: "RareUI word-by-word sharpen stream with gliding dot caret & spring actions" },
     StudioOption { value: "halaska_streaming_text", label: "Halaska StreamingText", hint: "Halaska crisp character-cadence streaming text with live accent cursor" },
     StudioOption { value: "beui_streaming", label: "BeUI Streaming Response", hint: "BeUI streaming response container with spring reveal and built-in actions" },
+    StudioOption { value: "interior_stream", label: "Interior Streaming Text", hint: "Interior crisp editorial word-reveal text stream" },
+    StudioOption { value: "kobra_stream", label: "Kobra Streaming Text", hint: "Kobra smooth progressive token-fade stream" },
+    StudioOption { value: "easeui_stream", label: "EaseUI Streaming Response", hint: "EaseUI unstyled clean streaming container with completion fade-in actions" },
 ];
 
 pub(crate) const OPT_TODO_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "chatcn_todo_list", label: "ChatCN Todo List", hint: "Collapsible session task checklist (Default)" },
+    StudioOption { value: "aui_todo_list", label: "Assistant-UI Todo List", hint: "Assistant-UI elements/todo-list collapsible task tracker with live counts" },
     StudioOption { value: "smoothui_task_list", label: "SmoothUI AI Task List", hint: "SmoothUI spring checklist with animated progress meter & check badges" },
     StudioOption { value: "rareui_task_list", label: "RareUI Task List", hint: "RareUI spring-collapsing task checklist with live counter pill" },
     StudioOption { value: "kokonut_todo", label: "KokonutUI AI Todo", hint: "KokonutUI compact session todo card with live done tally" },
     StudioOption { value: "uistacks_checks_list", label: "UIStacks Checks List", hint: "UIStacks verification checklist with drawn SVG pass/fail checks & live spinner" },
     StudioOption { value: "ai_elements_queue", label: "AI Elements Queue", hint: "shadcn/ui AI Elements collapsible task queue with status dots" },
     StudioOption { value: "beui_todo", label: "BeUI Todo List", hint: "BeUI animated clip-resize task checklist with rolling progress counter" },
+    StudioOption { value: "interior_task_steps", label: "Interior Task Steps", hint: "Interior chronological step tracker with subtle status dots" },
+    StudioOption { value: "dissolve_task_check", label: "Dissolve Task Check", hint: "Dissolve spring-animated strike & settle checklist items" },
+    StudioOption { value: "kobra_task_list", label: "Kobra Task List", hint: "Kobra structured milestone list with completion progress rail" },
 ];
 
 pub(crate) const OPT_BADGE_STYLE: &[StudioOption] = &[
@@ -508,6 +559,8 @@ pub(crate) const OPT_CHATCN_COMPOSER_CHROME_BG: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_TRACE_VARIANT: &[StudioOption] = &[
     StudioOption { value: "chatcn", label: "ChatCN Trace", hint: "Clean vertical ChatCN execution trace timeline (Default)" },
+    StudioOption { value: "aui_tool_timeline", label: "Assistant-UI Tool Timeline", hint: "Assistant-UI elements/tool-timeline vertical execution timeline with latency stats" },
+    StudioOption { value: "aui_run_activity", label: "Assistant-UI Run Activity", hint: "Assistant-UI elements/run-activity live streaming step log & phase pill" },
     StudioOption { value: "shadcn_trace", label: "shadcn Trace", hint: "Structured New-York collapsible span trace card with status badges & output inspector" },
     StudioOption { value: "ai_elements_cot", label: "AI Elements Chain of Thought", hint: "shadcn/ui AI Elements step-by-step trace spine with context chips" },
 ];
@@ -555,8 +608,10 @@ pub(crate) const OPT_CHATCN_INLINE_CODE_VARIANT: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_TABLE_VARIANT: &[StudioOption] = &[
     StudioOption { value: "default", label: "ChatCN Clean Rules", hint: "Crisp horizontal rules and sticky header (Default)" },
+    StudioOption { value: "aui_data_table", label: "Assistant-UI Data Table", hint: "Assistant-UI sortable formatted data table with numeric alignment & badges" },
     StudioOption { value: "halaska_table", label: "Halaska Table (Rich / Mono)", hint: "Halaska clean data table supporting rich avatar/badge cells and tabular numbers" },
     StudioOption { value: "uistacks_streaming_table", label: "UIStacks Streaming Table", hint: "UIStacks animated streaming table with staggered row reveal & quick filter" },
+    StudioOption { value: "easeui_table", label: "EaseUI Resizable Table", hint: "EaseUI crisp data table with sort arrows & draggable column widths" },
     StudioOption { value: "striped", label: "Zebra Striped", hint: "Alternating subtle row tinting for wide metrics tables" },
     StudioOption { value: "bordered", label: "Framed Grid", hint: "Structured vertical and horizontal grid dividers" },
 ];
@@ -570,6 +625,7 @@ pub(crate) const OPT_CHATCN_SNIPPET_VARIANT: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_CHANGED_FILES_VARIANT: &[StudioOption] = &[
     StudioOption { value: "card", label: "ChatCN Card", hint: "Framed review list with +add/-del change bars (Default)" },
+    StudioOption { value: "aui_file_tree", label: "Assistant-UI File Tree", hint: "Assistant-UI elements/file-tree interactive hierarchical workspace directory tree" },
     StudioOption { value: "plain", label: "ChatCN Plain", hint: "Borderless embedded list for side panels" },
     StudioOption { value: "ai_elements_file_tree", label: "AI Elements File Tree", hint: "shadcn/ui AI Elements collapsible folder/file workspace tree" },
 ];
@@ -588,9 +644,11 @@ pub(crate) const OPT_CHATCN_STACK_TRACE_VARIANT: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_PLAN_VARIANT: &[StudioOption] = &[
     StudioOption { value: "chatcn", label: "ChatCN Plan", hint: "Numbered execution plan with step states (Default)" },
+    StudioOption { value: "aui_agent_plan", label: "Assistant-UI Agent Plan", hint: "Assistant-UI elements/agent-plan structured milestone tracker with progress bar" },
     StudioOption { value: "kokonut_plan", label: "KokonutUI AI Plan", hint: "KokonutUI collapsible milestone plan card with progress bar & step counts" },
     StudioOption { value: "uistacks_plan_card", label: "UIStacks Plan Card", hint: "UIStacks milestone plan card with progress bar & step status badges" },
     StudioOption { value: "ai_elements_plan", label: "AI Elements Plan", hint: "shadcn/ui AI Elements collapsible plan card with shimmering title" },
+    StudioOption { value: "kobra_plan_card", label: "Kobra Plan Card", hint: "Kobra numbered roadmap card with subtle step timeline" },
 ];
 
 pub(crate) const OPT_CHATCN_TASK_VARIANT: &[StudioOption] = &[
@@ -612,8 +670,12 @@ pub(crate) const OPT_CHATCN_COMMIT_VARIANT: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_QUESTIONNAIRE_VARIANT: &[StudioOption] = &[
     StudioOption { value: "card", label: "ChatCN Structured Card", hint: "Full option cards with descriptions and selection state (Default)" },
+    StudioOption { value: "aui_option_list", label: "Assistant-UI Option List", hint: "Assistant-UI elements/option-list single/multi choice selector with confirmation" },
+    StudioOption { value: "aui_question_flow", label: "Assistant-UI Question Flow", hint: "Assistant-UI elements/question-flow multi-step guided interview wizard" },
     StudioOption { value: "shadcn_questionnaire", label: "shadcn Questionnaire", hint: "Clean New-York radio selection card with descriptions & Confirm button" },
     StudioOption { value: "uistacks_clarifying_question", label: "UIStacks Clarifying Question", hint: "UIStacks tactile numbered decision cards with keyboard shortcuts & custom input" },
+    StudioOption { value: "beui_pro_questionnaire", label: "BeUI Pro Questionnaire", hint: "BeUI Pro elevated prompt decision deck with crisp selection indicators" },
+    StudioOption { value: "kobra_question_card", label: "Kobra Question Card", hint: "Kobra minimalist architectural choice card with custom answer box" },
     StudioOption { value: "compact", label: "Compact Choices", hint: "Tighter inline decision list for quick confirmations" },
 ];
 
@@ -625,6 +687,7 @@ pub(crate) const OPT_CHATCN_RESEARCH_VARIANT: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_RETRIEVED_CHUNKS_VARIANT: &[StudioOption] = &[
     StudioOption { value: "score", label: "Sorted by Relevance", hint: "Highest similarity chunks first with cutoff line (Default)" },
+    StudioOption { value: "aui_retrieval_chunks", label: "Assistant-UI Retrieval Chunks", hint: "Assistant-UI elements/retrieval-chunks similarity meters & expandable excerpts" },
     StudioOption { value: "rank", label: "Retrieval Order", hint: "Original rank order returned by the vector/FTS retriever" },
     StudioOption { value: "compact", label: "Compact Passages", hint: "2-line clamped passages for denser RAG audits" },
 ];
@@ -671,6 +734,22 @@ pub(crate) const OPT_AI_ELEMENTS_INSPECTOR_VARIANT: &[StudioOption] = &[
 pub(crate) const OPT_CHATCN_RATE_LIMIT_VARIANT: &[StudioOption] = &[
     StudioOption { value: "inline", label: "Inline Banner", hint: "Clean inline alert inside the conversation stream" },
     StudioOption { value: "docked", label: "Docked Bar", hint: "Compact banner anchored neatly right above the composer" },
+];
+
+pub(crate) const OPT_CHATCN_MEMORY_CHIP_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chatcn", label: "ChatCN Memory Chip", hint: "ChatCN self-improvement & memory recall pill with View disclosure (Default)" },
+    StudioOption { value: "aui_memory_chips", label: "Assistant-UI Memory Chips", hint: "Assistant-UI elements/memory-chips expandable vault & learned-fact chips" },
+    StudioOption { value: "pill_glow", label: "Soft Accent Pill", hint: "Subtle accent-tinted recall badge with memory source icon" },
+    StudioOption { value: "minimal_outline", label: "Hairline Outline", hint: "Quiet monochrome hairline recall chip matching model badges" },
+    StudioOption { value: "segmented_tag", label: "Split Kind Tag", hint: "Two-part `MEMORY | key` structured recall tag" },
+];
+
+pub(crate) const OPT_CHATCN_ERROR_STATE_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "aui_error_state", label: "Assistant-UI Error State", hint: "Assistant-UI elements/error-state structured error card with Retry action (Default)" },
+    StudioOption { value: "aui_stopped_run", label: "Assistant-UI Stopped Run", hint: "Assistant-UI interrupted-generation notice banner with Resume option" },
+    StudioOption { value: "easeui_alert", label: "EaseUI Error Alert", hint: "EaseUI accent-striped high-contrast error callout" },
+    StudioOption { value: "beui_alert", label: "BeUI Error Alert", hint: "BeUI spring-entering semantic error card with dismiss" },
+    StudioOption { value: "compact_bar", label: "Compact Inline Strip", hint: "Single-line muted error notice with inline Retry trigger" },
 ];
 
 pub(crate) const OPT_COMPOSER_SHELL: &[StudioOption] = &[
@@ -729,6 +808,7 @@ pub(crate) const OPT_CONTEXT_METER: &[StudioOption] = &[
 
 pub(crate) const OPT_THINKING_SELECTOR_STYLE: &[StudioOption] = &[
     StudioOption { value: "grid_pills", label: "Signal Grid Pills (Default)", hint: "5-column Auto / Fast / Balanced / Deep / Max selector with signal bars" },
+    StudioOption { value: "aicss_reasoning_effort", label: "AICSS Reasoning Effort", hint: "aicss.dev segmented effort bar with sliding spring pill & signal depth meter" },
     StudioOption { value: "magnetic_tick_slider", label: "Calibrated Tick Ruler", hint: "Precision major/minor tick ruler with glowing magnetic needle thumb & Fast / Balanced / Deep / Max stops" },
     StudioOption { value: "thermal_flame_slider", label: "Thermal Flame Capsule", hint: "Dynamic slate-to-amber-to-flame effort capsule with detent dots & glowing ember Max cap" },
     StudioOption { value: "transitions_magnetic_slider", label: "Transitions.dev Magnetic Slider", hint: "Transitions.dev magnetic spring-snapping slider with 1:1 pointer tracking" },
@@ -1132,6 +1212,8 @@ pub(crate) const OPT_LOADER_VARIANT: &[StudioOption] = &[
     StudioOption { value: "transitions_matrix_twinkle", label: "Matrix Dot — Twinkle (Transitions.dev)", hint: "4×4 micro-dot matrix with organic shimmer twinkle" },
     StudioOption { value: "transitions_matrix_orbit", label: "Matrix Dot — Orbit (Transitions.dev)", hint: "4×4 micro-dot perimeter orbit around a steady core" },
     StudioOption { value: "transitions_matrix_pulse", label: "Matrix Dot — Pulse (Transitions.dev)", hint: "4×4 micro-dot radial center-out pulse" },
+    StudioOption { value: "aicss_orb", label: "AICSS Plasma Orb", hint: "aicss.dev pure-CSS swirling plasma orb tuned for inline and card loaders" },
+    StudioOption { value: "easeui_pixel_loader", label: "EaseUI Pixel Loader", hint: "EaseUI crisp pixel-grid loading matrix with subtle pulse" },
     StudioOption { value: "libraries_thinking_orb", label: "Libraries.dev Thinking Orb", hint: "9-state animated kinetic orb tuned for inline and avatar scales" },
     StudioOption { value: "halaska_orb", label: "Halaska Orbit Orb", hint: "Concentric orbital SVG ring with satellite node" },
     StudioOption { value: "dot-matrix", label: "Dot Matrix", hint: "3×3 diagonal shimmering wave" },
@@ -1386,6 +1468,7 @@ pub(crate) const OPT_ORB: &[StudioOption] = &[
     StudioOption { value: "fox_cyber", label: "Cyber Fox", hint: "Sharp hexagonal angular tech-fox mark" },
     StudioOption { value: "halaska_orb", label: "Halaska Orbit Orb", hint: "Concentric orbital SVG ring with rotating accent node" },
     StudioOption { value: "libraries_thinking_orb", label: "Libraries.dev Thinking Orb", hint: "9-state hand-tuned kinetic orb emblem" },
+    StudioOption { value: "aicss_orb", label: "AICSS Plasma Orb", hint: "aicss.dev pure-CSS swirling plasma orb avatar inheriting global theme accent" },
     StudioOption { value: "chatcn_motif", label: "Minimal Square Motif", hint: "Quiet ChatCN rounded square mark" },
     StudioOption { value: "hidden", label: "Hidden", hint: "Hide agent avatar next to replies" },
 ];
@@ -1880,6 +1963,7 @@ pub(crate) const OPT_AGENT_ROSTER_STYLE: &[StudioOption] = &[
 pub(crate) const OPT_DIVIDER_STYLE: &[StudioOption] = &[
     StudioOption { value: "classic_line", label: "Classic Hairline (Default)", hint: "Quiet horizontal divider line with centered label" },
     StudioOption { value: "chatcn_divider", label: "ChatCN Conversation Divider", hint: "Centered ChatCN divider framing day/session boundaries" },
+    StudioOption { value: "aui_day_separator", label: "Assistant-UI Day Divider", hint: "Assistant-UI architectural day-boundary separator with crisp uppercase tag" },
     StudioOption { value: "pill_badge", label: "Pill Badge", hint: "Centered rounded capsule sitting cleanly across a faint hairline" },
     StudioOption { value: "dotted_label", label: "Dotted Editorial", hint: "Subtle dotted rule with monospace uppercase separator tag" },
     StudioOption { value: "accent_hairline", label: "Accent Hairline", hint: "Theme-accent faded gradient rule with crisp accent dot" },

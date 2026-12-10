@@ -147,6 +147,7 @@ export function SidebarChatExplorer({
   activeSessionId,
   activeViewIsChat,
   sessionItemStyle,
+  sessionItemChrome,
   showSearch = true,
   showProjects = true,
   showTimestamps = false,
@@ -163,6 +164,7 @@ export function SidebarChatExplorer({
   activeSessionId: string | null
   activeViewIsChat: boolean
   sessionItemStyle: ComponentSlots['left_menubar']['session_item_style']
+  sessionItemChrome?: string
   showSearch?: boolean
   showProjects?: boolean
   showTimestamps?: boolean
@@ -423,6 +425,7 @@ export function SidebarChatExplorer({
           isActive
             ? activeItemClass
             : 'text-[var(--muted)] hover:bg-[var(--card)]/60 hover:text-[var(--fg)]',
+          sessionItemChrome,
         )}
       >
         <div className="flex min-w-0 items-center gap-1.5">

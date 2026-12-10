@@ -346,8 +346,13 @@ export default function KokonutAIToolApproval({
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className={cn('w-full', className)}>
-        <div className="zenko-aui-paper rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)]/80 p-1.5">
+      <div className="w-full">
+        <div
+          className={cn(
+            'zenko-aui-paper rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)]/80 p-1.5',
+            className,
+          )}
+        >
           {decided.length > 0 && (
             <div className="px-2.5 pt-1 pb-1.5">
               {decided.map((call) => (

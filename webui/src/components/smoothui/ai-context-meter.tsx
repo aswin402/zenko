@@ -115,13 +115,14 @@ const AIContextMeter = ({
   const hasBreakdown = Boolean(breakdown?.length);
 
   return (
-    <div className={cn("relative inline-block", className)}>
+    <div className="relative inline-block">
       <button
         aria-expanded={hasBreakdown ? isOpen : undefined}
         aria-label={`Context window ${percent}% used, ${formatTokens(used)} of ${formatTokens(limit)} tokens`}
         className={cn(
           "flex cursor-pointer items-center gap-1.5 font-mono text-[11px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]",
           CONTEXT_METER_CHROME_CLASS[chrome],
+          className,
         )}
         onBlur={() => setIsOpen(false)}
         onClick={() => {

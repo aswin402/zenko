@@ -206,7 +206,7 @@ export function UiStacksCitationRow({
         setOpen(false)
         triggerRef.current?.focus()
       }}
-      className={cn('flex w-full max-w-[420px] flex-col items-start', className)}
+      className="flex w-full max-w-[420px] flex-col items-start"
     >
       <motion.button
         ref={triggerRef}
@@ -226,6 +226,7 @@ export function UiStacksCitationRow({
           open
             ? 'border-[var(--accent)]/45 bg-[var(--card)] text-[var(--fg)]'
             : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
+          className,
         )}
       >
         <span className="flex items-center pl-0.5">
@@ -1212,7 +1213,7 @@ export function UiStacksStreamingTable({
 
       <div className="max-w-full overflow-x-auto">
         <table className="w-full border-collapse text-left text-[12px]">
-          <thead className="sticky top-0 bg-[var(--card)]/95">
+          <thead className="sticky top-0 bg-[color-mix(in_srgb,var(--fg)_3.5%,transparent)]">
             <tr>
               {columns.map((col, idx) => (
                 <th

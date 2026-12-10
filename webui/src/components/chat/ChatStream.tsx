@@ -75,6 +75,7 @@ import { MessageError } from '@/components/ui/chatcn/message-error'
 import { EmptyState } from '@/components/ui/chatcn/empty-state'
 import { Suggestion, Suggestions } from '@/components/ui/chatcn/suggestions'
 import { ConversationDivider } from '@/components/ui/chatcn/conversation-divider'
+import { DayDivider as AuiDayDivider } from '@/components/assistant-ui/elements/day-separator'
 import { Checkpoint } from '@/components/ui/chatcn/checkpoint'
 import { ContextCompactionDivider } from '@/components/ui/chatcn/context-meter'
 import { MemoryChip } from '@/components/ui/chatcn/memory-chip'
@@ -164,6 +165,13 @@ export function ZenkoConversationDivider({
   style?: string
   chromeClass?: string
 }) {
+  if (style === 'aui_day_separator') {
+    return (
+      <div data-slot="conversation-divider" data-divider-style="aui_day_separator" className="w-full">
+        <AuiDayDivider label={label} className={chromeClass} />
+      </div>
+    )
+  }
   if (style === 'chatcn_divider') {
     return (
       <ConversationDivider

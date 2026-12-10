@@ -592,6 +592,7 @@ pub enum OrbStyle {
     ChatcnMotif,
     HalaskaOrb,
     LibrariesThinkingOrb,
+    AicssOrb,
     // Legacy variants kept deserializable for backwards compatibility with older profiles
     IconBot,
     IconBrain,
@@ -624,6 +625,7 @@ impl OrbStyle {
             Self::ChatcnMotif => "chatcn_motif",
             Self::HalaskaOrb => "halaska_orb",
             Self::LibrariesThinkingOrb => "libraries_thinking_orb",
+            Self::AicssOrb => "aicss_orb",
             Self::IconBot => "icon_bot",
             Self::IconBrain => "icon_brain",
             Self::IconCpu => "icon_cpu",
@@ -1381,6 +1383,10 @@ pub struct ChatPageSlotConfig {
     pub chatcn_tool_bash_variant: String,
     #[serde(default = "default_chatcn_tool_web_search_variant")]
     pub chatcn_tool_web_search_variant: String,
+    #[serde(default = "default_chatcn_memory_chip_variant")]
+    pub chatcn_memory_chip_variant: String,
+    #[serde(default = "default_chatcn_error_state_variant")]
+    pub chatcn_error_state_variant: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1596,6 +1602,8 @@ impl Default for ChatPageSlotConfig {
             agent_tree_rail_color: None,
             chatcn_tool_bash_variant: default_chatcn_tool_bash_variant(),
             chatcn_tool_web_search_variant: default_chatcn_tool_web_search_variant(),
+            chatcn_memory_chip_variant: default_chatcn_memory_chip_variant(),
+            chatcn_error_state_variant: default_chatcn_error_state_variant(),
         }
     }
 }
@@ -1668,6 +1676,8 @@ fn default_inline_chip_style() -> String { "chatcn".into() }
 fn default_agent_tree_rail_color_tone() -> String { "theme_border".into() }
 fn default_chatcn_tool_bash_variant() -> String { "chatcn".into() }
 fn default_chatcn_tool_web_search_variant() -> String { "chatcn".into() }
+fn default_chatcn_memory_chip_variant() -> String { "chatcn".into() }
+fn default_chatcn_error_state_variant() -> String { "aui_error_state".into() }
 
 fn default_chat_style_preset() -> String { "zenko_minimal".into() }
 fn default_welcome_layout() -> String { "centered_composer".into() }

@@ -270,6 +270,8 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_show_chat_search: false,
     uistacks_prompt_attachments_style: 'strip',
     uistacks_mention_prompt_style: 'pills',
+    chatcn_memory_chip_variant: 'chatcn',
+    chatcn_error_state_variant: 'aui_error_state',
   },
   dashboard: {
     layout: 'bento_grid',

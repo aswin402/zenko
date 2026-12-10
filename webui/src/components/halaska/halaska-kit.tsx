@@ -164,12 +164,17 @@ export function HalaskaCopyInput({
     <div
       data-slot="halaska-copy-input"
       style={style}
-      className={cn('flex w-full max-w-[440px] flex-col gap-1.5', className)}
+      className="flex w-full max-w-[440px] flex-col gap-1.5"
     >
       {label ? (
         <span className="text-[11.5px] font-medium text-[var(--muted)]">{label}</span>
       ) : null}
-      <div className="flex items-center overflow-hidden rounded-[var(--radius-sm,8px)] border border-[var(--border)] bg-[var(--card)] transition-colors focus-within:border-[var(--accent)]/60">
+      <div
+        className={cn(
+          'flex items-center overflow-hidden rounded-[var(--radius-sm,8px)] border border-[var(--border)] bg-[var(--card)] transition-colors focus-within:border-[var(--accent)]/60',
+          className,
+        )}
+      >
         <input
           type="text"
           readOnly
@@ -221,13 +226,14 @@ export function HalaskaTable({
       data-slot="halaska-table"
       style={style}
       className={cn(
-        'w-full overflow-x-auto rounded-[var(--radius,10px)] border border-[var(--border)] bg-[var(--card)]/75',
+        'w-full overflow-hidden rounded-[var(--radius,10px)] border border-[var(--border)] bg-[var(--card)]/75',
         className,
       )}
     >
+      <div className="w-full overflow-x-auto">
       <table className="w-full border-collapse text-left text-[12.5px]">
         <thead>
-          <tr className="border-b border-[var(--border)] bg-[var(--surface)]/80">
+          <tr className="border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--fg)_3.5%,transparent)]">
             {columns.map((col, idx) => (
               <th
                 key={col}
@@ -263,6 +269,7 @@ export function HalaskaTable({
           ))}
         </tbody>
       </table>
+      </div>
     </div>
   )
 }

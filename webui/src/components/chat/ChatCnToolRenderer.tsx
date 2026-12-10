@@ -40,6 +40,14 @@ import { AiElementsTool } from '@/components/ai-elements'
 import KokonutAIDiffReview, { unifiedDiffToKokonutFiles } from '@/components/kokonutui/ai-diff-review'
 import { KokonutTerminal } from '@/components/kokonutui/ai-extended'
 import { WebSearch as RareUiWebSearch } from '@/components/rareui/web-search'
+import { TerminalBlock as AuiTerminalBlock } from '@/components/assistant-ui/elements/terminal-block'
+import { CodeRunner as AuiCodeRunner } from '@/components/assistant-ui/elements/code-runner'
+import { WebSearch as AuiWebSearch } from '@/components/assistant-ui/elements/web-search'
+import { CodeDiff as AuiCodeDiff, type DiffLine as AuiDiffLine } from '@/components/assistant-ui/elements/code-diff'
+import { ReviewableDiff as AuiReviewableDiff } from '@/components/assistant-ui/elements/reviewable-diff'
+import { BeuiProDiffReviewFiles } from '@/components/beui-pro'
+import { UiStacksWebSearchProgress } from '@/components/uistacks'
+import { CopyCommand } from '@/components/aimran/copy-command'
 import type { Source } from '@/components/ui/chatcn/sources'
 import {
   FileCodeIcon,
@@ -641,6 +649,9 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   variant?:
     | 'inline'
     | 'card'
+    | 'aui_tool_call'
+    | 'aui_tool_timeline'
+    | 'easeui_tool_chip'
     | 'kokonut_tool_calls'
     | 'ai_elements_tool'
     | 'beui_activity'
@@ -664,6 +675,45 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   const lower = tool.name.toLowerCase()
   const chatcnVariant: 'inline' | 'card' = variant === 'card' ? 'card' : 'inline'
 
+  if (bashVariant === 'aui_terminal_block' && SPECIALIZED_KIND_MAP[lower] === 'bash' && !approval) {
+    const outLines = (tool.content || '').split('\n').filter(Boolean)
+    return (
+      <AuiTerminalBlock
+        command={pickStr(args, ['command', 'cmd']) ?? tool.args_preview ?? tool.name}
+        cwd={pickStr(args, ['cwd', 'workdir', 'dir']) || '~/workspace'}
+        exitCode={tool.status === 'error' ? 1 : tool.status === 'ok' ? 0 : undefined}
+        durationMs={tool.duration_ms}
+        done={tool.status !== 'running'}
+        visibleCount={Math.max(outLines.length, 1)}
+        lines={outLines}
+        className={chromeClass}
+      />
+    )
+  }
+
+  if (bashVariant === 'aui_code_runner' && SPECIALIZED_KIND_MAP[lower] === 'bash' && !approval) {
+    const outLines = (tool.content || '').split('\n').filter(Boolean)
+    return (
+      <AuiCodeRunner
+        language="bash"
+        code={pickStr(args, ['command', 'cmd']) ?? tool.args_preview ?? tool.name}
+        state={tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'ok'}
+        durationMs={tool.duration_ms}
+        output={outLines}
+        className={chromeClass}
+      />
+    )
+  }
+
+  if (bashVariant === 'aimran_copy_command' && SPECIALIZED_KIND_MAP[lower] === 'bash' && !approval) {
+    return (
+      <CopyCommand
+        command={pickStr(args, ['command', 'cmd']) ?? tool.args_preview ?? tool.name}
+        className={chromeClass}
+      />
+    )
+  }
+
   if (bashVariant === 'kokonut_terminal' && SPECIALIZED_KIND_MAP[lower] === 'bash' && !approval) {
     return (
       <KokonutTerminal
@@ -672,6 +722,52 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
         output={tool.content || ''}
         exitCode={tool.status === 'error' ? 1 : 0}
         durationLabel={tool.duration_ms ? `${Math.round(tool.duration_ms)}ms` : undefined}
+        className={chromeClass}
+      />
+    )
+  }
+
+  if (
+    webSearchVariant === 'aui_web_search' &&
+    SPECIALIZED_KIND_MAP[lower] === 'web_search' &&
+    !approval
+  ) {
+    const outObj = asObj(tool.content)
+    const parsed = webSearchResultsFrom(Array.isArray(outObj.results) ? outObj.results : outObj)
+    const fallbackSources = parsed.length > 0 ? parsed : extractSourcesFromTurn([tool], '')
+    return (
+      <AuiWebSearch
+        query={pickStr(args, ['query', 'q', 'topic', 'pattern']) || 'Web search'}
+        searching={tool.status === 'running'}
+        visibleResults={fallbackSources.length}
+        cycle={0}
+        results={fallbackSources.map((s) => ({
+          title: s.title || s.domain || s.url,
+          domain: s.domain || s.url,
+          url: s.url,
+        }))}
+        className={chromeClass}
+      />
+    )
+  }
+
+  if (
+    webSearchVariant === 'uistacks_web_search' &&
+    SPECIALIZED_KIND_MAP[lower] === 'web_search' &&
+    !approval
+  ) {
+    const outObj = asObj(tool.content)
+    const parsed = webSearchResultsFrom(Array.isArray(outObj.results) ? outObj.results : outObj)
+    const fallbackSources = parsed.length > 0 ? parsed : extractSourcesFromTurn([tool], '')
+    return (
+      <UiStacksWebSearchProgress
+        query={pickStr(args, ['query', 'q', 'topic', 'pattern']) || 'Web search'}
+        isSearching={tool.status === 'running'}
+        results={fallbackSources.map((s) => ({
+          title: s.title || s.domain || s.url,
+          domain: s.domain || s.url,
+          url: s.url,
+        }))}
         className={chromeClass}
       />
     )
@@ -696,6 +792,63 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
           snippet: s.snippet,
         }))}
         className={chromeClass}
+      />
+    )
+  }
+
+  if (diffStyle === 'aui_code_diff' && tool.diff) {
+    const filePath =
+      pickStr(args, ['path', 'file_path', 'file', 'target']) ||
+      extractChatCnToolDetail(tool) ||
+      tool.name
+    const parsed = parseUnifiedDiffToBeuiLines(tool.diff)
+    const auiLines: AuiDiffLine[] = parsed.map((l) => ({
+      kind: l.type ?? 'context',
+      text: l.content,
+    }))
+    const additions = parsed.filter((l) => l.type === 'added').length
+    const deletions = parsed.filter((l) => l.type === 'removed').length
+    return (
+      <AuiCodeDiff
+        filename={filePath}
+        additions={additions}
+        deletions={deletions}
+        cycle={0}
+        lines={auiLines}
+        className={fileDiffChromeClass || chromeClass}
+      />
+    )
+  }
+
+  if (diffStyle === 'aui_reviewable_diff' && tool.diff) {
+    const filePath =
+      pickStr(args, ['path', 'file_path', 'file', 'target']) ||
+      extractChatCnToolDetail(tool) ||
+      tool.name
+    const parsed = parseUnifiedDiffToBeuiLines(tool.diff)
+    const auiLines: AuiDiffLine[] = parsed.map((l) => ({
+      kind: l.type ?? 'context',
+      text: l.content,
+    }))
+    return (
+      <AuiReviewableDiff
+        filename={filePath}
+        hunks={[{ id: 'h1', range: '@@ diff @@', decision: 'pending', lines: auiLines }]}
+        className={fileDiffChromeClass || chromeClass}
+      />
+    )
+  }
+
+  if (diffStyle === 'beui_pro_diff' && tool.diff) {
+    const filePath =
+      pickStr(args, ['path', 'file_path', 'file', 'target']) ||
+      extractChatCnToolDetail(tool) ||
+      tool.name
+    return (
+      <BeuiProDiffReviewFiles
+        diff={tool.diff}
+        fallbackName={filePath}
+        className={fileDiffChromeClass || chromeClass}
       />
     )
   }

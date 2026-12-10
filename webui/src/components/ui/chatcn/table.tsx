@@ -119,11 +119,10 @@ function TableGrid({
         "chatcn-text-14 w-full border-separate border-spacing-0 text-start",
         // Header: sticky, quiet, never wraps.
         "[&_th]:chatcn-text-13 [&_th]:text-chatcn-fg-muted [&_th]:h-9 [&_th]:px-3 [&_th]:text-start [&_th]:font-medium [&_th]:whitespace-nowrap",
-        "[&_th]:border-chatcn-border [&_th]:bg-chatcn-bg-subtle [&_th]:border-b",
+        "[&_th]:border-chatcn-border [&_th]:bg-[color-mix(in_srgb,var(--fg)_3.5%,transparent)] [&_th]:border-b",
         "[&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-10",
-        // Body: hairline rows, numbers line up. Cells are opaque so a pinned column can cover
-        // what scrolls under it; hover tints the whole row so a wide row reads across.
-        "[&_td]:border-chatcn-border [&_td]:bg-chatcn-bg [&_td]:border-b [&_td]:px-3 [&_td]:py-2.5 [&_td]:align-top [&_td]:tabular-nums",
+        // Body: hairline rows, transparent cells so per-component table background & corners shine through.
+        "[&_td]:border-chatcn-border [&_td]:bg-transparent [&_td]:border-b [&_td]:px-3 [&_td]:py-2.5 [&_td]:align-top [&_td]:tabular-nums",
         "[@media(hover:hover)]:[&_tbody_tr:hover_td]:bg-[linear-gradient(var(--chatcn-alpha-200),var(--chatcn-alpha-200))]",
         "[&_tbody_tr:last-child_td]:border-b-0 [&_td]:text-pretty",
         // No column narrower than a short phrase: wide tables scroll instead of stacking words.
@@ -323,10 +322,14 @@ function Table({
 
   const label = caption ?? "Table"
   return (
-    <figure data-slot="table" className={cn("group/table relative min-w-0", className)} {...props}>
-      {/* The focus ring lives on this frame, outside the scroll area, so the sticky header can
-          never paint over it. */}
-      <div className="rounded-chatcn-lg bg-chatcn-bg shadow-chatcn-border has-[>section:focus-visible]:outline-chatcn-accent overflow-hidden has-[>section:focus-visible]:outline-2 has-[>section:focus-visible]:outline-offset-2 has-[>section:focus-visible]:outline-solid forced-colors:outline-1 forced-colors:outline-solid">
+    <figure data-slot="table" className="group/table relative min-w-0" {...props}>
+      {/* The focus ring & per-component chrome (border, corner radius, background) live directly on this visible frame. */}
+      <div
+        className={cn(
+          "rounded-chatcn-lg bg-chatcn-bg shadow-chatcn-border has-[>section:focus-visible]:outline-chatcn-accent overflow-hidden has-[>section:focus-visible]:outline-2 has-[>section:focus-visible]:outline-offset-2 has-[>section:focus-visible]:outline-solid forced-colors:outline-1 forced-colors:outline-solid",
+          className,
+        )}
+      >
         <section
           aria-label={label}
           // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable regions must be reachable by keyboard

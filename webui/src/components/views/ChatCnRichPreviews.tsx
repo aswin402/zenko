@@ -6,8 +6,10 @@
  * and Chat Page chrome settings (borders, corners, backgrounds).
  */
 import { createContext, useEffect, useState, type ReactNode } from 'react'
+import { FolderSearch, Pencil, Terminal } from 'lucide-react'
 import type { UiCustomization } from '@/lib/types'
 import { resolveComponentChrome } from '@/lib/chrome'
+import { splitIntoStreamingSegments } from '@/lib/elements'
 import { cn } from '@/lib/utils'
 import {
   parseUnifiedDiffToBeuiLines,
@@ -101,6 +103,7 @@ import {
   UiStacksRedactedText,
   UiStacksReviewStack,
   UiStacksStreamingTable,
+  UiStacksWebSearchProgress,
 } from '@/components/uistacks'
 import {
   HalaskaAvatar,
@@ -123,6 +126,64 @@ import KokonutAIDiffReview, { unifiedDiffToKokonutFiles } from '@/components/kok
 import KokonutAIToolApproval from '@/components/kokonutui/ai-tool-approval'
 import KokonutAIToolCalls from '@/components/kokonutui/ai-tool-calls'
 import { KokonutPlan, KokonutTerminal, KokonutTodo } from '@/components/kokonutui/ai-extended'
+import { AiCssInlineCitations, AiCssStreamingText } from '@/components/aicss/AiCssKit'
+import {
+  AuiAgentPlan,
+  AuiApprovalCard,
+  AuiRetrievalChunks,
+} from '@/components/assistant-ui/elements/extended-elements'
+import { StreamingText as AuiStreamingText } from '@/components/assistant-ui/elements/streaming-text'
+import { DataTable as AuiDataTable } from '@/components/assistant-ui/elements/data-table'
+import { ToolCall as AuiToolCall } from '@/components/assistant-ui/elements/tool-call'
+import { ToolTimeline as AuiToolTimeline } from '@/components/assistant-ui/elements/tool-timeline'
+import { PermissionGrant as AuiPermissionGrant } from '@/components/assistant-ui/elements/permission-grant'
+import { WebSearch as AuiWebSearch } from '@/components/assistant-ui/elements/web-search'
+import { CodeDiff as AuiCodeDiff } from '@/components/assistant-ui/elements/code-diff'
+import { ReviewableDiff as AuiReviewableDiff } from '@/components/assistant-ui/elements/reviewable-diff'
+import { TerminalBlock as AuiTerminalBlock } from '@/components/assistant-ui/elements/terminal-block'
+import { CodeRunner as AuiCodeRunner } from '@/components/assistant-ui/elements/code-runner'
+import { FileTree as AuiFileTree } from '@/components/assistant-ui/elements/file-tree'
+import { TodoList as AuiTodoList } from '@/components/assistant-ui/elements/todo-list'
+import { OptionList as AuiOptionList } from '@/components/assistant-ui/elements/option-list'
+import { QuestionFlow as AuiQuestionFlow } from '@/components/assistant-ui/elements/question-flow'
+import { MemoryChips as AuiMemoryChips } from '@/components/assistant-ui/elements/memory-chips'
+import { ErrorState as AuiErrorState } from '@/components/assistant-ui/elements/error-state'
+import { StoppedRun as AuiStoppedRun } from '@/components/assistant-ui/elements/stopped-run'
+import {
+  KobraCodeBlock,
+  KobraPlanCard,
+  KobraQuestionCard,
+  KobraStreamingText,
+  KobraTaskList,
+} from '@/components/kobra'
+import { InteriorStreamingText } from '@/components/interior/streaming-text'
+import { InteriorTaskSteps } from '@/components/interior/task-steps'
+import { DissolveTaskList } from '@/components/dissolve/task-check'
+import { BeuiProDiffReviewFiles, BeuiProQuestionnaire } from '@/components/beui-pro'
+import { CodeBlock as EaseCodeBlock } from '@/components/easeui/code-block'
+import {
+  Table as EaseTable,
+  TableBody as EaseTableBody,
+  TableCell as EaseTableCell,
+  TableHead as EaseTableHead,
+  TableHeader as EaseTableHeader,
+  TableRow as EaseTableRow,
+} from '@/components/easeui/table'
+import { StreamingResponse as EaseStreamingResponse } from '@/components/easeui/streaming-response'
+import { ToolChip as EaseToolChip } from '@/components/easeui/tool-chip'
+import { ToolApproval as EaseToolApproval } from '@/components/easeui/tool-approval'
+import {
+  Alert as EaseAlert,
+  AlertDescription as EaseAlertDescription,
+  AlertTitle as EaseAlertTitle,
+} from '@/components/easeui/alert'
+import {
+  Alert as BeuiMotionAlert,
+  AlertContent as BeuiMotionAlertContent,
+  AlertDescription as BeuiMotionAlertDescription,
+  AlertIcon as BeuiMotionAlertIcon,
+  AlertTitle as BeuiMotionAlertTitle,
+} from '@/components/beui-kit/components/motion/alert'
 
 export const PreviewChromeKeyContext = createContext<string | null>(null)
 
@@ -282,6 +343,7 @@ function StreamingTextPreview({ ui, replayTick = 0 }: { ui: UiCustomization; rep
     'Streaming cadence smooths irregular network bursts into a steady, readable flow while keeping the cursor alive until completion.'
   const [pos, setPos] = useState(full.length)
   const chatSlot = ui.components.chat_page
+  const styleKey = chatSlot.streaming_style || 'chatcn_streaming_text'
   const chrome = resolveComponentChrome(chatSlot, 'streaming', { padIfStyled: 'px-3 py-2' })
 
   useEffect(() => {
@@ -290,27 +352,15 @@ function StreamingTextPreview({ ui, replayTick = 0 }: { ui: UiCustomization; rep
       setPos((n) => (n >= full.length ? full.length : n + 14))
     }, 85)
     return () => window.clearInterval(id)
-  }, [replayTick])
+  }, [replayTick, styleKey])
 
-  if (chatSlot.streaming_style === 'transitions_stream') {
+  const instanceKey = `${styleKey}-${replayTick}`
+
+  if (styleKey === 'aicss_streaming_text') {
     return (
       <ChatCnPreviewStage ui={ui}>
-        <div className={chrome}>
-          <TransitionsStreamingText
-            key={`tst-${replayTick}`}
-            text={full}
-            streaming={pos < full.length}
-          />
-        </div>
-      </ChatCnPreviewStage>
-    )
-  }
-
-  if (chatSlot.streaming_style === 'smoothui_response') {
-    return (
-      <ChatCnPreviewStage ui={ui}>
-        <SmoothUiResponse
-          key={`smr-${replayTick}`}
+        <AiCssStreamingText
+          key={instanceKey}
           text={full}
           streaming={true}
           className={chrome}
@@ -319,11 +369,94 @@ function StreamingTextPreview({ ui, replayTick = 0 }: { ui: UiCustomization; rep
     )
   }
 
-  if (chatSlot.streaming_style === 'rareui_streaming') {
+  if (styleKey === 'aui_streaming_text') {
+    const { segments, wordCount } = splitIntoStreamingSegments(full)
+    const vis = Math.max(2, Math.round((pos / full.length) * Math.max(1, wordCount)))
+    return (
+      <ChatCnPreviewStage ui={ui}>
+        <AuiStreamingText
+          key={instanceKey}
+          segments={segments}
+          count={vis}
+          streaming={pos < full.length}
+          className={chrome}
+        />
+      </ChatCnPreviewStage>
+    )
+  }
+
+  if (styleKey === 'interior_stream') {
+    return (
+      <ChatCnPreviewStage ui={ui}>
+        <InteriorStreamingText
+          key={instanceKey}
+          text={full}
+          autoStart={true}
+          className={chrome}
+        />
+      </ChatCnPreviewStage>
+    )
+  }
+
+  if (styleKey === 'kobra_stream') {
+    return (
+      <ChatCnPreviewStage ui={ui}>
+        <KobraStreamingText
+          key={instanceKey}
+          text={full.slice(0, pos)}
+          streaming={pos < full.length}
+          className={chrome}
+        />
+      </ChatCnPreviewStage>
+    )
+  }
+
+  if (styleKey === 'easeui_stream') {
+    return (
+      <ChatCnPreviewStage ui={ui}>
+        <EaseStreamingResponse
+          key={instanceKey}
+          status={pos < full.length ? 'streaming' : 'complete'}
+          className={chrome}
+        >
+          <p className="text-[14px] leading-relaxed text-[var(--fg)]">{full.slice(0, pos)}</p>
+        </EaseStreamingResponse>
+      </ChatCnPreviewStage>
+    )
+  }
+
+  if (styleKey === 'transitions_stream') {
+    return (
+      <ChatCnPreviewStage ui={ui}>
+        <div className={chrome}>
+          <TransitionsStreamingText
+            key={instanceKey}
+            text={full}
+            streaming={true}
+          />
+        </div>
+      </ChatCnPreviewStage>
+    )
+  }
+
+  if (styleKey === 'smoothui_response') {
+    return (
+      <ChatCnPreviewStage ui={ui}>
+        <SmoothUiResponse
+          key={instanceKey}
+          text={full}
+          streaming={true}
+          className={chrome}
+        />
+      </ChatCnPreviewStage>
+    )
+  }
+
+  if (styleKey === 'rareui_streaming') {
     return (
       <ChatCnPreviewStage ui={ui}>
         <RareUiStreamingResponse
-          key={`rrs-${replayTick}`}
+          key={instanceKey}
           text={full}
           status={pos < full.length ? 'streaming' : 'done'}
           actions={true}
@@ -333,11 +466,11 @@ function StreamingTextPreview({ ui, replayTick = 0 }: { ui: UiCustomization; rep
     )
   }
 
-  if (chatSlot.streaming_style === 'halaska_streaming_text') {
+  if (styleKey === 'halaska_streaming_text') {
     return (
       <ChatCnPreviewStage ui={ui}>
         <HalaskaStreamingText
-          key={`hst-${replayTick}`}
+          key={instanceKey}
           text="Acme was charged twice for the September invoice. I can refund the duplicate $49 through Stripe."
           streaming={true}
           className={chrome}
@@ -346,10 +479,11 @@ function StreamingTextPreview({ ui, replayTick = 0 }: { ui: UiCustomization; rep
     )
   }
 
-  if (chatSlot.streaming_style === 'beui_streaming') {
+  if (styleKey === 'beui_streaming') {
     return (
       <ChatCnPreviewStage ui={ui}>
         <BeuiStreamingResponse
+          key={instanceKey}
           status={pos < full.length ? 'streaming' : 'complete'}
           copyText={full}
           className={chrome}
@@ -364,6 +498,7 @@ function StreamingTextPreview({ ui, replayTick = 0 }: { ui: UiCustomization; rep
     <ChatCnPreviewStage ui={ui}>
       <div className={chrome}>
         <StreamingText
+          key={instanceKey}
           text={full.slice(0, pos)}
           streaming={pos < full.length}
           cadence={chatSlot.chatcn_streaming_cadence !== false}
@@ -478,6 +613,19 @@ export function renderChatCnRichStudioPreview(
             defaultWrap={Boolean(chatSlot.chatcn_code_wrap)}
             className={codeBlockChrome}
           />
+        ) : chatSlot.code_block_style === 'kobra_code_block' ? (
+          <KobraCodeBlock
+            code={SAMPLE_TS_CODE}
+            language="typescript"
+            showLineNumbers={Boolean(chatSlot.chatcn_code_line_numbers)}
+            className={codeBlockChrome}
+          />
+        ) : chatSlot.code_block_style === 'easeui_code_block' ? (
+          <EaseCodeBlock
+            code={SAMPLE_TS_CODE}
+            label="src/lib/runs.ts"
+            className={codeBlockChrome}
+          />
         ) : chatSlot.code_block_style === 'beui_code_block' ? (
           <BeuiCodeBlock
             code={SAMPLE_TS_CODE}
@@ -519,6 +667,58 @@ export function renderChatCnRichStudioPreview(
     chatcn_table: () => {
       const tblVar = chatSlot.chatcn_table_variant || 'default'
       const tblChrome = resolveComponentChrome(chatSlot, 'chatcn_table')
+      if (tblVar === 'aui_data_table') {
+        return (
+          <ChatCnPreviewStage ui={ui}>
+            <AuiDataTable
+              className={tblChrome}
+              caption="Query Latency Comparison"
+              columns={[
+                { key: 'metric', label: 'Metric', sortable: true },
+                { key: 'before', label: 'Before', align: 'end' },
+                { key: 'after', label: 'After', align: 'end' },
+              ]}
+              rows={[
+                { metric: 'P95 Query Latency', before: '4,120 ms', after: '140 ms' },
+                { metric: 'Rows Scanned', before: '18,400', after: '20' },
+                { metric: 'Memory RSS', before: '94 MB', after: '38 MB' },
+              ]}
+            />
+          </ChatCnPreviewStage>
+        )
+      }
+      if (tblVar === 'easeui_table') {
+        return (
+          <ChatCnPreviewStage ui={ui}>
+            <EaseTable className={tblChrome}>
+              <EaseTableHeader>
+                <EaseTableRow>
+                  <EaseTableHead>Metric</EaseTableHead>
+                  <EaseTableHead>Before</EaseTableHead>
+                  <EaseTableHead>After</EaseTableHead>
+                </EaseTableRow>
+              </EaseTableHeader>
+              <EaseTableBody>
+                <EaseTableRow>
+                  <EaseTableCell>P95 Query Latency</EaseTableCell>
+                  <EaseTableCell>4,120 ms</EaseTableCell>
+                  <EaseTableCell>140 ms</EaseTableCell>
+                </EaseTableRow>
+                <EaseTableRow>
+                  <EaseTableCell>Rows Scanned</EaseTableCell>
+                  <EaseTableCell>18,400</EaseTableCell>
+                  <EaseTableCell>20</EaseTableCell>
+                </EaseTableRow>
+                <EaseTableRow>
+                  <EaseTableCell>Memory RSS</EaseTableCell>
+                  <EaseTableCell>94 MB</EaseTableCell>
+                  <EaseTableCell>38 MB</EaseTableCell>
+                </EaseTableRow>
+              </EaseTableBody>
+            </EaseTable>
+          </ChatCnPreviewStage>
+        )
+      }
       if (tblVar === 'halaska_table') {
         return (
           <ChatCnPreviewStage ui={ui}>
@@ -698,7 +898,28 @@ export function renderChatCnRichStudioPreview(
     },
     chatcn_sources: () => (
       <ChatCnPreviewStage ui={ui}>
-        {chatSlot.citations_style === 'smoothui_sources' ? (
+        {chatSlot.citations_style === 'aicss_inline_citations' ? (
+          <AiCssInlineCitations
+            leadText="Grounded from verified sources:"
+            className={sourcesChrome}
+            sources={[
+              {
+                id: '1',
+                url: 'https://chatcn.dev/docs/installation',
+                title: 'ChatCN Documentation — Installation & Primitives',
+                domain: 'chatcn.dev',
+                excerpt: 'Accessible Radix & Tailwind v4 chat UI primitives bound to theme tokens.',
+              },
+              {
+                id: '2',
+                url: 'https://github.com/aswin402/zenko',
+                title: 'Zenko — Native Rust Autonomous Agent',
+                domain: 'github.com',
+                excerpt: 'Single-binary Rust agent orchestrator with embedded React 19 WebUI.',
+              },
+            ]}
+          />
+        ) : chatSlot.citations_style === 'smoothui_sources' ? (
           <SmoothUiSources
             defaultOpen
             className={sourcesChrome}
@@ -754,7 +975,7 @@ export function renderChatCnRichStudioPreview(
             ]}
           />
         ) : chatSlot.citations_style === 'uistacks_citation' ? (
-          <p className={cn('chatcn-text-14 leading-relaxed text-[var(--fg)]', sourcesChrome)}>
+          <p className="chatcn-text-14 leading-relaxed text-[var(--fg)]">
             SQLite WAL mode keeps concurrent reads non-blocking{' '}
             <UiStacksCitation
               index={1}
@@ -762,6 +983,7 @@ export function renderChatCnRichStudioPreview(
               domain="sqlite.org"
               excerpt="WAL provides significantly faster reads and writes under bounded cache sizes."
               href="https://sqlite.org/wal.html"
+              className={sourcesChrome}
             />{' '}
             while mimalloc minimizes RSS fragmentation{' '}
             <UiStacksCitation
@@ -770,6 +992,7 @@ export function renderChatCnRichStudioPreview(
               domain="github.com"
               excerpt="Zero-OpenSSL rustls + mimalloc keep Zenko under 40 MB resident RAM."
               href="https://github.com/aswin402/zenko"
+              className={sourcesChrome}
             />.
           </p>
         ) : chatSlot.citations_style === 'ai_elements_sources' ? (
@@ -835,7 +1058,40 @@ export function renderChatCnRichStudioPreview(
     // ── Specialized Tools ────────────────────────────────────────────────────
     chatcn_tool_call: () => (
       <ChatCnPreviewStage ui={ui}>
-        {rawToolVariant === 'kokonut_tool_calls' ? (
+        {rawToolVariant === 'aui_tool_call' ? (
+          <AuiToolCall
+            label="Search code"
+            activeLabel="Searching code…"
+            query="src/lib/runs.ts"
+            request='{"path":"src","query":"getRuns"}'
+            result="src/lib/runs.ts:14  export async function getRuns() { return db.runs.findMany({ take: 20 }) }"
+            running={false}
+            open={true}
+            onOpenChange={() => {}}
+            className={toolChrome}
+          />
+        ) : rawToolVariant === 'aui_tool_timeline' ? (
+          <AuiToolTimeline
+            open={true}
+            onOpenChange={() => {}}
+            visibleSteps={3}
+            streaming={false}
+            restingLabel="Ran 3 tools"
+            activeLabel="Running tools…"
+            stats={[{ file: 'src/lib/runs.ts', added: 4, removed: 2 }]}
+            className={toolChrome}
+            steps={[
+              { id: '1', verb: 'Read', chip: 'src/lib/runs.ts', icon: FolderSearch },
+              { id: '2', verb: 'Edit', chip: 'src/lib/runs.ts', icon: Pencil },
+              { id: '3', verb: 'Run', chip: 'cargo test --workspace', icon: Terminal },
+            ]}
+          />
+        ) : rawToolVariant === 'easeui_tool_chip' ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <EaseToolChip label="Read · src/lib/runs.ts" status="done" className={toolChrome} />
+            <EaseToolChip label="Search · getRuns" status="running" className={toolChrome} />
+          </div>
+        ) : rawToolVariant === 'kokonut_tool_calls' ? (
           <KokonutAIToolCalls
             defaultOpen
             className={toolChrome}
@@ -932,7 +1188,36 @@ export function renderChatCnRichStudioPreview(
       const style = chatSlot.approval_style || 'chatcn_approval'
       return (
         <ChatCnPreviewStage ui={ui}>
-          {style === 'kokonut_approval' ? (
+          {style === 'aui_approval_card' ? (
+            <AuiApprovalCard
+              toolName="shell_exec"
+              summary="Run workspace verification tests inside /workspace/zenko"
+              command="cargo test --workspace --locked"
+              risk="low"
+              onApprove={() => {}}
+              onApproveAlways={() => {}}
+              onDeny={() => {}}
+              className={approvalChrome}
+            />
+          ) : style === 'aui_permission_grant' ? (
+            <AuiPermissionGrant
+              capability="shell_exec"
+              requester="Zenko Agent"
+              reach={['Run cargo test --workspace inside /workspace/zenko']}
+              scope="pending"
+              onGrant={() => {}}
+              className={approvalChrome}
+            />
+          ) : style === 'easeui_tool_approval' || style === 'easeui_approval' ? (
+            <EaseToolApproval
+              title="Allow shell_exec?"
+              description="cargo test --workspace --locked"
+              status="pending"
+              onApprove={() => {}}
+              onDeny={() => {}}
+              className={approvalChrome}
+            />
+          ) : style === 'kokonut_approval' ? (
             <KokonutAIToolApproval
               className={approvalChrome}
               calls={[
@@ -1034,7 +1319,30 @@ export function renderChatCnRichStudioPreview(
     ),
     chatcn_tool_web_search: () => (
       <ChatCnPreviewStage ui={ui}>
-        {chatSlot.chatcn_tool_web_search_variant === 'rareui_web_search' ? (
+        {chatSlot.chatcn_tool_web_search_variant === 'aui_web_search' ? (
+          <AuiWebSearch
+            query="RFC 7519 JWT algorithm confusion prevention"
+            visibleResults={3}
+            searching={false}
+            cycle={0}
+            className={resolveComponentChrome(chatSlot, 'chatcn_tool_web_search')}
+            results={[
+              { title: 'RFC 7519 — JSON Web Token (JWT)', domain: 'datatracker.ietf.org', url: 'https://datatracker.ietf.org/doc/html/rfc7519' },
+              { title: 'OWASP WSTG — Testing JSON Web Tokens', domain: 'owasp.org', url: 'https://owasp.org/www-project-web-security-testing-guide/' },
+              { title: 'Zenko — Native Rust Autonomous Agent', domain: 'github.com', url: 'https://github.com/aswin402/zenko' },
+            ]}
+          />
+        ) : chatSlot.chatcn_tool_web_search_variant === 'uistacks_web_search' ? (
+          <UiStacksWebSearchProgress
+            query="RFC 7519 JWT algorithm confusion prevention"
+            isSearching={false}
+            className={resolveComponentChrome(chatSlot, 'chatcn_tool_web_search')}
+            results={[
+              { title: 'RFC 7519 — JSON Web Token (JWT)', domain: 'datatracker.ietf.org', url: 'https://datatracker.ietf.org/doc/html/rfc7519' },
+              { title: 'OWASP WSTG — Testing JSON Web Tokens', domain: 'owasp.org', url: 'https://owasp.org/www-project-web-security-testing-guide/' },
+            ]}
+          />
+        ) : chatSlot.chatcn_tool_web_search_variant === 'rareui_web_search' ? (
           <RareUiWebSearch
             query="RFC 7519 JWT algorithm confusion prevention"
             status="done"
@@ -1146,7 +1454,48 @@ export function renderChatCnRichStudioPreview(
     ),
     chatcn_tool_file_edit: () => (
       <ChatCnPreviewStage ui={ui}>
-        {chatSlot.diff_style === 'kokonut_diff' ? (
+        {chatSlot.diff_style === 'aui_code_diff' ? (
+          <AuiCodeDiff
+            filename="src/lib/runs.ts"
+            additions={1}
+            deletions={1}
+            cycle={0}
+            className={fileDiffChrome}
+            lines={[
+              { kind: 'context', text: 'export async function getRuns() {' },
+              { kind: 'removed', text: '  return db.runs.findMany({ include: { logs: true } })' },
+              { kind: 'added', text: '  return db.runs.findMany({ take: 20, orderBy: { createdAt: "desc" } })' },
+              { kind: 'context', text: '}' },
+            ]}
+          />
+        ) : chatSlot.diff_style === 'aui_reviewable_diff' ? (
+          <AuiReviewableDiff
+            filename="src/lib/runs.ts"
+            className={fileDiffChrome}
+            onKeep={() => {}}
+            onDiscard={() => {}}
+            onApply={() => {}}
+            hunks={[
+              {
+                id: 'h1',
+                range: '@@ -12,5 +12,5 @@',
+                decision: 'pending',
+                lines: [
+                  { kind: 'context', text: 'export async function getRuns() {' },
+                  { kind: 'removed', text: '  return db.runs.findMany({ include: { logs: true } })' },
+                  { kind: 'added', text: '  return db.runs.findMany({ take: 20, orderBy: { createdAt: "desc" } })' },
+                  { kind: 'context', text: '}' },
+                ],
+              },
+            ]}
+          />
+        ) : chatSlot.diff_style === 'beui_pro_diff' ? (
+          <BeuiProDiffReviewFiles
+            diff={SAMPLE_DIFF_PATCH}
+            fallbackName="src/lib/runs.ts"
+            className={fileDiffChrome}
+          />
+        ) : chatSlot.diff_style === 'kokonut_diff' ? (
           <KokonutAIDiffReview
             files={unifiedDiffToKokonutFiles(SAMPLE_DIFF_PATCH, 'src/lib/runs.ts')}
             className={fileDiffChrome}
@@ -1207,7 +1556,42 @@ export function renderChatCnRichStudioPreview(
     ),
     chatcn_tool_bash: () => (
       <ChatCnPreviewStage ui={ui}>
-        {chatSlot.chatcn_tool_bash_variant === 'kokonut_terminal' ? (
+        {chatSlot.chatcn_tool_bash_variant === 'aui_terminal_block' ? (
+          <AuiTerminalBlock
+            command="cargo test --workspace"
+            cwd="/workspace/zenko"
+            exitCode={0}
+            durationMs={660}
+            done={true}
+            visibleCount={3}
+            className={resolveComponentChrome(chatSlot, 'chatcn_tool_bash')}
+            lines={[
+              '✓ crates/zenko-core  108 passed  (0.12s)',
+              '✓ crates/zenko-tools 129 passed  (0.54s)',
+              '→ All workspace checks passed with 0 warnings.',
+            ]}
+          />
+        ) : chatSlot.chatcn_tool_bash_variant === 'aui_code_runner' ? (
+          <AuiCodeRunner
+            language="bash"
+            code="cargo test --workspace"
+            state="ok"
+            durationMs={660}
+            output={[
+              '✓ crates/zenko-core  108 passed  (0.12s)',
+              '✓ crates/zenko-tools 129 passed  (0.54s)',
+            ]}
+            className={resolveComponentChrome(chatSlot, 'chatcn_tool_bash')}
+          />
+        ) : chatSlot.chatcn_tool_bash_variant === 'aimran_copy_command' ? (
+          <div className="flex justify-center">
+            <CopyCommand
+              command="cargo test --workspace"
+              accent="#22c55e"
+              className={resolveComponentChrome(chatSlot, 'chatcn_tool_bash')}
+            />
+          </div>
+        ) : chatSlot.chatcn_tool_bash_variant === 'kokonut_terminal' ? (
           <KokonutTerminal
             command="cargo test --workspace"
             cwd="/workspace/zenko"
@@ -1284,7 +1668,22 @@ export function renderChatCnRichStudioPreview(
       const cfChrome = resolveComponentChrome(chatSlot, 'chatcn_changed_files')
       return (
         <ChatCnPreviewStage ui={ui}>
-          {cfVar === 'ai_elements_file_tree' ? (
+          {cfVar === 'aui_file_tree' ? (
+            <AuiFileTree
+              title="Changed Workspace Files"
+              visibleCount={5}
+              totalAdditions={493}
+              totalDeletions={143}
+              className={cfChrome}
+              nodes={[
+                { path: 'webui/src/components/chat', name: 'webui/src/components/chat', depth: 0, kind: 'folder' },
+                { path: 'webui/src/components/chat/ThinkingActivityKit.tsx', name: 'ThinkingActivityKit.tsx', depth: 1, kind: 'file', additions: 437, deletions: 0 },
+                { path: 'webui/src/components/chat/AgentResponseFlow.tsx', name: 'AgentResponseFlow.tsx', depth: 1, kind: 'file', additions: 14, deletions: 139 },
+                { path: 'crates/zenko-core/src', name: 'crates/zenko-core/src', depth: 0, kind: 'folder' },
+                { path: 'crates/zenko-core/src/ui.rs', name: 'ui.rs', depth: 1, kind: 'file', additions: 42, deletions: 4 },
+              ]}
+            />
+          ) : cfVar === 'ai_elements_file_tree' ? (
             <AiElementsFileTree
               className={cfChrome}
               defaultSelected="webui/src/components/chat/ThinkingActivityKit.tsx"
@@ -1432,7 +1831,28 @@ export function renderChatCnRichStudioPreview(
       const plChrome = resolveComponentChrome(chatSlot, 'chatcn_plan')
       return (
         <ChatCnPreviewStage ui={ui}>
-          {plVar === 'kokonut_plan' ? (
+          {plVar === 'aui_agent_plan' ? (
+            <AuiAgentPlan
+              title="Optimize runs endpoint latency"
+              subtitle="Trim eager log joins and cap pagination to 20 rows."
+              className={plChrome}
+              steps={[
+                { id: '1', title: 'Inspect getRuns query in src/lib/runs.ts', status: 'done' },
+                { id: '2', title: 'Remove eager logs join and add limit=20', status: 'in_progress' },
+                { id: '3', title: 'Run integration tests and verify P95 < 200ms', status: 'pending' },
+              ]}
+            />
+          ) : plVar === 'kobra_plan_card' ? (
+            <KobraPlanCard
+              goal="Optimize runs endpoint latency"
+              className={plChrome}
+              items={[
+                { id: '1', text: 'Inspect getRuns query in src/lib/runs.ts', status: 'done' },
+                { id: '2', text: 'Remove eager logs join and add limit=20', status: 'active' },
+                { id: '3', text: 'Run integration tests and verify P95 < 200ms', status: 'pending' },
+              ]}
+            />
+          ) : plVar === 'kokonut_plan' ? (
             <KokonutPlan
               title="Optimize runs endpoint latency"
               subtitle="Trim eager log joins and cap pagination to 20 rows."
@@ -1483,7 +1903,49 @@ export function renderChatCnRichStudioPreview(
     },
     chatcn_todo_list: () => (
       <ChatCnPreviewStage ui={ui}>
-        {chatSlot.task_list_style === 'smoothui_task_list' ? (
+        {chatSlot.task_list_style === 'aui_todo_list' ? (
+          <AuiTodoList
+            title="Session Tasks"
+            className={todoChrome}
+            items={[
+              { id: '1', text: 'Audit per-component chrome keys', status: 'done' },
+              { id: '2', text: 'Wire AICSS & Assistant-UI elements', status: 'active' },
+              { id: '3', text: 'Run full workspace verification', status: 'pending' },
+            ]}
+          />
+        ) : chatSlot.task_list_style === 'interior_task_steps' ? (
+          <InteriorTaskSteps
+            title="Session Tasks"
+            current={1}
+            className={todoChrome}
+            steps={[
+              { id: '1', label: 'Audit per-component chrome keys' },
+              { id: '2', label: 'Wire AICSS & Assistant-UI elements' },
+              { id: '3', label: 'Run full workspace verification' },
+            ]}
+          />
+        ) : chatSlot.task_list_style === 'dissolve_task_check' ? (
+          <DissolveTaskList
+            title="Session Tasks"
+            interactive
+            className={todoChrome}
+            items={[
+              { id: '1', text: 'Audit per-component chrome keys', status: 'done' },
+              { id: '2', text: 'Wire AICSS & Assistant-UI elements', status: 'active' },
+              { id: '3', text: 'Run full workspace verification', status: 'pending' },
+            ]}
+          />
+        ) : chatSlot.task_list_style === 'kobra_task_list' ? (
+          <KobraTaskList
+            title="Session Tasks"
+            className={todoChrome}
+            items={[
+              { id: '1', text: 'Audit per-component chrome keys', status: 'done' },
+              { id: '2', text: 'Wire AICSS & Assistant-UI elements', status: 'active' },
+              { id: '3', text: 'Run full workspace verification', status: 'pending' },
+            ]}
+          />
+        ) : chatSlot.task_list_style === 'smoothui_task_list' ? (
           <SmoothUiTaskList
             title="Session Tasks"
             className={todoChrome}
@@ -1653,7 +2115,68 @@ export function renderChatCnRichStudioPreview(
       const qChrome = resolveComponentChrome(chatSlot, 'chatcn_questionnaire')
       return (
         <ChatCnPreviewStage ui={ui}>
-          {qVar === 'shadcn_questionnaire' ? (
+          {qVar === 'aui_option_list' ? (
+            <AuiOptionList
+              selectionMode="single"
+              defaultValue={['workspace_and_ci']}
+              confirmLabel="Apply choice"
+              onConfirm={() => {}}
+              className={qChrome}
+              options={[
+                { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
+                { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended', recommended: true },
+              ]}
+            />
+          ) : qVar === 'aui_question_flow' ? (
+            <AuiQuestionFlow
+              completeLabel="Continue"
+              onComplete={() => {}}
+              className={qChrome}
+              steps={[
+                {
+                  id: 's1',
+                  question: 'Which target should be updated?',
+                  description: 'Step 1 of 2 — choose deployment scope',
+                  options: [
+                    { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
+                    { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended', recommended: true },
+                  ],
+                },
+                {
+                  id: 's2',
+                  question: 'Run full verification before tagging?',
+                  options: [
+                    { id: 'yes', label: 'Yes — run just verify', recommended: true },
+                    { id: 'quick', label: 'Quick typecheck only' },
+                  ],
+                },
+              ]}
+            />
+          ) : qVar === 'beui_pro_questionnaire' ? (
+            <BeuiProQuestionnaire
+              title="Deployment Scope"
+              question="Which target should be updated?"
+              context="Select where migrations should run."
+              className={qChrome}
+              options={[
+                { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
+                { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended' },
+              ]}
+              onSubmit={() => {}}
+            />
+          ) : qVar === 'kobra_question_card' ? (
+            <KobraQuestionCard
+              title="Deployment Scope"
+              question="Which target should be updated?"
+              context="Select where migrations should run."
+              className={qChrome}
+              options={[
+                { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
+                { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended', recommended: true },
+              ]}
+              onSubmit={() => {}}
+            />
+          ) : qVar === 'shadcn_questionnaire' ? (
             <ShadcnQuestionnaire
               title="Before applying the migration"
               prompt="Which target should be updated?"
@@ -1789,6 +2312,33 @@ export function renderChatCnRichStudioPreview(
     },
     chatcn_retrieved_chunks: () => {
       const rcVar = chatSlot.chatcn_retrieved_chunks_variant || 'score'
+      const rcChrome = resolveComponentChrome(chatSlot, 'chatcn_retrieved_chunks')
+      if (rcVar === 'aui_retrieval_chunks') {
+        return (
+          <ChatCnPreviewStage ui={ui}>
+            <AuiRetrievalChunks
+              title="Knowledge Graph & Vault Retrieval"
+              className={rcChrome}
+              chunks={[
+                {
+                  id: 'rc-1',
+                  source: 'AGENTS.md',
+                  section: 'Section 4 · Low-RAM Discipline',
+                  score: 0.94,
+                  excerpt: 'Use mimalloc, rustls (zero OpenSSL), bounded Tokio workers, SQLite WAL with bounded cache, and event-driven async tasks.',
+                },
+                {
+                  id: 'rc-2',
+                  source: 'crates/zenko-memory/src/db.rs',
+                  section: 'L48-L62',
+                  score: 0.86,
+                  excerpt: 'PRAGMA journal_mode = WAL; PRAGMA cache_size = -8000; PRAGMA busy_timeout = 5000;',
+                },
+              ]}
+            />
+          </ChatCnPreviewStage>
+        )
+      }
       return (
         <ChatCnPreviewStage ui={ui}>
           <RetrievedChunks
@@ -1797,7 +2347,7 @@ export function renderChatCnRichStudioPreview(
             threshold={0.72}
             sort={rcVar === 'rank' ? 'rank' : 'score'}
             lineClamp={rcVar === 'compact' ? 2 : 3}
-            className={resolveComponentChrome(chatSlot, 'chatcn_retrieved_chunks')}
+            className={rcChrome}
             chunks={[
               {
                 id: 'rc-1',
@@ -2074,17 +2624,119 @@ export function renderChatCnRichStudioPreview(
     ),
 
     // ── Notices, Memory & Telemetry ──────────────────────────────────────────
-    chatcn_memory_chip: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <MemoryChip
-          className={resolveComponentChrome(chatSlot, 'chatcn_memory_chip')}
-          memories={[
-            { id: 'm1', text: 'Strictly follow 60/30/10 Obsidian Vermilion theme tokens' },
-            { id: 'm2', text: 'Always verify builds with just verify before shipping' },
-          ]}
-        />
-      </ChatCnPreviewStage>
-    ),
+    chatcn_memory_chip: () => {
+      const memVar = chatSlot.chatcn_memory_chip_variant || 'chatcn'
+      const memChrome = resolveComponentChrome(chatSlot, 'chatcn_memory_chip')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {memVar === 'aui_memory_chips' ? (
+            <AuiMemoryChips
+              label="Recalled memory"
+              className={memChrome}
+              chips={[
+                { id: 'm1', text: '60/30/10 Obsidian Vermilion', change: 'added' },
+                { id: 'm2', text: 'Verify with just verify', change: 'existing' },
+              ]}
+            />
+          ) : memVar === 'pill_glow' || memVar === 'minimal_outline' || memVar === 'segmented_tag' ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {[
+                { kind: 'MEMORY', text: '60/30/10 Obsidian Vermilion' },
+                { kind: 'SKILL', text: 'rust-pro · just verify' },
+              ].map((item) => (
+                <span
+                  key={item.text}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px]',
+                    memVar === 'pill_glow' &&
+                      'border-[var(--accent)]/45 bg-[color-mix(in_srgb,var(--accent)_12%,var(--surface))] text-[var(--fg)]',
+                    memVar === 'minimal_outline' &&
+                      'border-[var(--border)] bg-transparent text-[var(--muted)]',
+                    memVar === 'segmented_tag' &&
+                      'border-[var(--border)] bg-[var(--surface)] p-0 pr-2.5 overflow-hidden text-[var(--fg)]',
+                    memChrome,
+                  )}
+                >
+                  {memVar === 'segmented_tag' ? (
+                    <span className="bg-[color-mix(in_srgb,var(--accent)_16%,var(--card))] px-2 py-1 text-[9.5px] font-semibold text-[var(--accent)]">
+                      {item.kind}
+                    </span>
+                  ) : null}
+                  <span>{item.text}</span>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <MemoryChip
+              className={memChrome}
+              memories={[
+                { id: 'm1', text: 'Strictly follow 60/30/10 Obsidian Vermilion theme tokens' },
+                { id: 'm2', text: 'Always verify builds with just verify before shipping' },
+              ]}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_error_state: () => {
+      const errVar = chatSlot.chatcn_error_state_variant || 'aui_error_state'
+      const errChrome = resolveComponentChrome(chatSlot, 'chatcn_error_state', { padIfStyled: 'px-3 py-2' })
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {errVar === 'aui_stopped_run' ? (
+            <AuiStoppedRun
+              words={['Optimizing', 'SQLite', 'WAL', 'checkpoint', 'threshold']}
+              reason="Generation paused by user"
+              onContinue={() => {}}
+              onDiscard={() => {}}
+              className={errChrome}
+            />
+          ) : errVar === 'easeui_alert' ? (
+            <EaseAlert variant="destructive" className={errChrome}>
+              <EaseAlertTitle>Provider stream interrupted</EaseAlertTitle>
+              <EaseAlertDescription>
+                Upstream connection reset after 18s. Click Retry to resume cleanly from the last checkpoint.
+              </EaseAlertDescription>
+            </EaseAlert>
+          ) : errVar === 'beui_alert' ? (
+            <BeuiMotionAlert variant="destructive" className={errChrome}>
+              <BeuiMotionAlertIcon />
+              <BeuiMotionAlertContent>
+                <BeuiMotionAlertTitle>Provider stream interrupted</BeuiMotionAlertTitle>
+                <BeuiMotionAlertDescription>
+                  Upstream connection reset after 18s. Retry cleanly without losing partial context.
+                </BeuiMotionAlertDescription>
+              </BeuiMotionAlertContent>
+            </BeuiMotionAlert>
+          ) : errVar === 'compact_bar' ? (
+            <div
+              className={cn(
+                'flex items-center justify-between gap-3 rounded-[var(--radius)] border border-[var(--destructive)]/40 bg-[color-mix(in_srgb,var(--destructive)_8%,var(--surface))] px-3 py-2 text-[12px]',
+                errChrome,
+              )}
+            >
+              <span className="truncate text-[var(--fg)]">
+                Provider stream interrupted — upstream reset after 18s.
+              </span>
+              <button
+                type="button"
+                className="shrink-0 cursor-pointer rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg)] hover:border-[var(--accent)]"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            <AuiErrorState
+              title="Provider stream interrupted"
+              detail="Upstream connection reset after 18s. Retry cleanly without losing partial context."
+              retrying={false}
+              onRetry={() => {}}
+              className={errChrome}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_cost_display: () => (
       <ChatCnPreviewStage ui={ui}>
         <CostDisplay
@@ -2192,6 +2844,8 @@ export function renderChatCnRichStudioPreview(
     'ai_elements_env',
     'ai_elements_package',
     'ai_elements_schema_env',
+    'chatcn_memory_chip',
+    'chatcn_error_state',
   ])
 
   const fn = MAP[previewKey]

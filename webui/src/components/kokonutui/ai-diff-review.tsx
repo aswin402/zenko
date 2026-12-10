@@ -414,8 +414,13 @@ export default function KokonutAIDiffReview({
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className={cn('w-full', className)}>
-        <div className="zenko-aui-paper rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)]/80 p-1.5">
+      <div className="w-full">
+        <div
+          className={cn(
+            'zenko-aui-paper rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)]/80 p-1.5',
+            className,
+          )}
+        >
           <div className="flex h-9 items-center gap-2 px-2.5">
             <output className="text-[13px] font-medium text-[var(--fg)]">{title}</output>
             <span className="font-mono text-[11px] tabular-nums">
