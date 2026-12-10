@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 
 export type ScrollIndicatorStyle =
   | 'none'
+  | 'skiper41_progressive_blur'
   | 'skiper87_fade'
   | 'skiper89_bar'
   | 'skiper94_ring'
@@ -74,6 +75,7 @@ export function ScrollEffectsOverlay({
   if (mode === 'none' || !metrics.overflow) return null
 
   const pct = Math.round(Math.max(0, Math.min(1, metrics.progress)) * 100)
+  const showProgressiveBlur = mode === 'skiper41_progressive_blur'
   const showFade = mode === 'skiper87_fade' || mode === 'skiper87_and_89'
   const showBar = mode === 'skiper89_bar' || mode === 'skiper87_and_89'
   const showRing = mode === 'skiper94_ring'
@@ -84,6 +86,46 @@ export function ScrollEffectsOverlay({
 
   return (
     <>
+      {/* Skiper41: Layered progressive edge backdrop-blur masks */}
+      {showProgressiveBlur && (
+        <>
+          <div
+            aria-hidden="true"
+            data-slot="skiper41-progressive-blur-top"
+            className={cn(
+              'pointer-events-none absolute inset-x-0 top-0 z-10 h-14 transition-opacity duration-200',
+              metrics.atTop ? 'opacity-0' : 'opacity-100',
+              className,
+            )}
+            style={{
+              background:
+                'linear-gradient(to bottom, color-mix(in srgb, var(--bg) 82%, transparent) 0%, transparent 100%)',
+              backdropFilter: 'blur(6px)',
+              WebkitBackdropFilter: 'blur(6px)',
+              maskImage: 'linear-gradient(to bottom, black 25%, transparent 100%)',
+              WebkitMaskImage: 'linear-gradient(to bottom, black 25%, transparent 100%)',
+            }}
+          />
+          <div
+            aria-hidden="true"
+            data-slot="skiper41-progressive-blur-bottom"
+            className={cn(
+              'pointer-events-none absolute inset-x-0 bottom-0 z-10 h-14 transition-opacity duration-200',
+              metrics.atBottom ? 'opacity-0' : 'opacity-100',
+              className,
+            )}
+            style={{
+              background:
+                'linear-gradient(to top, color-mix(in srgb, var(--bg) 82%, transparent) 0%, transparent 100%)',
+              backdropFilter: 'blur(6px)',
+              WebkitBackdropFilter: 'blur(6px)',
+              maskImage: 'linear-gradient(to top, black 25%, transparent 100%)',
+              WebkitMaskImage: 'linear-gradient(to top, black 25%, transparent 100%)',
+            }}
+          />
+        </>
+      )}
+
       {/* Skiper87: Top & Bottom smooth boundary fade masks */}
       {showFade && (
         <>

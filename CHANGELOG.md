@@ -4,6 +4,27 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.152] - 2026-12-10
+
+Added full **Agent Tree Rail & Steps** connector line color customization (presets + custom hex picker), built two new interactive magnetic **Reasoning Effort** sliders matching both calibrated tick-ruler and thermal flame-capsule designs alongside **Transitions.dev Magnetic Slider**, and wired complete component option sets across **Kryptonite UI**, **AIMRAN Copy Command**, **Transitions.dev Streaming Text**, **SmoothUI**, **Skiper41 Progressive Blur**, **RareUI**, and **KokonutUI** into Appearance Studio and live Chat Page surfaces.
+
+### Added
+- **Agent Tree Rail & Steps Color Customization (`webui/src/components/views/TreeRailColorPicker.tsx`, `webui/src/components/chat/AgentResponseFlow.tsx`, `crates/zenko-core/src/{ui.rs,studio_schema/{mod,tree}.rs}`):**
+  - Added `agent_tree_rail_color_tone` (`theme_border`, `theme_accent`, `foreground`, `muted`, `emerald`, `cyan`, `amber`, `custom`) and `agent_tree_rail_color` custom hex override with a dedicated interactive `TreeRailColorPicker` in Appearance Studio, applied live across `curved`, `hierarchy_line`, `straight`, `dotted`, and `step_nodes` connectors.
+- **Interactive Magnetic Effort Sliders (`webui/src/components/chat/EffortSliders.tsx`, `webui/src/components/chat/ThinkingControl.tsx`):**
+  - **`MagneticTickEffortSlider` (`magnetic_tick_slider`):** Calibrated precision major/minor tick ruler with proximity tick animation, translucent magnetic needle thumb, info tooltip, `Auto` toggle, and `Fast` / `Balanced` / `Deep •` / `Max` stops.
+  - **`ThermalFlameEffortSlider` (`thermal_flame_slider`):** Full rounded capsule track shifting dynamically from cool slate → warm gold → amber → fiery vermilion with inner detent dots and an animated glowing flame/ember cap on `Max`.
+  - **`TransitionsMagneticEffortSlider` (`transitions_magnetic_slider`):** Direct Reasoning Effort integration of Transitions.dev `MagneticSlider` with 1:1 pointer tracking and magnetic spring snapping.
+- **Kryptonite UI, AIMRAN & Transitions.dev Options (`webui/src/components/kryptonite/KryptoniteKit.tsx`, `webui/src/components/aimran/copy-command.tsx`, `webui/src/components/transitions/TransitionsPack.tsx`):**
+  - Added `KryptoniteAlert` (`kryptonite_alert`), `KryptoniteToast` (`kryptonite_toast`), and `KryptoniteBubble` (`kryptonite_bubble`).
+  - Wired AIMRAN `CopyCommand` (`aimran_copy_command`) into both **Snippet** (`chatcn_snippet`) and **Code Block** (`chatcn_code_block`) with sweeping highlight and self-drawing SVG checkmark.
+  - Wired Transitions.dev `TransitionsStreamingText` (`transitions_stream`) into **Streaming Text & Response** (`chatcn_streaming_text`) and live streaming turns.
+- **SmoothUI, Skiper41, RareUI & KokonutUI Complete Theme Options (`webui/src/components/{smoothui/ai-extras,skiperui/scroll-effects,rareui/task-list-and-toast,kokonutui/ai-extended}.tsx`):**
+  - **SmoothUI:** Wired `smoothui_meter`, `smoothui_task_list`, `smoothui_sources`, and `smoothui_response`.
+  - **Skiper41:** Added `skiper41_progressive_blur` optical layered backdrop-blur scroll boundary masks under **Smooth Scroll & Reveal** (alongside existing `skiper43_vercel` tooltips and `skiper40_*` link hover effects).
+  - **RareUI:** Added `RareUiTaskList` & `RareUiToast`, and wired `rareui_code_block`, `rareui_web_search`, `rareui_ai_status`, `rareui_streaming`, `rareui_task_list`, and `rareui_toast` across Chat Page & Foundation Studio options (plus SSR-safe `ResizeObserver` fallback in `rareui/ai-status.tsx`).
+  - **KokonutUI:** Added `KokonutReasoning`, `KokonutPlan`, `KokonutTodo`, `KokonutTerminal`, and `KokonutModelSelector`, wiring all 10 KokonutUI AI components (`kokonut_reasoning`, `kokonut_plan`, `kokonut_todo`, `kokonut_approval`, `kokonut_tool_calls`, `kokonut_terminal`, `kokonut_meter`, `kokonut_citations`, `kokonut_diff`, `kokonut_model_selector`) into Studio and live chat views.
+
 ## [0.1.151] - 2026-12-10
 
 Eliminated double/triple nested preview card borders across Appearance Studio, added the **Hierarchy Line** tree rail connector matching the Studio sidebar rail, separated **User Message Bubble** and **Agent Message Surface** plus **Context Meter Trigger** and **Context Meter Menu**, fixed **Message Parts** live preview reactivity, wired customizable live **Conversation Divider** and **Checkpoint** renderers into `ChatStream`, fixed BeUI **Thinking Loader** custom color overrides, and added 13 curated component options spanning Halaska Kit, BoardUI (`Chip` & `ComposerLoader`), Libraries.dev (`BorderBeam`, 9-state `ThinkingOrb`, `MetalFx`), Knowns-UI (`ThemeToggle` & `Alert`), Tweenly (`AI Input`), EasyUI (`ModelPicker` & `PromptInput`), Motion Brew (`SidebarNav` & `ProfileMenu`), and SpectrumUI (`ToastStack`).

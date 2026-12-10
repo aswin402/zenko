@@ -111,6 +111,18 @@ import {
   HalaskaTable,
   HalaskaText,
 } from '@/components/halaska/halaska-kit'
+import { TransitionsStreamingText } from '@/components/transitions/TransitionsPack'
+import { CopyCommand } from '@/components/aimran/copy-command'
+import { SmoothUiResponse, SmoothUiSources, SmoothUiTaskList } from '@/components/smoothui/ai-extras'
+import { CodeBlock as RareUiCodeBlock } from '@/components/rareui/code-block'
+import { StreamingResponse as RareUiStreamingResponse } from '@/components/rareui/streaming-response'
+import { WebSearch as RareUiWebSearch } from '@/components/rareui/web-search'
+import { RareUiTaskList } from '@/components/rareui/task-list-and-toast'
+import KokonutAICitations from '@/components/kokonutui/ai-citations'
+import KokonutAIDiffReview, { unifiedDiffToKokonutFiles } from '@/components/kokonutui/ai-diff-review'
+import KokonutAIToolApproval from '@/components/kokonutui/ai-tool-approval'
+import KokonutAIToolCalls from '@/components/kokonutui/ai-tool-calls'
+import { KokonutPlan, KokonutTerminal, KokonutTodo } from '@/components/kokonutui/ai-extended'
 
 export const PreviewChromeKeyContext = createContext<string | null>(null)
 
@@ -280,6 +292,47 @@ function StreamingTextPreview({ ui, replayTick = 0 }: { ui: UiCustomization; rep
     return () => window.clearInterval(id)
   }, [replayTick])
 
+  if (chatSlot.streaming_style === 'transitions_stream') {
+    return (
+      <ChatCnPreviewStage ui={ui}>
+        <div className={chrome}>
+          <TransitionsStreamingText
+            key={`tst-${replayTick}`}
+            text={full}
+            streaming={pos < full.length}
+          />
+        </div>
+      </ChatCnPreviewStage>
+    )
+  }
+
+  if (chatSlot.streaming_style === 'smoothui_response') {
+    return (
+      <ChatCnPreviewStage ui={ui}>
+        <SmoothUiResponse
+          key={`smr-${replayTick}`}
+          text={full}
+          streaming={true}
+          className={chrome}
+        />
+      </ChatCnPreviewStage>
+    )
+  }
+
+  if (chatSlot.streaming_style === 'rareui_streaming') {
+    return (
+      <ChatCnPreviewStage ui={ui}>
+        <RareUiStreamingResponse
+          key={`rrs-${replayTick}`}
+          text={full}
+          status={pos < full.length ? 'streaming' : 'done'}
+          actions={true}
+          className={chrome}
+        />
+      </ChatCnPreviewStage>
+    )
+  }
+
   if (chatSlot.streaming_style === 'halaska_streaming_text') {
     return (
       <ChatCnPreviewStage ui={ui}>
@@ -394,7 +447,23 @@ export function renderChatCnRichStudioPreview(
     chatcn_streaming_text: () => <StreamingTextPreview ui={ui} replayTick={replayTick} />,
     chatcn_code_block: () => (
       <ChatCnPreviewStage ui={ui}>
-        {chatSlot.code_block_style === 'halaska_copy_input' ? (
+        {chatSlot.code_block_style === 'rareui_code_block' ? (
+          <RareUiCodeBlock
+            code={SAMPLE_TS_CODE}
+            language="typescript"
+            filename="src/lib/runs.ts"
+            showLineNumbers={Boolean(chatSlot.chatcn_code_line_numbers)}
+            className={codeBlockChrome}
+          />
+        ) : chatSlot.code_block_style === 'aimran_copy_command' ? (
+          <div className="flex justify-center">
+            <CopyCommand
+              command="npm i @aimran/ui"
+              accent="#22c55e"
+              className={codeBlockChrome}
+            />
+          </div>
+        ) : chatSlot.code_block_style === 'halaska_copy_input' ? (
           <HalaskaCopyInput
             label="Webhook URL"
             value="https://api.northwind.app/hooks/intercom"
@@ -605,7 +674,15 @@ export function renderChatCnRichStudioPreview(
       const snChrome = resolveComponentChrome(chatSlot, 'chatcn_snippet')
       return (
         <ChatCnPreviewStage ui={ui}>
-          {snVar === 'halaska_copy_input' ? (
+          {snVar === 'aimran_copy_command' ? (
+            <div className="flex justify-center">
+              <CopyCommand
+                command="npm i @aimran/ui"
+                accent="#22c55e"
+                className={snChrome}
+              />
+            </div>
+          ) : snVar === 'halaska_copy_input' ? (
             <HalaskaCopyInput
               label="Webhook URL"
               value="https://api.northwind.app/hooks/intercom"
@@ -621,7 +698,44 @@ export function renderChatCnRichStudioPreview(
     },
     chatcn_sources: () => (
       <ChatCnPreviewStage ui={ui}>
-        {chatSlot.citations_style === 'uistacks_citation_row' ? (
+        {chatSlot.citations_style === 'smoothui_sources' ? (
+          <SmoothUiSources
+            defaultOpen
+            className={sourcesChrome}
+            sources={[
+              {
+                id: '1',
+                url: 'https://chatcn.dev/docs/installation',
+                title: 'ChatCN Documentation — Installation & Primitives',
+                domain: 'chatcn.dev',
+              },
+              {
+                id: '2',
+                url: 'https://github.com/aswin402/zenko',
+                title: 'Zenko — Native Rust Autonomous Agent',
+                domain: 'github.com',
+              },
+            ]}
+          />
+        ) : chatSlot.citations_style === 'kokonut_citations' ? (
+          <KokonutAICitations
+            className={sourcesChrome}
+            sources={[
+              {
+                id: '1',
+                url: 'https://chatcn.dev/docs/installation',
+                title: 'ChatCN Documentation — Installation & Primitives',
+                site: 'chatcn.dev',
+              },
+              {
+                id: '2',
+                url: 'https://github.com/aswin402/zenko',
+                title: 'Zenko — Native Rust Autonomous Agent',
+                site: 'github.com',
+              },
+            ]}
+          />
+        ) : chatSlot.citations_style === 'uistacks_citation_row' ? (
           <UiStacksCitationRow
             className={sourcesChrome}
             sources={[
@@ -721,7 +835,38 @@ export function renderChatCnRichStudioPreview(
     // ── Specialized Tools ────────────────────────────────────────────────────
     chatcn_tool_call: () => (
       <ChatCnPreviewStage ui={ui}>
-        {rawToolVariant === 'ai_elements_tool' ? (
+        {rawToolVariant === 'kokonut_tool_calls' ? (
+          <KokonutAIToolCalls
+            defaultOpen
+            className={toolChrome}
+            calls={[
+              {
+                id: 'kt-1',
+                tool: 'read_file',
+                done: 'Read file',
+                detail: 'src/lib/runs.ts',
+                durationMs: 210,
+                state: 'output-available',
+              },
+              {
+                id: 'kt-2',
+                tool: 'edit_file',
+                done: 'Edited file',
+                detail: 'src/lib/runs.ts (+4 -2)',
+                durationMs: 380,
+                state: 'output-available',
+              },
+              {
+                id: 'kt-3',
+                tool: 'shell_exec',
+                done: 'Ran tests',
+                detail: 'cargo test --workspace',
+                durationMs: 1420,
+                state: 'output-available',
+              },
+            ]}
+          />
+        ) : rawToolVariant === 'ai_elements_tool' ? (
           <AiElementsTool
             name="search_files · src/lib/runs.ts"
             state="completed"
@@ -787,7 +932,23 @@ export function renderChatCnRichStudioPreview(
       const style = chatSlot.approval_style || 'chatcn_approval'
       return (
         <ChatCnPreviewStage ui={ui}>
-          {style === 'uistacks_approval_request' ? (
+          {style === 'kokonut_approval' ? (
+            <KokonutAIToolApproval
+              className={approvalChrome}
+              calls={[
+                {
+                  id: 'ka-1',
+                  tool: 'shell_exec',
+                  title: 'Allow Run command?',
+                  input: 'cargo test --workspace --locked',
+                  reason: 'Run workspace verification tests inside /workspace/zenko.',
+                  destructive: false,
+                  state: 'approval-requested',
+                },
+              ]}
+              onRespond={() => {}}
+            />
+          ) : style === 'uistacks_approval_request' ? (
             <UiStacksApprovalRequest
               overline="shell_exec"
               title="Approve shell_exec?"
@@ -873,31 +1034,60 @@ export function renderChatCnRichStudioPreview(
     ),
     chatcn_tool_web_search: () => (
       <ChatCnPreviewStage ui={ui}>
-        <ToolWebSearch
-          name="zsearch"
-          state="output-available"
-          variant={toolVariant}
-          className={resolveComponentChrome(chatSlot, 'chatcn_tool_web_search')}
-          durationMs={490}
-          query="RFC 7519 JWT algorithm confusion prevention"
-          defaultOpen
-          results={[
-            {
-              id: 'ws1',
-              url: 'https://datatracker.ietf.org/doc/html/rfc7519',
-              title: 'RFC 7519 — JSON Web Token (JWT)',
-              domain: 'datatracker.ietf.org',
-              snippet: 'Applications MUST validate the alg header parameter against an explicit allowlist.',
-            },
-            {
-              id: 'ws2',
-              url: 'https://owasp.org/www-project-web-security-testing-guide/',
-              title: 'OWASP WSTG — Testing JSON Web Tokens',
-              domain: 'owasp.org',
-              snippet: 'Reject alg=none tokens and never mix asymmetric public keys with HMAC verification.',
-            },
-          ]}
-        />
+        {chatSlot.chatcn_tool_web_search_variant === 'rareui_web_search' ? (
+          <RareUiWebSearch
+            query="RFC 7519 JWT algorithm confusion prevention"
+            status="done"
+            defaultOpen
+            className={resolveComponentChrome(chatSlot, 'chatcn_tool_web_search')}
+            sources={[
+              {
+                id: 'ws1',
+                url: 'https://datatracker.ietf.org/doc/html/rfc7519',
+                title: 'RFC 7519 — JSON Web Token (JWT)',
+                snippet: 'Applications MUST validate the alg header parameter against an explicit allowlist.',
+              },
+              {
+                id: 'ws2',
+                url: 'https://owasp.org/www-project-web-security-testing-guide/',
+                title: 'OWASP WSTG — Testing JSON Web Tokens',
+                snippet: 'Reject alg=none tokens and never mix asymmetric public keys with HMAC verification.',
+              },
+              {
+                id: 'ws3',
+                url: 'https://github.com/aswin402/zenko',
+                title: 'Zenko — Native Rust Autonomous Agent',
+                snippet: 'Zero-key search cascade and local web fetch engine.',
+              },
+            ]}
+          />
+        ) : (
+          <ToolWebSearch
+            name="zsearch"
+            state="output-available"
+            variant={toolVariant}
+            className={resolveComponentChrome(chatSlot, 'chatcn_tool_web_search')}
+            durationMs={490}
+            query="RFC 7519 JWT algorithm confusion prevention"
+            defaultOpen
+            results={[
+              {
+                id: 'ws1',
+                url: 'https://datatracker.ietf.org/doc/html/rfc7519',
+                title: 'RFC 7519 — JSON Web Token (JWT)',
+                domain: 'datatracker.ietf.org',
+                snippet: 'Applications MUST validate the alg header parameter against an explicit allowlist.',
+              },
+              {
+                id: 'ws2',
+                url: 'https://owasp.org/www-project-web-security-testing-guide/',
+                title: 'OWASP WSTG — Testing JSON Web Tokens',
+                domain: 'owasp.org',
+                snippet: 'Reject alg=none tokens and never mix asymmetric public keys with HMAC verification.',
+              },
+            ]}
+          />
+        )}
       </ChatCnPreviewStage>
     ),
     chatcn_tool_browser: () => (
@@ -956,7 +1146,12 @@ export function renderChatCnRichStudioPreview(
     ),
     chatcn_tool_file_edit: () => (
       <ChatCnPreviewStage ui={ui}>
-        {chatSlot.diff_style === 'beui_file_diff' ? (
+        {chatSlot.diff_style === 'kokonut_diff' ? (
+          <KokonutAIDiffReview
+            files={unifiedDiffToKokonutFiles(SAMPLE_DIFF_PATCH, 'src/lib/runs.ts')}
+            className={fileDiffChrome}
+          />
+        ) : chatSlot.diff_style === 'beui_file_diff' ? (
           <BeuiFileDiff
             file="src/lib/runs.ts"
             lines={parseUnifiedDiffToBeuiLines(SAMPLE_DIFF_PATCH)}
@@ -1012,18 +1207,29 @@ export function renderChatCnRichStudioPreview(
     ),
     chatcn_tool_bash: () => (
       <ChatCnPreviewStage ui={ui}>
-        <ToolBash
-          name="shell_exec"
-          state="output-available"
-          variant={toolVariant}
-          className={resolveComponentChrome(chatSlot, 'chatcn_tool_bash')}
-          durationMs={660}
-          command="cargo test --workspace"
-          cwd="/workspace/zenko"
-          exitCode={0}
-          output={SAMPLE_ANSI}
-          defaultOpen
-        />
+        {chatSlot.chatcn_tool_bash_variant === 'kokonut_terminal' ? (
+          <KokonutTerminal
+            command="cargo test --workspace"
+            cwd="/workspace/zenko"
+            exitCode={0}
+            durationLabel="660ms"
+            output={'✓ crates/zenko-core  108 passed  (0.12s)\n✓ crates/zenko-tools 129 passed  (0.54s)\n→ All workspace checks passed with 0 warnings.'}
+            className={resolveComponentChrome(chatSlot, 'chatcn_tool_bash')}
+          />
+        ) : (
+          <ToolBash
+            name="shell_exec"
+            state="output-available"
+            variant={toolVariant}
+            className={resolveComponentChrome(chatSlot, 'chatcn_tool_bash')}
+            durationMs={660}
+            command="cargo test --workspace"
+            cwd="/workspace/zenko"
+            exitCode={0}
+            output={SAMPLE_ANSI}
+            defaultOpen
+          />
+        )}
       </ChatCnPreviewStage>
     ),
     chatcn_tool_code_exec: () => (
@@ -1226,7 +1432,18 @@ export function renderChatCnRichStudioPreview(
       const plChrome = resolveComponentChrome(chatSlot, 'chatcn_plan')
       return (
         <ChatCnPreviewStage ui={ui}>
-          {plVar === 'uistacks_plan_card' ? (
+          {plVar === 'kokonut_plan' ? (
+            <KokonutPlan
+              title="Optimize runs endpoint latency"
+              subtitle="Trim eager log joins and cap pagination to 20 rows."
+              className={plChrome}
+              steps={[
+                { id: '1', title: 'Inspect getRuns query in src/lib/runs.ts', status: 'done' },
+                { id: '2', title: 'Remove eager logs join and add limit=20', status: 'running' },
+                { id: '3', title: 'Run integration tests and verify P95 < 200ms', status: 'pending' },
+              ]}
+            />
+          ) : plVar === 'uistacks_plan_card' ? (
             <UiStacksPlanCard
               title="Optimize runs query latency"
               className={plChrome}
@@ -1266,7 +1483,37 @@ export function renderChatCnRichStudioPreview(
     },
     chatcn_todo_list: () => (
       <ChatCnPreviewStage ui={ui}>
-        {chatSlot.task_list_style === 'uistacks_checks_list' ? (
+        {chatSlot.task_list_style === 'smoothui_task_list' ? (
+          <SmoothUiTaskList
+            title="Session Tasks"
+            className={todoChrome}
+            items={[
+              { id: '1', title: 'Audit agent execution rail tokens', status: 'done' },
+              { id: '2', title: 'Wire SmoothUI & KokonutUI options', status: 'in_progress' },
+              { id: '3', title: 'Run full workspace verification', status: 'pending' },
+            ]}
+          />
+        ) : chatSlot.task_list_style === 'rareui_task_list' ? (
+          <RareUiTaskList
+            title="Session Tasks"
+            className={todoChrome}
+            items={[
+              { id: '1', title: 'Audit agent execution rail tokens', status: 'done', meta: '0.4s' },
+              { id: '2', title: 'Wire RareUI & KokonutUI components', status: 'in_progress', meta: 'live' },
+              { id: '3', title: 'Run full workspace verification', status: 'pending' },
+            ]}
+          />
+        ) : chatSlot.task_list_style === 'kokonut_todo' ? (
+          <KokonutTodo
+            title="Session Tasks"
+            className={todoChrome}
+            items={[
+              { id: '1', label: 'Audit agent execution rail tokens', status: 'done' },
+              { id: '2', label: 'Wire KokonutUI primitives', status: 'running' },
+              { id: '3', label: 'Run full workspace verification', status: 'pending' },
+            ]}
+          />
+        ) : chatSlot.task_list_style === 'uistacks_checks_list' ? (
           <UiStacksChecksList
             title="Verification Checks"
             className={todoChrome}

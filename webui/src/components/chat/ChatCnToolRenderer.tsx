@@ -37,6 +37,9 @@ import {
   type FileDiffLine,
 } from '@/components/beui-kit/components/agents/file-diff'
 import { AiElementsTool } from '@/components/ai-elements'
+import KokonutAIDiffReview, { unifiedDiffToKokonutFiles } from '@/components/kokonutui/ai-diff-review'
+import { KokonutTerminal } from '@/components/kokonutui/ai-extended'
+import { WebSearch as RareUiWebSearch } from '@/components/rareui/web-search'
 import type { Source } from '@/components/ui/chatcn/sources'
 import {
   FileCodeIcon,
@@ -622,6 +625,8 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   tool: rawTool,
   variant = 'inline',
   diffStyle,
+  bashVariant,
+  webSearchVariant,
   chromeClass,
   fileDiffChromeClass,
   specialized = true,
@@ -633,8 +638,16 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   onRetryTool,
 }: {
   tool: NormalizedToolStep
-  variant?: 'inline' | 'card' | 'ai_elements_tool' | 'beui_activity' | 'beui_tool_result'
+  variant?:
+    | 'inline'
+    | 'card'
+    | 'kokonut_tool_calls'
+    | 'ai_elements_tool'
+    | 'beui_activity'
+    | 'beui_tool_result'
   diffStyle?: string
+  bashVariant?: string
+  webSearchVariant?: string
   chromeClass?: string
   fileDiffChromeClass?: string
   specialized?: boolean
@@ -650,6 +663,55 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   const args = asObj(tool.raw_args ?? tool.args_preview)
   const lower = tool.name.toLowerCase()
   const chatcnVariant: 'inline' | 'card' = variant === 'card' ? 'card' : 'inline'
+
+  if (bashVariant === 'kokonut_terminal' && SPECIALIZED_KIND_MAP[lower] === 'bash' && !approval) {
+    return (
+      <KokonutTerminal
+        command={pickStr(args, ['command', 'cmd']) ?? tool.args_preview ?? tool.name}
+        cwd={pickStr(args, ['cwd', 'workdir', 'dir']) || '~/workspace'}
+        output={tool.content || ''}
+        exitCode={tool.status === 'error' ? 1 : 0}
+        durationLabel={tool.duration_ms ? `${Math.round(tool.duration_ms)}ms` : undefined}
+        className={chromeClass}
+      />
+    )
+  }
+
+  if (
+    webSearchVariant === 'rareui_web_search' &&
+    SPECIALIZED_KIND_MAP[lower] === 'web_search' &&
+    !approval
+  ) {
+    const outObj = asObj(tool.content)
+    const parsed = webSearchResultsFrom(Array.isArray(outObj.results) ? outObj.results : outObj)
+    const fallbackSources = parsed.length > 0 ? parsed : extractSourcesFromTurn([tool], '')
+    return (
+      <RareUiWebSearch
+        query={pickStr(args, ['query', 'q', 'topic', 'pattern'])}
+        status={tool.status === 'running' ? 'searching' : 'done'}
+        sources={fallbackSources.map((s, idx) => ({
+          id: s.id || `rws-${idx}`,
+          title: s.title || s.domain || s.url,
+          url: s.url,
+          snippet: s.snippet,
+        }))}
+        className={chromeClass}
+      />
+    )
+  }
+
+  if (diffStyle === 'kokonut_diff' && tool.diff) {
+    const filePath =
+      pickStr(args, ['path', 'file_path', 'file', 'target']) ||
+      extractChatCnToolDetail(tool) ||
+      tool.name
+    return (
+      <KokonutAIDiffReview
+        files={unifiedDiffToKokonutFiles(tool.diff, filePath)}
+        className={fileDiffChromeClass || chromeClass}
+      />
+    )
+  }
 
   if (diffStyle === 'beui_file_diff' && tool.diff) {
     const filePath =

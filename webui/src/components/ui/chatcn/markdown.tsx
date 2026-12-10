@@ -5,6 +5,8 @@ import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { CodeBlock, type CodeBlockOptions } from "@/components/ui/chatcn/code-block"
 import { CodeBlock as BeuiCodeBlock } from "@/components/beui-kit/components/agents/code-block"
+import { CodeBlock as RareUiCodeBlock } from "@/components/rareui/code-block"
+import { CopyCommand } from "@/components/aimran/copy-command"
 import { ShadcnCodeBlock } from "@/components/ui/shadcn-variants"
 import { InlineCode } from "@/components/ui/chatcn/inline-code"
 import { Table } from "@/components/ui/chatcn/table"
@@ -121,6 +123,29 @@ function MarkdownCode({
   const specialized = language ? SPECIALIZED_FENCE_RENDERERS[language.toLowerCase()] : undefined
   const customBlock = specialized?.(code, settings)
   if (customBlock) return <>{customBlock}</>
+
+  if (settings.codeBlock.style === "rareui_code_block") {
+    return (
+      <RareUiCodeBlock
+        code={code}
+        language={language || "text"}
+        showLineNumbers={settings.codeBlock.showLineNumbers}
+        className={cn("my-5", settings.codeBlock.chromeClass)}
+      />
+    )
+  }
+
+  if (settings.codeBlock.style === "aimran_copy_command" && !code.includes("\n")) {
+    return (
+      <div className="my-4">
+        <CopyCommand
+          command={code}
+          fullWidth
+          className={settings.codeBlock.chromeClass}
+        />
+      </div>
+    )
+  }
 
   if (settings.codeBlock.style === "shadcn_code_block") {
     return (

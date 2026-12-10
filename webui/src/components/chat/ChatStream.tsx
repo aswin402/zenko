@@ -42,6 +42,10 @@ import { Message as BeuiMessage, MessageContent as BeuiMessageContent } from '@/
 import { MessageBubble as BeuiMessageBubble, MessageBubbleContent as BeuiMessageBubbleContent } from '@/components/beui-kit/components/agents/message-bubble'
 import { MessageScroller as BeuiMessageScroller } from '@/components/beui-kit/components/agents/message-scroller'
 import { TodoList as BeuiTodoList } from '@/components/beui-kit/components/agents/todo-list'
+import { SmoothUiSources, SmoothUiTaskList } from '@/components/smoothui/ai-extras'
+import { RareUiTaskList } from '@/components/rareui/task-list-and-toast'
+import KokonutAICitations from '@/components/kokonutui/ai-citations'
+import { KokonutPlan, KokonutTodo } from '@/components/kokonutui/ai-extended'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { CheckpointMenuButton } from '@/components/chat/Phase6Bar'
@@ -128,6 +132,8 @@ export const USER_BUBBLE_STYLE_CLASS: Readonly<Record<string, string>> = {
     'rounded-chatcn-xl bg-chatcn-fill px-4 py-2.5 text-chatcn-fg shadow-chatcn-border',
   easeui_bubble:
     'rounded-2xl rounded-br-sm border border-[var(--border)] bg-[var(--card)] px-4 py-2.5 text-[var(--fg)] shadow-xs',
+  kryptonite_bubble:
+    'rounded-[18px] rounded-br-[6px] border border-[color-mix(in_srgb,var(--accent)_30%,var(--border))] bg-[linear-gradient(155deg,color-mix(in_srgb,var(--accent)_11%,var(--card))_0%,var(--surface)_100%)] px-4 py-2.5 text-[var(--fg)] shadow-[0_8px_24px_-12px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.08)]',
   accent_tint:
     'rounded-chatcn-xl border border-[var(--accent)]/38 bg-[color-mix(in_srgb,var(--accent)_11%,var(--card))] px-4 py-2.5 text-[var(--fg)]',
   solid_accent:
@@ -895,10 +901,16 @@ export function ChatStream({
   const useAiElementsSources = chatSlot.citations_style === 'ai_elements_sources'
   const useUiStacksCitationRow = chatSlot.citations_style === 'uistacks_citation_row'
   const useUiStacksCitation = chatSlot.citations_style === 'uistacks_citation'
+  const useSmoothUiSources = chatSlot.citations_style === 'smoothui_sources'
+  const useKokonutCitations = chatSlot.citations_style === 'kokonut_citations'
   const useAiElementsPlan = chatSlot.chatcn_plan_variant === 'ai_elements_plan'
   const useUiStacksPlan = chatSlot.chatcn_plan_variant === 'uistacks_plan_card'
+  const useKokonutPlan = chatSlot.chatcn_plan_variant === 'kokonut_plan'
   const useBeuiTodo = chatSlot.task_list_style === 'beui_todo'
   const useUiStacksChecks = chatSlot.task_list_style === 'uistacks_checks_list'
+  const useSmoothUiTasks = chatSlot.task_list_style === 'smoothui_task_list'
+  const useRareUiTasks = chatSlot.task_list_style === 'rareui_task_list'
+  const useKokonutTodo = chatSlot.task_list_style === 'kokonut_todo'
   const messageChrome = resolveComponentChrome(chatSlot, 'message')
   const userMessageChrome =
     resolveComponentChrome(chatSlot, 'user_message') || messageChrome
@@ -1513,7 +1525,22 @@ export function ChatStream({
                 />
                 {showPlan && grp.plan && grp.plan.steps.length > 0 ? (
                   <div className="mt-3">
-                    {useUiStacksPlan ? (
+                    {useKokonutPlan ? (
+                      <KokonutPlan
+                        title={grp.plan.goal || 'Execution Plan'}
+                        steps={grp.plan.steps.map((s) => ({
+                          id: s.id,
+                          title: s.title,
+                          detail: s.verification || undefined,
+                          status:
+                            s.status === 'completed'
+                              ? 'done'
+                              : s.status === 'in_progress'
+                                ? 'running'
+                                : 'pending',
+                        }))}
+                      />
+                    ) : useUiStacksPlan ? (
                       <UiStacksPlanCard
                         title={grp.plan.goal || 'Execution Plan'}
                         tasks={grp.plan.steps.map((s, idx) => ({
@@ -1564,7 +1591,27 @@ export function ChatStream({
                 ) : null}
                 {turnSources.length > 0 ? (
                   <div className="mt-3">
-                    {useUiStacksCitationRow ? (
+                    {useSmoothUiSources ? (
+                      <SmoothUiSources
+                        sources={turnSources.map((s, idx) => ({
+                          id: s.id || `${grp.key}-src-${idx}`,
+                          title: s.title || s.domain || s.url,
+                          url: s.url,
+                          domain: s.domain,
+                        }))}
+                        className={sourcesChrome}
+                      />
+                    ) : useKokonutCitations ? (
+                      <KokonutAICitations
+                        sources={turnSources.map((s, idx) => ({
+                          id: s.id || `${grp.key}-src-${idx}`,
+                          title: s.title || s.domain || s.url,
+                          url: s.url,
+                          site: s.domain,
+                        }))}
+                        className={sourcesChrome}
+                      />
+                    ) : useUiStacksCitationRow ? (
                       <UiStacksCitationRow
                         sources={turnSources.map((s, idx) => ({
                           id: s.id || `${grp.key}-src-${idx}`,
@@ -1644,7 +1691,52 @@ export function ChatStream({
 
         {/* Session TodoList (active milestones) */}
         {showTodoList && sessionTasks.length > 0 ? (
-          useUiStacksChecks ? (
+          useSmoothUiTasks ? (
+            <SmoothUiTaskList
+              title="Session Tasks"
+              className={todoChrome}
+              items={sessionTasks.map((t) => ({
+                id: t.id,
+                title: t.title,
+                status:
+                  t.status === 'done'
+                    ? 'done'
+                    : t.status === 'in_progress'
+                      ? 'in_progress'
+                      : 'pending',
+              }))}
+            />
+          ) : useRareUiTasks ? (
+            <RareUiTaskList
+              title="Session Tasks"
+              className={todoChrome}
+              items={sessionTasks.map((t) => ({
+                id: t.id,
+                title: t.title,
+                status:
+                  t.status === 'done'
+                    ? 'done'
+                    : t.status === 'in_progress'
+                      ? 'in_progress'
+                      : 'pending',
+              }))}
+            />
+          ) : useKokonutTodo ? (
+            <KokonutTodo
+              title="Session Tasks"
+              className={todoChrome}
+              items={sessionTasks.map((t) => ({
+                id: t.id,
+                label: t.title,
+                status:
+                  t.status === 'done'
+                    ? 'done'
+                    : t.status === 'in_progress'
+                      ? 'running'
+                      : 'pending',
+              }))}
+            />
+          ) : useUiStacksChecks ? (
             <UiStacksChecksList title="Session Tasks" tasks={sessionTasks} className={todoChrome} />
           ) : useBeuiTodo ? (
             <BeuiTodoList

@@ -79,6 +79,8 @@ import { LiquidButton } from '@/components/vengeanceui/liquid-button'
 import { LibrariesMetalFx } from '@/components/libraries/LibrariesDevKit'
 import { ProfileMenu } from '@/components/motion-brew/profile-menu'
 import { KnownsAlert, SpectrumToastStack } from '@/components/ui/extra-registry-variants'
+import { KryptoniteAlert, KryptoniteToast } from '@/components/kryptonite/KryptoniteKit'
+import { RareUiToast } from '@/components/rareui/task-list-and-toast'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { FloatingModeMenu } from '@/components/chat/FloatingModeMenu'
 import { ZModeControl } from '@/components/chat/ZModeControl'
@@ -979,6 +981,10 @@ const TOAST_STYLE_PREVIEW_CLASS: Record<
 > = {
   default:
     'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-lg',
+  kryptonite_toast:
+    'rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-xl',
+  rareui_toast:
+    'rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 shadow-lg',
   spectrum_toast_stack:
     'rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 shadow-lg',
   shadcn_toast:
@@ -1038,7 +1044,25 @@ function ToastPreview({ ctx }: { ctx: StudioPreviewContext }) {
 
       {/* Static live-style toast sample */}
       <div className="flex justify-center">
-        {toastStyle === 'spectrum_toast_stack' ? (
+        {toastStyle === 'kryptonite_toast' ? (
+          <KryptoniteToast
+            tone="success"
+            title="Workspace verified cleanly"
+            description="Kryptonite crystalline toast with top specular edge."
+            actionLabel="Inspect"
+            onAction={() => onTestToast?.('Kryptonite toast action', 'info')}
+            onDismiss={() => onTestToast?.('Dismissed Kryptonite toast', 'info')}
+            className={resolveComponentChrome(ui.components.chat_page, 'toast')}
+          />
+        ) : toastStyle === 'rareui_toast' ? (
+          <RareUiToast
+            tone="info"
+            title="RareUI spring toast"
+            description="Spring-entering toast card with left accent bar & dismiss."
+            onDismiss={() => onTestToast?.('Dismissed RareUI toast', 'info')}
+            className={resolveComponentChrome(ui.components.chat_page, 'toast')}
+          />
+        ) : toastStyle === 'spectrum_toast_stack' ? (
           <SpectrumToastStack
             toasts={[
               {
@@ -1805,7 +1829,17 @@ function OverlaysPreview({
         ))}
 
       {showAlerts &&
-        (ui.surface.alert_style === 'knowns_alert' ? (
+        (ui.surface.alert_style === 'kryptonite_alert' ? (
+          <KryptoniteAlert
+            tone="info"
+            title="Kryptonite Alert"
+            description="Crystalline rim-lit alert with specular top edge & soft radial glow."
+            actionLabel="Verify"
+            onAction={() => ctx.onTestToast?.('Kryptonite alert action', 'success')}
+            onDismiss={() => ctx.onTestToast?.('Dismissed Kryptonite alert preview', 'info')}
+            className={resolveComponentChrome(ui.components.chat_page, 'alert')}
+          />
+        ) : ui.surface.alert_style === 'knowns_alert' ? (
           <KnownsAlert
             variant="success"
             title="Knowns-UI Alert"
@@ -3466,8 +3500,8 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           >
             <p className="mb-2.5">
               Scroll inside this box to preview <strong>scrollbar styling</strong>,{' '}
-              <strong>Skiper87 Edge Fade</strong>, <strong>Skiper89 Progress Bar</strong>, or{' '}
-              <strong>Skiper94 Progress Ring</strong> live.
+              <strong>Skiper41 Progressive Blur</strong>, <strong>Skiper87 Edge Fade</strong>,{' '}
+              <strong>Skiper89 Progress Bar</strong>, or <strong>Skiper94 Progress Ring</strong> live.
             </p>
             <p className="mb-2.5 text-[var(--muted)]">
               Native Rust 24/7 daemon with SQLite WAL storage, mimalloc, rustls, and bounded Tokio workers.
@@ -4217,6 +4251,24 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
     alerts_only: () => {
       if ((ui.surface.alert_style || 'beui_alert') === 'beui_alert') {
         return <BeuiAlertPreview ui={ui} />
+      }
+      if (ui.surface.alert_style === 'kryptonite_alert') {
+        return (
+          <div className="flex w-full max-w-[540px] flex-col gap-2.5">
+            <KryptoniteAlert
+              tone="info"
+              title="Workspace synchronized"
+              description="Kryptonite crystalline alerts feature a specular top beam and soft radial corner aura."
+              className={resolveComponentChrome(chatSlot, 'alert')}
+            />
+            <KryptoniteAlert
+              tone="success"
+              title="Build verified"
+              description="All Rust crates and React components built cleanly."
+              className={resolveComponentChrome(chatSlot, 'alert')}
+            />
+          </div>
+        )
       }
       if (ui.surface.alert_style === 'knowns_alert') {
         return (

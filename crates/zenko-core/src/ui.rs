@@ -1373,6 +1373,14 @@ pub struct ChatPageSlotConfig {
     pub send_button_effect: String,
     #[serde(default = "default_inline_chip_style")]
     pub inline_chip_style: String,
+    #[serde(default = "default_agent_tree_rail_color_tone")]
+    pub agent_tree_rail_color_tone: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_tree_rail_color: Option<String>,
+    #[serde(default = "default_chatcn_tool_bash_variant")]
+    pub chatcn_tool_bash_variant: String,
+    #[serde(default = "default_chatcn_tool_web_search_variant")]
+    pub chatcn_tool_web_search_variant: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1584,6 +1592,10 @@ impl Default for ChatPageSlotConfig {
             thinking_orb_state: default_thinking_orb_state(),
             send_button_effect: default_send_button_effect(),
             inline_chip_style: default_inline_chip_style(),
+            agent_tree_rail_color_tone: default_agent_tree_rail_color_tone(),
+            agent_tree_rail_color: None,
+            chatcn_tool_bash_variant: default_chatcn_tool_bash_variant(),
+            chatcn_tool_web_search_variant: default_chatcn_tool_web_search_variant(),
         }
     }
 }
@@ -1653,6 +1665,9 @@ fn default_composer_loader_style() -> String { "none".into() }
 fn default_thinking_orb_state() -> String { "working".into() }
 fn default_send_button_effect() -> String { "default".into() }
 fn default_inline_chip_style() -> String { "chatcn".into() }
+fn default_agent_tree_rail_color_tone() -> String { "theme_border".into() }
+fn default_chatcn_tool_bash_variant() -> String { "chatcn".into() }
+fn default_chatcn_tool_web_search_variant() -> String { "chatcn".into() }
 
 fn default_chat_style_preset() -> String { "zenko_minimal".into() }
 fn default_welcome_layout() -> String { "centered_composer".into() }

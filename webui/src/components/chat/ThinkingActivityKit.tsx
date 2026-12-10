@@ -30,6 +30,7 @@ import {
   LibrariesThinkingOrb,
   type ThinkingOrbState,
 } from '@/components/libraries/LibrariesDevKit'
+import { AiStatus as RareUiAiStatus } from '@/components/rareui/ai-status'
 
 /**
  * Separated, modular Thinking Animation, Loading Bar/Dot Loader, and Live State Animation kit.
@@ -390,6 +391,15 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         </div>
       )
     },
+    rareui_ai_status: () => (
+      <div
+        data-slot="thinking-indicator"
+        data-variant="rareui_ai_status"
+        className={cn('inline-flex items-center gap-2', thinkingChrome, className)}
+      >
+        <RareUiAiStatus state="thinking" label={label} timer={true} shimmer={true} />
+      </div>
+    ),
     ai_elements_shimmer: () => (
       <div
         data-slot="thinking-indicator"
@@ -520,6 +530,35 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
           states={cycleStates && cycleStates.length > 1 ? cycleStates : undefined}
           elapsedLabel={secondsLabel}
           showBuiltInLoader={false}
+        />
+      </div>
+    )
+  }
+
+  if (variant === 'rareui_ai_status') {
+    const rareState =
+      !isRunning
+        ? 'done'
+        : phase === 'searching'
+          ? 'researching'
+          : phase === 'working'
+            ? 'analyzing'
+            : phase === 'writing'
+              ? 'writing'
+              : 'thinking'
+    return (
+      <div
+        role="status"
+        data-slot="chatcn-calm-status"
+        data-variant="rareui_ai_status"
+        className={cn('inline-flex items-center gap-2', runStatusChrome, className)}
+      >
+        <RareUiAiStatus
+          state={rareState}
+          label={meta.label}
+          timer={showTimer}
+          elapsed={showTimer && ms !== undefined ? Math.floor(ms / 1000) : undefined}
+          shimmer={isRunning}
         />
       </div>
     )

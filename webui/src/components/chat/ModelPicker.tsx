@@ -31,6 +31,7 @@ import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ModelPicker as RareModelPicker, type PickerModel } from '@/components/rareui/model-picker'
 import { ChatCnModelPickerPanel } from '@/components/chatcn'
 import { EasyUiModelPickerPanel } from '@/components/ui/extra-registry-variants'
+import { KokonutModelSelector } from '@/components/kokonutui/ai-extended'
 
 function formatModelPrice(m: ModelInfo): string {
   if (m.is_free) return 'FREE'
@@ -65,6 +66,7 @@ interface ModelPickerProps {
   pickerStyle:
     | 'drilldown'
     | 'chatcn_model_picker'
+    | 'kokonut_model_selector'
     | 'easyui_model_picker'
     | 'split_pane'
     | 'compact_inline'
@@ -588,6 +590,31 @@ export function ModelPicker({
         loading={loading}
         className={menuPanelClassName}
         density={menuDensity}
+        footer={
+          showThinkingControl ? (
+            <ThinkingDepthInlineSection
+              levels={thinkingLevels}
+              value={thinkingEffort}
+              onChange={onSelectThinkingEffort}
+              selectorStyle={thinkingSelectorStyle}
+              innerClassName={reasoningEffortChrome}
+            />
+          ) : undefined
+        }
+      />
+    ) : pickerStyle === 'kokonut_model_selector' ? (
+      <KokonutModelSelector
+        activeModelId={activeModel}
+        className={cn('w-[340px] max-w-[90vw]', menuPanelClassName)}
+        models={filteredModels.map((m) => ({
+          id: m.id,
+          providerId: browsingProvider,
+          providerLabel: providers.find((p) => p.id === browsingProvider)?.label || browsingProvider,
+          label: m.name || m.id,
+          contextLabel: m.context_length ? formatCompactTokens(m.context_length) : undefined,
+          badge: formatModelPrice(m) || undefined,
+        }))}
+        onSelect={(pid, mid) => pickModel(pid, mid)}
         footer={
           showThinkingControl ? (
             <ThinkingDepthInlineSection

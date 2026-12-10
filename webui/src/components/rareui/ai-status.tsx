@@ -134,7 +134,16 @@ function AiStatus({
         return () => window.clearInterval(id)
     }, [active, counting])
 
-    const [measureRef, bounds] = useMeasure()
+    const [measureRef, bounds] = useMeasure({
+        polyfill:
+            typeof ResizeObserver !== 'undefined'
+                ? ResizeObserver
+                : (class {
+                      observe() {}
+                      unobserve() {}
+                      disconnect() {}
+                  } as unknown as typeof ResizeObserver),
+    })
     const swap = reduced ? INSTANT : SWAP
     const seconds = elapsed ?? (hasRun ? counted : undefined)
     const time = timer && seconds !== undefined ? formatElapsed(Math.max(0, Math.floor(seconds))) : undefined

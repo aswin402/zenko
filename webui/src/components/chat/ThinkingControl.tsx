@@ -7,6 +7,11 @@ import { ZenkoTooltip } from "@/components/ui/Tooltip";
 import { UiStacksEffortHeat, UiStacksEffortSlider } from "@/components/uistacks";
 import { ChatCnReasoningEffort } from "@/components/chatcn";
 import { EffortDial } from "@/components/ui/chatcn/effort-dial";
+import {
+  MagneticTickEffortSlider,
+  ThermalFlameEffortSlider,
+  TransitionsMagneticEffortSlider,
+} from "@/components/chat/EffortSliders";
 
 export const FALLBACK_THINKING_LEVELS: readonly ThinkingLevelDescriptor[] = [
   {
@@ -103,6 +108,42 @@ export const ThinkingDepthInlineSection = memo(function ThinkingDepthInlineSecti
   innerClassName?: string;
 }) {
   const list = levels.length > 0 ? levels : FALLBACK_THINKING_LEVELS;
+
+  if (selectorStyle === "magnetic_tick_slider") {
+    return (
+      <MagneticTickEffortSlider
+        levels={list}
+        value={value}
+        onChange={onChange}
+        compact={compact}
+        innerClassName={innerClassName}
+      />
+    );
+  }
+
+  if (selectorStyle === "thermal_flame_slider") {
+    return (
+      <ThermalFlameEffortSlider
+        levels={list}
+        value={value}
+        onChange={onChange}
+        compact={compact}
+        innerClassName={innerClassName}
+      />
+    );
+  }
+
+  if (selectorStyle === "transitions_magnetic_slider") {
+    return (
+      <TransitionsMagneticEffortSlider
+        levels={list}
+        value={value}
+        onChange={onChange}
+        compact={compact}
+        innerClassName={innerClassName}
+      />
+    );
+  }
 
   if (selectorStyle === "chatcn_effort_dial") {
     return (

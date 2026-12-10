@@ -51,6 +51,9 @@ import {
 } from '@/components/ai-elements'
 import { BoardUiChip } from '@/components/boardui/BoardUiKit'
 import { LibrariesMetalFx } from '@/components/libraries/LibrariesDevKit'
+import SmoothUiContextMeter from '@/components/smoothui/ai-context-meter'
+import KokonutContextMeter from '@/components/kokonutui/ai-context-meter'
+import { KokonutReasoning } from '@/components/kokonutui/ai-extended'
 import { AgentActivity as BeuiAgentActivity } from '@/components/beui-kit/components/agents/agent-activity'
 import {
   ToolResult as BeuiToolResult,
@@ -1712,7 +1715,47 @@ export function renderChatCnStudioPreview(
             <span className="chatcn-text-13 text-chatcn-fg-muted">
               Click gauge to open the independently styled Context Meter Menu
             </span>
-            {variant === 'uistacks_meter' ? (
+            {variant === 'smoothui_meter' ? (
+              <Popover>
+                <PopoverTrigger asChild>
+                  <div className="inline-flex items-center">
+                    <SmoothUiContextMeter
+                      used={68_400}
+                      limit={200_000}
+                      chrome="bordered_filled"
+                      className={meterChrome}
+                    />
+                  </div>
+                </PopoverTrigger>
+                <PopoverContent
+                  side="bottom"
+                  align="end"
+                  data-composer-menu-anim={menuAnim}
+                  className={cn('w-72 p-0', menuChrome)}
+                >
+                  <ContextMeterMenuBody
+                    limit={200_000}
+                    used={68_400}
+                    segments={sampleSegments}
+                    model={ctx.activeModel || 'claude-sonnet-4-6'}
+                    menuStyle={menuStyle}
+                  />
+                </PopoverContent>
+              </Popover>
+            ) : variant === 'kokonut_meter' ? (
+              <KokonutContextMeter
+                compact
+                chrome="bordered_filled"
+                limit={200_000}
+                model={ctx.activeModel || 'claude-sonnet-4-6'}
+                className={meterChrome}
+                segments={sampleSegments.map((s) => ({
+                  id: s.key,
+                  label: s.label,
+                  tokens: s.tokens,
+                }))}
+              />
+            ) : variant === 'uistacks_meter' ? (
               <Popover>
                 <PopoverTrigger asChild>
                   <button type="button" className="inline-flex cursor-pointer bg-transparent p-0">
@@ -1894,7 +1937,15 @@ export function renderChatCnStudioPreview(
       const chrome = resolveComponentChrome(chatSlot, 'reasoning', { padIfStyled: 'px-3 py-2' })
       return (
         <ChatCnPreviewStage ui={ui} key={`r-${replayTick}`}>
-          {rawVar === 'ai_elements_cot' ? (
+          {rawVar === 'kokonut_reasoning' ? (
+            <KokonutReasoning
+              title="Thought process"
+              content={SAMPLE_THOUGHT}
+              durationLabel="2.0s"
+              defaultOpen
+              className={chrome}
+            />
+          ) : rawVar === 'ai_elements_cot' ? (
             <AiElementsChainOfThought
               title="Chain of Thought"
               durationLabel="2.0s"

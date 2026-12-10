@@ -80,6 +80,7 @@ import { ScrubField } from '@/components/sliders/ScrubField'
 import { ThemeToggle } from '@/components/motion/theme-toggle'
 import { ComponentChromePanel } from '@/components/views/ComponentChromePanel'
 import { LoaderDotColorPicker } from '@/components/views/LoaderDotColorPicker'
+import { TreeRailColorPicker } from '@/components/views/TreeRailColorPicker'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { CustomFontStudio } from '@/components/ui/CustomFontStudio'
 import { ThemeSelector } from '@/components/ui/ThemeSelector'
@@ -887,6 +888,42 @@ export function AppearanceStudio({
             />
           </button>
         </div>
+      )
+    }
+
+    if (ctrl.kind === 'cards' && ctrl.path === 'components.chat_page.agent_tree_rail_color_tone') {
+      const options = filterControlOptionsForUi(ctrl, ui)
+      const chatSlot = ui.components.chat_page
+      return (
+        <TreeRailColorPicker
+          key={ctrl.path}
+          controlPath={ctrl.path}
+          label={ctrl.label}
+          description={ctrl.description}
+          options={options}
+          tone={String(currentVal || 'theme_border')}
+          customColor={chatSlot.agent_tree_rail_color}
+          highlighted={isHighlighted}
+          onSelectTone={(nextTone) =>
+            onPatchUi((draft) => {
+              draft.components.chat_page.agent_tree_rail_color_tone = nextTone as any
+              if (nextTone !== 'custom') {
+                draft.components.chat_page.agent_tree_rail_color = undefined
+              }
+            })
+          }
+          onChangeCustomColor={(hex) =>
+            onPatchUi((draft) => {
+              draft.components.chat_page.agent_tree_rail_color = hex
+            })
+          }
+          onReset={() =>
+            onPatchUi((draft) => {
+              draft.components.chat_page.agent_tree_rail_color_tone = 'theme_border'
+              draft.components.chat_page.agent_tree_rail_color = undefined
+            })
+          }
+        />
       )
     }
 

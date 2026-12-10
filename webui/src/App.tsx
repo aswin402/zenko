@@ -6,6 +6,8 @@ import { resolveComponentChrome } from '@/lib/chrome'
 import { SPRING_PANEL } from '@/lib/ease'
 import { AnimatedToastStack as BeuiAnimatedToastStack } from '@/components/beui-kit/components/motion/animated-toast-stack'
 import { KnownsAlert, SpectrumToastStack } from '@/components/ui/extra-registry-variants'
+import { KryptoniteAlert, KryptoniteToast } from '@/components/kryptonite/KryptoniteKit'
+import { RareUiToast } from '@/components/rareui/task-list-and-toast'
 import { appendBoundedTerminal } from '@/lib/terminal'
 import type {
   ActiveView,
@@ -2806,6 +2808,69 @@ export default function App() {
                         />
                         <span className="min-w-0 flex-1">{t.message}</span>
                       </motion.div>
+                    )
+                  }
+
+                  if (toastStyle === 'kryptonite_toast') {
+                    return (
+                      <div key={t.id} className="pointer-events-auto w-full">
+                        <KryptoniteToast
+                          tone={
+                            t.kind === 'error'
+                              ? 'destructive'
+                              : t.kind === 'success'
+                                ? 'success'
+                                : 'info'
+                          }
+                          title={t.message}
+                          onDismiss={() =>
+                            setToasts((prev) => prev.filter((item) => item.id !== t.id))
+                          }
+                          className={resolveComponentChrome(ui.components.chat_page, 'toast')}
+                        />
+                      </div>
+                    )
+                  }
+
+                  if (toastStyle === 'rareui_toast') {
+                    return (
+                      <div key={t.id} className="pointer-events-auto w-full">
+                        <RareUiToast
+                          tone={
+                            t.kind === 'error'
+                              ? 'destructive'
+                              : t.kind === 'success'
+                                ? 'success'
+                                : 'info'
+                          }
+                          title={t.message}
+                          onDismiss={() =>
+                            setToasts((prev) => prev.filter((item) => item.id !== t.id))
+                          }
+                          className={resolveComponentChrome(ui.components.chat_page, 'toast')}
+                        />
+                      </div>
+                    )
+                  }
+
+                  if (ui.surface.alert_style === 'kryptonite_alert') {
+                    return (
+                      <div key={t.id} className="pointer-events-auto w-full">
+                        <KryptoniteAlert
+                          tone={
+                            t.kind === 'error'
+                              ? 'destructive'
+                              : t.kind === 'success'
+                                ? 'success'
+                                : 'info'
+                          }
+                          title={t.message}
+                          onDismiss={() =>
+                            setToasts((prev) => prev.filter((item) => item.id !== t.id))
+                          }
+                          className={resolveComponentChrome(ui.components.chat_page, 'alert')}
+                        />
+                      </div>
                     )
                   }
 

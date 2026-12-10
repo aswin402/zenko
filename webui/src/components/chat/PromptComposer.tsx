@@ -60,6 +60,8 @@ import {
   UiStacksContextMeter,
   type UiStacksConnectorItem,
 } from '@/components/uistacks'
+import SmoothUiContextMeter from '@/components/smoothui/ai-context-meter'
+import KokonutContextMeter from '@/components/kokonutui/ai-context-meter'
 
 const COMPOSER_WIDTH_CLASS: Record<string, string> = {
   compact: 'max-w-[680px]',
@@ -625,7 +627,47 @@ export const PromptComposer = memo(function PromptComposer({
 
               <PromptInputActions>
                 {showContextMeter ? (
-                  contextMeterVariant === 'uistacks_meter' ? (
+                  contextMeterVariant === 'smoothui_meter' ? (
+                    <Popover>
+                      <PopoverTrigger asChild>
+                        <div className="inline-flex items-center">
+                          <SmoothUiContextMeter
+                            used={activeContextTokens}
+                            limit={contextLimit}
+                            chrome="minimal_bare"
+                            className={contextMeterChrome}
+                          />
+                        </div>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        side="top"
+                        align="end"
+                        data-composer-menu-anim={menuAnim}
+                        className={cn('w-72 p-0', contextMeterMenuChrome)}
+                      >
+                        <ContextMeterMenuBody
+                          limit={contextLimit}
+                          used={activeContextTokens}
+                          segments={meterSegmentsList}
+                          model={activeModel}
+                          menuStyle={contextMeterMenuStyle}
+                        />
+                      </PopoverContent>
+                    </Popover>
+                  ) : contextMeterVariant === 'kokonut_meter' ? (
+                    <KokonutContextMeter
+                      compact
+                      chrome="bordered_filled"
+                      limit={contextLimit}
+                      model={activeModel}
+                      className={contextMeterChrome}
+                      segments={meterSegmentsList.map((s) => ({
+                        id: s.label,
+                        label: s.label,
+                        tokens: s.tokens,
+                      }))}
+                    />
+                  ) : contextMeterVariant === 'uistacks_meter' ? (
                     <Popover>
                       <PopoverTrigger asChild>
                         <button

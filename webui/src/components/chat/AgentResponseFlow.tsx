@@ -72,6 +72,12 @@ import {
   AiElementsTool,
 } from '@/components/ai-elements'
 import { UiStacksApprovalRequest } from '@/components/uistacks'
+import { KokonutReasoning } from '@/components/kokonutui/ai-extended'
+import KokonutAIToolCalls from '@/components/kokonutui/ai-tool-calls'
+import KokonutAIToolApproval from '@/components/kokonutui/ai-tool-approval'
+import { TransitionsStreamingText } from '@/components/transitions/TransitionsPack'
+import { SmoothUiResponse } from '@/components/smoothui/ai-extras'
+import { StreamingResponse as RareUiStreamingResponse } from '@/components/rareui/streaming-response'
 
 /* ============================================================================
  * Deterministic Tool Classification & Human Summary Tables (Zero Regex)
@@ -395,6 +401,23 @@ function splitIntoWorkPhases(entries: readonly ExecutionTimelineEntry[]): WorkPh
 type TreeRailStyle = 'curved' | 'hierarchy_line' | 'straight' | 'dotted' | 'step_nodes' | 'minimal'
 type TreeRailDensity = 'compact' | 'balanced' | 'spacious'
 
+const TREE_RAIL_COLOR_PALETTE: Readonly<Record<string, string>> = {
+  theme_border: 'color-mix(in srgb, var(--border-strong) 72%, transparent)',
+  theme_accent: 'color-mix(in srgb, var(--accent) 78%, transparent)',
+  foreground: 'color-mix(in srgb, var(--fg) 58%, transparent)',
+  muted: 'color-mix(in srgb, var(--muted) 60%, transparent)',
+  emerald: 'rgba(16, 185, 129, 0.72)',
+  cyan: 'rgba(6, 182, 212, 0.72)',
+  amber: 'rgba(245, 158, 11, 0.75)',
+}
+
+export function resolveTreeRailColor(chatSlot?: ComponentSlots['chat_page']): string {
+  const custom = chatSlot?.agent_tree_rail_color?.trim()
+  if (custom) return custom
+  const tone = chatSlot?.agent_tree_rail_color_tone || 'theme_border'
+  return TREE_RAIL_COLOR_PALETTE[tone] || TREE_RAIL_COLOR_PALETTE.theme_border
+}
+
 const TREE_DENSITY_PAD: Readonly<Record<TreeRailDensity, string>> = {
   compact: 'py-[1px]',
   balanced: 'py-[3px]',
@@ -405,11 +428,13 @@ function TreeRailRow({
   isLast,
   railStyle = 'curved',
   density = 'balanced',
+  railColor = TREE_RAIL_COLOR_PALETTE.theme_border,
   children,
 }: {
   isLast: boolean
   railStyle?: TreeRailStyle
   density?: TreeRailDensity
+  railColor?: string
   children: ReactNode
 }) {
   const padCls = TREE_DENSITY_PAD[density] || TREE_DENSITY_PAD.balanced
@@ -419,12 +444,14 @@ function TreeRailRow({
     <div
       data-slot="agent-tree-row"
       data-rail-style={railStyle}
+      data-rail-color={railColor}
       className={cn('relative flex min-w-0 items-start', indentCls)}
     >
       {railStyle === 'hierarchy_line' ? (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute left-[6px] top-0 bottom-0 w-px bg-[var(--border)]/75"
+          className="pointer-events-none absolute left-[6px] top-0 bottom-0 w-px"
+          style={{ backgroundColor: railColor }}
         />
       ) : null}
 
@@ -433,12 +460,14 @@ function TreeRailRow({
           {!isLast ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute left-[7px] top-0 bottom-0 w-px bg-[var(--border-strong)]/65"
+              className="pointer-events-none absolute left-[7px] top-0 bottom-0 w-px"
+              style={{ backgroundColor: railColor }}
             />
           ) : null}
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute left-[7px] top-0 h-[15px] w-3.5 rounded-bl-[8px] border-b border-l border-[var(--border-strong)]/65"
+            className="pointer-events-none absolute left-[7px] top-0 h-[15px] w-3.5 rounded-bl-[8px] border-b border-l"
+            style={{ borderColor: railColor }}
           />
         </>
       ) : null}
@@ -448,13 +477,15 @@ function TreeRailRow({
           <span
             aria-hidden="true"
             className={cn(
-              'pointer-events-none absolute left-[7px] top-0 w-px bg-[var(--border-strong)]/70',
+              'pointer-events-none absolute left-[7px] top-0 w-px',
               isLast ? 'h-[14px]' : 'bottom-0',
             )}
+            style={{ backgroundColor: railColor }}
           />
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute left-[7px] top-[14px] h-px w-3 bg-[var(--border-strong)]/70"
+            className="pointer-events-none absolute left-[7px] top-[14px] h-px w-3"
+            style={{ backgroundColor: railColor }}
           />
         </>
       ) : null}
@@ -463,9 +494,10 @@ function TreeRailRow({
         <span
           aria-hidden="true"
           className={cn(
-            'pointer-events-none absolute left-[7px] top-0 border-l border-dashed border-[var(--border-strong)]/75',
+            'pointer-events-none absolute left-[7px] top-0 border-l border-dashed',
             isLast ? 'h-[15px]' : 'bottom-0',
           )}
+          style={{ borderColor: railColor }}
         />
       ) : null}
 
@@ -474,12 +506,14 @@ function TreeRailRow({
           {!isLast ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute left-[7px] top-[14px] bottom-0 w-px bg-[var(--border-strong)]/55"
+              className="pointer-events-none absolute left-[7px] top-[14px] bottom-0 w-px"
+              style={{ backgroundColor: railColor }}
             />
           ) : null}
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute left-[4.5px] top-[11px] size-[6px] rounded-full border border-[var(--accent)] bg-[var(--bg)]"
+            className="pointer-events-none absolute left-[4.5px] top-[11px] size-[6px] rounded-full border bg-[var(--bg)]"
+            style={{ borderColor: railColor }}
           />
         </>
       ) : null}
@@ -522,6 +556,18 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   })
   const durLabel = showDurations ? formatCompactDuration(ms ?? entry.durationMs) : ''
   const variantCls = THOUGHT_VARIANT_CONTAINER[variant] || ''
+
+  if (variant === 'kokonut_reasoning') {
+    return (
+      <KokonutReasoning
+        title="Thought process"
+        content={entry.text}
+        durationLabel={durLabel || undefined}
+        streaming={isStreaming}
+        className={chromeClass}
+      />
+    )
+  }
 
   if (variant === 'ai_elements_cot') {
     const lines = entry.text
@@ -734,6 +780,8 @@ const ToolTreeRow = memo(function ToolTreeRow({
             tool={tool}
             variant={rawToolVariant === 'beui_tool_result' ? 'beui_tool_result' : 'card'}
             diffStyle={chatSlot.diff_style}
+            bashVariant={chatSlot.chatcn_tool_bash_variant}
+            webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
             chromeClass={toolChrome}
             fileDiffChromeClass={fileDiffChrome}
             specialized={chatSlot.chatcn_specialized_tools !== false}
@@ -831,6 +879,7 @@ function buildFlatRailItems({
     padIfStyled: 'px-2.5 py-1.5',
   })
   const useBeuiActivity = chatSlot.chatcn_tool_variant === 'beui_activity'
+  const useKokonutToolCalls = chatSlot.chatcn_tool_variant === 'kokonut_tool_calls'
   const items: FlatRailItem[] = []
 
   for (const entry of entries) {
@@ -854,7 +903,35 @@ function buildFlatRailItems({
         node: <CompactionTreeRow entry={entry} />,
       })
     } else if (entry.kind === 'tools') {
-      if (useBeuiActivity && entry.tools.length > 0 && !entry.tools.some((t) => findApprovalForTool(t))) {
+      if (useKokonutToolCalls && entry.tools.length > 0 && !entry.tools.some((t) => findApprovalForTool(t))) {
+        items.push({
+          key: `${entry.id}-kokonut`,
+          node: (
+            <KokonutAIToolCalls
+              className={toolChrome}
+              calls={entry.tools.map((rawT) => {
+                const t = unwrapNormalizedTool(rawT)
+                const desc = getToolDescriptor(t.name)
+                const target = extractTargetLabel(t)
+                return {
+                  id: t.id,
+                  tool: t.name,
+                  running: `${desc.verb}…`,
+                  done: desc.verb,
+                  detail: target.text || undefined,
+                  durationMs: t.duration_ms,
+                  state:
+                    t.status === 'running'
+                      ? 'input-streaming'
+                      : t.status === 'error'
+                        ? 'output-error'
+                        : 'output-available',
+                }
+              })}
+            />
+          ),
+        })
+      } else if (useBeuiActivity && entry.tools.length > 0 && !entry.tools.some((t) => findApprovalForTool(t))) {
         const anyRunning = entry.tools.some((t) => t.status === 'running')
         const totalSec = Math.max(
           1,
@@ -938,6 +1015,7 @@ function PhaseWorkBlock({
 
   const railStyle = (chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle
   const railDensity = (chatSlot.agent_tree_density || 'balanced') as TreeRailDensity
+  const railColor = resolveTreeRailColor(chatSlot)
   const treeRailChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', {
     padIfStyled: 'px-2.5 py-2',
   })
@@ -974,6 +1052,7 @@ function PhaseWorkBlock({
               isLast={idx === items.length - 1}
               railStyle={railStyle}
               density={railDensity}
+              railColor={railColor}
             >
               {item.node}
             </TreeRailRow>
@@ -1029,6 +1108,7 @@ function CompletedWorkedForDrawer({
   const workedStyle = (chatSlot.worked_for_style || 'minimal') as WorkedForStyle
   const railStyle = (chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle
   const railDensity = (chatSlot.agent_tree_density || 'balanced') as TreeRailDensity
+  const railColor = resolveTreeRailColor(chatSlot)
   const workChrome = resolveComponentChrome(chatSlot, 'agent_work', {
     padIfStyled: 'px-3 py-2',
   })
@@ -1121,6 +1201,7 @@ function CompletedWorkedForDrawer({
                         isLast={idx === items.length - 1}
                         railStyle={railStyle}
                         density={railDensity}
+                        railColor={railColor}
                       >
                         {item.node}
                       </TreeRailRow>
@@ -1274,6 +1355,31 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       <div className="flex flex-col gap-2">
         {remaining.map((app) => {
           const desc = getToolDescriptor(app.tool_name)
+          if (approvalStyle === 'kokonut_approval') {
+            return (
+              <KokonutAIToolApproval
+                key={app.id}
+                className={approvalChrome}
+                calls={[
+                  {
+                    id: app.id,
+                    tool: app.tool_name,
+                    title: `Allow ${desc.verb}?`,
+                    input: app.args_preview || app.tool_name,
+                    reason: `Permission required for ${app.tool_name}.`,
+                    destructive: app.risk === 'dangerous',
+                    state: 'approval-requested',
+                  },
+                ]}
+                onRespond={
+                  onResolveApproval
+                    ? (_id, approved, always) =>
+                        onResolveApproval(app.id, !approved ? 'deny' : always ? 'always_allow' : 'approve')
+                    : undefined
+                }
+              />
+            )
+          }
           if (approvalStyle === 'ai_elements_confirmation') {
             return (
               <AiElementsConfirmation
@@ -1400,6 +1506,26 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         {text}
       </Markdown>
     )
+    if (streaming && streamingStyle === 'transitions_stream') {
+      return (
+        <div className={streamingChrome}>
+          <TransitionsStreamingText text={text} />
+        </div>
+      )
+    }
+    if (streaming && streamingStyle === 'smoothui_response') {
+      return <SmoothUiResponse text={text} streaming={true} className={streamingChrome} />
+    }
+    if (streaming && streamingStyle === 'rareui_streaming') {
+      return (
+        <RareUiStreamingResponse
+          text={text}
+          status="streaming"
+          actions={false}
+          className={streamingChrome}
+        />
+      )
+    }
     if (streamingStyle === 'beui_streaming') {
       return (
         <BeuiStreamingResponse
@@ -1583,6 +1709,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
                     isLast={idx === flatItems.length - 1}
                     railStyle={(chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle}
                     density={(chatSlot.agent_tree_density || 'balanced') as TreeRailDensity}
+                    railColor={resolveTreeRailColor(chatSlot)}
                   >
                     {item.node}
                   </TreeRailRow>

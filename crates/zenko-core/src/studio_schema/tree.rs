@@ -211,8 +211,14 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.agent_tree_rail_style",
                         "Tree Rail Connector",
-                        "Curved elbows, straight guide, dotted line, step nodes, or borderless indent.",
+                        "Curved elbows, hierarchy line, straight guide, dotted line, step nodes, or borderless indent.",
                         OPT_AGENT_TREE_RAIL_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.agent_tree_rail_color_tone",
+                        "Tree Rail Line Color",
+                        "Choose a preset color tone or custom hex color for the vertical tree connector rail.",
+                        OPT_TREE_RAIL_COLOR_TONE,
                     ),
                     cards_ctrl(
                         "components.chat_page.agent_tree_density",
@@ -1462,14 +1468,21 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_tool_web_search",
                 group: "Specialized Tools",
                 label: "Tool: Web Search",
-                description: "Dedicated renderer for `zsearch` / `web_search` showing query, result count, domain tiles, and expandable snippets.",
+                description: "Dedicated renderer for `zsearch` / `web_search` (ChatCN Web Search or RareUI Web Search with globe progress ring & source cards).",
                 preview: "chatcn_tool_web_search",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_tool_variant",
-                    "Container Variant",
-                    "Inline row or card presentation.",
-                    OPT_CHATCN_TOOL_VARIANT,
-                ),
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_tool_web_search_variant",
+                        "Web Search Component",
+                        "ChatCN Web Search card or RareUI animated globe & favicon stack.",
+                        OPT_CHATCN_WEB_SEARCH_VARIANT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_tool_variant",
+                        "Container Variant",
+                        "Inline row or card presentation.",
+                        OPT_CHATCN_TOOL_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_tool_web_search"),
                 ],
             },
@@ -1574,14 +1587,21 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_tool_bash",
                 group: "Specialized Tools",
                 label: "Tool: Bash / Shell",
-                description: "Dedicated renderer for shell_exec / pty commands with working dir, exit code badge, and ANSI terminal output.",
+                description: "Dedicated renderer for shell_exec / pty commands (ChatCN ToolBash or KokonutUI AI Terminal with exit pill & copy).",
                 preview: "chatcn_tool_bash",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_tool_variant",
-                    "Container Variant",
-                    "Inline row or card presentation.",
-                    OPT_CHATCN_TOOL_VARIANT,
-                ),
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_tool_bash_variant",
+                        "Terminal Component",
+                        "ChatCN Bash tool view or KokonutUI AI Terminal frame.",
+                        OPT_CHATCN_TOOL_BASH_VARIANT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_tool_variant",
+                        "Container Variant",
+                        "Inline row or card presentation.",
+                        OPT_CHATCN_TOOL_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_tool_bash"),
                 ],
             },
