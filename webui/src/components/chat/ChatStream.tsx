@@ -906,6 +906,20 @@ export function ChatStream({
     return [...priorTools, ...normalizedLiveTools.filter((t) => !seen.has(t.id))]
   }, [trailingInFlightGroup, normalizedLiveTools])
 
+  const searchMatchCount = useMemo(() => {
+    const q = chatSearchQuery.trim().toLowerCase()
+    if (!q) return 0
+    return visibleBlocks.reduce((acc, b) => {
+      if (b.kind === 'user') {
+        return acc + (String(b.event.content_json?.text || '').toLowerCase().includes(q) ? 1 : 0)
+      }
+      if (b.kind === 'assistant') {
+        return acc + ((b.group.finalText || b.group.text).toLowerCase().includes(q) ? 1 : 0)
+      }
+      return acc
+    }, 0)
+  }, [chatSearchQuery, visibleBlocks])
+
   const isEmpty = visibleBlocks.length === 0 && !hasLiveTurn
 
   if (isEmpty) {
@@ -1570,20 +1584,6 @@ export function ChatStream({
         ) : null}
     </>
   )
-
-  const searchMatchCount = useMemo(() => {
-    const q = chatSearchQuery.trim().toLowerCase()
-    if (!q) return 0
-    return visibleBlocks.reduce((acc, b) => {
-      if (b.kind === 'user') {
-        return acc + (String(b.event.content_json?.text || '').toLowerCase().includes(q) ? 1 : 0)
-      }
-      if (b.kind === 'assistant') {
-        return acc + ((b.group.finalText || b.group.text).toLowerCase().includes(q) ? 1 : 0)
-      }
-      return acc
-    }, 0)
-  }, [chatSearchQuery, visibleBlocks])
 
   const turnGapClass = TURN_SPACING_GAP[chatSlot.turn_spacing || 'balanced'] || 'gap-6'
 

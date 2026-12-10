@@ -4,6 +4,14 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.150] - 2026-12-10
+
+Fixed a React Error #310 (`Rendered more hooks than during the previous render`) crash in `ChatStream` when transitioning between an empty chat and a conversation with messages.
+
+### Fixed
+- **Hook-Order Violation in `ChatStream` (`webui/src/components/chat/ChatStream.tsx`):**
+  - Moved the `searchMatchCount` `useMemo` hook above the `if (isEmpty)` early return so React always invokes the exact same sequence of hooks across empty, active, and loaded conversation states.
+
 ## [0.1.149] - 2026-12-10
 
 Restored Zenko's classic top assistant turn header (`Zenko` + model badge right above `Worked for ...`), moved the active model name (`MiniMax-M3.1-Flash`) to the top header by default, restored the classic bottom message actions bar while keeping `Read Aloud` enabled by default, added granular per-field toggles for every bottom turn telemetry readout (`tokens`, `cached`, `cost`, `duration`, `relative time`), restored Zenko's classic Markdown theme with 5 theme variants + heading/emphasis/prose controls, separated all combined Studio components (including independent **Agent Avatar** and **User Avatar**), and integrated all 5 `shadcn` component variants (`code-block`, `questionnaire`, `toast`, `tooltip`, `trace`) plus all 20 `@uistacks-pro` / `uistacks.dev` primitives as selectable Studio options and dedicated components.
