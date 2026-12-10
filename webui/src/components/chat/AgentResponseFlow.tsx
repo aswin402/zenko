@@ -392,7 +392,7 @@ function splitIntoWorkPhases(entries: readonly ExecutionTimelineEntry[]): WorkPh
  * Curved Tree-Rail Row Renderers (21st.dev `ai-agent-response` visual grammar)
  * ========================================================================== */
 
-type TreeRailStyle = 'curved' | 'straight' | 'dotted' | 'step_nodes' | 'minimal'
+type TreeRailStyle = 'curved' | 'hierarchy_line' | 'straight' | 'dotted' | 'step_nodes' | 'minimal'
 type TreeRailDensity = 'compact' | 'balanced' | 'spacious'
 
 const TREE_DENSITY_PAD: Readonly<Record<TreeRailDensity, string>> = {
@@ -413,13 +413,21 @@ function TreeRailRow({
   children: ReactNode
 }) {
   const padCls = TREE_DENSITY_PAD[density] || TREE_DENSITY_PAD.balanced
-  const indentCls = railStyle === 'minimal' ? 'pl-2' : 'pl-6'
+  const indentCls =
+    railStyle === 'minimal' ? 'pl-2' : railStyle === 'hierarchy_line' ? 'pl-4' : 'pl-6'
   return (
     <div
       data-slot="agent-tree-row"
       data-rail-style={railStyle}
       className={cn('relative flex min-w-0 items-start', indentCls)}
     >
+      {railStyle === 'hierarchy_line' ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute left-[6px] top-0 bottom-0 w-px bg-[var(--border)]/75"
+        />
+      ) : null}
+
       {railStyle === 'curved' ? (
         <>
           {!isLast ? (

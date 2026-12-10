@@ -2,7 +2,7 @@
 // beui.dev/components/motion/loader
 
 import { motion, useReducedMotion } from "motion/react";
-import { useEffect, useId, useState } from "react";
+import { type CSSProperties, useEffect, useId, useState } from "react";
 import { EASE_IN_OUT } from "@/components/beui-kit/lib/ease";
 import { useMessages } from "@/components/beui-kit/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -55,6 +55,10 @@ export interface LoaderProps {
   label?: string;
   /** Override any built-in string. */
   labels?: Partial<LoaderMessages>;
+  /** Optional foreground color override (e.g. custom Thinking Loader color). */
+  color?: string;
+  /** Optional inline styles merged onto the root span. */
+  style?: CSSProperties;
   /** Classes merged onto the root element. */
   className?: string;
 }
@@ -71,18 +75,23 @@ export function Loader({
   speed = 1,
   label: labelProp,
   labels,
+  color,
+  style,
   className,
 }: LoaderProps) {
   const t = useMessages("loader", loaderMessages, labels);
   const label = labelProp ?? t("label");
   const reduce = useReducedMotion() ?? false;
+  const hasExplicitColor = Boolean(color || style?.color);
 
   return (
     <span
       role="status"
       aria-label={label}
+      style={color ? { ...style, color } : style}
       className={cn(
-        "inline-flex items-center justify-center text-foreground",
+        "inline-flex items-center justify-center",
+        !hasExplicitColor && "text-current",
         className,
       )}
     >

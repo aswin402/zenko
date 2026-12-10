@@ -76,6 +76,9 @@ import {
   type LineHoverVariant,
 } from '@/components/vengeanceui/line-hover-link'
 import { LiquidButton } from '@/components/vengeanceui/liquid-button'
+import { LibrariesMetalFx } from '@/components/libraries/LibrariesDevKit'
+import { ProfileMenu } from '@/components/motion-brew/profile-menu'
+import { KnownsAlert, SpectrumToastStack } from '@/components/ui/extra-registry-variants'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { FloatingModeMenu } from '@/components/chat/FloatingModeMenu'
 import { ZModeControl } from '@/components/chat/ZModeControl'
@@ -976,6 +979,8 @@ const TOAST_STYLE_PREVIEW_CLASS: Record<
 > = {
   default:
     'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-lg',
+  spectrum_toast_stack:
+    'rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 shadow-lg',
   shadcn_toast:
     'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] px-4 py-3 shadow-lg',
   beui_toast_stack:
@@ -1033,7 +1038,25 @@ function ToastPreview({ ctx }: { ctx: StudioPreviewContext }) {
 
       {/* Static live-style toast sample */}
       <div className="flex justify-center">
-        {toastStyle === 'chatcn_agent_notification' ? (
+        {toastStyle === 'spectrum_toast_stack' ? (
+          <SpectrumToastStack
+            toasts={[
+              {
+                id: 'sp-1',
+                title: 'Workspace verified cleanly',
+                description: 'All 243 tests and WebUI build passed.',
+                kind: 'success',
+              },
+              {
+                id: 'sp-2',
+                title: 'Knowledge Graph synced',
+                description: 'Hover stack to fan out layered cards.',
+                kind: 'info',
+              },
+            ]}
+            className={resolveComponentChrome(ui.components.chat_page, 'toast')}
+          />
+        ) : toastStyle === 'chatcn_agent_notification' ? (
           <ChatCnAgentNotification
             title="Self-improvement skill synced cleanly"
             description="Saved workspace build verification pattern to skills/"
@@ -1782,7 +1805,15 @@ function OverlaysPreview({
         ))}
 
       {showAlerts &&
-        (ui.surface.alert_style === 'chatcn_system_notice' ? (
+        (ui.surface.alert_style === 'knowns_alert' ? (
+          <KnownsAlert
+            variant="success"
+            title="Knowns-UI Alert"
+            description="Architectural left-accented alert inheriting your active 60/30/10 theme tokens."
+            onDismiss={() => ctx.onTestToast?.('Dismissed Knowns-UI alert preview', 'info')}
+            className={resolveComponentChrome(ui.components.chat_page, 'alert')}
+          />
+        ) : ui.surface.alert_style === 'chatcn_system_notice' ? (
           <ChatCnSystemNotice
             title="Workspace Synced"
             message="Active profile tokens and SQLite WAL cache updated cleanly."
@@ -3617,7 +3648,16 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
 
     buttons: () => (
       <div className="flex flex-wrap items-center justify-center gap-3 py-2">
-        {ui.buttons.style === 'vengeance_liquid' ? (
+        {ui.buttons.style === 'libraries_metal_fx' ? (
+          <LibrariesMetalFx preset="chromatic" variant="button" strength={0.95}>
+            <button
+              type="button"
+              className="inline-flex cursor-pointer items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-[var(--fg)]"
+            >
+              <ZenkoIcon slot="sparkle" icons={ui.icons} size={14} /> Primary MetalFx
+            </button>
+          </LibrariesMetalFx>
+        ) : ui.buttons.style === 'vengeance_liquid' ? (
           <LiquidButton>
             <ZenkoIcon slot="sparkle" icons={ui.icons} size={14} /> Primary Liquid
           </LiquidButton>
@@ -4178,13 +4218,44 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       if ((ui.surface.alert_style || 'beui_alert') === 'beui_alert') {
         return <BeuiAlertPreview ui={ui} />
       }
+      if (ui.surface.alert_style === 'knowns_alert') {
+        return (
+          <div className="flex w-full max-w-[540px] flex-col gap-2.5">
+            <KnownsAlert
+              variant="info"
+              title="Workspace synchronized"
+              description="Knowns-UI alert cards inherit your global theme colors and custom per-component chrome."
+              className={resolveComponentChrome(chatSlot, 'alert')}
+            />
+            <KnownsAlert
+              variant="success"
+              title="Build verified"
+              description="All Rust crates and React components built cleanly."
+              className={resolveComponentChrome(chatSlot, 'alert')}
+            />
+          </div>
+        )
+      }
       const alertChrome = resolveComponentChrome(chatSlot, 'alert')
       return (
-        <div className={alertChrome}>
+        <div className={cn('w-full max-w-[540px]', alertChrome)}>
           <OverlaysPreview ctx={ctx} section="alerts" />
         </div>
       )
     },
+    profile_menu: () => (
+      <div className="flex w-full justify-center">
+        <ProfileMenu
+          name="Aswin"
+          email="workspace@zenko.local"
+          variant={ui.components.left_menubar.profile_menu_style || 'motion_brew_profile'}
+          appearance={ui.mode === 'light' ? 'light' : ui.mode === 'system' ? 'system' : 'dark'}
+          onNavigate={(id) => ctx.onTestToast?.(`ProfileMenu -> ${id}`, 'info')}
+          onSignOut={() => ctx.onTestToast?.('Signed out preview action', 'info')}
+          className={resolveComponentChrome(chatSlot, 'profile_menu')}
+        />
+      </div>
+    ),
     command_palette_only: () => <OverlaysPreview ctx={ctx} section="palette" />,
     modals_popovers_only: () => {
       const pop = ui.surface.popover_style || 'gooey'
@@ -4205,12 +4276,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       if (ui.surface.toast_style === 'beui_toast_stack') {
         return <BeuiToastStackPreview ui={ui} />
       }
-      const toastChrome = resolveComponentChrome(chatSlot, 'toast')
-      return (
-        <div className={toastChrome}>
-          <ToastPreview ctx={ctx} />
-        </div>
-      )
+      return <ToastPreview ctx={ctx} />
     },
 
     notices_banners: () => {

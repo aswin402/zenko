@@ -517,6 +517,8 @@ export type AgentAvatarStyle =
   | 'fox_sleeping'
   | 'fox_crest'
   | 'fox_cyber'
+  | 'halaska_orb'
+  | 'libraries_thinking_orb'
   | 'chatcn_motif'
   | 'icon_bot'
   | 'icon_brain'
@@ -601,6 +603,7 @@ export interface ComponentSlots {
     model_picker_style:
       | 'drilldown'
       | 'chatcn_model_picker'
+      | 'easyui_model_picker'
       | 'split_pane'
       | 'compact_inline'
       | 'rareui_picker'
@@ -688,6 +691,8 @@ export interface ComponentSlots {
     show_search?: boolean
     show_projects?: boolean
     show_chat_timestamps?: boolean
+    show_profile_menu?: boolean
+    profile_menu_style?: 'motion_brew_profile' | 'compact_card' | 'minimal_row'
   }
   right_menubar: {
     dock_style:
@@ -806,6 +811,7 @@ export interface ComponentSlots {
       | 'beui_stream'
       | 'beui_streaming'
       | 'chatcn_streaming_text'
+      | 'halaska_streaming_text'
       | 'interior_stream'
       | 'kobra_stream'
       | 'transitions_stream'
@@ -880,6 +886,7 @@ export interface ComponentSlots {
       | 'chatcn_code_block'
       | 'shadcn_code_block'
       | 'beui_code_block'
+      | 'halaska_copy_input'
       | 'chatcn_snippet'
       | 'kobra_code'
       | 'easeui_code'
@@ -909,6 +916,8 @@ export interface ComponentSlots {
       | 'transitions_matrix_twinkle'
       | 'transitions_matrix_orbit'
       | 'transitions_matrix_pulse'
+      | 'libraries_thinking_orb'
+      | 'halaska_orb'
       | 'dot-matrix'
       | 'dots'
       | 'bars'
@@ -1023,7 +1032,7 @@ export interface ComponentSlots {
       | 'tinted'
       | 'transparent'
     code_wrap_lines?: boolean
-    divider_style?: 'classic_line' | 'chatcn_divider' | 'dotted_label'
+    divider_style?: 'classic_line' | 'chatcn_divider' | 'pill_badge' | 'dotted_label' | 'accent_hairline'
     markdown_style?:
       | 'default'
       | 'chatcn_markdown'
@@ -1046,6 +1055,8 @@ export interface ComponentSlots {
       | 'motif'
       | 'transitions_thinking_states'
       | 'uistacks_thinking_state'
+      | 'halaska_orb'
+      | 'libraries_thinking_orb'
       | 'ai_elements_shimmer'
       | 'beui_shimmer'
       | 'beui_loader'
@@ -1053,6 +1064,8 @@ export interface ComponentSlots {
     chatcn_run_status_variant?:
       | 'transitions_states'
       | 'uistacks_thinking_state'
+      | 'halaska_orb'
+      | 'libraries_thinking_orb'
       | 'plain'
       | 'badge'
       | 'beui_progress'
@@ -1067,6 +1080,8 @@ export interface ComponentSlots {
       | 'hero'
       | 'beui_prompt_input'
       | 'uistacks_docked'
+      | 'tweenly_ai_input'
+      | 'easyui_prompt_input'
     chatcn_composer_width?: 'compact' | 'balanced' | 'wide' | 'match_stream'
     chatcn_send_button_shape?: 'round' | 'square'
     chatcn_context_meter_variant?:
@@ -1122,7 +1137,7 @@ export interface ComponentSlots {
     chatcn_file_card_variant?: 'default' | 'compact' | 'uistacks_attachment'
     chatcn_agent_card_variant?: 'card' | 'row' | 'ai_elements_agent'
     chatcn_rate_limit_variant?: 'inline' | 'docked'
-    agent_tree_rail_style?: 'curved' | 'straight' | 'dotted' | 'step_nodes' | 'minimal'
+    agent_tree_rail_style?: 'curved' | 'hierarchy_line' | 'straight' | 'dotted' | 'step_nodes' | 'minimal'
     agent_tree_show_icons?: boolean
     agent_tree_show_durations?: boolean
     agent_tree_density?: 'compact' | 'balanced' | 'spacious'
@@ -1138,6 +1153,8 @@ export interface ComponentSlots {
       | 'matrix_twinkle'
       | 'matrix_orbit'
       | 'matrix_pulse'
+      | 'libraries_thinking_orb'
+      | 'halaska_orb'
       | 'bar_indeterminate'
       | 'bar_pulse'
       | 'bar_segmented'
@@ -1172,14 +1189,14 @@ export interface ComponentSlots {
     composer_menu_density?: 'compact' | 'comfortable'
     chatcn_mode_switcher_variant?: 'menu_chips' | 'exclusive' | 'pills'
     chatcn_inline_code_variant?: 'pill' | 'accent' | 'plain'
-    chatcn_table_variant?: 'default' | 'uistacks_streaming_table' | 'striped' | 'bordered'
-    chatcn_snippet_variant?: 'chatcn' | 'ai_elements_snippet'
+    chatcn_table_variant?: 'default' | 'halaska_table' | 'uistacks_streaming_table' | 'striped' | 'bordered'
+    chatcn_snippet_variant?: 'chatcn' | 'halaska_copy_input' | 'ai_elements_snippet'
     chatcn_changed_files_variant?: 'card' | 'plain' | 'ai_elements_file_tree'
     chatcn_test_results_variant?: 'chatcn' | 'ai_elements_tests' | 'compact'
     chatcn_stack_trace_variant?: 'card' | 'compact' | 'ai_elements_stack'
     chatcn_plan_variant?: 'chatcn' | 'uistacks_plan_card' | 'ai_elements_plan'
     chatcn_task_variant?: 'chatcn' | 'ai_elements_task'
-    chatcn_checkpoint_variant?: 'chatcn' | 'uistacks_restore_points' | 'ai_elements_checkpoint'
+    chatcn_checkpoint_variant?: 'chatcn' | 'uistacks_restore_points' | 'ai_elements_checkpoint' | 'compact_button'
     chatcn_commit_variant?: 'chatcn' | 'ai_elements_commit'
     chatcn_questionnaire_variant?:
       | 'card'
@@ -1213,6 +1230,21 @@ export interface ComponentSlots {
     chatcn_show_chat_search?: boolean
     uistacks_prompt_attachments_style?: 'strip' | 'compact'
     uistacks_mention_prompt_style?: 'pills' | 'inline_menu'
+    agent_message_layout?: 'flat' | 'subtle_surface' | 'hairline_card' | 'accent_rail' | 'beui_message' | 'beui_bubble'
+    context_meter_menu_style?: 'detailed_breakdown' | 'compact_bars' | 'minimal_summary'
+    composer_loader_style?: 'none' | 'boardui_composer_loader' | 'libraries_border_beam'
+    thinking_orb_state?:
+      | 'working'
+      | 'searching'
+      | 'solving'
+      | 'listening'
+      | 'connecting'
+      | 'weaving'
+      | 'composing'
+      | 'breathing'
+      | 'shaping'
+    send_button_effect?: 'default' | 'libraries_metal_fx'
+    inline_chip_style?: 'chatcn' | 'boardui_chip'
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'
@@ -1353,6 +1385,7 @@ export interface UiCustomization {
       | 'shimmer'
       | 'vengeance_liquid'
       | 'vengeance_animated'
+      | 'libraries_metal_fx'
     shape: 'sharp' | 'rounded' | 'soft' | 'pill'
     size: 'compact' | 'default' | 'comfortable'
     motion: 'none' | 'subtle_lift' | 'scale_press' | 'magnetic_glow'
@@ -1421,10 +1454,11 @@ export interface UiCustomization {
       | 'native_default'
     tabs_variant?: 'pill' | 'segment' | 'underline' | 'skiper96' | 'beui_tabs' | 'beui_expandable_tabs'
     accordion_style?: 'bouncy' | 'compact' | 'rareui_faq'
-    alert_style?: 'beui_alert' | 'chatcn_system_notice' | 'easeui_alert' | 'compact'
+    alert_style?: 'beui_alert' | 'knowns_alert' | 'chatcn_system_notice' | 'easeui_alert' | 'compact'
     command_palette_style?: 'default' | 'easeui_palette'
     toast_style?:
       | 'default'
+      | 'spectrum_toast_stack'
       | 'shadcn_toast'
       | 'beui_toast_stack'
       | 'chatcn_agent_notification'
@@ -1482,7 +1516,7 @@ export interface UiCustomization {
     tooltip_shape?: 'pill' | 'rounded' | 'sharp'
     tooltip_motion?: 'spring' | 'fade' | 'instant'
     show_hover_hints?: boolean
-    badge_style?: 'beui_animated_badge' | 'minimal_pill' | 'accent_outline'
+    badge_style?: 'beui_animated_badge' | 'boardui_chip' | 'libraries_metal_fx' | 'minimal_pill' | 'accent_outline'
     checkbox_style?: 'beui_checkbox' | 'native_crisp' | 'rounded_pill'
   }
   typography: {
@@ -1516,6 +1550,7 @@ export interface UiCustomization {
       | 'blinds'
     theme_toggle_icon?:
       | 'default'
+      | 'knowns_theme_toggle'
       | 'skiper4_eclipse'
       | 'skiper4_rays'
       | 'skiper4_horizon'

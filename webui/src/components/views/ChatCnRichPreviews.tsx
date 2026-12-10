@@ -5,7 +5,7 @@
  * Every preview strictly inherits Zenko's active global 60/30/10 theme, icon family,
  * and Chat Page chrome settings (borders, corners, backgrounds).
  */
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useEffect, useState, type ReactNode } from 'react'
 import type { UiCustomization } from '@/lib/types'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { cn } from '@/lib/utils'
@@ -102,6 +102,15 @@ import {
   UiStacksReviewStack,
   UiStacksStreamingTable,
 } from '@/components/uistacks'
+import {
+  HalaskaAvatar,
+  HalaskaBadge,
+  HalaskaCopyInput,
+  HalaskaStack,
+  HalaskaStreamingText,
+  HalaskaTable,
+  HalaskaText,
+} from '@/components/halaska/halaska-kit'
 
 export const PreviewChromeKeyContext = createContext<string | null>(null)
 
@@ -109,22 +118,112 @@ export function ChatCnPreviewStage({
   ui,
   children,
   maxWidth = 'max-w-[640px]',
+  paintCanvas = false,
 }: {
   ui: UiCustomization
   children: ReactNode
   maxWidth?: string
+  /** Only true for Canvas Layout preview so single-component cards never get nested borders. */
+  paintCanvas?: boolean
 }) {
   const chatSlot = ui.components.chat_page
-  const autoChromeKey = useContext(PreviewChromeKeyContext)
-  const autoChrome = autoChromeKey
-    ? resolveComponentChrome(chatSlot, autoChromeKey, { padIfStyled: 'p-2.5' })
-    : ''
+  if (paintCanvas) {
+    return (
+      <div
+        data-chat-bg={chatSlot.background || 'clean'}
+        className={`zenko-chat-bg w-full ${maxWidth} rounded-xl border border-[var(--border)]/50 bg-[var(--bg)] p-5`}
+      >
+        {children}
+      </div>
+    )
+  }
+  return <div className={`w-full ${maxWidth}`}>{children}</div>
+}
+
+function HalaskaTablePreview({ chrome }: { chrome?: string }) {
+  const [tab, setTab] = useState<'default' | 'rich' | 'numbers'>('default')
   return (
-    <div
-      data-chat-bg={chatSlot.background || 'clean'}
-      className={`zenko-chat-bg w-full ${maxWidth} rounded-chatcn-xl bg-chatcn-bg p-6 shadow-chatcn-border`}
-    >
-      {autoChrome ? <div className={cn('min-w-0', autoChrome)}>{children}</div> : children}
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-1.5">
+        {(
+          [
+            { id: 'default', label: 'Default' },
+            { id: 'rich', label: 'Rich Cells' },
+            { id: 'numbers', label: 'Numbers' },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setTab(item.id)}
+            className={cn(
+              'cursor-pointer rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors',
+              tab === item.id
+                ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--fg)]'
+                : 'border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)]',
+            )}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      {tab === 'rich' ? (
+        <HalaskaTable
+          className={chrome}
+          columns={['Ticket', 'Owner', 'Status']}
+          rows={[
+            [
+              '#4821',
+              <HalaskaStack key="s1" direction="row" gap={8} align="center">
+                <HalaskaAvatar name="Sam Keller" size={20} />
+                <HalaskaText size="sm">Sam Keller</HalaskaText>
+              </HalaskaStack>,
+              <HalaskaBadge key="b1" variant="warning">
+                Needs approval
+              </HalaskaBadge>,
+            ],
+            [
+              '#4822',
+              <HalaskaStack key="s2" direction="row" gap={8} align="center">
+                <HalaskaAvatar name="Dana Ruiz" size={20} />
+                <HalaskaText size="sm">Dana Ruiz</HalaskaText>
+              </HalaskaStack>,
+              <HalaskaBadge key="b2" variant="success">
+                Resolved
+              </HalaskaBadge>,
+            ],
+            [
+              '#4823',
+              <HalaskaStack key="s3" direction="row" gap={8} align="center">
+                <HalaskaAvatar name="Priya Nair" size={20} />
+                <HalaskaText size="sm">Priya Nair</HalaskaText>
+              </HalaskaStack>,
+              <HalaskaBadge key="b3">Open</HalaskaBadge>,
+            ],
+          ]}
+        />
+      ) : tab === 'numbers' ? (
+        <HalaskaTable
+          className={chrome}
+          columns={['Customer', 'Plan', 'Refunded']}
+          numericColumns={[2]}
+          rows={[
+            ['Acme', 'Team', <HalaskaText key="n1" size="sm" mono>$120.00</HalaskaText>],
+            ['Cobalt Dental', 'Starter', <HalaskaText key="n2" size="sm" mono>$0.00</HalaskaText>],
+            ['Brightline', 'Team', <HalaskaText key="n3" size="sm" mono>$48.50</HalaskaText>],
+          ]}
+        />
+      ) : (
+        <HalaskaTable
+          className={chrome}
+          columns={['Ticket', 'Customer', 'Subject']}
+          rows={[
+            ['#4821', 'Acme', 'Refund request'],
+            ['#4822', 'Lumen Labs', 'Login loop on mobile'],
+            ['#4823', 'Fjord Health', 'Invoice question'],
+          ]}
+        />
+      )}
     </div>
   )
 }
@@ -180,6 +279,19 @@ function StreamingTextPreview({ ui, replayTick = 0 }: { ui: UiCustomization; rep
     }, 85)
     return () => window.clearInterval(id)
   }, [replayTick])
+
+  if (chatSlot.streaming_style === 'halaska_streaming_text') {
+    return (
+      <ChatCnPreviewStage ui={ui}>
+        <HalaskaStreamingText
+          key={`hst-${replayTick}`}
+          text="Acme was charged twice for the September invoice. I can refund the duplicate $49 through Stripe."
+          streaming={true}
+          className={chrome}
+        />
+      </ChatCnPreviewStage>
+    )
+  }
 
   if (chatSlot.streaming_style === 'beui_streaming') {
     return (
@@ -282,7 +394,13 @@ export function renderChatCnRichStudioPreview(
     chatcn_streaming_text: () => <StreamingTextPreview ui={ui} replayTick={replayTick} />,
     chatcn_code_block: () => (
       <ChatCnPreviewStage ui={ui}>
-        {chatSlot.code_block_style === 'shadcn_code_block' ? (
+        {chatSlot.code_block_style === 'halaska_copy_input' ? (
+          <HalaskaCopyInput
+            label="Webhook URL"
+            value="https://api.northwind.app/hooks/intercom"
+            className={codeBlockChrome}
+          />
+        ) : chatSlot.code_block_style === 'shadcn_code_block' ? (
           <ShadcnCodeBlock
             code={SAMPLE_TS_CODE}
             language="typescript"
@@ -332,6 +450,13 @@ export function renderChatCnRichStudioPreview(
     chatcn_table: () => {
       const tblVar = chatSlot.chatcn_table_variant || 'default'
       const tblChrome = resolveComponentChrome(chatSlot, 'chatcn_table')
+      if (tblVar === 'halaska_table') {
+        return (
+          <ChatCnPreviewStage ui={ui}>
+            <HalaskaTablePreview chrome={tblChrome} />
+          </ChatCnPreviewStage>
+        )
+      }
       if (tblVar === 'uistacks_streaming_table') {
         return (
           <ChatCnPreviewStage ui={ui}>
@@ -388,7 +513,12 @@ export function renderChatCnRichStudioPreview(
     },
     chatcn_math: () => (
       <ChatCnPreviewStage ui={ui}>
-        <div className="flex flex-col gap-3">
+        <div
+          className={cn(
+            'flex flex-col gap-3',
+            resolveComponentChrome(chatSlot, 'chatcn_math', { padIfStyled: 'p-3' }),
+          )}
+        >
           <MathFormula
             tex={String.raw`\text{Attention}(Q, K, V) = \text{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}\right)V`}
             display
@@ -401,7 +531,11 @@ export function renderChatCnRichStudioPreview(
     ),
     chatcn_mermaid: () => (
       <ChatCnPreviewStage ui={ui}>
-        <Mermaid chart={SAMPLE_MERMAID} title="Zenko Turn Pipeline" />
+        <Mermaid
+          chart={SAMPLE_MERMAID}
+          title="Zenko Turn Pipeline"
+          className={resolveComponentChrome(chatSlot, 'chatcn_mermaid')}
+        />
       </ChatCnPreviewStage>
     ),
     chatcn_file_card: () => {
@@ -447,7 +581,12 @@ export function renderChatCnRichStudioPreview(
     },
     chatcn_json_viewer: () => (
       <ChatCnPreviewStage ui={ui}>
-        <JsonViewer data={SAMPLE_JSON} label="telemetry.json" defaultExpandDepth={2} />
+        <JsonViewer
+          data={SAMPLE_JSON}
+          label="telemetry.json"
+          defaultExpandDepth={2}
+          className={resolveComponentChrome(chatSlot, 'chatcn_json_viewer')}
+        />
       </ChatCnPreviewStage>
     ),
     chatcn_ansi_output: () => (
@@ -457,6 +596,7 @@ export function renderChatCnRichStudioPreview(
           command="cargo test --workspace"
           exitCode={0}
           durationMs={660}
+          className={resolveComponentChrome(chatSlot, 'chatcn_ansi_output')}
         />
       </ChatCnPreviewStage>
     ),
@@ -465,7 +605,13 @@ export function renderChatCnRichStudioPreview(
       const snChrome = resolveComponentChrome(chatSlot, 'chatcn_snippet')
       return (
         <ChatCnPreviewStage ui={ui}>
-          {snVar === 'ai_elements_snippet' ? (
+          {snVar === 'halaska_copy_input' ? (
+            <HalaskaCopyInput
+              label="Webhook URL"
+              value="https://api.northwind.app/hooks/intercom"
+              className={snChrome}
+            />
+          ) : snVar === 'ai_elements_snippet' ? (
             <AiElementsSnippet code="just verify && cargo run -- serve" prefix="$" className={snChrome} />
           ) : (
             <Snippet code="just verify && cargo run -- serve" prefix="$" className={snChrome} />
@@ -798,6 +944,7 @@ export function renderChatCnRichStudioPreview(
           name="read_file"
           state="output-available"
           variant={toolVariant}
+          className={resolveComponentChrome(chatSlot, 'chatcn_tool_file_read')}
           durationMs={28}
           path="src/lib/runs.ts"
           startLine={12}
@@ -837,6 +984,7 @@ export function renderChatCnRichStudioPreview(
           name="write_file"
           state="output-available"
           variant={toolVariant}
+          className={resolveComponentChrome(chatSlot, 'chatcn_tool_file_write')}
           durationMs={44}
           path="src/lib/cache.ts"
           content="export const CACHE_TTL_MS = 60_000\nexport const MAX_ENTRIES = 256"
@@ -851,6 +999,7 @@ export function renderChatCnRichStudioPreview(
           name="search_code"
           state="output-available"
           variant={toolVariant}
+          className={resolveComponentChrome(chatSlot, 'chatcn_tool_search_code')}
           durationMs={125}
           query="getRuns"
           matches={[
@@ -867,6 +1016,7 @@ export function renderChatCnRichStudioPreview(
           name="shell_exec"
           state="output-available"
           variant={toolVariant}
+          className={resolveComponentChrome(chatSlot, 'chatcn_tool_bash')}
           durationMs={660}
           command="cargo test --workspace"
           cwd="/workspace/zenko"
@@ -882,6 +1032,7 @@ export function renderChatCnRichStudioPreview(
           name="code_exec"
           state="output-available"
           variant={toolVariant}
+          className={resolveComponentChrome(chatSlot, 'chatcn_tool_code_exec')}
           durationMs={310}
           language="python"
           code={'latencies = [120, 145, 138, 152]\nprint(f"p50 = {sorted(latencies)[2]}ms")'}
@@ -897,6 +1048,7 @@ export function renderChatCnRichStudioPreview(
           name="mcp__github__list_pull_requests"
           state="output-available"
           variant={toolVariant}
+          className={resolveComponentChrome(chatSlot, 'chatcn_tool_mcp')}
           durationMs={410}
           server="github"
           tool="list_pull_requests"
@@ -1202,6 +1354,7 @@ export function renderChatCnRichStudioPreview(
           toolCount={6}
           durationMs={3400}
           defaultOpen
+          className={resolveComponentChrome(chatSlot, 'chatcn_subagent')}
           steps={[
             { id: '1', label: 'Scan webui/src/components/ui/chatcn', status: 'done' },
             { id: '2', label: 'Verify Radix TooltipProvider root', status: 'done' },
@@ -1217,6 +1370,7 @@ export function renderChatCnRichStudioPreview(
           reason="Verify tool approval policies before executing shell deployment"
           context="Target: crates/zenko-tools/src/shell.rs"
           status="done"
+          className={resolveComponentChrome(chatSlot, 'chatcn_handoff')}
         />
       </ChatCnPreviewStage>
     ),
@@ -1676,6 +1830,7 @@ export function renderChatCnRichStudioPreview(
     chatcn_memory_chip: () => (
       <ChatCnPreviewStage ui={ui}>
         <MemoryChip
+          className={resolveComponentChrome(chatSlot, 'chatcn_memory_chip')}
           memories={[
             { id: 'm1', text: 'Strictly follow 60/30/10 Obsidian Vermilion theme tokens' },
             { id: 'm2', text: 'Always verify builds with just verify before shipping' },
@@ -1689,6 +1844,7 @@ export function renderChatCnRichStudioPreview(
           cost={0.0142}
           variant={costVariant}
           model="claude-sonnet-4-6"
+          className={resolveComponentChrome(chatSlot, 'chatcn_cost_display')}
           breakdown={[
             { key: 'input', label: 'Input tokens', tokens: 6420, cost: 0.0064 },
             { key: 'cache', label: 'Cache read', tokens: 12800, cost: 0.0012 },
@@ -1699,7 +1855,10 @@ export function renderChatCnRichStudioPreview(
     ),
     chatcn_system_notice: () => (
       <ChatCnPreviewStage ui={ui}>
-        <SystemNotice time="Just now">
+        <SystemNotice
+          time="Just now"
+          className={resolveComponentChrome(chatSlot, 'chatcn_system_notice')}
+        >
           Compacted 18 older messages into a summary — freed 42,600 context tokens.
         </SystemNotice>
       </ChatCnPreviewStage>
@@ -1713,6 +1872,7 @@ export function renderChatCnRichStudioPreview(
           fallbackModel="MiniMax-M3.1-Flash"
           resetsAt={Date.now() + 45_000}
           onSwitchModel={() => {}}
+          className={resolveComponentChrome(chatSlot, 'chatcn_rate_limit_banner')}
         />
       </ChatCnPreviewStage>
     ),
@@ -1721,6 +1881,7 @@ export function renderChatCnRichStudioPreview(
         <SafetyNotice
           kind="warning"
           title="Zenko Shield paused a destructive command"
+          className={resolveComponentChrome(chatSlot, 'chatcn_safety_notice')}
           alternatives={[
             { label: 'Preview affected files first', prompt: 'List files that would be removed' },
             { label: 'Use targeted cleanup', prompt: 'Clean only stale target artifacts' },
@@ -1738,6 +1899,7 @@ export function renderChatCnRichStudioPreview(
           description="All 243 Rust workspace tests and WebUI build checks succeeded."
           run="just verify"
           action={{ label: 'View logs', onClick: () => {} }}
+          className={resolveComponentChrome(chatSlot, 'chatcn_agent_notification')}
         />
       </ChatCnPreviewStage>
     ),

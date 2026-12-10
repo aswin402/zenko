@@ -30,6 +30,7 @@ import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ModelPicker as RareModelPicker, type PickerModel } from '@/components/rareui/model-picker'
 import { ChatCnModelPickerPanel } from '@/components/chatcn'
+import { EasyUiModelPickerPanel } from '@/components/ui/extra-registry-variants'
 
 function formatModelPrice(m: ModelInfo): string {
   if (m.is_free) return 'FREE'
@@ -64,6 +65,7 @@ interface ModelPickerProps {
   pickerStyle:
     | 'drilldown'
     | 'chatcn_model_picker'
+    | 'easyui_model_picker'
     | 'split_pane'
     | 'compact_inline'
     | 'rareui_picker'
@@ -597,6 +599,16 @@ export function ModelPicker({
             />
           ) : undefined
         }
+      />
+    ) : pickerStyle === 'easyui_model_picker' ? (
+      <EasyUiModelPickerPanel
+        activeProvider={activeProvider}
+        activeModel={activeModel}
+        providers={providers}
+        models={filteredModels}
+        density={menuDensity}
+        className={menuPanelClassName}
+        onSelect={(pid, mid) => pickModel(pid, mid)}
       />
     ) : (
     <div

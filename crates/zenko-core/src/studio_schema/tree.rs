@@ -288,17 +288,17 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
 
             // ── Group 2: Messages & Conversation ─────────────────────────────
             StudioSubComponent {
-                id: "chatcn_message",
+                id: "chatcn_user_message",
                 group: "Messages & Conversation",
-                label: "Message",
-                description: "Message layout rhythm (ChatCN & BeUI Message / Bubble), vertical turn spacing, and per-component border, radius & background.",
-                preview: "chatcn_message",
+                label: "User Message Bubble",
+                description: "Independent visual style, border, corner radius, and background for outgoing user prompts.",
+                preview: "chatcn_user_message",
                 controls: &[
                     cards_ctrl(
-                        "components.chat_page.chatcn_message_layout",
-                        "Message Layout",
-                        "Auto (user bubble + flat assistant prose), flat stream, compact log, BeUI Message, or BeUI Message Bubble.",
-                        OPT_CHATCN_MESSAGE_LAYOUT,
+                        "components.chat_page.user_bubble",
+                        "User Bubble Style",
+                        "Choose soft card, ChatCN message, EaseUI bubble, accent tint, solid accent, outline, pill, or borderless.",
+                        OPT_USER_BUBBLE,
                     ),
                     cards_ctrl(
                         "components.chat_page.turn_spacing",
@@ -306,7 +306,29 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Vertical breathing room between user prompts and assistant replies.",
                         OPT_TURN_SPACING,
                     ),
-                    surface_chrome("components.chat_page.component_chrome.message"),
+                    surface_chrome("components.chat_page.component_chrome.user_message"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_agent_message",
+                group: "Messages & Conversation",
+                label: "Agent Message Surface",
+                description: "Independent surface layout, framing, border, corner radius, and background for Zenko assistant replies.",
+                preview: "chatcn_agent_message",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.agent_message_layout",
+                        "Agent Surface Style",
+                        "Flat editorial prose, subtle surface, hairline card, accent left rail, BeUI Message, or BeUI Bubble.",
+                        OPT_AGENT_MESSAGE_LAYOUT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_message_layout",
+                        "Stream Alignment Rhythm",
+                        "Auto (bubble user + flat assistant), flat stream, compact log, BeUI Message, or BeUI Bubble.",
+                        OPT_CHATCN_MESSAGE_LAYOUT,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.agent_message"),
                 ],
             },
             StudioSubComponent {
@@ -541,11 +563,18 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 label: "Conversation Divider",
                 description: "Quiet date/session separators and unread boundaries between conversation turns.",
                 preview: "chatcn_conversation_divider",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_show_dividers",
-                    "Show Day Dividers",
-                    "Render date separators between turns from different days.",
-                ),
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_dividers",
+                        "Show Day Dividers",
+                        "Render date separators between turns and at the start of each conversation day.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.divider_style",
+                        "Divider Style",
+                        "Classic hairline, ChatCN conversation divider, pill badge, dotted editorial, or accent hairline.",
+                        OPT_DIVIDER_STYLE,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_conversation_divider"),
                 ],
             },
@@ -634,7 +663,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_prompt_input",
                 group: "Composer & Controls",
                 label: "Prompt Input Shell",
-                description: "Outer prompt box container layout, width, border, corner radius, and background — independent from inner toolbar controls.",
+                description: "Outer prompt box container layout, width, active BoardUI / BorderBeam rim loader, border, corner radius, and background — independent from inner toolbar controls.",
                 preview: "chatcn_prompt_input",
                 controls: &[
                     cards_ctrl(
@@ -646,8 +675,14 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.chatcn_composer_variant",
                         "Composer Variant",
-                        "Default card, floating translucent, minimal single-row, hero, or BeUI Prompt Input.",
+                        "Default card, Floating, Minimal, Hero, BeUI Prompt Input, UIStacks Docked, Tweenly AI Input, or EasyUI Prompt Input.",
                         OPT_CHATCN_COMPOSER_VARIANT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_loader_style",
+                        "Active Rim Loader",
+                        "Wrap the prompt composer with BoardUI ComposerLoader or Libraries.dev BorderBeam while the agent works.",
+                        OPT_COMPOSER_LOADER_STYLE,
                     ),
                     surface_chrome("components.chat_page.component_chrome.prompt_input"),
                 ],
@@ -810,7 +845,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_send_button",
                 group: "Composer & Controls",
                 label: "Send Button",
-                description: "Morphing Send / Submitting / Stop button with crossfade blur transition and border, radius & background controls.",
+                description: "Morphing Send / Submitting / Stop button with optional Libraries.dev MetalFx liquid-metal rim and independent border, radius & background controls.",
                 preview: "chatcn_send_button",
                 controls: &[
                     cards_ctrl(
@@ -818,6 +853,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Button Shape",
                         "Circular orb or rounded square Send / Stop button.",
                         OPT_CHATCN_SEND_SHAPE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.send_button_effect",
+                        "Surface Effect",
+                        "Default clean surface or Libraries.dev MetalFx wandering halo.",
+                        OPT_SEND_BUTTON_EFFECT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.send_button"),
                 ],
@@ -840,8 +881,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_context_meter",
                 group: "Composer & Controls",
-                label: "Context Meter",
-                description: "Live context window pie ring, progress bar, or BeUI animated Context Meter with border, radius & background controls.",
+                label: "Context Meter Trigger",
+                description: "Live context window trigger gauge (Pie Ring, Progress Bar, UIStacks, AI Elements, or BeUI) with its own independent border, radius & background.",
                 preview: "chatcn_context_meter",
                 controls: &[
                     toggle_ctrl(
@@ -851,24 +892,52 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     ),
                     cards_ctrl(
                         "components.chat_page.chatcn_context_meter_variant",
-                        "Meter Variant",
-                        "ChatCN 16px pie ring, horizontal progress bar, or BeUI animated Context Meter.",
+                        "Meter Trigger Variant",
+                        "ChatCN 16px pie ring, horizontal progress bar, UIStacks capacity pill, AI Elements ring, or BeUI animated meter.",
                         OPT_CHATCN_CONTEXT_METER,
                     ),
                     surface_chrome("components.chat_page.component_chrome.context_meter"),
                 ],
             },
             StudioSubComponent {
+                id: "chatcn_context_meter_menu",
+                group: "Composer & Controls",
+                label: "Context Meter Menu",
+                description: "Independent breakdown popover panel opened by the Context Meter — customize menu layout, open motion, border, corner radius & background separately.",
+                preview: "chatcn_context_meter_menu",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.context_meter_menu_style",
+                        "Breakdown Menu Style",
+                        "Full segmented breakdown, compact tier bars, or minimal numeric readout.",
+                        OPT_CONTEXT_METER_MENU_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_menu_animation",
+                        "Menu Open Animation",
+                        "Opening transition choreography for the context breakdown popover.",
+                        OPT_COMPOSER_MENU_ANIMATION,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.context_meter_menu"),
+                ],
+            },
+            StudioSubComponent {
                 id: "chatcn_inline_chip",
                 group: "Composer & Controls",
                 label: "Inline Chip",
-                description: "Inline context mention chips (@workspace, @memories, @skills, @graph) with border, radius & background controls.",
+                description: "Inline context mention chips (@workspace, @memories, @skills, @graph) in ChatCN or BoardUI Chip style with border, radius & background controls.",
                 preview: "chatcn_inline_chip",
                 controls: &[
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_inline_chips",
                         "Show Inline Context Chips",
                         "Render active @context mentions as compact removable inline chips.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.inline_chip_style",
+                        "Chip Style",
+                        "ChatCN inline context chip or BoardUI tactile precision chip.",
+                        OPT_INLINE_CHIP_STYLE,
                     ),
                     surface_chrome("components.chat_page.component_chrome.inline_chip"),
                 ],
@@ -964,8 +1033,14 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.chatcn_thinking_loader_style",
                         "Loader & Bar Style",
-                        "Pick a Transitions.dev Matrix Dot pattern, horizontal progress bar variant, BeUI micro-loader, or None.",
+                        "Pick a Transitions.dev Matrix Dot pattern, Libraries.dev ThinkingOrb, Halaska Orb, horizontal progress bar, BeUI loader, or None.",
                         OPT_CHATCN_THINKING_LOADER_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.thinking_orb_state",
+                        "Thinking Orb State",
+                        "Active Libraries.dev ThinkingOrb animation state (Working, Searching, Solving, Listening, Connecting, Weaving, Composing, Breathing, Shaping).",
+                        OPT_THINKING_ORB_STATE,
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_matrix_rounded",
@@ -2120,6 +2195,27 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Display subtle updated-time metadata beneath chat titles.",
                     ),
                     surface_chrome("components.chat_page.component_chrome.session_items"),
+                ],
+            },
+            StudioSubComponent {
+                id: "profile_menu",
+                group: "Sidebar Content",
+                label: "Workspace Profile Menu",
+                description: "Motion Brew interactive profile & appearance switcher card anchored cleanly at the sidebar footer.",
+                preview: "profile_menu",
+                controls: &[
+                    toggle_ctrl(
+                        "components.left_menubar.show_profile_menu",
+                        "Show Sidebar Profile Menu",
+                        "Display the workspace account & appearance menu in the left sidebar footer.",
+                    ),
+                    cards_ctrl(
+                        "components.left_menubar.profile_menu_style",
+                        "Profile Menu Variant",
+                        "Motion Brew animated menu card, compact workspace card, or minimal account row.",
+                        OPT_PROFILE_MENU_STYLE,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.profile_menu"),
                 ],
             },
         ],

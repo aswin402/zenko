@@ -2424,11 +2424,18 @@ html, body, #root {
   animation: zenko-bar-seg var(--zenko-loader-cycle, 1200ms) ease-in-out infinite;
 }
 
+/* BoardUI ComposerLoader SVG perimeter dash sweep */
+@keyframes bui-composer-loader-dash {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: -100; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-composer-menu-anim],
   .zenko-bar-indeterminate,
   .zenko-bar-pulse,
-  .zenko-bar-seg {
+  .zenko-bar-seg,
+  .bui-composer-loader-rect {
     animation: none !important;
     transition: none !important;
   }

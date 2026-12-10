@@ -16,6 +16,7 @@ import { resolveComponentChrome } from '@/lib/chrome'
 import { ZenkoFoxLogo } from '@/components/beui/ZenkoFoxLogo'
 import { ZenkoIcon } from '@/components/beui/ZenkoIcon'
 import { SidebarNav, type SidebarSection } from '@/components/motion-brew/sidebar-nav'
+import { ProfileMenu } from '@/components/motion-brew/profile-menu'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ResponsiveSidebar } from '@/components/ui/responsive-sidebar'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
@@ -1033,6 +1034,18 @@ export const Sidebar = memo(function Sidebar({
       </CompactScrollArea>
 
       <div className="mt-auto border-t border-[var(--border)] px-3 py-3">
+        {slot.show_profile_menu ? (
+          <div className="mb-2.5">
+            <ProfileMenu
+              variant={slot.profile_menu_style || 'motion_brew_profile'}
+              appearance={ui.mode === 'light' ? 'light' : ui.mode === 'system' ? 'system' : 'dark'}
+              onNavigate={(id) => {
+                if (id === 'setup' || id === 'billing') onOpenSettings()
+              }}
+              className={resolveComponentChrome(ui.components.chat_page, 'profile_menu')}
+            />
+          </div>
+        ) : null}
         <button
           type="button"
           onClick={onOpenSettings}

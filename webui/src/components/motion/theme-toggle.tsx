@@ -10,6 +10,7 @@ import {
   Skiper4ToggleIcon,
   type ThemeToggleIconVariant,
 } from "@/components/skiperui/theme-toggle-icons";
+import { KnownsThemeToggle } from "@/components/ui/extra-registry-variants";
 import { EASE_OUT_CSS } from "@/lib/ease";
 import { useMessages } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -49,8 +50,8 @@ export interface ThemeToggleProps
   variant?: ThemeVariant;
   /** Origin direction for the reveal. Default: "top-right". */
   start?: RectStart;
-  /** Animated icon variant (`@skiper-ui/skiper4`). Defaults to global `motion.theme_toggle_icon`. */
-  iconVariant?: ThemeToggleIconVariant;
+  /** Animated icon variant (`@skiper-ui/skiper4` or Knowns-UI). Defaults to global `motion.theme_toggle_icon`. */
+  iconVariant?: ThemeToggleIconVariant | "knowns_theme_toggle";
   iconClassName?: string;
   /** Override any built-in string. */
   labels?: Partial<ThemeToggleMessages>;
@@ -273,12 +274,17 @@ export function useThemeToggle({
   return { isDark, mounted, toggle };
 }
 
-function useGlobalToggleIconVariant(override?: ThemeToggleIconVariant): ThemeToggleIconVariant {
-  const [iconStyle, setIconStyle] = useState<ThemeToggleIconVariant>(() => {
+function useGlobalToggleIconVariant(
+  override?: ThemeToggleIconVariant | "knowns_theme_toggle",
+): ThemeToggleIconVariant | "knowns_theme_toggle" {
+  const [iconStyle, setIconStyle] = useState<ThemeToggleIconVariant | "knowns_theme_toggle">(() => {
     if (override) return override;
     if (typeof document === "undefined") return "default";
     return (
-      (document.documentElement.dataset.themeToggleIcon as ThemeToggleIconVariant | undefined) ||
+      (document.documentElement.dataset.themeToggleIcon as
+        | ThemeToggleIconVariant
+        | "knowns_theme_toggle"
+        | undefined) ||
       "default"
     );
   });
@@ -291,7 +297,10 @@ function useGlobalToggleIconVariant(override?: ThemeToggleIconVariant): ThemeTog
     if (typeof document === "undefined") return;
     const sync = () => {
       setIconStyle(
-        (document.documentElement.dataset.themeToggleIcon as ThemeToggleIconVariant | undefined) ||
+        (document.documentElement.dataset.themeToggleIcon as
+          | ThemeToggleIconVariant
+          | "knowns_theme_toggle"
+          | undefined) ||
           "default",
       );
     };
@@ -336,7 +345,9 @@ export function ThemeToggle({
       {...rest}
     >
       {mounted ? (
-        activeIconVariant !== "default" ? (
+        activeIconVariant === "knowns_theme_toggle" ? (
+          <KnownsThemeToggle isDark={isDark} className={iconClassName} />
+        ) : activeIconVariant !== "default" ? (
           <Skiper4ToggleIcon
             variant={activeIconVariant}
             isDark={isDark}

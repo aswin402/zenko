@@ -25,6 +25,11 @@ import {
 } from '@/components/beui-kit/components/motion/loader'
 import { AiElementsShimmer } from '@/components/ai-elements'
 import { UiStacksThinkingState } from '@/components/uistacks'
+import { HalaskaOrb } from '@/components/halaska/halaska-kit'
+import {
+  LibrariesThinkingOrb,
+  type ThinkingOrbState,
+} from '@/components/libraries/LibrariesDevKit'
 
 /**
  * Separated, modular Thinking Animation, Loading Bar/Dot Loader, and Live State Animation kit.
@@ -122,6 +127,13 @@ export const AGENT_PHASE_META: Readonly<Record<AgentLivePhase, { label: string; 
   searching: { label: 'Searching', icon: Search },
   working: { label: 'Working', icon: Wrench },
   writing: { label: 'Writing', icon: Pencil },
+}
+
+const PHASE_TO_ORB_STATE: Readonly<Record<AgentLivePhase, ThinkingOrbState>> = {
+  thinking: 'breathing',
+  searching: 'searching',
+  working: 'working',
+  writing: 'composing',
 }
 
 export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
@@ -240,6 +252,49 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
     )
   }
 
+  const speedMult =
+    chatSlot.chatcn_thinking_loader_speed === 'fast'
+      ? 1.5
+      : chatSlot.chatcn_thinking_loader_speed === 'calm'
+        ? 0.65
+        : 1
+
+  if (style === 'libraries_thinking_orb') {
+    const orbState = (chatSlot.thinking_orb_state || 'working') as ThinkingOrbState
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style={style}
+        className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
+      >
+        <LibrariesThinkingOrb
+          state={orbState}
+          size={20}
+          speed={speedMult}
+          color={dotColors.active}
+          baseColor={dotColors.base}
+        />
+      </span>
+    )
+  }
+
+  if (style === 'halaska_orb') {
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style={style}
+        className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
+      >
+        <HalaskaOrb
+          size={18}
+          variant="orbit"
+          color={dotColors.active}
+          baseColor={dotColors.base}
+        />
+      </span>
+    )
+  }
+
   const beuiVar = BEUI_LOADER_STYLE_MAP[style]
   if (beuiVar) {
     return (
@@ -249,7 +304,7 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
         className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
         style={{ color: dotColors.active }}
       >
-        <BeuiLoader variant={beuiVar} size={15} />
+        <BeuiLoader variant={beuiVar} size={15} color={dotColors.active} />
       </span>
     )
   }
@@ -302,6 +357,39 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         <UiStacksThinkingState active={true} label={label} />
       </div>
     ),
+    halaska_orb: () => {
+      const dotColors = resolveThinkingLoaderColors(chatSlot)
+      return (
+        <HalaskaOrb
+          size={18}
+          variant="orbit"
+          pill
+          label={label}
+          color={dotColors.active}
+          baseColor={dotColors.base}
+          className={cn(thinkingChrome, className)}
+        />
+      )
+    },
+    libraries_thinking_orb: () => {
+      const dotColors = resolveThinkingLoaderColors(chatSlot)
+      const orbState = (chatSlot.thinking_orb_state || 'working') as ThinkingOrbState
+      return (
+        <div
+          data-slot="thinking-indicator"
+          data-variant="libraries_thinking_orb"
+          className={cn('inline-flex items-center gap-2.5 text-[13.5px]', thinkingChrome, className)}
+        >
+          <LibrariesThinkingOrb
+            state={orbState}
+            size={20}
+            color={dotColors.active}
+            baseColor={dotColors.base}
+          />
+          <ShimmerText active={true}>{label}</ShimmerText>
+        </div>
+      )
+    },
     ai_elements_shimmer: () => (
       <div
         data-slot="thinking-indicator"
@@ -322,16 +410,19 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         <BeuiThinkingShimmer>{label}</BeuiThinkingShimmer>
       </div>
     ),
-    beui_loader: () => (
-      <div
-        data-slot="thinking-indicator"
-        data-variant="beui_loader"
-        className={cn('inline-flex items-center gap-2 text-xs text-[var(--muted)]', thinkingChrome, className)}
-      >
-        {loaderNode ?? <BeuiLoader variant="dot-matrix" size={15} />}
-        <BeuiThinkingShimmer>{label}</BeuiThinkingShimmer>
-      </div>
-    ),
+    beui_loader: () => {
+      const dotColors = resolveThinkingLoaderColors(chatSlot)
+      return (
+        <div
+          data-slot="thinking-indicator"
+          data-variant="beui_loader"
+          className={cn('inline-flex items-center gap-2 text-xs text-[var(--muted)]', thinkingChrome, className)}
+        >
+          {loaderNode ?? <BeuiLoader variant="dot-matrix" size={15} color={dotColors.active} />}
+          <BeuiThinkingShimmer>{label}</BeuiThinkingShimmer>
+        </div>
+      )
+    },
     pulse_glow: () => (
       <div
         data-slot="thinking-indicator"
@@ -448,6 +539,48 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
           label={meta.label}
           elapsedLabel={secondsLabel}
         />
+      </div>
+    )
+  }
+
+  if (variant === 'halaska_orb') {
+    const dotColors = resolveThinkingLoaderColors(chatSlot)
+    return (
+      <HalaskaOrb
+        size={18}
+        variant="orbit"
+        pill
+        label={secondsLabel ? `${meta.label} · ${secondsLabel}` : meta.label}
+        color={dotColors.active}
+        baseColor={dotColors.base}
+        className={cn(runStatusChrome, className)}
+      />
+    )
+  }
+
+  if (variant === 'libraries_thinking_orb') {
+    const dotColors = resolveThinkingLoaderColors(chatSlot)
+    return (
+      <div
+        role="status"
+        data-slot="chatcn-calm-status"
+        data-variant="libraries_thinking_orb"
+        className={cn(
+          'chatcn-text-14 inline-flex min-h-6 items-center gap-2.5 select-none',
+          runStatusChrome,
+          className,
+        )}
+      >
+        <LibrariesThinkingOrb
+          state={PHASE_TO_ORB_STATE[phase] || 'working'}
+          size={20}
+          color={dotColors.active}
+          baseColor={dotColors.base}
+        />
+        <ShimmerText active={isRunning}>{meta.label}</ShimmerText>
+        {secondsLabel ? (
+          <span className="chatcn-text-13 text-chatcn-fg-subtle tabular-nums">{secondsLabel}</span>
+        ) : null}
       </div>
     )
   }

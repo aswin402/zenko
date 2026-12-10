@@ -198,7 +198,7 @@ export const ChatCnConversationDivider = memo(function ChatCnConversationDivider
 }: {
   label: string
   meta?: string
-  styleVariant?: 'classic_line' | 'chatcn_divider' | 'dotted_label'
+  styleVariant?: 'classic_line' | 'chatcn_divider' | 'pill_badge' | 'dotted_label' | 'accent_hairline'
   className?: string
 }) {
   if (styleVariant === 'dotted_label') {

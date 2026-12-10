@@ -47,9 +47,12 @@ import {
   PermissionMode,
   type PermissionModeOption,
 } from '@/components/ui/chatcn/permission-mode'
-import { ContextMeter } from '@/components/ui/chatcn/context-meter'
+import { ContextMeter, ContextMeterMenuBody } from '@/components/ui/chatcn/context-meter'
 import { ContextMeter as BeuiContextMeter } from '@/components/beui-kit/components/agents/context-meter'
 import { AiElementsContext } from '@/components/ai-elements'
+import { BoardUiChip, BoardUiComposerLoader } from '@/components/boardui/BoardUiKit'
+import { ComposerBeam } from '@/components/ui/ComposerBeam'
+import { LibrariesMetalFx } from '@/components/libraries/LibrariesDevKit'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { QueuedMessages } from '@/components/ui/chatcn/queued-messages'
 import {
@@ -179,8 +182,10 @@ export const PromptComposer = memo(function PromptComposer({
   chatSlot,
   contentWidth = 'balanced',
   popoverStyle = 'gooey',
+  themeMode = 'dark',
   extraTools,
   compactWrapper = false,
+  previewActiveLoader = false,
 }: {
   value: string
   onChange: (v: string) => void
@@ -222,6 +227,7 @@ export const PromptComposer = memo(function PromptComposer({
   themeMode?: 'dark' | 'light'
   extraTools?: ReactNode
   compactWrapper?: boolean
+  previewActiveLoader?: boolean
 }) {
   const [attachOpen, setAttachOpen] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
@@ -257,11 +263,20 @@ export const PromptComposer = memo(function PromptComposer({
   const rawComposerVariant = chatSlot?.chatcn_composer_variant || 'default'
   const isBeuiPromptShell = rawComposerVariant === 'beui_prompt_input'
   const isUiStacksDockedShell = rawComposerVariant === 'uistacks_docked'
+  const isTweenlyAiInput = rawComposerVariant === 'tweenly_ai_input'
+  const isEasyUiPromptInput = rawComposerVariant === 'easyui_prompt_input'
   const composerVariant: PromptInputVariant = isBeuiPromptShell
     ? 'floating'
-    : isUiStacksDockedShell
+    : isUiStacksDockedShell || isTweenlyAiInput || isEasyUiPromptInput
       ? 'default'
       : (rawComposerVariant as PromptInputVariant)
+  const composerLoaderStyle = chatSlot?.composer_loader_style || 'none'
+  const inlineChipStyle = chatSlot?.inline_chip_style || 'chatcn'
+  const sendButtonEffect = chatSlot?.send_button_effect || 'default'
+  const contextMeterMenuStyle = (chatSlot?.context_meter_menu_style || 'detailed_breakdown') as
+    | 'detailed_breakdown'
+    | 'compact_bars'
+    | 'minimal_summary'
   const showConnectorsStrip = Boolean(chatSlot?.chatcn_show_connectors_strip)
   const connectorsVariant = (chatSlot?.uistacks_connectors_variant || 'uistacks_strip') as
     | 'uistacks_strip'
@@ -291,6 +306,7 @@ export const PromptComposer = memo(function PromptComposer({
   const permissionChrome = resolveComponentChrome(chatSlot, 'prompt_permission')
   const zmodeChrome = resolveComponentChrome(chatSlot, 'prompt_zmode')
   const contextMeterChrome = resolveComponentChrome(chatSlot, 'context_meter')
+  const contextMeterMenuChrome = resolveComponentChrome(chatSlot, 'context_meter_menu')
   const sendButtonChrome = resolveComponentChrome(chatSlot, 'send_button')
   const inlineChipChrome = resolveComponentChrome(chatSlot, 'inline_chip')
   const menuPanelChrome = resolveComponentChrome(chatSlot, 'prompt_menu_panel')
@@ -399,20 +415,52 @@ export const PromptComposer = memo(function PromptComposer({
 
         {activeMentionChips.length > 0 ? (
           <div className="flex flex-wrap items-center gap-1.5 px-0.5">
-            {activeMentionChips.map((item) => (
-              <InlineChip
-                key={item.id}
-                kind={item.chipKind}
-                label={item.label}
-                className={inlineChipChrome}
-                onRemove={() =>
-                  onChange(value.replace(item.insert, '').replace(item.label, '').trimStart())
-                }
-              />
-            ))}
+            {activeMentionChips.map((item) => {
+              const Icon = item.icon
+              const handleRemove = () =>
+                onChange(value.replace(item.insert, '').replace(item.label, '').trimStart())
+              return inlineChipStyle === 'boardui_chip' ? (
+                <BoardUiChip
+                  key={item.id}
+                  label={item.label}
+                  icon={<Icon className="size-3.5" />}
+                  tone="neutral"
+                  className={inlineChipChrome}
+                  onRemove={handleRemove}
+                />
+              ) : (
+                <InlineChip
+                  key={item.id}
+                  kind={item.chipKind}
+                  label={item.label}
+                  className={inlineChipChrome}
+                  onRemove={handleRemove}
+                />
+              )
+            })}
           </div>
         ) : null}
 
+        {(() => {
+          const submitButtonNode =
+            sendButtonEffect === 'libraries_metal_fx' ? (
+              <LibrariesMetalFx
+                preset="chromatic"
+                variant={sendShape === 'round' ? 'circle' : 'button'}
+                strength={0.85}
+              >
+                <PromptInputSubmit shape={sendShape} className={sendButtonChrome} />
+              </LibrariesMetalFx>
+            ) : (
+              <PromptInputSubmit shape={sendShape} className={sendButtonChrome} />
+            )
+
+          const meterSegmentsList =
+            contextSegments && contextSegments.length > 0
+              ? contextSegments
+              : [{ key: 'context', label: 'Active context', tokens: activeContextTokens }]
+
+          const promptInputEl = (
         <PromptInput
           value={value}
           onValueChange={onChange}
@@ -428,13 +476,18 @@ export const PromptComposer = memo(function PromptComposer({
               'rounded-[22px] border border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--card)_86%,var(--bg))] shadow-[0_8px_30px_-14px_color-mix(in_srgb,var(--fg)_16%,transparent)] backdrop-blur-md transition-shadow focus-within:border-[color-mix(in_srgb,var(--accent)_52%,var(--border-strong))]',
             isUiStacksDockedShell &&
               'rounded-t-[var(--radius)] rounded-b-none border-x-0 border-b-0 border-t border-[var(--border)] bg-[var(--surface)]/92 shadow-none backdrop-blur-md',
+            isTweenlyAiInput &&
+              'rounded-[26px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_90%,var(--card))] shadow-[0_14px_34px_-18px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.06)] transition-all focus-within:border-[var(--accent)]/60 focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--accent)_14%,transparent)]',
+            isEasyUiPromptInput &&
+              'rounded-[14px] border border-[var(--border-strong)] bg-[var(--card)] shadow-xs transition-all focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20',
+            composerLoaderStyle === 'boardui_composer_loader' && 'bg-transparent shadow-none',
             promptInputChrome,
           )}
         >
           <PromptInputTextarea placeholder={placeholder} />
 
           {composerVariant === 'minimal' ? (
-            <PromptInputSubmit shape={sendShape} className={sendButtonChrome} />
+            submitButtonNode
           ) : (
             <PromptInputToolbar>
               <PromptInputTools className="flex-wrap">
@@ -573,22 +626,38 @@ export const PromptComposer = memo(function PromptComposer({
               <PromptInputActions>
                 {showContextMeter ? (
                   contextMeterVariant === 'uistacks_meter' ? (
-                    <UiStacksContextMeter
-                      used={activeContextTokens}
-                      limit={contextLimit}
-                      className={contextMeterChrome}
-                    />
+                    <Popover>
+                      <PopoverTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label="Open context breakdown"
+                          className="inline-flex cursor-pointer items-center bg-transparent p-0 outline-none"
+                        >
+                          <UiStacksContextMeter
+                            used={activeContextTokens}
+                            limit={contextLimit}
+                            className={contextMeterChrome}
+                          />
+                        </button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        side="top"
+                        align="end"
+                        data-composer-menu-anim={menuAnim}
+                        className={cn('w-72 p-0', contextMeterMenuChrome)}
+                      >
+                        <ContextMeterMenuBody
+                          limit={contextLimit}
+                          used={activeContextTokens}
+                          segments={meterSegmentsList}
+                          model={activeModel}
+                          menuStyle={contextMeterMenuStyle}
+                        />
+                      </PopoverContent>
+                    </Popover>
                   ) : contextMeterVariant === 'beui_meter' ? (
                     <BeuiContextMeter
-                      segments={
-                        contextSegments && contextSegments.length > 0
-                          ? contextSegments.map((s) => ({
-                              key: s.key,
-                              label: s.label,
-                              tokens: s.tokens,
-                            }))
-                          : [{ key: 'context', label: 'Context', tokens: activeContextTokens }]
-                      }
+                      segments={meterSegmentsList}
                       limit={contextLimit}
                       className={contextMeterChrome}
                     />
@@ -599,7 +668,7 @@ export const PromptComposer = memo(function PromptComposer({
                       model={activeModel}
                       segments={contextSegments}
                       className={contextMeterChrome}
-                      panelClassName={contextMeterChrome}
+                      panelClassName={contextMeterMenuChrome}
                     />
                   ) : (
                     <ContextMeter
@@ -609,15 +678,43 @@ export const PromptComposer = memo(function PromptComposer({
                       variant={contextMeterVariant === 'bar' ? 'bar' : 'ring'}
                       model={activeModel}
                       className={contextMeterChrome}
-                      panelClassName={contextMeterChrome}
+                      panelClassName={contextMeterMenuChrome}
+                      menuStyle={contextMeterMenuStyle}
+                      menuAnimation={menuAnim}
                     />
                   )
                 ) : null}
-                <PromptInputSubmit shape={sendShape} className={sendButtonChrome} />
+                {submitButtonNode}
               </PromptInputActions>
             </PromptInputToolbar>
           )}
         </PromptInput>
+          )
+
+          const loaderActive = isRunning || previewActiveLoader
+          if (composerLoaderStyle === 'boardui_composer_loader') {
+            return (
+              <BoardUiComposerLoader active={loaderActive} surface={true} radius={20}>
+                {promptInputEl}
+              </BoardUiComposerLoader>
+            )
+          }
+          if (composerLoaderStyle === 'libraries_border_beam') {
+            return (
+              <ComposerBeam
+                animation="border_beam_md"
+                trigger={previewActiveLoader ? 'always' : 'while_working'}
+                colorVariant={composerStyle.beam_color_variant || 'theme_accent'}
+                strength={composerStyle.beam_strength ?? 0.7}
+                isWorking={loaderActive}
+                themeMode={themeMode}
+              >
+                {promptInputEl}
+              </ComposerBeam>
+            )
+          }
+          return promptInputEl
+        })()}
       </div>
     </div>
   )

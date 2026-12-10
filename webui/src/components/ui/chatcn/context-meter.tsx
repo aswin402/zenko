@@ -52,6 +52,10 @@ interface ContextMeterProps extends Omit<React.ComponentProps<"button">, "childr
   showLabel?: boolean
   /** Optional class for the inner breakdown popover surface. */
   panelClassName?: string
+  /** Menu body layout variant (controlled independently via Context Meter Menu). */
+  menuStyle?: "detailed_breakdown" | "compact_bars" | "minimal_summary"
+  /** Popover opening animation key (`data-composer-menu-anim`). */
+  menuAnimation?: string
 }
 
 /* -------------------------------------------------------------------------------------------------
@@ -219,6 +223,176 @@ function ContextStack({ segments, limit }: { segments: ContextSegment[]; limit: 
  * tool definitions, messages, files and what is left. Warns before automatic compaction and
  * says so when it happened. Token counts use tabular figures and thin-space grouping.
  */
+function ContextMeterMenuBody({
+  limit,
+  used,
+  segments,
+  model,
+  compaction,
+  warn,
+  onCompact,
+  menuStyle = "detailed_breakdown",
+}: {
+  limit: number
+  used: number
+  segments: ContextSegment[]
+  model?: React.ReactNode
+  compaction?: ContextCompaction
+  warn?: boolean
+  onCompact?: () => void
+  menuStyle?: "detailed_breakdown" | "compact_bars" | "minimal_summary"
+}) {
+  const fraction = limit > 0 ? used / limit : 0
+  const percent = Math.min(100, Math.round(fraction * 100))
+  const free = Math.max(0, limit - used)
+
+  if (menuStyle === "minimal_summary") {
+    return (
+      <div data-slot="context-meter-menu" data-menu-style="minimal_summary" className="flex flex-col gap-2 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="chatcn-text-13 text-chatcn-fg font-medium">Context Window</span>
+          <span className="font-mono text-[12px] font-semibold tabular-nums text-[var(--accent)]">
+            {percent}%
+          </span>
+        </div>
+        <ContextStack
+          segments={segments.length > 0 ? segments : [{ key: "used", label: "Used", tokens: used }]}
+          limit={limit}
+        />
+        <div className="flex items-center justify-between font-mono text-[11px] tabular-nums text-chatcn-fg-subtle">
+          <span>{formatTokensShort(used)} used</span>
+          <span>{formatTokensShort(free)} free</span>
+        </div>
+      </div>
+    )
+  }
+
+  if (menuStyle === "compact_bars") {
+    return (
+      <div data-slot="context-meter-menu" data-menu-style="compact_bars" className="flex flex-col gap-2.5 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="chatcn-text-13 text-chatcn-fg font-medium">Token Budget</span>
+          <span className="font-mono text-[11.5px] tabular-nums text-chatcn-fg-subtle">
+            {formatTokensShort(used)} / {formatTokensShort(limit)} ({percent}%)
+          </span>
+        </div>
+        <div className="flex flex-col gap-2">
+          {segments.map((segment, i) => {
+            const pct = limit > 0 ? Math.min(100, (segment.tokens / limit) * 100) : 0
+            return (
+              <div key={segment.key} className="flex flex-col gap-1">
+                <div className="flex items-center justify-between text-[11.5px]">
+                  <span className="text-chatcn-fg-muted">{segment.label}</span>
+                  <span className="font-mono tabular-nums text-chatcn-fg">
+                    {formatTokensShort(segment.tokens)} ({pct.toFixed(0)}%)
+                  </span>
+                </div>
+                <span className="bg-chatcn-fill-active block h-1.5 w-full overflow-hidden rounded-full">
+                  <span
+                    className={cn("block h-full rounded-full", SHADES[i % SHADES.length])}
+                    style={{ width: `${Math.max(2, pct)}%` }}
+                  />
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div data-slot="context-meter-menu" data-menu-style="detailed_breakdown">
+      <div className="flex flex-col gap-3 p-3.5">
+        <div className="flex items-start gap-2.5">
+          <ContextWindowIcon
+            aria-hidden="true"
+            className="text-chatcn-fg-subtle mt-0.5 size-4 shrink-0"
+          />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <span className="chatcn-text-14 text-chatcn-fg font-medium">Context window</span>
+            <span className="chatcn-text-12 text-chatcn-fg-subtle tabular-nums">
+              {formatTokens(used)} of {formatTokens(limit)} tokens
+            </span>
+            {model ? (
+              <span className="chatcn-text-12 text-chatcn-fg-subtle truncate font-mono">
+                {model}
+              </span>
+            ) : null}
+          </div>
+          <span className="chatcn-text-14 text-chatcn-fg font-medium tabular-nums">
+            {percent}%
+          </span>
+        </div>
+
+        {segments.length > 0 ? (
+          <>
+            <ContextStack segments={segments} limit={limit} />
+            <dl className="chatcn-text-13 flex flex-col gap-1">
+              {segments.map((segment, i) => (
+                <div key={segment.key} className="flex h-5 items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className={cn("size-2 shrink-0 rounded-[2px]", SHADES[i % SHADES.length])}
+                  />
+                  <dt className="text-chatcn-fg-muted flex-1">{segment.label}</dt>
+                  <dd className="text-chatcn-fg tabular-nums">{formatTokens(segment.tokens)}</dd>
+                </div>
+              ))}
+              <div className="flex h-5 items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className="bg-chatcn-fill-active size-2 shrink-0 rounded-[2px] shadow-[inset_0_0_0_1px_var(--chatcn-border-strong)]"
+                />
+                <dt className="text-chatcn-fg-subtle flex-1">Free</dt>
+                <dd className="text-chatcn-fg-subtle tabular-nums">{formatTokens(free)}</dd>
+              </div>
+            </dl>
+          </>
+        ) : null}
+      </div>
+
+      {compaction ? (
+        <div className="border-chatcn-border/70 chatcn-text-13 text-chatcn-fg-muted flex gap-2.5 border-t px-3.5 py-3">
+          <ContextWindowIcon
+            aria-hidden="true"
+            className="text-chatcn-fg-subtle mt-0.5 size-4 shrink-0"
+          />
+          <p className="text-pretty">
+            <span className="text-chatcn-fg font-medium">Context compacted. </span>
+            {compaction.note ?? "Older messages were summarized."}
+            {compaction.freedTokens ? (
+              <span className="tabular-nums">
+                {" "}
+                {formatTokensShort(compaction.freedTokens)} tokens freed.
+              </span>
+            ) : null}
+          </p>
+        </div>
+      ) : warn ? (
+        <div className="border-chatcn-border/70 chatcn-text-13 text-chatcn-fg-muted flex flex-col gap-2.5 border-t px-3.5 py-3">
+          <p className="flex gap-2.5 text-pretty">
+            <CircleAlertIcon
+              aria-hidden="true"
+              className="text-chatcn-fg mt-0.5 size-4 shrink-0"
+            />
+            <span>
+              <span className="text-chatcn-fg font-medium">{percent}% full. </span>
+              Older messages will be summarized soon to make room. Compact now to choose the
+              moment.
+            </span>
+          </p>
+          {onCompact ? (
+            <Button size="sm" variant="outline" onClick={onCompact} className="self-end">
+              Compact now
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function ContextMeter({
   limit,
   used: usedProp,
@@ -230,6 +404,8 @@ function ContextMeter({
   model,
   showLabel = true,
   panelClassName,
+  menuStyle = "detailed_breakdown",
+  menuAnimation,
   className,
   ...props
 }: ContextMeterProps) {
@@ -240,7 +416,6 @@ function ContextMeter({
   const warn = fraction >= warnAt
   const critical = fraction >= 0.95
   const level: ContextLevel = critical ? "critical" : warn ? "warn" : "ok"
-  const free = Math.max(0, limit - used)
   const compaction = compacted ? (compacted === true ? {} : compacted) : undefined
 
   return (
@@ -278,96 +453,21 @@ function ContextMeter({
 
       <PopoverContent
         aria-label="Context window"
-        side="bottom"
+        side="top"
         align="end"
+        data-composer-menu-anim={menuAnimation}
         className={cn("w-72 p-0", panelClassName)}
       >
-        <div className="flex flex-col gap-3 p-3.5">
-          <div className="flex items-start gap-2.5">
-            <ContextWindowIcon
-              aria-hidden="true"
-              className="text-chatcn-fg-subtle mt-0.5 size-4 shrink-0"
-            />
-            <div className="flex min-w-0 flex-1 flex-col">
-              <span className="chatcn-text-14 text-chatcn-fg font-medium">Context window</span>
-              <span className="chatcn-text-12 text-chatcn-fg-subtle tabular-nums">
-                {formatTokens(used)} of {formatTokens(limit)} tokens
-              </span>
-              {model ? (
-                <span className="chatcn-text-12 text-chatcn-fg-subtle truncate font-mono">
-                  {model}
-                </span>
-              ) : null}
-            </div>
-            <span className="chatcn-text-14 text-chatcn-fg font-medium tabular-nums">
-              {percent}%
-            </span>
-          </div>
-
-          {segments.length > 0 ? (
-            <>
-              <ContextStack segments={segments} limit={limit} />
-              <dl className="chatcn-text-13 flex flex-col gap-1">
-                {segments.map((segment, i) => (
-                  <div key={segment.key} className="flex h-5 items-center gap-2">
-                    <span
-                      aria-hidden="true"
-                      className={cn("size-2 shrink-0 rounded-[2px]", SHADES[i % SHADES.length])}
-                    />
-                    <dt className="text-chatcn-fg-muted flex-1">{segment.label}</dt>
-                    <dd className="text-chatcn-fg tabular-nums">{formatTokens(segment.tokens)}</dd>
-                  </div>
-                ))}
-                <div className="flex h-5 items-center gap-2">
-                  <span
-                    aria-hidden="true"
-                    className="bg-chatcn-fill-active size-2 shrink-0 rounded-[2px] shadow-[inset_0_0_0_1px_var(--chatcn-border-strong)]"
-                  />
-                  <dt className="text-chatcn-fg-subtle flex-1">Free</dt>
-                  <dd className="text-chatcn-fg-subtle tabular-nums">{formatTokens(free)}</dd>
-                </div>
-              </dl>
-            </>
-          ) : null}
-        </div>
-
-        {compaction ? (
-          <div className="border-chatcn-border/70 chatcn-text-13 text-chatcn-fg-muted flex gap-2.5 border-t px-3.5 py-3">
-            <ContextWindowIcon
-              aria-hidden="true"
-              className="text-chatcn-fg-subtle mt-0.5 size-4 shrink-0"
-            />
-            <p className="text-pretty">
-              <span className="text-chatcn-fg font-medium">Context compacted. </span>
-              {compaction.note ?? "Older messages were summarized."}
-              {compaction.freedTokens ? (
-                <span className="tabular-nums">
-                  {" "}
-                  {formatTokensShort(compaction.freedTokens)} tokens freed.
-                </span>
-              ) : null}
-            </p>
-          </div>
-        ) : warn ? (
-          <div className="border-chatcn-border/70 chatcn-text-13 text-chatcn-fg-muted flex flex-col gap-2.5 border-t px-3.5 py-3">
-            <p className="flex gap-2.5 text-pretty">
-              <CircleAlertIcon
-                aria-hidden="true"
-                className="text-chatcn-fg mt-0.5 size-4 shrink-0"
-              />
-              <span>
-                <span className="text-chatcn-fg font-medium">{percent}% full. </span>
-                Older messages will be summarized soon to make room. Compact now to choose the
-                moment.
-              </span>
-            </p>
-            {onCompact ? (
-              <Button size="sm" variant="outline" onClick={onCompact} className="self-end">
-                Compact now
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
+        <ContextMeterMenuBody
+          limit={limit}
+          used={used}
+          segments={segments}
+          model={model}
+          compaction={compaction}
+          warn={warn}
+          onCompact={onCompact}
+          menuStyle={menuStyle}
+        />
       </PopoverContent>
     </Popover>
   )
@@ -409,4 +509,10 @@ function ContextCompactionDivider({
 }
 
 export type { ContextBreakdown, ContextCompaction, ContextMeterProps, ContextSegment }
-export { ContextCompactionDivider, ContextMeter, formatTokens, formatTokensShort }
+export {
+  ContextCompactionDivider,
+  ContextMeter,
+  ContextMeterMenuBody,
+  formatTokens,
+  formatTokensShort,
+}

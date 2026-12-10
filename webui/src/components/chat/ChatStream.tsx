@@ -71,6 +71,7 @@ import { MessageError } from '@/components/ui/chatcn/message-error'
 import { EmptyState } from '@/components/ui/chatcn/empty-state'
 import { Suggestion, Suggestions } from '@/components/ui/chatcn/suggestions'
 import { ConversationDivider } from '@/components/ui/chatcn/conversation-divider'
+import { Checkpoint } from '@/components/ui/chatcn/checkpoint'
 import { ContextCompactionDivider } from '@/components/ui/chatcn/context-meter'
 import { MemoryChip } from '@/components/ui/chatcn/memory-chip'
 import { MessageFeedback } from '@/components/ui/chatcn/message-feedback'
@@ -78,6 +79,7 @@ import { ReadAloud } from '@/components/ui/chatcn/read-aloud'
 import { CostDisplay } from '@/components/ui/chatcn/cost-display'
 import { Sources } from '@/components/ui/chatcn/sources'
 import {
+  AiElementsCheckpoint,
   AiElementsPlan,
   AiElementsSources,
   AiElementsSuggestions,
@@ -90,6 +92,7 @@ import {
   UiStacksCitationRow,
   UiStacksFeedback,
   UiStacksPlanCard,
+  UiStacksRestorePoints,
 } from '@/components/uistacks'
 import { SystemNotice } from '@/components/ui/chatcn/system-notice'
 import { RateLimitBanner } from '@/components/ui/chatcn/rate-limit-banner'
@@ -116,6 +119,132 @@ const TURN_SPACING_GAP: Record<string, string> = {
   compact: 'gap-4',
   balanced: 'gap-6',
   airy: 'gap-9',
+}
+
+export const USER_BUBBLE_STYLE_CLASS: Readonly<Record<string, string>> = {
+  soft_card:
+    'rounded-chatcn-xl border border-[var(--border)] bg-[var(--card)]/90 px-4 py-2.5 text-[var(--fg)]',
+  chatcn_message:
+    'rounded-chatcn-xl bg-chatcn-fill px-4 py-2.5 text-chatcn-fg shadow-chatcn-border',
+  easeui_bubble:
+    'rounded-2xl rounded-br-sm border border-[var(--border)] bg-[var(--card)] px-4 py-2.5 text-[var(--fg)] shadow-xs',
+  accent_tint:
+    'rounded-chatcn-xl border border-[var(--accent)]/38 bg-[color-mix(in_srgb,var(--accent)_11%,var(--card))] px-4 py-2.5 text-[var(--fg)]',
+  solid_accent:
+    'rounded-chatcn-xl border border-transparent bg-[var(--accent)] px-4 py-2.5 text-[var(--primary-fg)]',
+  minimal_border:
+    'rounded-chatcn-xl border border-[var(--border-strong)] bg-transparent px-4 py-2.5 text-[var(--fg)]',
+  background_only:
+    'rounded-chatcn-xl border border-transparent bg-[var(--surface)] px-4 py-2.5 text-[var(--fg)]',
+  borderless_minimal: 'rounded-none border-0 bg-transparent px-0 py-0.5 text-[var(--fg)]',
+  pill: 'rounded-full border border-[var(--border)] bg-[var(--card)] px-5 py-2 text-[var(--fg)]',
+}
+
+export const AGENT_SURFACE_STYLE_CLASS: Readonly<Record<string, string>> = {
+  flat: '',
+  subtle_surface: 'rounded-xl bg-[var(--surface)]/65 px-4 py-3',
+  hairline_card: 'rounded-xl border border-[var(--border)] bg-[var(--card)]/80 px-4 py-3',
+  accent_rail: 'border-l-2 border-[var(--accent)]/70 pl-3.5 py-0.5',
+  beui_message: 'rounded-xl bg-[var(--surface)]/45 px-3.5 py-2.5',
+  beui_bubble: 'rounded-2xl border border-[var(--border)]/75 bg-[var(--card)]/75 px-4 py-3',
+}
+
+export function ZenkoConversationDivider({
+  label,
+  style = 'classic_line',
+  chromeClass,
+}: {
+  label: string
+  style?: string
+  chromeClass?: string
+}) {
+  if (style === 'chatcn_divider') {
+    return (
+      <ConversationDivider
+        variant="event"
+        data-divider-style="chatcn_divider"
+        className={chromeClass}
+      >
+        {label}
+      </ConversationDivider>
+    )
+  }
+  if (style === 'pill_badge') {
+    return (
+      <div
+        data-slot="conversation-divider"
+        data-divider-style="pill_badge"
+        className="flex w-full items-center gap-3"
+      >
+        <span aria-hidden="true" className="h-px flex-1 bg-[var(--border)]/75" />
+        <span
+          className={cn(
+            'rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-0.5 font-mono text-[11px] font-medium text-[var(--muted)]',
+            chromeClass,
+          )}
+        >
+          {label}
+        </span>
+        <span aria-hidden="true" className="h-px flex-1 bg-[var(--border)]/75" />
+      </div>
+    )
+  }
+  if (style === 'dotted_label') {
+    return (
+      <div
+        data-slot="conversation-divider"
+        data-divider-style="dotted_label"
+        className={cn('flex w-full items-center gap-3', chromeClass)}
+      >
+        <span aria-hidden="true" className="flex-1 border-t border-dashed border-[var(--border-strong)]/70" />
+        <span className="font-mono text-[10.5px] tracking-widest text-[var(--muted)] uppercase">
+          {label}
+        </span>
+        <span aria-hidden="true" className="flex-1 border-t border-dashed border-[var(--border-strong)]/70" />
+      </div>
+    )
+  }
+  if (style === 'accent_hairline') {
+    return (
+      <div
+        data-slot="conversation-divider"
+        data-divider-style="accent_hairline"
+        className={cn('flex w-full items-center gap-3', chromeClass)}
+      >
+        <span
+          aria-hidden="true"
+          className="h-px flex-1"
+          style={{
+            background:
+              'linear-gradient(to right, transparent, color-mix(in srgb, var(--accent) 45%, var(--border)))',
+          }}
+        />
+        <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-[var(--fg)]/80">
+          <span className="size-1.5 rounded-full bg-[var(--accent)]" />
+          <span>{label}</span>
+        </span>
+        <span
+          aria-hidden="true"
+          className="h-px flex-1"
+          style={{
+            background:
+              'linear-gradient(to left, transparent, color-mix(in srgb, var(--accent) 45%, var(--border)))',
+          }}
+        />
+      </div>
+    )
+  }
+  return (
+    <div
+      data-slot="conversation-divider"
+      data-divider-style="classic_line"
+      className={cn('flex w-full items-center gap-3', chromeClass)}
+    >
+      <span aria-hidden="true" className="h-px flex-1 bg-[var(--border)]/80" />
+      <span className="font-mono text-[11px] text-[var(--muted)]">{label}</span>
+      <span aria-hidden="true" className="h-px flex-1 bg-[var(--border)]/80" />
+    </div>
+  )
 }
 
 export const MODEL_BADGE_CLASS: Record<
@@ -771,6 +900,27 @@ export function ChatStream({
   const useBeuiTodo = chatSlot.task_list_style === 'beui_todo'
   const useUiStacksChecks = chatSlot.task_list_style === 'uistacks_checks_list'
   const messageChrome = resolveComponentChrome(chatSlot, 'message')
+  const userMessageChrome =
+    resolveComponentChrome(chatSlot, 'user_message') || messageChrome
+  const agentMessageChrome =
+    resolveComponentChrome(chatSlot, 'agent_message') || messageChrome
+  const dividerStyle = chatSlot.divider_style || 'classic_line'
+  const dividerChrome = resolveComponentChrome(chatSlot, 'chatcn_conversation_divider', {
+    padIfStyled: 'px-2.5 py-1',
+  })
+  const checkpointVariant = chatSlot.chatcn_checkpoint_variant || 'chatcn'
+  const checkpointChrome = resolveComponentChrome(chatSlot, 'chatcn_checkpoint', {
+    padIfStyled: 'px-2.5 py-1.5',
+  })
+  const systemNoticeChrome = resolveComponentChrome(chatSlot, 'chatcn_system_notice')
+  const rateLimitChrome = resolveComponentChrome(chatSlot, 'chatcn_rate_limit_banner')
+  const safetyNoticeChrome = resolveComponentChrome(chatSlot, 'chatcn_safety_notice')
+  const userBubbleClass =
+    USER_BUBBLE_STYLE_CLASS[chatSlot.user_bubble || 'soft_card'] ||
+    USER_BUBBLE_STYLE_CLASS.soft_card
+  const agentSurfaceStyle = chatSlot.agent_message_layout || 'flat'
+  const agentSurfaceClass =
+    AGENT_SURFACE_STYLE_CLASS[agentSurfaceStyle] || ''
   const sourcesChrome = resolveComponentChrome(chatSlot, 'sources')
   const todoChrome = resolveComponentChrome(chatSlot, 'todo_list')
   const scrollerChrome = resolveComponentChrome(chatSlot, 'scroller')
@@ -1006,7 +1156,7 @@ export function ChatStream({
               <div key={block.id} className="flex flex-col gap-2">
                 <ContextCompactionDivider freedTokens={freed > 0 ? freed : undefined} />
                 {block.compacted_events_count > 0 ? (
-                  <SystemNotice>
+                  <SystemNotice className={systemNoticeChrome}>
                     Compacted {block.compacted_events_count} earlier events into session summary.
                   </SystemNotice>
                 ) : null}
@@ -1020,18 +1170,61 @@ export function ChatStream({
             const parentKey = ev.parent_id ?? 'root'
             const branchList = siblings[parentKey] || [ev.id]
             const branchIdx = Math.max(0, branchList.indexOf(ev.id))
-            const dayLabel = formatDayBucket(ev.created_at)
+            const dayLabel = formatDayBucket(ev.created_at) || 'Today'
             const showDay = Boolean(showDividers && dayLabel && dayLabel !== lastDayKey)
             if (dayLabel) lastDayKey = dayLabel
 
             const isEditing = editingEventId === ev.id
             const matchingCheckpoint = checkpoints.find((c) => c.event_id === ev.id)
+            const inlineCheckpointNode =
+              showCheckpoints &&
+              matchingCheckpoint &&
+              onRewindCheckpoint &&
+              checkpointVariant !== 'compact_button' ? (
+                checkpointVariant === 'uistacks_restore_points' ? (
+                  <UiStacksRestorePoints
+                    checkpoints={[matchingCheckpoint]}
+                    rewindMode="code_and_conversation"
+                    onRewindModeChange={() => {}}
+                    overwriteManual={false}
+                    onOverwriteManualChange={() => {}}
+                    onRewind={() => {
+                      void onRewindCheckpoint(matchingCheckpoint.id, 'code_and_conversation', false)
+                    }}
+                    className={checkpointChrome}
+                  />
+                ) : checkpointVariant === 'ai_elements_checkpoint' ? (
+                  <AiElementsCheckpoint
+                    label={matchingCheckpoint.label || 'Workspace checkpoint'}
+                    time={formatTurnTimestamp(matchingCheckpoint.created_at, 'relative')}
+                    onRestore={() => {
+                      void onRewindCheckpoint(matchingCheckpoint.id, 'code_and_conversation', false)
+                    }}
+                    className={checkpointChrome}
+                  />
+                ) : (
+                  <Checkpoint
+                    label={matchingCheckpoint.label || 'Workspace checkpoint'}
+                    time={formatTurnTimestamp(matchingCheckpoint.created_at, 'relative')}
+                    files={matchingCheckpoint.changed_files.map((p) => ({ path: p }))}
+                    onRestore={() => {
+                      void onRewindCheckpoint(matchingCheckpoint.id, 'code_and_conversation', false)
+                    }}
+                    className={checkpointChrome}
+                  />
+                )
+              ) : null
 
             return (
               <div key={ev.id} className="flex flex-col gap-4">
                 {showDay && dayLabel ? (
-                  <ConversationDivider>{dayLabel}</ConversationDivider>
+                  <ZenkoConversationDivider
+                    label={dayLabel}
+                    style={dividerStyle}
+                    chromeClass={dividerChrome}
+                  />
                 ) : null}
+                {inlineCheckpointNode}
                 <Message from="user" layout={messageLayout} latest={isLatestBlock}>
                   {showUserAvatar ? <ZenkoChatGutterAvatar role="user" ui={ui} /> : null}
                   {isEditing ? (
@@ -1052,14 +1245,16 @@ export function ChatStream({
                         <BeuiMessageBubble
                           variant={rawMessageLayout === 'beui_bubble' ? 'tint' : 'soft'}
                           align="end"
-                          className={messageChrome}
+                          className={userMessageChrome}
                         >
                           <BeuiMessageBubbleContent>{text}</BeuiMessageBubbleContent>
                         </BeuiMessageBubble>
                       </BeuiMessageContent>
                     </BeuiMessage>
                   ) : (
-                    <MessageContent className={messageChrome}>{text}</MessageContent>
+                    <MessageContent className={cn(userBubbleClass, userMessageChrome)}>
+                      {text}
+                    </MessageContent>
                   )}
                   {showMeta ? <MessageMeta time={ev.created_at} /> : null}
                   {!isEditing && showMessageActions ? (
@@ -1297,7 +1492,7 @@ export function ChatStream({
               latest={isLatestBlock}
             >
               {showAgentAvatar ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
-              <MessageContent className={isBeuiMessageLayout ? undefined : messageChrome}>
+              <MessageContent className={cn(agentSurfaceClass, agentMessageChrome)}>
                 <ZenkoAssistantHeader
                   model={grp.model}
                   timestamp={grp.timestamp}
@@ -1507,7 +1702,7 @@ export function ChatStream({
                 status={liveTurnError ? 'error' : isRunning ? 'running' : 'idle'}
               />
             ) : null}
-            <MessageContent>
+            <MessageContent className={cn(agentSurfaceClass, agentMessageChrome)}>
               <ZenkoAssistantHeader
                 model={activeModel}
                 timestamp={turnStartedAt ? new Date(turnStartedAt).toISOString() : undefined}
@@ -1550,9 +1745,10 @@ export function ChatStream({
                       model={activeModel}
                       title={liveTurnError.title}
                       onSwitchModel={onOpenSetup}
+                      className={rateLimitChrome}
                     />
                   ) : showSafetyNotices && classifyTurnErrorKind(liveTurnError) === 'safety' ? (
-                    <SafetyNotice kind="refusal" title={liveTurnError.title}>
+                    <SafetyNotice kind="refusal" title={liveTurnError.title} className={safetyNoticeChrome}>
                       {liveTurnError.detail}
                     </SafetyNotice>
                   ) : (

@@ -28,6 +28,13 @@ import {
   type MatrixVariant,
 } from '@/components/transitions/TransitionsPack'
 import { resolveThinkingLoaderColors } from '@/components/chat/ThinkingActivityKit'
+import { BoardUiChip } from '@/components/boardui/BoardUiKit'
+import { HalaskaOrb } from '@/components/halaska/halaska-kit'
+import {
+  LibrariesMetalBadge,
+  LibrariesThinkingOrb,
+  type ThinkingOrbState,
+} from '@/components/libraries/LibrariesDevKit'
 import {
   Popover as BeuiPopover,
   PopoverContent as BeuiPopoverContent,
@@ -55,9 +62,27 @@ function AnimatedBadgePreview({ ui }: { ui: UiCustomization }) {
   const states: AnimatedBadgeStatus[] = ['neutral', 'loading', 'success', 'warning', 'danger']
 
   return (
-    <div className="flex w-full max-w-[540px] flex-col items-center gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface)]/70 p-5">
+    <div className="flex w-full max-w-[540px] flex-col items-center gap-4">
       <div className="flex flex-wrap items-center justify-center gap-2.5">
-        {style === 'beui_animated_badge' ? (
+        {style === 'boardui_chip' ? (
+          <>
+            <BoardUiChip label="Verified" icon={<Sparkles className="size-3.5" />} selected className={chrome} />
+            <BoardUiChip label="Indexing" tone="accent" className={chrome} />
+            <BoardUiChip label="28 MB RAM" tone="subtle" className={chrome} onRemove={() => {}} />
+          </>
+        ) : style === 'libraries_metal_fx' ? (
+          <>
+            <LibrariesMetalBadge preset="chromatic" className={chrome}>
+              <Sparkles className="size-3" /> Verified
+            </LibrariesMetalBadge>
+            <LibrariesMetalBadge preset="silver" className={chrome}>
+              28 MB RAM
+            </LibrariesMetalBadge>
+            <LibrariesMetalBadge preset="gold" className={chrome}>
+              Pro
+            </LibrariesMetalBadge>
+          </>
+        ) : style === 'beui_animated_badge' ? (
           <>
             <BeuiAnimatedBadge status={status} className={chrome}>
               {status === 'loading'
@@ -155,7 +180,7 @@ function CheckboxPreview({ ui }: { ui: UiCustomization }) {
   }
 
   return (
-    <div className="flex w-full max-w-[540px] flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/70 p-5">
+    <div className="flex w-full max-w-[540px] flex-col gap-3">
       {items.map((item) => (
         <div key={item.id} className="flex items-center gap-3">
           {style === 'beui_checkbox' ? (
@@ -208,13 +233,24 @@ function LoaderPreview({ ui }: { ui: UiCustomization }) {
     padIfStyled: 'px-4 py-3',
   })
 
+  const orbState = (ui.components.chat_page.thinking_orb_state || 'working') as ThinkingOrbState
+
   return (
-    <div className="flex w-full max-w-[540px] flex-col items-center gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface)]/70 p-5">
+    <div className="flex w-full max-w-[540px] flex-col items-center gap-4">
       <div className="font-mono text-[11px] text-[var(--muted)]">
         Active Loader: <span style={{ color: 'var(--accent)' }}>{variant}</span>
       </div>
       <div className={cn('inline-flex items-center gap-4 rounded-lg border border-[var(--border)] bg-[var(--card)] px-5 py-3', chrome)}>
-        {matrixVariant ? (
+        {variant === 'libraries_thinking_orb' ? (
+          <LibrariesThinkingOrb
+            state={orbState}
+            size={24}
+            color={dotColors.active}
+            baseColor={dotColors.base}
+          />
+        ) : variant === 'halaska_orb' ? (
+          <HalaskaOrb size={24} variant="orbit" color={dotColors.active} baseColor={dotColors.base} />
+        ) : matrixVariant ? (
           <span
             style={{
               ['--matrix-base' as string]: dotColors.base,
@@ -224,14 +260,18 @@ function LoaderPreview({ ui }: { ui: UiCustomization }) {
             <TransitionsMatrixLoader variant={matrixVariant} rounded={rounded} />
           </span>
         ) : (
-          <span style={{ color: dotColors.active }}>
-            <BeuiLoader variant={variant as BeuiLoaderVariant} size={22} />
-          </span>
+          <BeuiLoader variant={variant as BeuiLoaderVariant} size={22} color={dotColors.active} />
         )}
         <div className="flex flex-col">
           <span className="text-sm font-medium text-[var(--fg)]">Zenko is thinking</span>
           <span className="font-mono text-[11px] text-[var(--muted)]">
-            {matrixVariant ? 'Transitions.dev 4×4 Matrix Dot Loader' : '60fps kinetic micro-loader'}
+            {variant === 'libraries_thinking_orb'
+              ? `Libraries.dev ThinkingOrb · ${orbState}`
+              : variant === 'halaska_orb'
+                ? 'Halaska concentric orbital ring'
+                : matrixVariant
+                  ? 'Transitions.dev 4×4 Matrix Dot Loader'
+                  : '60fps kinetic micro-loader'}
           </span>
         </div>
       </div>
@@ -346,7 +386,7 @@ export function BeuiToastStackPreview({ ui }: { ui: UiCustomization }) {
   ])
 
   return (
-    <div className="flex w-full max-w-[540px] flex-col items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/70 p-5">
+    <div className="flex w-full max-w-[540px] flex-col items-center gap-3">
       <div className="flex w-full items-center justify-between font-mono text-[11px] text-[var(--muted)]">
         <span>BeUI Animated Toast Stack · placement: {ui.surface.toast_position || 'top_center'}</span>
         <button
@@ -387,7 +427,7 @@ export function BeuiPopoverPreview({
 }) {
   const chrome = resolveComponentChrome(ui.components.chat_page, 'popover')
   return (
-    <div className="flex w-full max-w-[540px] flex-col items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/70 p-5">
+    <div className="flex w-full max-w-[540px] flex-col items-center gap-3">
       <div className="font-mono text-[11px] text-[var(--muted)]">
         Click button to preview <span style={{ color: 'var(--accent)' }}>{mode}</span>
       </div>

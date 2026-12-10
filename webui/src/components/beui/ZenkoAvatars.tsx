@@ -3,6 +3,8 @@ import type { AvatarFrameStyle, UiCustomization } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { ZenkoFoxLogo } from './ZenkoFoxLogo'
 import { ZenkoIcon } from './ZenkoIcon'
+import { HalaskaOrb } from '@/components/halaska/halaska-kit'
+import { LibrariesThinkingOrb } from '@/components/libraries/LibrariesDevKit'
 
 /** Handcrafted pure-SVG Fox Emblems inspired by diverse Flaticon fox icon styles (32x32 viewBox). */
 const FOX_AVATAR_RENDERERS: Readonly<
@@ -171,6 +173,14 @@ const FOX_AVATAR_RENDERERS: Readonly<
         display: 'inline-block',
       }}
     />
+  ),
+
+  // Halaska Orbit Orb emblem
+  halaska_orb: (size, color) => <HalaskaOrb size={size} variant="orbit" color={color} />,
+
+  // Libraries.dev ThinkingOrb emblem
+  libraries_thinking_orb: (size, color) => (
+    <LibrariesThinkingOrb state="working" size={size} color={color} />
   ),
 }
 

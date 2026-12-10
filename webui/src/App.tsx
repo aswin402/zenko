@@ -5,6 +5,7 @@ import { api, applyUiCustomization, normalizeUiCustomization, setByPath } from '
 import { resolveComponentChrome } from '@/lib/chrome'
 import { SPRING_PANEL } from '@/lib/ease'
 import { AnimatedToastStack as BeuiAnimatedToastStack } from '@/components/beui-kit/components/motion/animated-toast-stack'
+import { KnownsAlert, SpectrumToastStack } from '@/components/ui/extra-registry-variants'
 import { appendBoundedTerminal } from '@/lib/terminal'
 import type {
   ActiveView,
@@ -2638,8 +2639,26 @@ export default function App() {
         </CenterMorphModalContent>
       </CenterMorphModal>
 
-      {/* Toast Stack powered by BeUI AnimatedToastStack, EaseUI Swipe Toaster, or customizable Zenko Toasts */}
-      {ui.surface.toast_style === 'beui_toast_stack' ? (
+      {/* Toast Stack powered by SpectrumUI, BeUI AnimatedToastStack, EaseUI Swipe Toaster, or customizable Zenko Toasts */}
+      {ui.surface.toast_style === 'spectrum_toast_stack' ? (
+        toasts.length > 0 ? (
+          <div className="pointer-events-none fixed right-4 top-4 z-[400] w-80 max-w-[92vw]">
+            <div className="pointer-events-auto">
+              <SpectrumToastStack
+                toasts={toasts.map((t) => ({
+                  id: String(t.id),
+                  title: t.message,
+                  kind: t.kind,
+                }))}
+                onDismiss={(id) =>
+                  setToasts((prev) => prev.filter((item) => String(item.id) !== id))
+                }
+                className={resolveComponentChrome(ui.components.chat_page, 'toast')}
+              />
+            </div>
+          </div>
+        ) : null
+      ) : ui.surface.toast_style === 'beui_toast_stack' ? (
         <BeuiAnimatedToastStack
           toasts={toasts.map((t) => ({
             id: String(t.id),
@@ -2787,6 +2806,27 @@ export default function App() {
                         />
                         <span className="min-w-0 flex-1">{t.message}</span>
                       </motion.div>
+                    )
+                  }
+
+                  if (ui.surface.alert_style === 'knowns_alert') {
+                    return (
+                      <div key={t.id} className="pointer-events-auto w-full">
+                        <KnownsAlert
+                          variant={
+                            t.kind === 'error'
+                              ? 'danger'
+                              : t.kind === 'success'
+                                ? 'success'
+                                : 'info'
+                          }
+                          title={t.message}
+                          onDismiss={() =>
+                            setToasts((prev) => prev.filter((item) => item.id !== t.id))
+                          }
+                          className={resolveComponentChrome(ui.components.chat_page, 'alert')}
+                        />
+                      </div>
                     )
                   }
 

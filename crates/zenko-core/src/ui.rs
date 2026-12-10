@@ -590,6 +590,8 @@ pub enum OrbStyle {
     FoxCrest,
     FoxCyber,
     ChatcnMotif,
+    HalaskaOrb,
+    LibrariesThinkingOrb,
     // Legacy variants kept deserializable for backwards compatibility with older profiles
     IconBot,
     IconBrain,
@@ -620,6 +622,8 @@ impl OrbStyle {
             Self::FoxCrest => "fox_crest",
             Self::FoxCyber => "fox_cyber",
             Self::ChatcnMotif => "chatcn_motif",
+            Self::HalaskaOrb => "halaska_orb",
+            Self::LibrariesThinkingOrb => "libraries_thinking_orb",
             Self::IconBot => "icon_bot",
             Self::IconBrain => "icon_brain",
             Self::IconCpu => "icon_cpu",
@@ -838,6 +842,10 @@ pub struct LeftMenubarSlotConfig {
     pub collapsed_rail_style: String,
     #[serde(default)]
     pub show_chat_timestamps: bool,
+    #[serde(default)]
+    pub show_profile_menu: bool,
+    #[serde(default = "default_profile_menu_style")]
+    pub profile_menu_style: String,
 }
 
 impl Default for LeftMenubarSlotConfig {
@@ -853,6 +861,8 @@ impl Default for LeftMenubarSlotConfig {
             sidebar_bg_style: default_inherit_str(),
             collapsed_rail_style: default_collapsed_rail_style(),
             show_chat_timestamps: false,
+            show_profile_menu: false,
+            profile_menu_style: default_profile_menu_style(),
         }
     }
 }
@@ -861,6 +871,7 @@ fn default_sidebar_frame() -> String { "flush_border".into() }
 fn default_new_session_style() -> String { "vermilion_soft".into() }
 fn default_session_item_style() -> String { "soft_fill".into() }
 fn default_collapsed_rail_style() -> String { "floating_pill".into() }
+fn default_profile_menu_style() -> String { "motion_brew_profile".into() }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SurfaceChromeOverride {
@@ -1349,6 +1360,19 @@ pub struct ChatPageSlotConfig {
     pub uistacks_prompt_attachments_style: String,
     #[serde(default = "default_uistacks_mention_prompt_style")]
     pub uistacks_mention_prompt_style: String,
+    // ─── Separated User/Agent Surfaces, Context Menu, Composer Loader & Extra Kits ─
+    #[serde(default = "default_agent_message_layout")]
+    pub agent_message_layout: String,
+    #[serde(default = "default_context_meter_menu_style")]
+    pub context_meter_menu_style: String,
+    #[serde(default = "default_composer_loader_style")]
+    pub composer_loader_style: String,
+    #[serde(default = "default_thinking_orb_state")]
+    pub thinking_orb_state: String,
+    #[serde(default = "default_send_button_effect")]
+    pub send_button_effect: String,
+    #[serde(default = "default_inline_chip_style")]
+    pub inline_chip_style: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1554,6 +1578,12 @@ impl Default for ChatPageSlotConfig {
             chatcn_show_chat_search: false,
             uistacks_prompt_attachments_style: default_uistacks_prompt_attachments_style(),
             uistacks_mention_prompt_style: default_uistacks_mention_prompt_style(),
+            agent_message_layout: default_agent_message_layout(),
+            context_meter_menu_style: default_context_meter_menu_style(),
+            composer_loader_style: default_composer_loader_style(),
+            thinking_orb_state: default_thinking_orb_state(),
+            send_button_effect: default_send_button_effect(),
+            inline_chip_style: default_inline_chip_style(),
         }
     }
 }
@@ -1617,6 +1647,12 @@ fn default_uistacks_redacted_mode() -> String { "blur".into() }
 fn default_uistacks_chat_search_variant() -> String { "floating".into() }
 fn default_uistacks_prompt_attachments_style() -> String { "strip".into() }
 fn default_uistacks_mention_prompt_style() -> String { "pills".into() }
+fn default_agent_message_layout() -> String { "flat".into() }
+fn default_context_meter_menu_style() -> String { "detailed_breakdown".into() }
+fn default_composer_loader_style() -> String { "none".into() }
+fn default_thinking_orb_state() -> String { "working".into() }
+fn default_send_button_effect() -> String { "default".into() }
+fn default_inline_chip_style() -> String { "chatcn".into() }
 
 fn default_chat_style_preset() -> String { "zenko_minimal".into() }
 fn default_welcome_layout() -> String { "centered_composer".into() }

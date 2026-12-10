@@ -4,6 +4,35 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.151] - 2026-12-10
+
+Eliminated double/triple nested preview card borders across Appearance Studio, added the **Hierarchy Line** tree rail connector matching the Studio sidebar rail, separated **User Message Bubble** and **Agent Message Surface** plus **Context Meter Trigger** and **Context Meter Menu**, fixed **Message Parts** live preview reactivity, wired customizable live **Conversation Divider** and **Checkpoint** renderers into `ChatStream`, fixed BeUI **Thinking Loader** custom color overrides, and added 13 curated component options spanning Halaska Kit, BoardUI (`Chip` & `ComposerLoader`), Libraries.dev (`BorderBeam`, 9-state `ThinkingOrb`, `MetalFx`), Knowns-UI (`ThemeToggle` & `Alert`), Tweenly (`AI Input`), EasyUI (`ModelPicker` & `PromptInput`), Motion Brew (`SidebarNav` & `ProfileMenu`), and SpectrumUI (`ToastStack`).
+
+### Fixed
+- **Single-Border Studio Component Previews (`webui/src/components/views/{ChatCnRichPreviews,ChatCnStudioPreviews,BeuiFoundationPreviews}.tsx`):**
+  - Removed the duplicate outer bordered box and extra `autoChrome` wrapper from `ChatCnPreviewStage` (preserving `paintCanvas` exclusively for `chatcn_canvas_layout`) and removed redundant inner preview frames in `BeuiFoundationPreviews.tsx`.
+  - Applied per-component `resolveComponentChrome(...)` directly onto every component's own `className` (`SafetyNotice`, `RateLimitBanner`, `SystemNotice`, `AgentNotification`, `MemoryChip`, `CostDisplay`, `TraceGroup`, `Subagent`, `Handoff`, etc.) so every Studio preview sits cleanly inside a single outer stage card.
+- **Separated User Bubble & Agent Message Surface (`crates/zenko-core/src/{ui.rs,studio_schema/tree.rs}`, `webui/src/components/chat/ChatStream.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Split `chatcn_message` into independent **User Message Bubble** (`chatcn_user_message`, `user_bubble` + `component_chrome.user_message`) and **Agent Message Surface** (`chatcn_agent_message`, `agent_message_layout` + `component_chrome.agent_message`) with isolated styling and dedicated Studio previews.
+- **`Message Parts` Live Preview Reactivity (`webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Wired custom `components.tool` and `components.reasoning` renderers inside `chatcn_message_parts` so selecting any `chatcn_tool_variant` (`inline`, `card`, `ai_elements_tool`, `beui_activity`, `beui_tool_result`) or `chatcn_reasoning_variant` (`minimal`, `inline`, `card`, `ai_elements_cot`, `beui_reasoning`) immediately updates the preview.
+- **Live Customizable `Conversation Divider` & `Checkpoint` (`webui/src/components/chat/ChatStream.tsx`, `crates/zenko-core/src/studio_schema/{mod,tree}.rs`):**
+  - Replaced hardcoded divider and checkpoint icon rendering in `ChatStream.tsx` with declarative `ZenkoConversationDivider` (`classic_line`, `chatcn_divider`, `pill_badge`, `dotted_label`, `accent_hairline` + independent chrome) and live `chatcn_checkpoint_variant` dispatch (`chatcn`, `uistacks_restore_points`, `ai_elements_checkpoint`, `compact_button` + independent chrome).
+- **Separated Context Meter Trigger & Context Meter Menu (`webui/src/components/ui/chatcn/context-meter.tsx`, `webui/src/components/chat/PromptComposer.tsx`, `crates/zenko-core/src/studio_schema/tree.rs`):**
+  - Split **Context Meter Trigger** (`chatcn_context_meter`, `component_chrome.context_meter`) and **Context Meter Menu** (`chatcn_context_meter_menu`, `context_meter_menu_style`, `composer_menu_animation`, `component_chrome.context_meter_menu`) and unified all trigger variants (`ring`, `bar`, `uistacks_meter`, `ai_elements_context`, `beui_meter`) in `PromptComposer.tsx`.
+- **BeUI Thinking Loader Custom Color Propagation (`webui/src/components/beui-kit/components/motion/loader.tsx`, `webui/src/components/chat/ThinkingActivityKit.tsx`, `webui/src/components/views/BeuiFoundationPreviews.tsx`):**
+  - Removed hardcoded `text-foreground` override on `BeuiLoader` and added explicit `color` / `style` propagation so custom active/resting colors immediately apply across all BeUI loaders, Matrix Dot Loaders, progress bars, Halaska Orb, and Libraries.dev ThinkingOrb.
+
+### Added
+- **Hierarchy Line Tree Rail Connector (`webui/src/components/chat/AgentResponseFlow.tsx`, `crates/zenko-core/src/studio_schema/mod.rs`):**
+  - Added `hierarchy_line` to `OPT_AGENT_TREE_RAIL_STYLE`, rendering a clean continuous vertical left hairline guide matching the Appearance Studio left navigation tree.
+- **13 New Curated Component Kits & Options:**
+  - **Halaska Kit (`webui/src/components/halaska/halaska-kit.tsx`):** `HalaskaCopyInput`, `HalaskaTable` (Default / Rich Cells / Numbers), `HalaskaStreamingText`, and `HalaskaOrb` (`variant="orbit"`, pill label).
+  - **BoardUI (`webui/src/components/boardui/BoardUiKit.tsx`, `webui/src/index.css`):** `BoardUiChip` and perimeter-normalized SVG `BoardUiComposerLoader` orbiting the prompt composer while the agent works.
+  - **Libraries.dev (`webui/src/components/libraries/LibrariesDevKit.tsx`):** 9-state `LibrariesThinkingOrb` (`working`, `searching`, `solving`, `listening`, `connecting`, `weaving`, `composing`, `breathing`, `shaping`), `LibrariesMetalFx` / `LibrariesMetalText` / `LibrariesMetalBadge`, and `libraries_border_beam` composer rim option.
+  - **Knowns-UI, Tweenly, EasyUI & SpectrumUI (`webui/src/components/ui/extra-registry-variants.tsx`, `webui/src/components/motion/theme-toggle.tsx`, `webui/src/components/chat/{ModelPicker,PromptComposer}.tsx`, `webui/src/App.tsx`):** `KnownsThemeToggle`, `KnownsAlert`, `SpectrumToastStack`, `TweenlyAiInput`, `EasyUiPromptInput`, and `EasyUiModelPickerPanel`.
+  - **Motion Brew `ProfileMenu` (`webui/src/components/motion-brew/profile-menu.tsx`, `webui/src/components/chat/Sidebar.tsx`):** Interactive workspace profile & Light/Dark/System appearance card added under **Left Menubar** alongside Motion Brew `SidebarNav`.
+
 ## [0.1.150] - 2026-12-10
 
 Fixed a React Error #310 (`Rendered more hooks than during the previous render`) crash in `ChatStream` when transitioning between an empty chat and a conversation with messages.
