@@ -92,6 +92,8 @@ interface PromptInputProps
   /** Drop overlay copy. */
   dropLabel?: React.ReactNode
   dropHint?: React.ReactNode
+  /** Omit default ChatCN surface classes when a custom kit variant supplies its own full shell styling. */
+  suppressDefaultSurface?: boolean
 }
 
 const surface: Record<PromptInputVariant, string> = {
@@ -135,6 +137,7 @@ function PromptInput({
   clearOnSubmit = true,
   dropLabel,
   dropHint,
+  suppressDefaultSurface = false,
   className,
   children,
   onKeyDown,
@@ -234,7 +237,7 @@ function PromptInput({
         className={cn(
           "group/prompt-input @container/prompt-input relative flex w-full min-w-0 cursor-text flex-col",
           "forced-colors:border forced-colors:border-[CanvasText]",
-          surface[variant],
+          !suppressDefaultSurface && surface[variant],
           !disabled && focusRing,
           disabled && "bg-chatcn-bg-subtle shadow-chatcn-border cursor-not-allowed",
           className,

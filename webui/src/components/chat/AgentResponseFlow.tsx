@@ -798,9 +798,28 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
       </button>
 
       {open && entry.text.trim().length > 0 ? (
-        <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3 text-[12.5px] leading-relaxed text-[var(--muted)] whitespace-pre-wrap">
-          {entry.text}
-        </div>
+        variant === 'accent_rail_scroll' ? (
+          <div
+            data-reasoning-variant="accent_rail_scroll"
+            className="zenko-chat-scroll mt-1.5 ml-1 max-h-40 overflow-y-auto border-l-2 border-[var(--accent)]/70 pl-3 text-[12.5px] leading-relaxed text-[var(--muted)] whitespace-pre-wrap"
+          >
+            {entry.text}
+          </div>
+        ) : variant === 'terminal_monologue' ? (
+          <div
+            data-reasoning-variant="terminal_monologue"
+            className="mt-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]/85 px-3 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--muted)] whitespace-pre-wrap"
+          >
+            <div className="mb-1 text-[10px] uppercase tracking-wider text-[var(--accent)]">
+              $ thought
+            </div>
+            {entry.text}
+          </div>
+        ) : (
+          <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3 text-[12.5px] leading-relaxed text-[var(--muted)] whitespace-pre-wrap">
+            {entry.text}
+          </div>
+        )
       ) : null}
     </div>
   )
@@ -1944,6 +1963,10 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       enableMermaid: chatSlot.chatcn_enable_mermaid !== false,
       enableJsonViewer: chatSlot.chatcn_enable_json_viewer !== false,
       enableAnsi: chatSlot.chatcn_enable_ansi !== false,
+      mathVariant: chatSlot.chatcn_math_variant || 'clean_block',
+      mermaidVariant: chatSlot.chatcn_mermaid_variant || 'card_toolbar',
+      jsonVariant: chatSlot.chatcn_json_viewer_variant || 'tree_card',
+      ansiVariant: chatSlot.chatcn_ansi_output_variant || 'terminal_card',
       mathChrome,
       mermaidChrome,
       jsonChrome,
@@ -1954,6 +1977,10 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       chatSlot.chatcn_enable_mermaid,
       chatSlot.chatcn_enable_json_viewer,
       chatSlot.chatcn_enable_ansi,
+      chatSlot.chatcn_math_variant,
+      chatSlot.chatcn_mermaid_variant,
+      chatSlot.chatcn_json_viewer_variant,
+      chatSlot.chatcn_ansi_output_variant,
       mathChrome,
       mermaidChrome,
       jsonChrome,
@@ -2218,6 +2245,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         streaming={streaming}
         cadence={streaming && cadence}
         caret={caret}
+        caretStyle={chatSlot.chatcn_streaming_caret_style || 'pulse_dot'}
         density={markdownDensity}
         markdownStyle={chatSlot.markdown_style || 'default'}
         headingStyle={chatSlot.heading_style}

@@ -27,7 +27,7 @@ import type {
   ZModeDescriptor,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { CHAT_WIDTH_CLASS } from '@/components/chat/ChatStream'
+import { CHAT_WIDTH_CLASS, resolveChatColumnMaxWidthStyle } from '@/components/chat/ChatStream'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { ZModeControl } from '@/components/chat/ZModeControl'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
@@ -54,6 +54,10 @@ import { BoardUiChip } from '@/components/boardui/BoardUiKit'
 import { ComposerRimLoader } from '@/components/chat/ComposerRimLoader'
 import { LibrariesMetalFx } from '@/components/libraries/LibrariesDevKit'
 import { resolveComponentChrome } from '@/lib/chrome'
+import {
+  PROMPT_ATTACH_VARIANT_CLASS,
+  PROMPT_PERMISSION_VARIANT_CLASS,
+} from '@/lib/variant-styles'
 import { QueuedMessages } from '@/components/ui/chatcn/queued-messages'
 import {
   UiStacksConnectorsStrip,
@@ -70,6 +74,23 @@ const COMPOSER_WIDTH_CLASS: Record<string, string> = {
   compact: 'max-w-[680px]',
   balanced: 'max-w-[780px]',
   wide: 'max-w-[920px]',
+  xl: 'max-w-[1080px]',
+  ultra: 'max-w-[1280px]',
+}
+
+const CUSTOM_COMPOSER_SHELL_CLASS: Readonly<Record<string, string>> = {
+  beui_prompt_input:
+    'rounded-[24px] border-2 border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--card)_84%,var(--bg))] px-1 backdrop-blur-md shadow-[0_10px_30px_-14px_color-mix(in_srgb,var(--fg)_18%,transparent)] transition-all',
+  uistacks_docked:
+    'rounded-t-[14px] rounded-b-none border-x-0 border-b-0 border-t-2 border-t-[color-mix(in_srgb,var(--accent)_48%,var(--border))] bg-[var(--surface)]/96 shadow-none backdrop-blur-md',
+  tweenly_ai_input:
+    'rounded-[28px] border border-[color-mix(in_srgb,var(--accent)_36%,var(--border))] bg-[linear-gradient(180deg,color-mix(in_srgb,var(--card)_96%,var(--surface)),var(--surface))] shadow-[0_14px_34px_-18px_rgba(0,0,0,0.52),inset_0_1px_0_color-mix(in_srgb,var(--fg)_9%,transparent)] transition-all',
+  easyui_prompt_input:
+    'rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg)] shadow-none transition-all',
+  motion_brew_prompt:
+    'rounded-[22px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_92%,var(--card))] p-1 shadow-[0_14px_32px_-16px_rgba(0,0,0,0.52),inset_0_0_0_1px_color-mix(in_srgb,var(--fg)_4%,transparent)] transition-all',
+  beui_pro_input:
+    'rounded-[12px] border border-[var(--border-strong)] border-l-2 border-l-[var(--accent)] bg-[var(--card)] shadow-[0_6px_22px_-12px_rgba(0,0,0,0.45)] transition-all',
 }
 
 type ComposerBackdropStyle =
@@ -370,6 +391,8 @@ export const PromptComposer = memo(function PromptComposer({
     composerWidthKey === 'match_stream'
       ? CHAT_WIDTH_CLASS[contentWidth] || 'max-w-[780px]'
       : COMPOSER_WIDTH_CLASS[composerWidthKey] || 'max-w-[780px]'
+  const composerCustomMaxWidthStyle =
+    composerWidthKey === 'match_stream' ? resolveChatColumnMaxWidthStyle(chatSlot) : undefined
   const sendShape = (chatSlot?.chatcn_send_button_shape || 'round') as 'round' | 'square'
   const contextMeterVariant = chatSlot?.chatcn_context_meter_variant || 'ring'
   const promptInputChrome = resolveComponentChrome(chatSlot, 'prompt_input')
@@ -407,6 +430,10 @@ export const PromptComposer = memo(function PromptComposer({
   const menuAnim = chatSlot?.composer_menu_animation || 'transitions_dropdown'
   const menuDensity = (chatSlot?.composer_menu_density || 'compact') as 'compact' | 'comfortable'
   const showAttach = chatSlot?.chatcn_show_attach_button !== false
+  const attachVariant = chatSlot?.prompt_attach_variant || 'ghost_icon'
+  const attachVariantCls = PROMPT_ATTACH_VARIANT_CLASS[attachVariant] || ''
+  const permissionVariant = chatSlot?.prompt_permission_variant || 'chatcn_dropdown'
+  const permissionVariantCls = PROMPT_PERMISSION_VARIANT_CLASS[permissionVariant] || ''
   const showModelPicker = chatSlot?.chatcn_show_model_picker !== false
   const showPermission = chatSlot?.chatcn_show_permission_mode !== false
   const showZMode = chatSlot?.chatcn_show_zmode !== false
@@ -461,10 +488,10 @@ export const PromptComposer = memo(function PromptComposer({
       data-slot="composer-dock-shell"
       data-backdrop-style={rawBackdropStyle}
       className={cn(
-        'pointer-events-none w-full bg-transparent relative',
+        'pointer-events-none w-full bg-transparent relative isolate',
         compactWrapper
           ? previewBackdrop
-            ? 'px-2 pb-4 pt-5'
+            ? 'px-3 pb-7 pt-9'
             : 'px-0 py-0'
           : 'px-5 pb-4 pt-2 sm:px-14 md:px-16',
       )}
@@ -475,9 +502,12 @@ export const PromptComposer = memo(function PromptComposer({
           data-slot="composer-floating-backdrop"
           data-backdrop-style={rawBackdropStyle}
           data-blur-px={backdropBlurPx}
-          className="pointer-events-none absolute inset-x-0 -top-8 bottom-0 -z-10"
+          className={cn(
+            'pointer-events-none absolute inset-x-0 bottom-0 z-0',
+            previewBackdrop ? 'top-0' : '-top-8',
+          )}
         >
-          {/* Feathered top & bottom backdrop blur veil — zero harsh horizontal edge */}
+          {/* Feathered top & bottom backdrop blur veil — blurs scrolled content above & below composer */}
           {backdropBlurPx > 0 ? (
             <div
               className="absolute inset-0"
@@ -485,9 +515,9 @@ export const PromptComposer = memo(function PromptComposer({
                 backdropFilter: `blur(${backdropBlurPx}px)`,
                 WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
                 maskImage:
-                  'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 20%, #000 44%, #000 100%)',
+                  'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.55) 18%, #000 40%, #000 88%, rgba(0,0,0,0.85) 100%)',
                 WebkitMaskImage:
-                  'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 20%, #000 44%, #000 100%)',
+                  'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.55) 18%, #000 40%, #000 88%, rgba(0,0,0,0.85) 100%)',
               }}
             />
           ) : null}
@@ -495,18 +525,18 @@ export const PromptComposer = memo(function PromptComposer({
           <div
             className="absolute inset-0"
             style={{
-              background: `linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--bg) ${backdropSpec.topFadePct}%, transparent) 30%, color-mix(in srgb, var(--bg) ${backdropSpec.midFadePct}%, transparent) 66%, color-mix(in srgb, var(--bg) ${backdropSpec.botFadePct}%, transparent) 100%)`,
+              background: `linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--bg) ${backdropSpec.topFadePct}%, transparent) 26%, color-mix(in srgb, var(--bg) ${backdropSpec.midFadePct}%, transparent) 62%, color-mix(in srgb, var(--bg) ${backdropSpec.botFadePct}%, transparent) 100%)`,
             }}
           />
           {/* Subtle top & bottom ambient edge shadow bands */}
           {showBackdropShadow ? (
             <>
               <div
-                className="zenko-composer-edge-top pointer-events-none absolute inset-x-0 top-3 h-7"
+                className="zenko-composer-edge-top pointer-events-none absolute inset-x-0 top-2 h-8"
                 data-shadow-variant={backdropSpec.shadowVariant}
               />
               <div
-                className="zenko-composer-edge-bottom pointer-events-none absolute inset-x-0 bottom-0 h-5"
+                className="zenko-composer-edge-bottom pointer-events-none absolute inset-x-0 bottom-0 h-6"
                 data-shadow-variant={backdropSpec.shadowVariant}
               />
             </>
@@ -514,6 +544,7 @@ export const PromptComposer = memo(function PromptComposer({
         </div>
       ) : null}
       <div
+        style={composerCustomMaxWidthStyle}
         className={cn(
           'pointer-events-auto relative z-10 mx-auto flex w-full min-w-0 flex-col gap-2',
           composerWidthClass,
@@ -603,6 +634,8 @@ export const PromptComposer = memo(function PromptComposer({
               ? contextSegments
               : [{ key: 'context', label: 'Active context', tokens: activeContextTokens }]
 
+          const customShellClass = CUSTOM_COMPOSER_SHELL_CLASS[rawComposerVariant]
+          const loaderActive = isRunning || previewActiveLoader
           const promptInputEl = (
         <PromptInput
           value={value}
@@ -613,26 +646,17 @@ export const PromptComposer = memo(function PromptComposer({
           onStop={onStop}
           status={promptStatus}
           variant={composerVariant}
+          suppressDefaultSurface={Boolean(customShellClass)}
           clearOnSubmit={false}
           className={cn(
-            isBeuiPromptShell &&
-              'rounded-[22px] border border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--card)_86%,var(--bg))] shadow-[0_8px_30px_-14px_color-mix(in_srgb,var(--fg)_16%,transparent)] backdrop-blur-md transition-shadow focus-within:border-[color-mix(in_srgb,var(--accent)_52%,var(--border-strong))]',
-            isUiStacksDockedShell &&
-              'rounded-t-[var(--radius)] rounded-b-none border-x-0 border-b-0 border-t border-[var(--border)] bg-[var(--surface)]/92 shadow-none backdrop-blur-md',
-            isTweenlyAiInput &&
-              'rounded-[26px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_90%,var(--card))] shadow-[0_14px_34px_-18px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.06)] transition-all focus-within:border-[var(--accent)]/60 focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--accent)_14%,transparent)]',
-            isEasyUiPromptInput &&
-              'rounded-[14px] border border-[var(--border-strong)] bg-[var(--card)] shadow-xs transition-all focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20',
-            isMotionBrewPrompt &&
-              'rounded-[24px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_92%,var(--bg))] shadow-[0_12px_32px_-16px_rgba(0,0,0,0.5)] transition-all focus-within:border-[var(--accent)]/60 focus-within:shadow-[0_16px_38px_-16px_color-mix(in_srgb,var(--accent)_28%,transparent)]',
-            isBeuiProInput &&
-              'rounded-[16px] border border-[var(--border-strong)] bg-[var(--surface)] shadow-[0_4px_20px_-10px_rgba(0,0,0,0.45)] transition-all focus-within:border-[var(--accent)]/70',
+            customShellClass,
             composerInputAnimation === 'skiper106_focus' && 'zenko-composer-skiper-focus',
             composerInputAnimation === 'none' && 'focus-within:shadow-none',
             showBackdropShadow && 'zenko-composer-float-shadow',
-            composerLoaderStyle === 'boardui_composer_loader' && 'bg-transparent shadow-none',
+            loaderActive && composerLoaderStyle === 'boardui_composer_loader' && 'bg-transparent shadow-none',
             promptInputChrome,
           )}
+          data-composer-variant={rawComposerVariant}
           data-composer-shadow={showBackdropShadow ? backdropSpec.shadowVariant : undefined}
           data-composer-focus={composerInputAnimation}
         >
@@ -655,9 +679,13 @@ export const PromptComposer = memo(function PromptComposer({
                       <PopoverTrigger asChild>
                         <PromptInputButton
                           aria-label="Insert context reference"
-                          className={attachChrome}
+                          data-attach-variant={attachVariant}
+                          className={cn(attachVariantCls, attachChrome)}
                         >
                           <Paperclip className="size-4" />
+                          {attachVariant === 'labeled_pill' || attachVariant === 'dashed_chip' ? (
+                            <span className="text-[11.5px] font-medium">Context</span>
+                          ) : null}
                         </PromptInputButton>
                       </PopoverTrigger>
                     </Tooltip>
@@ -741,7 +769,7 @@ export const PromptComposer = memo(function PromptComposer({
                     value={permissionMode}
                     onValueChange={(next) => onChangePermission(next as ZenkoPermissionMode)}
                     side="top"
-                    className={permissionChrome}
+                    className={cn(permissionVariantCls, permissionChrome)}
                     menuPanelClassName={menuPanelChrome}
                     menuAnimation={menuAnim}
                     menuDensity={menuDensity}
@@ -974,7 +1002,6 @@ export const PromptComposer = memo(function PromptComposer({
         </PromptInput>
           )
 
-          const loaderActive = isRunning || previewActiveLoader
           return (
             <ComposerRimLoader
               chatSlot={chatSlot}

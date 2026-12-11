@@ -9,6 +9,14 @@ import { createContext, useEffect, useState, type ReactNode } from 'react'
 import { FolderSearch, Pencil, Terminal } from 'lucide-react'
 import type { UiCustomization } from '@/lib/types'
 import { resolveComponentChrome } from '@/lib/chrome'
+import {
+  ANSI_OUTPUT_VARIANT_CLASS,
+  HANDOFF_VARIANT_CLASS,
+  JSON_VIEWER_VARIANT_CLASS,
+  MATH_VARIANT_CLASS,
+  MERMAID_VARIANT_CLASS,
+  SUBAGENT_VARIANT_CLASS,
+} from '@/lib/variant-styles'
 import { splitIntoStreamingSegments } from '@/lib/elements'
 import { cn } from '@/lib/utils'
 import {
@@ -799,33 +807,53 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_math: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <div
-          className={cn(
-            'flex flex-col gap-3',
-            resolveComponentChrome(chatSlot, 'chatcn_math', { padIfStyled: 'p-3' }),
-          )}
-        >
-          <MathFormula
-            tex={String.raw`\text{Attention}(Q, K, V) = \text{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}\right)V`}
-            display
+    chatcn_math: () => {
+      const mVar = chatSlot.chatcn_math_variant || 'clean_block'
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <div
+            data-math-variant={mVar}
+            className={cn(
+              'flex flex-col gap-3',
+              MATH_VARIANT_CLASS[mVar],
+              resolveComponentChrome(chatSlot, 'chatcn_math', { padIfStyled: 'p-3' }),
+            )}
+          >
+            {mVar === 'card_framed' ? (
+              <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
+                <span>LaTeX Display Formula</span>
+                <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[var(--accent)]">
+                  KaTeX
+                </span>
+              </div>
+            ) : null}
+            <MathFormula
+              tex={String.raw`\text{Attention}(Q, K, V) = \text{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}\right)V`}
+              display
+            />
+            <p className="chatcn-text-13 text-chatcn-fg-muted">
+              Inline complexity <MathFormula tex={String.raw`\mathcal{O}(n \log n)`} /> scales cleanly.
+            </p>
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_mermaid: () => {
+      const mmVar = chatSlot.chatcn_mermaid_variant || 'card_toolbar'
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <Mermaid
+            chart={SAMPLE_MERMAID}
+            title="Zenko Turn Pipeline"
+            data-mermaid-variant={mmVar}
+            className={cn(
+              MERMAID_VARIANT_CLASS[mmVar],
+              resolveComponentChrome(chatSlot, 'chatcn_mermaid'),
+            )}
           />
-          <p className="chatcn-text-13 text-chatcn-fg-muted">
-            Inline complexity <MathFormula tex={String.raw`\mathcal{O}(n \log n)`} /> scales cleanly.
-          </p>
-        </div>
-      </ChatCnPreviewStage>
-    ),
-    chatcn_mermaid: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <Mermaid
-          chart={SAMPLE_MERMAID}
-          title="Zenko Turn Pipeline"
-          className={resolveComponentChrome(chatSlot, 'chatcn_mermaid')}
-        />
-      </ChatCnPreviewStage>
-    ),
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_file_card: () => {
       const rawFileVar = chatSlot.chatcn_file_card_variant || 'default'
       const fcChrome = resolveComponentChrome(chatSlot, 'chatcn_file_card')
@@ -878,27 +906,41 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_json_viewer: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <JsonViewer
-          data={SAMPLE_JSON}
-          label="telemetry.json"
-          defaultExpandDepth={2}
-          className={resolveComponentChrome(chatSlot, 'chatcn_json_viewer')}
-        />
-      </ChatCnPreviewStage>
-    ),
-    chatcn_ansi_output: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <AnsiOutput
-          text={SAMPLE_ANSI}
-          command="cargo test --workspace"
-          exitCode={0}
-          durationMs={660}
-          className={resolveComponentChrome(chatSlot, 'chatcn_ansi_output')}
-        />
-      </ChatCnPreviewStage>
-    ),
+    chatcn_json_viewer: () => {
+      const jVar = chatSlot.chatcn_json_viewer_variant || 'tree_card'
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <JsonViewer
+            data={SAMPLE_JSON}
+            label="telemetry.json"
+            defaultExpandDepth={2}
+            data-json-variant={jVar}
+            className={cn(
+              JSON_VIEWER_VARIANT_CLASS[jVar],
+              resolveComponentChrome(chatSlot, 'chatcn_json_viewer'),
+            )}
+          />
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_ansi_output: () => {
+      const aVar = chatSlot.chatcn_ansi_output_variant || 'terminal_card'
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <AnsiOutput
+            text={SAMPLE_ANSI}
+            command="cargo test --workspace"
+            exitCode={0}
+            durationMs={660}
+            data-ansi-variant={aVar}
+            className={cn(
+              ANSI_OUTPUT_VARIANT_CLASS[aVar],
+              resolveComponentChrome(chatSlot, 'chatcn_ansi_output'),
+            )}
+          />
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_snippet: () => {
       const snVar = chatSlot.chatcn_snippet_variant || 'chatcn'
       const snChrome = resolveComponentChrome(chatSlot, 'chatcn_snippet')
@@ -2122,36 +2164,48 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_subagent: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <Subagent
-          name="Codebase Researcher"
-          status="done"
-          task="Audit ChatStream and studio_schema bindings"
-          summary="Verified all 58 ChatCN components and zero duplicate thinking loops."
-          toolCount={6}
-          durationMs={3400}
-          defaultOpen
-          className={resolveComponentChrome(chatSlot, 'chatcn_subagent')}
-          steps={[
-            { id: '1', label: 'Scan webui/src/components/ui/chatcn', status: 'done' },
-            { id: '2', label: 'Verify Radix TooltipProvider root', status: 'done' },
-          ]}
-        />
-      </ChatCnPreviewStage>
-    ),
-    chatcn_handoff: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <Handoff
-          from="Orchestrator"
-          to="Security Auditor"
-          reason="Verify tool approval policies before executing shell deployment"
-          context="Target: crates/zenko-tools/src/shell.rs"
-          status="done"
-          className={resolveComponentChrome(chatSlot, 'chatcn_handoff')}
-        />
-      </ChatCnPreviewStage>
-    ),
+    chatcn_subagent: () => {
+      const saVar = chatSlot.chatcn_subagent_variant || 'card'
+      const saChrome = resolveComponentChrome(chatSlot, 'chatcn_subagent')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <div data-subagent-variant={saVar}>
+            <Subagent
+              name="Codebase Researcher"
+              status="done"
+              task="Audit ChatStream and studio_schema bindings"
+              summary="Verified all ChatCN components and zero duplicate thinking loops."
+              toolCount={6}
+              durationMs={3400}
+              defaultOpen={saVar === 'card' || saVar === 'timeline_rail'}
+              className={cn(SUBAGENT_VARIANT_CLASS[saVar], saChrome)}
+              steps={[
+                { id: '1', label: 'Scan webui/src/components/ui/chatcn', status: 'done' },
+                { id: '2', label: 'Verify Radix TooltipProvider root', status: 'done' },
+              ]}
+            />
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_handoff: () => {
+      const hoVar = chatSlot.chatcn_handoff_variant || 'card_banner'
+      const hoChrome = resolveComponentChrome(chatSlot, 'chatcn_handoff')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <div data-handoff-variant={hoVar}>
+            <Handoff
+              from="Orchestrator"
+              to="Security Auditor"
+              reason="Verify tool approval policies before executing shell deployment"
+              context="Target: crates/zenko-tools/src/shell.rs"
+              status="done"
+              className={cn(HANDOFF_VARIANT_CLASS[hoVar], hoChrome)}
+            />
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_agent_card: () => {
       const agChrome = resolveComponentChrome(chatSlot, 'chatcn_agent_card')
       const rawAgentVar = chatSlot.chatcn_agent_card_variant || 'card'

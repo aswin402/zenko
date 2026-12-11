@@ -1468,6 +1468,28 @@ pub struct ChatPageSlotConfig {
     pub composer_backdrop_blur_px: u8,
     #[serde(default = "default_true_ui")]
     pub composer_backdrop_shadow: bool,
+    #[serde(default = "default_chat_page_max_width_px")]
+    pub chat_page_max_width_px: u16,
+    #[serde(default = "default_chatcn_streaming_caret_style")]
+    pub chatcn_streaming_caret_style: String,
+    #[serde(default = "default_chatcn_read_aloud_variant")]
+    pub chatcn_read_aloud_variant: String,
+    #[serde(default = "default_prompt_attach_variant")]
+    pub prompt_attach_variant: String,
+    #[serde(default = "default_prompt_permission_variant")]
+    pub prompt_permission_variant: String,
+    #[serde(default = "default_chatcn_math_variant")]
+    pub chatcn_math_variant: String,
+    #[serde(default = "default_chatcn_mermaid_variant")]
+    pub chatcn_mermaid_variant: String,
+    #[serde(default = "default_chatcn_json_viewer_variant")]
+    pub chatcn_json_viewer_variant: String,
+    #[serde(default = "default_chatcn_ansi_output_variant")]
+    pub chatcn_ansi_output_variant: String,
+    #[serde(default = "default_chatcn_subagent_variant")]
+    pub chatcn_subagent_variant: String,
+    #[serde(default = "default_chatcn_handoff_variant")]
+    pub chatcn_handoff_variant: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1722,6 +1744,17 @@ impl Default for ChatPageSlotConfig {
             composer_backdrop_style: default_composer_backdrop_style(),
             composer_backdrop_blur_px: default_composer_backdrop_blur_px(),
             composer_backdrop_shadow: true,
+            chat_page_max_width_px: default_chat_page_max_width_px(),
+            chatcn_streaming_caret_style: default_chatcn_streaming_caret_style(),
+            chatcn_read_aloud_variant: default_chatcn_read_aloud_variant(),
+            prompt_attach_variant: default_prompt_attach_variant(),
+            prompt_permission_variant: default_prompt_permission_variant(),
+            chatcn_math_variant: default_chatcn_math_variant(),
+            chatcn_mermaid_variant: default_chatcn_mermaid_variant(),
+            chatcn_json_viewer_variant: default_chatcn_json_viewer_variant(),
+            chatcn_ansi_output_variant: default_chatcn_ansi_output_variant(),
+            chatcn_subagent_variant: default_chatcn_subagent_variant(),
+            chatcn_handoff_variant: default_chatcn_handoff_variant(),
         }
     }
 }
@@ -1739,6 +1772,17 @@ fn default_composer_input_animation() -> String { "skiper106_focus".into() }
 fn default_chatcn_sources_variant() -> String { "chatcn_source_document".into() }
 fn default_composer_backdrop_style() -> String { "soft_blur_shadow".into() }
 fn default_composer_backdrop_blur_px() -> u8 { 12 }
+fn default_chat_page_max_width_px() -> u16 { 960 }
+fn default_chatcn_streaming_caret_style() -> String { "pulse_dot".into() }
+fn default_chatcn_read_aloud_variant() -> String { "icon_button".into() }
+fn default_prompt_attach_variant() -> String { "ghost_icon".into() }
+fn default_prompt_permission_variant() -> String { "chatcn_dropdown".into() }
+fn default_chatcn_math_variant() -> String { "clean_block".into() }
+fn default_chatcn_mermaid_variant() -> String { "card_toolbar".into() }
+fn default_chatcn_json_viewer_variant() -> String { "tree_card".into() }
+fn default_chatcn_ansi_output_variant() -> String { "terminal_card".into() }
+fn default_chatcn_subagent_variant() -> String { "card".into() }
+fn default_chatcn_handoff_variant() -> String { "card_banner".into() }
 fn default_chatcn_message_layout() -> String { "auto".into() }
 fn default_chatcn_reasoning_variant() -> String { "minimal".into() }
 fn default_chatcn_tool_variant() -> String { "inline".into() }

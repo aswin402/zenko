@@ -355,6 +355,50 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
     )
   }
 
+  if (style === 'chatcn_motif') {
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style={style}
+        aria-hidden="true"
+        className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
+      >
+        <span
+          className="block size-2.5 rounded-[2.5px] animate-pulse"
+          style={{
+            backgroundColor: dotColors.active,
+            boxShadow: `0 0 8px color-mix(in srgb, ${dotColors.active} 45%, transparent)`,
+            animationDuration: `${cycleMs}ms`,
+          }}
+        />
+      </span>
+    )
+  }
+
+  if (style === 'orbital_ring') {
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style={style}
+        aria-hidden="true"
+        className={cn('relative inline-flex size-4 shrink-0 items-center justify-center', loaderChrome, className)}
+      >
+        <span
+          className="zenko-loader-orbital absolute inset-0 rounded-full border-[1.75px] border-transparent"
+          style={{
+            borderTopColor: dotColors.active,
+            borderRightColor: dotColors.base,
+            animationDuration: `${Math.max(550, Math.round(cycleMs * 0.85))}ms`,
+          }}
+        />
+        <span
+          className="size-1 rounded-full"
+          style={{ backgroundColor: dotColors.active }}
+        />
+      </span>
+    )
+  }
+
   if (style === 'halaska_orb') {
     return (
       <span
@@ -594,6 +638,59 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         <span>{label}…</span>
       </div>
     ),
+    typewriter_reveal: () => (
+      <div
+        data-slot="thinking-indicator"
+        data-variant="typewriter_reveal"
+        className={cn('inline-flex items-center gap-2 text-[13.5px] font-medium text-[var(--fg)]', thinkingChrome, className)}
+      >
+        {loaderNode}
+        <span className="zenko-think-typewriter inline-flex items-center overflow-hidden whitespace-nowrap font-mono text-[13px]">
+          {label}…
+        </span>
+      </div>
+    ),
+    wave_bounce: () => (
+      <div
+        data-slot="thinking-indicator"
+        data-variant="wave_bounce"
+        className={cn('inline-flex items-center gap-2 text-[13.5px] font-medium text-[var(--fg)]/90', thinkingChrome, className)}
+      >
+        {loaderNode}
+        <span className="inline-flex items-baseline" aria-label={`${label}…`}>
+          {`${label}…`.split('').map((ch, idx) => (
+            <span
+              key={idx}
+              aria-hidden="true"
+              className="zenko-think-wave inline-block"
+              style={{ animationDelay: `${idx * 55}ms` }}
+            >
+              {ch === ' ' ? '\u00A0' : ch}
+            </span>
+          ))}
+        </span>
+      </div>
+    ),
+    blur_focus: () => (
+      <div
+        data-slot="thinking-indicator"
+        data-variant="blur_focus"
+        className={cn('inline-flex items-center gap-2 text-[13.5px] font-medium text-[var(--fg)]', thinkingChrome, className)}
+      >
+        {loaderNode}
+        <span className="zenko-think-blur-focus">{label}…</span>
+      </div>
+    ),
+    gradient_accent: () => (
+      <div
+        data-slot="thinking-indicator"
+        data-variant="gradient_accent"
+        className={cn('inline-flex items-center gap-2 text-[13.5px] font-semibold', thinkingChrome, className)}
+      >
+        {loaderNode}
+        <span className="zenko-think-gradient-flow">{label}…</span>
+      </div>
+    ),
   }
 
   const customRenderer = RENDERERS[rawVariant]
@@ -654,6 +751,127 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
       : undefined
 
   if (!isRunning && variant !== 'badge') return null
+
+  if (variant === 'phase_stepper') {
+    const stages: readonly { id: AgentLivePhase; short: string }[] = [
+      { id: 'thinking', short: 'Think' },
+      { id: 'searching', short: 'Search' },
+      { id: 'working', short: 'Tools' },
+      { id: 'writing', short: 'Write' },
+    ]
+    const activeIdx = Math.max(0, stages.findIndex((s) => s.id === phase))
+    return (
+      <div
+        role="status"
+        data-slot="chatcn-calm-status"
+        data-variant="phase_stepper"
+        className={cn(
+          'inline-flex flex-wrap items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 px-3 py-1 text-[11.5px] select-none',
+          runStatusChrome,
+          className,
+        )}
+      >
+        {showLoader ? <ThinkingLoaderGlyph chatSlot={chatSlot} forceShow /> : null}
+        <span className="inline-flex items-center gap-1.5">
+          {stages.map((st, idx) => {
+            const reached = idx <= activeIdx
+            const current = idx === activeIdx
+            return (
+              <span key={st.id} className="inline-flex items-center gap-1.5">
+                {idx > 0 ? (
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'h-px w-3 transition-colors',
+                      reached ? 'bg-[var(--accent)]/60' : 'bg-[var(--border)]',
+                    )}
+                  />
+                ) : null}
+                <span
+                  className={cn(
+                    'inline-flex items-center gap-1 transition-colors',
+                    current
+                      ? 'font-medium text-[var(--fg)]'
+                      : reached
+                        ? 'text-[var(--muted)]'
+                        : 'text-[var(--muted)]/50',
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'size-1.5 rounded-full',
+                      current
+                        ? 'bg-[var(--accent)] animate-pulse'
+                        : reached
+                          ? 'bg-[var(--accent)]/60'
+                          : 'bg-[var(--border-strong)]',
+                    )}
+                  />
+                  <span>{st.short}</span>
+                </span>
+              </span>
+            )
+          })}
+        </span>
+        {secondsLabel ? (
+          <span className="border-l border-[var(--border)] pl-2 font-mono text-[11px] tabular-nums text-[var(--muted)]">
+            {secondsLabel}
+          </span>
+        ) : null}
+      </div>
+    )
+  }
+
+  if (variant === 'terminal_status') {
+    return (
+      <div
+        role="status"
+        data-slot="chatcn-calm-status"
+        data-variant="terminal_status"
+        className={cn(
+          'inline-flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 font-mono text-[11.5px] text-[var(--fg)] select-none',
+          runStatusChrome,
+          className,
+        )}
+      >
+        <span className="font-semibold text-[var(--accent)]">[RUN]</span>
+        {showLoader ? <ThinkingLoaderGlyph chatSlot={chatSlot} forceShow /> : null}
+        <span>{meta.label.toLowerCase()}…</span>
+        {secondsLabel ? (
+          <span className="tabular-nums text-[var(--muted)]">({secondsLabel})</span>
+        ) : null}
+      </div>
+    )
+  }
+
+  if (variant === 'floating_ribbon') {
+    return (
+      <div
+        role="status"
+        data-slot="chatcn-calm-status"
+        data-variant="floating_ribbon"
+        className={cn(
+          'inline-flex items-center gap-2 rounded-full border border-[color-mix(in_srgb,var(--accent)_30%,var(--border))] bg-[color-mix(in_srgb,var(--card)_84%,transparent)] px-3 py-1 text-[12.5px] backdrop-blur-md select-none',
+          runStatusChrome,
+          className,
+        )}
+      >
+        {showLoader ? (
+          <ThinkingLoaderGlyph chatSlot={chatSlot} forceShow />
+        ) : (
+          <span aria-hidden="true" className="size-2 rounded-full bg-[var(--accent)] animate-pulse" />
+        )}
+        {showIcon ? <Icon aria-hidden="true" className="size-3.5 text-[var(--accent)]" /> : null}
+        <ShimmerText active={isRunning}>{meta.label}</ShimmerText>
+        {secondsLabel ? (
+          <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]">
+            {secondsLabel}
+          </span>
+        ) : null}
+      </div>
+    )
+  }
 
   if (variant === 'aui_run_activity') {
     return (

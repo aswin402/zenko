@@ -2868,6 +2868,163 @@ html, body, #root {
   text-decoration-color: var(--accent) !important;
 }
 
+/* Pure Thinking Text Animations + Orbital Loader + Audio Waveform + Streaming Caret Variants */
+@keyframes zenko-think-typewriter-kf {
+  0%, 10% { max-width: 0ch; opacity: 0.55; }
+  62%, 86% { max-width: 24ch; opacity: 1; }
+  100% { max-width: 24ch; opacity: 0.72; }
+}
+.zenko-think-typewriter {
+  border-right: 1.5px solid var(--accent);
+  padding-right: 3px;
+  animation: zenko-think-typewriter-kf 2.4s steps(14, end) infinite;
+}
+
+@keyframes zenko-think-wave-kf {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.72; }
+  30% { transform: translateY(-2.5px); opacity: 1; color: var(--accent); }
+}
+.zenko-think-wave {
+  animation: zenko-think-wave-kf 1.35s ease-in-out infinite;
+}
+
+@keyframes zenko-think-blur-focus-kf {
+  0%, 100% { filter: blur(1.4px); opacity: 0.52; }
+  50% { filter: blur(0px); opacity: 1; }
+}
+.zenko-think-blur-focus {
+  animation: zenko-think-blur-focus-kf 1.9s ease-in-out infinite;
+}
+
+@keyframes zenko-think-gradient-flow-kf {
+  0% { background-position: 200% 50%; }
+  100% { background-position: -200% 50%; }
+}
+.zenko-think-gradient-flow {
+  background-image: linear-gradient(
+    90deg,
+    var(--muted) 0%,
+    var(--accent) 32%,
+    var(--fg) 50%,
+    var(--accent) 68%,
+    var(--muted) 100%
+  );
+  background-size: 240% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: zenko-think-gradient-flow-kf 2.2s linear infinite;
+}
+
+@keyframes zenko-loader-orbital-kf {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.zenko-loader-orbital {
+  animation: zenko-loader-orbital-kf 0.9s linear infinite;
+}
+
+@keyframes zenko-waveform-kf {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+.zenko-waveform-bar {
+  transform-origin: bottom;
+  animation: zenko-waveform-kf 0.9s ease-in-out infinite;
+}
+
+/* Streaming Caret Style Variants (used by live Markdown streaming + Studio preview) */
+@keyframes zenko-caret-blink-kf {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.16; }
+}
+@keyframes zenko-caret-orb-kf {
+  0%, 100% { transform: scale(0.88); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+  50% { transform: scale(1.1); box-shadow: 0 0 8px 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+}
+
+[data-slot="markdown"][data-caret][data-caret-style="vertical_beam"] > [data-slot="markdown-content"] > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+[data-slot="markdown"][data-caret][data-caret-style="vertical_beam"] > [data-slot="markdown-content"] > :is(ul, ol):last-child > li:last-child::after,
+.zenko-stream-caret[data-caret-style="vertical_beam"] {
+  inline-size: 2px;
+  block-size: 1.05em;
+  border-radius: 1px;
+  background-color: var(--accent);
+  vertical-align: -0.14em;
+  animation: zenko-caret-blink-kf 1s steps(1, end) infinite;
+}
+
+[data-slot="markdown"][data-caret][data-caret-style="terminal_block"] > [data-slot="markdown-content"] > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+[data-slot="markdown"][data-caret][data-caret-style="terminal_block"] > [data-slot="markdown-content"] > :is(ul, ol):last-child > li:last-child::after,
+.zenko-stream-caret[data-caret-style="terminal_block"] {
+  inline-size: 0.56em;
+  block-size: 1.02em;
+  border-radius: 2px;
+  background-color: var(--accent);
+  vertical-align: -0.14em;
+  animation: zenko-caret-blink-kf 0.95s steps(1, end) infinite;
+}
+
+[data-slot="markdown"][data-caret][data-caret-style="accent_bar"] > [data-slot="markdown-content"] > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+[data-slot="markdown"][data-caret][data-caret-style="accent_bar"] > [data-slot="markdown-content"] > :is(ul, ol):last-child > li:last-child::after,
+.zenko-stream-caret[data-caret-style="accent_bar"] {
+  inline-size: 3.5px;
+  block-size: 1.05em;
+  border-radius: 9999px;
+  background-color: var(--accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 55%, transparent);
+  vertical-align: -0.14em;
+  animation: zenko-caret-blink-kf 1.1s ease-in-out infinite;
+}
+
+[data-slot="markdown"][data-caret][data-caret-style="orb_spark"] > [data-slot="markdown-content"] > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+[data-slot="markdown"][data-caret][data-caret-style="orb_spark"] > [data-slot="markdown-content"] > :is(ul, ol):last-child > li:last-child::after,
+.zenko-stream-caret[data-caret-style="orb_spark"] {
+  inline-size: 0.56em;
+  block-size: 0.56em;
+  border-radius: 9999px;
+  background-color: var(--accent);
+  vertical-align: 0.04em;
+  animation: zenko-caret-orb-kf 1.3s ease-in-out infinite;
+}
+
+[data-slot="markdown"][data-caret][data-caret-style="underscore_blink"] > [data-slot="markdown-content"] > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+[data-slot="markdown"][data-caret][data-caret-style="underscore_blink"] > [data-slot="markdown-content"] > :is(ul, ol):last-child > li:last-child::after,
+.zenko-stream-caret[data-caret-style="underscore_blink"] {
+  inline-size: 0.62em;
+  block-size: 2px;
+  border-radius: 1px;
+  background-color: var(--accent);
+  vertical-align: -0.1em;
+  animation: zenko-caret-blink-kf 0.9s steps(1, end) infinite;
+}
+
+[data-slot="markdown"][data-caret][data-caret-style="gradient_pill"] > [data-slot="markdown-content"] > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+[data-slot="markdown"][data-caret][data-caret-style="gradient_pill"] > [data-slot="markdown-content"] > :is(ul, ol):last-child > li:last-child::after,
+.zenko-stream-caret[data-caret-style="gradient_pill"] {
+  inline-size: 0.95em;
+  block-size: 0.44em;
+  border-radius: 9999px;
+  background-image: linear-gradient(90deg, var(--accent), var(--fg), var(--accent));
+  background-size: 220% 100%;
+  vertical-align: 0.08em;
+  animation: zenko-think-gradient-flow-kf 1.4s linear infinite;
+}
+
+.zenko-stream-caret {
+  display: inline-block;
+  margin-inline-start: 0.25rem;
+}
+.zenko-stream-caret[data-caret-style="pulse_dot"] {
+  inline-size: 0.52em;
+  block-size: 0.52em;
+  border-radius: 9999px;
+  background-color: var(--fg);
+  opacity: 0.72;
+  vertical-align: 0.04em;
+  animation: zenko-caret-blink-kf 1.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-composer-menu-anim],
   .zenko-bar-indeterminate,

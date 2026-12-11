@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   CheckCircle2,
   Compass,
@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { formatTokenCount } from '@/lib/api'
 import { formatTurnTimestamp, resolveComponentChrome } from '@/lib/chrome'
+import { READ_ALOUD_VARIANT_CLASS, SUBAGENT_VARIANT_CLASS } from '@/lib/variant-styles'
 import { formatDayBucket } from '@/lib/elements'
 import type {
   ApprovalRecord,
@@ -130,7 +131,18 @@ export const CHAT_WIDTH_CLASS: Record<ComponentSlots['chat_page']['content_width
   narrow: 'max-w-[680px]',
   balanced: 'max-w-[780px]',
   wide: 'max-w-[960px]',
+  xl: 'max-w-[1160px]',
+  ultra: 'max-w-[1360px]',
   full: 'max-w-none',
+  custom: 'max-w-none',
+}
+
+export function resolveChatColumnMaxWidthStyle(
+  chatSlot?: ComponentSlots['chat_page'],
+): CSSProperties | undefined {
+  if (!chatSlot || chatSlot.content_width !== 'custom') return undefined
+  const px = Math.max(640, Math.min(1680, Math.round(Number(chatSlot.chat_page_max_width_px ?? 960))))
+  return { maxWidth: `${px}px` }
 }
 
 const TURN_SPACING_GAP: Record<string, string> = {
@@ -904,6 +916,7 @@ export function ChatStream({
   const chatSlot = ui.components.chat_page
   const chatBgKey = chatSlot.background || 'clean'
   const columnWidthClass = CHAT_WIDTH_CLASS[chatSlot.content_width] || CHAT_WIDTH_CLASS.balanced
+  const columnMaxWidthStyle = resolveChatColumnMaxWidthStyle(chatSlot)
 
   const chatcnMode = (chatSlot.chatcn_mode || 'interleaved') as
     | 'interleaved'
@@ -1000,6 +1013,11 @@ export function ChatStream({
   const suggestionsChrome = resolveComponentChrome(chatSlot, 'chatcn_suggestions')
   const feedbackChrome = resolveComponentChrome(chatSlot, 'chatcn_message_feedback')
   const readAloudChrome = resolveComponentChrome(chatSlot, 'chatcn_read_aloud')
+  const readAloudVariant = chatSlot.chatcn_read_aloud_variant || 'icon_button'
+  const readAloudVariantCls = READ_ALOUD_VARIANT_CLASS[readAloudVariant] || ''
+  const subagentVariant = chatSlot.chatcn_subagent_variant || 'card'
+  const subagentVariantCls = SUBAGENT_VARIANT_CLASS[subagentVariant] || ''
+  const subagentChrome = resolveComponentChrome(chatSlot, 'chatcn_subagent')
   const agentNotifChrome = resolveComponentChrome(chatSlot, 'chatcn_agent_notification')
   const agentNotifVariant = chatSlot.chatcn_agent_notification_variant || 'chatcn'
   const turnMetaChrome = resolveComponentChrome(chatSlot, 'turn_meta', { padIfStyled: 'px-2 py-0.5' })
@@ -1595,7 +1613,29 @@ export function ChatStream({
             (feedbackControlNode && rawFeedbackMode !== 'uistacks_feedback_form') ? (
               <span className="inline-flex items-center gap-1">
                 {showReadAloud && answerText.trim() ? (
-                  <ReadAloud text={answerText} className={readAloudChrome} />
+                  <span
+                    data-slot="read-aloud-wrap"
+                    data-read-aloud-variant={readAloudVariant}
+                    className={cn('inline-flex items-center gap-1', readAloudVariantCls)}
+                  >
+                    {readAloudVariant === 'waveform_mini' ? (
+                      <span aria-hidden="true" className="inline-flex h-3 items-end gap-[2px]">
+                        <span className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]" />
+                        <span
+                          className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]"
+                          style={{ animationDelay: '180ms' }}
+                        />
+                        <span
+                          className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]"
+                          style={{ animationDelay: '360ms' }}
+                        />
+                      </span>
+                    ) : null}
+                    <ReadAloud text={answerText} className={readAloudChrome} />
+                    {readAloudVariant === 'pill_player' || readAloudVariant === 'minimal_label' ? (
+                      <span className="pr-0.5 text-[11px] text-[var(--muted)]">Listen</span>
+                    ) : null}
+                  </span>
                 ) : null}
                 {classicSkillAction}
                 {classicCheckpointAction}
@@ -1994,7 +2034,11 @@ export function ChatStream({
 
         {/* Active Session Subagents */}
         {showSubagents && subagents.length > 0 ? (
-          <div data-slot="session-subagents-strip" className="flex flex-col gap-2">
+          <div
+            data-slot="session-subagents-strip"
+            data-subagent-variant={subagentVariant}
+            className="flex flex-col gap-2"
+          >
             {subagents.slice(0, 4).map((sa) => (
               <Subagent
                 key={sa.id}
@@ -2008,7 +2052,7 @@ export function ChatStream({
                 }
                 task={sa.goal}
                 summary={sa.summary || undefined}
-                className={resolveComponentChrome(chatSlot, 'chatcn_subagent')}
+                className={cn(subagentVariantCls, subagentChrome)}
               />
             ))}
           </div>
@@ -2208,7 +2252,7 @@ export function ChatStream({
     >
       {showChatSearch ? (
         <div className="mx-auto w-full px-5 pt-3 sm:px-14 md:px-16">
-          <div className={cn('mx-auto w-full', columnWidthClass)}>
+          <div className={cn('mx-auto w-full', columnWidthClass)} style={columnMaxWidthStyle}>
             <UiStacksChatSearch
               query={chatSearchQuery}
               onQueryChange={setChatSearchQuery}
@@ -2225,6 +2269,7 @@ export function ChatStream({
           className={cn('zenko-chat-scroll min-h-0 flex-1', scrollerChrome, scrollbarChrome)}
         >
           <div
+            style={columnMaxWidthStyle}
             className={cn(
               'mx-auto flex w-full flex-col px-5 pb-44 pt-6 sm:px-14 md:px-16',
               turnGapClass,
@@ -2239,6 +2284,7 @@ export function ChatStream({
           useHeroScrollShadow={useHeroScrollShadow}
           viewportClassName={cn('zenko-chat-scroll px-5 pb-44 pt-6 sm:px-14 md:px-16', scrollbarChrome)}
           className={cn(columnWidthClass, turnGapClass)}
+          style={columnMaxWidthStyle}
         >
           {transcriptBody}
         </ConversationContent>

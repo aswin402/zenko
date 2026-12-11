@@ -36,12 +36,22 @@ import { CheckIcon } from "@/lib/chatcn-icons"
 import { safeHref } from "@/components/assistant-ui/utils/href"
 import { cn } from "@/lib/utils"
 import { SiteFavicon } from "@/components/ui/SiteFavicon"
+import {
+  ANSI_OUTPUT_VARIANT_CLASS,
+  JSON_VIEWER_VARIANT_CLASS,
+  MATH_VARIANT_CLASS,
+  MERMAID_VARIANT_CLASS,
+} from "@/lib/variant-styles"
 
 interface MarkdownRichOptions {
   enableMath?: boolean
   enableMermaid?: boolean
   enableJsonViewer?: boolean
   enableAnsi?: boolean
+  mathVariant?: string
+  mermaidVariant?: string
+  jsonVariant?: string
+  ansiVariant?: string
   mathChrome?: string
   mermaidChrome?: string
   jsonChrome?: string
@@ -128,37 +138,111 @@ function renderConfiguredSnippet(code: string, settings: MarkdownSettings, fallb
 const SPECIALIZED_FENCE_RENDERERS: Readonly<Record<string, FenceRenderer>> = {
   mermaid: (code, s) =>
     s.richBlocks.enableMermaid === false ? null : (
-      <Mermaid chart={code} streaming={s.streaming} className={cn("my-5", s.richBlocks.mermaidChrome)} />
+      <Mermaid
+        chart={code}
+        streaming={s.streaming}
+        data-mermaid-variant={s.richBlocks.mermaidVariant || "card_toolbar"}
+        className={cn(
+          "my-5",
+          MERMAID_VARIANT_CLASS[s.richBlocks.mermaidVariant || "card_toolbar"],
+          s.richBlocks.mermaidChrome,
+        )}
+      />
     ),
   math: (code, s) =>
     s.richBlocks.enableMath === false ? null : (
-      <MathFormula tex={code} display streaming={s.streaming} className={cn("my-5", s.richBlocks.mathChrome)} />
+      <MathFormula
+        tex={code}
+        display
+        streaming={s.streaming}
+        data-math-variant={s.richBlocks.mathVariant || "clean_block"}
+        className={cn(
+          "my-5",
+          MATH_VARIANT_CLASS[s.richBlocks.mathVariant || "clean_block"],
+          s.richBlocks.mathChrome,
+        )}
+      />
     ),
   latex: (code, s) =>
     s.richBlocks.enableMath === false ? null : (
-      <MathFormula tex={code} display streaming={s.streaming} className={cn("my-5", s.richBlocks.mathChrome)} />
+      <MathFormula
+        tex={code}
+        display
+        streaming={s.streaming}
+        data-math-variant={s.richBlocks.mathVariant || "clean_block"}
+        className={cn(
+          "my-5",
+          MATH_VARIANT_CLASS[s.richBlocks.mathVariant || "clean_block"],
+          s.richBlocks.mathChrome,
+        )}
+      />
     ),
   tex: (code, s) =>
     s.richBlocks.enableMath === false ? null : (
-      <MathFormula tex={code} display streaming={s.streaming} className={cn("my-5", s.richBlocks.mathChrome)} />
+      <MathFormula
+        tex={code}
+        display
+        streaming={s.streaming}
+        data-math-variant={s.richBlocks.mathVariant || "clean_block"}
+        className={cn(
+          "my-5",
+          MATH_VARIANT_CLASS[s.richBlocks.mathVariant || "clean_block"],
+          s.richBlocks.mathChrome,
+        )}
+      />
     ),
   ansi: (code, s) =>
     s.richBlocks.enableAnsi === false ? null : (
-      <AnsiOutput text={code} streaming={s.streaming} className={cn("my-5", s.richBlocks.ansiChrome)} />
+      <AnsiOutput
+        text={code}
+        streaming={s.streaming}
+        data-ansi-variant={s.richBlocks.ansiVariant || "terminal_card"}
+        className={cn(
+          "my-5",
+          ANSI_OUTPUT_VARIANT_CLASS[s.richBlocks.ansiVariant || "terminal_card"],
+          s.richBlocks.ansiChrome,
+        )}
+      />
     ),
   terminal: (code, s) =>
     s.richBlocks.enableAnsi === false ? null : (
-      <AnsiOutput text={code} streaming={s.streaming} className={cn("my-5", s.richBlocks.ansiChrome)} />
+      <AnsiOutput
+        text={code}
+        streaming={s.streaming}
+        data-ansi-variant={s.richBlocks.ansiVariant || "terminal_card"}
+        className={cn(
+          "my-5",
+          ANSI_OUTPUT_VARIANT_CLASS[s.richBlocks.ansiVariant || "terminal_card"],
+          s.richBlocks.ansiChrome,
+        )}
+      />
     ),
   console: (code, s) =>
     s.richBlocks.enableAnsi === false ? null : (
-      <AnsiOutput text={code} streaming={s.streaming} className={cn("my-5", s.richBlocks.ansiChrome)} />
+      <AnsiOutput
+        text={code}
+        streaming={s.streaming}
+        data-ansi-variant={s.richBlocks.ansiVariant || "terminal_card"}
+        className={cn(
+          "my-5",
+          ANSI_OUTPUT_VARIANT_CLASS[s.richBlocks.ansiVariant || "terminal_card"],
+          s.richBlocks.ansiChrome,
+        )}
+      />
     ),
   json: (code, s) => {
     if (s.richBlocks.enableJsonViewer === false || s.streaming) return null
     const parsed = tryParseStructuredJson(code)
     return parsed !== undefined ? (
-      <JsonViewer data={parsed} className={cn("my-5", s.richBlocks.jsonChrome)} />
+      <JsonViewer
+        data={parsed}
+        data-json-variant={s.richBlocks.jsonVariant || "tree_card"}
+        className={cn(
+          "my-5",
+          JSON_VIEWER_VARIANT_CLASS[s.richBlocks.jsonVariant || "tree_card"],
+          s.richBlocks.jsonChrome,
+        )}
+      />
     ) : null
   },
   snippet: (code, s) => renderConfiguredSnippet(code.trim(), s),
@@ -599,6 +683,7 @@ interface MarkdownProps extends Omit<React.ComponentProps<"div">, "children"> {
   streaming?: boolean
   cadence?: boolean | { charsPerSecond?: number; maxLagMs?: number }
   caret?: boolean
+  caretStyle?: string
   announce?: boolean
   codeBlock?: Pick<CodeBlockOptions, "showLineNumbers" | "collapseAfter" | "defaultWrap"> & {
     style?: string
@@ -629,6 +714,7 @@ function Markdown({
   streaming = false,
   cadence = false,
   caret = true,
+  caretStyle = "pulse_dot",
   announce = true,
   codeBlock,
   table,
@@ -723,6 +809,7 @@ function Markdown({
         data-prose-density={proseDensity}
         data-streaming={live ? "" : undefined}
         data-caret={live && caret ? (waiting ? "waiting" : "streaming") : undefined}
+        data-caret-style={caretStyle}
         aria-busy={live || undefined}
         className={cn(
           "text-chatcn-fg min-w-0 break-words",
@@ -739,10 +826,10 @@ function Markdown({
           <span
             aria-hidden="true"
             data-slot="markdown-caret"
+            data-caret-style={caretStyle}
             className={cn(
-              "bg-chatcn-fg-subtle inline-block size-[0.52em] -translate-y-[0.04em] rounded-full align-baseline",
-              waiting &&
-                "animate-[chatcn-caret-blink_1.2s_steps(1,end)_infinite] motion-reduce:animate-none",
+              "zenko-stream-caret",
+              waiting && "motion-reduce:animate-none",
             )}
           />
         ) : (

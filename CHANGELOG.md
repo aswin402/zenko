@@ -4,6 +4,38 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.159] - 2026-12-11
+
+Fixed **Prompt Input Shell** Studio preview bugs for **Composer Variants** and **Top & Bottom Blur + Shadow**, cleanly reorganized **Thinking Animation**, **Thinking Loader & Progress Bar**, **Live State Animation**, and **Reasoning** so every animation and loader lives in its proper component (with new handcrafted text animations, loaders, live phase tracks, and reasoning containers), expanded **Chat Page Width** presets + added a **Custom Max Width (`640–1680px`)** slider, added **7 Streaming Caret** styles, and crafted custom style variants for **every remaining single-option Chat Page component** (0 zero-variant Chat Page components left).
+
+### Added
+- **Expanded Chat Page & Composer Width Controls (`crates/zenko-core/src/{ui.rs,studio_schema/{mod,tree}.rs}`, `webui/src/components/chat/{ChatStream,PromptComposer}.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Expanded `content_width` (`OPT_CONTENT_WIDTH`) with `xl` (`1160px`), `ultra` (`1360px`), `full` (`100%`), and `custom` backed by a new `chat_page_max_width_px` slider (`640–1680px`, step `20px`) under **Chat Page -> Agent Work Flow & Canvas -> Chat Canvas & Column**.
+  - Expanded `chatcn_composer_width` (`OPT_CHATCN_COMPOSER_WIDTH`) with `xl` (`1080px`), `ultra` (`1280px`), and `match_stream` syncing seamlessly to exact custom pixel widths.
+- **7 Streaming Caret Style Variants (`webui/src/components/ui/chatcn/markdown.tsx`, `webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/index.css`):**
+  - Added `chatcn_streaming_caret_style` (`pulse_dot`, `vertical_beam`, `terminal_block`, `accent_bar`, `orb_spark`, `underscore_blink`, `gradient_pill`) wired live onto streaming Markdown prose and showcased in Appearance Studio.
+- **Handcrafted Variants for All 9 Previously Single-Option Chat Page Components (`webui/src/lib/variant-styles.ts`, `webui/src/components/chat/{ChatStream,PromptComposer,AgentResponseFlow}.tsx`, `webui/src/components/ui/chatcn/markdown.tsx`, `webui/src/components/views/{ChatCnStudioPreviews,ChatCnRichPreviews}.tsx`):**
+  - `chatcn_read_aloud_variant` (`icon_button`, `pill_player`, `waveform_mini`, `minimal_label`).
+  - `prompt_attach_variant` (`ghost_icon`, `labeled_pill`, `dashed_chip`, `accent_soft`).
+  - `prompt_permission_variant` (`chatcn_dropdown`, `compact_pill`, `outline_chip`, `accent_badge`).
+  - `chatcn_math_variant` (`clean_block`, `card_framed`, `accent_rail`, `centered_paper`).
+  - `chatcn_mermaid_variant` (`card_toolbar`, `clean_canvas`, `blueprint_grid`, `compact_frame`).
+  - `chatcn_json_viewer_variant` (`tree_card`, `compact_mono`, `accent_gutter`, `borderless_tree`).
+  - `chatcn_ansi_output_variant` (`terminal_card`, `minimal_console`, `accent_header`, `framed_log`).
+  - `chatcn_subagent_variant` (`card`, `compact_row`, `timeline_rail`, `status_pill`).
+  - `chatcn_handoff_variant` (`card_banner`, `arrow_pill`, `timeline_step`, `minimal_inline`).
+
+### Changed & Fixed
+- **Prompt Input Shell Preview Fixes (`webui/src/components/chat/PromptComposer.tsx`, `webui/src/components/ui/chatcn/prompt-input.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Added `isolate` + `z-0` stacking context on `composer-dock-shell` / `composer-floating-backdrop` (replacing `-z-10`, which hid the blur+shadow veil behind Studio's preview stage) over high-contrast sample chat lines so every **Top & Bottom Blur + Shadow** preset, blur radius, and shadow toggle renders unmistakably live.
+  - Added `suppressDefaultSurface` on `<PromptInput>` so all 6 custom kit Composer Variants (`beui_prompt_input`, `uistacks_docked`, `tweenly_ai_input`, `easyui_prompt_input`, `motion_brew_prompt`, `beui_pro_input`) no longer clash with default ChatCN surface utilities and render distinct silhouettes.
+- **Clean Categorization of Thinking Animation, Thinking Loader, Live State & Reasoning (`crates/zenko-core/src/studio_schema/{mod,tree}.rs`, `webui/src/components/chat/{ThinkingActivityKit,AgentResponseFlow}.tsx`, `webui/src/index.css`):**
+  - **Thinking Animation (`chatcn_thinking_indicator`):** Removed misplaced orb/pixel spinners from the picker (preserving backwards-compatible fallbacks) and added 4 pure text animations (`typewriter_reveal`, `wave_bounce`, `blur_focus`, `gradient_accent`) alongside Shimmer, Transitions.dev Blur-Swap, UIStacks, BeautifulUI, KokonutUI Wave, Assistant-UI, Timer, and Pulse Glow.
+  - **Thinking Loader & Progress Bar (`chatcn_thinking_loader`):** Houses all 23 visual glyphs, matrices, orbs & progress bars including new `chatcn_motif` and `orbital_ring`.
+  - **Live State Animation (`chatcn_run_status`):** Removed orb-only duplicates from the picker and added 3 live multi-phase status animations (`phase_stepper`, `terminal_status`, `floating_ribbon`).
+  - **Reasoning (`chatcn_reasoning`):** Removed misplaced thinking-indicator label from the picker and added `accent_rail_scroll` and `terminal_monologue` reasoning containers.
+- **Verification:** Expanded SSR verification suite to 75/75 passing tests and verified zero remaining zero-variant Chat Page subcomponents.
+
 ## [0.1.158] - 2026-12-11
 
 Fixed the **chat input upper-div focus border bug** so active focus cleanly wraps the entire composer shell, added customizable **top & bottom floating backdrop blur + elevation shadow** around the sticky chat input box, and completed a **full end-to-end customization audit** fixing every unwired live setting, missing CSS animation rule, and hardcoded color discovered across Rust schemas, CSS, and WebUI components.

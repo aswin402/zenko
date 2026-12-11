@@ -91,6 +91,11 @@ import {
 } from '@/components/uistacks'
 import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
 import { resolveComponentChrome } from '@/lib/chrome'
+import {
+  PROMPT_ATTACH_VARIANT_CLASS,
+  PROMPT_PERMISSION_VARIANT_CLASS,
+  READ_ALOUD_VARIANT_CLASS,
+} from '@/lib/variant-styles'
 import { cn } from '@/lib/utils'
 import { Message as BeuiMessage, MessageContent as BeuiMessageContent } from '@/components/beui-kit/components/agents/message'
 import { MessageBubble as BeuiMessageBubble, MessageBubbleContent as BeuiMessageBubbleContent } from '@/components/beui-kit/components/agents/message-bubble'
@@ -446,22 +451,56 @@ function ChatCnWorkedForPreview({ ui }: { ui: UiCustomization }) {
 function ChatCnCanvasLayoutPreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
   const layout = (chatSlot.chatcn_message_layout || 'auto') as MessageLayout
+  const widthLabels: Record<string, { label: string; pct: number }> = {
+    narrow: { label: '680px', pct: 46 },
+    balanced: { label: '780px', pct: 56 },
+    wide: { label: '960px', pct: 68 },
+    xl: { label: '1160px', pct: 80 },
+    ultra: { label: '1360px', pct: 90 },
+    full: { label: '100% full', pct: 100 },
+    custom: {
+      label: `${Math.max(640, Math.min(1680, Math.round(Number(chatSlot.chat_page_max_width_px ?? 960))))}px custom`,
+      pct: Math.round(
+        42 +
+          ((Math.max(640, Math.min(1680, Number(chatSlot.chat_page_max_width_px ?? 960))) - 640) /
+            (1680 - 640)) *
+            58,
+      ),
+    },
+  }
+  const activeW = widthLabels[chatSlot.content_width || 'balanced'] || widthLabels.balanced
   return (
-    <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]" paintCanvas={true}>
-      <div className="flex flex-col gap-4">
+    <ChatCnPreviewStage ui={ui} maxWidth="max-w-full" paintCanvas={true}>
+      <div className="flex flex-col gap-3">
         <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
           <span>canvas: {chatSlot.background || 'clean'}</span>
-          <span>width: {chatSlot.content_width || 'balanced'}</span>
+          <span>
+            width: <strong style={{ color: 'var(--accent)' }}>{activeW.label}</strong>
+          </span>
         </div>
-        <Message from="user" layout={layout}>
-          <MessageContent>Preview the conversation canvas texture and reading column width.</MessageContent>
-        </Message>
-        <Message from="assistant" layout={layout} latest>
-          <MessageContent>
-            Each component inside the chat stream owns its own independent border, corner radius,
-            and background — while sharing your global theme, icons, and typography.
-          </MessageContent>
-        </Message>
+        {/* Visual column measure bar */}
+        <div className="w-full rounded-full bg-[var(--border)]/50 p-0.5">
+          <div
+            data-slot="canvas-width-measure"
+            data-content-width={chatSlot.content_width || 'balanced'}
+            className="mx-auto h-1.5 rounded-full bg-[var(--accent)]/80 transition-all duration-200"
+            style={{ width: `${activeW.pct}%` }}
+          />
+        </div>
+        <div
+          className="mx-auto flex w-full flex-col gap-3 transition-all duration-200"
+          style={{ width: `${activeW.pct}%`, minWidth: '240px' }}
+        >
+          <Message from="user" layout={layout}>
+            <MessageContent>Preview the conversation canvas texture and reading column width.</MessageContent>
+          </Message>
+          <Message from="assistant" layout={layout} latest>
+            <MessageContent>
+              Each component inside the chat stream owns its own independent border, corner radius,
+              and background — while sharing your global theme, icons, and typography.
+            </MessageContent>
+          </Message>
+        </div>
       </div>
     </ChatCnPreviewStage>
   )
@@ -471,17 +510,26 @@ function PromptAttachPreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
   const chrome = resolveComponentChrome(chatSlot, 'prompt_attach')
   const visible = chatSlot.chatcn_show_attach_button !== false
+  const variant = chatSlot.prompt_attach_variant || 'ghost_icon'
+  const variantCls = PROMPT_ATTACH_VARIANT_CLASS[variant] || ''
   return (
     <ChatCnPreviewStage ui={ui}>
       <div className="flex items-center justify-between gap-4">
         <span className="chatcn-text-13 text-chatcn-fg-muted">
           {visible
-            ? 'Context reference trigger inside the prompt toolbar'
+            ? `Context reference trigger (${variant})`
             : 'Attach button hidden in prompt toolbar'}
         </span>
         {visible ? (
-          <PromptInputButton aria-label="Insert context reference" className={chrome}>
+          <PromptInputButton
+            aria-label="Insert context reference"
+            data-attach-variant={variant}
+            className={cn(variantCls, chrome)}
+          >
             <Paperclip className="size-4" />
+            {variant === 'labeled_pill' || variant === 'dashed_chip' ? (
+              <span className="text-[11.5px] font-medium">Context</span>
+            ) : null}
           </PromptInputButton>
         ) : null}
       </div>
@@ -545,11 +593,13 @@ function PromptPermissionPreview({ ui }: { ui: UiCustomization }) {
   const menuAnim = chatSlot.composer_menu_animation || 'transitions_dropdown'
   const menuDensity = (chatSlot.composer_menu_density || 'compact') as 'compact' | 'comfortable'
   const visible = chatSlot.chatcn_show_permission_mode !== false
+  const permVar = chatSlot.prompt_permission_variant || 'chatcn_dropdown'
+  const permVarCls = PROMPT_PERMISSION_VARIANT_CLASS[permVar] || ''
   return (
     <ChatCnPreviewStage ui={ui}>
       <div className="flex items-center justify-between gap-4">
         <span className="chatcn-text-13 text-chatcn-fg-muted">
-          {visible ? 'Independent execution permission trigger' : 'Permission mode hidden in toolbar'}
+          {visible ? `Permission selector (${permVar})` : 'Permission mode hidden in toolbar'}
         </span>
         {visible ? (
           <PermissionMode
@@ -562,7 +612,7 @@ function PromptPermissionPreview({ ui }: { ui: UiCustomization }) {
             value={perm}
             onValueChange={(v) => setPerm(v as ZenkoPermissionMode)}
             side="bottom"
-            className={chrome}
+            className={cn(permVarCls, chrome)}
             menuPanelClassName={menuPanelChrome}
             menuAnimation={menuAnim}
             menuDensity={menuDensity}
@@ -1125,52 +1175,88 @@ function ChatCnTurnMetaPreview({ ui }: { ui: UiCustomization }) {
 function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
   const [draft, setDraft] = useState('@workspace Audit startup memory usage')
   const [perm, setPerm] = useState<'autonomous' | 'balanced' | 'strict' | 'plan'>('autonomous')
+  const chatSlot = ctx.ui.components.chat_page
+  const variantLabel = chatSlot.chatcn_composer_variant || 'default'
+  const backdropLabel = chatSlot.composer_backdrop_style || 'soft_blur_shadow'
+  const blurPx = Number(chatSlot.composer_backdrop_blur_px ?? 12)
+  const shadowOn = chatSlot.composer_backdrop_shadow !== false
 
   return (
     <ChatCnPreviewStage ui={ctx.ui} maxWidth="max-w-full">
-      <div className="relative w-full min-w-0 overflow-hidden rounded-[var(--radius)]">
-        {/* Sample background chat transcript lines so Top & Bottom Blur + Shadow is visible live */}
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
+        <span>
+          shell: <strong style={{ color: 'var(--accent)' }}>{variantLabel}</strong>
+        </span>
+        <span>
+          backdrop: {backdropLabel} · blur: {blurPx}px · shadow: {shadowOn ? 'on' : 'off'}
+        </span>
+      </div>
+      <div className="relative w-full min-w-0 overflow-hidden rounded-[var(--radius)] border border-[var(--border)]/60 bg-[var(--bg)]">
+        {/* Sample background chat transcript lines behind the sticky composer so top & bottom blur + shadow is unmistakably visible */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 flex flex-col justify-between px-4 py-1.5 text-[12px] leading-relaxed text-[var(--muted)]/55 select-none"
+          className="pointer-events-none absolute inset-0 z-0 flex flex-col justify-between gap-2 px-5 py-2 text-[12.5px] leading-relaxed select-none"
         >
-          <p className="truncate">
-            Verified workspace crates (`zenko-core`, `zenko-runtime`, `zenko-webui`) — zero regressions detected.
-          </p>
-          <p className="truncate">
-            Streaming memory consolidation & SQLite WAL checkpoints active in background worker pool.
-          </p>
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2">
+              <span className="inline-block size-2 rounded-full bg-[var(--accent)]" />
+              <span className="font-semibold text-[var(--fg)]/80">
+                Zenko verified 8 crates · 0 warnings
+              </span>
+              <span className="rounded border border-[var(--accent)]/40 bg-[var(--accent)]/12 px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent)]">
+                Cargo.toml
+              </span>
+            </div>
+            <p className="truncate text-[var(--muted)]/85">
+              Top edge content smoothly blurs beneath the floating composer header when Top &amp; Bottom Blur is enabled.
+            </p>
+          </div>
+          <div className="flex flex-col gap-1">
+            <p className="truncate text-[var(--muted)]/80">
+              Streaming memory consolidation, SQLite WAL checkpoints, and scoped CSS tokens remain active in the background.
+            </p>
+            <div className="flex items-center gap-2 font-mono text-[11px] text-[var(--fg)]/70">
+              <span className="rounded bg-[var(--accent)]/18 px-1.5 py-0.5 text-[var(--accent)]">
+                v0.1.159
+              </span>
+              <span className="truncate">
+                Bottom edge content feathers smoothly under the floating bottom shadow gap.
+              </span>
+            </div>
+          </div>
         </div>
-        <PromptComposer
-          compactWrapper
-          previewBackdrop
-          value={draft}
-          onChange={setDraft}
-          onSend={() => setDraft('')}
-          onStop={() => {}}
-          isRunning={false}
-          activeProvider={ctx.providers[0]?.id || 'anthropic'}
-          activeModel={ctx.activeModel || 'claude-sonnet-4-6'}
-          providers={ctx.providers}
-          zmodes={ctx.zmodes}
-          zmode="balanced"
-          configuredProviders={ctx.configuredProviders}
-          models={ctx.models}
-          onSelectProviderModel={() => {}}
-          permissionMode={perm}
-          onChangePermission={setPerm}
-          totalTokens={18_400}
-          branchEditBanner={false}
-          onCancelBranchEdit={() => {}}
-          composerStyle={ctx.ui.components.composer}
-          chatSlot={ctx.ui.components.chat_page}
-          contentWidth={ctx.ui.components.chat_page.content_width}
-          themeMode={ctx.ui.mode === 'light' ? 'light' : 'dark'}
-          previewActiveLoader={
-            Boolean(ctx.ui.components.chat_page.composer_loader_style) &&
-            ctx.ui.components.chat_page.composer_loader_style !== 'none'
-          }
-        />
+        <div className="relative z-10">
+          <PromptComposer
+            compactWrapper
+            previewBackdrop
+            value={draft}
+            onChange={setDraft}
+            onSend={() => setDraft('')}
+            onStop={() => {}}
+            isRunning={false}
+            activeProvider={ctx.providers[0]?.id || 'anthropic'}
+            activeModel={ctx.activeModel || 'claude-sonnet-4-6'}
+            providers={ctx.providers}
+            zmodes={ctx.zmodes}
+            zmode="balanced"
+            configuredProviders={ctx.configuredProviders}
+            models={ctx.models}
+            onSelectProviderModel={() => {}}
+            permissionMode={perm}
+            onChangePermission={setPerm}
+            totalTokens={18_400}
+            branchEditBanner={false}
+            onCancelBranchEdit={() => {}}
+            composerStyle={ctx.ui.components.composer}
+            chatSlot={chatSlot}
+            contentWidth={chatSlot.content_width}
+            themeMode={ctx.ui.mode === 'light' ? 'light' : 'dark'}
+            previewActiveLoader={
+              Boolean(chatSlot.composer_loader_style) &&
+              chatSlot.composer_loader_style !== 'none'
+            }
+          />
+        </div>
       </div>
     </ChatCnPreviewStage>
   )
@@ -1566,19 +1652,46 @@ export function renderChatCnStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_read_aloud: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <div className="flex items-center justify-between gap-3">
-          <span className="chatcn-text-13 text-chatcn-fg-muted">
-            Click to play via native Web Speech API
-          </span>
-          <ReadAloud
-            text="Zenko is running smoothly with your active global theme."
-            className={resolveComponentChrome(chatSlot, 'chatcn_read_aloud')}
-          />
-        </div>
-      </ChatCnPreviewStage>
-    ),
+    chatcn_read_aloud: () => {
+      const raVar = chatSlot.chatcn_read_aloud_variant || 'icon_button'
+      const raVarCls = READ_ALOUD_VARIANT_CLASS[raVar] || ''
+      const raChrome = resolveComponentChrome(chatSlot, 'chatcn_read_aloud')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <div className="flex items-center justify-between gap-3">
+            <span className="chatcn-text-13 text-chatcn-fg-muted">
+              Click to play via native Web Speech API ({raVar})
+            </span>
+            <span
+              data-slot="read-aloud-wrap"
+              data-read-aloud-variant={raVar}
+              className={cn('inline-flex items-center gap-1', raVarCls)}
+            >
+              {raVar === 'waveform_mini' ? (
+                <span aria-hidden="true" className="inline-flex h-3 items-end gap-[2px]">
+                  <span className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]" />
+                  <span
+                    className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]"
+                    style={{ animationDelay: '180ms' }}
+                  />
+                  <span
+                    className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]"
+                    style={{ animationDelay: '360ms' }}
+                  />
+                </span>
+              ) : null}
+              <ReadAloud
+                text="Zenko is running smoothly with your active global theme."
+                className={raChrome}
+              />
+              {raVar === 'pill_player' || raVar === 'minimal_label' ? (
+                <span className="pr-0.5 text-[11px] text-[var(--muted)]">Listen</span>
+              ) : null}
+            </span>
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_scroll_to_bottom: () => {
       const scrollerChrome = resolveComponentChrome(chatSlot, 'scroller')
       if (chatSlot.scroller_style === 'aui_conversation_map') {
@@ -2336,29 +2449,77 @@ export function renderChatCnStudioPreview(
       </ChatCnPreviewStage>
     ),
     chatcn_thinking_loader: () => <ChatCnThinkingLoaderPreview ui={ui} replayTick={replayTick} />,
-    chatcn_streaming_caret: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <div
-          className={cn(
-            'flex items-center gap-6 chatcn-text-14 text-chatcn-fg',
-            resolveComponentChrome(chatSlot, 'chatcn_streaming_caret', { padIfStyled: 'px-3 py-2' }),
-          )}
-        >
-          <span className="inline-flex items-center gap-1.5">
-            Active streaming <StreamingCaret status="streaming" />
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-chatcn-fg-muted">
-            Waiting for token <StreamingCaret status="waiting" />
-          </span>
-        </div>
-      </ChatCnPreviewStage>
-    ),
+    chatcn_streaming_caret: () => {
+      const enabled = chatSlot.chatcn_streaming_caret !== false
+      const caretStyle = chatSlot.chatcn_streaming_caret_style || 'pulse_dot'
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <div
+            data-slot="streaming-caret-preview"
+            data-caret-style={caretStyle}
+            className={cn(
+              'flex flex-col gap-2.5 chatcn-text-14 text-chatcn-fg',
+              resolveComponentChrome(chatSlot, 'chatcn_streaming_caret', { padIfStyled: 'px-3 py-2' }),
+            )}
+          >
+            <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+              <span>
+                caret style: <strong style={{ color: 'var(--accent)' }}>{enabled ? caretStyle : 'disabled'}</strong>
+              </span>
+              <span>trailing live streamed prose</span>
+            </div>
+            <p className="leading-relaxed">
+              Streaming verified patch to{' '}
+              <code className="rounded bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[12px]">
+                crates/zenko-core/src/ui.rs
+              </code>
+              {enabled ? (
+                <span
+                  aria-hidden="true"
+                  data-slot="preview-stream-caret"
+                  data-caret-style={caretStyle}
+                  className="zenko-stream-caret"
+                />
+              ) : null}
+            </p>
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_reasoning: () => {
       const rawVar = chatSlot.chatcn_reasoning_variant || 'minimal'
       const chrome = resolveComponentChrome(chatSlot, 'reasoning', { padIfStyled: 'px-3 py-2' })
       return (
         <ChatCnPreviewStage ui={ui} key={`r-${replayTick}`}>
-          {rawVar === 'aicss_thinking_reasoning' ? (
+          {rawVar === 'accent_rail_scroll' ? (
+            <div
+              data-reasoning-variant="accent_rail_scroll"
+              className={cn('flex flex-col gap-1.5', chrome)}
+            >
+              <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--fg)]">
+                <span className="inline-block size-2 rounded-full bg-[var(--accent)]" />
+                <span>Thought process</span>
+                <span className="font-mono text-[11px] text-[var(--muted)]">2.0s</span>
+              </div>
+              <div className="zenko-chat-scroll max-h-32 overflow-y-auto border-l-2 border-[var(--accent)]/70 pl-3 text-[12.5px] leading-relaxed text-[var(--muted)] whitespace-pre-wrap">
+                {SAMPLE_THOUGHT}
+              </div>
+            </div>
+          ) : rawVar === 'terminal_monologue' ? (
+            <div
+              data-reasoning-variant="terminal_monologue"
+              className={cn(
+                'rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]/85 px-3 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--muted)]',
+                chrome,
+              )}
+            >
+              <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wider">
+                <span className="text-[var(--accent)]">$ thought</span>
+                <span>2.0s</span>
+              </div>
+              <div className="whitespace-pre-wrap">{SAMPLE_THOUGHT}</div>
+            </div>
+          ) : rawVar === 'aicss_thinking_reasoning' ? (
             <AiCssThinkingReasoning
               title="Thought process"
               content={SAMPLE_THOUGHT}
