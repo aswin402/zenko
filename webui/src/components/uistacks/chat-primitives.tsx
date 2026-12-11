@@ -1220,12 +1220,12 @@ export function UiStacksStreamingTable({
 
       <div className="max-w-full overflow-x-auto">
         <table className="w-full border-collapse text-left text-[12px]">
-          <thead className="sticky top-0 bg-[color-mix(in_srgb,var(--fg)_3.5%,transparent)]">
+          <thead className="sticky top-0 z-10 bg-[color-mix(in_srgb,var(--fg)_5%,var(--surface))]">
             <tr>
               {columns.map((col, idx) => (
                 <th
                   key={`${col}-${idx}`}
-                  className="border-b border-[var(--border)] px-3 py-2 font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--muted)]"
+                  className="sticky top-0 z-10 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--fg)_5%,var(--surface))] px-3 py-2 font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--muted)]"
                 >
                   {col}
                 </th>

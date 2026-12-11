@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/chatcn/dialog"
 import { CheckIcon, ChevronDownIcon, CopyIcon, Maximize2Icon } from "@/lib/chatcn-icons"
+import { CompactScrollOverlay } from "@/components/ui/CompactScrollThumb"
 import { cn } from "@/lib/utils"
 
 /* -------------------------------------------------------------------------------------------------
@@ -122,9 +123,9 @@ function TableGrid({
       data-table-variant={variant}
       className={cn(
         "chatcn-text-14 w-full border-separate border-spacing-0 text-start",
-        // Header: sticky, quiet, never wraps.
+        // Header: sticky, quiet, opaque theme-surface fill so scrolling body rows never bleed through.
         "[&_th]:chatcn-text-13 [&_th]:text-chatcn-fg-muted [&_th]:h-9 [&_th]:px-3 [&_th]:text-start [&_th]:font-medium [&_th]:whitespace-nowrap",
-        "[&_th]:border-chatcn-border [&_th]:bg-[color-mix(in_srgb,var(--fg)_3.5%,transparent)] [&_th]:border-b",
+        "[&_th]:border-chatcn-border [&_th]:bg-[color-mix(in_srgb,var(--fg)_5%,var(--surface))] [&_th]:border-b",
         "[&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-10",
         // Body: hairline rows, transparent cells so per-component table background & corners shine through.
         "[&_td]:border-chatcn-border [&_td]:bg-transparent [&_td]:border-b [&_td]:px-3 [&_td]:py-2.5 [&_td]:align-top [&_td]:tabular-nums",
@@ -260,7 +261,7 @@ function Table({
   children,
   data,
   caption,
-  maxHeight = 400,
+  maxHeight = 340,
   variant = "default",
   hideActions = false,
   onCopy,
@@ -336,7 +337,7 @@ function Table({
       {/* The focus ring & per-component chrome (border, corner radius, background) live directly on this visible frame. */}
       <div
         className={cn(
-          "rounded-chatcn-lg bg-chatcn-bg shadow-chatcn-border has-[>section:focus-visible]:outline-chatcn-accent overflow-hidden has-[>section:focus-visible]:outline-2 has-[>section:focus-visible]:outline-offset-2 has-[>section:focus-visible]:outline-solid forced-colors:outline-1 forced-colors:outline-solid",
+          "relative rounded-chatcn-lg bg-chatcn-bg shadow-chatcn-border has-[>section:focus-visible]:outline-chatcn-accent overflow-hidden has-[>section:focus-visible]:outline-2 has-[>section:focus-visible]:outline-offset-2 has-[>section:focus-visible]:outline-solid forced-colors:outline-1 forced-colors:outline-solid",
           className,
         )}
       >
@@ -347,7 +348,7 @@ function Table({
           ref={scrollRef}
           onScroll={measureEdges}
           className={cn(
-            "chatcn-scroll overflow-auto overscroll-x-contain outline-none [--pin-w:0px]",
+            "scrollbar-hide overflow-auto overscroll-x-contain outline-none [--pin-w:0px]",
             "[--edge-bottom:black] [--edge-end:black] [--edge-start:black] [--fade-bottom:0px] [--fade-end:0px] [--fade-start:0px]",
             "data-[scroll-start]:[--edge-start:transparent] data-[scroll-start]:[--fade-start:32px]",
             "data-[scroll-end]:[--edge-end:transparent] data-[scroll-end]:[--fade-end:32px]",
@@ -357,8 +358,8 @@ function Table({
             "rtl:[--sides:linear-gradient(to_left,black_var(--pin-w),var(--edge-start)_var(--pin-w),black_calc(var(--pin-w)+var(--fade-start)),black_calc(100%-var(--fade-end)),var(--edge-end))]",
             "[mask-image:var(--sides),linear-gradient(to_bottom,black_calc(100%-var(--fade-bottom)),var(--edge-bottom))] [mask-composite:intersect]",
             "focus-visible:[mask-image:none]",
-            // Pinned first column: covers what scrolls under it, a hairline only once scrolled.
-            "data-[pin]:[&_tr>:first-child]:sticky data-[pin]:[&_tr>:first-child]:start-0 data-[pin]:[&_tr>:first-child]:z-[5]",
+            // Pinned first column: opaque theme bg covers what scrolls under it, a hairline only once scrolled.
+            "data-[pin]:[&_tr>:first-child]:sticky data-[pin]:[&_tr>:first-child]:start-0 data-[pin]:[&_tr>:first-child]:z-[5] data-[pin]:[&_tbody_tr>:first-child]:bg-[var(--surface)]",
             "data-[pin]:[&_thead_tr>:first-child]:z-20",
             "data-[pin]:data-[scroll-start]:[&_tr>:first-child]:shadow-[inset_-1px_0_0_var(--chatcn-border)]",
             "rtl:data-[pin]:data-[scroll-start]:[&_tr>:first-child]:shadow-[inset_1px_0_0_var(--chatcn-border)]",
@@ -369,6 +370,14 @@ function Table({
             {children}
           </TableGrid>
         </section>
+        <CompactScrollOverlay
+          targetRef={scrollRef}
+          minThumbPx={22}
+          maxThumbPx={36}
+          insetPx={6}
+          topOffsetPx={36}
+          chatScoped={true}
+        />
       </div>
       {hideActions ? null : (
         <div

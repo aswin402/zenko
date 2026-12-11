@@ -19,6 +19,7 @@
  * and per-component border, corner radius, and background overrides.
  */
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
 import {
   Brain,
   ChevronDown,
@@ -86,17 +87,13 @@ import { UiStacksApprovalRequest } from '@/components/uistacks'
 import { KokonutReasoning } from '@/components/kokonutui/ai-extended'
 import KokonutAIToolCalls from '@/components/kokonutui/ai-tool-calls'
 import KokonutAIToolApproval from '@/components/kokonutui/ai-tool-approval'
-import { TransitionsReasoningStream, TransitionsStreamingText } from '@/components/transitions/TransitionsPack'
-import { SmoothUiResponse } from '@/components/smoothui/ai-extras'
-import { StreamingResponse as RareUiStreamingResponse } from '@/components/rareui/streaming-response'
-import { AiCssStreamingText, AiCssThinkingReasoning } from '@/components/aicss/AiCssKit'
+import { TransitionsReasoningStream } from '@/components/transitions/TransitionsPack'
+import { AiCssThinkingReasoning } from '@/components/aicss/AiCssKit'
 import { AuiApprovalCard } from '@/components/assistant-ui/elements/extended-elements'
-import { StreamingText as AuiStreamingText } from '@/components/assistant-ui/elements/streaming-text'
 import { ToolCall as AuiToolCall } from '@/components/assistant-ui/elements/tool-call'
 import { PermissionGrant as AuiPermissionGrant } from '@/components/assistant-ui/elements/permission-grant'
-import { KobraReasoningSteps, KobraStreamingText } from '@/components/kobra'
+import { KobraReasoningSteps } from '@/components/kobra'
 import { Stretchtext } from '@/components/aimran/stretchtext'
-import { InteriorStreamingText } from '@/components/interior/streaming-text'
 import { StreamingResponse as EaseStreamingResponse } from '@/components/easeui/streaming-response'
 import { ToolChip as EaseToolChip } from '@/components/easeui/tool-chip'
 import { ToolApproval as EaseToolApproval } from '@/components/easeui/tool-approval'
@@ -105,7 +102,6 @@ import {
   BeautifulUiThinkingState,
   BeautifulUiToolChips,
 } from '@/components/beautifului/BeautifulUiKit'
-import { splitIntoStreamingSegments } from '@/lib/elements'
 
 /* ============================================================================
  * Deterministic Tool Classification & Human Summary Tables (Zero Regex)
@@ -603,6 +599,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   entry,
   startedAt,
   variant = 'minimal',
+  streamStyle = 'transitions_reasoning',
   showIcons = true,
   showDurations = true,
   chromeClass,
@@ -610,12 +607,18 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   entry: Extract<ExecutionTimelineEntry, { kind: 'thinking' }>
   startedAt?: number
   variant?: string
+  streamStyle?: string
   showIcons?: boolean
   showDurations?: boolean
   chromeClass?: string
 }) {
   const isStreaming = Boolean(entry.active)
-  const isBeuiReasoning = variant === 'beui_reasoning'
+  // Interleaved & phase tree rows honor the user's chosen Reasoning Stream style while live
+  // (or whenever Thinking Style is left on default `minimal`), so Transitions.dev / BeUI / AICSS
+  // Reasoning Stream selections immediately render in Interleaved mode as well as Vertical Stream!
+  const effectiveVariant =
+    isStreaming || variant === 'minimal' ? streamStyle || 'transitions_reasoning' : variant
+  const isBeuiReasoning = effectiveVariant === 'beui_reasoning'
   const [userExpanded, setUserExpanded] = useState(false)
   const open = isStreaming || userExpanded
   const { ms } = useChatcnElapsed({
@@ -624,9 +627,9 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
     durationMs: entry.durationMs,
   })
   const durLabel = showDurations ? formatCompactDuration(ms ?? entry.durationMs) : ''
-  const variantCls = THOUGHT_VARIANT_CONTAINER[variant] || ''
+  const variantCls = THOUGHT_VARIANT_CONTAINER[effectiveVariant] || ''
 
-  if (variant === 'beui_agent_activity') {
+  if (effectiveVariant === 'beui_agent_activity') {
     const secs = Math.max(1, Math.round((ms ?? entry.durationMs ?? 1000) / 1000))
     return (
       <BeuiAgentActivity
@@ -641,7 +644,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
     )
   }
 
-  if (variant === 'aicss_thinking_reasoning') {
+  if (effectiveVariant === 'aicss_thinking_reasoning') {
     return (
       <AiCssThinkingReasoning
         title={isStreaming ? 'Thinking' : 'Thought process'}
@@ -653,7 +656,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
     )
   }
 
-  if (variant === 'kobra_reasoning') {
+  if (effectiveVariant === 'kobra_reasoning') {
     return (
       <KobraReasoningSteps
         thinking={entry.text}
@@ -664,19 +667,23 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
     )
   }
 
-  if (variant === 'transitions_reasoning') {
+  if (effectiveVariant === 'transitions_reasoning') {
     return (
-      <TransitionsReasoningStream
-        text={entry.text}
-        streaming={isStreaming}
-        title={isStreaming ? 'Thinking' : 'Thought process'}
-        durationLabel={durLabel || undefined}
-        className={chromeClass}
-      />
+      <div data-slot="reasoning" data-variant="transitions_reasoning" className="min-w-0">
+        <TransitionsReasoningStream
+          text={entry.text}
+          streaming={isStreaming}
+          title={isStreaming ? 'Thinking' : 'Thought process'}
+          durationLabel={durLabel || undefined}
+          defaultOpen={isStreaming}
+          height={104}
+          className={chromeClass}
+        />
+      </div>
     )
   }
 
-  if (variant === 'beautifului_thinking_state') {
+  if (effectiveVariant === 'beautifului_thinking_state') {
     const lines = entry.text
       .split(/\n+/)
       .map((l) => l.trim())
@@ -698,7 +705,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
     )
   }
 
-  if (variant === 'aimran_stretchtext') {
+  if (effectiveVariant === 'aimran_stretchtext') {
     return (
       <Stretchtext
         className={chromeClass}
@@ -712,7 +719,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
     )
   }
 
-  if (variant === 'kokonut_reasoning') {
+  if (effectiveVariant === 'kokonut_reasoning') {
     return (
       <KokonutReasoning
         title="Thought process"
@@ -724,7 +731,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
     )
   }
 
-  if (variant === 'ai_elements_cot') {
+  if (effectiveVariant === 'ai_elements_cot') {
     const lines = entry.text
       .split(/\n+/)
       .map((l) => l.trim())
@@ -752,7 +759,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   return (
     <div
       data-slot="reasoning"
-      data-variant={variant}
+      data-variant={effectiveVariant}
       className={cn('min-w-0', variantCls, chromeClass)}
     >
       <button
@@ -802,14 +809,14 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
       </button>
 
       {open && entry.text.trim().length > 0 ? (
-        variant === 'accent_rail_scroll' ? (
+        effectiveVariant === 'accent_rail_scroll' ? (
           <div
             data-reasoning-variant="accent_rail_scroll"
             className="zenko-chat-scroll mt-1.5 ml-1 max-h-40 overflow-y-auto border-l-2 border-[var(--accent)]/70 pl-3 text-[12.5px] leading-relaxed text-[var(--muted)] whitespace-pre-wrap"
           >
             {entry.text}
           </div>
-        ) : variant === 'terminal_monologue' ? (
+        ) : effectiveVariant === 'terminal_monologue' ? (
           <div
             data-reasoning-variant="terminal_monologue"
             className="mt-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]/85 px-3 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--muted)] whitespace-pre-wrap"
@@ -1113,11 +1120,16 @@ function buildFlatRailItems({
   onRetryTool?: (toolName: string, argsPreview?: string) => void
 }): FlatRailItem[] {
   const reasoningVariant = chatSlot.chatcn_reasoning_variant || 'minimal'
+  const reasoningStreamStyle = chatSlot.chatcn_reasoning_stream_style || 'transitions_reasoning'
   const showIcons = chatSlot.agent_tree_show_icons !== false
   const showDurations = chatSlot.agent_tree_show_durations !== false
+  const reasoningStreamChrome = resolveComponentChrome(chatSlot, 'reasoning_stream', {
+    padIfStyled: 'px-2.5 py-1.5',
+  })
   const reasoningChrome = resolveComponentChrome(chatSlot, 'reasoning', {
     padIfStyled: 'px-2.5 py-1.5',
   })
+  const combinedReasoningChrome = cn(reasoningStreamChrome, reasoningChrome)
   const toolChrome = resolveComponentChrome(chatSlot, 'tool_call', {
     padIfStyled: 'px-2.5 py-1.5',
   })
@@ -1141,9 +1153,10 @@ function buildFlatRailItems({
             entry={entry}
             startedAt={startedAt}
             variant={reasoningVariant}
+            streamStyle={reasoningStreamStyle}
             showIcons={showIcons}
             showDurations={showDurations}
-            chromeClass={reasoningChrome}
+            chromeClass={combinedReasoningChrome}
           />
         ),
       })
@@ -1425,24 +1438,35 @@ function PhaseWorkBlock({
         )}
       </button>
 
-      {open ? (
-        <div
-          data-slot="agent-tree-rail"
-          className={cn('mt-1 flex flex-col', treeRailChrome)}
-        >
-          {items.map((item, idx) => (
-            <TreeRailRow
-              key={item.key}
-              isLast={idx === items.length - 1}
-              railStyle={railStyle}
-              density={railDensity}
-              railColor={railColor}
+      <AnimatePresence initial={false}>
+        {open ? (
+          <motion.div
+            key="phase-rail-open"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            <div
+              data-slot="agent-tree-rail"
+              className={cn('mt-1 flex flex-col', treeRailChrome)}
             >
-              {item.node}
-            </TreeRailRow>
-          ))}
-        </div>
-      ) : null}
+              {items.map((item, idx) => (
+                <TreeRailRow
+                  key={item.key}
+                  isLast={idx === items.length - 1}
+                  railStyle={railStyle}
+                  density={railDensity}
+                  railColor={railColor}
+                >
+                  {item.node}
+                </TreeRailRow>
+              ))}
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   )
 }
@@ -1991,11 +2015,22 @@ export function WorkedForSubgroup({
           <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/75" />
         )}
       </button>
-      {open ? (
-        <div className={cn(isInlineCompact ? 'mt-1.5 pl-1' : 'px-2.5 pb-2.5 pt-0.5')}>
-          {children}
-        </div>
-      ) : null}
+      <AnimatePresence initial={false}>
+        {open ? (
+          <motion.div
+            key="subgroup-body"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            <div className={cn(isInlineCompact ? 'mt-1.5 pl-1' : 'px-2.5 pb-2.5 pt-0.5')}>
+              {children}
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   )
 }
@@ -2280,13 +2315,22 @@ function CompletedWorkedForDrawer({
         ) : null}
       </button>
 
-      {open ? (
-        <div
-          className={cn(
-            'flex flex-col gap-2.5',
-            isCardShell ? 'border-t border-[var(--border)]/70 px-3 py-2.5' : 'mt-2',
-          )}
-        >
+      <AnimatePresence initial={false}>
+        {open ? (
+          <motion.div
+            key="worked-for-body"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            <div
+              className={cn(
+                'flex flex-col gap-2.5',
+                isCardShell ? 'px-3 pb-2.5 pt-1' : 'mt-2',
+              )}
+            >
           {mode === 'vertical_stream' ? (
             (() => {
               const thoughtEntries = allEntries.filter(
@@ -2422,8 +2466,10 @@ function CompletedWorkedForDrawer({
               )
             })
           )}
-        </div>
-      ) : null}
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   )
 }
@@ -2800,6 +2846,9 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
     [chatSlot.chatcn_table_variant, tableChrome],
   )
 
+  // Always render full structured `<Markdown>` during BOTH streaming and completed states so headings,
+  // paragraphs, lists, math (KaTeX), code blocks, and tables never collapse into unaligned plain text
+  // or flash/reflow when streaming finishes. Streaming styles apply smooth visual cadence/reveal CSS!
   const renderMarkdown = (text: string, streaming: boolean) => {
     if (text.trim().length === 0) return null
     const md = (
@@ -2830,53 +2879,14 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         {text}
       </Markdown>
     )
-    if (streaming && streamingStyle === 'aicss_streaming_text') {
-      return <AiCssStreamingText text={text} streaming={true} className={streamingChrome} />
-    }
-    if (streaming && streamingStyle === 'aui_streaming_text') {
-      const { segments, wordCount } = splitIntoStreamingSegments(text)
+    if (streamingStyle === 'easeui_stream') {
       return (
-        <AuiStreamingText
-          segments={segments}
-          count={wordCount}
-          streaming={true}
+        <EaseStreamingResponse
+          status={streaming ? 'streaming' : 'complete'}
           className={streamingChrome}
-        />
-      )
-    }
-    if (streaming && streamingStyle === 'interior_stream') {
-      return (
-        <InteriorStreamingText text={text} liveAppend={true} className={streamingChrome} />
-      )
-    }
-    if (streaming && streamingStyle === 'kobra_stream') {
-      return <KobraStreamingText text={text} streaming={true} className={streamingChrome} />
-    }
-    if (streaming && streamingStyle === 'easeui_stream') {
-      return (
-        <EaseStreamingResponse status="streaming" className={streamingChrome}>
+        >
           {md}
         </EaseStreamingResponse>
-      )
-    }
-    if (streaming && streamingStyle === 'transitions_stream') {
-      return (
-        <div className={streamingChrome}>
-          <TransitionsStreamingText text={text} />
-        </div>
-      )
-    }
-    if (streaming && streamingStyle === 'smoothui_response') {
-      return <SmoothUiResponse text={text} streaming={true} className={streamingChrome} />
-    }
-    if (streaming && streamingStyle === 'rareui_streaming') {
-      return (
-        <RareUiStreamingResponse
-          text={text}
-          status="streaming"
-          actions={false}
-          className={streamingChrome}
-        />
       )
     }
     if (streamingStyle === 'beui_streaming') {
@@ -2890,7 +2900,16 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         </BeuiStreamingResponse>
       )
     }
-    return streamingChrome ? <div className={streamingChrome}>{md}</div> : md
+    return (
+      <div
+        data-slot="streaming-markdown-host"
+        data-streaming-style={streamingStyle}
+        data-streaming={streaming ? 'true' : undefined}
+        className={cn('min-w-0', streamingChrome)}
+      >
+        {md}
+      </div>
+    )
   }
 
   const phases = useMemo(() => splitIntoWorkPhases(timeline), [timeline])
@@ -2899,112 +2918,59 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   )
   const effectiveDurationMs =
     turnDurationMs && turnDurationMs > 0 ? turnDurationMs : thoughtDurationMs
+  const isTurnComplete = !isRunning && (!isLive || pendingApprovals.length === 0)
 
-  // Completed Turn Behavior (Shared cleanly across all 3 Agent Working Modes):
-  // Collapse ALL thoughts, tools, interim notes, and context compactions into ONE single
-  // expandable `Worked for` disclosure so ONLY the clean output markdown shows by default.
-  if (!isRunning && (!isLive || pendingApprovals.length === 0)) {
-    return (
-      <div
-        data-slot={`chatcn-flow-${mode}`}
-        data-turn-complete="true"
-        className="flex w-full min-w-0 flex-col gap-3"
-      >
-        {hasWorkSteps ? (
-          <CompletedWorkedForDrawer
-            mode={mode}
-            phases={phases}
-            allEntries={timeline}
-            totalDurationMs={effectiveDurationMs}
-            chatSlot={chatSlot}
-            renderMarkdown={renderMarkdown}
-            findApprovalForTool={findApprovalForTool}
-            onResolveApproval={onResolveApproval}
-            onRetryTool={onRetryTool}
-          />
-        ) : null}
-        {renderUnmatchedApprovals()}
-        {renderMarkdown(finalText, false)}
-      </div>
-    )
-  }
+  // Live Active Work Region Renderers (Declarative 3-mode dispatch — zero if/else ladders)
+  // Separating the work section from the stable final-answer Markdown node guarantees ZERO
+  // "eye-close" unmount/remount blink across all 3 Agent Working Modes when tools finish or complete!
+  const LIVE_WORK_RENDERERS: Record<AgentResponseFlowProps['mode'], () => ReactNode> = {
+    interleaved: () => (
+      <>
+        {phases.map((phase, idx) => {
+          const isLastPhase = idx === phases.length - 1
+          const phaseActive = isLastPhase && finalText.trim().length === 0
+          return (
+            <div key={phase.id} className="flex flex-col gap-2">
+              {phase.workEntries.length > 0 ? (
+                <div className={cn('min-w-0', workChrome)}>
+                  <PhaseWorkBlock
+                    entries={phase.workEntries}
+                    defaultOpen={phaseActive}
+                    isLiveActive={phaseActive}
+                    startedAt={startedAt}
+                    chatSlot={chatSlot}
+                    findApprovalForTool={findApprovalForTool}
+                    onResolveApproval={onResolveApproval}
+                    onRetryTool={onRetryTool}
+                  />
+                </div>
+              ) : null}
+              {phase.interimNote?.text.trim() ? (
+                <div className="py-0.5">
+                  {renderMarkdown(
+                    phase.interimNote.text,
+                    Boolean(phase.interimNote.active && isLive && isRunning),
+                  )}
+                </div>
+              ) : null}
+            </div>
+          )
+        })}
+      </>
+    ),
 
-  // Live Active Turn Renderers (Declarative 3-mode dispatch — zero if/else ladders)
-  const LIVE_MODE_RENDERERS: Record<AgentResponseFlowProps['mode'], () => ReactNode> = {
-    // Mode 1: Interleaved Agent Response (21st.dev `ai-agent-response` curved tree-rail phases)
-    interleaved: () => {
-      const hasActiveThinking = timeline.some((e) => e.kind === 'thinking' && e.active)
-      const showTrailingThinking =
-        isLive &&
-        isRunning &&
-        finalText.trim().length === 0 &&
-        !hasActiveThinking &&
-        !runningTool
-
-      return (
-        <div
-          data-slot="chatcn-flow-interleaved"
-          className="flex w-full min-w-0 flex-col gap-3"
-        >
-          {phases.map((phase, idx) => {
-            const isLastPhase = idx === phases.length - 1
-            const phaseActive = isLastPhase && finalText.trim().length === 0
-            return (
-              <div key={phase.id} className="flex flex-col gap-2">
-                {phase.workEntries.length > 0 ? (
-                  <div className={cn('min-w-0', workChrome)}>
-                    <PhaseWorkBlock
-                      entries={phase.workEntries}
-                      defaultOpen={phaseActive}
-                      isLiveActive={phaseActive}
-                      startedAt={startedAt}
-                      chatSlot={chatSlot}
-                      findApprovalForTool={findApprovalForTool}
-                      onResolveApproval={onResolveApproval}
-                      onRetryTool={onRetryTool}
-                    />
-                  </div>
-                ) : null}
-                {phase.interimNote?.text.trim() ? (
-                  <div className="py-0.5">
-                    {renderMarkdown(
-                      phase.interimNote.text,
-                      Boolean(phase.interimNote.active && isLive && isRunning),
-                    )}
-                  </div>
-                ) : null}
-              </div>
-            )
-          })}
-          {renderUnmatchedApprovals()}
-          {renderMarkdown(finalText, isLive && isRunning)}
-          {showTrailingThinking ? renderThinkingIndicatorNode('Thinking') : null}
-        </div>
-      )
-    },
-
-    // Mode 2: Calm Live Status (single animated verb + seconds, zero tool clutter while working)
     calm_status: () => (
-      <div data-slot="chatcn-flow-calm" className="flex w-full min-w-0 flex-col gap-2.5">
-        <div className={cn('min-w-0', workChrome)}>
-          <LiveStateStatusRow
-            isRunning={isRunning}
-            phase={calmPhase}
-            startedAt={startedAt}
-            durationMs={thoughtDurationMs}
-            chatSlot={chatSlot}
-          />
-        </div>
-        {renderUnmatchedApprovals()}
-        {renderMarkdown(finalText, isLive && isRunning)}
+      <div className={cn('min-w-0', workChrome)}>
+        <LiveStateStatusRow
+          isRunning={isRunning}
+          phase={calmPhase}
+          startedAt={startedAt}
+          durationMs={thoughtDurationMs}
+          chatSlot={chatSlot}
+        />
       </div>
     ),
 
-    // Mode 3: Vertical Stream
-    // 1. Scrollable AICSS thinking stream (auto-scrolls down with fade mask as thought tokens arrive)
-    // 2. Scrollable latest tool calls feed (auto-scrolls down to keep newest tool calls visible)
-    // 3. Live agent words / streaming output below
-    // (When completed, shared CompletedWorkedForDrawer collapses ALL work inside `Worked for` & shows ONLY final markdown!)
     vertical_stream: () => {
       const thinkingActive =
         isLive && isRunning && finalText.trim().length === 0 && !runningTool
@@ -3012,12 +2978,6 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         ? getToolDescriptor(unwrapNormalizedTool(runningTool).name).verb
         : undefined
       const compactionEntries = timeline.filter((e) => e.kind === 'compaction')
-      const interimNotes = timeline.filter(
-        (e): e is Extract<ExecutionTimelineEntry, { kind: 'note' }> =>
-          e.kind === 'note' && e.text.trim().length > 0,
-      )
-      const latestInterimNote =
-        interimNotes.length > 0 ? interimNotes[interimNotes.length - 1] : undefined
       const toolAndCompactionEntries: ExecutionTimelineEntry[] = [
         ...(aggregatedTools.length > 0
           ? [{ id: 'vertical-tools', kind: 'tools' as const, tools: [...aggregatedTools] }]
@@ -3032,64 +2992,136 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         onResolveApproval,
         onRetryTool,
       })
-      // While working in Vertical Stream mode: show ONLY the active/latest interim words
-      // (hiding earlier interim updates as new ones arrive), or final streaming output once started.
-      // When the turn completes, ALL interim words are revealed inside `Worked for`!
       const hasLiveFinalText = finalText.trim().length > 0
       const thinkDurLabel = thoughtDurationMs ? formatCompactDuration(thoughtDurationMs) : undefined
 
       return (
-        <div
-          data-slot="chatcn-flow-vertical"
-          className="flex w-full min-w-0 flex-col gap-3"
-        >
-          <div className={cn('flex min-w-0 flex-col gap-2.5', workChrome)}>
-            {aggregatedThinking.trim().length > 0 ? (
-              <VerticalScrollableThinkingStream
-                content={aggregatedThinking}
-                thinkingActive={thinkingActive}
-                activeToolLabel={activeToolLabel}
-                startedAt={startedAt}
-                durationLabel={thinkDurLabel}
-                chatSlot={chatSlot}
-              />
-            ) : (
-              renderThinkingIndicatorNode(
-                activeToolLabel
-                  ? `${activeToolLabel}…`
-                  : hasLiveFinalText
-                    ? 'Writing'
-                    : 'Thinking',
-              )
-            )}
-
-            <VerticalScrollableToolsFeed
-              items={flatToolItems}
-              tools={aggregatedTools}
-              chatSlot={chatSlot}
+        <div className={cn('flex min-w-0 flex-col gap-2.5', workChrome)}>
+          {aggregatedThinking.trim().length > 0 ? (
+            <VerticalScrollableThinkingStream
+              content={aggregatedThinking}
+              thinkingActive={thinkingActive}
               activeToolLabel={activeToolLabel}
+              startedAt={startedAt}
+              durationLabel={thinkDurLabel}
+              chatSlot={chatSlot}
             />
-          </div>
-          {renderUnmatchedApprovals()}
-          {hasLiveFinalText ? (
-            renderMarkdown(finalText, isLive && isRunning)
-          ) : latestInterimNote ? (
-            <div
-              key={latestInterimNote.id}
-              data-slot="vertical-live-interim-note"
-              data-note-id={latestInterimNote.id}
-              className="min-w-0"
-            >
-              {renderMarkdown(
-                latestInterimNote.text,
-                Boolean(latestInterimNote.active && isLive && isRunning),
-              )}
-            </div>
-          ) : null}
+          ) : (
+            renderThinkingIndicatorNode(
+              activeToolLabel
+                ? `${activeToolLabel}…`
+                : hasLiveFinalText
+                  ? 'Writing'
+                  : 'Thinking',
+            )
+          )}
+
+          <VerticalScrollableToolsFeed
+            items={flatToolItems}
+            tools={aggregatedTools}
+            chatSlot={chatSlot}
+            activeToolLabel={activeToolLabel}
+          />
         </div>
       )
     },
   }
 
-  return <>{LIVE_MODE_RENDERERS[mode]()}</>
+  const hasActiveThinking = timeline.some((e) => e.kind === 'thinking' && e.active)
+  const showTrailingInterleavedThinking =
+    !isTurnComplete &&
+    mode === 'interleaved' &&
+    isLive &&
+    isRunning &&
+    finalText.trim().length === 0 &&
+    !hasActiveThinking &&
+    !runningTool
+
+  const verticalInterimNotes =
+    !isTurnComplete && mode === 'vertical_stream' && finalText.trim().length === 0
+      ? timeline.filter(
+          (e): e is Extract<ExecutionTimelineEntry, { kind: 'note' }> =>
+            e.kind === 'note' && e.text.trim().length > 0,
+        )
+      : []
+  const latestVerticalInterimNote =
+    verticalInterimNotes.length > 0
+      ? verticalInterimNotes[verticalInterimNotes.length - 1]
+      : undefined
+
+  const flowSlotName = isTurnComplete
+    ? `chatcn-flow-${mode}`
+    : mode === 'calm_status'
+      ? 'chatcn-flow-calm'
+      : mode === 'vertical_stream'
+        ? 'chatcn-flow-vertical'
+        : 'chatcn-flow-interleaved'
+
+  return (
+    <div
+      data-slot={flowSlotName}
+      data-turn-complete={isTurnComplete ? 'true' : undefined}
+      className="flex w-full min-w-0 flex-col gap-3"
+    >
+      <AnimatePresence mode="wait" initial={false}>
+        {isTurnComplete ? (
+          hasWorkSteps ? (
+            <motion.div
+              key="work-completed"
+              initial={{ opacity: 0.72 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="min-w-0"
+            >
+              <CompletedWorkedForDrawer
+                mode={mode}
+                phases={phases}
+                allEntries={timeline}
+                totalDurationMs={effectiveDurationMs}
+                chatSlot={chatSlot}
+                renderMarkdown={renderMarkdown}
+                findApprovalForTool={findApprovalForTool}
+                onResolveApproval={onResolveApproval}
+                onRetryTool={onRetryTool}
+              />
+            </motion.div>
+          ) : null
+        ) : (
+          <motion.div
+            key={`work-live-${mode}`}
+            initial={false}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="flex min-w-0 flex-col gap-3"
+          >
+            {LIVE_WORK_RENDERERS[mode]()}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {renderUnmatchedApprovals()}
+
+      {finalText.trim().length > 0 ? (
+        <div key="zenko-final-answer" className="min-w-0">
+          {renderMarkdown(finalText, !isTurnComplete && isLive && isRunning)}
+        </div>
+      ) : latestVerticalInterimNote ? (
+        <div
+          key={latestVerticalInterimNote.id}
+          data-slot="vertical-live-interim-note"
+          data-note-id={latestVerticalInterimNote.id}
+          className="min-w-0 transition-opacity duration-200"
+        >
+          {renderMarkdown(
+            latestVerticalInterimNote.text,
+            Boolean(latestVerticalInterimNote.active && isLive && isRunning),
+          )}
+        </div>
+      ) : null}
+
+      {showTrailingInterleavedThinking ? renderThinkingIndicatorNode('Thinking') : null}
+    </div>
+  )
 })

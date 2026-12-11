@@ -1502,6 +1502,8 @@ impl SnapshotManager {
         tier1.push_str(zenko_core::HOST_ENV_ENVIRONMENT_POLICY);
         tier1.push('\n');
         tier1.push_str(zenko_core::INSTRUCTION_PRECEDENCE_POLICY);
+        tier1.push('\n');
+        tier1.push_str(zenko_core::RICH_UI_FORMATTING_POLICY);
         tier1.push_str("\n</environment>");
 
         let tier1_hash = sha256_hex(&tier1);

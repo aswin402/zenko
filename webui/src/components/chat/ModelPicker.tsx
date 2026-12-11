@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ArrowLeft,
   Check,
@@ -47,7 +48,9 @@ type ModelTriggerChrome =
   | 'accent_tint'
   | 'minimal_bare'
 
-const MODEL_TRIGGER_CHROME_CLASS: Record<Exclude<ModelTriggerChrome, 'bordered_filled'>, string> = {
+const MODEL_TRIGGER_CHROME_CLASS: Record<ModelTriggerChrome, string> = {
+  bordered_filled:
+    'border border-[var(--border)] bg-[var(--surface)]/92 text-[var(--fg)]/92 hover:border-[var(--border-strong)] hover:bg-[var(--card)]',
   border_only:
     'border border-[var(--border)] bg-transparent text-[var(--fg)]/90 hover:border-[var(--accent)]/50',
   background_only:
@@ -55,7 +58,7 @@ const MODEL_TRIGGER_CHROME_CLASS: Record<Exclude<ModelTriggerChrome, 'bordered_f
   accent_tint:
     'border border-[var(--accent)]/38 bg-[color-mix(in_srgb,var(--accent)_11%,transparent)] text-[var(--fg)] hover:border-[var(--accent)]/65',
   minimal_bare:
-    'border border-transparent bg-transparent text-[var(--fg)]/88 hover:text-[var(--fg)]',
+    'border border-transparent bg-transparent text-[var(--fg)]/88 hover:bg-[var(--card)]/55 hover:text-[var(--fg)]',
 }
 
 interface ModelPickerProps {
@@ -74,6 +77,8 @@ interface ModelPickerProps {
     | 'compact_inline'
     | 'rareui_picker'
   triggerChrome?: ModelTriggerChrome
+  showProvider?: boolean
+  showIcon?: boolean
   pillClass: string
   open: boolean
   onOpenChange: (next: boolean) => void
@@ -104,6 +109,8 @@ export function ModelPicker({
   activeModels,
   pickerStyle,
   triggerChrome = 'bordered_filled',
+  showProvider = true,
+  showIcon = true,
   pillClass,
   open,
   onOpenChange,
@@ -121,12 +128,12 @@ export function ModelPicker({
   inlinePreview = false,
 }: ModelPickerProps) {
   const effectiveTriggerClass = cn(
-    triggerChrome === 'bordered_filled'
-      ? undefined
-      : MODEL_TRIGGER_CHROME_CLASS[triggerChrome],
+    MODEL_TRIGGER_CHROME_CLASS[triggerChrome] || MODEL_TRIGGER_CHROME_CLASS.bordered_filled,
     pillClass,
   )
   const containerRef = useRef<HTMLDivElement>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
+  const [popoverCoords, setPopoverCoords] = useState<{ left: number; bottom: number } | null>(null)
   const [step, setStep] = useState<'providers' | 'models'>('providers')
   const [browsingProvider, setBrowsingProvider] = useState<string>(activeProvider)
   const [cache, setCache] = useState<Record<string, ModelInfo[]>>({})
@@ -142,13 +149,42 @@ export function ModelPicker({
     }
   }, [activeProvider, activeModels])
 
+  // Position portalled popover cleanly above trigger so overflow-hidden composer loaders never clip it!
+  useLayoutEffect(() => {
+    if (!open || inlinePreview || typeof window === 'undefined') {
+      setPopoverCoords(null)
+      return
+    }
+    const updatePosition = () => {
+      const el = containerRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      const maxWidth = pickerStyle === 'split_pane' ? 470 : 350
+      const clampedLeft = Math.max(12, Math.min(rect.left, window.innerWidth - maxWidth - 12))
+      const bottom = Math.max(12, window.innerHeight - rect.top + 8)
+      setPopoverCoords({ left: clampedLeft, bottom })
+    }
+    updatePosition()
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
+    return () => {
+      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
+    }
+  }, [open, inlinePreview, pickerStyle])
+
   // Close popover on outside click or Escape key (non-preview mode)
   useEffect(() => {
     if (!open || inlinePreview) return
     const onPointer = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        onOpenChange(false)
+      const target = e.target as Node
+      if (
+        containerRef.current?.contains(target) ||
+        popoverRef.current?.contains(target)
+      ) {
+        return
       }
+      onOpenChange(false)
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -754,19 +790,25 @@ export function ModelPicker({
   const triggerPillButton = (
     <button
       type="button"
+      data-slot="model-picker-trigger"
+      data-trigger-chrome={triggerChrome}
+      data-show-provider={showProvider ? 'true' : 'false'}
+      data-show-icon={showIcon ? 'true' : 'false'}
       onClick={() => !inlinePreview && onOpenChange(!open)}
       className={cn(
         'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[12px] transition-colors',
         effectiveTriggerClass,
       )}
     >
-      <Cpu size={12.5} style={{ color: 'var(--accent)' }} />
-      {activeDesc && (
+      {showIcon ? <Cpu size={12.5} style={{ color: 'var(--accent)' }} /> : null}
+      {showProvider && activeDesc ? (
         <span className="hidden text-[11px] text-[var(--muted)] sm:inline">
           {activeDesc.label}
         </span>
-      )}
-      {activeDesc && <span className="hidden text-[var(--border)] sm:inline">/</span>}
+      ) : null}
+      {showProvider && activeDesc ? (
+        <span className="hidden text-[var(--border)] sm:inline">/</span>
+      ) : null}
       <span className="max-w-[155px] truncate font-medium text-[var(--fg)]">{shortModel}</span>
       {activeMeta?.is_free && (
         <span
@@ -806,24 +848,34 @@ export function ModelPicker({
     )
   }
 
+  const portalPopover =
+    typeof document !== 'undefined'
+      ? createPortal(
+          <AnimatePresence>
+            {open && popoverCoords ? (
+              <motion.div
+                ref={popoverRef}
+                initial={menuAnimation === 'instant' ? false : { opacity: 0, y: 6, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={menuAnimation === 'instant' ? undefined : { opacity: 0, y: 6, scale: 0.98 }}
+                transition={menuAnimation === 'instant' ? { duration: 0 } : SPRING_PANEL}
+                data-slot="model-picker-portal"
+                data-composer-menu-anim={menuAnimation || undefined}
+                style={{ left: popoverCoords.left, bottom: popoverCoords.bottom }}
+                className="fixed z-[90] max-h-[min(520px,calc(100vh-80px))]"
+              >
+                {popoverBody}
+              </motion.div>
+            ) : null}
+          </AnimatePresence>,
+          document.body,
+        )
+      : null
+
   return (
     <div ref={containerRef} className="relative">
       {triggerPillButton}
-
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            initial={menuAnimation === 'instant' ? false : { opacity: 0, y: 6, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={menuAnimation === 'instant' ? undefined : { opacity: 0, y: 6, scale: 0.98 }}
-            transition={menuAnimation === 'instant' ? { duration: 0 } : SPRING_PANEL}
-            data-composer-menu-anim={menuAnimation || undefined}
-            className="absolute bottom-9 left-0 z-50"
-          >
-            {popoverBody}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {portalPopover}
     </div>
   )
 }

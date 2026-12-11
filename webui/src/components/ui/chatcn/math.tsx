@@ -14,6 +14,7 @@ type Katex = typeof import("katex")["default"]
 
 let stylesheet: string | false | undefined
 let katexTask: Promise<{ katex: Katex; styled: boolean }> | undefined
+let resolvedKatex: { katex: Katex; styled: boolean } | undefined
 
 /**
  * Where KaTeX's stylesheet comes from. By default chatcn adds it from jsDelivr, pinned to the
@@ -79,9 +80,29 @@ function loadKatex() {
     const katex = mod.default
     const styled = await ensureStyles(katex.version)
     if (styled) await preloadFonts()
-    return { katex, styled }
+    resolvedKatex = { katex, styled }
+    return resolvedKatex
   })
   return katexTask
+}
+
+function renderKatexSync(
+  loaded: { katex: Katex; styled: boolean },
+  tex: string,
+  display: boolean,
+): RenderResult {
+  try {
+    const html = loaded.katex.renderToString(tex, {
+      displayMode: display,
+      throwOnError: true,
+      strict: "ignore",
+      trust: false,
+      output: loaded.styled ? "htmlAndMathml" : "mathml",
+    })
+    return { html }
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) }
+  }
 }
 
 type RenderResult = { html: string } | { error: string }
@@ -90,33 +111,25 @@ type RenderResult = { html: string } | { error: string }
 const arrive = "ease-chatcn-out transition-opacity duration-150 starting:opacity-0"
 
 function useKatex(tex: string, display: boolean, enabled: boolean) {
-  const [result, setResult] = React.useState<RenderResult>()
+  const syncResult = React.useMemo(
+    () => (enabled && resolvedKatex ? renderKatexSync(resolvedKatex, tex, display) : undefined),
+    [tex, display, enabled],
+  )
+  const [asyncResult, setAsyncResult] = React.useState<RenderResult>()
   React.useEffect(() => {
-    if (!enabled) return
+    if (!enabled || syncResult) return
     let alive = true
     loadKatex()
-      .then(({ katex, styled }) => {
+      .then((loaded) => {
         if (!alive) return
-        try {
-          const html = katex.renderToString(tex, {
-            displayMode: display,
-            throwOnError: true,
-            strict: "ignore",
-            trust: false,
-            // Without KaTeX's CSS the HTML output breaks apart; the browser lays out MathML itself.
-            output: styled ? "htmlAndMathml" : "mathml",
-          })
-          setResult({ html })
-        } catch (error) {
-          setResult({ error: error instanceof Error ? error.message : String(error) })
-        }
+        setAsyncResult(renderKatexSync(loaded, tex, display))
       })
-      .catch(() => alive && setResult({ error: "KaTeX could not be loaded." }))
+      .catch(() => alive && setAsyncResult({ error: "KaTeX could not be loaded." }))
     return () => {
       alive = false
     }
-  }, [tex, display, enabled])
-  return enabled ? result : undefined
+  }, [tex, display, enabled, syncResult])
+  return enabled ? (syncResult ?? asyncResult) : undefined
 }
 
 /* -------------------------------------------------------------------------------------------------
@@ -147,7 +160,9 @@ function MathFormula({
   ...props
 }: MathProps) {
   const source = tex.trim()
-  const result = useKatex(source, display, !streaming && source.length > 0)
+  // Render completed formulas immediately even while the surrounding message is still streaming
+  // (KaTeX's throwOnError cleanly falls back to source if an expression is momentarily mid-token).
+  const result = useKatex(source, display, source.length > 0)
   const html = result && "html" in result ? result.html : undefined
   const error = result && "error" in result ? result.error : undefined
 

@@ -1075,11 +1075,13 @@ html, body, #root {
 }
 
 .scrollbar-hide {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
+  -ms-overflow-style: none !important;
+  scrollbar-width: none !important;
 }
 .scrollbar-hide::-webkit-scrollbar {
-  display: none;
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
 }
 
 @keyframes z-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
@@ -3023,6 +3025,40 @@ html, body, #root {
   opacity: 0.72;
   vertical-align: 0.04em;
   animation: zenko-caret-blink-kf 1.2s ease-in-out infinite;
+}
+
+/* Smooth GPU streaming block arrival for Markdown across all streaming_style options (zero layout reflow) */
+@keyframes zenko-stream-block-soft-in {
+  from {
+    opacity: 0.42;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes zenko-stream-block-blur-in {
+  from {
+    opacity: 0.32;
+    filter: blur(2.5px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+
+[data-slot="streaming-markdown-host"][data-streaming="true"] [data-slot="markdown-content"] > :last-child {
+  animation: zenko-stream-block-soft-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+[data-slot="streaming-markdown-host"][data-streaming="true"][data-streaming-style="transitions_stream"] [data-slot="markdown-content"] > :last-child,
+[data-slot="streaming-markdown-host"][data-streaming="true"][data-streaming-style="rareui_streaming"] [data-slot="markdown-content"] > :last-child,
+[data-slot="streaming-markdown-host"][data-streaming="true"][data-streaming-style="aicss_streaming_text"] [data-slot="markdown-content"] > :last-child,
+[data-slot="streaming-markdown-host"][data-streaming="true"][data-streaming-style="interior_stream"] [data-slot="markdown-content"] > :last-child {
+  animation: zenko-stream-block-blur-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -670,7 +670,9 @@ function PromptModelPickerPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
             onOpenChange={setOpen}
             inlinePreview
             pickerStyle={pickerStyle}
-            triggerChrome="minimal_bare"
+            triggerChrome={ui.components.composer.model_trigger_chrome || 'bordered_filled'}
+            showProvider={ui.components.composer.model_picker_show_provider !== false}
+            showIcon={ui.components.composer.model_picker_show_icon !== false}
             pillClass={chrome}
             menuPanelClassName={menuPanelChrome}
             menuAnimation={menuAnim}

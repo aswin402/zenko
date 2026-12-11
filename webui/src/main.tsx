@@ -1,8 +1,13 @@
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
+import 'katex/dist/katex.min.css'
+import { configureMath } from '@/components/ui/chatcn/math'
 import { TooltipProvider } from '@/components/ui/chatcn/tooltip'
 import App from './App.tsx'
 import './index.css'
+
+// KaTeX CSS is bundled directly by Vite into webui/dist (100% offline, zero CDN dependency).
+configureMath({ stylesheet: false })
 
 interface RootBoundaryState {
   error: Error | null

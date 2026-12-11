@@ -233,12 +233,12 @@ export function HalaskaTable({
       <div className="w-full overflow-x-auto">
       <table className="w-full border-collapse text-left text-[12.5px]">
         <thead>
-          <tr className="border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--fg)_3.5%,transparent)]">
+          <tr className="sticky top-0 z-10 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--fg)_5%,var(--surface))]">
             {columns.map((col, idx) => (
               <th
                 key={col}
                 className={cn(
-                  'px-3.5 py-2 text-[11px] font-medium tracking-wide text-[var(--muted)]',
+                  'sticky top-0 z-10 bg-[color-mix(in_srgb,var(--fg)_5%,var(--surface))] px-3.5 py-2 text-[11px] font-medium tracking-wide text-[var(--muted)]',
                   numSet.has(idx) && 'text-right',
                 )}
               >

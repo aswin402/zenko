@@ -946,13 +946,29 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "prompt_model_picker",
                 group: "Composer & Controls",
                 label: "Model Picker & Menu",
-                description: "Independent model selector pill and dropdown layout inside the composer toolbar.",
+                description: "Model selector trigger button style, provider/icon visibility, dropdown menu layout, and independent border, radius & background.",
                 preview: "prompt_model_picker",
                 controls: &[
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_model_picker",
                         "Show Model Picker",
                         "Display the active provider & model picker inside the prompt bar.",
+                    ),
+                    cards_ctrl(
+                        "components.composer.model_trigger_chrome",
+                        "Model Button Style",
+                        "Trigger pill chrome inside the composer toolbar: bordered fill, border only, soft fill, accent tint, or bare minimal.",
+                        OPT_MODEL_TRIGGER_CHROME,
+                    ),
+                    toggle_ctrl(
+                        "components.composer.model_picker_show_provider",
+                        "Show Provider Name",
+                        "Display the active provider prefix (e.g. MiniMax /) before the model name on the trigger button.",
+                    ),
+                    toggle_ctrl(
+                        "components.composer.model_picker_show_icon",
+                        "Show Model Icon",
+                        "Display the processor icon on the model picker trigger button.",
                     ),
                     cards_ctrl(
                         "components.composer.model_picker_style",
@@ -2537,7 +2553,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 group: "Sidebar Container",
                 label: "Collapsed Rail",
                 description: "Compact icon rail style, border, corner radius, and background shown when the left sidebar is collapsed.",
-                preview: "left_menubar",
+                preview: "left_menubar_collapsed",
                 controls: &[
                     cards_ctrl(
                         "components.left_menubar.collapsed_rail_style",
@@ -2592,27 +2608,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Display subtle updated-time metadata beneath chat titles.",
                     ),
                     surface_chrome("components.chat_page.component_chrome.session_items"),
-                ],
-            },
-            StudioSubComponent {
-                id: "profile_menu",
-                group: "Sidebar Content",
-                label: "Workspace Profile Menu",
-                description: "Motion Brew interactive profile & appearance switcher card anchored cleanly at the sidebar footer.",
-                preview: "profile_menu",
-                controls: &[
-                    toggle_ctrl(
-                        "components.left_menubar.show_profile_menu",
-                        "Show Sidebar Profile Menu",
-                        "Display the workspace account & appearance menu in the left sidebar footer.",
-                    ),
-                    cards_ctrl(
-                        "components.left_menubar.profile_menu_style",
-                        "Profile Menu Variant",
-                        "Motion Brew animated menu card, compact workspace card, or minimal account row.",
-                        OPT_PROFILE_MENU_STYLE,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.profile_menu"),
                 ],
             },
         ],

@@ -28,6 +28,11 @@ import { ToolFallback, type ToolBaseProps } from '@/components/ui/chatcn/tool-fa
 import { CommitCard } from '@/components/ui/chatcn/commit-card'
 import { Subagent } from '@/components/ui/chatcn/subagent'
 import { DiffViewer } from '@/components/ui/chatcn/diff-viewer'
+import { TestResults, type TestCase } from '@/components/ui/chatcn/test-results'
+import { StackTrace } from '@/components/ui/chatcn/stack-trace'
+import { RetrievedChunks, type RetrievedChunk } from '@/components/ui/chatcn/retrieved-chunks'
+import { BackgroundRun } from '@/components/ui/chatcn/background-run'
+import { Handoff } from '@/components/ui/chatcn/handoff'
 import {
   ToolResult as BeuiToolResult,
   ToolResultOutput as BeuiToolResultOutput,
@@ -330,6 +335,106 @@ export function extractChatCnToolDetail(tool: NormalizedToolStep): string | unde
   return undefined
 }
 
+/**
+ * Deterministic line-scanner parsing Rust `cargo test` / JS `vitest`/`jest` / Python `pytest`
+ * output lines into `TestCase[]` (zero regex backtracking).
+ */
+function parseTestCasesFromOutput(command: string | undefined, content: string | undefined): TestCase[] {
+  if (!content) return []
+  const cmdLower = (command || '').toLowerCase()
+  const looksLikeTestCmd =
+    cmdLower.includes('test') || cmdLower.includes('vitest') || cmdLower.includes('pytest') || cmdLower.includes('jest')
+  if (!looksLikeTestCmd && !content.includes('test result:')) return []
+
+  const cases: TestCase[] = []
+  let idx = 0
+  for (const rawLine of content.split('\n')) {
+    const line = rawLine.trim()
+    if (!line) continue
+    // Rust `cargo test`: `test module::case_name ... ok` / `FAILED` / `ignored`
+    if (line.startsWith('test ') && line.includes(' ... ')) {
+      const splitIdx = line.lastIndexOf(' ... ')
+      const fullName = line.slice(5, splitIdx).trim()
+      const statusRaw = line.slice(splitIdx + 5).trim().toLowerCase()
+      if (fullName && (statusRaw === 'ok' || statusRaw === 'failed' || statusRaw === 'ignored')) {
+        const parts = fullName.split('::')
+        const name = parts.pop() || fullName
+        const file = parts.length > 0 ? `${parts.join('/')}.rs` : 'tests'
+        cases.push({
+          id: `t-${idx++}`,
+          name,
+          file,
+          status: statusRaw === 'ok' ? 'passed' : statusRaw === 'failed' ? 'failed' : 'skipped',
+        })
+      }
+      continue
+    }
+    // Vitest / Jest: `✓ test name` / `× test name` / `✗ test name`
+    if (line.startsWith('✓ ') || line.startsWith('✔ ') || line.startsWith('× ') || line.startsWith('✗ ')) {
+      const passed = line.startsWith('✓ ') || line.startsWith('✔ ')
+      const name = line.slice(2).trim()
+      if (name.length > 0 && name.length < 180) {
+        cases.push({
+          id: `t-${idx++}`,
+          name,
+          file: 'suite',
+          status: passed ? 'passed' : 'failed',
+        })
+      }
+    }
+    if (cases.length >= 60) break
+  }
+  return cases
+}
+
+/** Deterministic check for stack traces in failed command/code outputs. */
+function looksLikeStackTrace(content: string | undefined): boolean {
+  if (!content || content.length < 24) return false
+  return (
+    (content.includes('\n    at ') || content.includes('\n  at ')) ||
+    content.includes('panicked at ') ||
+    content.includes('Traceback (most recent call last):')
+  )
+}
+
+/** Deterministic extraction of retrieved knowledge/recall chunks from JSON or line output. */
+function parseRetrievedChunks(content: string | undefined): RetrievedChunk[] {
+  if (!content) return []
+  const obj = asObj(content)
+  const rawList = Array.isArray(obj.chunks)
+    ? obj.chunks
+    : Array.isArray(obj.results)
+      ? obj.results
+      : Array.isArray(obj.items)
+        ? obj.items
+        : Array.isArray(obj.hits)
+          ? obj.hits
+          : Array.isArray(obj.pages)
+            ? obj.pages
+            : null
+  const out: RetrievedChunk[] = []
+  if (rawList) {
+    rawList.slice(0, 12).forEach((entry, i) => {
+      if (!entry || typeof entry !== 'object') return
+      const rec = entry as Record<string, unknown>
+      const text = pickStr(rec, ['text', 'snippet', 'excerpt', 'content', 'summary', 'body'])
+      const source = pickStr(rec, ['source', 'path', 'uri', 'title', 'url', 'slug', 'id'])
+      if (!text && !source) return
+      const rawScore = pickNum(rec, ['score', 'relevance', 'similarity', 'rank_score'])
+      out.push({
+        id: pickStr(rec, ['id']) || `chunk-${i}`,
+        text: (text || source || '').slice(0, 420),
+        source: source || `Match #${i + 1}`,
+        href: pickStr(rec, ['url', 'href']),
+        location: pickStr(rec, ['location', 'section', 'heading', 'scope']),
+        score: rawScore !== undefined ? Math.max(0, Math.min(1, rawScore > 1 ? rawScore / 100 : rawScore)) : Math.max(0.45, 0.95 - i * 0.08),
+        rank: i + 1,
+      })
+    })
+  }
+  return out
+}
+
 type SpecializedKind =
   | 'file_read'
   | 'file_edit'
@@ -343,6 +448,9 @@ type SpecializedKind =
   | 'code_exec'
   | 'commit'
   | 'subagent'
+  | 'retrieved_chunks'
+  | 'background_run'
+  | 'handoff'
 
 const SPECIALIZED_KIND_MAP: Readonly<Record<string, SpecializedKind>> = {
   read_file: 'file_read',
@@ -350,12 +458,14 @@ const SPECIALIZED_KIND_MAP: Readonly<Record<string, SpecializedKind>> = {
   view_file: 'file_read',
   edit_file: 'file_edit',
   file_edit: 'file_edit',
+  hash_edit: 'file_edit',
   patch_file: 'file_edit',
   apply_patch: 'file_edit',
   write_file: 'file_write',
   file_write: 'file_write',
   create_file: 'file_write',
   search_code: 'search_code',
+  code_search: 'search_code',
   search_files: 'search_code',
   grep: 'search_code',
   ripgrep: 'search_code',
@@ -372,17 +482,31 @@ const SPECIALIZED_KIND_MAP: Readonly<Record<string, SpecializedKind>> = {
   zcrawl: 'browser',
   browser_use: 'browser',
   browser_action: 'browser',
+  memory_tool: 'memory',
   memory_manage: 'memory',
   save_memory: 'memory',
   update_memory: 'memory',
   forget_memory: 'memory',
-  project_brain: 'memory',
   code_exec: 'code_exec',
   python_exec: 'code_exec',
+  script_block: 'code_exec',
   git_commit: 'commit',
   subagent: 'subagent',
+  spawn_agent: 'subagent',
   spawn_subagent: 'subagent',
   invoke_subagent: 'subagent',
+  zsearch_recall: 'retrieved_chunks',
+  knowledge_catalog: 'retrieved_chunks',
+  project_brain: 'retrieved_chunks',
+  research_vault: 'retrieved_chunks',
+  session_search: 'retrieved_chunks',
+  job_list: 'background_run',
+  job_read: 'background_run',
+  job_wait: 'background_run',
+  job_input: 'background_run',
+  job_stop: 'background_run',
+  goal_loop: 'background_run',
+  agent_message: 'handoff',
 }
 
 const BROWSER_ACTION_MAP: Readonly<Record<string, BrowserActionKind>> = {
@@ -466,16 +590,42 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
       />
     )
   },
-  bash: ({ tool, args, base }) => (
-    <ToolBash
-      {...base}
-      command={pickStr(args, ['command', 'cmd']) ?? tool.args_preview}
-      output={tool.status === 'error' ? undefined : tool.content}
-      stderr={tool.status === 'error' ? tool.content : undefined}
-      exitCode={tool.status === 'error' ? 1 : tool.status === 'ok' ? 0 : undefined}
-      cwd={pickStr(args, ['cwd', 'workdir', 'dir'])}
-    />
-  ),
+  bash: ({ tool, args, base }) => {
+    const command = pickStr(args, ['command', 'cmd']) ?? tool.args_preview
+    if (tool.status !== 'running') {
+      const testCases = parseTestCasesFromOutput(command, tool.content)
+      if (testCases.length >= 2) {
+        return (
+          <TestResults
+            tests={testCases}
+            durationMs={tool.duration_ms}
+            title={command ? `Tests · ${command.slice(0, 48)}` : 'Test Results'}
+            className={base.className}
+          />
+        )
+      }
+      if (tool.status === 'error' && looksLikeStackTrace(tool.content)) {
+        return (
+          <StackTrace
+            trace={tool.content || ''}
+            name={command ? command.slice(0, 48) : 'Command failed'}
+            variant="card"
+            className={base.className}
+          />
+        )
+      }
+    }
+    return (
+      <ToolBash
+        {...base}
+        command={command}
+        output={tool.status === 'error' ? undefined : tool.content}
+        stderr={tool.status === 'error' ? tool.content : undefined}
+        exitCode={tool.status === 'error' ? 1 : tool.status === 'ok' ? 0 : undefined}
+        cwd={pickStr(args, ['cwd', 'workdir', 'dir'])}
+      />
+    )
+  },
   web_fetch: ({ tool, args, base }) => {
     const outObj = asObj(tool.content)
     return (
@@ -586,6 +736,51 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
       />
     )
   },
+  retrieved_chunks: ({ tool, args, base, fallbackBase }) => {
+    const query = pickStr(args, ['query', 'q', 'topic', 'pattern', 'slug', 'action'])
+    const chunks = parseRetrievedChunks(tool.content)
+    if (chunks.length > 0 || tool.status === 'running') {
+      return (
+        <RetrievedChunks
+          chunks={chunks}
+          query={query}
+          loading={tool.status === 'running'}
+          title={humanChatCnToolTitle(tool.name)}
+          maxHeight={240}
+          className={base.className}
+        />
+      )
+    }
+    return <ToolFallback {...fallbackBase} input={tool.raw_args ?? tool.args_preview} output={tool.content} />
+  },
+  background_run: ({ tool, args, base }) => (
+    <BackgroundRun
+      id={tool.id}
+      title={pickStr(args, ['goal', 'command', 'name', 'action']) ?? humanChatCnToolTitle(tool.name)}
+      status={
+        tool.status === 'running'
+          ? 'running'
+          : tool.status === 'error'
+            ? 'failed'
+            : 'done'
+      }
+      context={pickStr(args, ['job_id', 'id', 'cwd'])}
+      step={tool.status === 'running' ? tool.args_preview?.slice(0, 120) : undefined}
+      summary={tool.status === 'ok' ? tool.content?.slice(0, 160) : undefined}
+      error={tool.status === 'error' ? tool.content?.slice(0, 200) : undefined}
+      durationMs={tool.duration_ms}
+      className={base.className}
+    />
+  ),
+  handoff: ({ tool, args, base }) => (
+    <Handoff
+      from="Coordinator"
+      to={pickStr(args, ['to', 'agent_id', 'recipient', 'role']) ?? 'Subagent'}
+      reason={pickStr(args, ['message', 'reason', 'task'])?.slice(0, 140)}
+      status={tool.status === 'running' ? 'pending' : 'done'}
+      className={base.className}
+    />
+  ),
 }
 
 /**

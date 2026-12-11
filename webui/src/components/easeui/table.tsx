@@ -24,7 +24,7 @@ export function Table({ className, ...props }: HTMLAttributes<HTMLTableElement>)
 export function TableHeader({ className, ...props }: HTMLAttributes<HTMLTableSectionElement>) {
   return (
     <thead
-      className={cn("bg-[color-mix(in_srgb,var(--fg)_3.5%,transparent)]", className)}
+      className={cn("sticky top-0 z-10 bg-[color-mix(in_srgb,var(--fg)_5%,var(--surface))]", className)}
       {...props}
     />
   );

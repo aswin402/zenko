@@ -3,6 +3,7 @@
 import * as React from "react"
 import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
+import { normalizeBlockMathFences, remarkZenkoMath } from "@/lib/markdown-math"
 import { CodeBlock, type CodeBlockOptions } from "@/components/ui/chatcn/code-block"
 import { CodeBlock as BeuiCodeBlock } from "@/components/beui-kit/components/agents/code-block"
 import { CodeBlock as RareUiCodeBlock } from "@/components/rareui/code-block"
@@ -261,6 +262,64 @@ function textOf(children: React.ReactNode): string | null {
   return null
 }
 
+const SHELL_SNIPPET_LANGS = new Set(["sh", "bash", "zsh", "shell", "console", "cmd", "ps1", "powershell", "snippet"])
+
+function isShellSnippetFence(language: string | undefined, code: string): boolean {
+  if (code.includes("\n")) return false
+  if (language) return SHELL_SNIPPET_LANGS.has(language.toLowerCase())
+  const t = code.trim()
+  return (
+    t.startsWith("$ ") ||
+    t.startsWith("npm ") ||
+    t.startsWith("pnpm ") ||
+    t.startsWith("bun ") ||
+    t.startsWith("bunx ") ||
+    t.startsWith("npx ") ||
+    t.startsWith("cargo ") ||
+    t.startsWith("git ") ||
+    t.startsWith("curl ") ||
+    t.startsWith("just ") ||
+    t.startsWith("docker ") ||
+    t.startsWith("uv ") ||
+    t.startsWith("pip ")
+  )
+}
+
+function MarkdownSpan({
+  children,
+  ...rest
+}: React.ComponentProps<"span"> & {
+  node?: unknown
+  "data-zenko-math"?: string
+  "data-tex"?: string
+}) {
+  const settings = React.useContext(SettingsContext)
+  const mathKind = rest["data-zenko-math"]
+  const tex = rest["data-tex"]
+  if (mathKind && typeof tex === "string") {
+    if (settings.richBlocks.enableMath === false) {
+      return <span>{mathKind === "block" ? `$$${tex}$$` : `$${tex}$`}</span>
+    }
+    const display = mathKind === "block"
+    const variant = settings.richBlocks.mathVariant || "clean_block"
+    return (
+      <MathFormula
+        tex={tex}
+        display={display}
+        streaming={settings.streaming}
+        data-math-variant={variant}
+        className={cn(
+          display && "my-5",
+          display && MATH_VARIANT_CLASS[variant],
+          display && settings.richBlocks.mathChrome,
+        )}
+      />
+    )
+  }
+  const { node: _node, ...spanProps } = rest
+  return <span {...spanProps}>{children}</span>
+}
+
 function MarkdownCode({
   className,
   children,
@@ -305,7 +364,7 @@ function MarkdownCode({
     )
   }
 
-  if (settings.codeBlock.style === "aimran_copy_command" && !code.includes("\n")) {
+  if (settings.codeBlock.style === "aimran_copy_command" && isShellSnippetFence(language, code)) {
     return (
       <div className="my-4">
         <CopyCommand
@@ -361,7 +420,7 @@ function MarkdownCode({
     )
   }
 
-  if (settings.codeBlock.style === "halaska_copy_input" && !code.includes("\n")) {
+  if (settings.codeBlock.style === "halaska_copy_input" && isShellSnippetFence(language, code)) {
     return (
       <div className="my-4">
         <HalaskaCopyInput
@@ -372,7 +431,7 @@ function MarkdownCode({
     )
   }
 
-  if (settings.codeBlock.style === "chatcn_snippet" && !code.includes("\n")) {
+  if (settings.codeBlock.style === "chatcn_snippet" && isShellSnippetFence(language, code)) {
     return renderConfiguredSnippet(code, settings, settings.codeBlock.chromeClass)
   }
 
@@ -650,6 +709,7 @@ const baseComponents: Components = {
   hr: () => <hr className="border-chatcn-border my-8 border-0 border-t" />,
   pre: ({ children }) => <>{children}</>,
   code: MarkdownCode,
+  span: MarkdownSpan,
   input: MarkdownInput,
   table: MarkdownTable,
 }
@@ -794,6 +854,17 @@ function Markdown({
     () => (overrides ? { ...baseComponents, ...overrides } : baseComponents),
     [overrides],
   )
+  const preparedMarkdown = React.useMemo(
+    () =>
+      richBlocks?.enableMath === false
+        ? shown.text
+        : normalizeBlockMathFences(shown.text),
+    [shown.text, richBlocks?.enableMath],
+  )
+  const remarkPlugins = React.useMemo(
+    () => (richBlocks?.enableMath === false ? [remarkGfm] : [remarkGfm, remarkZenkoMath]),
+    [richBlocks?.enableMath],
+  )
   const empty = shown.text.trim().length === 0
 
   const useClassicZenkoTheme = markdownStyle !== "chatcn_markdown"
@@ -837,8 +908,8 @@ function Markdown({
             data-slot="markdown-content"
             className="space-y-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
           >
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={merged}>
-              {shown.text}
+            <ReactMarkdown remarkPlugins={remarkPlugins} components={merged}>
+              {preparedMarkdown}
             </ReactMarkdown>
           </div>
         )}

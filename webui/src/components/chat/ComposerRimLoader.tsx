@@ -232,27 +232,32 @@ export function ComposerRimLoader({
         data-rim-tone={chatSlot?.composer_loader_color_tone || 'theme_accent'}
         data-rim-gradient={useGradient ? 'on' : 'off'}
         data-rim-glow={useGlow ? 'on' : 'off'}
-        className={cn('relative overflow-hidden p-[1.5px]', rimChrome, className)}
+        className={cn('relative p-[1.5px]', rimChrome, className)}
         style={{ borderRadius: `${radius}px` }}
       >
         <span
           aria-hidden="true"
-          className={cn(
-            'pointer-events-none absolute -inset-[80%] transition-opacity duration-300',
-            active ? 'zenko-rim-spin' : 'opacity-0',
-          )}
-          style={
-            {
-              opacity: active ? strength : 0,
-              animationDuration: `${speedSec}s`,
-              background: useGradient
-                ? `conic-gradient(from 0deg, transparent 0deg, ${c0} 60deg, ${c1} 125deg, transparent 190deg, ${c2} 255deg, ${c3} 320deg, transparent 360deg)`
-                : `conic-gradient(from 0deg, transparent 0deg, ${palette.primary} 95deg, transparent 170deg, transparent 360deg)`,
-            } as CSSProperties
-          }
-        />
+          className="pointer-events-none absolute inset-0 overflow-hidden"
+          style={{ borderRadius: `${radius}px` }}
+        >
+          <span
+            className={cn(
+              'pointer-events-none absolute -inset-[80%] transition-opacity duration-300',
+              active ? 'zenko-rim-spin' : 'opacity-0',
+            )}
+            style={
+              {
+                opacity: active ? strength : 0,
+                animationDuration: `${speedSec}s`,
+                background: useGradient
+                  ? `conic-gradient(from 0deg, transparent 0deg, ${c0} 60deg, ${c1} 125deg, transparent 190deg, ${c2} 255deg, ${c3} 320deg, transparent 360deg)`
+                  : `conic-gradient(from 0deg, transparent 0deg, ${palette.primary} 95deg, transparent 170deg, transparent 360deg)`,
+              } as CSSProperties
+            }
+          />
+        </span>
         <div
-          className="relative z-10 overflow-hidden bg-[var(--bg)]"
+          className="relative z-10 bg-[var(--bg)]"
           style={{ borderRadius: `${Math.max(2, radius - 2)}px` }}
         >
           {children}
@@ -398,7 +403,7 @@ export function ComposerRimLoader({
       data-rim-tone={chatSlot?.composer_loader_color_tone || 'theme_accent'}
       data-rim-gradient={useGradient ? 'on' : 'off'}
       data-rim-glow={useGlow ? 'on' : 'off'}
-      className={cn('relative overflow-hidden', rimChrome, className)}
+      className={cn('relative', rimChrome, className)}
       style={{ borderRadius: `${radius}px` }}
     >
       <span

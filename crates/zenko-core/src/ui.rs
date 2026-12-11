@@ -720,6 +720,10 @@ pub struct ComposerSlotConfig {
     pub model_picker_style: String,
     #[serde(default = "default_model_trigger_chrome")]
     pub model_trigger_chrome: String,
+    #[serde(default = "default_true_ui")]
+    pub model_picker_show_provider: bool,
+    #[serde(default = "default_true_ui")]
+    pub model_picker_show_icon: bool,
     #[serde(default = "default_send_shape")]
     pub send_button_shape: String,
     #[serde(default = "default_send_icon")]
@@ -778,6 +782,8 @@ impl Default for ComposerSlotConfig {
             shell_variant: default_composer_shell(),
             model_picker_style: default_model_picker_style(),
             model_trigger_chrome: default_model_trigger_chrome(),
+            model_picker_show_provider: true,
+            model_picker_show_icon: true,
             send_button_shape: default_send_shape(),
             send_button_icon: default_send_icon(),
             context_meter: default_context_meter(),

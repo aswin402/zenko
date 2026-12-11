@@ -749,7 +749,9 @@ export const PromptComposer = memo(function PromptComposer({
                       }
                     }}
                     pickerStyle={modelPickerStyle}
-                    triggerChrome="minimal_bare"
+                    triggerChrome={composerStyle.model_trigger_chrome || 'bordered_filled'}
+                    showProvider={composerStyle.model_picker_show_provider !== false}
+                    showIcon={composerStyle.model_picker_show_icon !== false}
                     pillClass={modelPickerChrome}
                     showThinkingControl={true}
                     thinkingSelectorStyle={thinkingSelectorStyle}

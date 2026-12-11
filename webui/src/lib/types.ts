@@ -616,6 +616,8 @@ export interface ComponentSlots {
       | 'background_only'
       | 'accent_tint'
       | 'minimal_bare'
+    model_picker_show_provider?: boolean
+    model_picker_show_icon?: boolean
     send_button_shape: 'rounded_square' | 'chatcn_send' | 'circle' | 'pill_label'
     send_button_icon: 'arrow_up' | 'send' | 'sparkles' | 'corner_up'
     context_meter:

@@ -4,6 +4,40 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.162] - 2026-12-12
+
+Fixed live streaming Markdown alignment & formatting across all streaming styles, bundled offline **KaTeX Math** with full inline `$...$` / `\( ... \)` and display `$$...$$` / `\[ ... \]` rendering plus Tier-1 agent formatting guidance, eliminated the "eye-close" transition blink across all 3 **Agent Working Modes**, fixed **Model Picker** popover clipping via `document.body` portal and added trigger button customization (**Button Style**, **Show Provider Name**, **Show Model Icon**), wired **Interleaved** mode to respect the selected **Reasoning Stream** (`Transitions.dev`), unified **User Message Bubble** Copy/Edit actions on the same row as the timestamp, fixed sticky table header overlap with opaque theme surface fills, replaced tall native scrollbars on tables and the chat viewport with compact draggable pill scrollbars, fixed **Left Menubar** customization across all 5 frame styles & collapsed rail while removing the unused **Workspace Profile Menu**, and wired 5 additional **ChatCN** components (`TestResults`, `StackTrace`, `RetrievedChunks`, `BackgroundRun`, `Handoff`) plus real Zenko tool mappings.
+
+### Added
+- **Deterministic Offline KaTeX Math Engine (`webui/src/lib/markdown-math.ts`, `webui/src/main.tsx`, `webui/src/components/ui/chatcn/{math,markdown}.tsx`):**
+  - Added zero-regex deterministic `normalizeBlockMathFences` + `remarkZenkoMath` plugin parsing inline `$...$` (currency-safe, skips code blocks & spans), `\( ... \)`, display `$$...$$`, and `\[ ... \]` alongside ```math``` / ```latex``` / ```tex``` fences.
+  - Bundled `katex/dist/katex.min.css` directly into `webui/dist` (`configureMath({ stylesheet: false })`) with synchronous module caching so formulas render offline on the very first frame without external CDN latency or flicker.
+  - Added `RICH_UI_FORMATTING_POLICY` (`crates/zenko-core/src/constants.rs`, `crates/zenko-memory/src/snapshot.rs`) to Zenko's Tier-1 `<environment>` so the agent naturally formats math in LaTeX, diagrams in ```mermaid```, structured comparisons in GFM tables, typed code fences, and inline numbered web citations.
+- **Model Picker Trigger Button Customization (`crates/zenko-core/src/{ui.rs,studio_schema/tree.rs}`, `webui/src/lib/{types,api}.ts`, `webui/src/components/chat/{ModelPicker,PromptComposer}.tsx`):**
+  - Exposed `model_trigger_chrome` (**Model Button Style**), `model_picker_show_provider` (**Show Provider Name**), and `model_picker_show_icon` (**Show Model Icon**) directly inside Appearance Studio's **Model Picker & Menu** panel and wired them into the live composer trigger pill and Studio preview.
+- **Reusable Compact Vertical Scrollbar Pill (`webui/src/components/ui/CompactScrollThumb.tsx`):**
+  - Added zero-idle-CPU `<CompactScrollOverlay>` clamping vertical pill thumb height (`22–36px` on tables, `28–44px` on the main chat viewport) with pointer dragging and track click-to-jump, replacing oversized native browser scrollbars on both Markdown tables (`table.tsx`) and the website right-side chat viewport (`conversation.tsx`, `message-scroller.tsx`).
+- **Live ChatCN Tool Renderers (`webui/src/components/chat/ChatCnToolRenderer.tsx`):**
+  - Wired `TestResults` (`cargo test`/`vitest`/`jest`/`pytest` suites), `StackTrace` (failed command stack traces), `RetrievedChunks` (`zsearch_recall`, `knowledge_catalog`, `project_brain`, `research_vault`, `session_search`), `BackgroundRun` (`job_*`, `goal_loop`), and `Handoff` (`agent_message`), plus mapped Zenko's native `hash_edit`, `code_search`, `memory_tool`, `spawn_agent`, and `script_block` tool names to their dedicated specialized cards.
+
+### Changed & Fixed
+- **Structured Streaming Markdown & Zero-Glitch Agent Working Modes (`webui/src/components/chat/{AgentResponseFlow,ChatStream}.tsx`, `webui/src/index.css`):**
+  - Kept `<Markdown>` continuously mounted across every `streaming_style` (`aui_streaming_text`, `rareui_streaming`, `transitions_stream`, `aicss_streaming_text`, `smoothui_response`, `interior_stream`, `kobra_stream`, `easeui_stream`, `beui_streaming`, `chatcn_streaming_text`) with smooth GPU arrival animations so headings, lists, math, code blocks, and tables never flatten or split word-by-word while streaming.
+  - Eliminated the "eye-close" blink across all 3 Agent Working Modes (`interleaved`, `calm_status`, `vertical_stream`) by disabling `starting:opacity-0` on assistant `<Message>` remounts, keeping the final-answer `<Markdown>` anchored in a stable tree slot, and adding smooth `motion` height/opacity transitions on `PhaseWorkBlock`, `CompletedWorkedForDrawer`, and `WorkedForSubgroup`.
+  - Restricted single-line snippet rendering in `markdown.tsx` to shell languages/commands so single-line plain-text math fences never render as `$ ` terminal commands.
+- **Model Picker Portal & Unclipped Rim Loader (`webui/src/components/chat/{ModelPicker,ComposerRimLoader}.tsx`):**
+  - Portalled `ModelPicker`'s dropdown to `document.body` with viewport-clamped fixed anchoring and isolated `overflow-hidden` inside `ComposerRimLoader` (`conic_sweep`, `shimmer_top_bar`) strictly to decorative overlay spans so the provider/model list is never clipped down to just the bottom Reasoning Effort footer.
+- **Interleaved Mode Reasoning Stream (`webui/src/components/chat/AgentResponseFlow.tsx`):**
+  - Wired `ThoughtTreeRow` in `interleaved` mode to honor `chatcn_reasoning_stream_style` (defaulting to `transitions_reasoning`) during live thinking and when Thinking Style is `minimal`.
+- **User Bubble Same-Row Actions & Opaque Sticky Table Headers (`webui/src/components/chat/ChatStream.tsx`, `webui/src/components/ui/chatcn/table.tsx`, `webui/src/components/easeui/table.tsx`, `webui/src/components/halaska/halaska-kit.tsx`, `webui/src/components/uistacks/chat-primitives.tsx`):**
+  - Placed user message Copy, Edit, Branch, and Checkpoint actions inline on the same horizontal row alongside `"Just now"` (`data-slot="user-message-footer"`).
+  - Replaced semi-transparent table header fills with opaque theme-surface fills (`color-mix(in srgb, var(--fg) 5%, var(--surface))`) across ChatCN, EaseUI, Halaska, and UIStacks tables so scrolled body rows never bleed through sticky headers.
+- **Left Menubar Customization & Removal of Unused Workspace Profile Menu (`webui/src/components/chat/Sidebar.tsx`, `webui/src/components/views/StudioPreviews.tsx`, `crates/zenko-core/src/studio_schema/tree.rs`):**
+  - Propagated `sidebar_frame` chrome, border, and background overrides to ALL 5 sidebar frame layouts (`flush_border`, `floating_card`, `compact_rail`, `motion_brew_nav`, `responsive_sidebar`) and `inlinePreview`, added a dedicated `left_menubar_collapsed` Studio preview for **Collapsed Rail**, and removed the unused **Workspace Profile Menu** (`profile_menu`) from Appearance Studio and `Sidebar.tsx`.
+
+### Verified
+- `npx tsc --noEmit` (0 errors), `cargo test -p zenko-core studio_schema` (3/3), 88/88 SSR smoke tests (covering structured streaming Markdown + KaTeX math + currency/snippet guards, unclipped portalled Model Picker + trigger hide toggles, Interleaved Transitions.dev Reasoning Stream, single-row user bubble footer, opaque sticky table headers + compact scrollbars, Left Menubar all 5 frames + collapsed rail + Profile Menu removal, and all 5 newly wired ChatCN tool cards), and full `just verify`.
+
 ## [0.1.161] - 2026-12-11
 
 Added full theme customization and scrollable stream viewports for the nested **Thoughts** and **Agent Activity** boxes inside completed **Worked for** drawers, upgraded live **Vertical Stream** mode so newer interim agent words cleanly replace earlier interim updates while working and reveal every interim note inside **Worked for** once complete, and removed the horizontal divider line beneath the `Thinking` header across all **Reasoning Stream** styles.

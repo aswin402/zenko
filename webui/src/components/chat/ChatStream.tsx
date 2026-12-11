@@ -1374,35 +1374,42 @@ export function ChatStream({
                       {text}
                     </MessageContent>
                   )}
-                  {showMeta ? <MessageMeta time={ev.created_at} /> : null}
-                  {!isEditing && showMessageActions ? (
-                    <MessageActions>
-                      {branchList.length > 1 ? (
-                        <BranchNavigator
-                          count={branchList.length}
-                          index={branchIdx}
-                          onIndexChange={(idx) => {
-                            const targetId = branchList[idx]
-                            if (targetId && targetId !== ev.id) onSwitchBranch(targetId)
-                          }}
-                        />
+                  {(showMeta || (!isEditing && showMessageActions)) ? (
+                    <div
+                      data-slot="user-message-footer"
+                      className="flex flex-wrap items-center justify-end gap-2"
+                    >
+                      {!isEditing && showMessageActions ? (
+                        <MessageActions className="min-h-6 gap-0.5">
+                          {branchList.length > 1 ? (
+                            <BranchNavigator
+                              count={branchList.length}
+                              index={branchIdx}
+                              onIndexChange={(idx) => {
+                                const targetId = branchList[idx]
+                                if (targetId && targetId !== ev.id) onSwitchBranch(targetId)
+                              }}
+                            />
+                          ) : null}
+                          <MessageActionCopy value={text} label="Copy message" />
+                          <MessageAction
+                            label="Edit message"
+                            onClick={() => setEditingEventId(ev.id)}
+                          >
+                            <Pencil className="size-3.5" />
+                          </MessageAction>
+                          {showCheckpoints && matchingCheckpoint && onRewindCheckpoint ? (
+                            <CheckpointMenuButton
+                              sessionId={sessionId}
+                              checkpoints={checkpoints}
+                              turnCheckpointId={matchingCheckpoint.id}
+                              onRewind={onRewindCheckpoint}
+                            />
+                          ) : null}
+                        </MessageActions>
                       ) : null}
-                      <MessageActionCopy value={text} label="Copy message" />
-                      <MessageAction
-                        label="Edit message"
-                        onClick={() => setEditingEventId(ev.id)}
-                      >
-                        <Pencil className="size-3.5" />
-                      </MessageAction>
-                      {showCheckpoints && matchingCheckpoint && onRewindCheckpoint ? (
-                        <CheckpointMenuButton
-                          sessionId={sessionId}
-                          checkpoints={checkpoints}
-                          turnCheckpointId={matchingCheckpoint.id}
-                          onRewind={onRewindCheckpoint}
-                        />
-                      ) : null}
-                    </MessageActions>
+                      {showMeta ? <MessageMeta time={ev.created_at} /> : null}
+                    </div>
                   ) : null}
                 </Message>
               </div>
@@ -1649,6 +1656,7 @@ export function ChatStream({
               from="assistant"
               layout={messageLayout}
               latest={isLatestBlock}
+              animate={false}
             >
               {showAgentAvatar ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
               <MessageContent className={cn(agentSurfaceClass, agentMessageChrome)}>
@@ -2063,6 +2071,7 @@ export function ChatStream({
           <Message
             from="assistant"
             layout={messageLayout}
+            animate={false}
             state={
               liveTurnError
                 ? 'error'

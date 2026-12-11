@@ -20,6 +20,7 @@ import { Tooltip } from "@/components/beui-kit/components/motion/tooltip";
 import { EASE_OUT } from "@/components/beui-kit/lib/ease";
 import { useMessages } from "@/components/beui-kit/lib/i18n";
 import { cn } from "@/lib/utils";
+import { CompactScrollOverlay } from "@/components/ui/CompactScrollThumb";
 
 // The jump button rises in from the bottom edge and drops back out, faster.
 const JUMP_IN = { duration: 0.2, ease: EASE_OUT } as const;
@@ -504,10 +505,7 @@ export function MessageScroller({
         onViewportKeyDown?.(event);
       }}
       className={cn(
-        "h-full overflow-y-auto overscroll-contain outline-none [overflow-anchor:none] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        navigation === "rail"
-          ? "[-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          : "[scrollbar-gutter:stable]",
+        "scrollbar-hide h-full overflow-y-auto overscroll-contain outline-none [overflow-anchor:none] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         viewportClassName,
         navigation === "rail" && railOverflowing && "pr-10",
       )}
@@ -561,7 +559,16 @@ export function MessageScroller({
           {viewport}
         </PreviewRail>
       ) : (
-        viewport
+        <>
+          {viewport}
+          <CompactScrollOverlay
+            targetRef={viewportRef}
+            minThumbPx={28}
+            maxThumbPx={44}
+            insetPx={10}
+            chatScoped={true}
+          />
+        </>
       )}
       {/* Back to the live edge, once the reader has scrolled away from it. */}
       <AnimatePresence>

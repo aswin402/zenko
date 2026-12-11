@@ -16,7 +16,6 @@ import { resolveComponentChrome } from '@/lib/chrome'
 import { ZenkoFoxLogo } from '@/components/beui/ZenkoFoxLogo'
 import { ZenkoIcon } from '@/components/beui/ZenkoIcon'
 import { SidebarNav, type SidebarSection } from '@/components/motion-brew/sidebar-nav'
-import { ProfileMenu } from '@/components/motion-brew/profile-menu'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ResponsiveSidebar } from '@/components/ui/responsive-sidebar'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
@@ -330,6 +329,7 @@ function CollapsedSidebarRail({
   onExpandToNewProject,
   onOpenSettings,
   onClearActiveChat,
+  inlinePreview = false,
 }: {
   frameStyle: ComponentSlots['left_menubar']['frame_style']
   chatCount: number
@@ -344,6 +344,7 @@ function CollapsedSidebarRail({
   onExpandToNewProject: () => void
   onOpenSettings: () => void
   onClearActiveChat: () => void
+  inlinePreview?: boolean
 }) {
   const slot = ui.components.left_menubar
   const collapsedStyle = slot.collapsed_rail_style || 'floating_pill'
@@ -353,7 +354,6 @@ function CollapsedSidebarRail({
       : COLLAPSED_STYLE_OVERRIDE[collapsedStyle]
   const borderOverride = SIDEBAR_BORDER_OVERRIDE[slot.sidebar_border_style || 'inherit']
   const bgOverride = SIDEBAR_BG_OVERRIDE[slot.sidebar_bg_style || 'inherit']
-  const sidebarChrome = resolveComponentChrome(ui.components.chat_page, 'sidebar_frame')
   const collapsedRailChrome = resolveComponentChrome(
     ui.components.chat_page,
     'sidebar_collapsed_rail',
@@ -362,8 +362,15 @@ function CollapsedSidebarRail({
 
   if (collapsedStyle === 'minimal_toggle') {
     return (
-      <div className="fixed left-3.5 top-3.5 z-30 flex items-center gap-1.5">
-        <ZenkoTooltip label="Expand Zenko sidebar" side="right">
+      <div
+        data-slot="sidebar-collapsed-rail"
+        data-collapsed-style="minimal_toggle"
+        className={cn(
+          'flex items-center gap-1.5',
+          inlinePreview ? 'relative' : 'fixed left-3.5 top-3.5 z-30',
+        )}
+      >
+        <ZenkoTooltip label="Expand Zenko sidebar" side="right" disabled={inlinePreview}>
           <motion.button
             type="button"
             whileTap={{ scale: 0.92 }}
@@ -374,7 +381,6 @@ function CollapsedSidebarRail({
               'group flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 shadow-[0_8px_24px_rgba(0,0,0,0.28)] transition-colors hover:bg-[var(--card)]',
               borderOverride,
               bgOverride,
-              sidebarChrome,
               collapsedRailChrome,
             )}
           >
@@ -386,7 +392,7 @@ function CollapsedSidebarRail({
             </span>
           </motion.button>
         </ZenkoTooltip>
-        <ZenkoTooltip label="New Chat" side="right">
+        <ZenkoTooltip label="New Chat" side="right" disabled={inlinePreview}>
           <motion.button
             type="button"
             whileTap={{ scale: 0.92 }}
@@ -408,17 +414,19 @@ function CollapsedSidebarRail({
   return (
     <motion.aside
       key="collapsed-rail"
-      initial={{ width: 0, opacity: 0, x: -10 }}
+      data-slot="sidebar-collapsed-rail"
+      data-collapsed-style={collapsedStyle}
+      initial={inlinePreview ? false : { width: 0, opacity: 0, x: -10 }}
       animate={{ width: 58, opacity: 1, x: 0 }}
       exit={{ width: 0, opacity: 0, x: -10 }}
       transition={{ duration: 0.22, ease: EASE_DRAWER }}
       aria-label="Collapsed navigation rail"
       className={cn(
         'flex shrink-0 flex-col items-center overflow-hidden py-3.5',
+        inlinePreview && 'h-[360px]',
         railFrame,
         borderOverride,
         bgOverride,
-        sidebarChrome,
         collapsedRailChrome,
       )}
     >
@@ -440,14 +448,17 @@ function CollapsedSidebarRail({
         </motion.button>
       </ZenkoTooltip>
 
-      <ZenkoTooltip label="New Chat" side="right">
+      <ZenkoTooltip label="New Chat" side="right" disabled={inlinePreview}>
         <motion.button
           type="button"
           whileTap={{ scale: 0.92 }}
           transition={SPRING_PRESS}
           onClick={onNewChat}
           aria-label="New Chat"
-          className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-[13px] border border-[var(--border)] bg-[var(--card)]/75 text-[var(--accent)] transition-colors hover:border-[var(--accent)]/55 hover:bg-[color-mix(in_srgb,var(--accent)_10%,var(--card))]"
+          className={cn(
+            'flex h-10 w-10 cursor-pointer items-center justify-center rounded-[13px] border border-[var(--border)] bg-[var(--card)]/75 text-[var(--accent)] transition-colors hover:border-[var(--accent)]/55 hover:bg-[color-mix(in_srgb,var(--accent)_10%,var(--card))]',
+            newChatChrome,
+          )}
         >
           <ZenkoIcon slot="edit" icons={ui.icons} size={15.5} />
         </motion.button>
@@ -460,6 +471,7 @@ function CollapsedSidebarRail({
         activeView={activeView}
         showSearch={slot.show_search !== false}
         showProjects={slot.show_projects !== false}
+        inlinePreview={inlinePreview}
         onExpandToSearch={onExpandToSearch}
         onExpandToProject={onExpandToProject}
         onExpandToNewProject={onExpandToNewProject}
@@ -549,11 +561,12 @@ export const Sidebar = memo(function Sidebar({
 }) {
   const slot = ui.components.left_menubar
   const frameWidth = FRAME_WIDTH[slot.frame_style] || 258
+  const sidebarFrameChrome = resolveComponentChrome(ui.components.chat_page, 'sidebar_frame')
   const frameClass = cn(
     FRAME_CLASS[slot.frame_style] || FRAME_CLASS.flush_border,
     SIDEBAR_BORDER_OVERRIDE[slot.sidebar_border_style || 'inherit'],
     SIDEBAR_BG_OVERRIDE[slot.sidebar_bg_style || 'inherit'],
-    resolveComponentChrome(ui.components.chat_page, 'sidebar_frame'),
+    sidebarFrameChrome,
   )
   const newChatClass = cn(
     NEW_CHAT_CLASS[slot.new_session_style] || NEW_CHAT_CLASS.vermilion_soft,
@@ -683,6 +696,27 @@ export const Sidebar = memo(function Sidebar({
     [rootSessions, childCounts],
   )
 
+  if (inlinePreview && !open) {
+    return (
+      <CollapsedSidebarRail
+        frameStyle={slot.frame_style}
+        chatCount={rootSessions.length}
+        projects={projects}
+        projectChatCounts={projectChatCounts}
+        activeView={activeView}
+        ui={ui}
+        inlinePreview={true}
+        onToggle={onToggle}
+        onNewChat={onNewSession}
+        onExpandToSearch={() => {}}
+        onExpandToProject={() => {}}
+        onExpandToNewProject={() => {}}
+        onOpenSettings={onOpenSettings}
+        onClearActiveChat={onClearActiveSession}
+      />
+    )
+  }
+
   if (slot.frame_style === 'responsive_sidebar') {
     const respItems = rootSessions.map((s) => {
       const subCount = Math.max(s.subagent_count ?? 0, childCounts[s.id] || 0)
@@ -799,7 +833,12 @@ export const Sidebar = memo(function Sidebar({
             </div>
           )
         }
-        className={cn(inlinePreview ? 'h-[390px] rounded-xl border' : 'h-full')}
+        className={cn(
+          inlinePreview ? 'h-[390px] rounded-xl border' : 'h-full',
+          SIDEBAR_BORDER_OVERRIDE[slot.sidebar_border_style || 'inherit'],
+          SIDEBAR_BG_OVERRIDE[slot.sidebar_bg_style || 'inherit'],
+          sidebarFrameChrome,
+        )}
       />
     )
     if (inlinePreview) return respNode
@@ -953,7 +992,12 @@ export const Sidebar = memo(function Sidebar({
             </div>
           )
         }
-        className={cn(inlinePreview ? 'h-[390px]' : 'h-full')}
+        className={cn(
+          inlinePreview ? 'h-[390px]' : 'h-full',
+          SIDEBAR_BORDER_OVERRIDE[slot.sidebar_border_style || 'inherit'],
+          SIDEBAR_BG_OVERRIDE[slot.sidebar_bg_style || 'inherit'],
+          sidebarFrameChrome,
+        )}
       />
     )
     if (inlinePreview) return navNode
@@ -1043,18 +1087,6 @@ export const Sidebar = memo(function Sidebar({
       </CompactScrollArea>
 
       <div className="mt-auto border-t border-[var(--border)] px-3 py-3">
-        {slot.show_profile_menu ? (
-          <div className="mb-2.5">
-            <ProfileMenu
-              variant={slot.profile_menu_style || 'motion_brew_profile'}
-              appearance={ui.mode === 'light' ? 'light' : ui.mode === 'system' ? 'system' : 'dark'}
-              onNavigate={(id) => {
-                if (id === 'setup' || id === 'billing') onOpenSettings()
-              }}
-              className={resolveComponentChrome(ui.components.chat_page, 'profile_menu')}
-            />
-          </div>
-        ) : null}
         <button
           type="button"
           onClick={onOpenSettings}
@@ -1084,6 +1116,8 @@ export const Sidebar = memo(function Sidebar({
   if (inlinePreview) {
     return (
       <div
+        data-slot="sidebar-frame"
+        data-frame-style={slot.frame_style}
         className={cn(
           'flex h-[420px] flex-col overflow-hidden',
           slot.frame_style === 'floating_card'
@@ -1091,6 +1125,7 @@ export const Sidebar = memo(function Sidebar({
             : 'rounded-xl border border-[var(--border)] bg-[var(--surface)]',
           SIDEBAR_BORDER_OVERRIDE[slot.sidebar_border_style || 'inherit'],
           SIDEBAR_BG_OVERRIDE[slot.sidebar_bg_style || 'inherit'],
+          sidebarFrameChrome,
         )}
         style={{ width: frameWidth }}
       >

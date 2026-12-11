@@ -7,6 +7,7 @@ import {
   useChatcnStickToBottom,
 } from "@/hooks/use-chatcn-stick-to-bottom"
 import { HeroScrollShadow } from "@/components/ui/HeroScrollShadow"
+import { CompactScrollOverlay } from "@/components/ui/CompactScrollThumb"
 import { cn } from "@/lib/utils"
 
 /* -------------------------------------------------------------------------------------------------
@@ -120,6 +121,14 @@ function ConversationContent({
 }: ConversationContentProps) {
   const ctx = useConversation()
   if (!ctx) throw new Error("ConversationContent must be used inside Conversation.")
+  const localViewportRef = React.useRef<HTMLElement | null>(null)
+  const attachViewportRef = React.useCallback(
+    (el: HTMLElement | null) => {
+      localViewportRef.current = el
+      ctx.scrollRef(el)
+    },
+    [ctx],
+  )
   const inner = (
     <>
       <div
@@ -144,44 +153,62 @@ function ConversationContent({
 
   if (useHeroScrollShadow) {
     return (
-      <HeroScrollShadow
-        ref={ctx.scrollRef}
+      <>
+        <HeroScrollShadow
+          ref={attachViewportRef}
+          role="log"
+          aria-label={label}
+          aria-live="off"
+          tabIndex={0}
+          size={44}
+          data-slot="conversation-viewport"
+          className={cn(
+            "scrollbar-hide min-h-0 flex-1 overflow-y-auto outline-none [overflow-anchor:auto]",
+            "focus-visible:outline-chatcn-accent focus-visible:outline-2 focus-visible:-outline-offset-2",
+            viewportClassName,
+          )}
+        >
+          {inner}
+        </HeroScrollShadow>
+        <CompactScrollOverlay
+          targetRef={localViewportRef}
+          minThumbPx={28}
+          maxThumbPx={44}
+          insetPx={10}
+          chatScoped={true}
+        />
+      </>
+    )
+  }
+
+  return (
+    <>
+      <div
+        ref={attachViewportRef}
         role="log"
         aria-label={label}
+        // The log is silent: tokens are never read one by one. Finished replies are announced
+        // through the conversation's live region instead.
         aria-live="off"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable regions must be focusable
         tabIndex={0}
-        size={44}
         data-slot="conversation-viewport"
         className={cn(
-          "chatcn-scroll min-h-0 flex-1 overflow-y-auto outline-none [overflow-anchor:auto]",
+          "scrollbar-hide chatcn-scroll-fade min-h-0 flex-1 overflow-y-auto outline-none [overflow-anchor:auto]",
           "focus-visible:outline-chatcn-accent focus-visible:outline-2 focus-visible:-outline-offset-2",
           viewportClassName,
         )}
       >
         {inner}
-      </HeroScrollShadow>
-    )
-  }
-
-  return (
-    <div
-      ref={ctx.scrollRef}
-      role="log"
-      aria-label={label}
-      // The log is silent: tokens are never read one by one. Finished replies are announced
-      // through the conversation's live region instead.
-      aria-live="off"
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable regions must be focusable
-      tabIndex={0}
-      data-slot="conversation-viewport"
-      className={cn(
-        "chatcn-scroll chatcn-scroll-fade min-h-0 flex-1 overflow-y-auto outline-none [overflow-anchor:auto]",
-        "focus-visible:outline-chatcn-accent focus-visible:outline-2 focus-visible:-outline-offset-2",
-        viewportClassName,
-      )}
-    >
-      {inner}
-    </div>
+      </div>
+      <CompactScrollOverlay
+        targetRef={localViewportRef}
+        minThumbPx={28}
+        maxThumbPx={44}
+        insetPx={10}
+        chatScoped={true}
+      />
+    </>
   )
 }
 

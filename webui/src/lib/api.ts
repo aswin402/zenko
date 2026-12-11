@@ -14,6 +14,8 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     shell_radius_style: 'inherit',
     model_picker_style: 'drilldown',
     model_trigger_chrome: 'bordered_filled',
+    model_picker_show_provider: true,
+    model_picker_show_icon: true,
     send_button_shape: 'rounded_square',
     send_button_icon: 'arrow_up',
     context_meter: 'progress_ring',

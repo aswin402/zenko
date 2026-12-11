@@ -77,7 +77,6 @@ import {
 } from '@/components/vengeanceui/line-hover-link'
 import { LiquidButton } from '@/components/vengeanceui/liquid-button'
 import { LibrariesMetalFx } from '@/components/libraries/LibrariesDevKit'
-import { ProfileMenu } from '@/components/motion-brew/profile-menu'
 import { KnownsAlert, SpectrumToastStack } from '@/components/ui/extra-registry-variants'
 import { KryptoniteAlert, KryptoniteToast } from '@/components/kryptonite/KryptoniteKit'
 import { RareUiToast } from '@/components/rareui/task-list-and-toast'
@@ -3436,6 +3435,34 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       />
     ),
 
+    left_menubar_collapsed: () => (
+      <div className="flex min-h-[360px] items-center justify-center gap-6">
+        <Sidebar
+          inlinePreview
+          open={false}
+          onToggle={() => {}}
+          sessions={PREVIEW_SESSIONS}
+          projects={PREVIEW_PROJECTS}
+          activeSessionId="preview-1"
+          activeView="chat"
+          ui={ui}
+          onSelectSession={() => {}}
+          onNewSession={() => {}}
+          onClearActiveSession={() => {}}
+          onDeleteSession={() => {}}
+          onOpenSettings={() => {}}
+        />
+        <div className="flex max-w-[240px] flex-col gap-1.5 text-left">
+          <span className="text-[12.5px] font-semibold text-[var(--fg)]">
+            Collapsed Left Rail
+          </span>
+          <span className="text-[11.5px] leading-relaxed text-[var(--muted)]">
+            Shown whenever the left sidebar is collapsed. Customize rail layout, border, corners, and background independently.
+          </span>
+        </div>
+      </div>
+    ),
+
     right_menubar: () => (
       <div className="flex items-center gap-8">
         <FloatingDock
@@ -4397,19 +4424,6 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         </div>
       )
     },
-    profile_menu: () => (
-      <div className="flex w-full justify-center">
-        <ProfileMenu
-          name="Aswin"
-          email="workspace@zenko.local"
-          variant={ui.components.left_menubar.profile_menu_style || 'motion_brew_profile'}
-          appearance={ui.mode === 'light' ? 'light' : ui.mode === 'system' ? 'system' : 'dark'}
-          onNavigate={(id) => ctx.onTestToast?.(`ProfileMenu -> ${id}`, 'info')}
-          onSignOut={() => ctx.onTestToast?.('Signed out preview action', 'info')}
-          className={resolveComponentChrome(chatSlot, 'profile_menu')}
-        />
-      </div>
-    ),
     command_palette_only: () => (
       <div className={cn('w-full max-w-[560px]', resolveComponentChrome(chatSlot, 'command_palette', { padIfStyled: 'p-2' }))}>
         <OverlaysPreview ctx={ctx} section="palette" />
