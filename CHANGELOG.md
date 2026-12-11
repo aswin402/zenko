@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.164] - 2026-12-12
+
+Fixed **Sources** trigger label wrapping (`Source\ns`), removed the redundant `TurnResearchProgress` block under `Worked for`, eliminated horizontal scrolling & duplicate target labels in **Assistant-UI Tool Call** inside Vertical Stream `Worked For: Agent Activity`, restored full per-row **Agent Tree Rail** connector lines across all 14 tool call variants (`BeautifulUI Tool Chips`, `BeUI Agent Activity`, `KokonutUI Tool Calls`, `ChatCN Trace`, `shadcn Trace`, `Assistant-UI Timeline/Run Activity`, etc.), removed nested `"Ran N tools"` / `"Used N tools"` click gates inside tool lists, and promoted **`BeUI "Ran N tools"`** and **`KokonutUI "Used N tools"`** into dedicated **`Worked For: Agent Activity Box`** customization styles.
+
+### Added
+- **Dedicated `Worked For: Agent Activity Box` Trigger Styles (`crates/zenko-core/src/studio_schema/{mod,tree}.rs`, `webui/src/lib/types.ts`, `webui/src/components/chat/AgentResponseFlow.tsx`):**
+  - Added `OPT_WORKED_FOR_ACTIVITY_STYLE` with **`BeUI "Ran N tools"`** (`beui_ran_tools`) and **`KokonutUI "Used N tools"`** (`kokonut_used_tools` with overlapping circular tool icons from the turn) alongside `Structured Box`, `Minimal Line`, `Compact Pill`, `Accent Left Rail`, and `Subtle Glass` — customizable directly on `Worked For: Agent Activity Box` and echoed in Vertical Stream's live activity header.
+
+### Changed & Fixed
+- **Per-Tool Agent Tree Rail Across All 14 Tool Call Variants (`webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/components/beautifului/BeautifulUiKit.tsx`):**
+  - Updated `buildFlatRailItems` to emit one `TreeRailRow` per individual tool call across every `chatcn_tool_variant`, restoring crisp curved/hierarchy/straight/dotted/node connector lines for `beautifului_tool_chips` (with new `inline` prop), `beui_activity`, `kokonut_tool_calls`, `chatcn_trace`, `chatcn_trace_group`, `shadcn_trace`, `aui_tool_timeline`, and `aui_run_activity`.
+  - Removed nested collapsible `"Ran N tools"` (`BeuiAgentActivity`) and `"Used N tools"` (`KokonutAIToolCalls`) wrappers inside tool lists so every tool call renders directly on the rail and expands on a single click.
+- **Zero Horizontal Overflow & Deduplicated `Assistant-UI Tool Call` Labels (`webui/src/components/assistant-ui/elements/tool-call.tsx`, `webui/src/components/chat/AgentResponseFlow.tsx`):**
+  - Passed `label={desc.verb}` (instead of repeating `target.text` in both label and query pill) to `<AuiToolCall>`, constrained trigger & query pill width with `min-w-0 max-w-full overflow-hidden truncate`, and enforced `overflow-x-hidden` on `WorkedForActivityScrollBody`, `VerticalScrollableToolsFeed`, `WorkedForThoughtsStreamBody`, and `TreeRailRow`.
+- **Sources Label Single-Line Fix (`webui/src/components/beui-kit/components/agents/citations.tsx`, `webui/src/components/chat/ChatStream.tsx`):**
+  - Added `whitespace-nowrap shrink-0 [overflow-wrap:normal]` to `BeuiCitations`'s `"Sources"` trigger and `[overflow-wrap:normal]` on `turn-sources-drawer` so `MessageContent`'s `[overflow-wrap:anywhere]` can never split `"Sources"` onto two lines.
+- **Removed Redundant Research Progress Block (`webui/src/components/chat/{AgentResponseFlow,ZenkoActivityBadges}.tsx`, `crates/zenko-core/src/studio_schema/{tree,mod}.rs`, `webui/src/components/views/ChatCnRichPreviews.tsx`):**
+  - Removed `<TurnResearchProgress>`, the `chatcn_research_progress` Studio entry, and dead `webui/src/components/ui/chatcn/research-progress.tsx` so web searches and fetches appear cleanly once as specialized tool calls inside `Agent Activity`.
+
 ## [0.1.163] - 2026-12-12
 
 Wired the remaining high-value live **ChatCN** components (`ResearchProgress`, `AgentCard`, `FileCard`) plus full Studio variant and independent per-component chrome dispatch across every specialized tool renderer, and decluttered Appearance Studio & the WebUI codebase by removing **16 duplicated or preview-only Studio entries** and **11 dead zero-import ChatCN component files**.

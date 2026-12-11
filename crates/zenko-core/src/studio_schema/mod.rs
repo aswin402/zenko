@@ -222,6 +222,16 @@ pub(crate) const OPT_WORKED_FOR_GROUP_STYLE: &[StudioOption] = &[
     StudioOption { value: "glass", label: "Subtle Glass", hint: "Translucent elevated glass surface with crisp hairline edge" },
 ];
 
+pub(crate) const OPT_WORKED_FOR_ACTIVITY_STYLE: &[StudioOption] = &[
+    StudioOption { value: "card", label: "Structured Box", hint: "Subtle bordered surface box with icon, step count & chevron (Default)" },
+    StudioOption { value: "beui_ran_tools", label: "BeUI \"Ran N tools\"", hint: "BeUI Agent Activity collapsible trigger showing \"Ran N tools\" + elapsed duration" },
+    StudioOption { value: "kokonut_used_tools", label: "KokonutUI \"Used N tools\"", hint: "KokonutUI overlapping circular tool icon stack + \"Used N tools\" summary trigger" },
+    StudioOption { value: "minimal", label: "Minimal Line", hint: "Clean borderless inline toggle row expanding the scrollable tool feed below" },
+    StudioOption { value: "pill", label: "Compact Pill", hint: "Rounded capsule trigger expanding the scrollable tool drawer underneath" },
+    StudioOption { value: "accent_rail", label: "Accent Left Rail", hint: "Crisp 2px global-accent vertical bar framing header and scrollable tool drawer" },
+    StudioOption { value: "glass", label: "Subtle Glass", hint: "Translucent elevated glass surface with crisp hairline edge" },
+];
+
 pub(crate) const OPT_CHATCN_THINKING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "label", label: "Shimmer Sweep", hint: "Quiet shimmering `Thinking` text sweep (Default)" },
     StudioOption { value: "beui_shimmer", label: "BeUI Text Shimmer", hint: "BeUI animated kinetic light sweep across thinking text" },
@@ -825,12 +835,6 @@ pub(crate) const OPT_CHATCN_QUESTIONNAIRE_VARIANT: &[StudioOption] = &[
     StudioOption { value: "beui_pro_questionnaire", label: "BeUI Pro Questionnaire", hint: "BeUI Pro elevated prompt decision deck with crisp selection indicators" },
     StudioOption { value: "kobra_question_card", label: "Kobra Question Card", hint: "Kobra minimalist architectural choice card with custom answer box" },
     StudioOption { value: "compact", label: "Compact Choices", hint: "Tighter inline decision list for quick confirmations" },
-];
-
-pub(crate) const OPT_CHATCN_RESEARCH_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "card", label: "ChatCN Progress Card", hint: "Framed live research card with source counters & plan (Default)" },
-    StudioOption { value: "plain", label: "ChatCN Plain", hint: "Borderless embedded research tracker" },
-    StudioOption { value: "ai_elements_cot", label: "AI Elements Chain of Thought", hint: "shadcn/ui AI Elements step-by-step Chain of Thought search timeline" },
 ];
 
 pub(crate) const OPT_CHATCN_RETRIEVED_CHUNKS_VARIANT: &[StudioOption] = &[

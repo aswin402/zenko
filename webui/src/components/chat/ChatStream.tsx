@@ -1816,7 +1816,7 @@ export function ChatStream({
                 ) : null}
                 <TurnChangedFilesManifest tools={grp.tools} chatSlot={chatSlot} />
                 {turnSources.length > 0 ? (
-                  <div data-slot="turn-sources-drawer" className="mt-3">
+                  <div data-slot="turn-sources-drawer" className="mt-3 [overflow-wrap:normal]">
                     {useSmoothUiSources ? (
                       <SmoothUiSources
                         sources={turnSources.map((s, idx) => ({

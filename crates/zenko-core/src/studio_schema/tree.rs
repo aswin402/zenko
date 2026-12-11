@@ -308,8 +308,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.worked_for_activity_style",
                         "Agent Activity Box Style",
-                        "Structured box, minimal line, compact pill, accent left rail, or subtle glass.",
-                        OPT_WORKED_FOR_GROUP_STYLE,
+                        "Structured box, BeUI \"Ran N tools\", KokonutUI \"Used N tools\", minimal line, compact pill, accent left rail, or subtle glass.",
+                        OPT_WORKED_FOR_ACTIVITY_STYLE,
                     ),
                     cards_ctrl(
                         "components.chat_page.chatcn_tool_variant",
@@ -2023,22 +2023,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_CHATCN_COMMIT_VARIANT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_commit_card"),
-                ],
-            },
-            StudioSubComponent {
-                id: "chatcn_research_progress",
-                group: "Planning, Agents & Git",
-                label: "Research Progress",
-                description: "Deep-research step tracker (ChatCN Card/Plain or shadcn/ui AI Elements Chain of Thought).",
-                preview: "chatcn_research_progress",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.chatcn_research_variant",
-                        "Research Tracker Style",
-                        "ChatCN framed card, borderless plain tracker, or shadcn/ui AI Elements Chain of Thought.",
-                        OPT_CHATCN_RESEARCH_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_research_progress"),
                 ],
             },
             StudioSubComponent {

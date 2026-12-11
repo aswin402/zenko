@@ -1241,7 +1241,14 @@ export interface ComponentSlots {
     agent_tree_density?: 'compact' | 'balanced' | 'spacious'
     worked_for_style?: 'minimal' | 'pill' | 'bar' | 'card'
     worked_for_thoughts_style?: 'card' | 'minimal' | 'pill' | 'accent_rail' | 'glass'
-    worked_for_activity_style?: 'card' | 'minimal' | 'pill' | 'accent_rail' | 'glass'
+    worked_for_activity_style?:
+      | 'card'
+      | 'beui_ran_tools'
+      | 'kokonut_used_tools'
+      | 'minimal'
+      | 'pill'
+      | 'accent_rail'
+      | 'glass'
     worked_for_show_duration?: boolean
     worked_for_show_summary?: boolean
     worked_for_default_open?: boolean

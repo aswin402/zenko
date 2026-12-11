@@ -50,14 +50,9 @@ import {
   extractJsonStringField,
   unwrapNormalizedTool,
 } from '@/components/chat/ChatCnToolRenderer'
-import { TurnResearchProgress } from '@/components/chat/ZenkoActivityBadges'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import { ToolCall } from '@/components/ui/chatcn/tool-call'
-import { Trace, TraceStep } from '@/components/ui/chatcn/trace'
-import { TraceGroup } from '@/components/ui/chatcn/trace-group'
 import { ShimmerText } from '@/components/ui/chatcn/shimmer-text'
-import { ShadcnTrace } from '@/components/ui/shadcn-variants'
-import { RunActivity as AuiRunActivity } from '@/components/assistant-ui/elements/run-activity'
 import { useChatcnElapsed } from '@/hooks/use-chatcn-elapsed'
 import {
   LiveStateStatusRow,
@@ -86,7 +81,6 @@ import {
 } from '@/components/ai-elements'
 import { UiStacksApprovalRequest } from '@/components/uistacks'
 import { KokonutReasoning } from '@/components/kokonutui/ai-extended'
-import KokonutAIToolCalls from '@/components/kokonutui/ai-tool-calls'
 import KokonutAIToolApproval from '@/components/kokonutui/ai-tool-approval'
 import { TransitionsReasoningStream } from '@/components/transitions/TransitionsPack'
 import { AiCssThinkingReasoning } from '@/components/aicss/AiCssKit'
@@ -566,7 +560,7 @@ function TreeRailRow({
         </>
       ) : null}
 
-      <div className={cn('min-w-0 flex-1', padCls)}>{children}</div>
+      <div className={cn('min-w-0 flex-1 overflow-x-hidden', padCls)}>{children}</div>
     </div>
   )
 }
@@ -915,7 +909,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
   if (rawToolVariant === 'aui_tool_call') {
     return (
       <AuiToolCall
-        label={target.text ? `${desc.verb} · ${target.text}` : desc.verb}
+        label={desc.verb}
         activeLabel={`${desc.verb}…`}
         query={target.text || tool.name}
         request={tool.args_preview || JSON.stringify(tool.raw_args || {})}
@@ -931,11 +925,38 @@ const ToolTreeRow = memo(function ToolTreeRow({
 
   if (rawToolVariant === 'easeui_tool_chip') {
     return (
-      <EaseToolChip
-        label={target.text ? `${desc.verb} · ${target.text}` : desc.verb}
-        status={tool.status === 'running' ? 'running' : 'done'}
-        className={toolChrome}
-      />
+      <div data-slot="agent-tool-row" data-variant="easeui_tool_chip" className="min-w-0 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setExpanded((o) => !o)}
+          className="inline-flex max-w-full cursor-pointer text-left"
+        >
+          <EaseToolChip
+            label={target.text ? `${desc.verb} · ${target.text}` : desc.verb}
+            status={tool.status === 'running' ? 'running' : 'done'}
+            className={cn('max-w-full truncate', toolChrome)}
+          />
+        </button>
+        {expanded ? (
+          <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3">
+            <ChatCnToolRenderer
+              tool={tool}
+              chatSlot={chatSlot}
+              variant="card"
+              diffStyle={chatSlot.diff_style}
+              bashVariant={chatSlot.chatcn_tool_bash_variant}
+              codeExecVariant={chatSlot.chatcn_tool_code_exec_variant}
+              webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
+              chromeClass={toolChrome}
+              fileDiffChromeClass={fileDiffChrome}
+              specialized={chatSlot.chatcn_specialized_tools !== false}
+              showCommitCards={chatSlot.chatcn_show_commit_cards !== false}
+              showSubagents={chatSlot.chatcn_show_subagents !== false}
+              onRetryTool={onRetryTool}
+            />
+          </div>
+        ) : null}
+      </div>
     )
   }
 
@@ -943,19 +964,226 @@ const ToolTreeRow = memo(function ToolTreeRow({
     const chipKind: 'think' | 'read' | 'write' | 'run' =
       desc.bucket === 'read' ? 'read' : desc.bucket === 'edit' ? 'write' : 'run'
     return (
-      <BeautifulUiToolChips
-        className={toolChrome}
-        steps={[
-          {
-            id: tool.id,
-            kind: chipKind,
-            label: desc.verb,
-            chip: target.text || tool.name,
-            detail: tool.diff || tool.content || tool.args_preview || undefined,
-            status: tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'done',
-          },
-        ]}
-      />
+      <div data-slot="agent-tool-row" data-variant="beautifului_tool_chips" className="min-w-0 overflow-hidden">
+        <BeautifulUiToolChips
+          inline
+          onToggleStep={() => setExpanded((o) => !o)}
+          className={toolChrome}
+          steps={[
+            {
+              id: tool.id,
+              kind: chipKind,
+              label: desc.verb,
+              chip: target.text || tool.name,
+              detail: tool.diff || tool.content || tool.args_preview || undefined,
+              status: tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'done',
+            },
+          ]}
+        />
+        {expanded ? (
+          <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3">
+            <ChatCnToolRenderer
+              tool={tool}
+              chatSlot={chatSlot}
+              variant="card"
+              diffStyle={chatSlot.diff_style}
+              bashVariant={chatSlot.chatcn_tool_bash_variant}
+              codeExecVariant={chatSlot.chatcn_tool_code_exec_variant}
+              webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
+              chromeClass={toolChrome}
+              fileDiffChromeClass={fileDiffChrome}
+              specialized={chatSlot.chatcn_specialized_tools !== false}
+              showCommitCards={chatSlot.chatcn_show_commit_cards !== false}
+              showSubagents={chatSlot.chatcn_show_subagents !== false}
+              onRetryTool={onRetryTool}
+            />
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
+  if (rawToolVariant === 'kokonut_tool_calls') {
+    const isErr = tool.status === 'error'
+    const isRun = tool.status === 'running'
+    return (
+      <div data-slot="agent-tool-row" data-variant="kokonut_tool_calls" className={cn('min-w-0 overflow-hidden', toolChrome)}>
+        <button
+          type="button"
+          onClick={() => setExpanded((o) => !o)}
+          className="group/tool flex w-full min-w-0 cursor-pointer items-center gap-2 overflow-hidden py-0.5 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
+        >
+          <span
+            aria-hidden="true"
+            className="flex size-5 shrink-0 items-center justify-center rounded-full border bg-[var(--card)]"
+            style={{
+              borderColor: isErr ? 'var(--destructive)' : 'var(--border)',
+              color: isErr ? 'var(--destructive)' : 'var(--accent)',
+            }}
+          >
+            {isRun ? <Loader2 className="size-2.5 animate-spin" /> : <Icon className="size-2.5" />}
+          </span>
+          <span className="shrink-0 font-medium text-[var(--fg)]/88">
+            {isRun ? `${desc.verb}…` : desc.verb}
+          </span>
+          {target.text ? (
+            <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--muted)]">
+              {target.text}
+            </span>
+          ) : null}
+          {durLabel ? (
+            <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/65">
+              {durLabel}
+            </span>
+          ) : null}
+        </button>
+        {expanded ? (
+          <div className="mt-1.5 ml-2.5 border-l border-[var(--border)] pl-3">
+            <ChatCnToolRenderer
+              tool={tool}
+              chatSlot={chatSlot}
+              variant="card"
+              diffStyle={chatSlot.diff_style}
+              bashVariant={chatSlot.chatcn_tool_bash_variant}
+              codeExecVariant={chatSlot.chatcn_tool_code_exec_variant}
+              webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
+              chromeClass={toolChrome}
+              fileDiffChromeClass={fileDiffChrome}
+              specialized={chatSlot.chatcn_specialized_tools !== false}
+              showCommitCards={chatSlot.chatcn_show_commit_cards !== false}
+              showSubagents={chatSlot.chatcn_show_subagents !== false}
+              onRetryTool={onRetryTool}
+            />
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
+  if (rawToolVariant === 'beui_activity') {
+    const isErr = tool.status === 'error'
+    const isRun = tool.status === 'running'
+    return (
+      <div data-slot="agent-tool-row" data-variant="beui_activity" className={cn('min-w-0 overflow-hidden', toolChrome)}>
+        <button
+          type="button"
+          onClick={() => setExpanded((o) => !o)}
+          className="group/tool flex w-full min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-md px-1 py-0.5 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:bg-[var(--surface)]/70 hover:text-[var(--fg)]"
+        >
+          {isRun ? (
+            <Loader2 aria-hidden="true" className="size-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+          ) : isErr ? (
+            <CircleX aria-hidden="true" className="size-3.5 shrink-0 text-[var(--destructive)]" />
+          ) : (
+            <Icon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/85 group-hover/tool:text-[var(--accent)]" />
+          )}
+          <span className="shrink-0 text-[var(--fg)]/85">{desc.verb}</span>
+          {target.text ? (
+            <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--muted)]/85">
+              {target.text}
+            </span>
+          ) : null}
+          {durLabel ? (
+            <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/60">
+              {durLabel}
+            </span>
+          ) : null}
+        </button>
+        {expanded ? (
+          <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3">
+            <ChatCnToolRenderer
+              tool={tool}
+              chatSlot={chatSlot}
+              variant="card"
+              diffStyle={chatSlot.diff_style}
+              bashVariant={chatSlot.chatcn_tool_bash_variant}
+              codeExecVariant={chatSlot.chatcn_tool_code_exec_variant}
+              webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
+              chromeClass={toolChrome}
+              fileDiffChromeClass={fileDiffChrome}
+              specialized={chatSlot.chatcn_specialized_tools !== false}
+              showCommitCards={chatSlot.chatcn_show_commit_cards !== false}
+              showSubagents={chatSlot.chatcn_show_subagents !== false}
+              onRetryTool={onRetryTool}
+            />
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
+  if (
+    rawToolVariant === 'chatcn_trace' ||
+    rawToolVariant === 'chatcn_trace_group' ||
+    rawToolVariant === 'shadcn_trace' ||
+    rawToolVariant === 'aui_tool_timeline' ||
+    rawToolVariant === 'aui_run_activity'
+  ) {
+    const isErr = tool.status === 'error'
+    const isRun = tool.status === 'running'
+    const isCompactTrace = chatSlot.chatcn_trace_density === 'compact'
+    return (
+      <div
+        data-slot="agent-tool-row"
+        data-variant={rawToolVariant}
+        className={cn(
+          'min-w-0 overflow-hidden',
+          rawToolVariant === 'shadcn_trace' && 'rounded-md border border-[var(--border)]/65 bg-[var(--surface)]/55 px-2 py-0.5',
+          toolChrome,
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => setExpanded((o) => !o)}
+          className={cn(
+            'group/tool flex w-full min-w-0 cursor-pointer items-center gap-2 overflow-hidden text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+            isCompactTrace ? 'py-0' : 'py-0.5',
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              'size-1.5 shrink-0 rounded-full',
+              isRun
+                ? 'animate-pulse bg-[var(--accent)]'
+                : isErr
+                  ? 'bg-[var(--destructive)]'
+                  : 'bg-[var(--accent)]/75',
+            )}
+          />
+          {showIcons ? <Icon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" /> : null}
+          <span className="shrink-0 font-medium text-[var(--fg)]/85">{desc.verb}</span>
+          {target.text ? (
+            <span className="min-w-0 flex-1 truncate rounded bg-[var(--surface)]/80 px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--muted)]">
+              {target.text}
+            </span>
+          ) : null}
+          {durLabel ? (
+            <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/60">
+              {durLabel}
+            </span>
+          ) : null}
+        </button>
+        {expanded ? (
+          <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3">
+            <ChatCnToolRenderer
+              tool={tool}
+              chatSlot={chatSlot}
+              variant="card"
+              diffStyle={chatSlot.diff_style}
+              bashVariant={chatSlot.chatcn_tool_bash_variant}
+              codeExecVariant={chatSlot.chatcn_tool_code_exec_variant}
+              webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
+              chromeClass={toolChrome}
+              fileDiffChromeClass={fileDiffChrome}
+              specialized={chatSlot.chatcn_specialized_tools !== false}
+              showCommitCards={chatSlot.chatcn_show_commit_cards !== false}
+              showSubagents={chatSlot.chatcn_show_subagents !== false}
+              onRetryTool={onRetryTool}
+            />
+          </div>
+        ) : null}
+      </div>
     )
   }
 
@@ -1153,18 +1381,6 @@ function buildFlatRailItems({
     padIfStyled: 'px-2.5 py-1.5',
   })
   const combinedReasoningChrome = cn(reasoningStreamChrome, reasoningChrome)
-  const toolChrome = resolveComponentChrome(chatSlot, 'tool_call', {
-    padIfStyled: 'px-2.5 py-1.5',
-  })
-  const useBeuiActivity = chatSlot.chatcn_tool_variant === 'beui_activity'
-  const useKokonutToolCalls = chatSlot.chatcn_tool_variant === 'kokonut_tool_calls'
-  const useBeautifulUiToolChips = chatSlot.chatcn_tool_variant === 'beautifului_tool_chips'
-  const useChatcnTrace = chatSlot.chatcn_tool_variant === 'chatcn_trace'
-  const useChatcnTraceGroup = chatSlot.chatcn_tool_variant === 'chatcn_trace_group'
-  const useShadcnTrace = chatSlot.chatcn_tool_variant === 'shadcn_trace'
-  const useAuiRunActivity = chatSlot.chatcn_tool_variant === 'aui_run_activity'
-  const traceDensity: 'default' | 'compact' =
-    chatSlot.chatcn_trace_density === 'compact' ? 'compact' : 'default'
   const items: FlatRailItem[] = []
 
   for (const entry of entries) {
@@ -1189,212 +1405,21 @@ function buildFlatRailItems({
         node: <CompactionTreeRow entry={entry} />,
       })
     } else if (entry.kind === 'tools') {
-      const noPendingApproval = !entry.tools.some((t) => findApprovalForTool(t))
-      if (useChatcnTrace && entry.tools.length > 0 && noPendingApproval) {
+      // Every individual tool call gets its own TreeRailRow so ALL tool call variants
+      // preserve crisp Agent Tree Rail connector lines without nested "Ran/Used N tools" gates.
+      for (const t of entry.tools) {
         items.push({
-          key: `${entry.id}-trace`,
+          key: t.id,
           node: (
-            <Trace density={traceDensity} className={toolChrome}>
-              {entry.tools.map((rawT) => {
-                const t = unwrapNormalizedTool(rawT)
-                const desc = getToolDescriptor(t.name)
-                const target = extractTargetLabel(t)
-                return (
-                  <TraceStep
-                    key={t.id}
-                    status={t.status === 'running' ? 'running' : t.status === 'error' ? 'error' : 'done'}
-                    label={desc.verb}
-                    detail={target.text || undefined}
-                    durationMs={showDurations ? t.duration_ms : undefined}
-                  />
-                )
-              })}
-            </Trace>
-          ),
-        })
-      } else if (useChatcnTraceGroup && entry.tools.length > 0 && noPendingApproval) {
-        const anyRunning = entry.tools.some((t) => t.status === 'running')
-        const totalMs = entry.tools.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0)
-        items.push({
-          key: `${entry.id}-trace-group`,
-          node: (
-            <TraceGroup
-              status={anyRunning ? 'running' : 'done'}
-              title={`${entry.tools.length} tool ${entry.tools.length === 1 ? 'call' : 'calls'}`}
-              durationMs={showDurations && totalMs > 0 ? totalMs : undefined}
-              defaultOpen={anyRunning}
-              className={toolChrome}
-            >
-              <Trace density={traceDensity}>
-                {entry.tools.map((rawT) => {
-                  const t = unwrapNormalizedTool(rawT)
-                  const desc = getToolDescriptor(t.name)
-                  const target = extractTargetLabel(t)
-                  return (
-                    <TraceStep
-                      key={t.id}
-                      status={t.status === 'running' ? 'running' : t.status === 'error' ? 'error' : 'done'}
-                      label={desc.verb}
-                      detail={target.text || undefined}
-                      durationMs={showDurations ? t.duration_ms : undefined}
-                    />
-                  )
-                })}
-              </Trace>
-            </TraceGroup>
-          ),
-        })
-      } else if (useShadcnTrace && entry.tools.length > 0 && noPendingApproval) {
-        items.push({
-          key: `${entry.id}-shadcn-trace`,
-          node: (
-            <ShadcnTrace
-              title="Execution Trace"
-              compact={traceDensity === 'compact'}
-              className={toolChrome}
-              spans={entry.tools.map((rawT) => {
-                const t = unwrapNormalizedTool(rawT)
-                const desc = getToolDescriptor(t.name)
-                const target = extractTargetLabel(t)
-                return {
-                  id: t.id,
-                  label: desc.verb,
-                  detail: target.text || t.name,
-                  status: t.status === 'running' ? 'running' : t.status === 'error' ? 'error' : 'done',
-                  durationMs: showDurations ? t.duration_ms : undefined,
-                  output: t.diff || t.content || undefined,
-                }
-              })}
+            <ToolTreeRow
+              tool={t}
+              chatSlot={chatSlot}
+              approval={findApprovalForTool(t)}
+              onResolveApproval={onResolveApproval}
+              onRetryTool={onRetryTool}
             />
           ),
         })
-      } else if (useAuiRunActivity && entry.tools.length > 0 && noPendingApproval) {
-        const anyRunning = entry.tools.some((t) => t.status === 'running')
-        const totalMs = entry.tools.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0)
-        items.push({
-          key: `${entry.id}-aui-run`,
-          node: (
-            <AuiRunActivity
-              status={anyRunning ? 'running' : 'complete'}
-              statusLabel={`${entry.tools.length} tool ${entry.tools.length === 1 ? 'step' : 'steps'}`}
-              durationLabel={showDurations && totalMs > 0 ? formatCompactDuration(totalMs) : undefined}
-              open={anyRunning}
-              onOpenChange={() => {}}
-              className={toolChrome}
-              entries={entry.tools.map((rawT) => {
-                const t = unwrapNormalizedTool(rawT)
-                const desc = getToolDescriptor(t.name)
-                const target = extractTargetLabel(t)
-                return {
-                  id: t.id,
-                  kind: 'tool' as const,
-                  label: target.text ? `${desc.verb} · ${target.text}` : desc.verb,
-                  content: t.diff || t.content || t.args_preview || 'Completed.',
-                }
-              })}
-            />
-          ),
-        })
-      } else if (useKokonutToolCalls && entry.tools.length > 0 && noPendingApproval) {
-        items.push({
-          key: `${entry.id}-kokonut`,
-          node: (
-            <KokonutAIToolCalls
-              className={toolChrome}
-              calls={entry.tools.map((rawT) => {
-                const t = unwrapNormalizedTool(rawT)
-                const desc = getToolDescriptor(t.name)
-                const target = extractTargetLabel(t)
-                return {
-                  id: t.id,
-                  tool: t.name,
-                  running: `${desc.verb}…`,
-                  done: desc.verb,
-                  detail: target.text || undefined,
-                  durationMs: t.duration_ms,
-                  state:
-                    t.status === 'running'
-                      ? 'input-streaming'
-                      : t.status === 'error'
-                        ? 'output-error'
-                        : 'output-available',
-                }
-              })}
-            />
-          ),
-        })
-      } else if (
-        useBeautifulUiToolChips &&
-        entry.tools.length > 0 &&
-        !entry.tools.some((t) => findApprovalForTool(t))
-      ) {
-        items.push({
-          key: `${entry.id}-beautifului-chips`,
-          node: (
-            <BeautifulUiToolChips
-              className={toolChrome}
-              steps={entry.tools.map((rawT) => {
-                const t = unwrapNormalizedTool(rawT)
-                const desc = getToolDescriptor(t.name)
-                const target = extractTargetLabel(t)
-                const chipKind: 'think' | 'read' | 'write' | 'run' =
-                  desc.bucket === 'read' ? 'read' : desc.bucket === 'edit' ? 'write' : 'run'
-                return {
-                  id: t.id,
-                  kind: chipKind,
-                  label: desc.verb,
-                  chip: target.text || t.name,
-                  detail: t.diff || t.content || t.args_preview || undefined,
-                  status: t.status === 'running' ? 'running' : t.status === 'error' ? 'error' : 'done',
-                }
-              })}
-            />
-          ),
-        })
-      } else if (useBeuiActivity && entry.tools.length > 0 && !entry.tools.some((t) => findApprovalForTool(t))) {
-        const anyRunning = entry.tools.some((t) => t.status === 'running')
-        const totalSec = Math.max(
-          1,
-          Math.round(entry.tools.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0) / 1000),
-        )
-        items.push({
-          key: `${entry.id}-beui`,
-          node: (
-            <BeuiAgentActivity
-              status={anyRunning ? 'working' : 'complete'}
-              duration={totalSec}
-              className={toolChrome}
-              items={entry.tools.map((rawT) => {
-                const t = unwrapNormalizedTool(rawT)
-                const desc = getToolDescriptor(t.name)
-                const target = extractTargetLabel(t)
-                const action =
-                  desc.bucket === 'read' ? 'read' : desc.bucket === 'edit' ? 'edit' : 'run'
-                return {
-                  id: t.id,
-                  type: 'tool' as const,
-                  action,
-                  target: target.text || desc.verb,
-                }
-              })}
-            />
-          ),
-        })
-      } else {
-        for (const t of entry.tools) {
-          items.push({
-            key: t.id,
-            node: (
-              <ToolTreeRow
-                tool={t}
-                chatSlot={chatSlot}
-                approval={findApprovalForTool(t)}
-                onResolveApproval={onResolveApproval}
-                onRetryTool={onRetryTool}
-              />
-            ),
-          })
-        }
       }
     }
   }
@@ -1823,10 +1848,8 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
 
   if (
     tools.length > 0 &&
-    verticalStreamStyle !== 'aicss_scroll' &&
-    (verticalStreamStyle === 'beui_agent_activity' ||
-      reasoningStreamStyle === 'beui_agent_activity' ||
-      toolVariant === 'beui_activity')
+    verticalStreamStyle === 'beui_agent_activity' &&
+    reasoningStreamStyle === 'beui_agent_activity'
   ) {
     const hasRunning = tools.some((t) => t.status === 'running')
     const totalSec = Math.max(
@@ -1893,12 +1916,46 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
       )}
     >
       <div className="flex items-center justify-between gap-2 px-3 py-1.5">
-        <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--muted)]">
-          {showIcons ? <Wrench className="size-3 shrink-0 text-[var(--accent)]" /> : null}
-          <span className="truncate text-[var(--fg)]/85">
-            {activeToolLabel ? `${activeToolLabel}…` : 'Agent Activity'}
+        {chatSlot.worked_for_activity_style === 'kokonut_used_tools' ? (
+          <span className="inline-flex min-w-0 items-center gap-2 text-[12px] font-medium text-[var(--muted)]">
+            <span className="flex shrink-0 items-center">
+              {tools.slice(0, 5).map((rawT, i) => {
+                const t = unwrapNormalizedTool(rawT)
+                const TIcon = getToolDescriptor(t.name).icon
+                return (
+                  <span
+                    key={t.id || i}
+                    className="-ml-1.5 flex size-4 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--card)] text-[var(--accent)] first:ml-0"
+                    style={{ zIndex: 5 - i }}
+                  >
+                    <TIcon className="size-2.5" />
+                  </span>
+                )
+              })}
+            </span>
+            <span className="truncate text-[var(--fg)]/88">
+              {activeToolLabel
+                ? `${activeToolLabel}…`
+                : `Used ${items.length} ${items.length === 1 ? 'tool' : 'tools'}`}
+            </span>
           </span>
-        </span>
+        ) : chatSlot.worked_for_activity_style === 'beui_ran_tools' ? (
+          <span className="inline-flex min-w-0 items-center gap-2 text-[12px] font-medium text-[var(--muted)]">
+            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
+            <span className="truncate text-[var(--fg)]/88">
+              {activeToolLabel
+                ? `${activeToolLabel}…`
+                : `Ran ${items.length} ${items.length === 1 ? 'tool' : 'tools'}`}
+            </span>
+          </span>
+        ) : (
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--muted)]">
+            {showIcons ? <Wrench className="size-3 shrink-0 text-[var(--accent)]" /> : null}
+            <span className="truncate text-[var(--fg)]/85">
+              {activeToolLabel ? `${activeToolLabel}…` : 'Agent Activity'}
+            </span>
+          </span>
+        )}
         <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
           {items.length} {items.length === 1 ? 'call' : 'calls'}
         </span>
@@ -1913,7 +1970,7 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
         data-slot="vertical-tools-scroll"
         data-visible-tools="5"
         data-rail-style={(chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle}
-        className="zenko-chat-scroll flex flex-col overflow-y-auto px-3 py-1.5"
+        className="zenko-chat-scroll flex flex-col overflow-y-auto overflow-x-hidden px-3 py-1.5"
         style={{
           maxHeight: VERTICAL_TOOLS_VIEWPORT_PX,
           maskImage:
@@ -1959,10 +2016,19 @@ const WORKED_FOR_BUTTON_CLASSES: Readonly<Record<WorkedForStyle, string>> = {
     'flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] font-medium text-[var(--fg)]/85 transition-colors hover:text-[var(--fg)]',
 }
 
-export type WorkedForGroupStyle = 'card' | 'minimal' | 'pill' | 'accent_rail' | 'glass'
+export type WorkedForGroupStyle =
+  | 'card'
+  | 'beui_ran_tools'
+  | 'kokonut_used_tools'
+  | 'minimal'
+  | 'pill'
+  | 'accent_rail'
+  | 'glass'
 
 const WORKED_FOR_GROUP_WRAPPER_CLASSES: Readonly<Record<WorkedForGroupStyle, string>> = {
   card: 'min-w-0 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)]/65 bg-[var(--surface)]/45',
+  beui_ran_tools: 'min-w-0 overflow-hidden',
+  kokonut_used_tools: 'min-w-0 overflow-hidden',
   minimal: 'min-w-0',
   pill: 'min-w-0',
   accent_rail: 'min-w-0 border-l-2 border-[var(--accent)]/65 pl-2.5',
@@ -1972,6 +2038,10 @@ const WORKED_FOR_GROUP_WRAPPER_CLASSES: Readonly<Record<WorkedForGroupStyle, str
 
 const WORKED_FOR_GROUP_BUTTON_CLASSES: Readonly<Record<WorkedForGroupStyle, string>> = {
   card: 'flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+  beui_ran_tools:
+    'inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)]/65 bg-[var(--surface)]/55 px-2.5 py-1 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
+  kokonut_used_tools:
+    'inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)]/65 bg-[var(--surface)]/55 px-2.5 py-1 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
   minimal:
     'inline-flex min-w-0 cursor-pointer items-center gap-2 py-1 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
   pill: 'inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-full border border-[var(--border)]/75 bg-[var(--surface)]/75 px-3 py-1 text-left text-[12px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
@@ -1989,6 +2059,9 @@ export function WorkedForSubgroup({
   groupStyle = 'card',
   chromeClass,
   defaultOpen = false,
+  toolCount,
+  durationMs,
+  tools,
   children,
 }: {
   slot: string
@@ -1998,11 +2071,22 @@ export function WorkedForSubgroup({
   groupStyle?: WorkedForGroupStyle
   chromeClass?: string
   defaultOpen?: boolean
+  toolCount?: number
+  durationMs?: number
+  tools?: readonly NormalizedToolStep[]
   children: ReactNode
 }) {
   const [open, setOpen] = useState(defaultOpen)
   const isWrapperFramed = groupStyle === 'card' || groupStyle === 'glass' || groupStyle === 'accent_rail'
-  const isInlineCompact = groupStyle === 'minimal' || groupStyle === 'pill'
+  const isInlineCompact =
+    groupStyle === 'minimal' ||
+    groupStyle === 'pill' ||
+    groupStyle === 'beui_ran_tools' ||
+    groupStyle === 'kokonut_used_tools'
+  const effectiveCount = toolCount ?? tools?.length ?? 0
+  const noun = effectiveCount === 1 ? 'tool' : 'tools'
+  const durStr = durationMs && durationMs > 0 ? formatCompactDuration(durationMs) : ''
+  const failedCount = tools ? tools.filter((t) => t.status === 'error').length : 0
 
   return (
     <div
@@ -2023,15 +2107,65 @@ export function WorkedForSubgroup({
           !isWrapperFramed && chromeClass,
         )}
       >
-        <span className="inline-flex min-w-0 items-center gap-2">
-          <Icon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]/85" />
-          <span className="truncate font-medium text-[var(--fg)]/88">{label}</span>
-          {meta ? (
-            <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
-              {meta}
+        {groupStyle === 'beui_ran_tools' ? (
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <span
+              aria-hidden="true"
+              className="size-1.5 shrink-0 rounded-full bg-[var(--accent)]"
+            />
+            <span className="truncate font-medium text-[var(--fg)]/90">
+              {`Ran ${effectiveCount} ${noun}`}
             </span>
-          ) : null}
-        </span>
+            {durStr ? (
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+                · {durStr}
+              </span>
+            ) : null}
+          </span>
+        ) : groupStyle === 'kokonut_used_tools' ? (
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <span className="flex shrink-0 items-center">
+              {(tools && tools.length > 0 ? tools.slice(0, 5) : [{ id: 'fallback', name: 'tool', status: 'ok' as const }]).map(
+                (rawT, i) => {
+                  const t = unwrapNormalizedTool(rawT as NormalizedToolStep)
+                  const TIcon = getToolDescriptor(t.name).icon
+                  const isErr = t.status === 'error'
+                  return (
+                    <span
+                      key={t.id || i}
+                      className="-ml-1.5 flex size-4.5 items-center justify-center rounded-full border bg-[var(--card)] first:ml-0"
+                      style={{
+                        zIndex: 5 - i,
+                        borderColor: isErr ? 'var(--destructive)' : 'var(--border)',
+                        color: isErr ? 'var(--destructive)' : 'var(--accent)',
+                      }}
+                    >
+                      <TIcon className="size-2.5" />
+                    </span>
+                  )
+                },
+              )}
+            </span>
+            <span className="truncate font-medium text-[var(--fg)]/90">
+              {`Used ${effectiveCount} ${noun}${failedCount > 0 ? `, ${failedCount} failed` : ''}`}
+            </span>
+            {durStr ? (
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+                {durStr}
+              </span>
+            ) : null}
+          </span>
+        ) : (
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <Icon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]/85" />
+            <span className="truncate font-medium text-[var(--fg)]/88">{label}</span>
+            {meta ? (
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+                {meta}
+              </span>
+            ) : null}
+          </span>
+        )}
         {open ? (
           <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/75" />
         ) : (
@@ -2048,7 +2182,7 @@ export function WorkedForSubgroup({
             transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
             className="overflow-hidden"
           >
-            <div className={cn(isInlineCompact ? 'mt-1.5 pl-1' : 'px-2.5 pb-2.5 pt-0.5')}>
+            <div className={cn('min-w-0 overflow-x-hidden', isInlineCompact ? 'mt-1.5 pl-1' : 'px-2.5 pb-2.5 pt-0.5')}>
               {children}
             </div>
           </motion.div>
@@ -2079,7 +2213,7 @@ export function WorkedForThoughtsStreamBody({
         data-slot="worked-for-thoughts-scroll"
         data-stream-style="beui_agent_activity"
         data-scrollable="true"
-        className="zenko-chat-scroll flex flex-col gap-1.5 overflow-y-auto pr-1.5 py-1 text-[12px] leading-[1.6] text-[var(--muted)]"
+        className="zenko-chat-scroll flex flex-col gap-1.5 overflow-y-auto overflow-x-hidden pr-1.5 py-1 text-[12px] leading-[1.6] text-[var(--muted)]"
         style={{
           maxHeight: maxHeightPx,
           maskImage:
@@ -2109,7 +2243,7 @@ export function WorkedForThoughtsStreamBody({
       data-stream-style={streamStyle}
       data-scrollable="true"
       className={cn(
-        'zenko-chat-scroll overflow-y-auto pr-1.5 py-1 whitespace-pre-wrap text-[var(--muted)]',
+        'zenko-chat-scroll overflow-y-auto overflow-x-hidden break-words pr-1.5 py-1 whitespace-pre-wrap text-[var(--muted)]',
         isTerminal
           ? 'rounded-[var(--radius-sm)] bg-[var(--bg)]/70 px-2.5 py-1.5 font-mono text-[11.5px] leading-[1.6]'
           : isAccentRail
@@ -2162,7 +2296,7 @@ export function WorkedForActivityScrollBody({
       data-slot="worked-for-tools-scroll"
       data-scrollable="true"
       data-tool-variant={chatSlot.chatcn_tool_variant || 'inline'}
-      className={cn('zenko-chat-scroll flex flex-col overflow-y-auto pr-1 py-0.5', treeRailChrome)}
+      className={cn('zenko-chat-scroll flex w-full min-w-0 flex-col overflow-y-auto overflow-x-hidden pr-1 py-0.5', treeRailChrome)}
       style={{
         maxHeight: maxHeightPx,
         maskImage:
@@ -2175,7 +2309,7 @@ export function WorkedForActivityScrollBody({
             : undefined,
       }}
     >
-      <div data-slot="agent-tree-rail" className="flex flex-col">
+      <div data-slot="agent-tree-rail" className="flex w-full min-w-0 flex-col overflow-x-hidden">
         {items.map((item, idx) => (
           <TreeRailRow
             key={item.key}
@@ -2220,6 +2354,7 @@ export function WorkedForActivityDrawer({
     chatSlot,
     findApprovalForTool: () => undefined,
   })
+  const totalToolMs = tools.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0)
   return (
     <WorkedForSubgroup
       slot="worked-for-agent-activity"
@@ -2229,6 +2364,9 @@ export function WorkedForActivityDrawer({
       groupStyle={activityGroupStyle}
       chromeClass={activityChrome}
       defaultOpen={defaultOpen}
+      toolCount={tools.length}
+      durationMs={totalToolMs}
+      tools={tools}
     >
       <WorkedForActivityScrollBody
         items={items}
@@ -2354,13 +2492,6 @@ function CompletedWorkedForDrawer({
                 isCardShell ? 'px-3 pb-2.5 pt-1' : 'mt-2',
               )}
             >
-              <TurnResearchProgress
-                tools={allEntries.flatMap((e) => (e.kind === 'tools' ? e.tools : []))}
-                isRunning={false}
-                hasFinalText
-                durationMs={totalDurationMs}
-                chatSlot={chatSlot}
-              />
           {mode === 'vertical_stream' ? (
             (() => {
               const thoughtEntries = allEntries.filter(
@@ -2430,6 +2561,9 @@ function CompletedWorkedForDrawer({
                       groupStyle={activityGroupStyle}
                       chromeClass={activityChrome}
                       defaultOpen={false}
+                      toolCount={toolCount}
+                      durationMs={totalDurationMs}
+                      tools={activityEntries.flatMap((e) => (e.kind === 'tools' ? e.tools : []))}
                     >
                       <WorkedForActivityScrollBody
                         items={activityItems}
@@ -3126,14 +3260,6 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
             transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             className="flex min-w-0 flex-col gap-3"
           >
-            <TurnResearchProgress
-              tools={aggregatedTools}
-              isRunning={isRunning}
-              hasFinalText={finalText.trim().length > 0}
-              startedAt={startedAt}
-              durationMs={effectiveDurationMs}
-              chatSlot={chatSlot}
-            />
             {LIVE_WORK_RENDERERS[mode]()}
           </motion.div>
         )}

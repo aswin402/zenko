@@ -370,22 +370,22 @@ export function Citations({
         aria-controls={contentId}
         onClick={() => setOpen(!currentOpen)}
         className={cn(
-          "group -ml-1 inline-flex min-h-8 cursor-pointer items-center gap-2 rounded-full border border-transparent px-2 text-left text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          "group -ml-1 inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap [overflow-wrap:normal] rounded-full border border-transparent px-2 text-left text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
           className,
         )}
       >
-        <BookOpenText className="size-4" />
-        <span className="font-medium">{title ?? t("title")}</span>
-        <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 text-[11px] font-medium tabular-nums">
+        <BookOpenText className="size-4 shrink-0" />
+        <span className="shrink-0 whitespace-nowrap font-medium">{title ?? t("title")}</span>
+        <span className="shrink-0 whitespace-nowrap rounded-full bg-foreground/[0.06] px-1.5 py-0.5 text-[11px] font-medium tabular-nums">
           {citations.length}
         </span>
         <motion.span
           aria-hidden="true"
           animate={{ rotate: currentOpen ? 180 : 0 }}
           transition={reduce ? { duration: 0 } : SPRING_SWAP}
-          className="text-muted-foreground/60"
+          className="shrink-0 text-muted-foreground/60"
         >
-          <ChevronDown className="size-3.5" />
+          <ChevronDown className="size-3.5 shrink-0" />
         </motion.span>
       </button>
 

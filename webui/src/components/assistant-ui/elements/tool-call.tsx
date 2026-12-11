@@ -51,9 +51,9 @@ export function ToolCall({
       data-slot="tool-call"
       open={open}
       onOpenChange={onOpenChange}
-      className={cn("w-full", className)}
+      className={cn("w-full min-w-0 max-w-full overflow-hidden", className)}
     >
-      <CollapsibleTrigger className="group/trigger text-muted-foreground hover:text-foreground/90 flex w-full cursor-pointer items-center gap-2 rounded-md py-1 text-[13px] transition-colors outline-none">
+      <CollapsibleTrigger className="group/trigger text-muted-foreground hover:text-foreground/90 flex w-full min-w-0 max-w-full cursor-pointer items-center gap-2 overflow-hidden rounded-md py-1 text-[13px] transition-colors outline-none">
         {leadingIcon ? (
           <span
             aria-hidden="true"
@@ -78,9 +78,10 @@ export function ToolCall({
         </SwapLabel>
         {query ? (
           <span
+            title={query}
             className={cn(
               mono,
-              "bg-foreground/[0.06] text-foreground/70 min-w-0 truncate rounded-md px-1.5 py-0.5",
+              "bg-foreground/[0.06] text-foreground/70 block min-w-0 max-w-full truncate rounded-md px-1.5 py-0.5 text-start",
             )}
           >
             {query}

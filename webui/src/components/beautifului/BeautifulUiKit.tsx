@@ -201,48 +201,63 @@ const TOOL_CHIP_ICON = {
 export function BeautifulUiToolChips({
   header,
   steps,
+  inline = false,
+  onToggleStep,
   className,
 }: {
   header?: string
   steps: readonly BeautifulUiToolStep[]
+  inline?: boolean
+  onToggleStep?: (stepId: string) => void
   className?: string
 }) {
   const [openIds, setOpenIds] = useState<Record<string, boolean>>({})
 
-  const toggle = (id: string) =>
+  const toggle = (id: string) => {
+    if (onToggleStep) {
+      onToggleStep(id)
+      return
+    }
     setOpenIds((prev) => ({ ...prev, [id]: !prev[id] }))
+  }
 
   return (
     <div
       data-slot="beautifului-tool-chips"
+      data-inline={inline ? 'true' : undefined}
       className={cn(
-        'flex w-full min-w-0 flex-col gap-1.5 rounded-[var(--radius)] border border-[var(--border)]/80 bg-[var(--surface)]/75 p-2.5',
+        inline
+          ? 'flex w-full min-w-0 flex-col gap-0.5 overflow-hidden'
+          : 'flex w-full min-w-0 flex-col gap-1.5 overflow-hidden rounded-[var(--radius)] border border-[var(--border)]/80 bg-[var(--surface)]/75 p-2.5',
         className,
       )}
     >
       {header ? (
         <div className="px-1 font-mono text-[11px] text-[var(--muted)]">{header}</div>
       ) : null}
-      <div className="flex flex-col gap-1">
+      <div className="flex min-w-0 flex-col gap-1">
         {steps.map((step) => {
           const Icon = TOOL_CHIP_ICON[step.kind] || Terminal
           const expanded = Boolean(openIds[step.id])
           return (
-            <div key={step.id} className="flex flex-col">
+            <div key={step.id} className="flex min-w-0 flex-col">
               <button
                 type="button"
-                onClick={() => step.detail && toggle(step.id)}
-                className="group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]/70"
+                onClick={() => (onToggleStep || step.detail) && toggle(step.id)}
+                className={cn(
+                  'group flex w-full min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-md text-left text-[12.5px] transition-colors hover:bg-[var(--card)]/70',
+                  inline ? 'px-1 py-0.5' : 'px-1.5 py-1',
+                )}
               >
                 {step.status === 'running' ? (
                   <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--accent)]" />
                 ) : (
                   <Icon className="size-3.5 shrink-0 text-[var(--muted)] group-hover:text-[var(--fg)]" />
                 )}
-                <span className="shrink-0 text-[var(--muted)] group-hover:text-[var(--fg)]">
+                <span className="shrink-0 whitespace-nowrap text-[var(--muted)] group-hover:text-[var(--fg)]">
                   {step.label}
                 </span>
-                <span className="inline-flex min-w-0 max-w-[260px] items-center gap-1.5 truncate rounded-full border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg)]/90">
+                <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-full border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg)]/90">
                   <span className="truncate">{step.chip}</span>
                   {typeof step.additions === 'number' || typeof step.deletions === 'number' ? (
                     <span className="shrink-0 text-[10px] text-[var(--accent)]">
@@ -251,7 +266,7 @@ export function BeautifulUiToolChips({
                     </span>
                   ) : null}
                 </span>
-                {step.detail ? (
+                {!onToggleStep && step.detail ? (
                   <ChevronRight
                     className={cn(
                       'ml-auto size-3 shrink-0 text-[var(--muted)]/60 transition-transform',
@@ -261,7 +276,7 @@ export function BeautifulUiToolChips({
                 ) : null}
               </button>
               <AnimatePresence initial={false}>
-                {expanded && step.detail ? (
+                {!onToggleStep && expanded && step.detail ? (
                   <motion.pre
                     initial={{ height: 0, opacity: 0 }}
                     animate={{ height: 'auto', opacity: 1 }}

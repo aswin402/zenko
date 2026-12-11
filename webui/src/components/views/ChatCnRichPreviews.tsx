@@ -68,7 +68,6 @@ import { Handoff } from '@/components/ui/chatcn/handoff'
 import { AgentCard } from '@/components/ui/chatcn/agent-card'
 import { Questionnaire } from '@/components/ui/chatcn/questionnaire'
 import { CommitCard } from '@/components/ui/chatcn/commit-card'
-import { ResearchProgress } from '@/components/ui/chatcn/research-progress'
 import { RetrievedChunks } from '@/components/ui/chatcn/retrieved-chunks'
 import { BackgroundRun } from '@/components/ui/chatcn/background-run'
 import { MemoryChip } from '@/components/ui/chatcn/memory-chip'
@@ -2844,59 +2843,6 @@ export function renderChatCnRichStudioPreview(
                 { path: 'webui/src/components/chat/ChatStream.tsx', status: 'modified', additions: 142, deletions: 48 },
                 { path: 'webui/src/components/chat/PromptComposer.tsx', status: 'modified', additions: 34, deletions: 12 },
               ]}
-            />
-          )}
-        </ChatCnPreviewStage>
-      )
-    },
-    chatcn_research_progress: () => {
-      const rpVar = chatSlot.chatcn_research_variant || 'card'
-      const rpChrome = resolveComponentChrome(chatSlot, 'chatcn_research_progress')
-      return (
-        <ChatCnPreviewStage ui={ui}>
-          {rpVar === 'ai_elements_cot' ? (
-            <AiElementsChainOfThought
-              title="Researching local Rust embedding indexes"
-              durationLabel="14s"
-              className={rpChrome}
-              steps={[
-                {
-                  id: 'rp-cot-1',
-                  label: 'Searching SQLite vec0 & FTS5 hybrid benchmarks',
-                  kind: 'search',
-                  status: 'complete',
-                  badges: ['sqlite.org/wal.html', '18 sources found'],
-                },
-                {
-                  id: 'rp-cot-2',
-                  label: 'Comparing memory footprints across 10k–100k nodes',
-                  kind: 'thought',
-                  status: 'active',
-                  badges: ['9 read'],
-                },
-              ]}
-            />
-          ) : (
-            <ResearchProgress
-              title="Benchmark local Rust embedding indexes under 64 MB RAM"
-              status="running"
-              phase="reading"
-              variant={rpVar === 'plain' ? 'plain' : 'card'}
-              sourcesFound={18}
-              sourcesRead={9}
-              startedAt={Date.now() - 14_000}
-              className={rpChrome}
-              plan={[
-                { id: 'rp-1', title: 'Collect SQLite vec0 & FTS5 hybrid benchmarks', status: 'done' },
-                { id: 'rp-2', title: 'Compare memory footprints across 10k–100k nodes', status: 'active' },
-                { id: 'rp-3', title: 'Synthesize implementation recommendations', status: 'pending' },
-              ]}
-              current={{
-                kind: 'read',
-                text: 'SQLite WAL page cache tuning under bounded RSS',
-                url: 'https://sqlite.org/wal.html',
-              }}
-              onCancel={() => {}}
             />
           )}
         </ChatCnPreviewStage>
