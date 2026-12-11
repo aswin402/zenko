@@ -656,6 +656,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
     | 'ai_elements_tool'
     | 'beui_activity'
     | 'beui_tool_result'
+    | 'beautifului_tool_chips'
   diffStyle?: string
   bashVariant?: string
   webSearchVariant?: string

@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { SiteFavicon } from '@/components/ui/SiteFavicon'
 
 const noSubscribe = () => () => {}
 
@@ -129,21 +130,27 @@ function CitationFavicon({
   size: number
   className?: string
 }) {
+  if (source.icon) {
+    return (
+      <span
+        aria-hidden="true"
+        className={cn(
+          'grid shrink-0 place-items-center overflow-hidden rounded-full text-[var(--fg)]',
+          className,
+        )}
+        style={{ width: size, height: size }}
+      >
+        {source.icon}
+      </span>
+    )
+  }
   return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        'grid shrink-0 place-items-center overflow-hidden rounded-full text-[var(--fg)]',
-        className,
-      )}
-      style={{ width: size, height: size }}
-    >
-      {source.icon ?? (
-        <span className="font-mono text-[10px] font-semibold uppercase leading-none text-[var(--muted)]">
-          {(source.domain || source.title || '?').charAt(0)}
-        </span>
-      )}
-    </span>
+    <SiteFavicon
+      url={source.href}
+      domain={source.domain || source.title}
+      size={size}
+      className={className}
+    />
   )
 }
 

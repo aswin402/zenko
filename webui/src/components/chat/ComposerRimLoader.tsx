@@ -138,7 +138,18 @@ export function ComposerRimLoader({
   const speedKey = (chatSlot?.composer_loader_speed || 'normal') as 'fast' | 'normal' | 'calm'
   const speedSec = SPEED_SECONDS_TABLE[speedKey] ?? 4.0
   const strength = Math.max(0.2, Math.min(1, Number(chatSlot?.composer_loader_strength ?? 0.75)))
-  const palette = resolveRimLoaderPalette(chatSlot)
+  const useGradient = chatSlot?.composer_loader_gradient !== false
+  const useGlow = chatSlot?.composer_loader_glow !== false
+  const rawPalette = resolveRimLoaderPalette(chatSlot)
+  const flatColor = rawPalette.colors[0]
+  const palette: RimLoaderPalette = useGradient
+    ? rawPalette
+    : {
+        ...rawPalette,
+        colors: [flatColor, flatColor, flatColor, flatColor],
+        secondary: rawPalette.primary,
+        beamVariant: 'mono',
+      }
   const rimChrome = resolveComponentChrome(chatSlot, 'composer_rim_loader')
 
   if (style === 'none') {
@@ -157,6 +168,8 @@ export function ComposerRimLoader({
         data-slot="composer-rim-loader"
         data-rim-style="boardui_composer_loader"
         data-rim-tone={chatSlot?.composer_loader_color_tone || 'theme_accent'}
+        data-rim-gradient={useGradient ? 'on' : 'off'}
+        data-rim-glow={useGlow ? 'on' : 'off'}
         className={cn('relative', rimChrome, className)}
       >
         <BoardUiComposerLoader
@@ -164,6 +177,9 @@ export function ComposerRimLoader({
           colors={palette.colors}
           speed={speedSec}
           intensity={strength}
+          bloom={useGlow ? 14 : 0}
+          bloomStrength={useGlow ? 0.3 : 0}
+          glow={useGlow}
           surface={true}
           radius={radius}
         >
@@ -179,13 +195,15 @@ export function ComposerRimLoader({
         data-slot="composer-rim-loader"
         data-rim-style="libraries_border_beam"
         data-rim-tone={chatSlot?.composer_loader_color_tone || 'theme_accent'}
+        data-rim-gradient={useGradient ? 'on' : 'off'}
+        data-rim-glow={useGlow ? 'on' : 'off'}
         className={cn('relative', rimChrome, className)}
       >
         <ComposerBeam
-          animation="border_beam_md"
+          animation={useGlow ? 'border_beam_md' : 'border_beam_line'}
           trigger={active ? 'always' : 'while_working'}
-          colorVariant={palette.beamVariant}
-          strength={strength}
+          colorVariant={useGradient ? palette.beamVariant : 'mono'}
+          strength={useGlow ? strength : Math.min(strength, 0.55)}
           isWorking={active}
           themeMode={themeMode}
         >
@@ -202,6 +220,8 @@ export function ComposerRimLoader({
         data-slot="composer-rim-loader"
         data-rim-style="conic_sweep"
         data-rim-tone={chatSlot?.composer_loader_color_tone || 'theme_accent'}
+        data-rim-gradient={useGradient ? 'on' : 'off'}
+        data-rim-glow={useGlow ? 'on' : 'off'}
         className={cn('relative overflow-hidden p-[1.5px]', rimChrome, className)}
         style={{ borderRadius: `${radius}px` }}
       >
@@ -215,7 +235,9 @@ export function ComposerRimLoader({
             {
               opacity: active ? strength : 0,
               animationDuration: `${speedSec}s`,
-              background: `conic-gradient(from 0deg, transparent 0deg, ${c0} 60deg, ${c1} 125deg, transparent 190deg, ${c2} 255deg, ${c3} 320deg, transparent 360deg)`,
+              background: useGradient
+                ? `conic-gradient(from 0deg, transparent 0deg, ${c0} 60deg, ${c1} 125deg, transparent 190deg, ${c2} 255deg, ${c3} 320deg, transparent 360deg)`
+                : `conic-gradient(from 0deg, transparent 0deg, ${palette.primary} 95deg, transparent 170deg, transparent 360deg)`,
             } as CSSProperties
           }
         />
@@ -237,6 +259,8 @@ export function ComposerRimLoader({
         data-slot="composer-rim-loader"
         data-rim-style="dual_comet"
         data-rim-tone={chatSlot?.composer_loader_color_tone || 'theme_accent'}
+        data-rim-gradient={useGradient ? 'on' : 'off'}
+        data-rim-glow={useGlow ? 'on' : 'off'}
         className={cn('relative', rimChrome, className)}
         style={{ borderRadius: `${radius}px` }}
       >
@@ -260,7 +284,7 @@ export function ComposerRimLoader({
             height="calc(100% - 2px)"
             rx={radius}
             fill="none"
-            stroke={`url(#${gradId})`}
+            stroke={useGradient ? `url(#${gradId})` : palette.primary}
             strokeWidth="2.25"
             strokeLinecap="round"
             pathLength={100}
@@ -268,7 +292,7 @@ export function ComposerRimLoader({
             className={active ? 'zenko-rim-dash' : undefined}
             style={{
               animationDuration: `${speedSec}s`,
-              filter: `drop-shadow(0 0 6px ${palette.primary})`,
+              filter: useGlow ? `drop-shadow(0 0 6px ${palette.primary})` : undefined,
             }}
           />
         </svg>
@@ -283,6 +307,8 @@ export function ComposerRimLoader({
         data-slot="composer-rim-loader"
         data-rim-style="pulse_halo"
         data-rim-tone={chatSlot?.composer_loader_color_tone || 'theme_accent'}
+        data-rim-gradient={useGradient ? 'on' : 'off'}
+        data-rim-glow={useGlow ? 'on' : 'off'}
         className={cn('relative', rimChrome, className)}
         style={{ borderRadius: `${radius}px` }}
       >
@@ -296,7 +322,9 @@ export function ComposerRimLoader({
             borderRadius: `${radius + 2}px`,
             opacity: active ? strength : 0,
             animationDuration: `${speedSec}s`,
-            boxShadow: `0 0 0 1.5px ${palette.primary}, 0 0 22px -4px ${palette.primary}, 0 0 34px -10px ${palette.secondary}`,
+            boxShadow: useGlow
+              ? `0 0 0 1.5px ${palette.primary}, 0 0 22px -4px ${palette.primary}, 0 0 34px -10px ${palette.secondary}`
+              : `0 0 0 1.5px ${palette.primary}`,
           }}
         />
         <div className="relative z-10">{children}</div>
@@ -312,6 +340,8 @@ export function ComposerRimLoader({
         data-slot="composer-rim-loader"
         data-rim-style="dashed_marching"
         data-rim-tone={chatSlot?.composer_loader_color_tone || 'theme_accent'}
+        data-rim-gradient={useGradient ? 'on' : 'off'}
+        data-rim-glow={useGlow ? 'on' : 'off'}
         className={cn('relative', rimChrome, className)}
         style={{ borderRadius: `${radius}px` }}
       >
@@ -335,7 +365,7 @@ export function ComposerRimLoader({
             height="calc(100% - 2px)"
             rx={radius}
             fill="none"
-            stroke={`url(#${gradId})`}
+            stroke={useGradient ? `url(#${gradId})` : palette.primary}
             strokeWidth="1.6"
             strokeLinecap="round"
             pathLength={100}
@@ -356,6 +386,8 @@ export function ComposerRimLoader({
       data-slot="composer-rim-loader"
       data-rim-style="shimmer_top_bar"
       data-rim-tone={chatSlot?.composer_loader_color_tone || 'theme_accent'}
+      data-rim-gradient={useGradient ? 'on' : 'off'}
+      data-rim-glow={useGlow ? 'on' : 'off'}
       className={cn('relative overflow-hidden', rimChrome, className)}
       style={{ borderRadius: `${radius}px` }}
     >
@@ -368,8 +400,10 @@ export function ComposerRimLoader({
           className={cn('block h-full w-[42%] rounded-full', active && 'zenko-rim-laser')}
           style={{
             animationDuration: `${Math.max(1.2, speedSec * 0.55)}s`,
-            background: `linear-gradient(90deg, transparent 0%, ${c0} 25%, ${c1} 55%, ${c2} 80%, ${c3} 95%, transparent 100%)`,
-            boxShadow: `0 0 12px ${palette.primary}`,
+            background: useGradient
+              ? `linear-gradient(90deg, transparent 0%, ${c0} 25%, ${c1} 55%, ${c2} 80%, ${c3} 95%, transparent 100%)`
+              : palette.primary,
+            boxShadow: useGlow ? `0 0 12px ${palette.primary}` : undefined,
           }}
         />
       </span>

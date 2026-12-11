@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Brain, ChevronDown } from "lucide-react";
 import { useReducedMotion } from "motion/react";
 import { cn } from "@/lib/utils";
 
@@ -156,89 +157,111 @@ export function TransitionsThinkingStates({
   );
 }
 
-/** Reasoning Stream (29-reasoning-stream.md): masked viewport stepping reasoning up 2 lines smoothly. */
+/**
+ * Reasoning Stream (29-reasoning-stream.md): single-copy smooth masked viewport
+ * while streaming (no duplicated text copies or jerky infinite looping), collapsing
+ * cleanly to a calm disclosure button once complete.
+ */
 export function TransitionsReasoningStream({
   text,
-  height = 88,
+  streaming = false,
+  title,
+  durationLabel,
+  defaultOpen,
+  height = 112,
   className,
 }: {
   text: string;
+  streaming?: boolean;
+  title?: string;
+  durationLabel?: string;
+  defaultOpen?: boolean;
   height?: number;
   className?: string;
 }) {
-  const reduced = useReducedMotion() === true;
   const scrollRef = useRef<HTMLDivElement>(null);
-  const copyRef = useRef<HTMLDivElement>(null);
+  const pinnedRef = useRef(true);
+  const [open, setOpen] = useState<boolean>(defaultOpen ?? streaming);
 
   useEffect(() => {
-    if (reduced) return;
-    const scroll = scrollRef.current;
-    const copy = copyRef.current;
-    if (!scroll || !copy) return;
+    if (streaming) setOpen(true);
+    else if (defaultOpen === undefined) setOpen(false);
+  }, [streaming, defaultOpen]);
 
-    let offset = 0;
-    let alive = true;
-    let t1 = 0;
-    let t2 = 0;
+  useEffect(() => {
+    if (!open || !streaming) return;
+    const el = scrollRef.current;
+    if (!el || !pinnedRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [text, open, streaming]);
 
-    const step = () => {
-      if (!alive) return;
-      t1 = window.setTimeout(() => {
-        if (!alive || !scrollRef.current || !copyRef.current) return;
-        const copyH = copyRef.current.offsetHeight;
-        if (copyH <= height) return;
-        const lineH = parseFloat(getComputedStyle(copyRef.current).lineHeight) || 18;
-        offset += lineH * 2;
-        scrollRef.current.style.transition = "transform var(--reason-step) var(--reason-ease)";
-        scrollRef.current.style.transform = `translateY(${-offset}px)`;
-        t2 = window.setTimeout(() => {
-          if (!alive || !scrollRef.current || !copyRef.current) return;
-          const h = copyRef.current.offsetHeight;
-          if (offset >= h && h > 0) {
-            offset -= h;
-            scrollRef.current.style.transition = "none";
-            scrollRef.current.style.transform = `translateY(${-offset}px)`;
-            void scrollRef.current.offsetWidth;
-          }
-          step();
-        }, 530);
-      }, 900);
-    };
-
-    step();
-    return () => {
-      alive = false;
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-    };
-  }, [text, height, reduced]);
+  const heading = title ?? (streaming ? "Thinking" : "Thought process");
 
   return (
     <div
+      data-slot="transitions-reasoning-stream"
+      data-streaming={streaming ? "true" : undefined}
       className={cn(
-        "t-reason w-full rounded-[var(--radius)] border border-[var(--border)]/80 bg-[var(--surface)]/70 px-3",
+        "w-full min-w-0 overflow-hidden rounded-[var(--radius)] border border-[var(--border)]/75 bg-[var(--surface)]/65",
         className,
       )}
-      style={{ height }}
     >
-      <div className="t-reason-viewport px-3 py-2">
-        <div ref={scrollRef} className="t-reason-scroll px-3">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]/65"
+      >
+        <span className="inline-flex min-w-0 items-center gap-2">
+          <Brain
+            aria-hidden="true"
+            className={cn(
+              "size-3.5 shrink-0",
+              streaming ? "animate-pulse text-[var(--accent)]" : "text-[var(--muted)]",
+            )}
+          />
+          <span className={cn("truncate font-medium", streaming ? "text-[var(--fg)]" : "text-[var(--muted)]")}>
+            {heading}
+          </span>
+          {durationLabel ? (
+            <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+              {durationLabel}
+            </span>
+          ) : null}
+        </span>
+        <ChevronDown
+          aria-hidden="true"
+          className={cn(
+            "size-3.5 shrink-0 text-[var(--muted)]/75 transition-transform duration-200",
+            open && "rotate-180",
+          )}
+        />
+      </button>
+
+      {open && text.trim().length > 0 ? (
+        <div className="border-t border-[var(--border)]/55 px-3 py-2">
           <div
-            ref={copyRef}
-            className="t-reason-text pb-4 font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap text-[var(--muted)]"
+            ref={scrollRef}
+            onScroll={() => {
+              const el = scrollRef.current;
+              if (!el) return;
+              pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+            }}
+            className="zenko-chat-scroll overflow-y-auto border-l border-[var(--accent)]/45 pl-2.5 pr-1 font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap text-[var(--muted)]"
+            style={{
+              maxHeight: streaming ? height : Math.max(height, 220),
+              maskImage: streaming
+                ? "linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)"
+                : undefined,
+              WebkitMaskImage: streaming
+                ? "linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)"
+                : undefined,
+            }}
           >
             {text}
           </div>
-          {!reduced ? (
-            <div
-              aria-hidden="true"
-              className="t-reason-text pb-4 font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap text-[var(--muted)]"
-            >
-              {text}
-            </div>
-          ) : null}
         </div>
-      </div>
+      ) : null}
     </div>
   );
 }

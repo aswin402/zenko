@@ -4,6 +4,35 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.157] - 2026-12-11
+
+Added **Skiper106 Smooth Caret & Input Animation** customization (`chatcn_composer_cursor`) for the chat input box, integrated **Great-UI** View Transitions (`blur_fade`, `circular_reveal`, `swipe`), **HeroUI v3 `ScrollShadow`**, **BeUI Pro** (`agent-chat-credits`, `model-picker`), and **BeautifulUI** (`approval-card`, `tool-chips`, `thinking-state`) component variants, fixed the **`Transitions.dev` Reasoning Stream** duplicated-text animation bug, replaced Sources/Citations letter monograms with real website favicons while eliminating the duplicate bottom sources pill and splitting **Sources Drawer** vs **Inline Citations** into independently customizable components, added **In Header** placement for **Turn Activity**, made the chat input box cleanly **sticky floating** without an opaque outer background bar, and added independent **Gradient** and **Neon Glow** OFF toggles to the **Active Rim Loader**.
+
+### Added
+- **Chat Input Cursor & Input Animation (`webui/src/components/chat/SmoothCaretTextarea.tsx`, `webui/src/components/ui/chatcn/prompt-input.tsx`, `webui/src/components/chat/PromptComposer.tsx`, `crates/zenko-core/src/{ui.rs,studio_schema/{mod,tree}.rs}`):**
+  - Added `chatcn_composer_cursor` under **Composer & Controls** with `composer_cursor_style` (`skiper106_smooth` default, `block_glide`, `underline_glide`, `beam_pulse`, `native`), `composer_cursor_speed` (`snappy`, `smooth`, `elastic`), `composer_input_animation` (`skiper106_focus`, `keystroke_bloom`, `placeholder_slide`, `none`), independent `composer_cursor` border/radius/background chrome, and a live interactive typing preview in Appearance Studio.
+- **Great-UI Theme Transitions (`webui/src/lib/theme-transitions.ts`, `webui/src/components/motion/theme-toggle.tsx`, `webui/src/App.tsx`):**
+  - Added `greatui_blur_fade`, `greatui_circular_reveal` (pointer-origin tracked via `trackThemeTransitionPointer()`), and `greatui_swipe` to `motion.theme_transition` alongside BeUI and Skiper26 reveals.
+- **HeroUI v3 `ScrollShadow` (`webui/src/components/ui/HeroScrollShadow.tsx`, `webui/src/components/ui/chatcn/conversation.tsx`, `webui/src/components/views/{ChatCnStudioPreviews,StudioPreviews}.tsx`):**
+  - Added `heroui_scroll_shadow` to Chat Page Scrollbars (`chat_scroll_indicator`) and Workspace Foundations Scrollbars (`scroll_indicator`) with background-agnostic linear-gradient edge masks and `data-*-scroll` attributes wired directly onto the live chat transcript viewport.
+- **BeUI Pro & BeautifulUI Component Variants (`webui/src/components/beui-pro/index.tsx`, `webui/src/components/beautifului/BeautifulUiKit.tsx`, `webui/src/components/chat/{AgentResponseFlow,ThinkingActivityKit,ModelPicker,ChatStream,ChatElements}.tsx`):**
+  - Added `@beui-pro/agent-chat-credits` (`beui_pro_credits` on Cost Display) and `@beui-pro/model-picker` (`beui_pro_model_picker` on Model Picker), completing all 6 `@beui-pro/*` component variants.
+  - Added `beautifului.dev` variants: `beautifului_approval_card` on Approvals, `beautifului_tool_chips` on Tool Calls, and `beautifului_thinking_state` on Reasoning & Thinking Animation.
+- **Active Rim Loader Gradient & Neon Glow OFF Toggles (`webui/src/components/chat/ComposerRimLoader.tsx`, `webui/src/components/boardui/BoardUiKit.tsx`):**
+  - Added `composer_loader_gradient` and `composer_loader_glow` booleans under **Active Rim Loader** so users can disable multi-color gradient sweeps and/or neon bloom/drop-shadow halos independently across all 7 animated rim styles.
+- **Turn Activity In-Header Placement (`webui/src/components/chat/{ZenkoActivityBadges,ChatStream}.tsx`, `webui/src/components/views/ChatCnRichPreviews.tsx`):**
+  - Added `in_header` to `activity_badges_position` (`in_header` | `under_header` | `above_footer` | `below_footer` | `hidden`) with compact single-row inline rendering alongside the `Zenko [Model] [Tier]` header.
+
+### Fixed
+- **Sources & Citations Real Favicons, Zero Duplication, Chrome & Split (`webui/src/components/ui/SiteFavicon.tsx`, `webui/src/lib/favicon.ts`, `webui/src/components/chat/ChatStream.tsx`, `webui/src/components/ui/chatcn/{sources,markdown}.tsx`, `webui/src/components/views/ChatCnRichPreviews.tsx`):**
+  - Replaced hardcoded letter monograms (`C G`, `U A C X`) across all 7 Sources & Citations kits (`ChatCN Sources`, `BeUI Citations`, `AI Elements Sources`, `UIStacks Citation Row & Inline Citation`, `SmoothUI Sources`, `KokonutUI Citations`, `AICSS Inline Citations`) with real website favicons via `<SiteFavicon>` (`Google S2` -> `DuckDuckGo ip3` -> letter fallback only on load error).
+  - Removed the duplicated bottom `N sources` pill from `AssistantMessageFooter` (`citations={[]}`) so each turn renders a single clean Sources Drawer.
+  - Split **Sources Drawer** (`chatcn_sources`, `chatcn_sources_variant`, chrome `sources`) and **Inline Citations** (`chatcn_citations`, `citations_style`, chrome `citations`, also styling live Markdown `[1](https://...)` links) so both customize independently with full Border, Corner Radius & Background control.
+- **`Transitions.dev` Reasoning Stream Duplicated Animation (`webui/src/components/transitions/TransitionsPack.tsx`, `webui/src/components/chat/AgentResponseFlow.tsx`):**
+  - Eliminated the duplicate `{text}` copy and infinite vertical loop in `TransitionsReasoningStream`; streaming now renders a single smooth bottom-pinned masked viewport and collapses cleanly to a `Thought process` disclosure when complete.
+- **Sticky Floating Chat Input Box (`webui/src/App.tsx`, `webui/src/components/chat/{PromptComposer,ChatStream}.tsx`):**
+  - Floated the Prompt Composer over the bottom of `<ChatStream>` inside a transparent `pointer-events-none` overlay dock (removing the opaque bottom background bar), increased transcript bottom clearance (`pb-44`), and lifted `ScrollToBottom` (`bottom-36 z-30`) cleanly above the floating composer.
+
 ## [0.1.156] - 2026-12-11
 
 Upgraded **Vertical Streaming** reasoning text and live tool activity to use **`@beui/agent-activity`** spring-gliding scrollable streams (selectable in Appearance Studio alongside the classic scrollable viewport), added customizable **Under Header / Below Footer / Above Footer** placement and dedicated **Workflows** visibility controls for turn used-resource badges (`skill:`, `workflow:`, `memory:`, `graph:`, `vault:`, `agent:`), installed and themed **`@beui/file-tree`**, and completed variant wiring across all 7 requested **`@beui/*`** components (`agent-activity`, `message-scroller`, `tool-approval`, `tool-result`, `alert`, `animated-toast-stack`, and `file-tree`).

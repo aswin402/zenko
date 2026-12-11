@@ -1450,6 +1450,18 @@ pub struct ChatPageSlotConfig {
     pub chatcn_safety_notice_variant: String,
     #[serde(default = "default_chatcn_agent_notification_variant")]
     pub chatcn_agent_notification_variant: String,
+    #[serde(default = "default_composer_cursor_style")]
+    pub composer_cursor_style: String,
+    #[serde(default = "default_composer_cursor_speed")]
+    pub composer_cursor_speed: String,
+    #[serde(default = "default_composer_input_animation")]
+    pub composer_input_animation: String,
+    #[serde(default = "default_true_ui")]
+    pub composer_loader_gradient: bool,
+    #[serde(default = "default_true_ui")]
+    pub composer_loader_glow: bool,
+    #[serde(default = "default_chatcn_sources_variant")]
+    pub chatcn_sources_variant: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1695,6 +1707,12 @@ impl Default for ChatPageSlotConfig {
             chatcn_system_notice_variant: default_chatcn_system_notice_variant(),
             chatcn_safety_notice_variant: default_chatcn_safety_notice_variant(),
             chatcn_agent_notification_variant: default_chatcn_agent_notification_variant(),
+            composer_cursor_style: default_composer_cursor_style(),
+            composer_cursor_speed: default_composer_cursor_speed(),
+            composer_input_animation: default_composer_input_animation(),
+            composer_loader_gradient: true,
+            composer_loader_glow: true,
+            chatcn_sources_variant: default_chatcn_sources_variant(),
         }
     }
 }
@@ -1706,6 +1724,10 @@ fn default_chatcn_trace_group_variant() -> String { "chatcn".into() }
 fn default_chatcn_system_notice_variant() -> String { "chatcn".into() }
 fn default_chatcn_safety_notice_variant() -> String { "chatcn".into() }
 fn default_chatcn_agent_notification_variant() -> String { "chatcn".into() }
+fn default_composer_cursor_style() -> String { "skiper106_smooth".into() }
+fn default_composer_cursor_speed() -> String { "smooth".into() }
+fn default_composer_input_animation() -> String { "skiper106_focus".into() }
+fn default_chatcn_sources_variant() -> String { "chatcn_source_document".into() }
 fn default_chatcn_message_layout() -> String { "auto".into() }
 fn default_chatcn_reasoning_variant() -> String { "minimal".into() }
 fn default_chatcn_tool_variant() -> String { "inline".into() }

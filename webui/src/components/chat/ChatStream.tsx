@@ -8,7 +8,6 @@ import {
   Terminal,
 } from 'lucide-react'
 import { formatTokenCount } from '@/lib/api'
-import { extractCitationsFromTurn } from '@/lib/citations'
 import { formatTurnTimestamp, resolveComponentChrome } from '@/lib/chrome'
 import { formatDayBucket } from '@/lib/elements'
 import type {
@@ -86,7 +85,6 @@ import {
   TurnErrorRenderer,
   ZenkoActivityBadgesBar,
 } from '@/components/chat/ZenkoActivityBadges'
-import { AiCssInlineCitations } from '@/components/aicss/AiCssKit'
 import { AuiAgentPlan, AuiConversationMap } from '@/components/assistant-ui/elements/extended-elements'
 import { TodoList as AuiTodoList } from '@/components/assistant-ui/elements/todo-list'
 import { KobraPlanCard, KobraTaskList } from '@/components/kobra'
@@ -97,6 +95,7 @@ import { ContextCompactionDivider } from '@/components/ui/chatcn/context-meter'
 import { MessageFeedback } from '@/components/ui/chatcn/message-feedback'
 import { ReadAloud } from '@/components/ui/chatcn/read-aloud'
 import { CostDisplay } from '@/components/ui/chatcn/cost-display'
+import { BeuiProAgentChatCredits } from '@/components/beui-pro'
 import { Sources } from '@/components/ui/chatcn/sources'
 import {
   AiElementsCheckpoint,
@@ -108,7 +107,6 @@ import {
   UiStacksChatFeedbackForm,
   UiStacksChatSearch,
   UiStacksChecksList,
-  UiStacksCitation,
   UiStacksCitationRow,
   UiStacksFeedback,
   UiStacksPlanCard,
@@ -930,7 +928,8 @@ export function ChatStream({
   const feedbackMode = (rawFeedbackMode === 'popover' ? 'popover' : 'chips') as 'chips' | 'popover'
   const showReadAloud = chatSlot.chatcn_show_read_aloud !== false
   const showCostDisplay = Boolean(chatSlot.chatcn_show_cost_display)
-  const costVariant = (chatSlot.chatcn_cost_variant || 'message') as 'message' | 'run'
+  const rawCostVariant = chatSlot.chatcn_cost_variant || 'message'
+  const costVariant = (rawCostVariant === 'run' ? 'run' : 'message') as 'message' | 'run'
   const showSources = chatSlot.chatcn_show_sources !== false
   const showScrollToBottom = chatSlot.chatcn_show_scroll_to_bottom !== false
   const showDividers = chatSlot.chatcn_show_dividers !== false
@@ -950,13 +949,13 @@ export function ChatStream({
   const showChatSearch = Boolean(chatSlot.chatcn_show_chat_search)
   const useBeuiScroller = chatSlot.scroller_style === 'beui_scroller'
   const useAuiConversationMap = chatSlot.scroller_style === 'aui_conversation_map'
-  const useAiCssCitations = chatSlot.citations_style === 'aicss_inline_citations'
-  const useBeuiCitations = chatSlot.citations_style === 'beui_kit_citations'
-  const useAiElementsSources = chatSlot.citations_style === 'ai_elements_sources'
-  const useUiStacksCitationRow = chatSlot.citations_style === 'uistacks_citation_row'
-  const useUiStacksCitation = chatSlot.citations_style === 'uistacks_citation'
-  const useSmoothUiSources = chatSlot.citations_style === 'smoothui_sources'
-  const useKokonutCitations = chatSlot.citations_style === 'kokonut_citations'
+  const useHeroScrollShadow = chatSlot.chat_scroll_indicator === 'heroui_scroll_shadow'
+  const sourcesDrawerVariant = chatSlot.chatcn_sources_variant || 'chatcn_source_document'
+  const useBeuiSourcesDrawer = sourcesDrawerVariant === 'beui_kit_citations'
+  const useAiElementsSources = sourcesDrawerVariant === 'ai_elements_sources'
+  const useUiStacksCitationRow = sourcesDrawerVariant === 'uistacks_citation_row'
+  const useSmoothUiSources = sourcesDrawerVariant === 'smoothui_sources'
+  const useKokonutSourcesDrawer = sourcesDrawerVariant === 'kokonut_citations'
   const useAuiPlan = chatSlot.chatcn_plan_variant === 'aui_agent_plan'
   const useKobraPlan = chatSlot.chatcn_plan_variant === 'kobra_plan_card'
   const useAiElementsPlan = chatSlot.chatcn_plan_variant === 'ai_elements_plan'
@@ -1402,7 +1401,6 @@ export function ChatStream({
             grp.orchestrator ??
             (blockIdx === lastAssistantBlockIdx && !hasLiveTurn ? liveOrchestrator : null)
           const turnSources = showSources ? extractSourcesFromTurn(grp.tools, answerText) : []
-          const citations = showSources ? extractCitationsFromTurn(answerText, grp.tools) : []
           const tokenFormat = chatSlot.token_format || 'compact_whole'
           const shortModel = shortModelDisplay(grp.model)
           const formattedDuration =
@@ -1502,19 +1500,36 @@ export function ChatStream({
                   </span>
                 ))}
                 {showCostDisplay && (grp.cost_usd > 0 || grp.tokens > 0) ? (
-                  <CostDisplay
-                    cost={grp.cost_usd}
-                    variant={costVariant}
-                    model={grp.model}
-                    breakdown={[
-                      ...(grp.cache_read > 0
-                        ? [{ key: 'cache', label: 'Cache read', tokens: grp.cache_read, cost: 0 }]
-                        : []),
-                      ...(grp.tokens > 0
-                        ? [{ key: 'total', label: 'Total tokens', tokens: grp.tokens, cost: grp.cost_usd }]
-                        : []),
-                    ]}
-                  />
+                  rawCostVariant === 'beui_pro_credits' ? (
+                    <BeuiProAgentChatCredits
+                      totalCostUsd={grp.cost_usd}
+                      model={shortModel || grp.model}
+                      className={resolveComponentChrome(chatSlot, 'chatcn_cost_display')}
+                      segments={[
+                        ...(grp.cache_read > 0
+                          ? [{ id: 'cache', label: 'Cache read', tokens: grp.cache_read, costUsd: 0 }]
+                          : []),
+                        ...(grp.tokens > 0
+                          ? [{ id: 'total', label: 'Total tokens', tokens: grp.tokens, costUsd: grp.cost_usd }]
+                          : []),
+                      ]}
+                    />
+                  ) : (
+                    <CostDisplay
+                      cost={grp.cost_usd}
+                      variant={costVariant}
+                      model={grp.model}
+                      className={resolveComponentChrome(chatSlot, 'chatcn_cost_display')}
+                      breakdown={[
+                        ...(grp.cache_read > 0
+                          ? [{ key: 'cache', label: 'Cache read', tokens: grp.cache_read, cost: 0 }]
+                          : []),
+                        ...(grp.tokens > 0
+                          ? [{ key: 'total', label: 'Total tokens', tokens: grp.tokens, cost: grp.cost_usd }]
+                          : []),
+                      ]}
+                    />
+                  )
                 ) : null}
               </span>
             ) : undefined
@@ -1583,7 +1598,8 @@ export function ChatStream({
               {showAgentAvatar ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
               <MessageContent className={cn(agentSurfaceClass, agentMessageChrome)}>
                 {chatSlot.show_assistant_header !== false ||
-                (showOrchestratorStrip && turnOrchestrator) ? (
+                (showOrchestratorStrip && turnOrchestrator) ||
+                (activityBadgesPos === 'in_header' && activityBadges.length > 0) ? (
                   <div className="mb-1.5 flex flex-wrap items-center gap-2">
                     <ZenkoAssistantHeader
                       model={grp.model}
@@ -1596,6 +1612,14 @@ export function ChatStream({
                         status={turnOrchestrator}
                         live={false}
                         chatSlot={chatSlot}
+                      />
+                    ) : null}
+                    {activityBadgesPos === 'in_header' && activityBadges.length > 0 ? (
+                      <ZenkoActivityBadgesBar
+                        items={activityBadges}
+                        chatSlot={chatSlot}
+                        compact={true}
+                        className="mt-0"
                       />
                     ) : null}
                   </div>
@@ -1729,18 +1753,8 @@ export function ChatStream({
                 ) : null}
                 <TurnChangedFilesManifest tools={grp.tools} chatSlot={chatSlot} />
                 {turnSources.length > 0 ? (
-                  <div className="mt-3">
-                    {useAiCssCitations ? (
-                      <AiCssInlineCitations
-                        sources={turnSources.map((s, idx) => ({
-                          id: s.id || `${grp.key}-src-${idx}`,
-                          title: s.title || s.domain || s.url,
-                          url: s.url,
-                          domain: s.domain || s.url,
-                        }))}
-                        className={sourcesChrome}
-                      />
-                    ) : useSmoothUiSources ? (
+                  <div data-slot="turn-sources-drawer" className="mt-3">
+                    {useSmoothUiSources ? (
                       <SmoothUiSources
                         sources={turnSources.map((s, idx) => ({
                           id: s.id || `${grp.key}-src-${idx}`,
@@ -1750,7 +1764,7 @@ export function ChatStream({
                         }))}
                         className={sourcesChrome}
                       />
-                    ) : useKokonutCitations ? (
+                    ) : useKokonutSourcesDrawer ? (
                       <KokonutAICitations
                         sources={turnSources.map((s, idx) => ({
                           id: s.id || `${grp.key}-src-${idx}`,
@@ -1770,21 +1784,9 @@ export function ChatStream({
                         }))}
                         className={sourcesChrome}
                       />
-                    ) : useUiStacksCitation ? (
-                      <div className={cn('flex flex-wrap items-center gap-1.5', sourcesChrome)}>
-                        {turnSources.map((s, idx) => (
-                          <UiStacksCitation
-                            key={s.id || `${grp.key}-cit-${idx}`}
-                            index={idx + 1}
-                            title={s.title || s.domain || s.url}
-                            domain={s.domain || s.url}
-                            href={s.url}
-                          />
-                        ))}
-                      </div>
                     ) : useAiElementsSources ? (
                       <AiElementsSources sources={turnSources} className={sourcesChrome} />
-                    ) : useBeuiCitations ? (
+                    ) : useBeuiSourcesDrawer ? (
                       <BeuiCitations
                         citations={turnSources.map((s, idx) => ({
                           id: s.id || `${grp.key}-src-${idx}`,
@@ -1814,10 +1816,10 @@ export function ChatStream({
                 <>
                   <AssistantMessageFooter
                     style={chatSlot.message_actions_style || 'aui_message_actions'}
-                    citationsStyle={chatSlot.citations_style || 'beui_citations'}
+                    citationsStyle={chatSlot.citations_style || 'aicss_inline_citations'}
                     chromeClass={actionsChrome}
                     text={answerText}
-                    citations={citations}
+                    citations={[]}
                     extraActions={extraFooterActions}
                     tokenMeta={tokenMetaNode}
                     onRegenerate={handleRegenerateTurn}
@@ -2035,6 +2037,18 @@ export function ChatStream({
                     chatSlot={chatSlot}
                   />
                 ) : null}
+                {activityBadgesPos === 'in_header' ? (
+                  <ZenkoActivityBadgesBar
+                    items={buildTurnActivityBadges(
+                      effectiveLiveTools,
+                      trailingInFlightGroup?.skillCruds ?? [],
+                      chatSlot,
+                    )}
+                    chatSlot={chatSlot}
+                    compact={true}
+                    className="mt-0"
+                  />
+                ) : null}
               </div>
               {activityBadgesPos === 'under_header' ? (
                 <ZenkoActivityBadgesBar
@@ -2197,7 +2211,7 @@ export function ChatStream({
         >
           <div
             className={cn(
-              'mx-auto flex w-full flex-col px-5 pb-6 pt-6 sm:px-14 md:px-16',
+              'mx-auto flex w-full flex-col px-5 pb-44 pt-6 sm:px-14 md:px-16',
               turnGapClass,
               columnWidthClass,
             )}
@@ -2207,14 +2221,17 @@ export function ChatStream({
         </BeuiMessageScroller>
       ) : (
         <ConversationContent
-          viewportClassName="px-5 pb-6 pt-6 sm:px-14 md:px-16"
+          useHeroScrollShadow={useHeroScrollShadow}
+          viewportClassName="px-5 pb-44 pt-6 sm:px-14 md:px-16"
           className={cn(columnWidthClass, turnGapClass)}
         >
           {transcriptBody}
         </ConversationContent>
       )}
 
-      {showScrollToBottom && !useBeuiScroller ? <ScrollToBottom className={scrollerChrome} /> : null}
+      {showScrollToBottom && !useBeuiScroller ? (
+        <ScrollToBottom className={cn('bottom-36 z-30', scrollerChrome)} />
+      ) : null}
       {useAuiConversationMap && visibleBlocks.length > 2 ? (() => {
         const mapNodes = visibleBlocks
           .filter((b) => b.kind === 'user' || b.kind === 'assistant')

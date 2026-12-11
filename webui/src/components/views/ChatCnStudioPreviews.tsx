@@ -25,8 +25,11 @@ import {
 import { formatTokenCount } from '@/lib/api'
 import { PromptComposer } from '@/components/chat/PromptComposer'
 import { ComposerRimLoader } from '@/components/chat/ComposerRimLoader'
+import { SmoothCaretTextarea } from '@/components/chat/SmoothCaretTextarea'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
+import { HeroScrollShadow } from '@/components/ui/HeroScrollShadow'
+import { BeautifulUiThinkingState } from '@/components/beautifului/BeautifulUiKit'
 import { ScrollEffectsOverlay } from '@/components/skiperui/scroll-effects'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ZModeControl } from '@/components/chat/ZModeControl'
@@ -1160,6 +1163,48 @@ function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
   )
 }
 
+function ChatCnComposerCursorPreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const [sample, setSample] = useState('Ask Zenko to audit crates/zenko-core and verify WebUI…')
+  const cursorStyle = chatSlot.composer_cursor_style || 'skiper106_smooth'
+  const cursorSpeed = chatSlot.composer_cursor_speed || 'smooth'
+  const inputAnim = chatSlot.composer_input_animation || 'skiper106_focus'
+  const cursorChrome = resolveComponentChrome(chatSlot, 'composer_cursor')
+
+  return (
+    <ChatCnPreviewStage ui={ui} maxWidth="max-w-[600px]">
+      <div className="flex flex-col gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
+          <span>
+            caret: <strong style={{ color: 'var(--accent)' }}>{cursorStyle}</strong> · speed: {cursorSpeed}
+          </span>
+          <span>motion: {inputAnim}</span>
+        </div>
+        <div
+          className={cn(
+            'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/85 transition-colors',
+            cursorChrome,
+          )}
+        >
+          <SmoothCaretTextarea
+            value={sample}
+            onChange={(e) => setSample(e.target.value)}
+            rows={2}
+            placeholder="Click & type to test the smooth caret glide…"
+            cursorStyle={cursorStyle}
+            cursorSpeed={cursorSpeed}
+            inputAnimation={inputAnim}
+            className="block w-full resize-none bg-transparent px-4 py-3 text-[14.5px] leading-relaxed text-[var(--fg)] outline-none placeholder:text-[var(--muted)]/60"
+          />
+        </div>
+        <span className="font-mono text-[10.5px] text-[var(--muted)]">
+          Click inside and type or move arrow keys to experience the spring-gliding cursor live.
+        </span>
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
 function ChatCnSendButtonPreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
   const shape = (chatSlot.chatcn_send_button_shape || 'round') as 'round' | 'square'
@@ -1736,25 +1781,48 @@ export function renderChatCnStudioPreview(
               )}
               style={{ ['--chat-scrollbar-size' as string]: `${sbWidth}px` }}
             >
-              <CompactScrollArea
-                autoHeight
-                smooth={ui.motion.smooth_scroll !== false}
-                viewportClassName="zenko-chat-scroll max-h-36 p-4 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88"
-              >
-                <p className="mb-2.5">
-                  Independent <strong>Chat Page scrollbar</strong> ({sbWidth}px wide, {sbStyle} tone) — separated from workspace Foundations so your chat stream has full styling freedom.
-                </p>
-                <p className="mb-2.5 text-[var(--muted)]">
-                  Applies directly to the main conversation stream plus Vertical Streaming scrollable thinking and tool call panes.
-                </p>
-                <p className="mb-2.5 text-[var(--muted)]">
-                  Adjust the width slider between 2px ultra-thin and 12px tactile drag handles.
-                </p>
-                <p className="font-mono text-[11px]" style={{ color: 'var(--accent)' }}>
-                  scroll viewport ready · {sbWidth}px thumb
-                </p>
-              </CompactScrollArea>
-              {sbInd !== 'none' && sbInd !== 'beui_smooth_scroll' && sbInd !== 'beui_scroll_reveal' ? (
+              {sbInd === 'heroui_scroll_shadow' ? (
+                <HeroScrollShadow
+                  size={40}
+                  className="zenko-chat-scroll max-h-36 p-4 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88"
+                >
+                  <p className="mb-2.5">
+                    <strong>HeroUI v3 ScrollShadow</strong> — dynamic top &amp; bottom CSS linear-gradient masks auto-toggle via <code>data-top-scroll</code>, <code>data-bottom-scroll</code>, and <code>data-top-bottom-scroll</code>.
+                  </p>
+                  <p className="mb-2.5 text-[var(--muted)]">
+                    Works over any transparent or textured chat canvas without hardcoded background-color fade overlays.
+                  </p>
+                  <p className="mb-2.5 text-[var(--muted)]">
+                    Independent {sbWidth}px Chat Page scrollbar thumb ({sbStyle} tone).
+                  </p>
+                  <p className="font-mono text-[11px]" style={{ color: 'var(--accent)' }}>
+                    heroui ScrollShadow active · {sbWidth}px thumb
+                  </p>
+                </HeroScrollShadow>
+              ) : (
+                <CompactScrollArea
+                  autoHeight
+                  smooth={ui.motion.smooth_scroll !== false}
+                  viewportClassName="zenko-chat-scroll max-h-36 p-4 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88"
+                >
+                  <p className="mb-2.5">
+                    Independent <strong>Chat Page scrollbar</strong> ({sbWidth}px wide, {sbStyle} tone) — separated from workspace Foundations so your chat stream has full styling freedom.
+                  </p>
+                  <p className="mb-2.5 text-[var(--muted)]">
+                    Applies directly to the main conversation stream plus Vertical Streaming scrollable thinking and tool call panes.
+                  </p>
+                  <p className="mb-2.5 text-[var(--muted)]">
+                    Adjust the width slider between 2px ultra-thin and 12px tactile drag handles.
+                  </p>
+                  <p className="font-mono text-[11px]" style={{ color: 'var(--accent)' }}>
+                    scroll viewport ready · {sbWidth}px thumb
+                  </p>
+                </CompactScrollArea>
+              )}
+              {sbInd !== 'none' &&
+              sbInd !== 'beui_smooth_scroll' &&
+              sbInd !== 'beui_scroll_reveal' &&
+              sbInd !== 'heroui_scroll_shadow' ? (
                 <ScrollEffectsOverlay
                   metrics={{ overflow: true, progress: 0.45, atTop: false, atBottom: false }}
                   scrolling={true}
@@ -1833,7 +1901,9 @@ export function renderChatCnStudioPreview(
                 <strong style={{ color: 'var(--accent)' }}>{tone}</strong>
               </span>
               <span>
-                speed: {speed} · glow: {strength}%
+                speed: {speed} · intensity: {strength}% · gradient:{' '}
+                {chatSlot.composer_loader_gradient !== false ? 'on' : 'off'} · glow:{' '}
+                {chatSlot.composer_loader_glow !== false ? 'on' : 'off'}
               </span>
             </div>
             <ComposerRimLoader
@@ -1935,6 +2005,7 @@ export function renderChatCnStudioPreview(
 
     // ── Composer & Controls ──────────────────────────────────────────────────
     chatcn_prompt_input: () => <ChatCnPromptInputPreview ctx={ctx} />,
+    chatcn_composer_cursor: () => <ChatCnComposerCursorPreview ui={ui} />,
     prompt_attach_btn: () => <PromptAttachPreview ui={ui} />,
     prompt_model_picker: () => <PromptModelPickerPreview ctx={ctx} />,
     prompt_permission_mode: () => <PromptPermissionPreview ui={ui} />,
@@ -2284,7 +2355,28 @@ export function renderChatCnStudioPreview(
               className={chrome}
             />
           ) : rawVar === 'transitions_reasoning' ? (
-            <TransitionsReasoningStream text={SAMPLE_THOUGHT} className={chrome} />
+            <TransitionsReasoningStream
+              text={SAMPLE_THOUGHT}
+              streaming={true}
+              title="Thinking"
+              durationLabel="2.0s"
+              defaultOpen
+              className={chrome}
+            />
+          ) : rawVar === 'beautifului_thinking_state' ? (
+            <BeautifulUiThinkingState
+              mode="reasoning"
+              label="Thought process"
+              durationLabel="2.0s"
+              streaming={false}
+              defaultOpen
+              rows={[
+                { primary: 'Checking src/middleware/auth.ts for JWT algorithm pinning' },
+                { primary: 'Confirmed missing algorithms allowlist in jwt.verify()' },
+                { primary: 'Preparing minimal HS256 patch & regression unit tests' },
+              ]}
+              className={chrome}
+            />
           ) : rawVar === 'aimran_stretchtext' ? (
             <Stretchtext
               className={chrome}
@@ -2529,6 +2621,7 @@ export function renderChatCnStudioPreview(
     'chatcn_trace',
     'chatcn_scroll_to_bottom',
     'chatcn_prompt_input',
+    'chatcn_composer_cursor',
     'prompt_attach_btn',
     'prompt_model_picker',
     'prompt_permission_mode',

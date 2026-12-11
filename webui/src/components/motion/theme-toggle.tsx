@@ -13,6 +13,7 @@ import {
 import { KnownsThemeToggle } from "@/components/ui/extra-registry-variants";
 import { EASE_OUT_CSS } from "@/lib/ease";
 import { useMessages } from "@/lib/i18n";
+import { runThemeTransition } from "@/lib/theme-transitions";
 import { cn } from "@/lib/utils";
 
 export type ThemeVariant =
@@ -22,7 +23,10 @@ export type ThemeVariant =
   | "blinds"
   | "skiper26_bottom_up"
   | "skiper26_top_down"
-  | "skiper26_diagonal";
+  | "skiper26_diagonal"
+  | "greatui_blur_fade"
+  | "greatui_circular_reveal"
+  | "greatui_swipe";
 
 export type RectStart =
   | "top-left"
@@ -192,6 +196,19 @@ export function runThemeViewTransition(
   const variant = options?.variant ?? "circle-blur";
   const start = options?.start ?? "top-right";
   const reduce = options?.reduce ?? false;
+
+  if (
+    variant === "greatui_blur_fade" ||
+    variant === "greatui_circular_reveal" ||
+    variant === "greatui_swipe"
+  ) {
+    if (reduce) {
+      apply();
+      return;
+    }
+    runThemeTransition(variant, apply, options?.origin);
+    return;
+  }
 
   ensureThemeToggleStyles();
 

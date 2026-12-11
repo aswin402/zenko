@@ -428,3 +428,160 @@ export function BeuiProQuestionnaire({
     </div>
   );
 }
+
+/* ── 5. BeUI Pro Agent Chat Credits (`@beui-pro/agent-chat-credits`) ─────── */
+
+export interface BeuiProCreditSegment {
+  id: string;
+  label: string;
+  tokens: number;
+  costUsd: number;
+}
+
+export function BeuiProAgentChatCredits({
+  totalCostUsd,
+  budgetUsd = 1.0,
+  model = "MiniMax-M3.1-Flash",
+  segments = [],
+  className,
+}: {
+  totalCostUsd: number;
+  budgetUsd?: number;
+  model?: string;
+  segments?: readonly BeuiProCreditSegment[];
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const pct = Math.min(100, Math.round((totalCostUsd / Math.max(0.0001, budgetUsd)) * 100));
+
+  return (
+    <div
+      data-slot="beui-pro-agent-chat-credits"
+      className={cn(
+        "inline-flex flex-col overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/85",
+        className,
+      )}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left text-[11.5px] transition-colors hover:bg-[var(--card)]/70"
+      >
+        <span className="size-2 shrink-0 rounded-full bg-[var(--accent)]" />
+        <span className="font-mono font-medium tabular-nums text-[var(--fg)]">
+          ${totalCostUsd.toFixed(4)}
+        </span>
+        <span className="h-1.5 w-14 overflow-hidden rounded-full bg-[var(--card)]">
+          <span
+            className="block h-full rounded-full bg-[var(--accent)] transition-all"
+            style={{ width: `${Math.max(4, pct)}%` }}
+          />
+        </span>
+        <span className="font-mono text-[10.5px] text-[var(--muted)]">{model}</span>
+        <ChevronDown
+          size={12}
+          className={cn("ml-auto text-[var(--muted)] transition-transform", open && "rotate-180")}
+        />
+      </button>
+      {open && segments.length > 0 ? (
+        <div className="flex flex-col gap-1 border-t border-[var(--border)]/65 px-3 py-2 font-mono text-[11px]">
+          {segments.map((s) => (
+            <div key={s.id} className="flex items-center justify-between gap-4 text-[var(--muted)]">
+              <span className="truncate">{s.label}</span>
+              <span className="shrink-0 tabular-nums text-[var(--fg)]/85">
+                {formatCompactTokens(s.tokens)} · ${s.costUsd.toFixed(4)}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/* ── 6. BeUI Pro Model Picker (`@beui-pro/model-picker`) ─────────────────── */
+
+export interface BeuiProModelOption {
+  id: string;
+  label: string;
+  provider: string;
+  contextWindow?: string;
+  badge?: string;
+}
+
+export function BeuiProModelPicker({
+  models,
+  selectedId,
+  onSelect,
+  className,
+}: {
+  models: readonly BeuiProModelOption[];
+  selectedId: string;
+  onSelect?: (id: string) => void;
+  className?: string;
+}) {
+  const [query, setQuery] = useState("");
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return models;
+    return models.filter(
+      (m) =>
+        m.label.toLowerCase().includes(q) ||
+        m.provider.toLowerCase().includes(q) ||
+        m.id.toLowerCase().includes(q),
+    );
+  }, [models, query]);
+
+  return (
+    <div
+      data-slot="beui-pro-model-picker"
+      className={cn(
+        "flex w-full flex-col overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/92",
+        className,
+      )}
+    >
+      <div className="border-b border-[var(--border)]/65 px-2.5 py-2">
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Filter models & providers…"
+          className="h-7 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 font-mono text-[11.5px] text-[var(--fg)] placeholder:text-[var(--muted)]/60 focus:border-[var(--accent)] focus:outline-none"
+        />
+      </div>
+      <div className="flex max-h-[210px] flex-col gap-0.5 overflow-y-auto p-1.5">
+        {filtered.map((m) => {
+          const active = m.id === selectedId;
+          return (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => onSelect?.(m.id)}
+              className={cn(
+                "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors",
+                active
+                  ? "bg-[color-mix(in_srgb,var(--accent)_13%,var(--card))] text-[var(--fg)]"
+                  : "text-[var(--muted)] hover:bg-[var(--card)]/70 hover:text-[var(--fg)]",
+              )}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-[12px] font-medium text-[var(--fg)]">{m.label}</span>
+                  {m.badge ? (
+                    <span className="shrink-0 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-px font-mono text-[9.5px] text-[var(--accent)]">
+                      {m.badge}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="font-mono text-[10px] text-[var(--muted)]/80">
+                  {m.provider}
+                  {m.contextWindow ? ` · ${m.contextWindow}` : ""}
+                </div>
+              </div>
+              {active ? <Check size={13} className="shrink-0 text-[var(--accent)]" /> : null}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

@@ -4,6 +4,7 @@ import { Collapsible } from "radix-ui"
 import * as React from "react"
 import { ChevronDownIcon } from "@/lib/chatcn-icons"
 import type { ChatcnSourceUrlPart } from "@/lib/chatcn-types"
+import { getFallbackFaviconUrl, getFaviconUrl } from "@/components/beui-kit/lib/favicon"
 import { cn } from "@/lib/utils"
 
 /* -------------------------------------------------------------------------------------------------
@@ -58,8 +59,11 @@ interface SourceTileProps extends React.ComponentProps<"span"> {
  * colors, so a row of sources stays as calm as the text around it.
  */
 function SourceTile({ source, className, ...props }: SourceTileProps) {
-  const [broken, setBroken] = React.useState(false)
+  const [stage, setStage] = React.useState<0 | 1 | 2>(0)
   const domain = source.domain ?? getSourceDomain(source.url)
+  const primarySrc = source.favicon || getFaviconUrl(source.url || domain)
+  const fallbackSrc = getFallbackFaviconUrl(source.url || domain)
+  const activeSrc = stage === 0 ? primarySrc : stage === 1 ? fallbackSrc : null
   const letter =
     domain
       .replace(/^[^a-z0-9]+/i, "")
@@ -68,6 +72,7 @@ function SourceTile({ source, className, ...props }: SourceTileProps) {
   return (
     <span
       data-slot="source-tile"
+      data-favicon-host={domain}
       aria-hidden="true"
       className={cn(
         "bg-chatcn-fill-active text-chatcn-fg-muted rounded-chatcn-xs relative grid size-[1.125rem] shrink-0 place-items-center overflow-hidden",
@@ -76,15 +81,16 @@ function SourceTile({ source, className, ...props }: SourceTileProps) {
       )}
       {...props}
     >
-      {source.favicon && !broken ? (
+      {activeSrc ? (
         <img
-          src={source.favicon}
+          src={activeSrc}
           alt=""
           width={18}
           height={18}
           loading="lazy"
-          onError={() => setBroken(true)}
-          className="size-full object-cover"
+          referrerPolicy="no-referrer"
+          onError={() => setStage((s) => (s === 0 ? 1 : 2))}
+          className="size-full object-contain p-[1px]"
         />
       ) : (
         letter

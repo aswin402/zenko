@@ -2512,6 +2512,20 @@ html, body, #root {
   0% { transform: translateX(-110%); }
   100% { transform: translateX(340%); }
 }
+@keyframes zenko-caret-pulse-kf {
+  0%, 100% { opacity: 1; transform: scaleY(1); }
+  50% { opacity: 0.45; transform: scaleY(0.92); }
+}
+.zenko-caret-pulse {
+  animation: zenko-caret-pulse-kf 1.15s ease-in-out infinite;
+}
+.scrollbar-hide {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
 .zenko-rim-spin {
   animation: zenko-rim-spin-kf 4s linear infinite;
 }
@@ -2541,7 +2555,8 @@ html, body, #root {
   .zenko-rim-dash,
   .zenko-rim-breathe,
   .zenko-rim-march,
-  .zenko-rim-laser {
+  .zenko-rim-laser,
+  .zenko-caret-pulse {
     animation: none !important;
     transition: none !important;
   }

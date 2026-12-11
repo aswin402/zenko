@@ -215,6 +215,7 @@ pub(crate) const OPT_CHATCN_THINKING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "ai_elements_shimmer", label: "AI Elements Shimmer", hint: "shadcn/ui AI Elements motion linear-gradient text shimmer sweep" },
     StudioOption { value: "beui_shimmer", label: "BeUI Thinking Shimmer", hint: "BeUI animated gradient sweep thinking indicator" },
     StudioOption { value: "beui_pro_thinking", label: "BeUI Pro Thinking", hint: "BeUI Pro multi-stage thinking loader with live phase label" },
+    StudioOption { value: "beautifului_thinking_state", label: "BeautifulUI Thinking State", hint: "beautifului.dev expandable trace status across steps, reasoning, search & coding" },
     StudioOption { value: "aui_thinking_indicator", label: "Assistant-UI Thinking", hint: "Assistant-UI subtle animated dot-rail thinking indicator" },
     StudioOption { value: "easeui_pixel_loader", label: "EaseUI Pixel Loader", hint: "EaseUI crisp pixel-grid loader paired with live elapsed clock" },
     StudioOption { value: "kokonut_loading", label: "KokonutUI AI Loading", hint: "KokonutUI fluid waveform shimmer with cycling reasoning steps" },
@@ -283,6 +284,7 @@ pub(crate) const OPT_CHATCN_REASONING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "ai_elements_cot", label: "AI Elements Chain of Thought", hint: "shadcn/ui AI Elements vertical step-by-step Chain of Thought with badges" },
     StudioOption { value: "kokonut_reasoning", label: "KokonutUI AI Reasoning", hint: "KokonutUI collapsible reasoning card with accent thought rail & timing badge" },
     StudioOption { value: "beui_agent_activity", label: "BeUI Agent Activity Stream", hint: "@beui/agent-activity spring-gliding scrollable reasoning text stream with fade mask & collapsible duration summary" },
+    StudioOption { value: "beautifului_thinking_state", label: "BeautifulUI Thinking State", hint: "beautifului.dev expandable steps/reasoning/coding trace that settles cleanly on completion" },
     StudioOption { value: "beui_reasoning", label: "BeUI Reasoning Text", hint: "BeUI animated reasoning status phrases + collapsible thought drawer" },
     StudioOption { value: "kobra_reasoning", label: "Kobra Reasoning Steps", hint: "Kobra collapsible multi-step thought checklist with status glyphs" },
     StudioOption { value: "transitions_reasoning", label: "Transitions.dev Reasoning Stream", hint: "Transitions.dev masked viewport stepping live reasoning smoothly upward" },
@@ -298,6 +300,7 @@ pub(crate) const OPT_CHATCN_TOOL_VARIANT: &[StudioOption] = &[
     StudioOption { value: "ai_elements_tool", label: "AI Elements Tool", hint: "shadcn/ui AI Elements collapsible tool card with status badge, Parameters & Result" },
     StudioOption { value: "beui_activity", label: "BeUI Agent Activity", hint: "BeUI collapsible chronological activity stream grouping tools & timings" },
     StudioOption { value: "beui_tool_result", label: "BeUI Tool Result", hint: "BeUI structured tool result disclosure card with syntax-highlighted output" },
+    StudioOption { value: "beautifului_tool_chips", label: "BeautifulUI Tool Chips", hint: "beautifului.dev compact tool-call rows & inline file-diff chips with expandable output" },
     StudioOption { value: "easeui_tool_chip", label: "EaseUI Tool Chip", hint: "EaseUI compact status pill badge for concise tool invocations" },
 ];
 
@@ -447,7 +450,46 @@ pub(crate) const OPT_APPROVAL_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "ai_elements_confirmation", label: "AI Elements Confirmation", hint: "shadcn/ui AI Elements alert-framed confirmation with Approve / Reject actions" },
     StudioOption { value: "beui_approval_card", label: "BeUI Approval Card", hint: "BeUI structured approval card with Approve / Reject controls" },
     StudioOption { value: "beui_tool_approval", label: "BeUI Tool Approval", hint: "BeUI collapsible tool approval disclosure with syntax-highlighted arguments" },
+    StudioOption { value: "beautifului_approval_card", label: "BeautifulUI Approval Card", hint: "beautifului.dev human-in-the-loop choice deck with pill Skip / Continue actions" },
     StudioOption { value: "easeui_tool_approval", label: "EaseUI Tool Approval", hint: "EaseUI minimal architectural tool confirmation strip" },
+];
+
+pub(crate) const OPT_SOURCES_DRAWER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "chatcn_source_document", label: "ChatCN Sources Drawer", hint: "Collapsible site-favicon sources drawer beneath grounded replies (Default)" },
+    StudioOption { value: "beui_kit_citations", label: "BeUI Sources Drawer", hint: "BeUI collapsible numbered source list with website favicons" },
+    StudioOption { value: "ai_elements_sources", label: "AI Elements Sources", hint: "shadcn/ui AI Elements 'Used N sources' favicon stack & link list" },
+    StudioOption { value: "uistacks_citation_row", label: "UIStacks Sources Row", hint: "UIStacks stacked website-favicon pill expanding into source cards" },
+    StudioOption { value: "smoothui_sources", label: "SmoothUI Sources", hint: "SmoothUI favicon-stacked expandable sources trigger with smooth card grid" },
+    StudioOption { value: "kokonut_citations", label: "KokonutUI Sources", hint: "KokonutUI stacked website favicons & animated expandable source list" },
+];
+
+pub(crate) const OPT_INLINE_CITATIONS_STYLE: &[StudioOption] = &[
+    StudioOption { value: "aicss_inline_citations", label: "AICSS Inline Citations", hint: "aicss.dev interactive numbered citation chips with website favicons & preview card (Default)" },
+    StudioOption { value: "uistacks_citation", label: "UIStacks Inline Citation", hint: "UIStacks clickable inline superscript citation badges with preview cards" },
+    StudioOption { value: "kokonut_citations", label: "KokonutUI Inline Citations", hint: "KokonutUI hover-preview inline citations with site favicons" },
+    StudioOption { value: "beui_inline_badge", label: "BeUI Citation Badges", hint: "BeUI compact rounded numbered citation chips" },
+    StudioOption { value: "minimal_pills", label: "Minimal Domain Pills", hint: "Quiet favicon + domain hairline pills" },
+];
+
+pub(crate) const OPT_COMPOSER_CURSOR_STYLE: &[StudioOption] = &[
+    StudioOption { value: "skiper106_smooth", label: "Skiper106 Smooth Caret", hint: "Physics-sprung smooth gliding accent vertical caret (Default)" },
+    StudioOption { value: "block_glide", label: "Terminal Block Glide", hint: "Translucent accent block cursor gliding smoothly with spring physics" },
+    StudioOption { value: "underline_glide", label: "Underline Glide", hint: "Architectural bottom underline caret gliding smoothly across characters" },
+    StudioOption { value: "beam_pulse", label: "Beam Pulse Caret", hint: "Smooth gliding caret with calm breathing vertical pulse" },
+    StudioOption { value: "native", label: "Native System Caret", hint: "Standard browser caret tinted with your global theme accent" },
+];
+
+pub(crate) const OPT_COMPOSER_CURSOR_SPEED: &[StudioOption] = &[
+    StudioOption { value: "snappy", label: "Snappy", hint: "Tight high-stiffness spring tracking rapid typing" },
+    StudioOption { value: "smooth", label: "Smooth (Skiper106)", hint: "Balanced Skiper106 spring glide (stiffness 500, damping 30) (Default)" },
+    StudioOption { value: "elastic", label: "Elastic", hint: "Playful expressive glide with gentle settle" },
+];
+
+pub(crate) const OPT_COMPOSER_INPUT_ANIMATION: &[StudioOption] = &[
+    StudioOption { value: "skiper106_focus", label: "Skiper106 Focus Ring", hint: "Crisp theme-accent focus outline with gentle settle (Default)" },
+    StudioOption { value: "keystroke_bloom", label: "Keystroke Accent Bloom", hint: "Subtle bottom accent pulse sweeping on each keystroke" },
+    StudioOption { value: "placeholder_slide", label: "Placeholder Glide", hint: "Placeholder copy gently glides forward on focus" },
+    StudioOption { value: "none", label: "Clean Instant", hint: "No focus or keystroke motion animation" },
 ];
 
 pub(crate) const OPT_SOURCES_STYLE_CHATCN: &[StudioOption] = &[
@@ -609,6 +651,7 @@ pub(crate) const OPT_CHATCN_FEEDBACK_MODE: &[StudioOption] = &[
 pub(crate) const OPT_CHATCN_COST_VARIANT: &[StudioOption] = &[
     StudioOption { value: "message", label: "Inline Message", hint: "Quiet tabular cost readout tucked in turn metadata" },
     StudioOption { value: "run", label: "Run Breakdown", hint: "Expandable run-level token & cost breakdown pill" },
+    StudioOption { value: "beui_pro_credits", label: "BeUI Pro Agent Credits", hint: "@beui-pro/agent-chat-credits budget bar & expandable token/USD breakdown" },
 ];
 
 pub(crate) const OPT_CHATCN_FILE_CARD_VARIANT: &[StudioOption] = &[
@@ -785,10 +828,11 @@ pub(crate) const OPT_CHATCN_AGENT_NOTIFICATION_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_ACTIVITY_BADGES_POSITION: &[StudioOption] = &[
-    StudioOption { value: "under_header", label: "Under Header", hint: "Display Skills, Workflows, Memory & Graph badges right below the Zenko model & tier header (Default)" },
-    StudioOption { value: "below_footer", label: "Below Footer", hint: "Display used badges neatly beneath the message actions & token metadata footer" },
-    StudioOption { value: "above_footer", label: "Above Footer", hint: "Display used badges inline at the bottom of the assistant message before actions" },
-    StudioOption { value: "hidden", label: "Hidden", hint: "Hide turn skill, workflow, memory & graph badges" },
+    StudioOption { value: "under_header", label: "Under Header", hint: "Display Turn Activity, Skills, Workflows, Memory & Graph badges right below the Zenko header (Default)" },
+    StudioOption { value: "in_header", label: "In Header Row", hint: "Compact Turn Activity badges inline alongside the model & orchestrator pill in the header" },
+    StudioOption { value: "above_footer", label: "Above Footer", hint: "Display Turn Activity badges at the bottom of the assistant message above actions" },
+    StudioOption { value: "below_footer", label: "Below Footer", hint: "Display Turn Activity badges neatly beneath the message actions & token metadata footer" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide turn activity, skill, workflow, memory & graph badges" },
 ];
 
 pub(crate) const OPT_CHATCN_MEMORY_CHIP_VARIANT: &[StudioOption] = &[
@@ -821,6 +865,7 @@ pub(crate) const OPT_MODEL_PICKER: &[StudioOption] = &[
     StudioOption { value: "drilldown", label: "Provider Drilldown", hint: "Providers list -> click for live models" },
     StudioOption { value: "chatcn_model_picker", label: "ChatCN Model Picker", hint: "Grouped searchable model selector with provider chips, pricing & effort footer" },
     StudioOption { value: "kokonut_model_selector", label: "KokonutUI AI Model Selector", hint: "KokonutUI searchable provider-filter model menu with capability badges" },
+    StudioOption { value: "beui_pro_model_picker", label: "BeUI Pro Model Picker", hint: "@beui-pro/model-picker command-deck model filter with provider & context badges" },
     StudioOption { value: "easyui_model_picker", label: "EasyUI Model Picker", hint: "EasyUI quick-filter provider tabs + model list with context-length tags" },
     StudioOption { value: "split_pane", label: "Split Pane", hint: "Side-by-side providers & live models" },
     StudioOption { value: "compact_inline", label: "Compact Tabs", hint: "Provider tabs above searchable models" },
@@ -1288,6 +1333,9 @@ pub(crate) const OPT_LOADER_VARIANT: &[StudioOption] = &[
 
 pub(crate) const OPT_THEME_TRANSITION: &[StudioOption] = &[
     StudioOption { value: "circle-blur", label: "Circle + Blur (Skiper26)", hint: "Radial circular reveal with soft blur sweep (Default)" },
+    StudioOption { value: "greatui_blur_fade", label: "Great-UI Blur Fade", hint: "great-ui.com cross-blur optical fade via Web View Transition API" },
+    StudioOption { value: "greatui_circular_reveal", label: "Great-UI Circular Reveal", hint: "great-ui.com expanding circular clip-path reveal centered at click coordinates" },
+    StudioOption { value: "greatui_swipe", label: "Great-UI Swipe Curtain", hint: "great-ui.com angled directional swipe curtain reveal across the viewport" },
     StudioOption { value: "circle", label: "Crisp Circle (Skiper26)", hint: "Sharp circular radial reveal from toggle origin" },
     StudioOption { value: "skiper26_bottom_up", label: "Skiper26 Bottom-Up", hint: "Smooth upward clip-path reveal sweeping from bottom edge" },
     StudioOption { value: "skiper26_top_down", label: "Skiper26 Top-Down", hint: "Crisp downward curtain reveal from top edge" },
@@ -1314,6 +1362,7 @@ pub(crate) const OPT_SCROLLBAR_STYLE: &[StudioOption] = &[
 
 pub(crate) const OPT_SCROLL_INDICATOR: &[StudioOption] = &[
     StudioOption { value: "none", label: "Clean / None", hint: "No overlay fade or scroll meter (Default)" },
+    StudioOption { value: "heroui_scroll_shadow", label: "HeroUI ScrollShadow", hint: "HeroUI v3 automatic overflow-aware edge fade shadows along scroll boundaries" },
     StudioOption { value: "beui_smooth_scroll", label: "BeUI Smooth Scroll", hint: "BeUI Lenis-powered smooth inertia scroll container" },
     StudioOption { value: "beui_scroll_reveal", label: "BeUI Scroll Reveal", hint: "BeUI blur-and-lift viewport entrance animation on scroll" },
     StudioOption { value: "skiper41_progressive_blur", label: "Skiper41 Progressive Blur", hint: "Layered optical backdrop-blur edge masks fading scroll boundaries smoothly" },

@@ -32,6 +32,7 @@ import { ModelPicker as RareModelPicker, type PickerModel } from '@/components/r
 import { ChatCnModelPickerPanel } from '@/components/chatcn'
 import { EasyUiModelPickerPanel } from '@/components/ui/extra-registry-variants'
 import { KokonutModelSelector } from '@/components/kokonutui/ai-extended'
+import { BeuiProModelPicker } from '@/components/beui-pro'
 
 function formatModelPrice(m: ModelInfo): string {
   if (m.is_free) return 'FREE'
@@ -66,6 +67,7 @@ interface ModelPickerProps {
   pickerStyle:
     | 'drilldown'
     | 'chatcn_model_picker'
+    | 'beui_pro_model_picker'
     | 'kokonut_model_selector'
     | 'easyui_model_picker'
     | 'split_pane'
@@ -627,6 +629,53 @@ export function ModelPicker({
           ) : undefined
         }
       />
+    ) : pickerStyle === 'beui_pro_model_picker' ? (
+      <div className={cn('w-[340px] max-w-[90vw] flex flex-col gap-2', menuPanelClassName)}>
+        {providers.length > 1 ? (
+          <div className="flex flex-wrap gap-1 px-0.5">
+            {providers.map((p) => {
+              const active = p.id === browsingProvider
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => enterProvider(p.id)}
+                  className={cn(
+                    'cursor-pointer rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors',
+                    active
+                      ? 'border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_14%,var(--card))] text-[var(--fg)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
+                  )}
+                >
+                  {p.label}
+                </button>
+              )
+            })}
+          </div>
+        ) : null}
+        <BeuiProModelPicker
+          selectedId={activeModel}
+          onSelect={(mid) => pickModel(browsingProvider || activeProvider, mid)}
+          models={(filteredModels.length > 0 ? filteredModels : activeModels).slice(0, 60).map((m) => ({
+            id: m.id,
+            label: m.name || m.id,
+            provider: providers.find((p) => p.id === browsingProvider)?.label || browsingProvider,
+            contextWindow: m.context_length ? formatCompactTokens(m.context_length) : undefined,
+            badge: formatModelPrice(m) || undefined,
+          }))}
+        />
+        {showThinkingControl ? (
+          <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/92 p-2.5">
+            <ThinkingDepthInlineSection
+              levels={thinkingLevels}
+              value={thinkingEffort}
+              onChange={onSelectThinkingEffort}
+              selectorStyle={thinkingSelectorStyle}
+              innerClassName={reasoningEffortChrome}
+            />
+          </div>
+        ) : null}
+      </div>
     ) : pickerStyle === 'easyui_model_picker' ? (
       <EasyUiModelPickerPanel
         activeProvider={activeProvider}

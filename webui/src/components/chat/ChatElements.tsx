@@ -68,6 +68,8 @@ import { ToolApproval as EaseToolApproval } from '@/components/easeui/tool-appro
 import { ToolChip as EaseToolChip } from '@/components/easeui/tool-chip'
 import { CopyCommand as AimranCopyCommand } from '@/components/aimran/copy-command'
 import { KokonutAICitations } from '@/components/kokonutui/ai-citations'
+import { BeautifulUiApprovalCard } from '@/components/beautifului/BeautifulUiKit'
+import { SiteFavicon } from '@/components/ui/SiteFavicon'
 import {
   KokonutAIDiffReview,
   unifiedDiffToKokonutFiles,
@@ -1602,9 +1604,9 @@ export function CitationsDisplay({
             href={c.url || '#'}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--card)]/70 px-2 py-0.5 font-mono text-[10.5px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--card)]/70 px-2 py-0.5 font-mono text-[10.5px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
           >
-            <Globe size={10} style={{ color: 'var(--accent)' }} />
+            <SiteFavicon url={c.url} domain={typeof c.domain === 'string' ? c.domain : undefined} size={13} />
             <span className="max-w-[140px] truncate">{c.domain || c.title}</span>
           </a>
         ))}
@@ -1727,6 +1729,25 @@ export function ApprovalElement({
   const [kokoState, setKokoState] = useState<
     'approval-requested' | 'approval-responded' | 'output-denied'
   >('approval-requested')
+
+  if (style === 'beautifului_approval_card') {
+    const cmdOrArgs =
+      extractJsonField(approval.args_preview, ['command', 'cmd', 'path', 'url']) ||
+      approval.args_preview ||
+      '{}'
+    return (
+      <BeautifulUiApprovalCard
+        title={`Allow ${approval.tool_name}?`}
+        description="Review the requested tool action before execution."
+        toolName={approval.tool_name}
+        command={cmdOrArgs}
+        status="pending"
+        onApprove={() => onResolve(approval.id, 'approve')}
+        onAlwaysAllow={() => onResolve(approval.id, 'always_allow')}
+        onReject={() => onResolve(approval.id, 'deny')}
+      />
+    )
+  }
 
   if (style === 'uistacks_approval_request') {
     const cmdOrArgs =

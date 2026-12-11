@@ -322,6 +322,10 @@ export const PromptComposer = memo(function PromptComposer({
   const inlineChipChrome = resolveComponentChrome(chatSlot, 'inline_chip')
   const menuPanelChrome = resolveComponentChrome(chatSlot, 'prompt_menu_panel')
   const reasoningEffortChrome = resolveComponentChrome(chatSlot, 'chatcn_reasoning_effort')
+  const composerCursorChrome = resolveComponentChrome(chatSlot, 'composer_cursor')
+  const composerCursorStyle = chatSlot?.composer_cursor_style || 'skiper106_smooth'
+  const composerCursorSpeed = chatSlot?.composer_cursor_speed || 'smooth'
+  const composerInputAnimation = chatSlot?.composer_input_animation || 'skiper106_focus'
   const menuAnim = chatSlot?.composer_menu_animation || 'transitions_dropdown'
   const menuDensity = (chatSlot?.composer_menu_density || 'compact') as 'compact' | 'comfortable'
   const showAttach = chatSlot?.chatcn_show_attach_button !== false
@@ -377,13 +381,13 @@ export const PromptComposer = memo(function PromptComposer({
   return (
     <div
       className={cn(
-        'w-full',
-        compactWrapper ? 'px-0 py-0' : 'px-5 pb-5 pt-2 sm:px-14 md:px-16',
+        'pointer-events-none w-full bg-transparent',
+        compactWrapper ? 'px-0 py-0' : 'px-5 pb-4 pt-1 sm:px-14 md:px-16',
       )}
     >
       <div
         className={cn(
-          'mx-auto flex w-full min-w-0 flex-col gap-2',
+          'pointer-events-auto mx-auto flex w-full min-w-0 flex-col gap-2',
           composerWidthClass,
         )}
       >
@@ -499,7 +503,13 @@ export const PromptComposer = memo(function PromptComposer({
             promptInputChrome,
           )}
         >
-          <PromptInputTextarea placeholder={placeholder} />
+          <PromptInputTextarea
+            placeholder={placeholder}
+            cursorStyle={composerCursorStyle}
+            cursorSpeed={composerCursorSpeed}
+            inputAnimation={composerInputAnimation}
+            cursorWrapperClassName={composerCursorChrome}
+          />
 
           {composerVariant === 'minimal' ? (
             submitButtonNode

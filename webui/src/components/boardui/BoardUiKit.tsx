@@ -121,6 +121,8 @@ export interface BoardUiComposerLoaderProps {
   line?: number
   /** Draw the wide bloom alone, no line or tight glow. */
   bloomOnly?: boolean
+  /** Enable blurred tight neon glow halo around the line (true by default). */
+  glow?: boolean
   /** Paint the pill surface behind the light. */
   surface?: boolean
   /** Fade the band's two ends instead of cutting them, 0–1. */
@@ -161,6 +163,7 @@ export function BoardUiComposerLoader({
   radius = 20,
   line = 2.5,
   bloomOnly = false,
+  glow = true,
   surface = false,
   taper = 0,
   blend,
@@ -290,9 +293,9 @@ export function BoardUiComposerLoader({
             </linearGradient>
             {[14, 6, CRISP_BLUR].map(blurFilter)}
           </defs>
-          {bloom > 0 && stroke(bloom * 2, 14, bloomStrength, band * 0.9, bloom + 16)}
-          {!bloomOnly && stroke(line * 3.2, 6, 0.8, band * 0.95, 10)}
-          {!bloomOnly && stroke(line, CRISP_BLUR, 1, band, 0)}
+          {bloom > 0 && glow && stroke(bloom * 2, 14, bloomStrength, band * 0.9, bloom + 16)}
+          {!bloomOnly && glow && stroke(line * 3.2, 6, 0.8, band * 0.95, 10)}
+          {!bloomOnly && stroke(line, glow ? CRISP_BLUR : 0, 1, band, 0)}
         </svg>
       </span>
 

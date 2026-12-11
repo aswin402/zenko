@@ -180,10 +180,12 @@ export function buildTurnActivityBadges(
 export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
   items,
   chatSlot,
+  compact = false,
   className,
 }: {
   items: readonly ZenkoActivityBadgeItem[]
   chatSlot?: ComponentSlots['chat_page']
+  compact?: boolean
   className?: string
 }) {
   if (items.length === 0) return null
@@ -191,6 +193,34 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
   const chrome = resolveComponentChrome(chatSlot, 'chatcn_memory_chip')
 
   if (variant === 'aui_memory_chips') {
+    if (compact) {
+      return (
+        <div
+          data-slot="zenko-activity-badges"
+          data-variant="aui_memory_chips"
+          data-compact="true"
+          className={cn('inline-flex flex-wrap items-center gap-1.5 [overflow-wrap:normal]', className)}
+        >
+          {items.map((it) => {
+            const Icon = CATEGORY_ICON_MAP[it.category] || Database
+            return (
+              <span
+                key={it.id}
+                className={cn(
+                  'inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--card)]/85 px-2 py-0.5 font-mono text-[10.5px] leading-tight whitespace-nowrap text-[var(--fg)]/85',
+                  chrome,
+                )}
+              >
+                <Icon className="size-2.5 shrink-0 text-[var(--accent)]" />
+                <span className="max-w-[140px] truncate">
+                  {it.prefix}: {it.label}
+                </span>
+              </span>
+            )
+          })}
+        </div>
+      )
+    }
     return (
       <div data-slot="zenko-activity-badges" data-variant="aui_memory_chips" className={cn('mt-3', className)}>
         <AuiMemoryChips
@@ -211,7 +241,10 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
       <div
         data-slot="zenko-activity-badges"
         data-variant="beui_animated_badge"
-        className={cn('mt-2.5 flex flex-wrap items-center gap-1.5 [overflow-wrap:normal]', className)}
+        className={cn(
+          compact ? 'inline-flex flex-wrap items-center gap-1.5 [overflow-wrap:normal]' : 'mt-2.5 flex flex-wrap items-center gap-1.5 [overflow-wrap:normal]',
+          className,
+        )}
       >
         {items.map((it) => {
           const Icon = CATEGORY_ICON_MAP[it.category] || Database
@@ -242,7 +275,10 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
       <div
         data-slot="zenko-activity-badges"
         data-variant={variant}
-        className={cn('mt-2.5 flex flex-wrap items-center gap-1.5 [overflow-wrap:normal]', className)}
+        className={cn(
+          compact ? 'inline-flex flex-wrap items-center gap-1.5 [overflow-wrap:normal]' : 'mt-2.5 flex flex-wrap items-center gap-1.5 [overflow-wrap:normal]',
+          className,
+        )}
       >
         {items.map((it) => {
           const Icon = CATEGORY_ICON_MAP[it.category] || Database
@@ -312,7 +348,10 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
     <div
       data-slot="zenko-activity-badges"
       data-variant="chatcn"
-      className={cn('mt-2.5 flex flex-wrap items-center gap-1.5 [overflow-wrap:normal]', className)}
+      className={cn(
+        compact ? 'inline-flex flex-wrap items-center gap-1.5 [overflow-wrap:normal]' : 'mt-2.5 flex flex-wrap items-center gap-1.5 [overflow-wrap:normal]',
+        className,
+      )}
     >
       {items.map((it) => {
         const badgeText =

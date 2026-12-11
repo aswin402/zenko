@@ -1,7 +1,5 @@
-export function getFaviconUrl(value: string) {
-  try {
-    return new URL("/favicon.ico", value).toString();
-  } catch {
-    return null;
-  }
-}
+export {
+  extractFaviconHost,
+  getFallbackFaviconUrl,
+  getFaviconUrl,
+} from "@/components/beui-kit/lib/favicon";

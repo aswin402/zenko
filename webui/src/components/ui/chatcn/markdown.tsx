@@ -34,6 +34,7 @@ import { useChatcnCadence } from "@/hooks/use-chatcn-cadence"
 import { CheckIcon } from "@/lib/chatcn-icons"
 import { safeHref } from "@/components/assistant-ui/utils/href"
 import { cn } from "@/lib/utils"
+import { SiteFavicon } from "@/components/ui/SiteFavicon"
 
 interface MarkdownRichOptions {
   enableMath?: boolean
@@ -56,6 +57,8 @@ interface MarkdownSettings {
   richBlocks: MarkdownRichOptions
   linkHoverStyle?: string
   checkboxStyle?: string
+  citationsStyle?: string
+  citationsChrome?: string
   streaming: boolean
 }
 
@@ -247,6 +250,27 @@ function MarkdownCode({
   )
 }
 
+function parseInlineCitationIndex(label: string | null): number | null {
+  if (!label) return null
+  let s = label.trim()
+  if (s.startsWith("[") && s.endsWith("]")) s = s.slice(1, -1).trim()
+  if (s.length === 0 || s.length > 2) return null
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i)
+    if (code < 48 || code > 57) return null
+  }
+  const n = Number.parseInt(s, 10)
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+function extractHostForCitation(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "")
+  } catch {
+    return url
+  }
+}
+
 function MarkdownLink({
   href,
   children,
@@ -265,6 +289,39 @@ function MarkdownLink({
     return <span className={cn(linkClass, "decoration-dotted")}>{children}</span>
   }
   const external = /^https?:\/\//i.test(cleanHref)
+  const citationIndex = external ? parseInlineCitationIndex(textOf(children)) : null
+  if (citationIndex !== null) {
+    const host = extractHostForCitation(cleanHref)
+    const cStyle = settings.citationsStyle || "aicss_inline_citations"
+    return (
+      <a
+        data-slot="inline-citation"
+        data-citation-style={cStyle}
+        href={cleanHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={host}
+        className={cn(
+          "mx-0.5 inline-flex items-center gap-1 align-baseline font-mono text-[10.5px] leading-none no-underline transition-colors",
+          cStyle === "beui_inline_badge"
+            ? "rounded-md border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 font-semibold text-[var(--fg)]/85 hover:border-[var(--accent)]/60"
+            : cStyle === "uistacks_citation"
+              ? "rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[var(--muted)] hover:border-[var(--accent)]/55 hover:text-[var(--fg)]"
+              : cStyle === "minimal_pills"
+                ? "rounded-full border border-[var(--border)]/75 bg-transparent px-1.5 py-0.5 text-[var(--muted)] hover:border-[var(--accent)]/55 hover:text-[var(--fg)]"
+                : "rounded-full border border-[var(--border)] bg-[var(--surface)]/85 px-1.5 py-0.5 text-[var(--muted)] hover:border-[var(--accent)]/60 hover:text-[var(--fg)]",
+          settings.citationsChrome,
+        )}
+      >
+        <SiteFavicon url={cleanHref} domain={host} size={11} />
+        {cStyle === "minimal_pills" ? (
+          <span className="max-w-[96px] truncate">{host}</span>
+        ) : (
+          <span className="font-semibold text-[var(--accent)]">[{citationIndex}]</span>
+        )}
+      </a>
+    )
+  }
   return (
     <a
       data-slot="markdown-link"
@@ -497,6 +554,8 @@ interface MarkdownProps extends Omit<React.ComponentProps<"div">, "children"> {
   proseDensity?: string
   linkHoverStyle?: string
   checkboxStyle?: string
+  citationsStyle?: string
+  citationsChrome?: string
   components?: Components
 }
 
@@ -516,6 +575,8 @@ function Markdown({
   proseDensity,
   linkHoverStyle,
   checkboxStyle,
+  citationsStyle,
+  citationsChrome,
   components: overrides,
   className,
   ...props
@@ -545,9 +606,11 @@ function Markdown({
       richBlocks: richBlocks ?? {},
       linkHoverStyle,
       checkboxStyle,
+      citationsStyle,
+      citationsChrome,
       streaming: live,
     }),
-    [codeBlock, table, richBlocks, linkHoverStyle, checkboxStyle, live],
+    [codeBlock, table, richBlocks, linkHoverStyle, checkboxStyle, citationsStyle, citationsChrome, live],
   )
   const merged = React.useMemo(
     () => (overrides ? { ...baseComponents, ...overrides } : baseComponents),

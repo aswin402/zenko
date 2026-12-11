@@ -16,6 +16,7 @@ import { ArrowUpRight, Brain, ChevronDown, Sparkles } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import type { ReasoningEffort, ThinkingLevelDescriptor } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { SiteFavicon } from '@/components/ui/SiteFavicon'
 
 /* ── 1. AICSS Orb (`aicss.dev/r/orbs.json`) ──────────────────────────────── */
 
@@ -339,6 +340,7 @@ export function AiCssInlineCitations({
                 className,
               )}
             >
+              <SiteFavicon url={src.url} domain={domain} size={13} />
               <span className="font-semibold text-[var(--accent)]">[{idx + 1}]</span>
               <span className="max-w-[110px] truncate">{domain}</span>
             </button>

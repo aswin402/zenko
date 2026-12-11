@@ -39,6 +39,7 @@ import { RunActivity as AuiRunActivity } from '@/components/assistant-ui/element
 import { BeuiProThinkingLoader } from '@/components/beui-pro'
 import KokonutAILoading from '@/components/kokonutui/ai-loading'
 import { UiStacksGenerationProgress } from '@/components/uistacks'
+import { BeautifulUiThinkingState } from '@/components/beautifului/BeautifulUiKit'
 
 /**
  * Separated, modular Thinking Animation, Loading Bar/Dot Loader, and Live State Animation kit.
@@ -467,6 +468,16 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
       <KokonutAILoading
         label={`${label}…`}
         active
+        className={cn(thinkingChrome, className)}
+      />
+    ),
+    beautifului_thinking_state: () => (
+      <BeautifulUiThinkingState
+        mode="steps"
+        label={label}
+        streaming={true}
+        defaultOpen={false}
+        rows={[{ primary: 'Analyzing workspace context…', done: false }]}
         className={cn(thinkingChrome, className)}
       />
     ),

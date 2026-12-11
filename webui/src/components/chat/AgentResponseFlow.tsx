@@ -96,6 +96,11 @@ import { InteriorStreamingText } from '@/components/interior/streaming-text'
 import { StreamingResponse as EaseStreamingResponse } from '@/components/easeui/streaming-response'
 import { ToolChip as EaseToolChip } from '@/components/easeui/tool-chip'
 import { ToolApproval as EaseToolApproval } from '@/components/easeui/tool-approval'
+import {
+  BeautifulUiApprovalCard,
+  BeautifulUiThinkingState,
+  BeautifulUiToolChips,
+} from '@/components/beautifului/BeautifulUiKit'
 import { splitIntoStreamingSegments } from '@/lib/elements'
 
 /* ============================================================================
@@ -656,7 +661,37 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   }
 
   if (variant === 'transitions_reasoning') {
-    return <TransitionsReasoningStream text={entry.text} className={chromeClass} />
+    return (
+      <TransitionsReasoningStream
+        text={entry.text}
+        streaming={isStreaming}
+        title={isStreaming ? 'Thinking' : 'Thought process'}
+        durationLabel={durLabel || undefined}
+        className={chromeClass}
+      />
+    )
+  }
+
+  if (variant === 'beautifului_thinking_state') {
+    const lines = entry.text
+      .split(/\n+/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+    return (
+      <BeautifulUiThinkingState
+        mode="reasoning"
+        label={isStreaming ? 'Thinking' : 'Thought process'}
+        durationLabel={durLabel || undefined}
+        streaming={isStreaming}
+        defaultOpen={isStreaming}
+        rows={
+          lines.length > 0
+            ? lines.slice(0, 8).map((line) => ({ primary: line }))
+            : [{ primary: 'Evaluating workspace context…' }]
+        }
+        className={chromeClass}
+      />
+    )
   }
 
   if (variant === 'aimran_stretchtext') {
@@ -848,6 +883,26 @@ const ToolTreeRow = memo(function ToolTreeRow({
         label={target.text ? `${desc.verb} · ${target.text}` : desc.verb}
         status={tool.status === 'running' ? 'running' : 'done'}
         className={toolChrome}
+      />
+    )
+  }
+
+  if (rawToolVariant === 'beautifului_tool_chips') {
+    const chipKind: 'think' | 'read' | 'write' | 'run' =
+      desc.bucket === 'read' ? 'read' : desc.bucket === 'edit' ? 'write' : 'run'
+    return (
+      <BeautifulUiToolChips
+        className={toolChrome}
+        steps={[
+          {
+            id: tool.id,
+            kind: chipKind,
+            label: desc.verb,
+            chip: target.text || tool.name,
+            detail: tool.diff || tool.content || tool.args_preview || undefined,
+            status: tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'done',
+          },
+        ]}
       />
     )
   }
@@ -1044,6 +1099,7 @@ function buildFlatRailItems({
   })
   const useBeuiActivity = chatSlot.chatcn_tool_variant === 'beui_activity'
   const useKokonutToolCalls = chatSlot.chatcn_tool_variant === 'kokonut_tool_calls'
+  const useBeautifulUiToolChips = chatSlot.chatcn_tool_variant === 'beautifului_tool_chips'
   const items: FlatRailItem[] = []
 
   for (const entry of entries) {
@@ -1090,6 +1146,34 @@ function buildFlatRailItems({
                       : t.status === 'error'
                         ? 'output-error'
                         : 'output-available',
+                }
+              })}
+            />
+          ),
+        })
+      } else if (
+        useBeautifulUiToolChips &&
+        entry.tools.length > 0 &&
+        !entry.tools.some((t) => findApprovalForTool(t))
+      ) {
+        items.push({
+          key: `${entry.id}-beautifului-chips`,
+          node: (
+            <BeautifulUiToolChips
+              className={toolChrome}
+              steps={entry.tools.map((rawT) => {
+                const t = unwrapNormalizedTool(rawT)
+                const desc = getToolDescriptor(t.name)
+                const target = extractTargetLabel(t)
+                const chipKind: 'think' | 'read' | 'write' | 'run' =
+                  desc.bucket === 'read' ? 'read' : desc.bucket === 'edit' ? 'write' : 'run'
+                return {
+                  id: t.id,
+                  kind: chipKind,
+                  label: desc.verb,
+                  chip: target.text || t.name,
+                  detail: t.diff || t.content || t.args_preview || undefined,
+                  status: t.status === 'running' ? 'running' : t.status === 'error' ? 'error' : 'done',
                 }
               })}
             />
@@ -1241,6 +1325,8 @@ const VERTICAL_THINKING_FRAME_CLASS: Readonly<Record<string, string>> = {
     'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
   transitions_reasoning: 'w-full',
   aimran_stretchtext: 'w-full',
+  beautifului_thinking_state:
+    'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
   aicss_thinking_reasoning:
     'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
 }
@@ -1250,6 +1336,7 @@ const FRAMED_REASONING_VARIANTS = new Set([
   'kobra_reasoning',
   'kokonut_reasoning',
   'ai_elements_cot',
+  'beautifului_thinking_state',
   'aicss_thinking_reasoning',
 ])
 
@@ -1985,6 +2072,26 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
               />
             )
           }
+          if (approvalStyle === 'beautifului_approval_card') {
+            return (
+              <BeautifulUiApprovalCard
+                key={app.id}
+                title={`Allow ${desc.verb}?`}
+                description={`Permission required for ${app.tool_name}.`}
+                toolName={app.tool_name}
+                command={app.args_preview || undefined}
+                status="pending"
+                onApprove={
+                  onResolveApproval ? () => onResolveApproval(app.id, 'approve') : undefined
+                }
+                onAlwaysAllow={
+                  onResolveApproval ? () => onResolveApproval(app.id, 'always_allow') : undefined
+                }
+                onReject={onResolveApproval ? () => onResolveApproval(app.id, 'deny') : undefined}
+                className={approvalChrome}
+              />
+            )
+          }
           if (approvalStyle === 'beui_approval_card') {
             return (
               <BeuiApprovalCard
@@ -2079,6 +2186,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   }
 
   const tableChrome = resolveComponentChrome(chatSlot, 'chatcn_table')
+  const citationsChrome = resolveComponentChrome(chatSlot, 'citations')
   const tableOpts = useMemo(
     () => ({
       variant: chatSlot.chatcn_table_variant || 'default',
@@ -2101,6 +2209,8 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         proseDensity={chatSlot.prose_density}
         linkHoverStyle={chatSlot.link_hover_style}
         checkboxStyle={chatSlot.chat_checkbox_style}
+        citationsStyle={chatSlot.citations_style || 'aicss_inline_citations'}
+        citationsChrome={citationsChrome}
         table={tableOpts}
         codeBlock={codeBlockOpts}
         richBlocks={richBlockOpts}

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { ArrowUpRight, Check, ChevronDown, Circle, Copy, Loader2 } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { cn } from '@/lib/utils'
+import { SiteFavicon } from '@/components/ui/SiteFavicon'
 
 /**
  * SmoothUI AI Extras (`smoothui-cli`):
@@ -174,13 +175,13 @@ export function SmoothUiSources({
       >
         <span className="flex -space-x-1.5">
           {sources.slice(0, 4).map((src, idx) => (
-            <span
+            <SiteFavicon
               key={src.id}
-              className="flex size-5 items-center justify-center rounded-full border border-[var(--surface)] bg-[color-mix(in_srgb,var(--accent)_16%,var(--surface))] font-mono text-[9.5px] font-semibold uppercase text-[var(--accent)]"
-              style={{ zIndex: 4 - idx }}
-            >
-              {(src.domain || hostOf(src.url)).charAt(0)}
-            </span>
+              url={src.url}
+              domain={src.domain || hostOf(src.url)}
+              size={20}
+              className="border border-[var(--surface)]"
+            />
           ))}
         </span>
         <span className="font-medium">

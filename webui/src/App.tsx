@@ -4,6 +4,7 @@ import { X } from 'lucide-react'
 import { api, applyUiCustomization, normalizeUiCustomization, setByPath } from '@/lib/api'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { SPRING_PANEL } from '@/lib/ease'
+import { trackThemeTransitionPointer } from '@/lib/theme-transitions'
 import { AnimatedToastStack as BeuiAnimatedToastStack } from '@/components/beui-kit/components/motion/animated-toast-stack'
 import { KnownsAlert, SpectrumToastStack } from '@/components/ui/extra-registry-variants'
 import { KryptoniteAlert, KryptoniteToast } from '@/components/kryptonite/KryptoniteKit'
@@ -238,12 +239,12 @@ export default function App() {
   liveTextRef.current = liveText
   const saveUiTimer = useRef<number | undefined>(undefined)
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    trackThemeTransitionPointer()
+    return () => {
       window.clearTimeout(saveUiTimer.current)
-    },
-    [],
-  )
+    }
+  }, [])
 
   const toast = useCallback((message: string, kind: 'info' | 'success' | 'error' = 'info') => {
     if (uiRef.current?.surface.toast_style === 'easeui_toast') {
@@ -1913,7 +1914,14 @@ export default function App() {
                 </div>
               )}
 
-            {!useCenteredEmptyComposer && promptComposerNode}
+            {!useCenteredEmptyComposer ? (
+              <div
+                data-slot="floating-composer-dock"
+                className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-transparent"
+              >
+                {promptComposerNode}
+              </div>
+            ) : null}
           </div>
           )
         })()}

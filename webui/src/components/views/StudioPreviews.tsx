@@ -82,6 +82,7 @@ import { KnownsAlert, SpectrumToastStack } from '@/components/ui/extra-registry-
 import { KryptoniteAlert, KryptoniteToast } from '@/components/kryptonite/KryptoniteKit'
 import { RareUiToast } from '@/components/rareui/task-list-and-toast'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
+import { HeroScrollShadow } from '@/components/ui/HeroScrollShadow'
 import { FloatingModeMenu } from '@/components/chat/FloatingModeMenu'
 import { ZModeControl } from '@/components/chat/ZModeControl'
 import { ModelPicker } from '@/components/chat/ModelPicker'
@@ -3513,30 +3514,54 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
             </span>
             <span>smooth: {ui.motion.smooth_scroll !== false ? 'on' : 'off'}</span>
           </div>
-          <CompactScrollArea
-            autoHeight
-            smooth={ui.motion.smooth_scroll !== false}
-            className={cn(
-              'rounded-xl border border-[var(--border)] bg-[var(--surface)]/75',
-              scrollChrome,
-            )}
-            viewportClassName="max-h-36 p-4 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88"
-          >
-            <p className="mb-2.5">
-              Scroll inside this box to preview <strong>scrollbar styling</strong>,{' '}
-              <strong>Skiper41 Progressive Blur</strong>, <strong>Skiper87 Edge Fade</strong>,{' '}
-              <strong>Skiper89 Progress Bar</strong>, or <strong>Skiper94 Progress Ring</strong> live.
-            </p>
-            <p className="mb-2.5 text-[var(--muted)]">
-              Native Rust 24/7 daemon with SQLite WAL storage, mimalloc, rustls, and bounded Tokio workers.
-            </p>
-            <p className="mb-2.5 text-[var(--muted)]">
-              Zero Node.js at runtime — the entire React + Tailwind WebUI is compiled and embedded directly via rust-embed.
-            </p>
-            <p className="font-mono text-[11.5px]" style={{ color: 'var(--accent)' }}>
-              --&gt; AGENT ok 1.1s · 28.4 MB VmRSS
-            </p>
-          </CompactScrollArea>
+          {ind === 'heroui_scroll_shadow' ? (
+            <HeroScrollShadow
+              size={40}
+              className={cn(
+                'max-h-36 rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 p-4 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88',
+                scrollChrome,
+              )}
+            >
+              <p className="mb-2.5">
+                <strong>HeroUI v3 ScrollShadow</strong> — smooth top &amp; bottom CSS linear-gradient masks track scroll boundaries automatically.
+              </p>
+              <p className="mb-2.5 text-[var(--muted)]">
+                Native Rust 24/7 daemon with SQLite WAL storage, mimalloc, rustls, and bounded Tokio workers.
+              </p>
+              <p className="mb-2.5 text-[var(--muted)]">
+                Zero Node.js at runtime — the entire React + Tailwind WebUI is compiled and embedded directly via rust-embed.
+              </p>
+              <p className="font-mono text-[11.5px]" style={{ color: 'var(--accent)' }}>
+                --&gt; AGENT ok 1.1s · 28.4 MB VmRSS
+              </p>
+            </HeroScrollShadow>
+          ) : (
+            <CompactScrollArea
+              autoHeight
+              smooth={ui.motion.smooth_scroll !== false}
+              className={cn(
+                'rounded-xl border border-[var(--border)] bg-[var(--surface)]/75',
+                scrollChrome,
+              )}
+              viewportClassName="max-h-36 p-4 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88"
+            >
+              <p className="mb-2.5">
+                Scroll inside this box to preview <strong>scrollbar styling</strong>,{' '}
+                <strong>HeroUI v3 ScrollShadow</strong>, <strong>Skiper41 Progressive Blur</strong>,{' '}
+                <strong>Skiper87 Edge Fade</strong>, <strong>Skiper89 Progress Bar</strong>, or{' '}
+                <strong>Skiper94 Progress Ring</strong> live.
+              </p>
+              <p className="mb-2.5 text-[var(--muted)]">
+                Native Rust 24/7 daemon with SQLite WAL storage, mimalloc, rustls, and bounded Tokio workers.
+              </p>
+              <p className="mb-2.5 text-[var(--muted)]">
+                Zero Node.js at runtime — the entire React + Tailwind WebUI is compiled and embedded directly via rust-embed.
+              </p>
+              <p className="font-mono text-[11.5px]" style={{ color: 'var(--accent)' }}>
+                --&gt; AGENT ok 1.1s · 28.4 MB VmRSS
+              </p>
+            </CompactScrollArea>
+          )}
         </div>
       )
     },
@@ -3593,7 +3618,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         )}
       >
         <div className="font-mono text-[11px] text-[var(--muted)]">
-          Skiper26 reveal: <span style={{ color: 'var(--accent)' }}>{themeTransition}</span>
+          Theme transition: <span style={{ color: 'var(--accent)' }}>{themeTransition}</span>
         </div>
         <ThemeToggle
           mode={activeMode}

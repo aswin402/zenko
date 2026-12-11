@@ -9,6 +9,7 @@ import { ArrowUpRight, ChevronDown } from 'lucide-react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
+import { SiteFavicon } from '@/components/ui/SiteFavicon'
 
 export interface KokonutCitationSource {
   id: string
@@ -61,28 +62,19 @@ function splitLastWord(text: string): { head: string; tail: string } {
 
 function Monogram({
   source,
-  index,
   className,
 }: {
   source: KokonutCitationSource
   index: number
   className?: string
 }) {
-  const opacity = 16 + (index % 3) * 8
   return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        'flex size-4 shrink-0 items-center justify-center rounded-[4px] font-mono text-[9px] font-semibold uppercase',
-        className,
-      )}
-      style={{
-        color: 'var(--accent)',
-        backgroundColor: `color-mix(in srgb, var(--accent) ${opacity}%, var(--surface))`,
-      }}
-    >
-      {siteOf(source).charAt(0)}
-    </span>
+    <SiteFavicon
+      url={source.url}
+      domain={siteOf(source)}
+      size={16}
+      className={cn('rounded-[4px]', className)}
+    />
   )
 }
 

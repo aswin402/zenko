@@ -6,6 +6,7 @@ import {
   type UseChatcnStickToBottomOptions,
   useChatcnStickToBottom,
 } from "@/hooks/use-chatcn-stick-to-bottom"
+import { HeroScrollShadow } from "@/components/ui/HeroScrollShadow"
 import { cn } from "@/lib/utils"
 
 /* -------------------------------------------------------------------------------------------------
@@ -101,6 +102,8 @@ interface ConversationContentProps extends React.ComponentProps<"div"> {
   viewportClassName?: string
   /** Accessible name of the transcript. */
   label?: string
+  /** Enable HeroUI v3 dynamic ScrollShadow masks on the transcript viewport. */
+  useHeroScrollShadow?: boolean
 }
 
 /**
@@ -110,29 +113,15 @@ interface ConversationContentProps extends React.ComponentProps<"div"> {
 function ConversationContent({
   viewportClassName,
   label = "Conversation",
+  useHeroScrollShadow = false,
   className,
   children,
   ...props
 }: ConversationContentProps) {
   const ctx = useConversation()
   if (!ctx) throw new Error("ConversationContent must be used inside Conversation.")
-  return (
-    <div
-      ref={ctx.scrollRef}
-      role="log"
-      aria-label={label}
-      // The log is silent: tokens are never read one by one. Finished replies are announced
-      // through the conversation's live region instead.
-      aria-live="off"
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable regions must be focusable
-      tabIndex={0}
-      data-slot="conversation-viewport"
-      className={cn(
-        "chatcn-scroll chatcn-scroll-fade min-h-0 flex-1 overflow-y-auto outline-none [overflow-anchor:auto]",
-        "focus-visible:outline-chatcn-accent focus-visible:outline-2 focus-visible:-outline-offset-2",
-        viewportClassName,
-      )}
-    >
+  const inner = (
+    <>
       <div
         ref={ctx.contentRef}
         data-slot="conversation-content"
@@ -150,6 +139,48 @@ function ConversationContent({
         data-slot="conversation-spacer"
         className="pointer-events-none shrink-0 [overflow-anchor:none]"
       />
+    </>
+  )
+
+  if (useHeroScrollShadow) {
+    return (
+      <HeroScrollShadow
+        ref={ctx.scrollRef}
+        role="log"
+        aria-label={label}
+        aria-live="off"
+        tabIndex={0}
+        size={44}
+        data-slot="conversation-viewport"
+        className={cn(
+          "chatcn-scroll min-h-0 flex-1 overflow-y-auto outline-none [overflow-anchor:auto]",
+          "focus-visible:outline-chatcn-accent focus-visible:outline-2 focus-visible:-outline-offset-2",
+          viewportClassName,
+        )}
+      >
+        {inner}
+      </HeroScrollShadow>
+    )
+  }
+
+  return (
+    <div
+      ref={ctx.scrollRef}
+      role="log"
+      aria-label={label}
+      // The log is silent: tokens are never read one by one. Finished replies are announced
+      // through the conversation's live region instead.
+      aria-live="off"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable regions must be focusable
+      tabIndex={0}
+      data-slot="conversation-viewport"
+      className={cn(
+        "chatcn-scroll chatcn-scroll-fade min-h-0 flex-1 overflow-y-auto outline-none [overflow-anchor:auto]",
+        "focus-visible:outline-chatcn-accent focus-visible:outline-2 focus-visible:-outline-offset-2",
+        viewportClassName,
+      )}
+    >
+      {inner}
     </div>
   )
 }

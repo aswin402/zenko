@@ -19,6 +19,7 @@ import {
 } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
 import { cn } from '@/lib/utils'
+import { SiteFavicon } from '@/components/ui/SiteFavicon'
 
 /* ── 1. AI Elements Shimmer (`ai-elements/shimmer.tsx`) ──────────────────── */
 
@@ -191,10 +192,21 @@ export const AiElementsSources = memo(function AiElementsSources({
         type="button"
         onClick={() => setOpen((o) => !o)}
         className={cn(
-          'inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-2 py-1 font-medium text-[var(--accent)] transition-opacity hover:opacity-85',
+          'inline-flex cursor-pointer items-center gap-2 rounded-full border border-transparent px-2 py-1 font-medium text-[var(--accent)] transition-opacity hover:opacity-85',
           className,
         )}
       >
+        <span className="flex -space-x-1">
+          {sources.slice(0, 3).map((src) => (
+            <SiteFavicon
+              key={src.id || src.url}
+              url={src.url}
+              domain={src.domain}
+              size={16}
+              className="border border-[var(--bg)]"
+            />
+          ))}
+        </span>
         <span>
           Used {sources.length} {sources.length === 1 ? 'source' : 'sources'}
         </span>
@@ -210,7 +222,7 @@ export const AiElementsSources = memo(function AiElementsSources({
               rel="noreferrer"
               className="inline-flex items-center gap-2 text-[var(--fg)]/88 transition-colors hover:text-[var(--accent)]"
             >
-              <BookOpen className="size-3.5 shrink-0 text-[var(--muted)]" />
+              <SiteFavicon url={src.url} domain={src.domain} size={15} />
               <span className="truncate font-medium">{src.title || src.url}</span>
               {src.domain ? (
                 <span className="shrink-0 font-mono text-[10.5px] text-[var(--muted)]">

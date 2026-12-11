@@ -87,6 +87,9 @@ import {
   AiElementsTool,
 } from '@/components/ai-elements'
 import { CostDisplay } from '@/components/ui/chatcn/cost-display'
+import { BeuiProAgentChatCredits } from '@/components/beui-pro'
+import { BeautifulUiApprovalCard, BeautifulUiToolChips } from '@/components/beautifului/BeautifulUiKit'
+import { SiteFavicon } from '@/components/ui/SiteFavicon'
 import { SystemNotice } from '@/components/ui/chatcn/system-notice'
 import { RateLimitBanner } from '@/components/ui/chatcn/rate-limit-banner'
 import { SafetyNotice } from '@/components/ui/chatcn/safety-notice'
@@ -923,164 +926,167 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_sources: () => (
-      <ChatCnPreviewStage ui={ui}>
-        {chatSlot.citations_style === 'aicss_inline_citations' ? (
-          <AiCssInlineCitations
-            leadText="Grounded from verified sources:"
-            className={sourcesChrome}
-            sources={[
-              {
-                id: '1',
-                url: 'https://chatcn.dev/docs/installation',
-                title: 'ChatCN Documentation — Installation & Primitives',
-                domain: 'chatcn.dev',
-                excerpt: 'Accessible Radix & Tailwind v4 chat UI primitives bound to theme tokens.',
-              },
-              {
-                id: '2',
-                url: 'https://github.com/aswin402/zenko',
-                title: 'Zenko — Native Rust Autonomous Agent',
-                domain: 'github.com',
-                excerpt: 'Single-binary Rust agent orchestrator with embedded React 19 WebUI.',
-              },
-            ]}
-          />
-        ) : chatSlot.citations_style === 'smoothui_sources' ? (
-          <SmoothUiSources
-            defaultOpen
-            className={sourcesChrome}
-            sources={[
-              {
-                id: '1',
-                url: 'https://chatcn.dev/docs/installation',
-                title: 'ChatCN Documentation — Installation & Primitives',
-                domain: 'chatcn.dev',
-              },
-              {
-                id: '2',
-                url: 'https://github.com/aswin402/zenko',
-                title: 'Zenko — Native Rust Autonomous Agent',
-                domain: 'github.com',
-              },
-            ]}
-          />
-        ) : chatSlot.citations_style === 'kokonut_citations' ? (
-          <KokonutAICitations
-            className={sourcesChrome}
-            sources={[
-              {
-                id: '1',
-                url: 'https://chatcn.dev/docs/installation',
-                title: 'ChatCN Documentation — Installation & Primitives',
-                site: 'chatcn.dev',
-              },
-              {
-                id: '2',
-                url: 'https://github.com/aswin402/zenko',
-                title: 'Zenko — Native Rust Autonomous Agent',
-                site: 'github.com',
-              },
-            ]}
-          />
-        ) : chatSlot.citations_style === 'uistacks_citation_row' ? (
-          <UiStacksCitationRow
-            className={sourcesChrome}
-            sources={[
-              {
-                id: '1',
-                href: 'https://chatcn.dev/docs/installation',
-                title: 'ChatCN Documentation — Installation & Primitives',
-                domain: 'chatcn.dev',
-              },
-              {
-                id: '2',
-                href: 'https://github.com/aswin402/zenko',
-                title: 'Zenko — Native Rust Autonomous Agent',
-                domain: 'github.com',
-              },
-            ]}
-          />
-        ) : chatSlot.citations_style === 'uistacks_citation' ? (
-          <p className="chatcn-text-14 leading-relaxed text-[var(--fg)]">
-            SQLite WAL mode keeps concurrent reads non-blocking{' '}
-            <UiStacksCitation
-              index={1}
-              title="SQLite Write-Ahead Logging Guide"
-              domain="sqlite.org"
-              excerpt="WAL provides significantly faster reads and writes under bounded cache sizes."
-              href="https://sqlite.org/wal.html"
+    chatcn_sources: () => {
+      const drawerVar = chatSlot.chatcn_sources_variant || 'chatcn_source_document'
+      const sampleSources = [
+        {
+          id: '1',
+          url: 'https://chatcn.dev/docs/installation',
+          title: 'ChatCN Documentation — Installation & Primitives',
+          domain: 'chatcn.dev',
+        },
+        {
+          id: '2',
+          url: 'https://github.com/aswin402/zenko',
+          title: 'Zenko — Native Rust Autonomous Agent',
+          domain: 'github.com',
+        },
+        {
+          id: '3',
+          url: 'https://heroui.com/en/docs/react/components/scroll-shadow',
+          title: 'HeroUI v3 — ScrollShadow Component',
+          domain: 'heroui.com',
+        },
+      ]
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {drawerVar === 'smoothui_sources' ? (
+            <SmoothUiSources defaultOpen className={sourcesChrome} sources={sampleSources} />
+          ) : drawerVar === 'kokonut_citations' ? (
+            <KokonutAICitations
               className={sourcesChrome}
-            />{' '}
-            while mimalloc minimizes RSS fragmentation{' '}
-            <UiStacksCitation
-              index={2}
-              title="Zenko Runtime Architecture"
-              domain="github.com"
-              excerpt="Zero-OpenSSL rustls + mimalloc keep Zenko under 40 MB resident RAM."
-              href="https://github.com/aswin402/zenko"
+              sources={sampleSources.map((s) => ({
+                id: s.id,
+                url: s.url,
+                title: s.title,
+                site: s.domain,
+              }))}
+            />
+          ) : drawerVar === 'uistacks_citation_row' ? (
+            <UiStacksCitationRow
               className={sourcesChrome}
-            />.
-          </p>
-        ) : chatSlot.citations_style === 'ai_elements_sources' ? (
-          <AiElementsSources
-            defaultOpen
-            className={sourcesChrome}
-            sources={[
-              {
-                id: '1',
-                url: 'https://elements.ai-sdk.dev',
-                title: 'shadcn/ui AI Elements — Official Registry',
-                domain: 'elements.ai-sdk.dev',
-              },
-              {
-                id: '2',
-                url: 'https://github.com/aswin402/zenko',
-                title: 'Zenko — Native Rust Autonomous Agent',
-                domain: 'github.com',
-              },
-            ]}
-          />
-        ) : chatSlot.citations_style === 'beui_kit_citations' ? (
-          <BeuiCitations
-            defaultOpen
-            className={sourcesChrome}
-            citations={[
-              {
-                id: '1',
-                url: 'https://chatcn.dev/docs/installation',
-                title: 'ChatCN Documentation — Installation & Primitives',
-                domain: 'chatcn.dev',
-              },
-              {
-                id: '2',
-                url: 'https://github.com/aswin402/zenko',
-                title: 'Zenko — Native Rust Autonomous Agent',
-                domain: 'github.com',
-              },
-            ]}
-          />
-        ) : (
-          <Sources
-            className={sourcesChrome}
-            sources={[
-              {
-                id: '1',
-                url: 'https://chatcn.dev/docs/installation',
-                title: 'ChatCN Documentation — Installation & Primitives',
-                domain: 'chatcn.dev',
-              },
-              {
-                id: '2',
-                url: 'https://github.com/aswin402/zenko',
-                title: 'Zenko — Native Rust Autonomous Agent',
-                domain: 'github.com',
-              },
-            ]}
-          />
-        )}
-      </ChatCnPreviewStage>
-    ),
+              sources={sampleSources.map((s) => ({
+                id: s.id,
+                href: s.url,
+                title: s.title,
+                domain: s.domain,
+              }))}
+            />
+          ) : drawerVar === 'ai_elements_sources' ? (
+            <AiElementsSources defaultOpen className={sourcesChrome} sources={sampleSources} />
+          ) : drawerVar === 'beui_kit_citations' ? (
+            <BeuiCitations defaultOpen className={sourcesChrome} citations={sampleSources} />
+          ) : (
+            <Sources className={sourcesChrome} sources={sampleSources} />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_citations: () => {
+      const citStyle = chatSlot.citations_style || 'aicss_inline_citations'
+      const citationsChrome = resolveComponentChrome(chatSlot, 'citations')
+      const sampleCited = [
+        {
+          id: '1',
+          url: 'https://sqlite.org/wal.html',
+          title: 'SQLite Write-Ahead Logging Guide',
+          domain: 'sqlite.org',
+          excerpt: 'WAL provides non-blocking concurrent reads under bounded cache sizes.',
+        },
+        {
+          id: '2',
+          url: 'https://github.com/aswin402/zenko',
+          title: 'Zenko — Native Rust Autonomous Agent',
+          domain: 'github.com',
+          excerpt: 'Zero-OpenSSL rustls + mimalloc keep resident memory compact.',
+        },
+      ]
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {citStyle === 'uistacks_citation' ? (
+            <p className="chatcn-text-14 leading-relaxed text-[var(--fg)]">
+              SQLite WAL mode keeps concurrent reads non-blocking{' '}
+              <UiStacksCitation
+                index={1}
+                title={sampleCited[0].title}
+                domain={sampleCited[0].domain}
+                excerpt={sampleCited[0].excerpt}
+                href={sampleCited[0].url}
+                className={citationsChrome}
+              />{' '}
+              while mimalloc minimizes RSS fragmentation{' '}
+              <UiStacksCitation
+                index={2}
+                title={sampleCited[1].title}
+                domain={sampleCited[1].domain}
+                excerpt={sampleCited[1].excerpt}
+                href={sampleCited[1].url}
+                className={citationsChrome}
+              />.
+            </p>
+          ) : citStyle === 'kokonut_citations' ? (
+            <KokonutAICitations
+              className={citationsChrome}
+              parts={[
+                { text: 'SQLite WAL keeps concurrent reads non-blocking', cite: ['1'] },
+                { text: ' while mimalloc keeps Zenko resident memory compact.', cite: ['2'] },
+              ]}
+              sources={sampleCited.map((s) => ({
+                id: s.id,
+                url: s.url,
+                title: s.title,
+                site: s.domain,
+                snippet: s.excerpt,
+              }))}
+            />
+          ) : citStyle === 'beui_inline_badge' ? (
+            <p className="chatcn-text-14 leading-relaxed text-[var(--fg)]">
+              SQLite WAL keeps concurrent reads non-blocking{' '}
+              {sampleCited.map((s, idx) => (
+                <a
+                  key={s.id}
+                  href={s.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={cn(
+                    'mx-0.5 inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--fg)]/85 no-underline transition-colors hover:border-[var(--accent)]/60',
+                    citationsChrome,
+                  )}
+                >
+                  <SiteFavicon url={s.url} domain={s.domain} size={11} />
+                  <span className="text-[var(--accent)]">{idx + 1}</span>
+                </a>
+              ))}
+              .
+            </p>
+          ) : citStyle === 'minimal_pills' ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {sampleCited.map((s) => (
+                <a
+                  key={s.id}
+                  href={s.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-transparent px-2.5 py-0.5 font-mono text-[11px] text-[var(--muted)] no-underline transition-colors hover:border-[var(--accent)]/55 hover:text-[var(--fg)]',
+                    citationsChrome,
+                  )}
+                >
+                  <SiteFavicon url={s.url} domain={s.domain} size={13} />
+                  <span>{s.domain}</span>
+                </a>
+              ))}
+            </div>
+          ) : (
+            <AiCssInlineCitations
+              leadText="Grounded from verified sources:"
+              className={citationsChrome}
+              sources={sampleCited}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
 
     // ── Specialized Tools ────────────────────────────────────────────────────
     chatcn_tool_call: () => (
@@ -1111,6 +1117,16 @@ export function renderChatCnRichStudioPreview(
               { id: '1', verb: 'Read', chip: 'src/lib/runs.ts', icon: FolderSearch },
               { id: '2', verb: 'Edit', chip: 'src/lib/runs.ts', icon: Pencil },
               { id: '3', verb: 'Run', chip: 'cargo test --workspace', icon: Terminal },
+            ]}
+          />
+        ) : rawToolVariant === 'beautifului_tool_chips' ? (
+          <BeautifulUiToolChips
+            header="3 steps completed"
+            className={toolChrome}
+            steps={[
+              { id: 'bt-1', kind: 'read', label: 'Read', chip: 'src/lib/runs.ts', detail: 'export async function getRuns() { return db.runs.findMany({ take: 20 }) }', status: 'done' },
+              { id: 'bt-2', kind: 'write', label: 'Edited', chip: 'src/lib/runs.ts', additions: 4, deletions: 2, status: 'done' },
+              { id: 'bt-3', kind: 'run', label: 'Ran', chip: 'cargo test --workspace', detail: '243 passed · 0 failed', status: 'done' },
             ]}
           />
         ) : rawToolVariant === 'easeui_tool_chip' ? (
@@ -1280,6 +1296,18 @@ export function renderChatCnRichStudioPreview(
               description="Run cargo test --workspace inside /workspace/zenko"
               status="pending"
               onApprove={() => {}}
+              onReject={() => {}}
+              className={approvalChrome}
+            />
+          ) : style === 'beautifului_approval_card' ? (
+            <BeautifulUiApprovalCard
+              title="Allow shell_exec?"
+              description="Run workspace verification tests before shipping."
+              toolName="shell_exec"
+              command="cargo test --workspace --locked"
+              status="pending"
+              onApprove={() => {}}
+              onAlwaysAllow={() => {}}
               onReject={() => {}}
               className={approvalChrome}
             />
@@ -2779,6 +2807,14 @@ export function renderChatCnRichStudioPreview(
                   chatSlot={chatSlot}
                 />
               ) : null}
+              {badgePos === 'in_header' && sampleItems.length > 0 ? (
+                <ZenkoActivityBadgesBar
+                  items={sampleItems}
+                  chatSlot={chatSlot}
+                  compact={true}
+                  className="mt-0"
+                />
+              ) : null}
             </div>
             {badgePos === 'under_header' ? badgesNode : null}
             <p className="text-[12.5px] leading-relaxed text-[var(--fg)]/85">
@@ -2858,21 +2894,38 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_cost_display: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <CostDisplay
-          cost={0.0142}
-          variant={costVariant}
-          model="claude-sonnet-4-6"
-          className={resolveComponentChrome(chatSlot, 'chatcn_cost_display')}
-          breakdown={[
-            { key: 'input', label: 'Input tokens', tokens: 6420, cost: 0.0064 },
-            { key: 'cache', label: 'Cache read', tokens: 12800, cost: 0.0012 },
-            { key: 'output', label: 'Output tokens', tokens: 1120, cost: 0.0066 },
-          ]}
-        />
-      </ChatCnPreviewStage>
-    ),
+    chatcn_cost_display: () => {
+      const costChrome = resolveComponentChrome(chatSlot, 'chatcn_cost_display')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {chatSlot.chatcn_cost_variant === 'beui_pro_credits' ? (
+            <BeuiProAgentChatCredits
+              totalCostUsd={0.0142}
+              budgetUsd={0.5}
+              model="claude-sonnet-4-6"
+              className={costChrome}
+              segments={[
+                { id: 'input', label: 'Input tokens', tokens: 6420, costUsd: 0.0064 },
+                { id: 'cache', label: 'Cache read', tokens: 12800, costUsd: 0.0012 },
+                { id: 'output', label: 'Output tokens', tokens: 1120, costUsd: 0.0066 },
+              ]}
+            />
+          ) : (
+            <CostDisplay
+              cost={0.0142}
+              variant={costVariant}
+              model="claude-sonnet-4-6"
+              className={costChrome}
+              breakdown={[
+                { key: 'input', label: 'Input tokens', tokens: 6420, cost: 0.0064 },
+                { key: 'cache', label: 'Cache read', tokens: 12800, cost: 0.0012 },
+                { key: 'output', label: 'Output tokens', tokens: 1120, cost: 0.0066 },
+              ]}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_system_notice: () => {
       const snVar = chatSlot.chatcn_system_notice_variant || 'chatcn'
       const snChrome = resolveComponentChrome(chatSlot, 'chatcn_system_notice')
@@ -3006,6 +3059,7 @@ export function renderChatCnRichStudioPreview(
     'chatcn_file_card',
     'chatcn_snippet',
     'chatcn_sources',
+    'chatcn_citations',
     'chatcn_tool_call',
     'chatcn_approval',
     'chatcn_tool_web_fetch',
@@ -3038,6 +3092,11 @@ export function renderChatCnRichStudioPreview(
     'ai_elements_schema_env',
     'chatcn_memory_chip',
     'chatcn_error_state',
+    'chatcn_cost_display',
+    'chatcn_system_notice',
+    'chatcn_rate_limit_banner',
+    'chatcn_safety_notice',
+    'chatcn_agent_notification',
   ])
 
   const fn = MAP[previewKey]

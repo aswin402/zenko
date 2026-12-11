@@ -605,6 +605,7 @@ export interface ComponentSlots {
       | 'drilldown'
       | 'chatcn_model_picker'
       | 'kokonut_model_selector'
+      | 'beui_pro_model_picker'
       | 'easyui_model_picker'
       | 'split_pane'
       | 'compact_inline'
@@ -840,6 +841,7 @@ export interface ComponentSlots {
       | 'beui_approval'
       | 'beui_approval_card'
       | 'beui_tool_approval'
+      | 'beautifului_approval_card'
       | 'chatcn_approval'
       | 'ai_elements_confirmation'
       | 'easeui_approval'
@@ -957,6 +959,7 @@ export interface ComponentSlots {
     citations_style?:
       | 'beui_citations'
       | 'beui_kit_citations'
+      | 'beui_inline_badge'
       | 'chatcn_source_document'
       | 'aicss_inline_citations'
       | 'smoothui_sources'
@@ -1084,6 +1087,7 @@ export interface ComponentSlots {
       | 'ai_elements_cot'
       | 'kokonut_reasoning'
       | 'beui_agent_activity'
+      | 'beautifului_thinking_state'
       | 'beui_reasoning'
       | 'kobra_reasoning'
       | 'transitions_reasoning'
@@ -1097,6 +1101,7 @@ export interface ComponentSlots {
       | 'ai_elements_tool'
       | 'beui_activity'
       | 'beui_tool_result'
+      | 'beautifului_tool_chips'
       | 'easeui_tool_chip'
     chatcn_thinking_variant?:
       | 'label'
@@ -1112,6 +1117,7 @@ export interface ComponentSlots {
       | 'ai_elements_shimmer'
       | 'beui_shimmer'
       | 'beui_pro_thinking'
+      | 'beautifului_thinking_state'
       | 'aui_thinking_indicator'
       | 'easeui_pixel_loader'
       | 'kokonut_loading'
@@ -1189,7 +1195,7 @@ export interface ComponentSlots {
     chatcn_feedback_mode?: 'chips' | 'popover' | 'uistacks_feedback' | 'uistacks_feedback_form'
     chatcn_show_read_aloud?: boolean
     chatcn_show_cost_display?: boolean
-    chatcn_cost_variant?: 'message' | 'run'
+    chatcn_cost_variant?: 'message' | 'run' | 'beui_pro_credits'
     chatcn_show_sources?: boolean
     chatcn_show_memory_chips?: boolean
     chatcn_show_inline_chips?: boolean
@@ -1418,6 +1424,7 @@ export interface ComponentSlots {
     chat_scrollbar_width_px?: number
     chat_scroll_indicator?:
       | 'none'
+      | 'heroui_scroll_shadow'
       | 'skiper41_progressive_blur'
       | 'skiper87_fade'
       | 'skiper89_bar'
@@ -1431,11 +1438,23 @@ export interface ComponentSlots {
     chat_show_hover_hints?: boolean
     chat_popover_style?: 'gooey' | 'beui_popover' | 'beui_popover_morph' | 'crisp'
     vertical_stream_style?: 'beui_agent_activity' | 'aicss_scroll'
-    activity_badges_position?: 'under_header' | 'below_footer' | 'above_footer' | 'hidden'
+    activity_badges_position?: 'in_header' | 'under_header' | 'below_footer' | 'above_footer' | 'hidden'
     show_workflow_badges?: boolean
     chatcn_system_notice_variant?: 'chatcn' | 'beui_alert'
     chatcn_safety_notice_variant?: 'chatcn' | 'beui_alert'
     chatcn_agent_notification_variant?: 'chatcn' | 'beui_animated_toast_stack'
+    composer_cursor_style?: 'native' | 'skiper106_smooth' | 'block_glide' | 'underline_glide' | 'beam_pulse'
+    composer_cursor_speed?: 'snappy' | 'smooth' | 'elastic'
+    composer_input_animation?: 'none' | 'skiper106_focus' | 'keystroke_bloom' | 'placeholder_slide'
+    composer_loader_gradient?: boolean
+    composer_loader_glow?: boolean
+    chatcn_sources_variant?:
+      | 'chatcn_source_document'
+      | 'beui_kit_citations'
+      | 'ai_elements_sources'
+      | 'uistacks_citation_row'
+      | 'smoothui_sources'
+      | 'kokonut_citations'
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'
@@ -1628,6 +1647,7 @@ export interface UiCustomization {
     scrollbar_width_px?: number
     scroll_indicator?:
       | 'none'
+      | 'heroui_scroll_shadow'
       | 'skiper41_progressive_blur'
       | 'skiper87_fade'
       | 'skiper89_bar'
@@ -1743,6 +1763,9 @@ export interface UiCustomization {
     orb_style: AgentAvatarStyle
     theme_transition?:
       | 'circle-blur'
+      | 'greatui_blur_fade'
+      | 'greatui_circular_reveal'
+      | 'greatui_swipe'
       | 'circle'
       | 'skiper26_bottom_up'
       | 'skiper26_top_down'

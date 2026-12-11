@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { SiteFavicon } from '@/components/ui/SiteFavicon'
 import { UISTACKS_EASE, UISTACKS_SPRING, useUiStacksReduce } from './chat-primitives'
 
 const FOCUS_RING =
@@ -69,6 +70,7 @@ export function UiStacksCitation({
           className,
         )}
       >
+        <SiteFavicon url={href} domain={domain} size={12} />
         <span className="tabular-nums">{index}</span>
         <span className="max-w-[90px] truncate font-sans text-[10px]">{domain}</span>
       </button>

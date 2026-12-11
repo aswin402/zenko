@@ -9,6 +9,12 @@ import { useChatcnAutoResize } from "@/hooks/use-chatcn-auto-resize"
 import { type FileRejection, sortFiles, useChatcnFileDrop } from "@/hooks/use-chatcn-file-drop"
 import { type SubmitOn, useChatcnImeSubmit } from "@/hooks/use-chatcn-ime-submit"
 import { PaperclipIcon } from "@/lib/chatcn-icons"
+import {
+  SmoothCaretTextarea,
+  type ComposerCursorSpeed,
+  type ComposerCursorStyle,
+  type ComposerInputAnimation,
+} from "@/components/chat/SmoothCaretTextarea"
 import { cn } from "@/lib/utils"
 
 /* -------------------------------------------------------------------------------------------------
@@ -308,7 +314,12 @@ const textareaVariant: Record<PromptInputVariant, string> = {
 }
 
 interface PromptInputTextareaProps
-  extends Omit<React.ComponentProps<"textarea">, "value" | "defaultValue"> {}
+  extends Omit<React.ComponentProps<"textarea">, "value" | "defaultValue"> {
+  cursorStyle?: ComposerCursorStyle
+  cursorSpeed?: ComposerCursorSpeed
+  inputAnimation?: ComposerInputAnimation
+  cursorWrapperClassName?: string
+}
 
 /**
  * Grows with its content up to 40% of the viewport, then scrolls. On touch screens the type is
@@ -317,6 +328,10 @@ interface PromptInputTextareaProps
 function PromptInputTextarea({
   className,
   placeholder = "Ask anything…",
+  cursorStyle = "native",
+  cursorSpeed = "smooth",
+  inputAnimation = "none",
+  cursorWrapperClassName,
   onChange,
   onKeyDown,
   onPaste,
@@ -357,7 +372,7 @@ function PromptInputTextarea({
   }
 
   return (
-    <textarea
+    <SmoothCaretTextarea
       ref={setRefs}
       data-slot="prompt-input-textarea"
       name="message"
@@ -367,6 +382,10 @@ function PromptInputTextarea({
       placeholder={placeholder}
       disabled={disabled}
       value={value}
+      cursorStyle={cursorStyle}
+      cursorSpeed={cursorSpeed}
+      inputAnimation={inputAnimation}
+      wrapperClassName={cn(variant === "minimal" && "flex-1", cursorWrapperClassName)}
       onChange={(event) => {
         onChange?.(event)
         setValue(event.target.value)
