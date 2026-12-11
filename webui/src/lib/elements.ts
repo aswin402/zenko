@@ -433,6 +433,7 @@ export type ZenkoVaultBadgeKind =
   | 'okf'
   | 'sessions'
   | 'context'
+  | 'subagent'
 
 export interface ZenkoVaultBadge {
   id: string
@@ -563,6 +564,33 @@ const ZENKO_INTERNAL_TOOL_BADGES: Record<string, InternalBadgeDescriptor> = {
     prefix: 'workflow',
     fields: ['slug', 'name', 'action'],
     mutatingActions: new Set(['create', 'approve', 'delete', 'run']),
+  },
+  workflow_run: {
+    kind: 'workflow',
+    prefix: 'workflow',
+    fields: ['slug', 'name', 'workflow', 'id'],
+    mutatingActions: new Set(['']),
+    alwaysMutating: true,
+  },
+  workflow_manage: {
+    kind: 'workflow',
+    prefix: 'workflow',
+    fields: ['slug', 'name', 'action'],
+    mutatingActions: new Set(['create', 'update', 'approve', 'delete', 'run']),
+  },
+  spawn_agent: {
+    kind: 'subagent',
+    prefix: 'agent',
+    fields: ['role', 'name', 'goal'],
+    mutatingActions: new Set(['']),
+    alwaysMutating: true,
+  },
+  invoke_subagent: {
+    kind: 'subagent',
+    prefix: 'agent',
+    fields: ['role', 'name', 'type_name'],
+    mutatingActions: new Set(['']),
+    alwaysMutating: true,
   },
   goal_loop: {
     kind: 'loop',

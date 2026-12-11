@@ -1083,6 +1083,7 @@ export interface ComponentSlots {
       | 'aicss_thinking_reasoning'
       | 'ai_elements_cot'
       | 'kokonut_reasoning'
+      | 'beui_agent_activity'
       | 'beui_reasoning'
       | 'kobra_reasoning'
       | 'transitions_reasoning'
@@ -1177,10 +1178,12 @@ export interface ComponentSlots {
     chatcn_trace_grouping?: boolean
     chatcn_trace_variant?:
       | 'chatcn'
+      | 'beui_agent_activity'
       | 'aui_tool_timeline'
       | 'aui_run_activity'
       | 'shadcn_trace'
       | 'ai_elements_cot'
+    chatcn_trace_group_variant?: 'chatcn' | 'beui_agent_activity' | 'aui_run_activity'
     chatcn_trace_density?: 'default' | 'compact'
     chatcn_show_feedback?: boolean
     chatcn_feedback_mode?: 'chips' | 'popover' | 'uistacks_feedback' | 'uistacks_feedback_form'
@@ -1205,9 +1208,9 @@ export interface ComponentSlots {
     chatcn_enable_mermaid?: boolean
     chatcn_enable_json_viewer?: boolean
     chatcn_enable_ansi?: boolean
-    chatcn_file_card_variant?: 'default' | 'compact' | 'uistacks_attachment'
+    chatcn_file_card_variant?: 'default' | 'compact' | 'uistacks_attachment' | 'beui_file_tree'
     chatcn_agent_card_variant?: 'card' | 'row' | 'ai_elements_agent'
-    chatcn_rate_limit_variant?: 'inline' | 'docked'
+    chatcn_rate_limit_variant?: 'inline' | 'docked' | 'beui_alert'
     agent_tree_rail_style?: 'curved' | 'hierarchy_line' | 'straight' | 'dotted' | 'step_nodes' | 'minimal'
     agent_tree_show_icons?: boolean
     agent_tree_show_durations?: boolean
@@ -1275,7 +1278,7 @@ export interface ComponentSlots {
       | 'striped'
       | 'bordered'
     chatcn_snippet_variant?: 'chatcn' | 'aimran_copy_command' | 'halaska_copy_input' | 'ai_elements_snippet'
-    chatcn_changed_files_variant?: 'card' | 'aui_file_tree' | 'plain' | 'ai_elements_file_tree'
+    chatcn_changed_files_variant?: 'card' | 'beui_file_tree' | 'aui_file_tree' | 'plain' | 'ai_elements_file_tree'
     chatcn_test_results_variant?: 'chatcn' | 'ai_elements_tests' | 'compact'
     chatcn_stack_trace_variant?: 'card' | 'compact' | 'ai_elements_stack'
     chatcn_plan_variant?:
@@ -1304,7 +1307,7 @@ export interface ComponentSlots {
     chatcn_background_run_variant?: 'card' | 'row' | 'ai_elements_queue'
     chatcn_generation_stats_variant?: 'panel' | 'inline' | 'popover'
     ai_elements_artifact_variant?: 'card' | 'compact'
-    ai_elements_file_tree_variant?: 'expanded' | 'compact'
+    ai_elements_file_tree_variant?: 'expanded' | 'beui_file_tree' | 'compact'
     ai_elements_inspector_variant?: 'schema' | 'env' | 'package'
     show_assistant_header?: boolean
     show_header_timestamp?: boolean
@@ -1427,6 +1430,12 @@ export interface ComponentSlots {
     chat_tooltip_motion?: 'spring' | 'snappy' | 'fade'
     chat_show_hover_hints?: boolean
     chat_popover_style?: 'gooey' | 'beui_popover' | 'beui_popover_morph' | 'crisp'
+    vertical_stream_style?: 'beui_agent_activity' | 'aicss_scroll'
+    activity_badges_position?: 'under_header' | 'below_footer' | 'above_footer' | 'hidden'
+    show_workflow_badges?: boolean
+    chatcn_system_notice_variant?: 'chatcn' | 'beui_alert'
+    chatcn_safety_notice_variant?: 'chatcn' | 'beui_alert'
+    chatcn_agent_notification_variant?: 'chatcn' | 'beui_animated_toast_stack'
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'

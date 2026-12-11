@@ -291,6 +291,13 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chat_tooltip_motion: 'spring',
     chat_show_hover_hints: true,
     chat_popover_style: 'gooey',
+    vertical_stream_style: 'beui_agent_activity',
+    activity_badges_position: 'under_header',
+    show_workflow_badges: true,
+    chatcn_trace_group_variant: 'chatcn',
+    chatcn_system_notice_variant: 'chatcn',
+    chatcn_safety_notice_variant: 'chatcn',
+    chatcn_agent_notification_variant: 'chatcn',
   },
   dashboard: {
     layout: 'bento_grid',

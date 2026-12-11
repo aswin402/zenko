@@ -146,7 +146,12 @@ pub const CHAT_UI_STYLE_PRESETS: &[ChatUiStylePreset] = &[
 pub(crate) const OPT_CHATCN_MODE: &[StudioOption] = &[
     StudioOption { value: "interleaved", label: "Interleaved Trace", hint: "Single-turn curved tree-rail thoughts, unwrapped tools & context compaction; auto-folds prior phases and collapses into 'Worked for' once done" },
     StudioOption { value: "calm_status", label: "Calm Live Status", hint: "Single animated Writing / Searching / Working status while running; collapses full trace & compaction into 'Worked for' once done" },
-    StudioOption { value: "vertical_stream", label: "Vertical Stream", hint: "Thinking animation -> live thinking stream -> curved-rail tools & compaction -> output; collapses into 'Worked for' once complete" },
+    StudioOption { value: "vertical_stream", label: "Vertical Stream", hint: "Thinking animation -> scrollable BeUI Agent Activity stream -> tools & compaction -> output; collapses into 'Worked for' once complete" },
+];
+
+pub(crate) const OPT_VERTICAL_STREAM_STYLE: &[StudioOption] = &[
+    StudioOption { value: "beui_agent_activity", label: "BeUI Agent Activity Stream", hint: "@beui/agent-activity spring-gliding scrollable reasoning text & tool feed with soft top fade mask (Default)" },
+    StudioOption { value: "aicss_scroll", label: "Scrollable Viewport", hint: "Bounded auto-scrolling thinking & tool viewport with edge fade and tree-rail steps" },
 ];
 
 pub(crate) const OPT_AGENT_TREE_RAIL_STYLE: &[StudioOption] = &[
@@ -277,6 +282,7 @@ pub(crate) const OPT_CHATCN_REASONING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "aicss_thinking_reasoning", label: "AICSS Thinking Reasoning", hint: "aicss.dev shimmering header, orbital indicator & accented reasoning trace" },
     StudioOption { value: "ai_elements_cot", label: "AI Elements Chain of Thought", hint: "shadcn/ui AI Elements vertical step-by-step Chain of Thought with badges" },
     StudioOption { value: "kokonut_reasoning", label: "KokonutUI AI Reasoning", hint: "KokonutUI collapsible reasoning card with accent thought rail & timing badge" },
+    StudioOption { value: "beui_agent_activity", label: "BeUI Agent Activity Stream", hint: "@beui/agent-activity spring-gliding scrollable reasoning text stream with fade mask & collapsible duration summary" },
     StudioOption { value: "beui_reasoning", label: "BeUI Reasoning Text", hint: "BeUI animated reasoning status phrases + collapsible thought drawer" },
     StudioOption { value: "kobra_reasoning", label: "Kobra Reasoning Steps", hint: "Kobra collapsible multi-step thought checklist with status glyphs" },
     StudioOption { value: "transitions_reasoning", label: "Transitions.dev Reasoning Stream", hint: "Transitions.dev masked viewport stepping live reasoning smoothly upward" },
@@ -575,10 +581,17 @@ pub(crate) const OPT_CHATCN_COMPOSER_CHROME_BG: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_TRACE_VARIANT: &[StudioOption] = &[
     StudioOption { value: "chatcn", label: "ChatCN Trace", hint: "Clean vertical ChatCN execution trace timeline (Default)" },
+    StudioOption { value: "beui_agent_activity", label: "BeUI Agent Activity", hint: "@beui/agent-activity spring-gliding chronological trace & tool stream with auto-collapse" },
     StudioOption { value: "aui_tool_timeline", label: "Assistant-UI Tool Timeline", hint: "Assistant-UI elements/tool-timeline vertical execution timeline with latency stats" },
     StudioOption { value: "aui_run_activity", label: "Assistant-UI Run Activity", hint: "Assistant-UI elements/run-activity live streaming step log & phase pill" },
     StudioOption { value: "shadcn_trace", label: "shadcn Trace", hint: "Structured New-York collapsible span trace card with status badges & output inspector" },
     StudioOption { value: "ai_elements_cot", label: "AI Elements Chain of Thought", hint: "shadcn/ui AI Elements step-by-step trace spine with context chips" },
+];
+
+pub(crate) const OPT_CHATCN_TRACE_GROUP_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chatcn", label: "ChatCN Trace Group", hint: "Collapsible ChatCN multi-step summary group (Default)" },
+    StudioOption { value: "beui_agent_activity", label: "BeUI Agent Activity", hint: "@beui/agent-activity gliding activity group with spring viewport & duration summary" },
+    StudioOption { value: "aui_run_activity", label: "Assistant-UI Run Activity", hint: "Assistant-UI grouped execution run feed with live counters" },
 ];
 
 pub(crate) const OPT_CHATCN_TRACE_DENSITY: &[StudioOption] = &[
@@ -602,6 +615,7 @@ pub(crate) const OPT_CHATCN_FILE_CARD_VARIANT: &[StudioOption] = &[
     StudioOption { value: "default", label: "ChatCN Full Card", hint: "Filename, MIME metadata, size & preview/download actions" },
     StudioOption { value: "compact", label: "ChatCN Compact Pill", hint: "Dense single-row file chip for attachments" },
     StudioOption { value: "uistacks_attachment", label: "UIStacks Attachment", hint: "UIStacks tactile attachment card with icon badge, metadata & quick remove" },
+    StudioOption { value: "beui_file_tree", label: "BeUI File Tree", hint: "@beui/file-tree springing collapsible file & folder browser with gliding selection" },
 ];
 
 pub(crate) const OPT_CHATCN_AGENT_CARD_VARIANT: &[StudioOption] = &[
@@ -641,6 +655,7 @@ pub(crate) const OPT_CHATCN_SNIPPET_VARIANT: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_CHANGED_FILES_VARIANT: &[StudioOption] = &[
     StudioOption { value: "card", label: "ChatCN Card", hint: "Framed review list with +add/-del change bars (Default)" },
+    StudioOption { value: "beui_file_tree", label: "BeUI File Tree", hint: "@beui/file-tree springing interactive folder & file tree with gliding highlight" },
     StudioOption { value: "aui_file_tree", label: "Assistant-UI File Tree", hint: "Assistant-UI elements/file-tree interactive hierarchical workspace directory tree" },
     StudioOption { value: "plain", label: "ChatCN Plain", hint: "Borderless embedded list for side panels" },
     StudioOption { value: "ai_elements_file_tree", label: "AI Elements File Tree", hint: "shadcn/ui AI Elements collapsible folder/file workspace tree" },
@@ -738,6 +753,7 @@ pub(crate) const OPT_AI_ELEMENTS_ARTIFACT_VARIANT: &[StudioOption] = &[
 
 pub(crate) const OPT_AI_ELEMENTS_FILE_TREE_VARIANT: &[StudioOption] = &[
     StudioOption { value: "expanded", label: "Expanded Tree", hint: "Interactive workspace directory tree open to source files (Default)" },
+    StudioOption { value: "beui_file_tree", label: "BeUI File Tree", hint: "@beui/file-tree springing folder branches with gliding selection & keyboard navigation" },
     StudioOption { value: "compact", label: "Compact File List", hint: "Dense workspace manifest with file change badges" },
 ];
 
@@ -750,6 +766,29 @@ pub(crate) const OPT_AI_ELEMENTS_INSPECTOR_VARIANT: &[StudioOption] = &[
 pub(crate) const OPT_CHATCN_RATE_LIMIT_VARIANT: &[StudioOption] = &[
     StudioOption { value: "inline", label: "Inline Banner", hint: "Clean inline alert inside the conversation stream" },
     StudioOption { value: "docked", label: "Docked Bar", hint: "Compact banner anchored neatly right above the composer" },
+    StudioOption { value: "beui_alert", label: "BeUI Alert", hint: "@beui/alert spring-entering semantic rate-limit alert card" },
+];
+
+pub(crate) const OPT_CHATCN_SYSTEM_NOTICE_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chatcn", label: "ChatCN Notice", hint: "Subtle inline notice strip for session & compaction events (Default)" },
+    StudioOption { value: "beui_alert", label: "BeUI Alert", hint: "@beui/alert spring-entering semantic status alert card" },
+];
+
+pub(crate) const OPT_CHATCN_SAFETY_NOTICE_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chatcn", label: "ChatCN Safety Notice", hint: "Calm safety policy banner with suggested alternatives (Default)" },
+    StudioOption { value: "beui_alert", label: "BeUI Alert", hint: "@beui/alert spring-entering semantic warning card" },
+];
+
+pub(crate) const OPT_CHATCN_AGENT_NOTIFICATION_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chatcn", label: "ChatCN Notification", hint: "Clean floating card for completed background runs & subagents (Default)" },
+    StudioOption { value: "beui_animated_toast_stack", label: "BeUI Animated Toast Stack", hint: "@beui/animated-toast-stack spring-expanding interactive toast stack" },
+];
+
+pub(crate) const OPT_ACTIVITY_BADGES_POSITION: &[StudioOption] = &[
+    StudioOption { value: "under_header", label: "Under Header", hint: "Display Skills, Workflows, Memory & Graph badges right below the Zenko model & tier header (Default)" },
+    StudioOption { value: "below_footer", label: "Below Footer", hint: "Display used badges neatly beneath the message actions & token metadata footer" },
+    StudioOption { value: "above_footer", label: "Above Footer", hint: "Display used badges inline at the bottom of the assistant message before actions" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide turn skill, workflow, memory & graph badges" },
 ];
 
 pub(crate) const OPT_CHATCN_MEMORY_CHIP_VARIANT: &[StudioOption] = &[

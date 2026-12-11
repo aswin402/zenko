@@ -3,6 +3,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   BookOpen,
+  Bot,
   Braces,
   BrainIcon,
   Check,
@@ -1190,6 +1191,7 @@ const VAULT_BADGE_ICONS: Record<ZenkoVaultBadgeKind, LucideIcon> = {
   okf: FileText,
   sessions: History,
   context: Search,
+  subagent: Bot,
 }
 
 const MAX_VISIBLE_VAULT_BADGES = 8
@@ -1203,6 +1205,7 @@ const PREFIX_TO_BADGE_KIND: Readonly<Record<string, ZenkoVaultBadgeKind>> = {
   host: 'host',
   vault: 'research_vault',
   brain: 'brain',
+  agent: 'subagent',
   wiki: 'brain',
   okf: 'okf',
   sessions: 'sessions',

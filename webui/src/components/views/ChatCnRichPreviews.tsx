@@ -189,6 +189,13 @@ import {
   AlertIcon as BeuiMotionAlertIcon,
   AlertTitle as BeuiMotionAlertTitle,
 } from '@/components/beui-kit/components/motion/alert'
+import { AnimatedToastStack as BeuiAnimatedToastStack } from '@/components/beui-kit/components/motion/animated-toast-stack'
+import {
+  FileTree as BeuiFileTree,
+  FileTreeFile as BeuiFileTreeFile,
+  FileTreeFolder as BeuiFileTreeFolder,
+} from '@/components/beui-kit/components/motion/file-tree'
+import { ZenkoAssistantHeader } from '@/components/chat/ChatStream'
 
 export const PreviewChromeKeyContext = createContext<string | null>(null)
 
@@ -563,9 +570,11 @@ export function renderChatCnRichStudioPreview(
   const chatSlot = ui.components.chat_page
   const rawToolVariant = chatSlot.chatcn_tool_variant || 'inline'
   const toolVariant: 'inline' | 'card' = rawToolVariant === 'card' ? 'card' : 'inline'
-  const fileVariant = (chatSlot.chatcn_file_card_variant || 'default') as 'default' | 'compact'
+  const fileVariant: 'default' | 'compact' =
+    chatSlot.chatcn_file_card_variant === 'compact' ? 'compact' : 'default'
   const costVariant = (chatSlot.chatcn_cost_variant || 'message') as 'message' | 'run'
-  const rateLimitVariant = (chatSlot.chatcn_rate_limit_variant || 'inline') as 'inline' | 'docked'
+  const rateLimitVariant: 'inline' | 'docked' =
+    chatSlot.chatcn_rate_limit_variant === 'docked' ? 'docked' : 'inline'
   const codeBlockChrome = resolveComponentChrome(chatSlot, 'code_block')
   const sourcesChrome = resolveComponentChrome(chatSlot, 'sources')
   const toolChrome = resolveComponentChrome(chatSlot, 'tool_call')
@@ -819,7 +828,18 @@ export function renderChatCnRichStudioPreview(
       const fcChrome = resolveComponentChrome(chatSlot, 'chatcn_file_card')
       return (
         <ChatCnPreviewStage ui={ui}>
-          {rawFileVar === 'uistacks_attachment' ? (
+          {rawFileVar === 'beui_file_tree' ? (
+            <BeuiFileTree
+              defaultExpandedIds={['artifacts']}
+              defaultValue="artifacts/architecture-audit.md"
+              className={fcChrome}
+            >
+              <BeuiFileTreeFolder value="artifacts" name="artifacts">
+                <BeuiFileTreeFile value="artifacts/architecture-audit.md" name="architecture-audit.md (18.4 KB)" />
+                <BeuiFileTreeFile value="artifacts/schema-snapshot.json" name="schema-snapshot.json (4.2 KB)" />
+              </BeuiFileTreeFolder>
+            </BeuiFileTree>
+          ) : rawFileVar === 'uistacks_attachment' ? (
             <div className="flex flex-wrap gap-2">
               <UiStacksAttachment
                 item={{ id: 'f1', name: 'architecture-audit.md', kind: 'document', size: '18.4 KB', meta: 'Markdown' }}
@@ -1675,7 +1695,21 @@ export function renderChatCnRichStudioPreview(
       const cfChrome = resolveComponentChrome(chatSlot, 'chatcn_changed_files')
       return (
         <ChatCnPreviewStage ui={ui}>
-          {cfVar === 'aui_file_tree' ? (
+          {cfVar === 'beui_file_tree' ? (
+            <BeuiFileTree
+              defaultExpandedIds={['webui', 'crates']}
+              defaultValue="webui/ThinkingActivityKit.tsx"
+              className={cfChrome}
+            >
+              <BeuiFileTreeFolder value="webui" name="webui/src/components/chat">
+                <BeuiFileTreeFile value="webui/ThinkingActivityKit.tsx" name="ThinkingActivityKit.tsx (+437)" />
+                <BeuiFileTreeFile value="webui/AgentResponseFlow.tsx" name="AgentResponseFlow.tsx (+14/-139)" />
+              </BeuiFileTreeFolder>
+              <BeuiFileTreeFolder value="crates" name="crates/zenko-core/src">
+                <BeuiFileTreeFile value="crates/ui.rs" name="ui.rs (+42/-4)" />
+              </BeuiFileTreeFolder>
+            </BeuiFileTree>
+          ) : cfVar === 'aui_file_tree' ? (
             <AuiFileTree
               title="Changed Workspace Files"
               visibleCount={5}
@@ -2524,33 +2558,49 @@ export function renderChatCnRichStudioPreview(
     },
     ai_elements_file_tree: () => {
       const ftVar = chatSlot.ai_elements_file_tree_variant || 'expanded'
+      const ftChrome = resolveComponentChrome(chatSlot, 'ai_elements_file_tree')
       return (
         <ChatCnPreviewStage ui={ui}>
-          <AiElementsFileTree
-            className={resolveComponentChrome(chatSlot, 'ai_elements_file_tree')}
-            defaultSelected="webui/src/components/ai-elements/index.ts"
-            nodes={
-              ftVar === 'compact'
-                ? [
-                    { path: 'Cargo.toml', name: 'Cargo.toml', kind: 'file', badge: 'v0.1.148' },
-                    { path: 'webui/src/components/ai-elements/index.ts', name: 'ai-elements/index.ts', kind: 'file', badge: '21 exports' },
-                    { path: 'crates/zenko-core/src/ui.rs', name: 'zenko-core/src/ui.rs', kind: 'file', badge: 'schema' },
-                  ]
-                : [
-                    {
-                      path: 'webui/src/components/ai-elements',
-                      name: 'ai-elements',
-                      kind: 'folder',
-                      children: [
-                        { path: 'webui/src/components/ai-elements/shimmer-and-cot.tsx', name: 'shimmer-and-cot.tsx', kind: 'file' },
-                        { path: 'webui/src/components/ai-elements/tools-and-planning.tsx', name: 'tools-and-planning.tsx', kind: 'file' },
-                        { path: 'webui/src/components/ai-elements/code-and-inspectors.tsx', name: 'code-and-inspectors.tsx', kind: 'file' },
-                        { path: 'webui/src/components/ai-elements/index.ts', name: 'index.ts', kind: 'file', badge: 'barrel' },
-                      ],
-                    },
-                  ]
-            }
-          />
+          {ftVar === 'beui_file_tree' ? (
+            <BeuiFileTree
+              defaultExpandedIds={['ai-elements']}
+              defaultValue="ai-elements/index.ts"
+              className={ftChrome}
+            >
+              <BeuiFileTreeFolder value="ai-elements" name="webui/src/components/ai-elements">
+                <BeuiFileTreeFile value="ai-elements/shimmer-and-cot.tsx" name="shimmer-and-cot.tsx" />
+                <BeuiFileTreeFile value="ai-elements/tools-and-planning.tsx" name="tools-and-planning.tsx" />
+                <BeuiFileTreeFile value="ai-elements/code-and-inspectors.tsx" name="code-and-inspectors.tsx" />
+                <BeuiFileTreeFile value="ai-elements/index.ts" name="index.ts" />
+              </BeuiFileTreeFolder>
+            </BeuiFileTree>
+          ) : (
+            <AiElementsFileTree
+              className={ftChrome}
+              defaultSelected="webui/src/components/ai-elements/index.ts"
+              nodes={
+                ftVar === 'compact'
+                  ? [
+                      { path: 'Cargo.toml', name: 'Cargo.toml', kind: 'file', badge: 'v0.1.156' },
+                      { path: 'webui/src/components/ai-elements/index.ts', name: 'ai-elements/index.ts', kind: 'file', badge: '21 exports' },
+                      { path: 'crates/zenko-core/src/ui.rs', name: 'zenko-core/src/ui.rs', kind: 'file', badge: 'schema' },
+                    ]
+                  : [
+                      {
+                        path: 'webui/src/components/ai-elements',
+                        name: 'ai-elements',
+                        kind: 'folder',
+                        children: [
+                          { path: 'webui/src/components/ai-elements/shimmer-and-cot.tsx', name: 'shimmer-and-cot.tsx', kind: 'file' },
+                          { path: 'webui/src/components/ai-elements/tools-and-planning.tsx', name: 'tools-and-planning.tsx', kind: 'file' },
+                          { path: 'webui/src/components/ai-elements/code-and-inspectors.tsx', name: 'code-and-inspectors.tsx', kind: 'file' },
+                          { path: 'webui/src/components/ai-elements/index.ts', name: 'index.ts', kind: 'file', badge: 'barrel' },
+                        ],
+                      },
+                    ]
+              }
+            />
+          )}
         </ChatCnPreviewStage>
       )
     },
@@ -2632,65 +2682,91 @@ export function renderChatCnRichStudioPreview(
 
     // ── Notices, Memory & Telemetry ──────────────────────────────────────────
     chatcn_memory_chip: () => {
-      const sampleItems: ZenkoActivityBadgeItem[] = [
-        ...(chatSlot.show_skill_badges !== false
-          ? [
-              {
-                id: 's1',
-                category: 'skill' as const,
-                prefix: 'skill',
-                label: 'rust-pro',
-                action: 'updated',
-                mutated: true,
-                change: 'updated' as const,
-              },
+      const badgePos = chatSlot.activity_badges_position || 'under_header'
+      const sampleItems: ZenkoActivityBadgeItem[] =
+        badgePos === 'hidden'
+          ? []
+          : [
+              ...(chatSlot.show_skill_badges !== false
+                ? [
+                    {
+                      id: 's1',
+                      category: 'skill' as const,
+                      prefix: 'skill',
+                      label: 'rust-pro',
+                      action: 'used',
+                      mutated: false,
+                      change: 'existing' as const,
+                    },
+                  ]
+                : []),
+              ...(chatSlot.show_workflow_badges !== false
+                ? [
+                    {
+                      id: 'w1',
+                      category: 'workflow' as const,
+                      prefix: 'workflow',
+                      label: 'release-check',
+                      action: 'ran',
+                      mutated: true,
+                      change: 'updated' as const,
+                    },
+                  ]
+                : []),
+              ...(chatSlot.chatcn_show_memory_chips !== false
+                ? [
+                    {
+                      id: 'm1',
+                      category: 'memory' as const,
+                      prefix: 'memory',
+                      label: '60/30/10 Obsidian Vermilion',
+                      action: 'saved',
+                      mutated: true,
+                      change: 'added' as const,
+                    },
+                  ]
+                : []),
+              ...(chatSlot.show_graph_badges !== false
+                ? [
+                    {
+                      id: 'g1',
+                      category: 'graph' as const,
+                      prefix: 'graph',
+                      label: 'zenko-core',
+                      action: 'linked',
+                      mutated: true,
+                      change: 'updated' as const,
+                    },
+                  ]
+                : []),
+              ...(chatSlot.show_vault_badges !== false
+                ? [
+                    {
+                      id: 'v1',
+                      category: 'vault' as const,
+                      prefix: 'vault',
+                      label: 'beui-research',
+                      action: 'used',
+                      mutated: false,
+                      change: 'existing' as const,
+                    },
+                  ]
+                : []),
             ]
-          : []),
-        ...(chatSlot.chatcn_show_memory_chips !== false
-          ? [
-              {
-                id: 'm1',
-                category: 'memory' as const,
-                prefix: 'memory',
-                label: '60/30/10 Obsidian Vermilion',
-                action: 'saved',
-                mutated: true,
-                change: 'added' as const,
-              },
-            ]
-          : []),
-        ...(chatSlot.show_graph_badges !== false
-          ? [
-              {
-                id: 'g1',
-                category: 'graph' as const,
-                prefix: 'graph',
-                label: 'zenko-core',
-                action: 'linked',
-                mutated: true,
-                change: 'updated' as const,
-              },
-            ]
-          : []),
-        ...(chatSlot.show_vault_badges !== false
-          ? [
-              {
-                id: 'v1',
-                category: 'vault' as const,
-                prefix: 'vault',
-                label: 'aicss-research',
-                action: 'used',
-                mutated: false,
-                change: 'existing' as const,
-              },
-            ]
-          : []),
-      ]
       const showOrch = chatSlot.chatcn_show_orchestrator_strip !== false
+      const badgesNode =
+        sampleItems.length > 0 ? (
+          <ZenkoActivityBadgesBar items={sampleItems} chatSlot={chatSlot} className="mt-0" />
+        ) : null
       return (
         <ChatCnPreviewStage ui={ui}>
-          {sampleItems.length > 0 || showOrch ? (
+          <div className="flex w-full flex-col gap-2" data-badge-position={badgePos}>
             <div className="flex flex-wrap items-center gap-2">
+              <ZenkoAssistantHeader
+                model="MiniMax-M3.1-Flash"
+                chatSlot={chatSlot}
+                className="mb-0"
+              />
               {showOrch ? (
                 <LiveOrchestratorPill
                   status={{
@@ -2703,15 +2779,23 @@ export function renderChatCnRichStudioPreview(
                   chatSlot={chatSlot}
                 />
               ) : null}
-              {sampleItems.length > 0 ? (
-                <ZenkoActivityBadgesBar items={sampleItems} chatSlot={chatSlot} className="mt-0" />
-              ) : null}
             </div>
-          ) : (
-            <span className="font-mono text-[11.5px] text-[var(--muted)]">
-              All Skills, Memory &amp; Activity badges hidden.
-            </span>
-          )}
+            {badgePos === 'under_header' ? badgesNode : null}
+            <p className="text-[12.5px] leading-relaxed text-[var(--fg)]/85">
+              Verified workspace crates, updated badges placement, and synced release artifacts cleanly.
+            </p>
+            {badgePos === 'above_footer' ? badgesNode : null}
+            <div className="flex items-center justify-between border-t border-[var(--border)]/50 pt-1.5 font-mono text-[10.5px] text-[var(--muted)]">
+              <span>Copy · Regenerate · Read aloud</span>
+              <span>42k tok · 3.1s</span>
+            </div>
+            {badgePos === 'below_footer' ? badgesNode : null}
+            {badgePos === 'hidden' && !showOrch ? (
+              <span className="font-mono text-[11px] text-[var(--muted)]">
+                All Skills, Workflow, Memory &amp; Activity badges hidden.
+              </span>
+            ) : null}
+          </div>
         </ChatCnPreviewStage>
       )
     },
@@ -2789,56 +2873,127 @@ export function renderChatCnRichStudioPreview(
         />
       </ChatCnPreviewStage>
     ),
-    chatcn_system_notice: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <SystemNotice
-          time="Just now"
-          className={resolveComponentChrome(chatSlot, 'chatcn_system_notice')}
-        >
-          Compacted 18 older messages into a summary — freed 42,600 context tokens.
-        </SystemNotice>
-      </ChatCnPreviewStage>
-    ),
-    chatcn_rate_limit_banner: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <RateLimitBanner
-          state="reached"
-          variant={rateLimitVariant}
-          model="claude-sonnet-4-6"
-          fallbackModel="MiniMax-M3.1-Flash"
-          resetsAt={Date.now() + 45_000}
-          onSwitchModel={() => {}}
-          className={resolveComponentChrome(chatSlot, 'chatcn_rate_limit_banner')}
-        />
-      </ChatCnPreviewStage>
-    ),
-    chatcn_safety_notice: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <SafetyNotice
-          kind="warning"
-          title="Zenko Shield paused a destructive command"
-          className={resolveComponentChrome(chatSlot, 'chatcn_safety_notice')}
-          alternatives={[
-            { label: 'Preview affected files first', prompt: 'List files that would be removed' },
-            { label: 'Use targeted cleanup', prompt: 'Clean only stale target artifacts' },
-          ]}
-        >
-          Recursive deletion outside the workspace root requires explicit manual approval.
-        </SafetyNotice>
-      </ChatCnPreviewStage>
-    ),
-    chatcn_agent_notification: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <AgentNotification
-          kind="done"
-          title="Background test suite passed"
-          description="All 243 Rust workspace tests and WebUI build checks succeeded."
-          run="just verify"
-          action={{ label: 'View logs', onClick: () => {} }}
-          className={resolveComponentChrome(chatSlot, 'chatcn_agent_notification')}
-        />
-      </ChatCnPreviewStage>
-    ),
+    chatcn_system_notice: () => {
+      const snVar = chatSlot.chatcn_system_notice_variant || 'chatcn'
+      const snChrome = resolveComponentChrome(chatSlot, 'chatcn_system_notice')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {snVar === 'beui_alert' ? (
+            <BeuiMotionAlert variant="info" className={snChrome}>
+              <BeuiMotionAlertIcon />
+              <BeuiMotionAlertContent>
+                <BeuiMotionAlertTitle>Context compacted</BeuiMotionAlertTitle>
+                <BeuiMotionAlertDescription>
+                  Compacted 18 older messages into a summary — freed 42,600 context tokens.
+                </BeuiMotionAlertDescription>
+              </BeuiMotionAlertContent>
+            </BeuiMotionAlert>
+          ) : (
+            <SystemNotice time="Just now" className={snChrome}>
+              Compacted 18 older messages into a summary — freed 42,600 context tokens.
+            </SystemNotice>
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_rate_limit_banner: () => {
+      const rlChrome = resolveComponentChrome(chatSlot, 'chatcn_rate_limit_banner')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {chatSlot.chatcn_rate_limit_variant === 'beui_alert' ? (
+            <BeuiMotionAlert variant="warning" className={rlChrome}>
+              <BeuiMotionAlertIcon />
+              <BeuiMotionAlertContent>
+                <BeuiMotionAlertTitle>Rate limit reached · claude-sonnet-4-6</BeuiMotionAlertTitle>
+                <BeuiMotionAlertDescription>
+                  Resets in 45s — switch cleanly to MiniMax-M3.1-Flash to continue uninterrupted.
+                </BeuiMotionAlertDescription>
+              </BeuiMotionAlertContent>
+            </BeuiMotionAlert>
+          ) : (
+            <RateLimitBanner
+              state="reached"
+              variant={rateLimitVariant}
+              model="claude-sonnet-4-6"
+              fallbackModel="MiniMax-M3.1-Flash"
+              resetsAt={Date.now() + 45_000}
+              onSwitchModel={() => {}}
+              className={rlChrome}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_safety_notice: () => {
+      const safVar = chatSlot.chatcn_safety_notice_variant || 'chatcn'
+      const safChrome = resolveComponentChrome(chatSlot, 'chatcn_safety_notice')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {safVar === 'beui_alert' ? (
+            <BeuiMotionAlert variant="warning" className={safChrome}>
+              <BeuiMotionAlertIcon />
+              <BeuiMotionAlertContent>
+                <BeuiMotionAlertTitle>Zenko Shield paused a destructive command</BeuiMotionAlertTitle>
+                <BeuiMotionAlertDescription>
+                  Recursive deletion outside the workspace root requires explicit manual approval.
+                </BeuiMotionAlertDescription>
+              </BeuiMotionAlertContent>
+            </BeuiMotionAlert>
+          ) : (
+            <SafetyNotice
+              kind="warning"
+              title="Zenko Shield paused a destructive command"
+              className={safChrome}
+              alternatives={[
+                { label: 'Preview affected files first', prompt: 'List files that would be removed' },
+                { label: 'Use targeted cleanup', prompt: 'Clean only stale target artifacts' },
+              ]}
+            >
+              Recursive deletion outside the workspace root requires explicit manual approval.
+            </SafetyNotice>
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_agent_notification: () => {
+      const anVar = chatSlot.chatcn_agent_notification_variant || 'chatcn'
+      const anChrome = resolveComponentChrome(chatSlot, 'chatcn_agent_notification')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {anVar === 'beui_animated_toast_stack' ? (
+            <div className={cn('relative min-h-[104px] w-full', anChrome)}>
+              <BeuiAnimatedToastStack
+                position="bottom-right"
+                toasts={[
+                  {
+                    id: 'n1',
+                    status: 'success',
+                    title: 'Background test suite passed',
+                    description: 'All 243 Rust workspace tests and WebUI build checks succeeded.',
+                  },
+                  {
+                    id: 'n2',
+                    status: 'info',
+                    title: 'Subagent finished audit',
+                    description: 'Codebase Researcher summarized 14 files in 4.2s.',
+                  },
+                ]}
+                onDismiss={() => {}}
+              />
+            </div>
+          ) : (
+            <AgentNotification
+              kind="done"
+              title="Background test suite passed"
+              description="All 243 Rust workspace tests and WebUI build checks succeeded."
+              run="just verify"
+              action={{ label: 'View logs', onClick: () => {} }}
+              className={anChrome}
+            />
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
   }
 
   const EXPLICIT_RICH_CHROME_KEYS = new Set([

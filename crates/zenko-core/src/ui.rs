@@ -1436,6 +1436,20 @@ pub struct ChatPageSlotConfig {
     pub chat_show_hover_hints: bool,
     #[serde(default = "default_popover_style")]
     pub chat_popover_style: String,
+    #[serde(default = "default_vertical_stream_style")]
+    pub vertical_stream_style: String,
+    #[serde(default = "default_activity_badges_position")]
+    pub activity_badges_position: String,
+    #[serde(default = "default_true_ui")]
+    pub show_workflow_badges: bool,
+    #[serde(default = "default_chatcn_trace_group_variant")]
+    pub chatcn_trace_group_variant: String,
+    #[serde(default = "default_chatcn_system_notice_variant")]
+    pub chatcn_system_notice_variant: String,
+    #[serde(default = "default_chatcn_safety_notice_variant")]
+    pub chatcn_safety_notice_variant: String,
+    #[serde(default = "default_chatcn_agent_notification_variant")]
+    pub chatcn_agent_notification_variant: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1674,11 +1688,24 @@ impl Default for ChatPageSlotConfig {
             chat_tooltip_motion: default_tooltip_motion(),
             chat_show_hover_hints: true,
             chat_popover_style: default_popover_style(),
+            vertical_stream_style: default_vertical_stream_style(),
+            activity_badges_position: default_activity_badges_position(),
+            show_workflow_badges: true,
+            chatcn_trace_group_variant: default_chatcn_trace_group_variant(),
+            chatcn_system_notice_variant: default_chatcn_system_notice_variant(),
+            chatcn_safety_notice_variant: default_chatcn_safety_notice_variant(),
+            chatcn_agent_notification_variant: default_chatcn_agent_notification_variant(),
         }
     }
 }
 
 fn default_chatcn_mode() -> String { "interleaved".into() }
+fn default_vertical_stream_style() -> String { "beui_agent_activity".into() }
+fn default_activity_badges_position() -> String { "under_header".into() }
+fn default_chatcn_trace_group_variant() -> String { "chatcn".into() }
+fn default_chatcn_system_notice_variant() -> String { "chatcn".into() }
+fn default_chatcn_safety_notice_variant() -> String { "chatcn".into() }
+fn default_chatcn_agent_notification_variant() -> String { "chatcn".into() }
 fn default_chatcn_message_layout() -> String { "auto".into() }
 fn default_chatcn_reasoning_variant() -> String { "minimal".into() }
 fn default_chatcn_tool_variant() -> String { "inline".into() }

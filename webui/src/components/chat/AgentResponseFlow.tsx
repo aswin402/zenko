@@ -58,13 +58,20 @@ import {
   ThinkingAnimationRow,
   type AgentLivePhase,
 } from '@/components/chat/ThinkingActivityKit'
-import { AgentActivity as BeuiAgentActivity } from '@/components/beui-kit/components/agents/agent-activity'
+import {
+  AgentActivity as BeuiAgentActivity,
+  type AgentActivityItem as BeuiAgentActivityItem,
+} from '@/components/beui-kit/components/agents/agent-activity'
 import { ReasoningText as BeuiReasoningText } from '@/components/beui-kit/components/agents/loading-states/reasoning-text'
 import { ApprovalCard as BeuiApprovalCard } from '@/components/beui-kit/components/agents/approval-card'
 import {
   ToolApproval as BeuiToolApproval,
   ToolApprovalCode as BeuiToolApprovalCode,
 } from '@/components/beui-kit/components/agents/tool-approval'
+import {
+  ToolResult as BeuiToolResult,
+  ToolResultOutput as BeuiToolResultOutput,
+} from '@/components/beui-kit/components/agents/tool-result'
 import { StreamingResponse as BeuiStreamingResponse } from '@/components/beui-kit/components/agents/streaming-response'
 import {
   AiElementsChainOfThought,
@@ -538,10 +545,48 @@ function TreeRailRow({
   )
 }
 
+function splitReasoningToActivityItems(text: string): BeuiAgentActivityItem[] {
+  const paragraphs = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (paragraphs.length === 0) {
+    return [{ id: 'thought-0', type: 'text', content: text.trim() || 'Reasoning…' }]
+  }
+  return paragraphs.map((line, idx) => ({
+    id: `thought-${idx}`,
+    type: 'text',
+    content: line,
+  }))
+}
+
+function mapToolsToBeuiActivityItems(tools: readonly NormalizedToolStep[]): BeuiAgentActivityItem[] {
+  return tools.map((rawT) => {
+    const t = unwrapNormalizedTool(rawT)
+    const desc = getToolDescriptor(t.name)
+    const target = extractTargetLabel(t)
+    const action =
+      desc.bucket === 'read'
+        ? 'read'
+        : desc.bucket === 'edit'
+          ? 'edit'
+          : desc.bucket === 'run'
+            ? 'run'
+            : desc.verb.toLowerCase()
+    return {
+      id: t.id,
+      type: 'tool',
+      action,
+      target: target.text || desc.verb,
+    }
+  })
+}
+
 const THOUGHT_VARIANT_CONTAINER: Readonly<Record<string, string>> = {
   minimal: '',
   inline: 'border-l-2 border-[var(--accent)]/55 pl-2.5',
   card: 'rounded-lg border border-[var(--border)] bg-[var(--card)]/75 px-2.5 py-1.5',
+  beui_agent_activity: '',
   beui_reasoning: '',
 }
 
@@ -571,6 +616,21 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   })
   const durLabel = showDurations ? formatCompactDuration(ms ?? entry.durationMs) : ''
   const variantCls = THOUGHT_VARIANT_CONTAINER[variant] || ''
+
+  if (variant === 'beui_agent_activity') {
+    const secs = Math.max(1, Math.round((ms ?? entry.durationMs ?? 1000) / 1000))
+    return (
+      <BeuiAgentActivity
+        items={splitReasoningToActivityItems(entry.text)}
+        contentType="text"
+        status={isStreaming ? 'working' : 'complete'}
+        duration={secs}
+        collapseOnComplete={true}
+        maxHeight={168}
+        className={chromeClass}
+      />
+    )
+  }
 
   if (variant === 'aicss_thinking_reasoning') {
     return (
@@ -792,6 +852,27 @@ const ToolTreeRow = memo(function ToolTreeRow({
     )
   }
 
+  if (rawToolVariant === 'beui_tool_result') {
+    const rawOutput = tool.diff || tool.content || tool.args_preview || 'Completed.'
+    return (
+      <BeuiToolResult
+        tool={tool.name}
+        title={target.text ? `${desc.verb} · ${target.text}` : desc.verb}
+        status={
+          tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'success'
+        }
+        kind={desc.bucket === 'run' ? 'terminal' : desc.bucket === 'read' ? 'request' : 'custom'}
+        meta={durLabel || undefined}
+        defaultOpen={expanded}
+        className={toolChrome}
+      >
+        <BeuiToolResultOutput language={tool.diff ? 'diff' : 'bash'}>
+          {rawOutput}
+        </BeuiToolResultOutput>
+      </BeuiToolResult>
+    )
+  }
+
   if (rawToolVariant === 'ai_elements_tool') {
     return (
       <AiElementsTool
@@ -861,7 +942,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
         <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3">
           <ChatCnToolRenderer
             tool={tool}
-            variant={rawToolVariant === 'beui_tool_result' ? 'beui_tool_result' : 'card'}
+            variant="card"
             diffStyle={chatSlot.diff_style}
             bashVariant={chatSlot.chatcn_tool_bash_variant}
             webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
@@ -1150,6 +1231,7 @@ const VERTICAL_THINKING_FRAME_CLASS: Readonly<Record<string, string>> = {
   minimal: 'w-full',
   inline: 'w-full border-l-2 border-[var(--accent)]/55 pl-3',
   card: 'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
+  beui_agent_activity: 'w-full',
   beui_reasoning: 'w-full',
   kobra_reasoning:
     'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
@@ -1248,6 +1330,43 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
     )
   }
 
+  const verticalStreamStyle = chatSlot.vertical_stream_style || 'beui_agent_activity'
+  const useBeuiActivityStream =
+    reasoningVariant === 'beui_agent_activity' ||
+    (verticalStreamStyle === 'beui_agent_activity' &&
+      reasoningVariant !== 'aicss_thinking_reasoning')
+
+  if (useBeuiActivityStream) {
+    const beuiFrameCls =
+      VERTICAL_THINKING_FRAME_CLASS[reasoningVariant] || VERTICAL_THINKING_FRAME_CLASS.minimal
+    return (
+      <div
+        data-slot="vertical-thinking-stream"
+        data-stream-style="beui_agent_activity"
+        data-reasoning-variant={reasoningVariant}
+        data-thinking-variant={chatSlot.chatcn_thinking_variant || 'shimmer'}
+        data-streaming={thinkingActive ? 'true' : undefined}
+        data-scrollable="true"
+        className={cn('min-w-0', beuiFrameCls, isFramed && 'px-3 py-2', reasoningChrome)}
+      >
+        <BeuiAgentActivity
+          items={splitReasoningToActivityItems(content)}
+          contentType="text"
+          status={thinkingActive ? 'working' : 'complete'}
+          duration={
+            durationLabel ? Math.max(1, Number.parseInt(durationLabel, 10) || 1) : 1
+          }
+          defaultOpen={true}
+          collapseOnComplete={false}
+          maxHeight={168}
+          renderWorkingStatus={() => renderThinkingHeader()}
+          renderCompletedStatus={() => renderThinkingHeader()}
+          contentClassName="text-[12px] leading-relaxed text-[var(--muted)]"
+        />
+      </div>
+    )
+  }
+
   if (reasoningVariant === 'aicss_thinking_reasoning') {
     return (
       <AiCssThinkingReasoning
@@ -1332,10 +1451,12 @@ const FRAMED_TOOL_VARIANTS = new Set(['card', 'beui_tool_result'])
  */
 const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
   items,
+  tools,
   chatSlot,
   activeToolLabel,
 }: {
   items: readonly { key: string; node: ReactNode }[]
+  tools: readonly NormalizedToolStep[]
   chatSlot: ComponentSlots['chat_page']
   activeToolLabel?: string
 }) {
@@ -1351,11 +1472,67 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
   if (items.length === 0) return null
 
   const toolVariant = chatSlot.chatcn_tool_variant || 'inline'
+  const verticalStreamStyle = chatSlot.vertical_stream_style || 'beui_agent_activity'
   const isFramed = FRAMED_TOOL_VARIANTS.has(toolVariant)
   const showIcons = chatSlot.agent_tree_show_icons !== false
   const railChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', {
     padIfStyled: isFramed ? undefined : 'px-3 py-2',
   })
+
+  if (
+    tools.length > 0 &&
+    (verticalStreamStyle === 'beui_agent_activity' || toolVariant === 'beui_activity')
+  ) {
+    const hasRunning = tools.some((t) => t.status === 'running')
+    const totalSec = Math.max(
+      1,
+      Math.round(tools.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0) / 1000),
+    )
+    const activityItems = mapToolsToBeuiActivityItems(tools)
+    return (
+      <div
+        data-slot="vertical-tools-stream"
+        data-stream-style="beui_agent_activity"
+        data-tool-variant={toolVariant}
+        className={cn(
+          'w-full min-w-0',
+          isFramed &&
+            'overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/70 px-3 py-2',
+          railChrome,
+        )}
+      >
+        <BeuiAgentActivity
+          items={activityItems}
+          contentType="tool"
+          status={hasRunning ? 'working' : 'complete'}
+          duration={totalSec}
+          defaultOpen={true}
+          collapseOnComplete={false}
+          maxHeight={188}
+          renderWorkingStatus={() => (
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--fg)]/88">
+              {showIcons ? <Wrench className="size-3 shrink-0 text-[var(--accent)]" /> : null}
+              <ShimmerText active={true}>
+                {activeToolLabel ? `${activeToolLabel}…` : 'Running tools…'}
+              </ShimmerText>
+              <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
+                · {tools.length} {tools.length === 1 ? 'step' : 'steps'}
+              </span>
+            </span>
+          )}
+          renderCompletedStatus={() => (
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--muted)]">
+              {showIcons ? <Wrench className="size-3 shrink-0 text-[var(--accent)]" /> : null}
+              <span className="text-[var(--fg)]/85">Tool activity</span>
+              <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
+                · {tools.length} {tools.length === 1 ? 'step' : 'steps'}
+              </span>
+            </span>
+          )}
+        />
+      </div>
+    )
+  }
 
   return (
     <div
@@ -2165,6 +2342,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
 
             <VerticalScrollableToolsFeed
               items={flatToolItems}
+              tools={aggregatedTools}
               chatSlot={chatSlot}
               activeToolLabel={activeToolLabel}
             />

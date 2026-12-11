@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Database,
   FileText,
+  GitBranch,
   Layers,
   Network,
   RotateCcw,
@@ -31,6 +32,11 @@ import { AnimatedBadge } from '@/components/beui-kit/components/motion/animated-
 import { ChangedFiles } from '@/components/ui/chatcn/changed-files'
 import { FileTree as AuiFileTree } from '@/components/assistant-ui/elements/file-tree'
 import { AiElementsFileTree } from '@/components/ai-elements'
+import {
+  FileTree as BeuiFileTree,
+  FileTreeFile as BeuiFileTreeFile,
+  FileTreeFolder as BeuiFileTreeFolder,
+} from '@/components/beui-kit/components/motion/file-tree'
 import { ErrorState as AuiErrorState } from '@/components/assistant-ui/elements/error-state'
 import { StoppedRun as AuiStoppedRun } from '@/components/assistant-ui/elements/stopped-run'
 import {
@@ -48,7 +54,7 @@ import {
 import { MessageError } from '@/components/ui/chatcn/message-error'
 import { MessageStatus } from '@/components/ui/chatcn/message'
 
-export type ActivityBadgeCategory = 'skill' | 'memory' | 'graph' | 'vault' | 'subagent'
+export type ActivityBadgeCategory = 'skill' | 'workflow' | 'memory' | 'graph' | 'vault' | 'subagent'
 
 export interface ZenkoActivityBadgeItem {
   id: string
@@ -62,6 +68,7 @@ export interface ZenkoActivityBadgeItem {
 
 const CATEGORY_ICON_MAP: Readonly<Record<ActivityBadgeCategory, LucideIcon>> = {
   skill: Sparkles,
+  workflow: GitBranch,
   memory: Brain,
   graph: Network,
   vault: BookOpen,
@@ -70,15 +77,16 @@ const CATEGORY_ICON_MAP: Readonly<Record<ActivityBadgeCategory, LucideIcon>> = {
 
 const KIND_TO_CATEGORY: Readonly<Record<string, ActivityBadgeCategory>> = {
   skill: 'skill',
+  workflow: 'workflow',
+  loop: 'workflow',
   memory: 'memory',
   graph: 'graph',
   brain: 'graph',
   okf: 'graph',
   research_vault: 'vault',
-  workflow: 'vault',
-  loop: 'vault',
   host: 'vault',
   sessions: 'memory',
+  subagent: 'subagent',
 }
 
 export function buildTurnActivityBadges(
@@ -92,8 +100,10 @@ export function buildTurnActivityBadges(
   skillCruds: readonly SkillCrudOperation[] = [],
   chatSlot?: ComponentSlots['chat_page'],
 ): ZenkoActivityBadgeItem[] {
+  if (chatSlot?.activity_badges_position === 'hidden') return []
   const showMemory = chatSlot?.chatcn_show_memory_chips !== false
   const showSkills = chatSlot?.show_skill_badges !== false
+  const showWorkflows = chatSlot?.show_workflow_badges !== false
   const showGraph = chatSlot?.show_graph_badges !== false
   const showVault = chatSlot?.show_vault_badges !== false
   const showSubagents = chatSlot?.chatcn_show_subagents !== false
@@ -106,6 +116,7 @@ export function buildTurnActivityBadges(
     const allowed =
       (item.category === 'memory' && showMemory) ||
       (item.category === 'skill' && showSkills) ||
+      (item.category === 'workflow' && showWorkflows) ||
       (item.category === 'graph' && showGraph) ||
       (item.category === 'vault' && showVault) ||
       (item.category === 'subagent' && showSubagents)
@@ -551,7 +562,27 @@ export const TurnChangedFilesManifest = memo(function TurnChangedFilesManifest({
 
   return (
     <div data-slot="turn-changed-files" className="mt-3">
-      {variant === 'aui_file_tree' ? (
+      {variant === 'beui_file_tree' ? (
+        <BeuiFileTree
+          defaultExpandedIds={['changed-root']}
+          defaultValue={files[0]?.path ?? null}
+          className={chrome}
+        >
+          <BeuiFileTreeFolder value="changed-root" name={`Changed files (${files.length})`}>
+            {files.map((f) => (
+              <BeuiFileTreeFile
+                key={f.path}
+                value={f.path}
+                name={
+                  f.additions > 0 || f.deletions > 0
+                    ? `${f.path} (+${f.additions}/-${f.deletions})`
+                    : f.path
+                }
+              />
+            ))}
+          </BeuiFileTreeFolder>
+        </BeuiFileTree>
+      ) : variant === 'aui_file_tree' ? (
         <AuiFileTree
           title={`Changed files (${files.length})`}
           visibleCount={files.length}
@@ -584,6 +615,28 @@ export const TurnChangedFilesManifest = memo(function TurnChangedFilesManifest({
         />
       )}
     </div>
+  )
+})
+
+export const BeuiNoticeCard = memo(function BeuiNoticeCard({
+  tone = 'info',
+  title,
+  description,
+  className,
+}: {
+  tone?: 'info' | 'warning' | 'destructive' | 'success'
+  title: string
+  description?: string
+  className?: string
+}) {
+  return (
+    <BeuiMotionAlert variant={tone} className={className}>
+      <BeuiMotionAlertIcon />
+      <BeuiMotionAlertContent>
+        <BeuiMotionAlertTitle>{title}</BeuiMotionAlertTitle>
+        {description ? <BeuiMotionAlertDescription>{description}</BeuiMotionAlertDescription> : null}
+      </BeuiMotionAlertContent>
+    </BeuiMotionAlert>
   )
 })
 

@@ -77,6 +77,7 @@ import { ConversationDivider } from '@/components/ui/chatcn/conversation-divider
 import { DayDivider as AuiDayDivider } from '@/components/assistant-ui/elements/day-separator'
 import { Checkpoint } from '@/components/ui/chatcn/checkpoint'
 import {
+  BeuiNoticeCard,
   BrainstormSpecCard,
   buildTurnActivityBadges,
   LiveOrchestratorPill,
@@ -942,6 +943,10 @@ export function ChatStream({
   const showSubagents = chatSlot.chatcn_show_subagents !== false
   const showBrainstorms = chatSlot.chatcn_show_brainstorm_cards !== false
   const showOrchestratorStrip = chatSlot.chatcn_show_orchestrator_strip !== false
+  const activityBadgesPos = chatSlot.activity_badges_position || 'under_header'
+  const systemNoticeVariant = chatSlot.chatcn_system_notice_variant || 'chatcn'
+  const safetyNoticeVariant = chatSlot.chatcn_safety_notice_variant || 'chatcn'
+  const rawRateLimitVariant = chatSlot.chatcn_rate_limit_variant || 'inline'
   const showChatSearch = Boolean(chatSlot.chatcn_show_chat_search)
   const useBeuiScroller = chatSlot.scroller_style === 'beui_scroller'
   const useAuiConversationMap = chatSlot.scroller_style === 'aui_conversation_map'
@@ -996,7 +1001,8 @@ export function ChatStream({
     padIfStyled: 'px-2 py-1',
   })
   const chatSearchChrome = resolveComponentChrome(chatSlot, 'uistacks_chat_search')
-  const rateLimitVariant = (chatSlot.chatcn_rate_limit_variant || 'inline') as 'inline' | 'docked'
+  const rateLimitVariant: 'inline' | 'docked' =
+    chatSlot.chatcn_rate_limit_variant === 'docked' ? 'docked' : 'inline'
   const emptyAlign = (chatSlot.chatcn_empty_state_align || 'center') as 'center' | 'top'
   const rawSuggestionsVariant = chatSlot.chatcn_suggestions_variant || 'chips'
   const suggestionsVariant = (
@@ -1229,9 +1235,18 @@ export function ChatStream({
               <div key={block.id} className="flex flex-col gap-2">
                 <ContextCompactionDivider freedTokens={freed > 0 ? freed : undefined} />
                 {block.compacted_events_count > 0 ? (
-                  <SystemNotice className={systemNoticeChrome}>
-                    Compacted {block.compacted_events_count} earlier events into session summary.
-                  </SystemNotice>
+                  systemNoticeVariant === 'beui_alert' ? (
+                    <BeuiNoticeCard
+                      tone="info"
+                      title="Context compacted"
+                      description={`Compacted ${block.compacted_events_count} earlier events into session summary.`}
+                      className={systemNoticeChrome}
+                    />
+                  ) : (
+                    <SystemNotice className={systemNoticeChrome}>
+                      Compacted {block.compacted_events_count} earlier events into session summary.
+                    </SystemNotice>
+                  )
                 ) : null}
               </div>
             )
@@ -1585,6 +1600,13 @@ export function ChatStream({
                     ) : null}
                   </div>
                 ) : null}
+                {activityBadgesPos === 'under_header' && activityBadges.length > 0 ? (
+                  <ZenkoActivityBadgesBar
+                    items={activityBadges}
+                    chatSlot={chatSlot}
+                    className="mt-0 mb-2"
+                  />
+                ) : null}
                 <AgentResponseFlow
                   mode={chatcnMode}
                   timeline={grp.timeline}
@@ -1784,7 +1806,9 @@ export function ChatStream({
                     ))}
                   </div>
                 ) : null}
-                <ZenkoActivityBadgesBar items={activityBadges} chatSlot={chatSlot} />
+                {activityBadgesPos === 'above_footer' ? (
+                  <ZenkoActivityBadgesBar items={activityBadges} chatSlot={chatSlot} />
+                ) : null}
               </MessageContent>
               {showMessageActions && answerText.trim() ? (
                 <>
@@ -1802,6 +1826,13 @@ export function ChatStream({
                 </>
               ) : tokenMetaNode ? (
                 <div className="mt-1.5 flex items-center">{tokenMetaNode}</div>
+              ) : null}
+              {activityBadgesPos === 'below_footer' && activityBadges.length > 0 ? (
+                <ZenkoActivityBadgesBar
+                  items={activityBadges}
+                  chatSlot={chatSlot}
+                  className="mt-1.5"
+                />
               ) : null}
             </Message>
           )
@@ -2005,6 +2036,17 @@ export function ChatStream({
                   />
                 ) : null}
               </div>
+              {activityBadgesPos === 'under_header' ? (
+                <ZenkoActivityBadgesBar
+                  items={buildTurnActivityBadges(
+                    effectiveLiveTools,
+                    trailingInFlightGroup?.skillCruds ?? [],
+                    chatSlot,
+                  )}
+                  chatSlot={chatSlot}
+                  className="mt-1 mb-1.5"
+                />
+              ) : null}
               <div className="mt-1.5">
               <AgentResponseFlow
                 mode={chatcnMode}
@@ -2032,14 +2074,16 @@ export function ChatStream({
 
               <TurnChangedFilesManifest tools={effectiveLiveTools} chatSlot={chatSlot} />
 
-              <ZenkoActivityBadgesBar
-                items={buildTurnActivityBadges(
-                  effectiveLiveTools,
-                  trailingInFlightGroup?.skillCruds ?? [],
-                  chatSlot,
-                )}
-                chatSlot={chatSlot}
-              />
+              {activityBadgesPos === 'above_footer' || activityBadgesPos === 'below_footer' ? (
+                <ZenkoActivityBadgesBar
+                  items={buildTurnActivityBadges(
+                    effectiveLiveTools,
+                    trailingInFlightGroup?.skillCruds ?? [],
+                    chatSlot,
+                  )}
+                  chatSlot={chatSlot}
+                />
+              ) : null}
 
               {pendingClarifications.length > 0 && onResolveClarification ? (
                 <div className={cn('mt-3 flex flex-col gap-2', resolveComponentChrome(chatSlot, 'chatcn_questionnaire'))}>
@@ -2069,18 +2113,36 @@ export function ChatStream({
               {liveTurnError ? (
                 <div className="mt-3">
                   {classifyTurnErrorKind(liveTurnError) === 'rate_limit' ? (
-                    <RateLimitBanner
-                      state="reached"
-                      variant={rateLimitVariant}
-                      model={activeModel}
-                      title={liveTurnError.title}
-                      onSwitchModel={onOpenSetup}
-                      className={rateLimitChrome}
-                    />
+                    rawRateLimitVariant === 'beui_alert' ? (
+                      <BeuiNoticeCard
+                        tone="warning"
+                        title={liveTurnError.title || 'Rate limit reached'}
+                        description={liveTurnError.detail || `${activeModel} hit a provider rate limit.`}
+                        className={rateLimitChrome}
+                      />
+                    ) : (
+                      <RateLimitBanner
+                        state="reached"
+                        variant={rateLimitVariant}
+                        model={activeModel}
+                        title={liveTurnError.title}
+                        onSwitchModel={onOpenSetup}
+                        className={rateLimitChrome}
+                      />
+                    )
                   ) : showSafetyNotices && classifyTurnErrorKind(liveTurnError) === 'safety' ? (
-                    <SafetyNotice kind="refusal" title={liveTurnError.title} className={safetyNoticeChrome}>
-                      {liveTurnError.detail}
-                    </SafetyNotice>
+                    safetyNoticeVariant === 'beui_alert' ? (
+                      <BeuiNoticeCard
+                        tone="warning"
+                        title={liveTurnError.title}
+                        description={liveTurnError.detail}
+                        className={safetyNoticeChrome}
+                      />
+                    ) : (
+                      <SafetyNotice kind="refusal" title={liveTurnError.title} className={safetyNoticeChrome}>
+                        {liveTurnError.detail}
+                      </SafetyNotice>
+                    )
                   ) : (
                     <TurnErrorRenderer
                       title={liveTurnError.title}

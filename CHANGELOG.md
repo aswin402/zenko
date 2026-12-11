@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.156] - 2026-12-11
+
+Upgraded **Vertical Streaming** reasoning text and live tool activity to use **`@beui/agent-activity`** spring-gliding scrollable streams (selectable in Appearance Studio alongside the classic scrollable viewport), added customizable **Under Header / Below Footer / Above Footer** placement and dedicated **Workflows** visibility controls for turn used-resource badges (`skill:`, `workflow:`, `memory:`, `graph:`, `vault:`, `agent:`), installed and themed **`@beui/file-tree`**, and completed variant wiring across all 7 requested **`@beui/*`** components (`agent-activity`, `message-scroller`, `tool-approval`, `tool-result`, `alert`, `animated-toast-stack`, and `file-tree`).
+
+### Added
+- **`@beui/agent-activity` Scrollable Reasoning Text & Tool Activity (`webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`, `crates/zenko-core/src/{ui.rs,studio_schema/{mod,tree}.rs}`):**
+  - Added `vertical_stream_style` (`beui_agent_activity` default | `aicss_scroll`) under **Agent Working Mode**, powering both live reasoning text streaming and live tool activity with `@beui/agent-activity`'s `ResizeObserver` + `SPRING_LAYOUT` upward-gliding viewport and soft fade mask while preserving your configured `ThinkingAnimationRow` / `ThinkingLoaderGlyph` header and per-component chrome.
+  - Added `beui_agent_activity` as a selectable option under **Reasoning**, **Trace**, and **Trace Group** (`chatcn_trace_group_variant`).
+- **Under-Header / Below-Footer Used Badges (`webui/src/components/chat/{ZenkoActivityBadges,ChatStream}.tsx`, `webui/src/lib/elements.ts`, `webui/src/components/views/ChatCnRichPreviews.tsx`):**
+  - Added `activity_badges_position` (`under_header` default | `below_footer` | `above_footer` | `hidden`) and `show_workflow_badges` under **Skills, Memory & Activity Badges** in Appearance Studio, displaying used Skills, Workflows, Memory updates, Knowledge Graph, Research Vault, and Subagent badges right beneath the `Zenko [Model] [Tier]` header (or below the footer) with a live placement preview.
+  - Added `workflow_run`, `workflow_manage`, `spawn_agent`, and `invoke_subagent` badge extractors and a dedicated `workflow` badge category with `GitBranch` icon.
+- **`@beui/file-tree` + Complete 7-Component `@beui/*` Variant Coverage (`webui/src/components/beui-kit/components/motion/{file-tree,shared-layout-bg}.tsx`, `webui/src/components/chat/{AgentResponseFlow,ZenkoActivityBadges,ChatStream}.tsx`, `webui/src/components/views/ChatCnRichPreviews.tsx`):**
+  - Installed and themed `@beui/file-tree` (`FileTree`, `FileTreeFolder`, `FileTreeFile`, `SharedLayoutBg`) strictly using Zenko's 60/30/10 tokens and `@/lib/themed-lucide` icons, wired into **Changed Files & File Tree** (live + preview), **AI Elements: File Tree**, and **File Card**.
+  - Upgraded `ToolTreeRow` in `AgentResponseFlow.tsx` to render live `@beui/tool-result` (`BeuiToolResult` + `BeuiToolResultOutput`) when `beui_tool_result` is selected.
+  - Added `@beui/alert` (`beui_alert`) variants to **System Notice**, **Safety Notice**, and **Rate Limit Banner** (live + previews), and added `@beui/animated-toast-stack` (`beui_animated_toast_stack`) to **Agent Notification**.
+
 ## [0.1.155] - 2026-12-11
 
 Fixed **Vertical Streaming** (`vertical_stream`) thinking to strictly inherit the user's configured **Thinking Animation**, **Thinking Loader & Progress Bar**, **Reasoning** style, and per-component chrome/theme instead of hardcoding `AiCssOrb`, redesigned the **Orchestrator Stage Badge** & activity badges to compact single-line theme-matched chips that never wrap mid-word or overflow, and persisted orchestrator tier/stage metadata across turn completion and reloads so badges remain visible once an agent turn finishes.

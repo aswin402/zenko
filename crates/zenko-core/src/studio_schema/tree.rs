@@ -198,6 +198,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Interleaved Trace (multi-phase tree-rail), Calm Live Status (single animated verb), or Vertical Stream (thinking -> live stream -> tools -> output).",
                         OPT_CHATCN_MODE,
                     ),
+                    cards_ctrl(
+                        "components.chat_page.vertical_stream_style",
+                        "Vertical Stream Style",
+                        "Choose @beui/agent-activity spring-gliding scrollable text & tool stream or classic scrollable viewport for Vertical Stream mode.",
+                        OPT_VERTICAL_STREAM_STYLE,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.agent_work"),
                 ],
             },
@@ -1263,11 +1269,18 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 label: "Trace Group",
                 description: "Collapsible summary container grouping consecutive tool steps into a single expandable run.",
                 preview: "chatcn_trace_group",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_trace_grouping",
-                    "Group Multi-Step Traces",
-                    "Wrap runs of 3+ tool calls in a collapsible ChatCN TraceGroup summary.",
-                ),
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_trace_group_variant",
+                        "Trace Group Style",
+                        "ChatCN TraceGroup, @beui/agent-activity gliding activity stream, or Assistant-UI Run Activity.",
+                        OPT_CHATCN_TRACE_GROUP_VARIANT,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_trace_grouping",
+                        "Group Multi-Step Traces",
+                        "Wrap runs of 3+ tool calls in a collapsible TraceGroup summary.",
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_trace_group"),
                 ],
             },
@@ -2193,15 +2206,26 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "ChatCN MemoryChip, Assistant-UI MemoryChips, BeUI Animated Badges, soft accent pill, hairline outline, or split tag.",
                         OPT_CHATCN_MEMORY_CHIP_VARIANT,
                     ),
-                    toggle_ctrl(
-                        "components.chat_page.chatcn_show_memory_chips",
-                        "Show Memory Updated Badges",
-                        "Display recalled & saved `memory:` badges when Zenko reads or updates long-term memory.",
+                    cards_ctrl(
+                        "components.chat_page.activity_badges_position",
+                        "Badge Placement",
+                        "Show used Skill, Workflow, Memory & Graph badges right under the turn header, below the footer, above the footer, or hidden.",
+                        OPT_ACTIVITY_BADGES_POSITION,
                     ),
                     toggle_ctrl(
                         "components.chat_page.show_skill_badges",
                         "Show Skills Loaded / Updated Badges",
                         "Display `skill:` badges when Zenko loads, creates, patches, or approves skills during a turn.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.show_workflow_badges",
+                        "Show Workflows & Loops Used Badges",
+                        "Display `workflow:` and `loop:` badges when Zenko executes workflows, goal loops, or ZPowers phases.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_memory_chips",
+                        "Show Memory Updated Badges",
+                        "Display recalled & saved `memory:` badges when Zenko reads or updates long-term memory.",
                     ),
                     toggle_ctrl(
                         "components.chat_page.show_graph_badges",
@@ -2210,8 +2234,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     ),
                     toggle_ctrl(
                         "components.chat_page.show_vault_badges",
-                        "Show Vault, Workflow & Loop Badges",
-                        "Display `vault:`, `workflow:`, and `loop:` badges when research dossiers or workflows run.",
+                        "Show Research Vault & Host Badges",
+                        "Display `vault:` and `host:` badges when research dossiers or desktop tools are used.",
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_brainstorm_cards",
@@ -2267,13 +2291,20 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_system_notice",
                 group: "Notices, Memory & Telemetry",
                 label: "System Notice",
-                description: "Subtle inline notice for context compaction, session state updates, and mode changes.",
+                description: "Subtle inline notice or @beui/alert card for context compaction, session state updates, and mode changes.",
                 preview: "chatcn_system_notice",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_show_system_notices",
-                    "Show System Notices",
-                    "Display inline ChatCN SystemNotice banners for session & compaction events.",
-                ),
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_system_notice_variant",
+                        "Notice Style",
+                        "ChatCN inline SystemNotice or @beui/alert spring-entering semantic card.",
+                        OPT_CHATCN_SYSTEM_NOTICE_VARIANT,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_system_notices",
+                        "Show System Notices",
+                        "Display inline SystemNotice banners for session & compaction events.",
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_system_notice"),
                 ],
             },
@@ -2296,13 +2327,20 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_safety_notice",
                 group: "Notices, Memory & Telemetry",
                 label: "Safety Notice",
-                description: "Calm policy, guard, or denied-action notice with suggested safe alternatives.",
+                description: "Calm policy, guard, or denied-action notice (ChatCN SafetyNotice or @beui/alert).",
                 preview: "chatcn_safety_notice",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_show_safety_notices",
-                    "Show Safety Notices",
-                    "Display ChatCN SafetyNotice cards when Zenko Shield or a safety policy blocks an action.",
-                ),
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_safety_notice_variant",
+                        "Safety Notice Style",
+                        "ChatCN SafetyNotice card or @beui/alert spring-entering warning card.",
+                        OPT_CHATCN_SAFETY_NOTICE_VARIANT,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_safety_notices",
+                        "Show Safety Notices",
+                        "Display SafetyNotice cards when Zenko Shield or a safety policy blocks an action.",
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_safety_notice"),
                 ],
             },
@@ -2310,13 +2348,20 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_agent_notification",
                 group: "Notices, Memory & Telemetry",
                 label: "Agent Notification",
-                description: "Non-intrusive floating notification card for completed background subagents and long-running tasks.",
+                description: "Non-intrusive floating notification card or @beui/animated-toast-stack for completed background subagents and long-running tasks.",
                 preview: "chatcn_agent_notification",
-                controls: &[toggle_ctrl(
-                    "components.chat_page.chatcn_show_agent_notifications",
-                    "Enable Agent Notifications",
-                    "Show ChatCN AgentNotification cards when background jobs or subagents complete.",
-                ),
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_agent_notification_variant",
+                        "Notification Style",
+                        "ChatCN AgentNotification card or @beui/animated-toast-stack interactive toast stack.",
+                        OPT_CHATCN_AGENT_NOTIFICATION_VARIANT,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_agent_notifications",
+                        "Enable Agent Notifications",
+                        "Show AgentNotification cards when background jobs or subagents complete.",
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_agent_notification"),
                 ],
             },

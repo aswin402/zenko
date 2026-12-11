@@ -2325,6 +2325,21 @@ export function renderChatCnStudioPreview(
                 },
               ]}
             />
+          ) : rawVar === 'beui_agent_activity' ? (
+            <BeuiAgentActivity
+              items={[
+                { id: 'r1', type: 'text', content: 'Checking JWT verification middleware for algorithm confusion…' },
+                { id: 'r2', type: 'text', content: SAMPLE_THOUGHT },
+                { id: 'r3', type: 'text', content: 'Pinning HS256 allowlist and preparing regression unit tests.' },
+              ]}
+              contentType="text"
+              status="working"
+              duration={2}
+              defaultOpen={true}
+              collapseOnComplete={false}
+              maxHeight={148}
+              className={chrome}
+            />
           ) : rawVar === 'beui_reasoning' ? (
             <div className={cn('flex flex-col gap-2', chrome)}>
               <BeuiReasoningText
@@ -2352,7 +2367,21 @@ export function renderChatCnStudioPreview(
       const compact = chatSlot.chatcn_trace_density === 'compact'
       return (
         <ChatCnPreviewStage ui={ui}>
-          {trVar === 'aui_tool_timeline' ? (
+          {trVar === 'beui_agent_activity' ? (
+            <BeuiAgentActivity
+              items={[
+                { id: 'ba1', type: 'tool', action: 'read', target: 'src/lib/runs.ts' },
+                { id: 'ba2', type: 'tool', action: 'edit', target: 'src/lib/runs.ts' },
+                { id: 'ba3', type: 'tool', action: 'run', target: 'cargo test --workspace' },
+              ]}
+              contentType="tool"
+              status="complete"
+              duration={2}
+              defaultOpen={true}
+              collapseOnComplete={false}
+              className={trChrome}
+            />
+          ) : trVar === 'aui_tool_timeline' ? (
             <AuiToolTimeline
               open={true}
               onOpenChange={() => {}}
@@ -2417,23 +2446,57 @@ export function renderChatCnStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_trace_group: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <TraceGroup
-          status="done"
-          title="3 tool calls"
-          durationMs={1240}
-          defaultOpen
-          className={resolveComponentChrome(chatSlot, 'chatcn_trace_group')}
-        >
-          <Trace density={(chatSlot.chatcn_trace_density || 'default') as 'default' | 'compact'}>
-            <TraceStep status="done" label="Search code" detail="getRuns" durationMs={410} />
-            <TraceStep status="done" label="Edit file" detail="src/lib/runs.ts" durationMs={220} />
-            <TraceStep status="done" label="Run tests" detail="4 passed" durationMs={610} />
-          </Trace>
-        </TraceGroup>
-      </ChatCnPreviewStage>
-    ),
+    chatcn_trace_group: () => {
+      const tgVar = chatSlot.chatcn_trace_group_variant || 'chatcn'
+      const tgChrome = resolveComponentChrome(chatSlot, 'chatcn_trace_group')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {tgVar === 'beui_agent_activity' ? (
+            <BeuiAgentActivity
+              items={[
+                { id: 'g1', type: 'tool', action: 'read', target: 'src/lib/runs.ts' },
+                { id: 'g2', type: 'tool', action: 'edit', target: 'src/lib/runs.ts' },
+                { id: 'g3', type: 'tool', action: 'run', target: 'cargo test --workspace' },
+              ]}
+              contentType="tool"
+              status="complete"
+              duration={2}
+              defaultOpen={true}
+              collapseOnComplete={false}
+              className={tgChrome}
+            />
+          ) : tgVar === 'aui_run_activity' ? (
+            <AuiRunActivity
+              status="complete"
+              statusLabel="3 tool calls"
+              durationLabel="1.2s"
+              open={true}
+              onOpenChange={() => {}}
+              className={tgChrome}
+              entries={[
+                { id: 'rg1', kind: 'tool', label: 'Search code · getRuns', content: 'Found 3 references.' },
+                { id: 'rg2', kind: 'tool', label: 'Edit file · src/lib/runs.ts', content: 'Added pagination limit.' },
+                { id: 'rg3', kind: 'tool', label: 'Run tests · 4 passed', content: 'All checks passed.' },
+              ]}
+            />
+          ) : (
+            <TraceGroup
+              status="done"
+              title="3 tool calls"
+              durationMs={1240}
+              defaultOpen
+              className={tgChrome}
+            >
+              <Trace density={(chatSlot.chatcn_trace_density || 'default') as 'default' | 'compact'}>
+                <TraceStep status="done" label="Search code" detail="getRuns" durationMs={410} />
+                <TraceStep status="done" label="Edit file" detail="src/lib/runs.ts" durationMs={220} />
+                <TraceStep status="done" label="Run tests" detail="4 passed" durationMs={610} />
+              </Trace>
+            </TraceGroup>
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
   }
 
   const EXPLICIT_MAIN_CHROME_KEYS = new Set([
