@@ -64,8 +64,25 @@ function subscribeToPageMode(onChange: () => void) {
     }
 }
 
+function resolvePageAccent(): string {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return 'var(--accent)'
+    const val = window.getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
+    return val || '#ea5829'
+}
+
+function subscribeToPageAccent(onChange: () => void) {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return () => {}
+    const observer = new MutationObserver(onChange)
+    observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['style', 'class', 'data-mode'],
+    })
+    return () => observer.disconnect()
+}
+
 // the server can't know the theme, so assume dark
 const serverMode = () => 'dark' as const
+const serverAccent = () => '#ea5829'
 
 const FALLBACK_HSL: [number, number, number] = [211, 100, 52]
 
@@ -261,7 +278,7 @@ function CopyButton({ code, floating }: { code: string; floating?: boolean }) {
 export function CodeBlock({
     code,
     language = 'tsx',
-    accent = '#F75001',
+    accent,
     mode = 'auto',
     filename,
     showFrame = true,
@@ -276,8 +293,10 @@ export function CodeBlock({
     // don't crash on bad props
     const safeLanguage = typeof language === 'string' ? language : 'tsx'
     const pageMode = useSyncExternalStore(subscribeToPageMode, resolvePageMode, serverMode)
+    const pageAccent = useSyncExternalStore(subscribeToPageAccent, resolvePageAccent, serverAccent)
+    const resolvedAccent = accent || pageAccent
     const safeMode = mode === 'light' || mode === 'dark' ? mode : pageMode
-    const { colors, theme } = useMemo(() => buildTheme(accent, safeMode), [accent, safeMode])
+    const { colors, theme } = useMemo(() => buildTheme(resolvedAccent, safeMode), [resolvedAccent, safeMode])
     const trimmed = useMemo(() => {
         const source = typeof code === 'string' ? code : String(code ?? '')
         return source.replace(/^\n+/, '').trimEnd()

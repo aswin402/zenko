@@ -908,7 +908,7 @@ export function renderChatCnRichStudioPreview(
             <div className="flex justify-center">
               <CopyCommand
                 command="npm i @aimran/ui"
-                accent="#22c55e"
+                accent="var(--accent)"
                 className={snChrome}
               />
             </div>

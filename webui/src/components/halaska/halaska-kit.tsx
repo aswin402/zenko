@@ -90,9 +90,9 @@ export function HalaskaBadge({
     success:
       'border-[color-mix(in_srgb,var(--accent)_42%,var(--border))] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]',
     warning:
-      'border-[color-mix(in_srgb,#f59e0b_45%,var(--border))] bg-[color-mix(in_srgb,#f59e0b_12%,transparent)] text-[#f59e0b]',
+      'border-[color-mix(in_srgb,var(--warning)_45%,var(--border))] bg-[color-mix(in_srgb,var(--warning)_12%,transparent)] text-[var(--warning)]',
     danger:
-      'border-[color-mix(in_srgb,var(--destructive,#ef4444)_45%,var(--border))] bg-[color-mix(in_srgb,var(--destructive,#ef4444)_12%,transparent)] text-[var(--destructive,#ef4444)]',
+      'border-[color-mix(in_srgb,var(--destructive)_45%,var(--border))] bg-[color-mix(in_srgb,var(--destructive)_12%,transparent)] text-[var(--destructive)]',
   }
 
   return (

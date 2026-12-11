@@ -1411,15 +1411,21 @@ export interface ComponentSlots {
     chatcn_show_orchestrator_strip?: boolean
     link_hover_style?:
       | 'zenko_underline'
-      | 'skiper40_000'
-      | 'skiper40_001'
-      | 'skiper40_002'
-      | 'skiper40_003'
-      | 'skiper40_004'
-      | 'skiper40_005'
-      | 'skiper40_007'
-      | 'plain'
-    chat_checkbox_style?: 'beui_checkbox' | 'crisp_square' | 'soft_circle'
+      | 'skiper40_bracket'
+      | 'skiper40_arrow_shift'
+      | 'skiper40_highlight_fill'
+      | 'slide'
+      | 'double'
+      | 'grow'
+      | 'strike'
+      | 'fade'
+      | 'pulse'
+      | 'swap'
+      | 'sweep'
+      | 'bounce'
+      | 'arc'
+      | 'scribble'
+    chat_checkbox_style?: 'beui_checkbox' | 'native_crisp' | 'rounded_pill'
     chat_scrollbar_style?: 'accent_thin' | 'muted_thin' | 'minimal'
     chat_scrollbar_width_px?: number
     chat_scroll_indicator?:
@@ -1455,6 +1461,15 @@ export interface ComponentSlots {
       | 'uistacks_citation_row'
       | 'smoothui_sources'
       | 'kokonut_citations'
+      | 'aicss_inline_citations'
+    composer_backdrop_style?:
+      | 'soft_blur_shadow'
+      | 'deep_frosted_veil'
+      | 'top_bottom_vignette'
+      | 'crisp_shadow'
+      | 'none'
+    composer_backdrop_blur_px?: number
+    composer_backdrop_shadow?: boolean
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'

@@ -1462,6 +1462,12 @@ pub struct ChatPageSlotConfig {
     pub composer_loader_glow: bool,
     #[serde(default = "default_chatcn_sources_variant")]
     pub chatcn_sources_variant: String,
+    #[serde(default = "default_composer_backdrop_style")]
+    pub composer_backdrop_style: String,
+    #[serde(default = "default_composer_backdrop_blur_px")]
+    pub composer_backdrop_blur_px: u8,
+    #[serde(default = "default_true_ui")]
+    pub composer_backdrop_shadow: bool,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1713,6 +1719,9 @@ impl Default for ChatPageSlotConfig {
             composer_loader_gradient: true,
             composer_loader_glow: true,
             chatcn_sources_variant: default_chatcn_sources_variant(),
+            composer_backdrop_style: default_composer_backdrop_style(),
+            composer_backdrop_blur_px: default_composer_backdrop_blur_px(),
+            composer_backdrop_shadow: true,
         }
     }
 }
@@ -1728,6 +1737,8 @@ fn default_composer_cursor_style() -> String { "skiper106_smooth".into() }
 fn default_composer_cursor_speed() -> String { "smooth".into() }
 fn default_composer_input_animation() -> String { "skiper106_focus".into() }
 fn default_chatcn_sources_variant() -> String { "chatcn_source_document".into() }
+fn default_composer_backdrop_style() -> String { "soft_blur_shadow".into() }
+fn default_composer_backdrop_blur_px() -> u8 { 12 }
 fn default_chatcn_message_layout() -> String { "auto".into() }
 fn default_chatcn_reasoning_variant() -> String { "minimal".into() }
 fn default_chatcn_tool_variant() -> String { "inline".into() }

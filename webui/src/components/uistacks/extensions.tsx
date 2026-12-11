@@ -379,17 +379,23 @@ export function UiStacksPromptAttachments({
   items,
   onRemove,
   onAdd,
+  styleVariant = 'strip',
   className,
 }: {
   items: readonly UiStacksAttachmentItem[]
   onRemove?: (id: string) => void
   onAdd?: () => void
+  styleVariant?: 'strip' | 'compact'
   className?: string
 }) {
   return (
     <div
       data-uistacks="prompt-attachments"
-      className="flex flex-wrap items-center gap-1.5"
+      data-attachments-style={styleVariant}
+      className={cn(
+        'flex flex-wrap items-center',
+        styleVariant === 'compact' ? 'gap-1' : 'gap-1.5',
+      )}
     >
       {items.map((item) => (
         <UiStacksAttachment
@@ -397,7 +403,10 @@ export function UiStacksPromptAttachments({
           item={item}
           compact
           onRemove={onRemove}
-          className={className}
+          className={cn(
+            styleVariant === 'compact' && 'rounded-full px-2 py-0.5 text-[10.5px]',
+            className,
+          )}
         />
       ))}
       {onAdd ? (
@@ -405,7 +414,10 @@ export function UiStacksPromptAttachments({
           type="button"
           onClick={onAdd}
           className={cn(
-            'inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] border border-dashed border-[var(--border-strong)] px-2 py-1 text-[11px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--fg)]',
+            'inline-flex cursor-pointer items-center gap-1 border border-dashed border-[var(--border-strong)] text-[11px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--fg)]',
+            styleVariant === 'compact'
+              ? 'rounded-full px-2 py-0.5 text-[10.5px]'
+              : 'rounded-[var(--radius-sm)] px-2 py-1',
             FOCUS_RING,
           )}
         >
@@ -640,10 +652,12 @@ const DEFAULT_MENTION_SCOPES = [
 export function UiStacksMentionPrompt({
   onInsertMention,
   activeMentions = ['@workspace'],
+  styleVariant = 'pills',
   className,
 }: {
   onInsertMention?: (token: string) => void
   activeMentions?: readonly string[]
+  styleVariant?: 'pills' | 'inline_menu'
   className?: string
 }) {
   const [selected, setSelected] = useState<string[]>([...activeMentions])
@@ -658,8 +672,11 @@ export function UiStacksMentionPrompt({
   return (
     <div
       data-uistacks="mention-prompt"
+      data-mention-style={styleVariant}
       className={cn(
-        'flex flex-col gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-2.5',
+        styleVariant === 'inline_menu'
+          ? 'flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--card)]/70 px-2.5 py-1.5'
+          : 'flex flex-col gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-2.5',
         className,
       )}
     >

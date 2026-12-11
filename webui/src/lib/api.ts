@@ -304,6 +304,9 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     composer_loader_gradient: true,
     composer_loader_glow: true,
     chatcn_sources_variant: 'chatcn_source_document',
+    composer_backdrop_style: 'soft_blur_shadow',
+    composer_backdrop_blur_px: 12,
+    composer_backdrop_shadow: true,
   },
   dashboard: {
     layout: 'bento_grid',

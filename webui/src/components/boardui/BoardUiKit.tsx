@@ -141,13 +141,25 @@ const DEFAULT_COLORS: [string, string, string, string] = [
   '#00faa7',
 ]
 
+function isHex6(v: string): boolean {
+  return v.startsWith('#') && v.length === 7 && /^#[0-9a-fA-F]{6}$/.test(v)
+}
+
 function hexTriplet(hex: string): [number, number, number] {
-  const clean = hex.startsWith('#') && hex.length === 7 ? hex : '#ea5829'
   return [
-    parseInt(clean.slice(1, 3), 16) || 0,
-    parseInt(clean.slice(3, 5), 16) || 0,
-    parseInt(clean.slice(5, 7), 16) || 0,
+    parseInt(hex.slice(1, 3), 16) || 0,
+    parseInt(hex.slice(3, 5), 16) || 0,
+    parseInt(hex.slice(5, 7), 16) || 0,
   ]
+}
+
+function blendMidStop(c1: string, c2: string): string {
+  if (isHex6(c1) && isHex6(c2)) {
+    const t1 = hexTriplet(c1)
+    const t2 = hexTriplet(c2)
+    return `rgb(${t1.map((v, i) => Math.round((v + t2[i]) / 2)).join(',')})`
+  }
+  return `color-mix(in srgb, ${c1} 50%, ${c2})`
 }
 
 export function BoardUiComposerLoader({
@@ -186,9 +198,7 @@ export function BoardUiComposerLoader({
   }, [])
 
   const [c0, c1, c2, c3] = colors
-  const mid = `rgb(${hexTriplet(c1)
-    .map((v, i) => Math.round((v + hexTriplet(c2)[i]) / 2))
-    .join(',')})`
+  const mid = blendMidStop(c1, c2)
 
   const band = (arc / 360) * 100
   const rx = radius ?? box.h / 2

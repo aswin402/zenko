@@ -113,6 +113,8 @@ export function GlobalQuickSearch({
   onToggleMode,
   onToggleStreaming,
   onToggleMonitor,
+  paletteStyle = 'default',
+  className,
 }: {
   open: boolean
   onClose: () => void
@@ -133,6 +135,8 @@ export function GlobalQuickSearch({
   onToggleMode: () => void
   onToggleStreaming: () => void
   onToggleMonitor: () => void
+  paletteStyle?: 'default' | 'easeui_palette'
+  className?: string
 }) {
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState<SearchScope>('all')
@@ -543,18 +547,33 @@ export function GlobalQuickSearch({
       {open && (
         <div
           data-global-quick-search=""
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/62 px-4 pt-[11vh] backdrop-blur-xs"
+          data-palette-style={paletteStyle}
+          className="fixed inset-0 z-50 flex items-start justify-center bg-[color-mix(in_srgb,var(--bg)_68%,transparent)] px-4 pt-[11vh] backdrop-blur-xs"
           onClick={(e) => e.target === e.currentTarget && onClose()}
         >
           <motion.div
             role="dialog"
             aria-modal="true"
             aria-label="Global Quick Search"
-            initial={{ opacity: 0, scale: 0.96, y: -10 }}
+            initial={
+              paletteStyle === 'easeui_palette'
+                ? { opacity: 0, y: -6 }
+                : { opacity: 0, scale: 0.96, y: -10 }
+            }
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: -8 }}
-            transition={SPRING_PANEL}
-            className="flex w-full max-w-[600px] flex-col overflow-hidden rounded-[18px] border border-[var(--border)] bg-[var(--surface)] shadow-[0_24px_64px_rgba(0,0,0,0.58)]"
+            exit={
+              paletteStyle === 'easeui_palette'
+                ? { opacity: 0, y: -4 }
+                : { opacity: 0, scale: 0.96, y: -8 }
+            }
+            transition={paletteStyle === 'easeui_palette' ? { duration: 0.14 } : SPRING_PANEL}
+            className={cn(
+              'flex w-full max-w-[600px] flex-col overflow-hidden border border-[var(--border)] bg-[var(--surface)] shadow-[0_24px_64px_rgba(0,0,0,0.58)]',
+              paletteStyle === 'easeui_palette'
+                ? 'rounded-[var(--radius)] border-[var(--border-strong)] bg-[var(--card)]'
+                : 'rounded-[18px]',
+              className,
+            )}
           >
             {/* Search Input Bar */}
             <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-4 py-3">

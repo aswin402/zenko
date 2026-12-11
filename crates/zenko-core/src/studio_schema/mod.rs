@@ -486,10 +486,18 @@ pub(crate) const OPT_COMPOSER_CURSOR_SPEED: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_COMPOSER_INPUT_ANIMATION: &[StudioOption] = &[
-    StudioOption { value: "skiper106_focus", label: "Skiper106 Focus Ring", hint: "Crisp theme-accent focus outline with gentle settle (Default)" },
+    StudioOption { value: "skiper106_focus", label: "Skiper106 Focus Ring", hint: "Crisp theme-accent focus outline wrapping the full composer shell (Default)" },
     StudioOption { value: "keystroke_bloom", label: "Keystroke Accent Bloom", hint: "Subtle bottom accent pulse sweeping on each keystroke" },
     StudioOption { value: "placeholder_slide", label: "Placeholder Glide", hint: "Placeholder copy gently glides forward on focus" },
     StudioOption { value: "none", label: "Clean Instant", hint: "No focus or keystroke motion animation" },
+];
+
+pub(crate) const OPT_COMPOSER_BACKDROP_STYLE: &[StudioOption] = &[
+    StudioOption { value: "soft_blur_shadow", label: "Soft Blur + Shadow", hint: "Feathered top & bottom backdrop blur with balanced floating elevation shadow (Default)" },
+    StudioOption { value: "deep_frosted_veil", label: "Deep Frosted Veil", hint: "Richer frosted glass blur above & below composer with deeper grounding shadow" },
+    StudioOption { value: "top_bottom_vignette", label: "Top & Bottom Vignette", hint: "Smooth feathered theme-canvas vignette fade above & below composer with gentle blur" },
+    StudioOption { value: "crisp_shadow", label: "Shadow Only", hint: "Crystal-clear transparent surroundings with soft top & bottom floating shadow only" },
+    StudioOption { value: "none", label: "None (Raw Float)", hint: "Zero top/bottom backdrop blur or shadow around the floating chat input" },
 ];
 
 pub(crate) const OPT_SOURCES_STYLE_CHATCN: &[StudioOption] = &[

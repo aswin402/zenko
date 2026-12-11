@@ -1934,18 +1934,30 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       codeBlockChrome,
     ],
   )
+  const mathChrome = resolveComponentChrome(chatSlot, 'chatcn_math')
+  const mermaidChrome = resolveComponentChrome(chatSlot, 'chatcn_mermaid')
+  const jsonChrome = resolveComponentChrome(chatSlot, 'chatcn_json_viewer')
+  const ansiChrome = resolveComponentChrome(chatSlot, 'chatcn_ansi_output')
   const richBlockOpts = useMemo(
     () => ({
       enableMath: chatSlot.chatcn_enable_math !== false,
       enableMermaid: chatSlot.chatcn_enable_mermaid !== false,
       enableJsonViewer: chatSlot.chatcn_enable_json_viewer !== false,
       enableAnsi: chatSlot.chatcn_enable_ansi !== false,
+      mathChrome,
+      mermaidChrome,
+      jsonChrome,
+      ansiChrome,
     }),
     [
       chatSlot.chatcn_enable_math,
       chatSlot.chatcn_enable_mermaid,
       chatSlot.chatcn_enable_json_viewer,
       chatSlot.chatcn_enable_ansi,
+      mathChrome,
+      mermaidChrome,
+      jsonChrome,
+      ansiChrome,
     ],
   )
 
@@ -2187,6 +2199,10 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
 
   const tableChrome = resolveComponentChrome(chatSlot, 'chatcn_table')
   const citationsChrome = resolveComponentChrome(chatSlot, 'citations')
+  const inlineCodeChrome = resolveComponentChrome(chatSlot, 'chatcn_inline_code')
+  const snippetChrome = resolveComponentChrome(chatSlot, 'chatcn_snippet')
+  const linkHoverChrome = resolveComponentChrome(chatSlot, 'chatcn_link_hover')
+  const checkboxChrome = resolveComponentChrome(chatSlot, 'chatcn_checkbox')
   const tableOpts = useMemo(
     () => ({
       variant: chatSlot.chatcn_table_variant || 'default',
@@ -2207,8 +2223,14 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         headingStyle={chatSlot.heading_style}
         emphasisStyle={chatSlot.emphasis_style}
         proseDensity={chatSlot.prose_density}
+        inlineCodeVariant={chatSlot.chatcn_inline_code_variant || 'pill'}
+        inlineCodeChrome={inlineCodeChrome}
+        snippetVariant={chatSlot.chatcn_snippet_variant || 'chatcn'}
+        snippetChrome={snippetChrome}
         linkHoverStyle={chatSlot.link_hover_style}
+        linkHoverChrome={linkHoverChrome}
         checkboxStyle={chatSlot.chat_checkbox_style}
+        checkboxChrome={checkboxChrome}
         citationsStyle={chatSlot.citations_style || 'aicss_inline_citations'}
         citationsChrome={citationsChrome}
         table={tableOpts}

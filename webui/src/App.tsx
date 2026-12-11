@@ -1728,6 +1728,22 @@ export default function App() {
           )
 
           return (
+          <ZenkoTooltipProvider
+            surface={ui.surface}
+            override={{
+              style: (ui.components.chat_page.chat_tooltip_style ||
+                ui.surface.tooltip_style ||
+                'accent_edge') as NonNullable<UiCustomization['surface']['tooltip_style']>,
+              shape: (ui.components.chat_page.chat_tooltip_shape ||
+                ui.surface.tooltip_shape ||
+                'pill') as NonNullable<UiCustomization['surface']['tooltip_shape']>,
+              motion: (ui.components.chat_page.chat_tooltip_motion ||
+                ui.surface.tooltip_motion ||
+                'spring') as NonNullable<UiCustomization['surface']['tooltip_motion']>,
+              enabled: ui.components.chat_page.chat_show_hover_hints !== false,
+              chromeClass: resolveComponentChrome(ui.components.chat_page, 'chatcn_tooltips'),
+            }}
+          >
           <div
             data-chat-bg={ui.components.chat_page.background}
             className="zenko-chat-bg relative flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -1923,6 +1939,7 @@ export default function App() {
               </div>
             ) : null}
           </div>
+          </ZenkoTooltipProvider>
           )
         })()}
 
@@ -2376,7 +2393,7 @@ export default function App() {
       <AnimatePresence>
         {quickCustomizerOpen && (
           <div
-            className="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-xs"
+            className="fixed inset-0 z-50 flex justify-end bg-[color-mix(in_srgb,var(--bg)_62%,transparent)] backdrop-blur-xs"
             onClick={(e) => e.target === e.currentTarget && setQuickCustomizerOpen(false)}
           >
             <motion.div
@@ -2616,11 +2633,17 @@ export default function App() {
         }
         onToggleStreaming={() => void handleToggleStreaming()}
         onToggleMonitor={() => setMonitorOpen((o) => !o)}
+        paletteStyle={ui.surface.command_palette_style || 'default'}
+        className={resolveComponentChrome(ui.components.chat_page, 'command_palette')}
       />
 
       {/* Clear Active Chat Confirmation Modal via BeUI CenterMorphModal */}
       <CenterMorphModal open={clearConfirmOpen} onOpenChange={setClearConfirmOpen}>
-        <CenterMorphModalContent ariaLabel="Clear Active Chat" className="max-w-[400px] p-6">
+        <CenterMorphModalContent
+          ariaLabel="Clear Active Chat"
+          modalStyle={ui.surface.modal_style || 'center_morph'}
+          className={cn('max-w-[400px] p-6', resolveComponentChrome(ui.components.chat_page, 'modal'))}
+        >
           <h3 className="text-[16px] font-semibold text-[var(--fg)]">Clear active chat?</h3>
           <p className="mt-2 text-[13px] leading-relaxed text-[var(--muted)]">
             This clears messages from the current conversation view while keeping your workspace files and saved memory intact.

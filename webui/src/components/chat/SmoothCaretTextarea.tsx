@@ -212,9 +212,6 @@ export const SmoothCaretTextarea = forwardRef<HTMLTextAreaElement, SmoothCaretTe
         data-focused={focused ? 'true' : undefined}
         className={cn(
           'relative w-full transition-[transform,box-shadow] duration-200',
-          inputAnimation === 'skiper106_focus' &&
-            focused &&
-            'rounded-[var(--radius-sm)] ring-1 ring-[var(--accent)]/40',
           wrapperClassName,
         )}
       >

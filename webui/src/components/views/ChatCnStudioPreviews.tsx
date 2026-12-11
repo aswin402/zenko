@@ -1128,9 +1128,22 @@ function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
 
   return (
     <ChatCnPreviewStage ui={ctx.ui} maxWidth="max-w-full">
-      <div className="w-full min-w-0 overflow-x-hidden">
+      <div className="relative w-full min-w-0 overflow-hidden rounded-[var(--radius)]">
+        {/* Sample background chat transcript lines so Top & Bottom Blur + Shadow is visible live */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 flex flex-col justify-between px-4 py-1.5 text-[12px] leading-relaxed text-[var(--muted)]/55 select-none"
+        >
+          <p className="truncate">
+            Verified workspace crates (`zenko-core`, `zenko-runtime`, `zenko-webui`) — zero regressions detected.
+          </p>
+          <p className="truncate">
+            Streaming memory consolidation & SQLite WAL checkpoints active in background worker pool.
+          </p>
+        </div>
         <PromptComposer
           compactWrapper
+          previewBackdrop
           value={draft}
           onChange={setDraft}
           onSend={() => setDraft('')}
@@ -1183,6 +1196,7 @@ function ChatCnComposerCursorPreview({ ui }: { ui: UiCustomization }) {
         <div
           className={cn(
             'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/85 transition-colors',
+            inputAnim === 'skiper106_focus' && 'zenko-composer-skiper-focus',
             cursorChrome,
           )}
         >
@@ -1957,7 +1971,7 @@ export function renderChatCnStudioPreview(
                 data-link-hover={linkStyle}
                 className={cn(
                   'underline decoration-1 underline-offset-[0.22em] transition-colors hover:text-[var(--accent)]',
-                  linkStyle !== 'plain' && `zenko-link-${linkStyle}`,
+                  `zenko-link-${linkStyle}`,
                 )}
               >
                 Zenko Architecture Guide
@@ -1969,7 +1983,7 @@ export function renderChatCnStudioPreview(
                 data-link-hover={linkStyle}
                 className={cn(
                   'underline decoration-1 underline-offset-[0.22em] transition-colors hover:text-[var(--accent)]',
-                  linkStyle !== 'plain' && `zenko-link-${linkStyle}`,
+                  `zenko-link-${linkStyle}`,
                 )}
               >
                 RFC 7519 JWT Spec
@@ -2286,6 +2300,9 @@ export function renderChatCnStudioPreview(
     uistacks_prompt_attachments: () => (
       <ChatCnPreviewStage ui={ui}>
         <UiStacksPromptAttachments
+          styleVariant={
+            (chatSlot.uistacks_prompt_attachments_style || 'strip') as 'strip' | 'compact'
+          }
           className={resolveComponentChrome(chatSlot, 'uistacks_prompt_attachments')}
           onAdd={() => {}}
           onRemove={() => {}}
@@ -2300,6 +2317,9 @@ export function renderChatCnStudioPreview(
     uistacks_mention_prompt: () => (
       <ChatCnPreviewStage ui={ui}>
         <UiStacksMentionPrompt
+          styleVariant={
+            (chatSlot.uistacks_mention_prompt_style || 'pills') as 'pills' | 'inline_menu'
+          }
           className={resolveComponentChrome(chatSlot, 'uistacks_mention_prompt')}
         />
       </ChatCnPreviewStage>

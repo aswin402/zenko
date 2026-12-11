@@ -567,8 +567,19 @@ export function KnowledgeGraphView({
     })
   }
 
+  const hudStyle = graphSlot?.hud_style || 'floating_cards'
+  const hudPillClass =
+    hudStyle === 'bordered_panel'
+      ? 'rounded-[var(--radius-sm)] border-[var(--border-strong)] bg-[var(--surface)] shadow-none'
+      : hudStyle === 'minimal_strip' || hudStyle === 'compact_strip'
+        ? 'rounded-full border-[var(--border)]/60 bg-[var(--bg)]/80 shadow-none backdrop-blur-sm'
+        : 'rounded-full border-[var(--border)]/80 bg-[var(--surface)]/82 shadow-sm backdrop-blur-md'
+
   return (
-    <div className="relative h-full min-h-0 flex-1 overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
+    <div
+      data-graph-hud={hudStyle}
+      className="relative h-full min-h-0 flex-1 overflow-hidden bg-[var(--bg)] text-[var(--fg)]"
+    >
       {/* Full-Bleed Cosmic 60 FPS Canvas Viewport */}
       <GraphCanvas
         ref={canvasRef}
@@ -593,7 +604,16 @@ export function KnowledgeGraphView({
       />
 
       {/* Top-Left Minimal Floating Glass Pill Cluster */}
-      <div className="pointer-events-none absolute left-3.5 top-3.5 z-20 flex max-w-[calc(100%-22rem)] flex-wrap items-center gap-2">
+      <div
+        className={cn(
+          'pointer-events-none absolute z-20 flex max-w-[calc(100%-22rem)] flex-wrap items-center gap-2',
+          hudStyle === 'bordered_panel'
+            ? 'left-0 top-0 max-w-full border-b border-[var(--border)] bg-[var(--surface)]/95 px-3 py-2'
+            : hudStyle === 'minimal_strip' || hudStyle === 'compact_strip'
+              ? 'left-2.5 top-2.5 gap-1.5'
+              : 'left-3.5 top-3.5',
+        )}
+      >
         {/* Search Pill */}
         <div className="pointer-events-auto relative">
           <Search
@@ -610,7 +630,10 @@ export function KnowledgeGraphView({
               setSearchOpen(true)
             }}
             placeholder="Search knowledge graph..."
-            className="h-8.5 w-48 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/82 pl-8 pr-7 text-[12px] text-[var(--fg)] shadow-sm backdrop-blur-md placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none sm:w-56"
+            className={cn(
+              'h-8.5 w-48 border pl-8 pr-7 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none sm:w-56',
+              hudPillClass,
+            )}
           />
           {searchQuery && (
             <button

@@ -174,6 +174,7 @@ export interface CenterMorphModalContentProps {
   closeButtonLabel?: string;
   className?: string;
   backdropClassName?: string;
+  modalStyle?: 'center_morph' | 'scale';
 }
 
 const FOCUSABLE_SELECTOR = [
@@ -214,6 +215,7 @@ export function CenterMorphModalContent({
   closeButtonLabel,
   className,
   backdropClassName,
+  modalStyle = 'center_morph',
 }: CenterMorphModalContentProps) {
   const context = useCenterMorphModalContext("CenterMorphModalContent");
   const t = useMessages(
@@ -318,35 +320,44 @@ export function CenterMorphModalContent({
                     aria-modal="true"
                     aria-label={ariaLabel}
                     aria-describedby={ariaDescribedBy}
+                    data-modal-style={modalStyle}
                     tabIndex={-1}
                     initial={
                       reduce
                         ? { opacity: 0, clipPath: CENTER_OPEN_CLIP }
-                        : { opacity: 1, clipPath: CENTER_FOLDED_CLIP }
+                        : modalStyle === 'scale'
+                          ? { opacity: 0, scale: 0.94, y: 8 }
+                          : { opacity: 1, clipPath: CENTER_FOLDED_CLIP }
                     }
-                    animate={{
-                      opacity: 1,
-                      clipPath: CENTER_OPEN_CLIP,
-                    }}
+                    animate={
+                      modalStyle === 'scale'
+                        ? { opacity: 1, scale: 1, y: 0 }
+                        : { opacity: 1, clipPath: CENTER_OPEN_CLIP }
+                    }
                     exit={
                       reduce
                         ? {
                             opacity: 0,
                             clipPath: CENTER_OPEN_CLIP,
                           }
-                        : {
-                            opacity: 1,
-                            clipPath: CENTER_FOLDED_CLIP,
-                          }
+                        : modalStyle === 'scale'
+                          ? { opacity: 0, scale: 0.96, y: 6 }
+                          : {
+                              opacity: 1,
+                              clipPath: CENTER_FOLDED_CLIP,
+                            }
                     }
                     {...gate}
                     transition={
                       reduce
                         ? { duration: 0.14, ease: EASE_OUT }
-                        : CENTER_UNFOLD_TRANSITION
+                        : modalStyle === 'scale'
+                          ? { duration: 0.2, ease: EASE_OUT }
+                          : CENTER_UNFOLD_TRANSITION
                     }
                     className={cn(
-                      "pointer-events-auto relative w-full max-w-[26rem] origin-center overflow-hidden rounded-[30px] border border-border bg-background will-change-[clip-path]",
+                      "pointer-events-auto relative w-full max-w-[26rem] origin-center overflow-hidden border border-border bg-background",
+                      modalStyle === 'scale' ? "rounded-[var(--radius-lg)]" : "rounded-[30px] will-change-[clip-path]",
                       className,
                     )}
                   >

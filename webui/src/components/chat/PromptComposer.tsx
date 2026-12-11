@@ -72,6 +72,65 @@ const COMPOSER_WIDTH_CLASS: Record<string, string> = {
   wide: 'max-w-[920px]',
 }
 
+type ComposerBackdropStyle =
+  | 'soft_blur_shadow'
+  | 'deep_frosted_veil'
+  | 'top_bottom_vignette'
+  | 'crisp_shadow'
+  | 'none'
+
+interface ComposerBackdropSpec {
+  hasVeil: boolean
+  blurScale: number
+  topFadePct: number
+  midFadePct: number
+  botFadePct: number
+  shadowVariant: 'soft' | 'deep' | 'subtle' | 'crisp' | 'none'
+}
+
+const COMPOSER_BACKDROP_PRESETS: Readonly<Record<ComposerBackdropStyle, ComposerBackdropSpec>> = {
+  soft_blur_shadow: {
+    hasVeil: true,
+    blurScale: 1,
+    topFadePct: 46,
+    midFadePct: 78,
+    botFadePct: 92,
+    shadowVariant: 'soft',
+  },
+  deep_frosted_veil: {
+    hasVeil: true,
+    blurScale: 1.35,
+    topFadePct: 68,
+    midFadePct: 88,
+    botFadePct: 97,
+    shadowVariant: 'deep',
+  },
+  top_bottom_vignette: {
+    hasVeil: true,
+    blurScale: 0.65,
+    topFadePct: 62,
+    midFadePct: 84,
+    botFadePct: 96,
+    shadowVariant: 'subtle',
+  },
+  crisp_shadow: {
+    hasVeil: false,
+    blurScale: 0,
+    topFadePct: 0,
+    midFadePct: 0,
+    botFadePct: 0,
+    shadowVariant: 'crisp',
+  },
+  none: {
+    hasVeil: false,
+    blurScale: 0,
+    topFadePct: 0,
+    midFadePct: 0,
+    botFadePct: 0,
+    shadowVariant: 'none',
+  },
+}
+
 const CONTEXT_MENTION_ITEMS: ReadonlyArray<{
   id: string
   label: string
@@ -191,6 +250,7 @@ export const PromptComposer = memo(function PromptComposer({
   extraTools,
   compactWrapper = false,
   previewActiveLoader = false,
+  previewBackdrop = false,
 }: {
   value: string
   onChange: (v: string) => void
@@ -233,6 +293,7 @@ export const PromptComposer = memo(function PromptComposer({
   extraTools?: ReactNode
   compactWrapper?: boolean
   previewActiveLoader?: boolean
+  previewBackdrop?: boolean
 }) {
   const [attachOpen, setAttachOpen] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
@@ -326,6 +387,23 @@ export const PromptComposer = memo(function PromptComposer({
   const composerCursorStyle = chatSlot?.composer_cursor_style || 'skiper106_smooth'
   const composerCursorSpeed = chatSlot?.composer_cursor_speed || 'smooth'
   const composerInputAnimation = chatSlot?.composer_input_animation || 'skiper106_focus'
+  const rawBackdropStyle = (chatSlot?.composer_backdrop_style ||
+    'soft_blur_shadow') as ComposerBackdropStyle
+  const backdropSpec =
+    COMPOSER_BACKDROP_PRESETS[rawBackdropStyle] || COMPOSER_BACKDROP_PRESETS.soft_blur_shadow
+  const backdropBlurPx = Math.max(
+    0,
+    Math.min(
+      36,
+      Math.round(Number(chatSlot?.composer_backdrop_blur_px ?? 12) * backdropSpec.blurScale),
+    ),
+  )
+  const showBackdropVeil =
+    (!compactWrapper || previewBackdrop) && backdropSpec.hasVeil
+  const showBackdropShadow =
+    (!compactWrapper || previewBackdrop) &&
+    chatSlot?.composer_backdrop_shadow !== false &&
+    backdropSpec.shadowVariant !== 'none'
   const menuAnim = chatSlot?.composer_menu_animation || 'transitions_dropdown'
   const menuDensity = (chatSlot?.composer_menu_density || 'compact') as 'compact' | 'comfortable'
   const showAttach = chatSlot?.chatcn_show_attach_button !== false
@@ -380,14 +458,64 @@ export const PromptComposer = memo(function PromptComposer({
 
   return (
     <div
+      data-slot="composer-dock-shell"
+      data-backdrop-style={rawBackdropStyle}
       className={cn(
-        'pointer-events-none w-full bg-transparent',
-        compactWrapper ? 'px-0 py-0' : 'px-5 pb-4 pt-1 sm:px-14 md:px-16',
+        'pointer-events-none w-full bg-transparent relative',
+        compactWrapper
+          ? previewBackdrop
+            ? 'px-2 pb-4 pt-5'
+            : 'px-0 py-0'
+          : 'px-5 pb-4 pt-2 sm:px-14 md:px-16',
       )}
     >
+      {showBackdropVeil ? (
+        <div
+          aria-hidden="true"
+          data-slot="composer-floating-backdrop"
+          data-backdrop-style={rawBackdropStyle}
+          data-blur-px={backdropBlurPx}
+          className="pointer-events-none absolute inset-x-0 -top-8 bottom-0 -z-10"
+        >
+          {/* Feathered top & bottom backdrop blur veil — zero harsh horizontal edge */}
+          {backdropBlurPx > 0 ? (
+            <div
+              className="absolute inset-0"
+              style={{
+                backdropFilter: `blur(${backdropBlurPx}px)`,
+                WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
+                maskImage:
+                  'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 20%, #000 44%, #000 100%)',
+                WebkitMaskImage:
+                  'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 20%, #000 44%, #000 100%)',
+              }}
+            />
+          ) : null}
+          {/* Soft top-to-bottom theme canvas vignette fading above & below the floating card */}
+          <div
+            className="absolute inset-0"
+            style={{
+              background: `linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--bg) ${backdropSpec.topFadePct}%, transparent) 30%, color-mix(in srgb, var(--bg) ${backdropSpec.midFadePct}%, transparent) 66%, color-mix(in srgb, var(--bg) ${backdropSpec.botFadePct}%, transparent) 100%)`,
+            }}
+          />
+          {/* Subtle top & bottom ambient edge shadow bands */}
+          {showBackdropShadow ? (
+            <>
+              <div
+                className="zenko-composer-edge-top pointer-events-none absolute inset-x-0 top-3 h-7"
+                data-shadow-variant={backdropSpec.shadowVariant}
+              />
+              <div
+                className="zenko-composer-edge-bottom pointer-events-none absolute inset-x-0 bottom-0 h-5"
+                data-shadow-variant={backdropSpec.shadowVariant}
+              />
+            </>
+          ) : null}
+        </div>
+      ) : null}
       <div
         className={cn(
-          'pointer-events-auto mx-auto flex w-full min-w-0 flex-col gap-2',
+          'pointer-events-auto relative z-10 mx-auto flex w-full min-w-0 flex-col gap-2',
           composerWidthClass,
         )}
       >
@@ -499,9 +627,14 @@ export const PromptComposer = memo(function PromptComposer({
               'rounded-[24px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_92%,var(--bg))] shadow-[0_12px_32px_-16px_rgba(0,0,0,0.5)] transition-all focus-within:border-[var(--accent)]/60 focus-within:shadow-[0_16px_38px_-16px_color-mix(in_srgb,var(--accent)_28%,transparent)]',
             isBeuiProInput &&
               'rounded-[16px] border border-[var(--border-strong)] bg-[var(--surface)] shadow-[0_4px_20px_-10px_rgba(0,0,0,0.45)] transition-all focus-within:border-[var(--accent)]/70',
+            composerInputAnimation === 'skiper106_focus' && 'zenko-composer-skiper-focus',
+            composerInputAnimation === 'none' && 'focus-within:shadow-none',
+            showBackdropShadow && 'zenko-composer-float-shadow',
             composerLoaderStyle === 'boardui_composer_loader' && 'bg-transparent shadow-none',
             promptInputChrome,
           )}
+          data-composer-shadow={showBackdropShadow ? backdropSpec.shadowVariant : undefined}
+          data-composer-focus={composerInputAnimation}
         >
           <PromptInputTextarea
             placeholder={placeholder}

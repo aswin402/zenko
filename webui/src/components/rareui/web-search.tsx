@@ -566,7 +566,7 @@ function Favicon({ source, size }: { source: WebSource; size: number }) {
   return (
     <span
       aria-hidden
-      className="flex shrink-0 items-center justify-center overflow-hidden rounded-full font-bold uppercase leading-none text-white"
+      className="flex shrink-0 items-center justify-center overflow-hidden rounded-full font-bold uppercase leading-none text-[var(--primary-fg)]"
       style={{
         width: size,
         height: size,

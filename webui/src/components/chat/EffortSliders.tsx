@@ -452,7 +452,7 @@ export const ThermalFlameEffortSlider = memo(function ThermalFlameEffortSlider({
   // Fill width spans from left edge across the active thumb center so gradient heats up smoothly
   const fillPct = Math.max(12, Math.min(100, 8 + ratio * 92))
   const thermalGradient =
-    'linear-gradient(90deg, #526074 0%, #eab338 36%, #f97316 68%, #ef4426 100%)'
+    'linear-gradient(90deg, color-mix(in srgb, var(--muted) 72%, var(--surface)) 0%, var(--warning) 36%, var(--accent) 68%, var(--destructive) 100%)'
 
   return (
     <div
@@ -482,7 +482,7 @@ export const ThermalFlameEffortSlider = memo(function ThermalFlameEffortSlider({
               className="pointer-events-none absolute -top-5 -right-1 h-14 w-16 rounded-full blur-md"
               style={{
                 background:
-                  'radial-gradient(ellipse at 55% 75%, rgba(255,196,70,0.85) 0%, rgba(249,115,22,0.58) 42%, rgba(239,68,38,0.18) 72%, transparent 100%)',
+                  'radial-gradient(ellipse at 55% 75%, color-mix(in srgb, var(--warning) 82%, transparent) 0%, color-mix(in srgb, var(--accent) 56%, transparent) 42%, color-mix(in srgb, var(--destructive) 18%, transparent) 72%, transparent 100%)',
               }}
               animate={
                 reduce
@@ -514,8 +514,8 @@ export const ThermalFlameEffortSlider = memo(function ThermalFlameEffortSlider({
             className="relative flex h-10 w-full cursor-pointer touch-none items-center overflow-hidden rounded-full border border-[var(--border)]/80 bg-[var(--card)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60"
             style={{
               boxShadow: isMax
-                ? '0 0 22px -2px rgba(249, 115, 22, 0.45), inset 0 1px 0 rgba(255,255,255,0.12)'
-                : 'inset 0 1px 0 rgba(255,255,255,0.06)',
+                ? '0 0 22px -2px color-mix(in srgb, var(--accent) 45%, transparent), inset 0 1px 0 color-mix(in srgb, var(--fg) 12%, transparent)'
+                : 'inset 0 1px 0 color-mix(in srgb, var(--fg) 6%, transparent)',
             }}
           >
             {/* Dynamic Thermal Fill */}
@@ -558,7 +558,7 @@ export const ThermalFlameEffortSlider = memo(function ThermalFlameEffortSlider({
                         className={cn(
                           'size-5 transition-all duration-200',
                           isMax
-                            ? 'fill-white text-white drop-shadow-[0_0_8px_rgba(255,255,255,0.85)]'
+                            ? 'fill-[var(--primary-fg)] text-[var(--primary-fg)] drop-shadow-[0_0_8px_color-mix(in_srgb,var(--primary-fg)_80%,transparent)]'
                             : 'text-[var(--muted)]/60',
                         )}
                       />
@@ -606,7 +606,7 @@ export const ThermalFlameEffortSlider = memo(function ThermalFlameEffortSlider({
                   <Flame
                     className={cn(
                       'size-3.5 transition-colors',
-                      isMax ? 'fill-[#f97316] text-[#fb923c]' : 'text-[var(--muted)]/75',
+                      isMax ? 'fill-[var(--accent)] text-[var(--accent)]' : 'text-[var(--muted)]/75',
                     )}
                   />
                 ) : null}

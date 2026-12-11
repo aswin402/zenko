@@ -29,6 +29,7 @@ import { Mermaid } from "@/components/ui/chatcn/mermaid"
 import { JsonViewer } from "@/components/ui/chatcn/json-viewer"
 import { AnsiOutput } from "@/components/ui/chatcn/ansi-output"
 import { Snippet } from "@/components/ui/chatcn/snippet"
+import { AiElementsSnippet } from "@/components/ai-elements"
 import { useChatcnAnnounce } from "@/hooks/use-chatcn-announce"
 import { useChatcnCadence } from "@/hooks/use-chatcn-cadence"
 import { CheckIcon } from "@/lib/chatcn-icons"
@@ -41,6 +42,10 @@ interface MarkdownRichOptions {
   enableMermaid?: boolean
   enableJsonViewer?: boolean
   enableAnsi?: boolean
+  mathChrome?: string
+  mermaidChrome?: string
+  jsonChrome?: string
+  ansiChrome?: string
 }
 
 interface MarkdownTableOptions {
@@ -55,8 +60,14 @@ interface MarkdownSettings {
   }
   table: MarkdownTableOptions
   richBlocks: MarkdownRichOptions
+  inlineCodeVariant?: string
+  inlineCodeChrome?: string
+  snippetVariant?: string
+  snippetChrome?: string
   linkHoverStyle?: string
+  linkHoverChrome?: string
   checkboxStyle?: string
+  checkboxChrome?: string
   citationsStyle?: string
   citationsChrome?: string
   streaming: boolean
@@ -81,41 +92,76 @@ function tryParseStructuredJson(code: string): unknown | undefined {
 
 type FenceRenderer = (code: string, settings: MarkdownSettings) => React.ReactNode | null
 
+function renderConfiguredSnippet(code: string, settings: MarkdownSettings, fallbackChrome?: string) {
+  const variant = settings.snippetVariant || "chatcn"
+  const chrome = cn(settings.snippetChrome || fallbackChrome)
+  if (variant === "aimran_copy_command") {
+    return (
+      <div className="my-4" data-chatcn-snippet-variant="aimran_copy_command">
+        <CopyCommand command={code} fullWidth className={chrome} />
+      </div>
+    )
+  }
+  if (variant === "halaska_copy_input") {
+    return (
+      <div className="my-4" data-chatcn-snippet-variant="halaska_copy_input">
+        <HalaskaCopyInput value={code} className={chrome} />
+      </div>
+    )
+  }
+  if (variant === "ai_elements_snippet") {
+    return (
+      <div className="my-4" data-chatcn-snippet-variant="ai_elements_snippet">
+        <AiElementsSnippet code={code} prefix="$" className={chrome} />
+      </div>
+    )
+  }
+  return (
+    <Snippet
+      code={code}
+      data-chatcn-snippet-variant="chatcn"
+      className={cn("my-4", chrome)}
+    />
+  )
+}
+
 const SPECIALIZED_FENCE_RENDERERS: Readonly<Record<string, FenceRenderer>> = {
   mermaid: (code, s) =>
     s.richBlocks.enableMermaid === false ? null : (
-      <Mermaid chart={code} streaming={s.streaming} className="my-5" />
+      <Mermaid chart={code} streaming={s.streaming} className={cn("my-5", s.richBlocks.mermaidChrome)} />
     ),
   math: (code, s) =>
     s.richBlocks.enableMath === false ? null : (
-      <MathFormula tex={code} display streaming={s.streaming} className="my-5" />
+      <MathFormula tex={code} display streaming={s.streaming} className={cn("my-5", s.richBlocks.mathChrome)} />
     ),
   latex: (code, s) =>
     s.richBlocks.enableMath === false ? null : (
-      <MathFormula tex={code} display streaming={s.streaming} className="my-5" />
+      <MathFormula tex={code} display streaming={s.streaming} className={cn("my-5", s.richBlocks.mathChrome)} />
     ),
   tex: (code, s) =>
     s.richBlocks.enableMath === false ? null : (
-      <MathFormula tex={code} display streaming={s.streaming} className="my-5" />
+      <MathFormula tex={code} display streaming={s.streaming} className={cn("my-5", s.richBlocks.mathChrome)} />
     ),
   ansi: (code, s) =>
     s.richBlocks.enableAnsi === false ? null : (
-      <AnsiOutput text={code} streaming={s.streaming} className="my-5" />
+      <AnsiOutput text={code} streaming={s.streaming} className={cn("my-5", s.richBlocks.ansiChrome)} />
     ),
   terminal: (code, s) =>
     s.richBlocks.enableAnsi === false ? null : (
-      <AnsiOutput text={code} streaming={s.streaming} className="my-5" />
+      <AnsiOutput text={code} streaming={s.streaming} className={cn("my-5", s.richBlocks.ansiChrome)} />
     ),
   console: (code, s) =>
     s.richBlocks.enableAnsi === false ? null : (
-      <AnsiOutput text={code} streaming={s.streaming} className="my-5" />
+      <AnsiOutput text={code} streaming={s.streaming} className={cn("my-5", s.richBlocks.ansiChrome)} />
     ),
   json: (code, s) => {
     if (s.richBlocks.enableJsonViewer === false || s.streaming) return null
     const parsed = tryParseStructuredJson(code)
-    return parsed !== undefined ? <JsonViewer data={parsed} className="my-5" /> : null
+    return parsed !== undefined ? (
+      <JsonViewer data={parsed} className={cn("my-5", s.richBlocks.jsonChrome)} />
+    ) : null
   },
-  snippet: (code) => <Snippet code={code.trim()} className="my-5" />,
+  snippet: (code, s) => renderConfiguredSnippet(code.trim(), s),
 }
 
 const heading = "font-semibold text-balance scroll-mt-20"
@@ -141,7 +187,21 @@ function MarkdownCode({
   const isBlock = Boolean(langMatch) || raw.includes("\n")
 
   if (!isBlock) {
-    return <InlineCode>{children}</InlineCode>
+    const icVar = settings.inlineCodeVariant || "pill"
+    const icClass =
+      icVar === "accent"
+        ? "bg-[color-mix(in_srgb,var(--accent)_13%,transparent)] text-[var(--accent)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent)_28%,transparent)]"
+        : icVar === "plain"
+          ? "bg-transparent shadow-none px-0.5 text-[var(--fg)]"
+          : undefined
+    return (
+      <InlineCode
+        data-inline-code-variant={icVar}
+        className={cn(icClass, settings.inlineCodeChrome)}
+      >
+        {children}
+      </InlineCode>
+    )
   }
 
   const language = langMatch?.[1] || undefined
@@ -229,12 +289,7 @@ function MarkdownCode({
   }
 
   if (settings.codeBlock.style === "chatcn_snippet" && !code.includes("\n")) {
-    return (
-      <Snippet
-        code={code}
-        className={cn("my-4", settings.codeBlock.chromeClass)}
-      />
-    )
+    return renderConfiguredSnippet(code, settings, settings.codeBlock.chromeClass)
   }
 
   return (
@@ -283,6 +338,7 @@ function MarkdownLink({
     "ease-chatcn-standard hover:decoration-chatcn-accent transition-[text-decoration-color] duration-150",
     "chatcn-focus rounded-[2px] [overflow-wrap:anywhere]",
     settings.linkHoverStyle && settings.linkHoverStyle !== "plain" && `zenko-link-${settings.linkHoverStyle}`,
+    settings.linkHoverChrome,
     className,
   )
   if (!cleanHref) {
@@ -345,16 +401,19 @@ function MarkdownInput({
   if (type !== "checkbox") return <input type={type} className={className} readOnly />
   const cbStyle = settings.checkboxStyle || "beui_checkbox"
   const shapeCls =
-    cbStyle === "soft_circle"
+    cbStyle === "rounded_pill" || cbStyle === "soft_circle"
       ? "rounded-full"
-      : cbStyle === "crisp_square"
+      : cbStyle === "native_crisp" || cbStyle === "crisp_square"
         ? "rounded-[2px]"
         : "rounded-[4px]"
   return (
     <span
       data-slot="markdown-task"
       data-checkbox-style={cbStyle}
-      className="relative me-2 inline-grid size-3.5 place-items-center align-[-0.125em]"
+      className={cn(
+        "relative me-2 inline-grid size-3.5 place-items-center align-[-0.125em]",
+        settings.checkboxChrome,
+      )}
     >
       <input
         type="checkbox"
@@ -552,8 +611,14 @@ interface MarkdownProps extends Omit<React.ComponentProps<"div">, "children"> {
   headingStyle?: string
   emphasisStyle?: string
   proseDensity?: string
+  inlineCodeVariant?: string
+  inlineCodeChrome?: string
+  snippetVariant?: string
+  snippetChrome?: string
   linkHoverStyle?: string
+  linkHoverChrome?: string
   checkboxStyle?: string
+  checkboxChrome?: string
   citationsStyle?: string
   citationsChrome?: string
   components?: Components
@@ -573,8 +638,14 @@ function Markdown({
   headingStyle,
   emphasisStyle,
   proseDensity,
+  inlineCodeVariant,
+  inlineCodeChrome,
+  snippetVariant,
+  snippetChrome,
   linkHoverStyle,
+  linkHoverChrome,
   checkboxStyle,
+  checkboxChrome,
   citationsStyle,
   citationsChrome,
   components: overrides,
@@ -604,13 +675,34 @@ function Markdown({
       codeBlock: codeBlock ?? {},
       table: table ?? {},
       richBlocks: richBlocks ?? {},
+      inlineCodeVariant,
+      inlineCodeChrome,
+      snippetVariant,
+      snippetChrome,
       linkHoverStyle,
+      linkHoverChrome,
       checkboxStyle,
+      checkboxChrome,
       citationsStyle,
       citationsChrome,
       streaming: live,
     }),
-    [codeBlock, table, richBlocks, linkHoverStyle, checkboxStyle, citationsStyle, citationsChrome, live],
+    [
+      codeBlock,
+      table,
+      richBlocks,
+      inlineCodeVariant,
+      inlineCodeChrome,
+      snippetVariant,
+      snippetChrome,
+      linkHoverStyle,
+      linkHoverChrome,
+      checkboxStyle,
+      checkboxChrome,
+      citationsStyle,
+      citationsChrome,
+      live,
+    ],
   )
   const merged = React.useMemo(
     () => (overrides ? { ...baseComponents, ...overrides } : baseComponents),

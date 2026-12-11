@@ -995,6 +995,13 @@ export function ChatStream({
   const sourcesChrome = resolveComponentChrome(chatSlot, 'sources')
   const todoChrome = resolveComponentChrome(chatSlot, 'todo_list')
   const scrollerChrome = resolveComponentChrome(chatSlot, 'scroller')
+  const scrollbarChrome = resolveComponentChrome(chatSlot, 'chatcn_scrollbar')
+  const emptyStateChrome = resolveComponentChrome(chatSlot, 'chatcn_empty_state')
+  const suggestionsChrome = resolveComponentChrome(chatSlot, 'chatcn_suggestions')
+  const feedbackChrome = resolveComponentChrome(chatSlot, 'chatcn_message_feedback')
+  const readAloudChrome = resolveComponentChrome(chatSlot, 'chatcn_read_aloud')
+  const agentNotifChrome = resolveComponentChrome(chatSlot, 'chatcn_agent_notification')
+  const agentNotifVariant = chatSlot.chatcn_agent_notification_variant || 'chatcn'
   const turnMetaChrome = resolveComponentChrome(chatSlot, 'turn_meta', { padIfStyled: 'px-2 py-0.5' })
   const actionsChrome = resolveComponentChrome(chatSlot, 'chatcn_message_actions', {
     padIfStyled: 'px-2 py-1',
@@ -1154,7 +1161,10 @@ export function ChatStream({
     return (
       <div
         data-chat-bg={chatBgKey}
-        className="zenko-chat-bg flex min-h-0 flex-1 flex-col overflow-y-auto chatcn-scroll"
+        className={cn(
+          'zenko-chat-bg zenko-chat-scroll flex min-h-0 flex-1 flex-col overflow-y-auto chatcn-scroll',
+          scrollbarChrome,
+        )}
       >
         <EmptyState
           title="What are we building?"
@@ -1165,6 +1175,7 @@ export function ChatStream({
           }
           align={emptyAlign}
           composer={centeredComposer}
+          className={emptyStateChrome}
         >
           {setupCompleted ? (
             rawSuggestionsVariant === 'ai_elements_suggestions' ? (
@@ -1177,6 +1188,7 @@ export function ChatStream({
                 className={cn(
                   centeredComposer ? 'mt-4' : 'mt-8',
                   emptyAlign === 'center' && 'justify-center',
+                  suggestionsChrome,
                 )}
               />
             ) : (
@@ -1187,6 +1199,7 @@ export function ChatStream({
                   emptyAlign === 'center' && suggestionsVariant === 'chips'
                     ? 'items-center [&>[role=group]]:justify-center'
                     : 'w-full',
+                  suggestionsChrome,
                 )}
               >
                 {DEFAULT_STARTERS.map((s) => (
@@ -1568,11 +1581,11 @@ export function ChatStream({
           const feedbackControlNode =
             showFeedback && answerText.trim() ? (
               rawFeedbackMode === 'uistacks_feedback' ? (
-                <UiStacksFeedback />
+                <UiStacksFeedback className={feedbackChrome} />
               ) : rawFeedbackMode === 'uistacks_feedback_form' ? (
-                <UiStacksChatFeedbackForm className="mt-2 w-full max-w-md" />
+                <UiStacksChatFeedbackForm className={cn('mt-2 w-full max-w-md', feedbackChrome)} />
               ) : (
-                <MessageFeedback reasonMode={feedbackMode} />
+                <MessageFeedback reasonMode={feedbackMode} className={feedbackChrome} />
               )
             ) : null
           const extraFooterActions =
@@ -1581,7 +1594,9 @@ export function ChatStream({
             classicCheckpointAction ||
             (feedbackControlNode && rawFeedbackMode !== 'uistacks_feedback_form') ? (
               <span className="inline-flex items-center gap-1">
-                {showReadAloud && answerText.trim() ? <ReadAloud text={answerText} /> : null}
+                {showReadAloud && answerText.trim() ? (
+                  <ReadAloud text={answerText} className={readAloudChrome} />
+                ) : null}
                 {classicSkillAction}
                 {classicCheckpointAction}
                 {rawFeedbackMode !== 'uistacks_feedback_form' ? feedbackControlNode : null}
@@ -2207,7 +2222,7 @@ export function ChatStream({
       {useBeuiScroller ? (
         <BeuiMessageScroller
           followOutput={true}
-          className={cn('min-h-0 flex-1', scrollerChrome)}
+          className={cn('zenko-chat-scroll min-h-0 flex-1', scrollerChrome, scrollbarChrome)}
         >
           <div
             className={cn(
@@ -2222,7 +2237,7 @@ export function ChatStream({
       ) : (
         <ConversationContent
           useHeroScrollShadow={useHeroScrollShadow}
-          viewportClassName="px-5 pb-44 pt-6 sm:px-14 md:px-16"
+          viewportClassName={cn('zenko-chat-scroll px-5 pb-44 pt-6 sm:px-14 md:px-16', scrollbarChrome)}
           className={cn(columnWidthClass, turnGapClass)}
         >
           {transcriptBody}
@@ -2254,7 +2269,16 @@ export function ChatStream({
           </div>
         )
       })() : null}
-      {showAgentNotifications ? <AgentNotifications position="bottom-right" /> : null}
+      {showAgentNotifications ? (
+        <AgentNotifications
+          position="bottom-right"
+          expand={agentNotifVariant === 'beui_animated_toast_stack'}
+          className={cn(
+            agentNotifVariant === 'beui_animated_toast_stack' && 'gap-2.5',
+            agentNotifChrome,
+          )}
+        />
+      ) : null}
     </Conversation>
   )
 }

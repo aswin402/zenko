@@ -36,7 +36,12 @@ export interface RimLoaderPalette {
 
 const RIM_PALETTE_TABLE: Readonly<Record<Exclude<ComposerRimColorTone, 'custom'>, RimLoaderPalette>> = {
   theme_accent: {
-    colors: ['#ea5829', '#fb923c', '#f97316', '#ea5829'],
+    colors: [
+      'var(--accent)',
+      'color-mix(in srgb, var(--accent) 72%, var(--fg))',
+      'color-mix(in srgb, var(--accent) 88%, var(--primary))',
+      'var(--accent)',
+    ],
     primary: 'var(--accent)',
     secondary: 'color-mix(in srgb, var(--accent) 55%, var(--fg))',
     beamVariant: 'theme_accent',
@@ -72,7 +77,12 @@ const RIM_PALETTE_TABLE: Readonly<Record<Exclude<ComposerRimColorTone, 'custom'>
     beamVariant: 'ocean',
   },
   mono: {
-    colors: ['#a1a1aa', '#f5f5f6', '#d4d4d8', '#71717a'],
+    colors: [
+      'var(--muted)',
+      'var(--fg)',
+      'color-mix(in srgb, var(--fg) 72%, var(--muted))',
+      'var(--muted)',
+    ],
     primary: 'var(--fg)',
     secondary: 'var(--muted)',
     beamVariant: 'mono',
@@ -96,10 +106,10 @@ export function resolveRimLoaderPalette(
   if (tone === 'custom') {
     const p = isHexColor(chatSlot?.composer_loader_color_primary)
       ? chatSlot!.composer_loader_color_primary!.trim()
-      : '#ea5829'
+      : 'var(--accent)'
     const s = isHexColor(chatSlot?.composer_loader_color_secondary)
       ? chatSlot!.composer_loader_color_secondary!.trim()
-      : '#38bdf8'
+      : 'color-mix(in srgb, var(--accent) 55%, var(--fg))'
     return {
       colors: [p, s, p, s],
       primary: p,

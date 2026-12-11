@@ -15,6 +15,7 @@ export interface ZenkoTooltipConfig {
   shape: TooltipShapeVariant
   motion: TooltipMotionVariant
   enabled: boolean
+  chromeClass?: string
 }
 
 const DEFAULT_TOOLTIP_CONFIG: ZenkoTooltipConfig = {
@@ -28,18 +29,21 @@ const ZenkoTooltipContext = createContext<ZenkoTooltipConfig>(DEFAULT_TOOLTIP_CO
 
 export function ZenkoTooltipProvider({
   surface,
+  override,
   children,
 }: {
   surface?: UiCustomization['surface']
+  override?: Partial<ZenkoTooltipConfig>
   children: React.ReactNode
 }) {
-  const style = surface?.tooltip_style || 'accent_edge'
-  const shape = surface?.tooltip_shape || 'pill'
-  const motion = surface?.tooltip_motion || 'spring'
-  const enabled = surface?.show_hover_hints !== false
+  const style = override?.style || surface?.tooltip_style || 'accent_edge'
+  const shape = override?.shape || surface?.tooltip_shape || 'pill'
+  const motion = override?.motion || surface?.tooltip_motion || 'spring'
+  const enabled = override?.enabled !== undefined ? override.enabled : surface?.show_hover_hints !== false
+  const chromeClass = override?.chromeClass
   const value = useMemo<ZenkoTooltipConfig>(
-    () => ({ style, shape, motion, enabled }),
-    [style, shape, motion, enabled],
+    () => ({ style, shape, motion, enabled, chromeClass }),
+    [style, shape, motion, enabled, chromeClass],
   )
   return <ZenkoTooltipContext.Provider value={value}>{children}</ZenkoTooltipContext.Provider>
 }
@@ -363,6 +367,7 @@ export function ZenkoTooltip({
                     'relative flex items-center gap-2 whitespace-nowrap text-[11.5px] font-medium tracking-[-0.01em]',
                     cfg.style === 'skiper43_vercel' ? 'rounded-[7px] px-2.5 py-1' : shapeClass,
                     styleSpec.className,
+                    cfg.chromeClass,
                   )}
                   style={styleSpec.inlineStyle}
                 >

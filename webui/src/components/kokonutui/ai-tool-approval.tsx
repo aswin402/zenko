@@ -131,7 +131,7 @@ function HoldToAllow({ onConfirm }: { onConfirm: () => void }) {
       Hold to allow
       <span
         aria-hidden="true"
-        className="absolute inset-0 flex items-center justify-center bg-[var(--destructive)] text-white"
+        className="absolute inset-0 flex items-center justify-center bg-[var(--destructive)] text-[var(--primary-fg)]"
         style={{
           clipPath: holding ? 'inset(0 0 0 0)' : 'inset(0 100% 0 0)',
           transition: holding

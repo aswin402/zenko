@@ -404,7 +404,7 @@ export function TerminalBlock({
                 className={cn(
                   "fade-in animate-in fill-mode-both break-words whitespace-pre-wrap duration-300 motion-reduce:animate-none",
                   isStderr
-                    ? "text-red-600 dark:text-red-400"
+                    ? "text-[var(--destructive)]"
                     : isLast &&
                         (ink
                           ? "text-background/90 dark:text-foreground/90"
