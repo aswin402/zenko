@@ -51,7 +51,11 @@ import {
 } from '@/components/chat/ChatCnToolRenderer'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import { ToolCall } from '@/components/ui/chatcn/tool-call'
+import { Trace, TraceStep } from '@/components/ui/chatcn/trace'
+import { TraceGroup } from '@/components/ui/chatcn/trace-group'
 import { ShimmerText } from '@/components/ui/chatcn/shimmer-text'
+import { ShadcnTrace } from '@/components/ui/shadcn-variants'
+import { RunActivity as AuiRunActivity } from '@/components/assistant-ui/elements/run-activity'
 import { useChatcnElapsed } from '@/hooks/use-chatcn-elapsed'
 import {
   LiveStateStatusRow,
@@ -1019,6 +1023,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
             variant="card"
             diffStyle={chatSlot.diff_style}
             bashVariant={chatSlot.chatcn_tool_bash_variant}
+            codeExecVariant={chatSlot.chatcn_tool_code_exec_variant}
             webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
             chromeClass={toolChrome}
             fileDiffChromeClass={fileDiffChrome}
@@ -1119,6 +1124,12 @@ function buildFlatRailItems({
   const useBeuiActivity = chatSlot.chatcn_tool_variant === 'beui_activity'
   const useKokonutToolCalls = chatSlot.chatcn_tool_variant === 'kokonut_tool_calls'
   const useBeautifulUiToolChips = chatSlot.chatcn_tool_variant === 'beautifului_tool_chips'
+  const useChatcnTrace = chatSlot.chatcn_tool_variant === 'chatcn_trace'
+  const useChatcnTraceGroup = chatSlot.chatcn_tool_variant === 'chatcn_trace_group'
+  const useShadcnTrace = chatSlot.chatcn_tool_variant === 'shadcn_trace'
+  const useAuiRunActivity = chatSlot.chatcn_tool_variant === 'aui_run_activity'
+  const traceDensity: 'default' | 'compact' =
+    chatSlot.chatcn_trace_density === 'compact' ? 'compact' : 'default'
   const items: FlatRailItem[] = []
 
   for (const entry of entries) {
@@ -1142,7 +1153,113 @@ function buildFlatRailItems({
         node: <CompactionTreeRow entry={entry} />,
       })
     } else if (entry.kind === 'tools') {
-      if (useKokonutToolCalls && entry.tools.length > 0 && !entry.tools.some((t) => findApprovalForTool(t))) {
+      const noPendingApproval = !entry.tools.some((t) => findApprovalForTool(t))
+      if (useChatcnTrace && entry.tools.length > 0 && noPendingApproval) {
+        items.push({
+          key: `${entry.id}-trace`,
+          node: (
+            <Trace density={traceDensity} className={toolChrome}>
+              {entry.tools.map((rawT) => {
+                const t = unwrapNormalizedTool(rawT)
+                const desc = getToolDescriptor(t.name)
+                const target = extractTargetLabel(t)
+                return (
+                  <TraceStep
+                    key={t.id}
+                    status={t.status === 'running' ? 'running' : t.status === 'error' ? 'error' : 'done'}
+                    label={desc.verb}
+                    detail={target.text || undefined}
+                    durationMs={showDurations ? t.duration_ms : undefined}
+                  />
+                )
+              })}
+            </Trace>
+          ),
+        })
+      } else if (useChatcnTraceGroup && entry.tools.length > 0 && noPendingApproval) {
+        const anyRunning = entry.tools.some((t) => t.status === 'running')
+        const totalMs = entry.tools.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0)
+        items.push({
+          key: `${entry.id}-trace-group`,
+          node: (
+            <TraceGroup
+              status={anyRunning ? 'running' : 'done'}
+              title={`${entry.tools.length} tool ${entry.tools.length === 1 ? 'call' : 'calls'}`}
+              durationMs={showDurations && totalMs > 0 ? totalMs : undefined}
+              defaultOpen={anyRunning}
+              className={toolChrome}
+            >
+              <Trace density={traceDensity}>
+                {entry.tools.map((rawT) => {
+                  const t = unwrapNormalizedTool(rawT)
+                  const desc = getToolDescriptor(t.name)
+                  const target = extractTargetLabel(t)
+                  return (
+                    <TraceStep
+                      key={t.id}
+                      status={t.status === 'running' ? 'running' : t.status === 'error' ? 'error' : 'done'}
+                      label={desc.verb}
+                      detail={target.text || undefined}
+                      durationMs={showDurations ? t.duration_ms : undefined}
+                    />
+                  )
+                })}
+              </Trace>
+            </TraceGroup>
+          ),
+        })
+      } else if (useShadcnTrace && entry.tools.length > 0 && noPendingApproval) {
+        items.push({
+          key: `${entry.id}-shadcn-trace`,
+          node: (
+            <ShadcnTrace
+              title="Execution Trace"
+              compact={traceDensity === 'compact'}
+              className={toolChrome}
+              spans={entry.tools.map((rawT) => {
+                const t = unwrapNormalizedTool(rawT)
+                const desc = getToolDescriptor(t.name)
+                const target = extractTargetLabel(t)
+                return {
+                  id: t.id,
+                  label: desc.verb,
+                  detail: target.text || t.name,
+                  status: t.status === 'running' ? 'running' : t.status === 'error' ? 'error' : 'done',
+                  durationMs: showDurations ? t.duration_ms : undefined,
+                  output: t.diff || t.content || undefined,
+                }
+              })}
+            />
+          ),
+        })
+      } else if (useAuiRunActivity && entry.tools.length > 0 && noPendingApproval) {
+        const anyRunning = entry.tools.some((t) => t.status === 'running')
+        const totalMs = entry.tools.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0)
+        items.push({
+          key: `${entry.id}-aui-run`,
+          node: (
+            <AuiRunActivity
+              status={anyRunning ? 'running' : 'complete'}
+              statusLabel={`${entry.tools.length} tool ${entry.tools.length === 1 ? 'step' : 'steps'}`}
+              durationLabel={showDurations && totalMs > 0 ? formatCompactDuration(totalMs) : undefined}
+              open={anyRunning}
+              onOpenChange={() => {}}
+              className={toolChrome}
+              entries={entry.tools.map((rawT) => {
+                const t = unwrapNormalizedTool(rawT)
+                const desc = getToolDescriptor(t.name)
+                const target = extractTargetLabel(t)
+                return {
+                  id: t.id,
+                  kind: 'tool' as const,
+                  label: target.text ? `${desc.verb} · ${target.text}` : desc.verb,
+                  content: t.diff || t.content || t.args_preview || 'Completed.',
+                }
+              })}
+            />
+          ),
+        })
+      } else if (useKokonutToolCalls && entry.tools.length > 0 && noPendingApproval) {
         items.push({
           key: `${entry.id}-kokonut`,
           node: (
@@ -1360,12 +1477,15 @@ const FRAMED_REASONING_VARIANTS = new Set([
 ])
 
 /**
- * Scrollable auto-scrolling thinking stream for Vertical Streaming mode.
- * Honors the user's selected Thinking Animation (`chatcn_thinking_variant`),
- * Thinking Loader & Progress Bar (`chatcn_thinking_loader_style` + custom dot colors),
- * Reasoning style (`chatcn_reasoning_variant`), and per-component Border/Radius/Background
- * chrome (`zchrome-reasoning`), while keeping the smooth auto-scrolling viewport & fade mask.
+ * Scrollable auto-scrolling 5-line thinking stream for Vertical Streaming mode.
+ * Honors the separated Reasoning Stream style (`chatcn_reasoning_stream_style`, default
+ * `transitions_reasoning` — Transitions.dev Reasoning Stream), the user's Thinking Animation
+ * (`chatcn_thinking_variant`), Thinking Loader (`chatcn_thinking_loader_style` + dot colors),
+ * and per-component Border/Radius/Background chrome (`reasoning_stream` / `reasoning`).
  */
+const VERTICAL_THOUGHT_VIEWPORT_PX = 104
+const VERTICAL_TOOLS_VIEWPORT_PX = 146
+
 const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkingStream({
   content,
   thinkingActive,
@@ -1389,9 +1509,13 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
   const showIcons = chatSlot.agent_tree_show_icons !== false
   const showDurations = chatSlot.agent_tree_show_durations !== false
   const isFramed = FRAMED_REASONING_VARIANTS.has(reasoningVariant)
-  const reasoningChrome = resolveComponentChrome(chatSlot, 'reasoning', {
-    padIfStyled: isFramed ? undefined : 'px-3 py-2',
-  })
+  const reasoningStreamChrome =
+    resolveComponentChrome(chatSlot, 'reasoning_stream', {
+      padIfStyled: isFramed ? undefined : 'px-3 py-2',
+    }) ||
+    resolveComponentChrome(chatSlot, 'reasoning', {
+      padIfStyled: isFramed ? undefined : 'px-3 py-2',
+    })
   const railColor = resolveTreeRailColor(chatSlot)
 
   useEffect(() => {
@@ -1408,8 +1532,8 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
   const headerLabel = thinkingActive
     ? 'Thinking'
     : activeToolLabel
-      ? `Thought · ${activeToolLabel}…`
-      : 'Thought process'
+      ? `Thoughts · ${activeToolLabel}…`
+      : 'Thoughts'
 
   const renderThinkingHeader = () => {
     if (thinkingActive) {
@@ -1436,13 +1560,42 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
     )
   }
 
-  const verticalStreamStyle = chatSlot.vertical_stream_style || 'beui_agent_activity'
-  const useBeuiActivityStream =
-    reasoningVariant === 'beui_agent_activity' ||
-    (verticalStreamStyle === 'beui_agent_activity' &&
-      reasoningVariant !== 'aicss_thinking_reasoning')
+  const configuredStream = chatSlot.chatcn_reasoning_stream_style || 'transitions_reasoning'
+  const verticalStyle = chatSlot.vertical_stream_style
+  const resolvedStreamStyle =
+    verticalStyle === 'aicss_scroll'
+      ? 'aicss_scroll'
+      : verticalStyle === 'beui_agent_activity' && configuredStream === 'transitions_reasoning'
+        ? 'beui_agent_activity'
+        : configuredStream
 
-  if (useBeuiActivityStream) {
+  if (resolvedStreamStyle === 'transitions_reasoning') {
+    return (
+      <div
+        data-slot="vertical-thinking-stream"
+        data-stream-style="transitions_reasoning"
+        data-reasoning-variant={reasoningVariant}
+        data-thinking-variant={chatSlot.chatcn_thinking_variant || 'label'}
+        data-streaming={thinkingActive ? 'true' : undefined}
+        data-scrollable="true"
+        data-visible-lines="5"
+        className="min-w-0"
+      >
+        <TransitionsReasoningStream
+          text={content}
+          streaming={thinkingActive}
+          title={headerLabel}
+          durationLabel={showDurations ? durationLabel : undefined}
+          headerNode={renderThinkingHeader()}
+          height={VERTICAL_THOUGHT_VIEWPORT_PX}
+          defaultOpen={true}
+          className={reasoningStreamChrome}
+        />
+      </div>
+    )
+  }
+
+  if (resolvedStreamStyle === 'beui_agent_activity') {
     const beuiFrameCls =
       VERTICAL_THINKING_FRAME_CLASS[reasoningVariant] || VERTICAL_THINKING_FRAME_CLASS.minimal
     return (
@@ -1450,10 +1603,11 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
         data-slot="vertical-thinking-stream"
         data-stream-style="beui_agent_activity"
         data-reasoning-variant={reasoningVariant}
-        data-thinking-variant={chatSlot.chatcn_thinking_variant || 'shimmer'}
+        data-thinking-variant={chatSlot.chatcn_thinking_variant || 'label'}
         data-streaming={thinkingActive ? 'true' : undefined}
         data-scrollable="true"
-        className={cn('min-w-0', beuiFrameCls, isFramed && 'px-3 py-2', reasoningChrome)}
+        data-visible-lines="5"
+        className={cn('min-w-0', beuiFrameCls, isFramed && 'px-3 py-2', reasoningStreamChrome)}
       >
         <BeuiAgentActivity
           items={splitReasoningToActivityItems(content)}
@@ -1464,7 +1618,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
           }
           defaultOpen={true}
           collapseOnComplete={false}
-          maxHeight={168}
+          maxHeight={VERTICAL_THOUGHT_VIEWPORT_PX}
           renderWorkingStatus={() => renderThinkingHeader()}
           renderCompletedStatus={() => renderThinkingHeader()}
           contentClassName="text-[12px] leading-relaxed text-[var(--muted)]"
@@ -1473,32 +1627,51 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
     )
   }
 
-  if (reasoningVariant === 'aicss_thinking_reasoning') {
+  if (resolvedStreamStyle === 'aicss_thinking_reasoning') {
     return (
-      <AiCssThinkingReasoning
-        title={headerLabel}
-        content={content}
-        durationLabel={showDurations ? durationLabel : undefined}
-        streaming={thinkingActive}
-        scrollable={true}
-        maxHeightPx={168}
-        defaultOpen={true}
-        headerNode={renderThinkingHeader()}
-        className={reasoningChrome}
-      />
+      <div
+        data-slot="vertical-thinking-stream"
+        data-stream-style="aicss_thinking_reasoning"
+        data-reasoning-variant={reasoningVariant}
+        data-thinking-variant={chatSlot.chatcn_thinking_variant || 'label'}
+        data-streaming={thinkingActive ? 'true' : undefined}
+        data-scrollable="true"
+        data-visible-lines="5"
+        className="min-w-0"
+      >
+        <AiCssThinkingReasoning
+          title={headerLabel}
+          content={content}
+          durationLabel={showDurations ? durationLabel : undefined}
+          streaming={thinkingActive}
+          scrollable={true}
+          maxHeightPx={VERTICAL_THOUGHT_VIEWPORT_PX}
+          defaultOpen={true}
+          headerNode={renderThinkingHeader()}
+          className={reasoningStreamChrome}
+        />
+      </div>
     )
   }
 
-  const frameCls = VERTICAL_THINKING_FRAME_CLASS[reasoningVariant] || VERTICAL_THINKING_FRAME_CLASS.minimal
+  const isTerminalMonologue = resolvedStreamStyle === 'terminal_monologue'
+  const isAccentRail = resolvedStreamStyle === 'accent_rail_scroll'
+  const frameCls = isTerminalMonologue
+    ? 'w-full overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]/85'
+    : isAccentRail
+      ? 'w-full'
+      : VERTICAL_THINKING_FRAME_CLASS[reasoningVariant] || VERTICAL_THINKING_FRAME_CLASS.minimal
 
   return (
     <div
       data-slot="vertical-thinking-stream"
+      data-stream-style={resolvedStreamStyle}
       data-reasoning-variant={reasoningVariant}
-      data-thinking-variant={chatSlot.chatcn_thinking_variant || 'shimmer'}
+      data-thinking-variant={chatSlot.chatcn_thinking_variant || 'label'}
       data-streaming={thinkingActive ? 'true' : undefined}
       data-scrollable="true"
-      className={cn('min-w-0', frameCls, reasoningChrome)}
+      data-visible-lines="5"
+      className={cn('min-w-0', frameCls, reasoningStreamChrome)}
     >
       <button
         type="button"
@@ -1506,8 +1679,8 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
         aria-expanded={open}
         className={cn(
           'flex w-full cursor-pointer items-center justify-between gap-2 text-left transition-colors',
-          isFramed
-            ? 'px-3 py-2 hover:bg-[var(--card)]/70'
+          isFramed || isTerminalMonologue
+            ? 'px-3 py-1.5 hover:bg-[var(--card)]/70'
             : 'py-0.5 hover:text-[var(--fg)]',
         )}
       >
@@ -1522,7 +1695,13 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
       </button>
 
       {open ? (
-        <div className={cn(isFramed ? 'border-t border-[var(--border)]/65 px-3 py-2' : 'mt-1.5 ml-1')}>
+        <div
+          className={cn(
+            isFramed || isTerminalMonologue
+              ? 'border-t border-[var(--border)]/65 px-3 py-2'
+              : 'mt-1.5 ml-1',
+          )}
+        >
           <div
             ref={scrollRef}
             onScroll={() => {
@@ -1531,13 +1710,22 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
               pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
             }}
             data-slot="aicss-thinking-scroll"
-            className="zenko-chat-scroll max-h-[168px] overflow-y-auto border-l pl-3 pr-1.5 py-1.5 text-[12px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]"
+            data-visible-lines="5"
+            className={cn(
+              'zenko-chat-scroll overflow-y-auto pl-3 pr-1.5 py-1 whitespace-pre-wrap text-[var(--muted)]',
+              isTerminalMonologue
+                ? 'border-l border-[var(--accent)]/55 font-mono text-[11.5px] leading-[1.6]'
+                : isAccentRail
+                  ? 'border-l-2 border-[var(--accent)]/70 text-[12px] leading-[1.6]'
+                  : 'border-l text-[12px] leading-[1.6]',
+            )}
             style={{
-              borderColor: railColor,
+              maxHeight: VERTICAL_THOUGHT_VIEWPORT_PX,
+              borderColor: isAccentRail || isTerminalMonologue ? undefined : railColor,
               maskImage:
-                'linear-gradient(to bottom, transparent 0px, black 16px, black calc(100% - 12px), transparent 100%)',
+                'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
               WebkitMaskImage:
-                'linear-gradient(to bottom, transparent 0px, black 16px, black calc(100% - 12px), transparent 100%)',
+                'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
             }}
           >
             {content}
@@ -1552,8 +1740,8 @@ const FRAMED_TOOL_VARIANTS = new Set(['card', 'beui_tool_result'])
 
 /**
  * Bounded auto-scrolling tool calls stream for Vertical Streaming mode.
- * Keeps the latest tool calls smoothly pinned at the bottom with a soft top/bottom
- * vertical fade mask, pausing auto-scroll if the user scrolls up to inspect older calls.
+ * Keeps the latest 5 tool calls smoothly visible & pinned at the bottom with a soft top/bottom
+ * vertical fade mask, pausing auto-scroll if the user scrolls up or down to inspect calls.
  */
 const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
   items,
@@ -1578,7 +1766,8 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
   if (items.length === 0) return null
 
   const toolVariant = chatSlot.chatcn_tool_variant || 'inline'
-  const verticalStreamStyle = chatSlot.vertical_stream_style || 'beui_agent_activity'
+  const verticalStreamStyle = chatSlot.vertical_stream_style || 'transitions_reasoning'
+  const reasoningStreamStyle = chatSlot.chatcn_reasoning_stream_style || 'transitions_reasoning'
   const isFramed = FRAMED_TOOL_VARIANTS.has(toolVariant)
   const showIcons = chatSlot.agent_tree_show_icons !== false
   const railChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', {
@@ -1587,7 +1776,10 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
 
   if (
     tools.length > 0 &&
-    (verticalStreamStyle === 'beui_agent_activity' || toolVariant === 'beui_activity')
+    verticalStreamStyle !== 'aicss_scroll' &&
+    (verticalStreamStyle === 'beui_agent_activity' ||
+      reasoningStreamStyle === 'beui_agent_activity' ||
+      toolVariant === 'beui_activity')
   ) {
     const hasRunning = tools.some((t) => t.status === 'running')
     const totalSec = Math.max(
@@ -1600,6 +1792,8 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
         data-slot="vertical-tools-stream"
         data-stream-style="beui_agent_activity"
         data-tool-variant={toolVariant}
+        data-visible-tools="5"
+        data-scrollable="true"
         className={cn(
           'w-full min-w-0',
           isFramed &&
@@ -1614,7 +1808,7 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
           duration={totalSec}
           defaultOpen={true}
           collapseOnComplete={false}
-          maxHeight={188}
+          maxHeight={VERTICAL_TOOLS_VIEWPORT_PX}
           renderWorkingStatus={() => (
             <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--fg)]/88">
               {showIcons ? <Wrench className="size-3 shrink-0 text-[var(--accent)]" /> : null}
@@ -1629,7 +1823,7 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
           renderCompletedStatus={() => (
             <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--muted)]">
               {showIcons ? <Wrench className="size-3 shrink-0 text-[var(--accent)]" /> : null}
-              <span className="text-[var(--fg)]/85">Tool activity</span>
+              <span className="text-[var(--fg)]/85">Agent Activity</span>
               <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
                 · {tools.length} {tools.length === 1 ? 'step' : 'steps'}
               </span>
@@ -1644,27 +1838,22 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
     <div
       data-slot="vertical-tools-stream"
       data-tool-variant={toolVariant}
+      data-visible-tools="5"
+      data-scrollable="true"
       className={cn(
-        'w-full min-w-0',
-        isFramed &&
-          'overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/70',
+        'w-full min-w-0 overflow-hidden rounded-[var(--radius)] border border-[var(--border)]/70 bg-[var(--surface)]/55',
         railChrome,
       )}
     >
-      <div
-        className={cn(
-          'flex items-center justify-between gap-2',
-          isFramed ? 'border-b border-[var(--border)]/60 px-3 py-1.5' : 'py-0.5',
-        )}
-      >
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/55 px-3 py-1.5">
         <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--muted)]">
           {showIcons ? <Wrench className="size-3 shrink-0 text-[var(--accent)]" /> : null}
           <span className="truncate text-[var(--fg)]/85">
-            {activeToolLabel ? `${activeToolLabel}…` : 'Tool activity'}
+            {activeToolLabel ? `${activeToolLabel}…` : 'Agent Activity'}
           </span>
         </span>
         <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
-          {items.length} {items.length === 1 ? 'step' : 'steps'}
+          {items.length} {items.length === 1 ? 'call' : 'calls'}
         </span>
       </div>
       <div
@@ -1675,19 +1864,18 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
           pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
         }}
         data-slot="vertical-tools-scroll"
+        data-visible-tools="5"
         data-rail-style={(chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle}
-        className={cn(
-          'zenko-chat-scroll flex max-h-[188px] flex-col overflow-y-auto',
-          isFramed ? 'px-3 py-2' : 'mt-1 pr-1.5 py-1',
-        )}
+        className="zenko-chat-scroll flex flex-col overflow-y-auto px-3 py-1.5"
         style={{
+          maxHeight: VERTICAL_TOOLS_VIEWPORT_PX,
           maskImage:
-            items.length > 3
-              ? 'linear-gradient(to bottom, transparent 0px, black 16px, black calc(100% - 10px), transparent 100%)'
+            items.length > 5
+              ? 'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)'
               : undefined,
           WebkitMaskImage:
-            items.length > 3
-              ? 'linear-gradient(to bottom, transparent 0px, black 16px, black calc(100% - 10px), transparent 100%)'
+            items.length > 5
+              ? 'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)'
               : undefined,
         }}
       >
@@ -1724,7 +1912,58 @@ const WORKED_FOR_BUTTON_CLASSES: Readonly<Record<WorkedForStyle, string>> = {
     'flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] font-medium text-[var(--fg)]/85 transition-colors hover:text-[var(--fg)]',
 }
 
+function WorkedForSubgroup({
+  slot,
+  label,
+  meta,
+  icon: Icon,
+  defaultOpen = false,
+  children,
+}: {
+  slot: string
+  label: string
+  meta?: string
+  icon: typeof Brain
+  defaultOpen?: boolean
+  children: ReactNode
+}) {
+  const [open, setOpen] = useState(defaultOpen)
+  return (
+    <div
+      data-slot={slot}
+      data-open={open ? 'true' : 'false'}
+      className="min-w-0 rounded-[var(--radius-sm)] border border-[var(--border)]/65 bg-[var(--surface)]/45"
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
+      >
+        <span className="inline-flex min-w-0 items-center gap-2">
+          <Icon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]/85" />
+          <span className="truncate font-medium text-[var(--fg)]/88">{label}</span>
+          {meta ? (
+            <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+              {meta}
+            </span>
+          ) : null}
+        </span>
+        {open ? (
+          <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/75" />
+        ) : (
+          <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/75" />
+        )}
+      </button>
+      {open ? (
+        <div className="border-t border-[var(--border)]/55 px-2.5 py-2">{children}</div>
+      ) : null}
+    </div>
+  )
+}
+
 function CompletedWorkedForDrawer({
+  mode,
   phases,
   allEntries,
   totalDurationMs,
@@ -1734,6 +1973,7 @@ function CompletedWorkedForDrawer({
   onResolveApproval,
   onRetryTool,
 }: {
+  mode: AgentResponseFlowProps['mode']
   phases: readonly WorkPhase[]
   allEntries: readonly ExecutionTimelineEntry[]
   totalDurationMs?: number
@@ -1820,46 +2060,141 @@ function CompletedWorkedForDrawer({
       {open ? (
         <div
           className={cn(
-            'flex flex-col gap-3',
+            'flex flex-col gap-2.5',
             isCardShell ? 'border-t border-[var(--border)]/70 px-3 py-2.5' : 'mt-2',
           )}
         >
-          {phases.map((phase) => {
-            const items = buildFlatRailItems({
-              entries: phase.workEntries,
-              chatSlot,
-              findApprovalForTool,
-              onResolveApproval,
-              onRetryTool,
-            })
-            return (
-              <div key={phase.id} className="flex flex-col gap-2">
-                {items.length > 0 ? (
-                  <div
-                    data-slot="agent-tree-rail"
-                    className={cn('flex flex-col', treeRailChrome)}
-                  >
-                    {items.map((item, idx) => (
-                      <TreeRailRow
-                        key={item.key}
-                        isLast={idx === items.length - 1}
-                        railStyle={railStyle}
-                        density={railDensity}
-                        railColor={railColor}
+          {mode === 'vertical_stream' ? (
+            (() => {
+              const thoughtEntries = allEntries.filter(
+                (e): e is Extract<ExecutionTimelineEntry, { kind: 'thinking' }> => e.kind === 'thinking',
+              )
+              const activityEntries = allEntries.filter(
+                (e) => e.kind === 'tools' || e.kind === 'compaction',
+              )
+              const interimNoteEntries = allEntries.filter(
+                (e): e is Extract<ExecutionTimelineEntry, { kind: 'note' }> =>
+                  e.kind === 'note' && e.text.trim().length > 0,
+              )
+              const thoughtItems = buildFlatRailItems({
+                entries: thoughtEntries,
+                chatSlot,
+                findApprovalForTool,
+                onResolveApproval,
+                onRetryTool,
+              })
+              const activityItems = buildFlatRailItems({
+                entries: activityEntries,
+                chatSlot,
+                findApprovalForTool,
+                onResolveApproval,
+                onRetryTool,
+              })
+              const toolCount = activityEntries.reduce(
+                (acc, e) => acc + (e.kind === 'tools' ? e.tools.length : 1),
+                0,
+              )
+              const thoughtDur = thoughtEntries.reduce((acc, e) => acc + (e.durationMs ?? 0), 0)
+              return (
+                <>
+                  {thoughtItems.length > 0 ? (
+                    <WorkedForSubgroup
+                      slot="worked-for-thoughts"
+                      label="Thoughts"
+                      meta={
+                        thoughtDur > 0
+                          ? formatCompactDuration(thoughtDur)
+                          : `${thoughtItems.length} ${thoughtItems.length === 1 ? 'note' : 'notes'}`
+                      }
+                      icon={Brain}
+                      defaultOpen={false}
+                    >
+                      <div className="flex flex-col gap-1.5">
+                        {thoughtItems.map((item) => (
+                          <div key={item.key}>{item.node}</div>
+                        ))}
+                      </div>
+                    </WorkedForSubgroup>
+                  ) : null}
+
+                  {activityItems.length > 0 ? (
+                    <WorkedForSubgroup
+                      slot="worked-for-agent-activity"
+                      label="Agent Activity"
+                      meta={`${toolCount} ${toolCount === 1 ? 'step' : 'steps'}`}
+                      icon={Wrench}
+                      defaultOpen={false}
+                    >
+                      <div
+                        data-slot="agent-tree-rail"
+                        className={cn('flex flex-col', treeRailChrome)}
                       >
-                        {item.node}
-                      </TreeRailRow>
-                    ))}
-                  </div>
-                ) : null}
-                {phase.interimNote?.text.trim() ? (
-                  <div className="pl-6 text-[13.5px] text-[var(--fg)]/85">
-                    {renderMarkdown(phase.interimNote.text, false)}
-                  </div>
-                ) : null}
-              </div>
-            )
-          })}
+                        {activityItems.map((item, idx) => (
+                          <TreeRailRow
+                            key={item.key}
+                            isLast={idx === activityItems.length - 1}
+                            railStyle={railStyle}
+                            density={railDensity}
+                            railColor={railColor}
+                          >
+                            {item.node}
+                          </TreeRailRow>
+                        ))}
+                      </div>
+                    </WorkedForSubgroup>
+                  ) : null}
+
+                  {interimNoteEntries.length > 0 ? (
+                    <div
+                      data-slot="worked-for-interim-notes"
+                      className="flex flex-col gap-2 pl-2 text-[13.5px] text-[var(--fg)]/85"
+                    >
+                      {interimNoteEntries.map((note) => (
+                        <div key={note.id}>{renderMarkdown(note.text, false)}</div>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
+              )
+            })()
+          ) : (
+            phases.map((phase) => {
+              const items = buildFlatRailItems({
+                entries: phase.workEntries,
+                chatSlot,
+                findApprovalForTool,
+                onResolveApproval,
+                onRetryTool,
+              })
+              return (
+                <div key={phase.id} className="flex flex-col gap-2">
+                  {items.length > 0 ? (
+                    <div
+                      data-slot="agent-tree-rail"
+                      className={cn('flex flex-col', treeRailChrome)}
+                    >
+                      {items.map((item, idx) => (
+                        <TreeRailRow
+                          key={item.key}
+                          isLast={idx === items.length - 1}
+                          railStyle={railStyle}
+                          density={railDensity}
+                          railColor={railColor}
+                        >
+                          {item.node}
+                        </TreeRailRow>
+                      ))}
+                    </div>
+                  ) : null}
+                  {phase.interimNote?.text.trim() ? (
+                    <div className="pl-6 text-[13.5px] text-[var(--fg)]/85">
+                      {renderMarkdown(phase.interimNote.text, false)}
+                    </div>
+                  ) : null}
+                </div>
+              )
+            })
+          )}
         </div>
       ) : null}
     </div>
@@ -2350,6 +2685,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       >
         {hasWorkSteps ? (
           <CompletedWorkedForDrawer
+            mode={mode}
             phases={phases}
             allEntries={timeline}
             totalDurationMs={effectiveDurationMs}

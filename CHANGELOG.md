@@ -4,6 +4,35 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.160] - 2026-12-11
+
+Upgraded **Vertical Stream** mode into a bounded 5-line auto-scrolling **Thoughts** stream + 5-latest-calls auto-scrolling **Agent Activity** feed + interim agent words with completed work nested cleanly inside **Worked for** (`Thoughts` & `Agent Activity` disclosures), separated **Reasoning Stream** (defaulting to **Transitions.dev Reasoning Stream**) from **Thinking Style**, curated and deduplicated option lists across **User Message Bubble**, **Thinking Animation**, **Thinking Loader** (moving **BeUI Agent Progress** into Loader), **Live State Animation**, **Tool: Web Search**, **Subagent**, **Trace / Trace Group / Tool Call**, **Plan / Todo / Task / Checkboxes**, **Code Block / Command Block**, and **Tool: Code Exec**, and fixed **RareUI StreamingResponse** plus all specialized tool Studio previews.
+
+### Added
+- **Separated Reasoning Stream (`chatcn_reasoning_stream`) & Transitions.dev Default (`crates/zenko-core/src/{ui.rs,studio_schema/{mod,tree}.rs}`, `webui/src/components/transitions/TransitionsPack.tsx`, `webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Added independent `chatcn_reasoning_stream_style` (default `transitions_reasoning` — Transitions.dev Reasoning Stream) and per-component `component_chrome.reasoning_stream` alongside `Thinking Style` (`chatcn_reasoning` / `chatcn_reasoning_variant`) so live reasoning streams and collapsible thought disclosures customize independently.
+  - Enhanced `TransitionsReasoningStream` with `headerNode` integration and a crisp 5-line (`104px`) auto-scrolling viewport with soft vertical fade mask that pauses auto-scroll when the user scrolls up/down.
+- **Dedicated `Tool: Code Exec` Variant Selector (`chatcn_tool_code_exec_variant`):**
+  - Separated `Tool: Code Exec` (`chatcn`, `chatcn_card`, `aui_code_runner`) cleanly from generic tool-result cards and command snippets, wired in both live `ChatCnToolRenderer` and Appearance Studio.
+
+### Changed & Fixed
+- **Vertical Stream Mode & Nested `Worked for` (`webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Bounded `VerticalScrollableThinkingStream` to 5 visible lines (`104px`) and `VerticalScrollableToolsFeed` to 5 latest tool calls (`146px`), both auto-scrolling smoothly while letting the user scroll freely up/down, followed by interim agent words below tools.
+  - Updated `CompletedWorkedForDrawer` for `vertical_stream` so completed turns collapse all work inside **Worked for**, with thoughts tucked inside a collapsible **Thoughts** group and tool calls/compactions tucked inside a collapsible **Agent Activity** group, showing only clean final output markdown outside.
+- **Curated Option Lists & Component Deduplication (`crates/zenko-core/src/studio_schema/{mod,tree}.rs`, `webui/src/components/chat/ThinkingActivityKit.tsx`, `webui/src/components/beui-kit/components/agents/loading-states/agent-progress.tsx`):**
+  - **User Message Bubble:** Removed redundant border/fill duplicates (`chatcn_message`, `minimal_border`, `background_only`, `borderless_minimal`), keeping 6 distinct silhouettes.
+  - **Thinking Animation:** Removed `uistacks_thinking_state`, `beautifului_thinking_state`, `kokonut_loading`, `aui_thinking_indicator`, and `typewriter_reveal`.
+  - **Thinking Loader & Progress Bar:** Removed `aicss_orb`, `libraries_thinking_orb`, `halaska_orb`, `chatcn_motif`, `orbital_ring`, `beui_pro_thinking`, `kokonut_loading`, `bar_indeterminate`, `bar_pulse`, and `bar_segmented` (plus unused `thinking_orb_state`), and moved **BeUI Agent Progress** (`beui_progress`) here with compact 3×3 pulse matrix + tabular timer support.
+  - **Live State Animation:** Removed `phase_stepper`, `terminal_status`, `aui_run_activity`, `uistacks_thinking_state`, `uistacks_generation_progress`, `badge`, `live_bar`, and moved `beui_progress` to Thinking Loader.
+  - **Tool Call, Trace & Activity:** Merged standalone `Trace` and `Trace Group` into unified **Tool Call, Trace & Activity** (`chatcn_tool_call`) with live `chatcn_trace`, `chatcn_trace_group`, `shadcn_trace`, and `aui_run_activity` rendering.
+  - **Code Block vs Command Block / Snippet:** Separated single-line command snippets (`aimran_copy_command`, `halaska_copy_input`) out of **Code Block** and **Tool: Bash**, keeping them cleanly under **Command Block / Snippet** (`chatcn_snippet`), and removed hardcoded `#22c55e` in favor of `var(--accent)`.
+  - **Tool: Web Search:** Removed `uistacks_web_search`.
+  - **Plan & Todo List:** Removed duplicated standalone `Task` and `Task Checkboxes` entries, merging `chatcn_task`, `ai_elements_task`, and Markdown checklist checkbox styles cleanly into **Todo List** (`chatcn_todo_list`) beside **Plan** (`chatcn_plan`).
+  - **Subagent:** Kept strictly collapsible card presentation and removed extra variant options.
+- **Studio Preview Fixes (`webui/src/components/views/ChatCnRichPreviews.tsx`):**
+  - Fixed **RareUI StreamingResponse** preview mounting in `'done'` state instead of `'streaming'` so its word-by-word sharpen animation plays live on load and Replay.
+  - Added shared declarative `renderSpecializedToolPreview` so **Tool: Web Fetch**, **Tool: Web Search**, **Tool: Browser / Computer Use**, **Tool: Memory Update**, **Tool: File Read**, **Tool: File Write**, **Tool: Search Code**, **Tool: Bash**, **Tool: MCP**, and **Tool: Fallback** all visibly switch across every single `OPT_CHATCN_TOOL_VARIANT` option.
+
 ## [0.1.159] - 2026-12-11
 
 Fixed **Prompt Input Shell** Studio preview bugs for **Composer Variants** and **Top & Bottom Blur + Shadow**, cleanly reorganized **Thinking Animation**, **Thinking Loader & Progress Bar**, **Live State Animation**, and **Reasoning** so every animation and loader lives in its proper component (with new handcrafted text animations, loaders, live phase tracks, and reasoning containers), expanded **Chat Page Width** presets + added a **Custom Max Width (`640–1680px`)** slider, added **7 Streaming Caret** styles, and crafted custom style variants for **every remaining single-option Chat Page component** (0 zero-variant Chat Page components left).

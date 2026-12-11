@@ -23,6 +23,10 @@ const GRID_CELLS = [
 export interface AgentProgressProps {
   /** Verb describing the agent's current activity. */
   label?: string;
+  /** Render only the animated 3x3 matrix + optional elapsed counter without a text verb. */
+  hideLabel?: boolean;
+  /** Show or hide the elapsed seconds readout. */
+  showElapsed?: boolean;
   /** Controlled elapsed time in seconds. */
   elapsedSeconds?: number;
   /** Starting time for the internal timer, in seconds. */
@@ -64,6 +68,8 @@ function formatElapsed(totalSeconds: number, locale?: string) {
 
 export function AgentProgress({
   label: labelProp,
+  hideLabel = false,
+  showElapsed = true,
   elapsedSeconds,
   initialSeconds = 0,
   running = true,
@@ -123,13 +129,15 @@ export function AgentProgress({
           />
         ))}
       </span>
-      <span className="font-sans font-medium">{label}</span>
-      <span
-        aria-hidden="true"
-        className="tabular-nums text-muted-foreground/70"
-      >
-        {formatElapsed(elapsed, locale)}
-      </span>
+      {!hideLabel ? <span className="font-sans font-medium">{label}</span> : null}
+      {showElapsed ? (
+        <span
+          aria-hidden="true"
+          className="tabular-nums text-muted-foreground/70"
+        >
+          {formatElapsed(elapsed, locale)}
+        </span>
+      ) : null}
     </span>
   );
 }

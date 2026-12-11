@@ -151,6 +151,16 @@ export interface ChatCnPreviewCtx {
 const SAMPLE_THOUGHT =
   'Checking `src/middleware/auth.ts` first to verify JWT algorithm pinning and token revocation coverage before patching.'
 
+const SAMPLE_THOUGHT_VERTICAL = [
+  '1. Scanning `src/middleware/auth.ts` for raw `jwt.verify(token, SECRET)` calls without an algorithm allowlist.',
+  '2. Inspecting `src/middleware/auth.d.ts` to verify `JwtPayload` and signature claims.',
+  '3. Checking RFC 7519 Section 6 & OWASP JWT guidance on `alg: none` and RSA-to-HS256 key confusion.',
+  '4. Confirmed line 42 omits `{ algorithms: ["HS256"] }`, enabling forged unsigned or mismatched-key tokens.',
+  '5. Auditing `src/routes/session.ts` and `src/routes/api.ts` for any secondary token verification helpers.',
+  '6. Drafting a minimal HS256 pinning patch plus revocation lookup guard in `verifyToken`.',
+  '7. Preparing 28 regression unit tests covering forged `none`, RSA-keyed, expired, and corrupt-header tokens.',
+].join('\n')
+
 const SAMPLE_DIFF = `--- a/src/middleware/auth.ts
 +++ b/src/middleware/auth.ts
 @@ -40,7 +40,7 @@
@@ -183,6 +193,22 @@ const SAMPLE_TOOLS_1: NormalizedToolStep[] = [
     status: 'ok',
     duration_ms: 632,
     content: 'RFC 7519 Section 6: Always pin accepted verification algorithms explicitly.',
+  },
+  {
+    id: 't3b',
+    name: 'search_files',
+    args_preview: '{"query":"jwt.verify","path":"src/"}',
+    status: 'ok',
+    duration_ms: 145,
+    content: 'src/middleware/auth.ts:42: return jwt.verify(token, SECRET)',
+  },
+  {
+    id: 't3c',
+    name: 'read_file',
+    args_preview: '{"path":"src/routes/session.ts"}',
+    status: 'ok',
+    duration_ms: 210,
+    content: 'import { verifyToken } from "../middleware/auth"',
   },
 ]
 
@@ -310,10 +336,33 @@ function ChatCnModeOverviewPreview({ ui, replayTick = 0 }: { ui: UiCustomization
 
   const verticalThinking =
     effectiveStep === 0
-      ? SAMPLE_THOUGHT.slice(0, 56)
+      ? SAMPLE_THOUGHT_VERTICAL.split('\n').slice(0, 4).join('\n')
       : effectiveStep === 1
-        ? SAMPLE_THOUGHT.slice(0, 108)
-        : SAMPLE_THOUGHT
+        ? SAMPLE_THOUGHT_VERTICAL.split('\n').slice(0, 6).join('\n')
+        : SAMPLE_THOUGHT_VERTICAL
+
+  const verticalTimeline: ExecutionTimelineEntry[] =
+    effectiveStep === 0
+      ? [
+          { id: 'v-th-0', kind: 'thinking', text: verticalThinking, durationMs: 1400, active: true },
+          { id: 'v-tl-0', kind: 'tools', tools: SAMPLE_TOOLS_1.slice(0, 4) },
+        ]
+      : [
+          { id: 'v-th-1', kind: 'thinking', text: verticalThinking, durationMs: 2200, active: effectiveStep === 1 },
+          { id: 'v-tl-1', kind: 'tools', tools: activeTools },
+          {
+            id: 'v-note',
+            kind: 'note',
+            text: 'Audit complete — one high-severity finding: unpinned verify algorithms at `src/middleware/auth.ts:42`. Pinning HS256 and running regression tests next.',
+          },
+          {
+            id: 'v-compact',
+            kind: 'compaction',
+            compactedEventsCount: 14,
+            estimatedTokensBefore: 18200,
+            estimatedTokensAfter: 10000,
+          },
+        ]
 
   const calmText =
     effectiveStep === 0
@@ -371,7 +420,7 @@ function ChatCnModeOverviewPreview({ ui, replayTick = 0 }: { ui: UiCustomization
             <ZenkoAssistantHeader model="MiniMax-M3.1-Flash" chatSlot={chatSlot} />
             <ChatCnAgentFlow
               mode={mode}
-              timeline={activeTimeline}
+              timeline={isVertical ? verticalTimeline : activeTimeline}
               aggregatedThinking={isVertical ? verticalThinking : SAMPLE_THOUGHT}
               aggregatedTools={activeTools}
               finalText={finalOutput}
@@ -2486,6 +2535,103 @@ export function renderChatCnStudioPreview(
         </ChatCnPreviewStage>
       )
     },
+    chatcn_reasoning_stream: () => {
+      const streamStyle = chatSlot.chatcn_reasoning_stream_style || 'transitions_reasoning'
+      const streamChrome = resolveComponentChrome(chatSlot, 'reasoning_stream', {
+        padIfStyled: 'px-3 py-2',
+      })
+      return (
+        <ChatCnPreviewStage ui={ui} key={`rs-stream-${streamStyle}-${replayTick}`}>
+          <div
+            data-slot="reasoning-stream-preview"
+            data-reasoning-stream-style={streamStyle}
+            className="flex flex-col gap-2"
+          >
+            <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
+              <span>
+                stream: <strong style={{ color: 'var(--accent)' }}>{streamStyle}</strong>
+              </span>
+              <span>5-line auto-scroll · user scrollable</span>
+            </div>
+            {streamStyle === 'beui_agent_activity' ? (
+              <BeuiAgentActivity
+                items={SAMPLE_THOUGHT_VERTICAL.split('\n').map((line, i) => ({
+                  id: `rs-${i}`,
+                  type: 'text' as const,
+                  content: line,
+                }))}
+                contentType="text"
+                status="working"
+                duration={2}
+                defaultOpen={true}
+                collapseOnComplete={false}
+                maxHeight={104}
+                className={streamChrome}
+              />
+            ) : streamStyle === 'aicss_thinking_reasoning' ? (
+              <AiCssThinkingReasoning
+                title="Thinking"
+                content={SAMPLE_THOUGHT_VERTICAL}
+                durationLabel="2.2s"
+                streaming={true}
+                scrollable={true}
+                maxHeightPx={104}
+                defaultOpen={true}
+                className={streamChrome}
+              />
+            ) : streamStyle === 'accent_rail_scroll' ? (
+              <div className={cn('flex flex-col gap-1.5', streamChrome)}>
+                <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--fg)]">
+                  <span className="inline-block size-2 rounded-full bg-[var(--accent)] animate-pulse" />
+                  <span>Thinking</span>
+                  <span className="font-mono text-[11px] text-[var(--muted)]">2.2s</span>
+                </div>
+                <div
+                  data-visible-lines="5"
+                  className="zenko-chat-scroll max-h-[104px] overflow-y-auto border-l-2 border-[var(--accent)]/70 pl-3 text-[12px] leading-[1.6] whitespace-pre-wrap text-[var(--muted)]"
+                  style={{
+                    maskImage:
+                      'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
+                    WebkitMaskImage:
+                      'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
+                  }}
+                >
+                  {SAMPLE_THOUGHT_VERTICAL}
+                </div>
+              </div>
+            ) : streamStyle === 'terminal_monologue' ? (
+              <div
+                className={cn(
+                  'rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]/85 px-3 py-2 font-mono text-[11.5px] leading-[1.6] text-[var(--muted)]',
+                  streamChrome,
+                )}
+              >
+                <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wider">
+                  <span className="text-[var(--accent)]">$ thought stream</span>
+                  <span>2.2s</span>
+                </div>
+                <div
+                  data-visible-lines="5"
+                  className="zenko-chat-scroll max-h-[104px] overflow-y-auto whitespace-pre-wrap"
+                >
+                  {SAMPLE_THOUGHT_VERTICAL}
+                </div>
+              </div>
+            ) : (
+              <TransitionsReasoningStream
+                text={SAMPLE_THOUGHT_VERTICAL}
+                streaming={true}
+                title="Thinking"
+                durationLabel="2.2s"
+                height={104}
+                defaultOpen={true}
+                className={streamChrome}
+              />
+            )}
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_reasoning: () => {
       const rawVar = chatSlot.chatcn_reasoning_variant || 'minimal'
       const chrome = resolveComponentChrome(chatSlot, 'reasoning', { padIfStyled: 'px-3 py-2' })
@@ -2817,6 +2963,7 @@ export function renderChatCnStudioPreview(
     'chatcn_inline_chip',
     'chatcn_thinking_indicator',
     'chatcn_thinking_loader',
+    'chatcn_reasoning_stream',
     'chatcn_reasoning',
     'chatcn_run_status',
   ])

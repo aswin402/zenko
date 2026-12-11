@@ -167,14 +167,16 @@ export function TransitionsReasoningStream({
   streaming = false,
   title,
   durationLabel,
+  headerNode,
   defaultOpen,
-  height = 112,
+  height = 104,
   className,
 }: {
   text: string;
   streaming?: boolean;
   title?: string;
   durationLabel?: string;
+  headerNode?: React.ReactNode;
   defaultOpen?: boolean;
   height?: number;
   className?: string;
@@ -201,6 +203,7 @@ export function TransitionsReasoningStream({
     <div
       data-slot="transitions-reasoning-stream"
       data-streaming={streaming ? "true" : undefined}
+      data-scrollable="true"
       className={cn(
         "w-full min-w-0 overflow-hidden rounded-[var(--radius)] border border-[var(--border)]/75 bg-[var(--surface)]/65",
         className,
@@ -212,23 +215,27 @@ export function TransitionsReasoningStream({
         aria-expanded={open}
         className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]/65"
       >
-        <span className="inline-flex min-w-0 items-center gap-2">
-          <Brain
-            aria-hidden="true"
-            className={cn(
-              "size-3.5 shrink-0",
-              streaming ? "animate-pulse text-[var(--accent)]" : "text-[var(--muted)]",
-            )}
-          />
-          <span className={cn("truncate font-medium", streaming ? "text-[var(--fg)]" : "text-[var(--muted)]")}>
-            {heading}
-          </span>
-          {durationLabel ? (
-            <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
-              {durationLabel}
+        {headerNode ? (
+          <span className="min-w-0 flex-1">{headerNode}</span>
+        ) : (
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <Brain
+              aria-hidden="true"
+              className={cn(
+                "size-3.5 shrink-0",
+                streaming ? "animate-pulse text-[var(--accent)]" : "text-[var(--muted)]",
+              )}
+            />
+            <span className={cn("truncate font-medium", streaming ? "text-[var(--fg)]" : "text-[var(--muted)]")}>
+              {heading}
             </span>
-          ) : null}
-        </span>
+            {durationLabel ? (
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+                {durationLabel}
+              </span>
+            ) : null}
+          </span>
+        )}
         <ChevronDown
           aria-hidden="true"
           className={cn(
@@ -247,15 +254,15 @@ export function TransitionsReasoningStream({
               if (!el) return;
               pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
             }}
+            data-slot="transitions-reasoning-scroll"
+            data-visible-lines="5"
             className="zenko-chat-scroll overflow-y-auto border-l border-[var(--accent)]/45 pl-2.5 pr-1 font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap text-[var(--muted)]"
             style={{
-              maxHeight: streaming ? height : Math.max(height, 220),
-              maskImage: streaming
-                ? "linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)"
-                : undefined,
-              WebkitMaskImage: streaming
-                ? "linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)"
-                : undefined,
+              maxHeight: height,
+              maskImage:
+                "linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)",
+              WebkitMaskImage:
+                "linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)",
             }}
           >
             {text}

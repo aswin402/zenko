@@ -201,7 +201,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.vertical_stream_style",
                         "Vertical Stream Style",
-                        "Choose @beui/agent-activity spring-gliding scrollable text & tool stream or classic scrollable viewport for Vertical Stream mode.",
+                        "Choose Transitions.dev Reasoning Stream (default 5-line thoughts + 5-latest tools), BeUI Agent Activity, or classic Scrollable Viewport.",
                         OPT_VERTICAL_STREAM_STYLE,
                     ),
                     surface_chrome("components.chat_page.component_chrome.agent_work"),
@@ -320,7 +320,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.user_bubble",
                         "User Bubble Style",
-                        "Choose soft card, ChatCN message, EaseUI bubble, accent tint, solid accent, outline, pill, or borderless.",
+                        "Choose soft card, EaseUI bubble, Kryptonite bubble, accent tint, solid accent, or rounded pill (use Border/Radius/Background below for custom chrome).",
                         OPT_USER_BUBBLE,
                     ),
                     cards_ctrl(
@@ -1209,7 +1209,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_thinking_indicator",
                 group: "Live Activity & Reasoning",
                 label: "Thinking Animation",
-                description: "Pure Thinking text animation styles (Shimmer Sweep, Typewriter Reveal, Kinetic Letter Wave, Optical Blur Focus, Accent Liquid Flow, Transitions.dev Blur-Swap, KokonutUI Wave) — paired cleanly with your chosen Thinking Loader.",
+                description: "Pure Thinking text animation styles (Shimmer Sweep, BeUI Shimmer, AI Elements Shimmer, Transitions.dev Blur-Swap, Live Timer, Soft Pulse, Letter Wave, Optical Blur, Accent Liquid Flow) paired cleanly with your Thinking Loader.",
                 preview: "chatcn_thinking_indicator",
                 controls: &[
                     cards_ctrl(
@@ -1230,25 +1230,19 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_thinking_loader",
                 group: "Live Activity & Reasoning",
                 label: "Thinking Loader & Progress Bar",
-                description: "Dedicated loading animation paired with thinking and live status — Transitions.dev 4×4 Matrix Dot Loader (Scan, Twinkle, Orbit, Pulse), sliding/breathing/segmented progress bars, BeUI micro-loaders, or completely hidden.",
+                description: "Dedicated loading animation paired with thinking and live status — Transitions.dev 4×4 Matrix Dot Loader, BeUI Agent Progress, EaseUI Pixel Grid, Assistant-UI Dots/Squares, BeUI micro-loaders, or None.",
                 preview: "chatcn_thinking_loader",
                 controls: &[
                     toggle_ctrl(
                         "components.chat_page.chatcn_thinking_show_loader",
-                        "Enable Loader / Progress Bar",
-                        "Add or remove the animated loader glyph or loading bar alongside thinking rows.",
+                        "Enable Loader Animation",
+                        "Add or remove the animated loader glyph alongside thinking rows.",
                     ),
                     cards_ctrl(
                         "components.chat_page.chatcn_thinking_loader_style",
-                        "Loader & Bar Style",
-                        "Pick a Transitions.dev Matrix Dot pattern, Libraries.dev ThinkingOrb, Halaska Orb, horizontal progress bar, BeUI loader, or None.",
+                        "Loader Style",
+                        "Pick Transitions.dev Matrix Dot patterns, BeUI Agent Progress, EaseUI Pixel Grid, Assistant-UI loaders, BeUI micro-loaders, or None.",
                         OPT_CHATCN_THINKING_LOADER_STYLE,
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.thinking_orb_state",
-                        "Thinking Orb State",
-                        "Active Libraries.dev ThinkingOrb animation state (Working, Searching, Solving, Listening, Connecting, Weaving, Composing, Breathing, Shaping).",
-                        OPT_THINKING_ORB_STATE,
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_matrix_rounded",
@@ -1258,13 +1252,13 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.chatcn_thinking_loader_speed",
                         "Animation Cadence",
-                        "Control the cycle speed of the Matrix Dot Loader and horizontal progress bars.",
+                        "Control the cycle speed of the animated loader.",
                         OPT_LOADER_SPEED,
                     ),
                     cards_ctrl(
                         "components.chat_page.chatcn_thinking_loader_dot_tone",
-                        "Dot & Progress Bar Colors",
-                        "Choose a preset palette or pick custom active and resting hex colors for the animated dots & bars.",
+                        "Loader Dot & Active Colors",
+                        "Choose a preset palette or pick custom active and resting hex colors for the animated loader dots.",
                         OPT_THINKING_LOADER_DOT_TONE,
                     ),
                     surface_chrome("components.chat_page.component_chrome.thinking_loader"),
@@ -1274,7 +1268,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_run_status",
                 group: "Live Activity & Reasoning",
                 label: "Live State Animation",
-                description: "Customize live phase transitions (`Thinking` → `Searching` → `Working` → `Writing`) with Transitions.dev Thinking States cross-blur, Plain Shimmer, Status Badge, BeUI Agent Progress, or State + Progress Bar.",
+                description: "Customize live phase transitions (`Thinking` → `Searching` → `Working` → `Writing`) with Plain Shimmer, Transitions.dev Blur-Swap States, Glass Status Ribbon, or RareUI AI Status.",
                 preview: "chatcn_run_status",
                 controls: &[
                     cards_ctrl(
@@ -1286,7 +1280,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     toggle_ctrl(
                         "components.chat_page.chatcn_run_status_show_loader",
                         "Show Loader Alongside State",
-                        "Display your configured Matrix Dot Loader or progress bar next to live phase transitions.",
+                        "Display your configured Thinking Loader next to live phase transitions.",
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_run_status_show_icon",
@@ -1323,62 +1317,35 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
+                id: "chatcn_reasoning_stream",
+                group: "Live Activity & Reasoning",
+                label: "Reasoning Stream",
+                description: "Live 5-line auto-scrolling reasoning stream viewport (Transitions.dev Reasoning Stream default) — independently customizable from collapsible Thinking Style.",
+                preview: "chatcn_reasoning_stream",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_reasoning_stream_style",
+                        "Reasoning Stream Style",
+                        "Transitions.dev Reasoning Stream (Default), BeUI Agent Activity Stream, AICSS Scrollable Reasoning, Accent Rail Scroll, or Terminal Monologue Stream.",
+                        OPT_CHATCN_REASONING_STREAM_STYLE,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.reasoning_stream"),
+                ],
+            },
+            StudioSubComponent {
                 id: "chatcn_reasoning",
                 group: "Live Activity & Reasoning",
-                label: "Reasoning",
-                description: "Collapsible chain-of-thought disclosure or BeUI Reasoning Text with per-component border, radius & background.",
+                label: "Thinking Style",
+                description: "Collapsible thought disclosure style used inside Worked For, tree rails, and message parts — separated from live Reasoning Stream.",
                 preview: "chatcn_reasoning",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.chatcn_reasoning_variant",
-                        "Reasoning Variant",
-                        "Minimal chevron line, inline vertical guide, structured card, or BeUI Reasoning Text.",
+                        "Thinking Disclosure Style",
+                        "Minimal chevron line, inline vertical guide, structured card, AI Elements Chain of Thought, KokonutUI, BeUI, Kobra, AIMRAN Stretchtext, or Terminal Monologue.",
                         OPT_CHATCN_REASONING_VARIANT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.reasoning"),
-                ],
-            },
-            StudioSubComponent {
-                id: "chatcn_trace",
-                group: "Live Activity & Reasoning",
-                label: "Trace",
-                description: "Structured vertical execution trace timeline (ChatCN Trace, shadcn Trace, or AI Elements Chain of Thought).",
-                preview: "chatcn_trace",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.chatcn_trace_variant",
-                        "Trace Component",
-                        "ChatCN Trace timeline, shadcn collapsible span card, or AI Elements Chain of Thought.",
-                        OPT_CHATCN_TRACE_VARIANT,
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.chatcn_trace_density",
-                        "Trace Row Density",
-                        "Default comfortable spacing or compact high-density trace rows.",
-                        OPT_CHATCN_TRACE_DENSITY,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_trace"),
-                ],
-            },
-            StudioSubComponent {
-                id: "chatcn_trace_group",
-                group: "Live Activity & Reasoning",
-                label: "Trace Group",
-                description: "Collapsible summary container grouping consecutive tool steps into a single expandable run.",
-                preview: "chatcn_trace_group",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.chatcn_trace_group_variant",
-                        "Trace Group Style",
-                        "ChatCN TraceGroup, @beui/agent-activity gliding activity stream, or Assistant-UI Run Activity.",
-                        OPT_CHATCN_TRACE_GROUP_VARIANT,
-                    ),
-                    toggle_ctrl(
-                        "components.chat_page.chatcn_trace_grouping",
-                        "Group Multi-Step Traces",
-                        "Wrap runs of 3+ tool calls in a collapsible TraceGroup summary.",
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_trace_group"),
                 ],
             },
 
@@ -1464,13 +1431,13 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_code_block",
                 group: "Markdown & Rich Content",
                 label: "Code Block",
-                description: "ChatCN or BeUI syntax-highlighted code blocks inheriting your global theme with border, radius & background controls.",
+                description: "Multi-line syntax-highlighted code blocks (separated from single-line Command Blocks / Snippets) with per-component border, radius & background.",
                 preview: "chatcn_code_block",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.code_block_style",
                         "Code Block Component",
-                        "ChatCN Code Block or BeUI animated Code Block.",
+                        "ChatCN, RareUI, shadcn, BeUI, Kobra, or EaseUI multi-line code block renderers.",
                         OPT_CODE_BLOCK_STYLE_CHATCN,
                     ),
                     toggle_ctrl(
@@ -1620,14 +1587,14 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_snippet",
                 group: "Markdown & Rich Content",
-                label: "Snippet",
-                description: "Single-line copyable CLI command snippet box (ChatCN or shadcn/ui AI Elements Snippet).",
+                label: "Command Block / Snippet",
+                description: "Single-line copyable CLI command bar & endpoint snippet (separated from multi-line Code Blocks) — ChatCN Snippet, AIMRAN Copy Command, Halaska CopyInput, or AI Elements Snippet.",
                 preview: "chatcn_snippet",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.chatcn_snippet_variant",
-                        "Snippet Component",
-                        "ChatCN Snippet strip or shadcn/ui AI Elements input-group command bar.",
+                        "Command Block Component",
+                        "ChatCN Snippet, AIMRAN sweeping Copy Command, Halaska CopyInput, or AI Elements Snippet.",
                         OPT_CHATCN_SNIPPET_VARIANT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_snippet"),
@@ -1647,22 +1614,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_LINK_HOVER_STYLE,
                     ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_link_hover"),
-                ],
-            },
-            StudioSubComponent {
-                id: "chatcn_checkbox",
-                group: "Markdown & Rich Content",
-                label: "Task Checkboxes",
-                description: "Independent checkbox style for Markdown GFM checklists (`- [x]`) and interactive chat task lists.",
-                preview: "chatcn_checkbox",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.chat_checkbox_style",
-                        "Chat Checkbox Style",
-                        "BeUI spring stroke-draw checkbox, crisp square, or soft circle inside chat checklists.",
-                        OPT_CHECKBOX_STYLE,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_checkbox"),
                 ],
             },
             StudioSubComponent {
@@ -1707,15 +1658,26 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_tool_call",
                 group: "Specialized Tools",
-                label: "Tool Call & Activity",
-                description: "ChatCN ToolCall, BeUI Agent Activity, or BeUI Tool Result with per-component border, radius & background.",
+                label: "Tool Call, Trace & Activity",
+                description: "Unified execution tool call, trace timeline, trace group & agent activity renderer (ChatCN, shadcn Trace, Assistant-UI, KokonutUI, AI Elements, BeUI, BeautifulUI, EaseUI) with per-component border, radius & background.",
                 preview: "chatcn_tool_call",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.chatcn_tool_variant",
-                        "Tool Call Variant",
-                        "ChatCN Inline Row, ChatCN Card, BeUI Agent Activity stream, or BeUI Tool Result card.",
+                        "Tool Call & Trace Variant",
+                        "Inline row, Card, ChatCN Trace/Group, shadcn Trace, Assistant-UI Tool/Timeline/Run Activity, KokonutUI, AI Elements, BeUI Activity/Result, BeautifulUI Chips, or EaseUI Chip.",
                         OPT_CHATCN_TOOL_VARIANT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_trace_density",
+                        "Trace Row Density",
+                        "Default comfortable spacing or compact high-density trace rows.",
+                        OPT_CHATCN_TRACE_DENSITY,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_trace_grouping",
+                        "Group Multi-Step Traces",
+                        "Wrap consecutive runs of 3+ tool calls in a collapsible summary group.",
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_specialized_tools",
@@ -1879,19 +1841,19 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_tool_bash",
                 group: "Specialized Tools",
                 label: "Tool: Bash / Shell",
-                description: "Dedicated renderer for shell_exec / pty commands (ChatCN ToolBash or KokonutUI AI Terminal with exit pill & copy).",
+                description: "Dedicated renderer for shell_exec / pty commands (ChatCN Tool Bash, Assistant-UI Terminal Block, or KokonutUI AI Terminal — separated from Command Blocks and Code Exec).",
                 preview: "chatcn_tool_bash",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.chatcn_tool_bash_variant",
                         "Terminal Component",
-                        "ChatCN Bash tool view or KokonutUI AI Terminal frame.",
+                        "ChatCN Tool Bash, Assistant-UI Terminal Block, or KokonutUI AI Terminal.",
                         OPT_CHATCN_TOOL_BASH_VARIANT,
                     ),
                     cards_ctrl(
                         "components.chat_page.chatcn_tool_variant",
                         "Container Variant",
-                        "Inline row or card presentation.",
+                        "Inline row, card, trace, or tool-activity container presentation.",
                         OPT_CHATCN_TOOL_VARIANT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_tool_bash"),
@@ -1901,14 +1863,15 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_tool_code_exec",
                 group: "Specialized Tools",
                 label: "Tool: Code Exec",
-                description: "Dedicated renderer for sandboxed code execution showing language, script, stdout, stderr, and return value.",
+                description: "Dedicated renderer for sandboxed script execution showing language, script, stdout, stderr, and return value (separated from Command Blocks & generic Tool Results).",
                 preview: "chatcn_tool_code_exec",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_tool_variant",
-                    "Container Variant",
-                    "Inline row or card presentation.",
-                    OPT_CHATCN_TOOL_VARIANT,
-                ),
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_tool_code_exec_variant",
+                        "Code Exec Component",
+                        "ChatCN Code Exec (Inline or Card) or Assistant-UI Code Runner.",
+                        OPT_CHATCN_TOOL_CODE_EXEC_VARIANT,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_tool_code_exec"),
                 ],
             },
@@ -2021,62 +1984,41 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_todo_list",
                 group: "Planning, Agents & Git",
-                label: "Todo List & Queue",
-                description: "Session task checklist (ChatCN TodoList, shadcn/ui AI Elements Queue, or BeUI Todo List).",
+                label: "Todo List",
+                description: "Unified session todo list, task rows, verification queue, and Markdown checklist checkboxes (merged with Task & Task Checkboxes).",
                 preview: "chatcn_todo_list",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.task_list_style",
-                        "Todo List Component",
-                        "ChatCN TodoList, shadcn/ui AI Elements Queue, or BeUI animated Todo List.",
+                        "Todo & Task Style",
+                        "ChatCN TodoList, ChatCN Task Rows, AI Elements Task/Queue, Assistant-UI Todo, SmoothUI, RareUI, KokonutUI, UIStacks Checks, BeUI Todo, Interior, Dissolve, or Kobra.",
                         OPT_TODO_STYLE_CHATCN,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chat_checkbox_style",
+                        "Markdown Checklist Checkboxes",
+                        "BeUI spring stroke-draw checkbox, crisp square, or soft circle for `- [x]` checklists.",
+                        OPT_CHECKBOX_STYLE,
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_todo_list",
                         "Show Session Todo List",
-                        "Render live session checklists inside the conversation stream.",
+                        "Render live session checklists and task rows inside the conversation stream.",
                     ),
                     surface_chrome("components.chat_page.component_chrome.todo_list"),
-                ],
-            },
-            StudioSubComponent {
-                id: "chatcn_task",
-                group: "Planning, Agents & Git",
-                label: "Task",
-                description: "Individual collapsible task row (ChatCN Task or shadcn/ui AI Elements Task with file chips).",
-                preview: "chatcn_task",
-                controls: &[
-                    toggle_ctrl(
-                        "components.chat_page.chatcn_show_todo_list",
-                        "Enable Task Rows",
-                        "Render individual expandable task entries in the stream.",
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.chatcn_task_variant",
-                        "Task Component",
-                        "ChatCN Task row or shadcn/ui AI Elements collapsible Task with inline file chips.",
-                        OPT_CHATCN_TASK_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_task"),
                 ],
             },
             StudioSubComponent {
                 id: "chatcn_subagent",
                 group: "Planning, Agents & Git",
                 label: "Subagent",
-                description: "Delegated subagent worker row with live activity crossfade, step trace, tool count, and timing.",
+                description: "Collapsible delegated subagent worker card with live activity crossfade, step trace, tool count, and timing.",
                 preview: "chatcn_subagent",
                 controls: &[
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_subagents",
                         "Show Subagent Cards",
-                        "Render delegated subagent tool calls using ChatCN Subagent.",
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.chatcn_subagent_variant",
-                        "Subagent Presentation",
-                        "Collapsible card, compact worker row, accent timeline rail, or minimal status capsule.",
-                        OPT_CHATCN_SUBAGENT_VARIANT,
+                        "Render delegated subagent tool calls as collapsible ChatCN Subagent cards.",
                     ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_subagent"),
                 ],

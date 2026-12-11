@@ -634,6 +634,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   variant = 'inline',
   diffStyle,
   bashVariant,
+  codeExecVariant,
   webSearchVariant,
   chromeClass,
   fileDiffChromeClass,
@@ -651,14 +652,19 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
     | 'card'
     | 'aui_tool_call'
     | 'aui_tool_timeline'
+    | 'aui_run_activity'
     | 'easeui_tool_chip'
     | 'kokonut_tool_calls'
     | 'ai_elements_tool'
     | 'beui_activity'
     | 'beui_tool_result'
     | 'beautifului_tool_chips'
+    | 'chatcn_trace'
+    | 'chatcn_trace_group'
+    | 'shadcn_trace'
   diffStyle?: string
   bashVariant?: string
+  codeExecVariant?: string
   webSearchVariant?: string
   chromeClass?: string
   fileDiffChromeClass?: string
@@ -675,6 +681,20 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   const args = asObj(tool.raw_args ?? tool.args_preview)
   const lower = tool.name.toLowerCase()
   const chatcnVariant: 'inline' | 'card' = variant === 'card' ? 'card' : 'inline'
+
+  if (codeExecVariant === 'aui_code_runner' && SPECIALIZED_KIND_MAP[lower] === 'code_exec' && !approval) {
+    const outLines = (tool.content || '').split('\n').filter(Boolean)
+    return (
+      <AuiCodeRunner
+        language={pickStr(args, ['language', 'lang']) || 'python'}
+        code={pickStr(args, ['code', 'script', 'source']) ?? tool.args_preview ?? ''}
+        state={tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'ok'}
+        durationMs={tool.duration_ms}
+        output={outLines}
+        className={chromeClass}
+      />
+    )
+  }
 
   if (bashVariant === 'aui_terminal_block' && SPECIALIZED_KIND_MAP[lower] === 'bash' && !approval) {
     const outLines = (tool.content || '').split('\n').filter(Boolean)

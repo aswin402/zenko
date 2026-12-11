@@ -416,6 +416,24 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
     )
   }
 
+  if (style === 'beui_progress') {
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style="beui_progress"
+        className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
+        style={{ color: dotColors.active }}
+      >
+        <BeuiAgentProgress
+          hideLabel
+          showElapsed
+          initialSeconds={1.2}
+          className="gap-1.5 text-[11px] text-current"
+        />
+      </span>
+    )
+  }
+
   const beuiVar = BEUI_LOADER_STYLE_MAP[style]
   if (beuiVar) {
     return (
