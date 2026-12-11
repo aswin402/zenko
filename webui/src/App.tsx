@@ -288,7 +288,6 @@ export default function App() {
       setIsRunning(running)
       if (!running) {
         setTurnStartedAt(null)
-        setLiveOrchestrator(null)
       }
       if (!opts?.preserveLive || !running) {
         setLiveThinking('')

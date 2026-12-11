@@ -200,7 +200,7 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
       <div
         data-slot="zenko-activity-badges"
         data-variant="beui_animated_badge"
-        className={cn('mt-3 flex flex-wrap items-center gap-1.5', className)}
+        className={cn('mt-2.5 flex flex-wrap items-center gap-1.5 [overflow-wrap:normal]', className)}
       >
         {items.map((it) => {
           const Icon = CATEGORY_ICON_MAP[it.category] || Database
@@ -209,12 +209,15 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
               key={it.id}
               status={it.mutated ? 'info' : 'neutral'}
               size="sm"
-              icon={<Icon className="size-3 text-[var(--accent)]" />}
-              className={chrome}
+              icon={<Icon className="size-3 shrink-0 text-[var(--accent)]" />}
+              className={cn('max-w-full whitespace-nowrap [overflow-wrap:normal]', chrome)}
             >
-              <span>
-                {it.prefix}: {it.label}
-                {it.mutated && it.action ? ` · ${it.action}` : ''}
+              <span className="inline-flex min-w-0 items-center gap-1 whitespace-nowrap">
+                <span className="shrink-0">{it.prefix}:</span>
+                <span className="min-w-0 max-w-[180px] truncate">{it.label}</span>
+                {it.mutated && it.action ? (
+                  <span className="shrink-0 opacity-75">· {it.action}</span>
+                ) : null}
               </span>
             </AnimatedBadge>
           )
@@ -228,7 +231,7 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
       <div
         data-slot="zenko-activity-badges"
         data-variant={variant}
-        className={cn('mt-3 flex flex-wrap items-center gap-1.5', className)}
+        className={cn('mt-2.5 flex flex-wrap items-center gap-1.5 [overflow-wrap:normal]', className)}
       >
         {items.map((it) => {
           const Icon = CATEGORY_ICON_MAP[it.category] || Database
@@ -237,18 +240,18 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
               <span
                 key={it.id}
                 className={cn(
-                  'inline-flex items-center overflow-hidden rounded-md border border-[var(--border)] bg-[var(--surface)] font-mono text-[11px]',
+                  'inline-flex max-w-full shrink-0 items-center overflow-hidden rounded-md border border-[var(--border)] bg-[var(--card)] font-mono text-[11px] leading-tight whitespace-nowrap [overflow-wrap:normal]',
                   chrome,
                 )}
               >
-                <span className="inline-flex items-center gap-1 bg-[color-mix(in_srgb,var(--accent)_14%,var(--card))] px-2 py-0.5 text-[10px] font-semibold tracking-wider text-[var(--accent)] uppercase">
-                  <Icon className="size-2.5" />
+                <span className="inline-flex shrink-0 items-center gap-1 bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-[var(--accent)] uppercase">
+                  <Icon className="size-2.5 shrink-0" />
                   {it.prefix}
                 </span>
-                <span className="px-2 py-0.5 text-[var(--fg)]/90">
-                  {it.label}
+                <span className="inline-flex min-w-0 items-center gap-1 px-2 py-0.5 text-[var(--fg)]/90">
+                  <span className="min-w-0 max-w-[180px] truncate">{it.label}</span>
                   {it.mutated && it.action ? (
-                    <span className="ml-1 text-[var(--muted)]">· {it.action}</span>
+                    <span className="shrink-0 text-[var(--muted)]">· {it.action}</span>
                   ) : null}
                 </span>
               </span>
@@ -259,14 +262,14 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
               <span
                 key={it.id}
                 className={cn(
-                  'inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-transparent px-2.5 py-0.5 font-mono text-[11px] text-[var(--muted)]',
+                  'inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-md border border-[var(--border)] bg-transparent px-2 py-0.5 font-mono text-[11px] leading-tight whitespace-nowrap text-[var(--muted)] [overflow-wrap:normal]',
                   chrome,
                 )}
               >
-                <Icon className="size-3 text-[var(--accent)]/85" />
-                <span className="text-[var(--fg)]/85">{it.label}</span>
+                <Icon className="size-3 shrink-0 text-[var(--accent)]/85" />
+                <span className="min-w-0 max-w-[180px] truncate text-[var(--fg)]/85">{it.label}</span>
                 {it.mutated && it.action ? (
-                  <span className="text-[10px] text-[var(--accent)]">{it.action}</span>
+                  <span className="shrink-0 text-[10px] text-[var(--accent)]">{it.action}</span>
                 ) : null}
               </span>
             )
@@ -275,15 +278,15 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
             <span
               key={it.id}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)]/30 bg-[color-mix(in_srgb,var(--accent)_10%,var(--surface))] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--fg)]',
+                'inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-md border border-[var(--accent)]/30 bg-[color-mix(in_srgb,var(--accent)_10%,var(--card))] px-2 py-0.5 font-mono text-[11px] leading-tight whitespace-nowrap text-[var(--fg)] [overflow-wrap:normal]',
                 chrome,
               )}
             >
               <Icon className="size-3 shrink-0 text-[var(--accent)]" />
-              <span>{it.prefix}:</span>
-              <span className="truncate max-w-[160px]">{it.label}</span>
+              <span className="shrink-0 text-[var(--muted)]">{it.prefix}:</span>
+              <span className="min-w-0 max-w-[180px] truncate">{it.label}</span>
               {it.mutated && it.action ? (
-                <span className="rounded-full bg-[color-mix(in_srgb,var(--accent)_16%,transparent)] px-1.5 py-px font-mono text-[10px] text-[var(--accent)]">
+                <span className="shrink-0 rounded bg-[color-mix(in_srgb,var(--accent)_16%,transparent)] px-1 py-px text-[10px] text-[var(--accent)]">
                   {it.action}
                 </span>
               ) : null}
@@ -298,7 +301,7 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
     <div
       data-slot="zenko-activity-badges"
       data-variant="chatcn"
-      className={cn('mt-3 flex flex-wrap items-center gap-2', className)}
+      className={cn('mt-2.5 flex flex-wrap items-center gap-1.5 [overflow-wrap:normal]', className)}
     >
       {items.map((it) => {
         const badgeText =
@@ -311,7 +314,7 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
             kind={it.change === 'deleted' ? 'forgotten' : it.mutated ? 'updated' : 'referenced'}
             label={badgeText}
             className={cn(
-              'rounded-full border border-[var(--border)]/75 bg-[var(--surface)]/75 px-2.5 py-0.5',
+              'max-w-full shrink-0 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 text-[11px] leading-tight whitespace-nowrap [overflow-wrap:normal]',
               chrome,
             )}
             memories={[{ id: it.id, text: badgeText }]}
@@ -322,29 +325,102 @@ export const ZenkoActivityBadgesBar = memo(function ZenkoActivityBadgesBar({
   )
 })
 
-/* ── Live Orchestrator Stage Pill ──────────────────────────────────────────── */
+/* ── Turn Orchestrator Stage Badge (Active & Persisted Across Completion) ──── */
+
+const ORCHESTRATOR_TIER_LABELS: Readonly<Record<string, string>> = {
+  direct: 'Direct',
+  standard: 'Standard',
+  deep: 'Deep',
+  orchestrated: 'Orchestrated',
+}
+
+const ORCHESTRATOR_STAGE_LABELS: Readonly<Record<string, string>> = {
+  triaged: 'Ready',
+  prefix_cache: 'Cached',
+  model_booster: 'Boost',
+  compaction: 'Compacted',
+  budget_guard: 'Budget',
+  final_synthesis: 'Summary',
+  synthesis: 'Summary',
+  verifying: 'Verify',
+  planning: 'Plan',
+  delegating: 'Delegate',
+  completed: 'Done',
+}
+
+const ORCHESTRATOR_BADGE_STYLE_CLASSES: Readonly<Record<string, string>> = {
+  bordered_chip:
+    'rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 font-mono text-[11px] leading-tight text-[var(--muted)]',
+  border_only:
+    'rounded-md border border-[var(--border)] bg-transparent px-2 py-0.5 font-mono text-[11px] leading-tight text-[var(--muted)]',
+  soft_fill:
+    'rounded-md border border-transparent bg-[var(--card)] px-2 py-0.5 font-mono text-[11px] leading-tight text-[var(--muted)]',
+  accent_tint:
+    'rounded-md border border-[var(--accent)]/35 bg-[color-mix(in_srgb,var(--accent)_11%,transparent)] px-2 py-0.5 font-mono text-[11px] leading-tight text-[var(--accent)]',
+  minimal_text: 'px-0.5 py-0.5 font-mono text-[11px] leading-tight text-[var(--muted)]',
+}
+
+function humanizeSnakeLabel(raw: string): string {
+  const cleaned = raw.trim()
+  if (!cleaned) return ''
+  const parts = cleaned.split('_').filter(Boolean)
+  if (parts.length === 0) return cleaned
+  return parts
+    .map((p) => (p.length > 0 ? p[0].toUpperCase() + p.slice(1).toLowerCase() : ''))
+    .join(' ')
+}
 
 export const LiveOrchestratorPill = memo(function LiveOrchestratorPill({
   status,
+  live = false,
+  chatSlot,
   className,
 }: {
   status?: OrchestratorStatus | null
+  live?: boolean
+  chatSlot?: ComponentSlots['chat_page']
   className?: string
 }) {
-  if (!status || !status.stage) return null
+  if (!status || (!status.tier && !status.stage)) return null
+  const tierKey = (status.tier || 'standard').toLowerCase()
+  const stageKey = (status.stage || '').toLowerCase()
+  const tierLabel = ORCHESTRATOR_TIER_LABELS[tierKey] || humanizeSnakeLabel(status.tier || 'standard')
+  const stageLabel = stageKey
+    ? ORCHESTRATOR_STAGE_LABELS[stageKey] || humanizeSnakeLabel(status.stage)
+    : ''
+  const badgeStyleKey =
+    chatSlot?.model_badge_style && chatSlot.model_badge_style !== 'hidden'
+      ? chatSlot.model_badge_style
+      : 'bordered_chip'
+  const baseCls =
+    ORCHESTRATOR_BADGE_STYLE_CLASSES[badgeStyleKey] || ORCHESTRATOR_BADGE_STYLE_CLASSES.bordered_chip
+  const chrome = resolveComponentChrome(chatSlot, 'chatcn_memory_chip')
+
   return (
     <span
       data-slot="live-orchestrator-pill"
+      data-state={live ? 'live' : 'complete'}
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/85 px-2 py-0.5 font-mono text-[10.5px] text-[var(--muted)]',
+        'inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap [overflow-wrap:normal]',
+        baseCls,
+        chrome,
         className,
       )}
-      title={status.detail || `${status.tier} · ${status.stage}`}
+      title={status.detail || `${tierLabel}${stageLabel ? ` · ${stageLabel}` : ''}`}
     >
-      <Zap className="size-2.5 shrink-0 text-[var(--accent)]" />
-      <span className="uppercase tracking-wider text-[var(--fg)]/80">{status.tier}</span>
-      <span className="opacity-45">·</span>
-      <span className="truncate max-w-[140px]">{status.stage}</span>
+      <Zap
+        aria-hidden="true"
+        className={cn('size-2.5 shrink-0 text-[var(--accent)]', live && 'animate-pulse')}
+      />
+      <span className="shrink-0 whitespace-nowrap font-medium text-[var(--fg)]/85">{tierLabel}</span>
+      {stageLabel && stageLabel.toLowerCase() !== tierLabel.toLowerCase() ? (
+        <>
+          <span aria-hidden="true" className="shrink-0 opacity-40">
+            ·
+          </span>
+          <span className="min-w-0 max-w-[120px] truncate text-[var(--muted)]">{stageLabel}</span>
+        </>
+      ) : null}
     </span>
   )
 })

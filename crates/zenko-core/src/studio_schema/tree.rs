@@ -2220,8 +2220,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_orchestrator_strip",
-                        "Show Live Orchestrator Stage Pill",
-                        "Display the active orchestrator tier/stage pill while a multi-step turn executes.",
+                        "Show Orchestrator Stage Badge",
+                        "Display the compact theme-matched orchestrator tier/stage badge on active and completed turns.",
                     ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_memory_chip"),
                 ],

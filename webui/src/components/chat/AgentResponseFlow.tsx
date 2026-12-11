@@ -1146,6 +1146,185 @@ function PhaseWorkBlock({
   )
 }
 
+const VERTICAL_THINKING_FRAME_CLASS: Readonly<Record<string, string>> = {
+  minimal: 'w-full',
+  inline: 'w-full border-l-2 border-[var(--accent)]/55 pl-3',
+  card: 'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
+  beui_reasoning: 'w-full',
+  kobra_reasoning:
+    'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
+  kokonut_reasoning:
+    'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
+  ai_elements_cot:
+    'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
+  transitions_reasoning: 'w-full',
+  aimran_stretchtext: 'w-full',
+  aicss_thinking_reasoning:
+    'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
+}
+
+const FRAMED_REASONING_VARIANTS = new Set([
+  'card',
+  'kobra_reasoning',
+  'kokonut_reasoning',
+  'ai_elements_cot',
+  'aicss_thinking_reasoning',
+])
+
+/**
+ * Scrollable auto-scrolling thinking stream for Vertical Streaming mode.
+ * Honors the user's selected Thinking Animation (`chatcn_thinking_variant`),
+ * Thinking Loader & Progress Bar (`chatcn_thinking_loader_style` + custom dot colors),
+ * Reasoning style (`chatcn_reasoning_variant`), and per-component Border/Radius/Background
+ * chrome (`zchrome-reasoning`), while keeping the smooth auto-scrolling viewport & fade mask.
+ */
+const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkingStream({
+  content,
+  thinkingActive,
+  activeToolLabel,
+  startedAt,
+  durationLabel,
+  chatSlot,
+}: {
+  content: string
+  thinkingActive: boolean
+  activeToolLabel?: string
+  startedAt?: number
+  durationLabel?: string
+  chatSlot: ComponentSlots['chat_page']
+}) {
+  const [open, setOpen] = useState(true)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const pinnedRef = useRef(true)
+
+  const reasoningVariant = chatSlot.chatcn_reasoning_variant || 'minimal'
+  const showIcons = chatSlot.agent_tree_show_icons !== false
+  const showDurations = chatSlot.agent_tree_show_durations !== false
+  const isFramed = FRAMED_REASONING_VARIANTS.has(reasoningVariant)
+  const reasoningChrome = resolveComponentChrome(chatSlot, 'reasoning', {
+    padIfStyled: isFramed ? undefined : 'px-3 py-2',
+  })
+  const railColor = resolveTreeRailColor(chatSlot)
+
+  useEffect(() => {
+    if (thinkingActive) setOpen(true)
+  }, [thinkingActive])
+
+  useEffect(() => {
+    if (!open) return
+    const el = scrollRef.current
+    if (!el || !pinnedRef.current) return
+    el.scrollTop = el.scrollHeight
+  }, [content, open])
+
+  const headerLabel = thinkingActive
+    ? 'Thinking'
+    : activeToolLabel
+      ? `Thought · ${activeToolLabel}…`
+      : 'Thought process'
+
+  const renderThinkingHeader = () => {
+    if (thinkingActive) {
+      return (
+        <ThinkingAnimationRow
+          label={headerLabel}
+          startedAt={startedAt}
+          chatSlot={chatSlot}
+        />
+      )
+    }
+    return (
+      <span className="inline-flex min-w-0 items-center gap-2 text-[13px] leading-5 text-[var(--muted)]">
+        {showIcons ? (
+          <Brain aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]/85" />
+        ) : null}
+        <span className="truncate font-normal text-[var(--fg)]/88">{headerLabel}</span>
+        {showDurations && durationLabel ? (
+          <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-[var(--muted)]/75">
+            {durationLabel}
+          </span>
+        ) : null}
+      </span>
+    )
+  }
+
+  if (reasoningVariant === 'aicss_thinking_reasoning') {
+    return (
+      <AiCssThinkingReasoning
+        title={headerLabel}
+        content={content}
+        durationLabel={showDurations ? durationLabel : undefined}
+        streaming={thinkingActive}
+        scrollable={true}
+        maxHeightPx={168}
+        defaultOpen={true}
+        headerNode={renderThinkingHeader()}
+        className={reasoningChrome}
+      />
+    )
+  }
+
+  const frameCls = VERTICAL_THINKING_FRAME_CLASS[reasoningVariant] || VERTICAL_THINKING_FRAME_CLASS.minimal
+
+  return (
+    <div
+      data-slot="vertical-thinking-stream"
+      data-reasoning-variant={reasoningVariant}
+      data-thinking-variant={chatSlot.chatcn_thinking_variant || 'shimmer'}
+      data-streaming={thinkingActive ? 'true' : undefined}
+      data-scrollable="true"
+      className={cn('min-w-0', frameCls, reasoningChrome)}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className={cn(
+          'flex w-full cursor-pointer items-center justify-between gap-2 text-left transition-colors',
+          isFramed
+            ? 'px-3 py-2 hover:bg-[var(--card)]/70'
+            : 'py-0.5 hover:text-[var(--fg)]',
+        )}
+      >
+        <span className="min-w-0 flex-1">{renderThinkingHeader()}</span>
+        <ChevronDown
+          aria-hidden="true"
+          className={cn(
+            'size-3.5 shrink-0 text-[var(--muted)]/75 transition-transform duration-200',
+            open && 'rotate-180',
+          )}
+        />
+      </button>
+
+      {open ? (
+        <div className={cn(isFramed ? 'border-t border-[var(--border)]/65 px-3 py-2' : 'mt-1.5 ml-1')}>
+          <div
+            ref={scrollRef}
+            onScroll={() => {
+              const el = scrollRef.current
+              if (!el) return
+              pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+            }}
+            data-slot="aicss-thinking-scroll"
+            className="zenko-chat-scroll max-h-[168px] overflow-y-auto border-l pl-3 pr-1.5 py-1.5 text-[12px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]"
+            style={{
+              borderColor: railColor,
+              maskImage:
+                'linear-gradient(to bottom, transparent 0px, black 16px, black calc(100% - 12px), transparent 100%)',
+              WebkitMaskImage:
+                'linear-gradient(to bottom, transparent 0px, black 16px, black calc(100% - 12px), transparent 100%)',
+            }}
+          >
+            {content}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+})
+
+const FRAMED_TOOL_VARIANTS = new Set(['card', 'beui_tool_result'])
+
 /**
  * Bounded auto-scrolling tool calls stream for Vertical Streaming mode.
  * Keeps the latest tool calls smoothly pinned at the bottom with a soft top/bottom
@@ -1171,18 +1350,33 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
 
   if (items.length === 0) return null
 
+  const toolVariant = chatSlot.chatcn_tool_variant || 'inline'
+  const isFramed = FRAMED_TOOL_VARIANTS.has(toolVariant)
+  const showIcons = chatSlot.agent_tree_show_icons !== false
+  const railChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', {
+    padIfStyled: isFramed ? undefined : 'px-3 py-2',
+  })
+
   return (
     <div
       data-slot="vertical-tools-stream"
+      data-tool-variant={toolVariant}
       className={cn(
-        'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/70',
-        resolveComponentChrome(chatSlot, 'agent_tree_rail'),
+        'w-full min-w-0',
+        isFramed &&
+          'overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/70',
+        railChrome,
       )}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/60 px-3 py-1.5">
-        <span className="inline-flex min-w-0 items-center gap-1.5 text-[11.5px] font-medium text-[var(--fg)]/88">
-          <Wrench className="size-3 shrink-0 text-[var(--accent)]" />
-          <span className="truncate">
+      <div
+        className={cn(
+          'flex items-center justify-between gap-2',
+          isFramed ? 'border-b border-[var(--border)]/60 px-3 py-1.5' : 'py-0.5',
+        )}
+      >
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--muted)]">
+          {showIcons ? <Wrench className="size-3 shrink-0 text-[var(--accent)]" /> : null}
+          <span className="truncate text-[var(--fg)]/85">
             {activeToolLabel ? `${activeToolLabel}…` : 'Tool activity'}
           </span>
         </span>
@@ -1199,7 +1393,10 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
         }}
         data-slot="vertical-tools-scroll"
         data-rail-style={(chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle}
-        className="zenko-chat-scroll flex max-h-[188px] flex-col overflow-y-auto px-3 py-2"
+        className={cn(
+          'zenko-chat-scroll flex max-h-[188px] flex-col overflow-y-auto',
+          isFramed ? 'px-3 py-2' : 'mt-1 pr-1.5 py-1',
+        )}
         style={{
           maskImage:
             items.length > 3
@@ -1940,7 +2137,6 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
             ? finalText
             : interimNotes.join('\n\n')
       const thinkDurLabel = thoughtDurationMs ? formatCompactDuration(thoughtDurationMs) : undefined
-      const reasoningChrome = resolveComponentChrome(chatSlot, 'reasoning')
 
       return (
         <div
@@ -1949,21 +2145,13 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         >
           <div className={cn('flex min-w-0 flex-col gap-2.5', workChrome)}>
             {aggregatedThinking.trim().length > 0 ? (
-              <AiCssThinkingReasoning
-                title={
-                  thinkingActive
-                    ? 'Thinking…'
-                    : activeToolLabel
-                      ? `Thought · ${activeToolLabel}…`
-                      : 'Thought process'
-                }
+              <VerticalScrollableThinkingStream
                 content={aggregatedThinking}
+                thinkingActive={thinkingActive}
+                activeToolLabel={activeToolLabel}
+                startedAt={startedAt}
                 durationLabel={thinkDurLabel}
-                streaming={thinkingActive}
-                scrollable={true}
-                maxHeightPx={168}
-                defaultOpen={true}
-                className={reasoningChrome}
+                chatSlot={chatSlot}
               />
             ) : (
               renderThinkingIndicatorNode(

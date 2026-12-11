@@ -435,6 +435,7 @@ impl AgentRuntime {
                 })?,
         };
         let mut reasoning_effort = orch.reasoning_effort;
+        let mut last_orch_stage: String = ORCH_STAGE_TRIAGED.to_string();
 
         if cfg.orchestrator.enabled {
             let route_tag = orch.route.as_ref().map(|r| r.source).unwrap_or("discovered");
@@ -562,6 +563,7 @@ impl AgentRuntime {
             let diet_count = diet_demotions.len();
             if diet_count > 0 {
                 effective_demoted_tools.extend(diet_demotions);
+                last_orch_stage = ORCH_STAGE_MODEL_BOOSTER.to_string();
                 self.emit(AgentEvent::OrchestratorUpdated {
                     session_id: session_id.clone(),
                     stage: ORCH_STAGE_MODEL_BOOSTER.into(),
@@ -1455,6 +1457,7 @@ impl AgentRuntime {
                     )
                     && prefix_eval.busted_tokens > 0
                 {
+                    last_orch_stage = zenko_core::ORCH_STAGE_PREFIX_CACHE.to_string();
                     self.emit(AgentEvent::OrchestratorUpdated {
                         session_id: session_id.clone(),
                         stage: zenko_core::ORCH_STAGE_PREFIX_CACHE.into(),
@@ -1722,6 +1725,8 @@ impl AgentRuntime {
                     "model": model,
                     "duration_ms": iter_duration_ms,
                     "thinking_ms": thinking_ms,
+                    "orchestrator_tier": orch.triage.tier,
+                    "orchestrator_stage": last_orch_stage,
                 }),
                 &usage,
             )?;
@@ -1792,6 +1797,8 @@ impl AgentRuntime {
                         "thinking": "",
                         "tool_calls": [],
                         "model": model,
+                        "orchestrator_tier": orch.triage.tier,
+                        "orchestrator_stage": ORCH_STAGE_BUDGET_GUARD,
                     }),
                     &UsageStats::default(),
                 )?;
@@ -3092,6 +3099,7 @@ impl AgentRuntime {
         // Tool-free final wrap-up synthesis pass if max_iters ended on a tool-calling turn,
         // preventing stale intermediate filler prose from being returned as the final answer.
         if !ended_with_final_text && !cancel.is_cancelled() {
+            last_orch_stage = ORCH_STAGE_SYNTHESIS.to_string();
             self.emit(AgentEvent::OrchestratorUpdated {
                 session_id: session_id.clone(),
                 stage: ORCH_STAGE_SYNTHESIS.into(),
@@ -3330,6 +3338,8 @@ impl AgentRuntime {
                             "model": model,
                             "duration_ms": synth_duration_ms,
                             "thinking_ms": synth_thinking_ms,
+                            "orchestrator_tier": orch.triage.tier,
+                            "orchestrator_stage": last_orch_stage,
                         }),
                         &synth_usage,
                     )?;

@@ -377,6 +377,7 @@ interface AssistantGroup {
   brainstorms: BrainstormSpec[]
   decisions: ClarificationDecisionNote[]
   skillCruds: SkillCrudOperation[]
+  orchestrator?: OrchestratorStatus | null
   tokens: number
   cache_read: number
   cost_usd: number
@@ -538,6 +539,7 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
         brainstorms: [],
         decisions: [],
         skillCruds: [],
+        orchestrator: null,
         tokens: 0,
         cache_read: 0,
         cost_usd: 0,
@@ -614,6 +616,16 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
       if (model) grp.model = model
       if (thinking) grp.thinking = grp.thinking ? `${grp.thinking}\n\n${thinking}` : thinking
       if (text) grp.text = grp.text ? `${grp.text}\n\n${text}` : text
+      if (ev.content_json?.orchestrator_tier || ev.content_json?.orchestrator_stage) {
+        grp.orchestrator = {
+          tier: String(
+            ev.content_json.orchestrator_tier || grp.orchestrator?.tier || 'standard',
+          ) as OrchestratorStatus['tier'],
+          stage: String(ev.content_json.orchestrator_stage || grp.orchestrator?.stage || 'triaged'),
+          detail: grp.orchestrator?.detail || '',
+          model: model || grp.orchestrator?.model || null,
+        }
+      }
       grp.durationMs += durationMs
       grp.thinkingMs += thinkingMs
       grp.tokens += ev.tokens_in + ev.tokens_out
@@ -1037,6 +1049,12 @@ export function ChatStream({
       : null
 
   const visibleBlocks = trailingInFlightGroup ? blocks.slice(0, -1) : blocks
+  const lastAssistantBlockIdx = useMemo(() => {
+    for (let i = visibleBlocks.length - 1; i >= 0; i--) {
+      if (visibleBlocks[i]?.kind === 'assistant') return i
+    }
+    return -1
+  }, [visibleBlocks])
 
   const effectiveLiveTimeline = useMemo<ExecutionTimelineEntry[]>(() => {
     const baseEntries: ExecutionTimelineEntry[] = []
@@ -1365,6 +1383,9 @@ export function ChatStream({
           const answerText = grp.finalText || grp.text
           const thoughtMs = computeGroupThoughtMs(grp)
           const activityBadges = buildTurnActivityBadges(grp.tools, grp.skillCruds, chatSlot)
+          const turnOrchestrator =
+            grp.orchestrator ??
+            (blockIdx === lastAssistantBlockIdx && !hasLiveTurn ? liveOrchestrator : null)
           const turnSources = showSources ? extractSourcesFromTurn(grp.tools, answerText) : []
           const citations = showSources ? extractCitationsFromTurn(answerText, grp.tools) : []
           const tokenFormat = chatSlot.token_format || 'compact_whole'
@@ -1546,11 +1567,24 @@ export function ChatStream({
             >
               {showAgentAvatar ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
               <MessageContent className={cn(agentSurfaceClass, agentMessageChrome)}>
-                <ZenkoAssistantHeader
-                  model={grp.model}
-                  timestamp={grp.timestamp}
-                  chatSlot={chatSlot}
-                />
+                {chatSlot.show_assistant_header !== false ||
+                (showOrchestratorStrip && turnOrchestrator) ? (
+                  <div className="mb-1.5 flex flex-wrap items-center gap-2">
+                    <ZenkoAssistantHeader
+                      model={grp.model}
+                      timestamp={grp.timestamp}
+                      chatSlot={chatSlot}
+                      className="mb-0"
+                    />
+                    {showOrchestratorStrip && turnOrchestrator ? (
+                      <LiveOrchestratorPill
+                        status={turnOrchestrator}
+                        live={false}
+                        chatSlot={chatSlot}
+                      />
+                    ) : null}
+                  </div>
+                ) : null}
                 <AgentResponseFlow
                   mode={chatcnMode}
                   timeline={grp.timeline}
@@ -1963,8 +1997,12 @@ export function ChatStream({
                   chatSlot={chatSlot}
                   className="mb-0"
                 />
-                {showOrchestratorStrip && isRunning ? (
-                  <LiveOrchestratorPill status={liveOrchestrator} />
+                {showOrchestratorStrip && liveOrchestrator ? (
+                  <LiveOrchestratorPill
+                    status={liveOrchestrator}
+                    live={isRunning}
+                    chatSlot={chatSlot}
+                  />
                 ) : null}
               </div>
               <div className="mt-1.5">

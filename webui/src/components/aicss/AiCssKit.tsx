@@ -11,7 +11,7 @@
  * - `AiCssReasoningEffort` (`reasoning-effort`)
  */
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { ArrowUpRight, Brain, ChevronDown, Sparkles } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import type { ReasoningEffort, ThinkingLevelDescriptor } from '@/lib/types'
@@ -101,6 +101,8 @@ export interface AiCssThinkingReasoningProps {
   /** Enable bounded auto-scrolling viewport with vertical fade mask (`aicss.dev/r/thinking-reasoning.json`). */
   scrollable?: boolean
   maxHeightPx?: number
+  /** Optional custom header node (e.g. user's configured ThinkingAnimationRow) replacing the default orb+title. */
+  headerNode?: ReactNode
   className?: string
 }
 
@@ -112,6 +114,7 @@ export function AiCssThinkingReasoning({
   defaultOpen = false,
   scrollable = false,
   maxHeightPx = 168,
+  headerNode,
   className,
 }: AiCssThinkingReasoningProps) {
   const [open, setOpen] = useState(defaultOpen || streaming)
@@ -155,24 +158,30 @@ export function AiCssThinkingReasoning({
         className="flex w-full cursor-pointer items-center justify-between gap-2.5 px-3 py-2 text-left transition-colors hover:bg-[var(--card)]/70"
       >
         <span className="inline-flex min-w-0 items-center gap-2">
-          {streaming ? (
-            <AiCssOrb size={15} />
+          {headerNode ? (
+            headerNode
           ) : (
-            <Brain className="size-3.5 shrink-0 text-[var(--accent)]" />
+            <>
+              {streaming ? (
+                <AiCssOrb size={15} />
+              ) : (
+                <Brain className="size-3.5 shrink-0 text-[var(--accent)]" />
+              )}
+              <span
+                className={cn(
+                  'truncate text-[12.5px] font-medium',
+                  streaming ? 'aicss-shimmer-label text-[var(--fg)]' : 'text-[var(--fg)]/90',
+                )}
+              >
+                {title}
+              </span>
+              {durationLabel ? (
+                <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]">
+                  {durationLabel}
+                </span>
+              ) : null}
+            </>
           )}
-          <span
-            className={cn(
-              'truncate text-[12.5px] font-medium',
-              streaming ? 'aicss-shimmer-label text-[var(--fg)]' : 'text-[var(--fg)]/90',
-            )}
-          >
-            {title}
-          </span>
-          {durationLabel ? (
-            <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]">
-              {durationLabel}
-            </span>
-          ) : null}
         </span>
         <ChevronDown
           className={cn(

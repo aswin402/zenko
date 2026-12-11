@@ -127,7 +127,11 @@ import KokonutAIToolApproval from '@/components/kokonutui/ai-tool-approval'
 import KokonutAIToolCalls from '@/components/kokonutui/ai-tool-calls'
 import { KokonutPlan, KokonutTerminal, KokonutTodo } from '@/components/kokonutui/ai-extended'
 import { AiCssInlineCitations, AiCssStreamingText } from '@/components/aicss/AiCssKit'
-import { ZenkoActivityBadgesBar, type ZenkoActivityBadgeItem } from '@/components/chat/ZenkoActivityBadges'
+import {
+  LiveOrchestratorPill,
+  ZenkoActivityBadgesBar,
+  type ZenkoActivityBadgeItem,
+} from '@/components/chat/ZenkoActivityBadges'
 import {
   AuiAgentPlan,
   AuiApprovalCard,
@@ -2682,10 +2686,27 @@ export function renderChatCnRichStudioPreview(
             ]
           : []),
       ]
+      const showOrch = chatSlot.chatcn_show_orchestrator_strip !== false
       return (
         <ChatCnPreviewStage ui={ui}>
-          {sampleItems.length > 0 ? (
-            <ZenkoActivityBadgesBar items={sampleItems} chatSlot={chatSlot} className="mt-0" />
+          {sampleItems.length > 0 || showOrch ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {showOrch ? (
+                <LiveOrchestratorPill
+                  status={{
+                    tier: 'standard',
+                    stage: 'prefix_cache',
+                    detail: 'Standard tier · Prefix cache reused 92%',
+                    model: 'MiniMax-M3.1-Flash',
+                  }}
+                  live={false}
+                  chatSlot={chatSlot}
+                />
+              ) : null}
+              {sampleItems.length > 0 ? (
+                <ZenkoActivityBadgesBar items={sampleItems} chatSlot={chatSlot} className="mt-0" />
+              ) : null}
+            </div>
           ) : (
             <span className="font-mono text-[11.5px] text-[var(--muted)]">
               All Skills, Memory &amp; Activity badges hidden.

@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.155] - 2026-12-11
+
+Fixed **Vertical Streaming** (`vertical_stream`) thinking to strictly inherit the user's configured **Thinking Animation**, **Thinking Loader & Progress Bar**, **Reasoning** style, and per-component chrome/theme instead of hardcoding `AiCssOrb`, redesigned the **Orchestrator Stage Badge** & activity badges to compact single-line theme-matched chips that never wrap mid-word or overflow, and persisted orchestrator tier/stage metadata across turn completion and reloads so badges remain visible once an agent turn finishes.
+
+### Fixed
+- **Vertical Streaming Thinking Style & Theme Inheritance (`webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/components/aicss/AiCssKit.tsx`):**
+  - Replaced the hardcoded `AiCssThinkingReasoning` call in `vertical_stream` with `VerticalScrollableThinkingStream`, honoring `chatcn_thinking_variant`, `chatcn_thinking_loader_style`, `chatcn_thinking_show_loader`, custom loader dot colors, `chatcn_reasoning_variant` (`minimal`, `inline`, `card`, `aicss_thinking_reasoning`, etc.), `agent_tree_rail_color`, and `zchrome-reasoning` while keeping the bounded auto-scrolling viewport and vertical fade mask.
+  - Updated `VerticalScrollableToolsFeed` to respect `chatcn_tool_variant` (`inline` vs framed `card` / `beui_tool_result`) and `zchrome-agent_tree_rail` without forcing an extra box around minimal inline rows.
+- **Compact Single-Line Theme-Matched Badges (`webui/src/components/chat/ZenkoActivityBadges.tsx`, `webui/src/components/views/ChatCnRichPreviews.tsx`):**
+  - Fixed `[overflow-wrap:anywhere]` mid-word breaking (`STANDAR` / `D`) and oversized pill height on `LiveOrchestratorPill` by applying `whitespace-nowrap [overflow-wrap:normal] shrink-0`, matching the compact `model_badge_style` height/radius/theme tokens + `zchrome-chatcn_memory_chip`, and humanizing raw internal stage IDs (`prefix_cache` -> `Cached`, `model_booster` -> `Boost`, `triaged` -> `Ready`, `final_synthesis` -> `Summary`).
+  - Hardened all 6 `ZenkoActivityBadgesBar` variants (`chatcn`, `aui_memory_chips`, `beui_animated_badge`, `pill_glow`, `minimal_outline`, `segmented_tag`) with `whitespace-nowrap [overflow-wrap:normal]` and bounded label truncation so no badge overflows or breaks mid-word.
+- **Keep Orchestrator Badge Visible After Turn Completion (`crates/zenko-runtime/src/runtime/turn.rs`, `webui/src/components/chat/ChatStream.tsx`, `webui/src/App.tsx`, `crates/zenko-core/src/studio_schema/tree.rs`):**
+  - Persisted `orchestrator_tier` and `orchestrator_stage` on `EventRole::Assistant` turn events in SQLite and parsed them onto `AssistantGroup` in `ChatStream.tsx`.
+  - Removed the `isRunning`-only gate on `LiveOrchestratorPill`, rendered it on completed assistant turn headers alongside `ZenkoAssistantHeader`, and stopped `App.tsx` `loadSession` from clearing `liveOrchestrator` on same-session turn completion.
+
 ## [0.1.154] - 2026-12-11
 
 Upgraded **Vertical Streaming** (`vertical_stream`) into an auto-scrolling AICSS thinking stream + auto-scrolling latest tool calls feed + live agent output that collapses cleanly into **Worked for** on completion, added live **Skills / Memory / Knowledge Graph / Research Vault / Subagents** activity badges with full Appearance Studio customization, audited and wired missed Zenko backend turn features directly into the live Chat Page, fixed live Markdown **Table** variant switching across all 7 styles, separated **Active Rim Loader** from Prompt Input Shell with 8 variants and dual-color customization, added **Scrollbar Width** customization across both Foundations and Chat Page, and decoupled **Foundations & Primitives** from Chat Page primitives so Chat Page controls stay completely independent.
