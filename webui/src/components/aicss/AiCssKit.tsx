@@ -193,7 +193,7 @@ export function AiCssThinkingReasoning({
       </button>
 
       {open ? (
-        <div className="border-t border-[var(--border)]/65 px-3 py-2">
+        <div className="px-3 pb-2 pt-0.5">
           <div
             ref={scrollRef}
             onScroll={handleScroll}

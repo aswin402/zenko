@@ -214,6 +214,14 @@ pub(crate) const OPT_WORKED_FOR_STYLE: &[StudioOption] = &[
     StudioOption { value: "card", label: "Collapsible Card", hint: "Structured card container framing both the summary header and expanded tree" },
 ];
 
+pub(crate) const OPT_WORKED_FOR_GROUP_STYLE: &[StudioOption] = &[
+    StudioOption { value: "card", label: "Structured Box", hint: "Subtle bordered surface box with icon, badge & chevron (Default)" },
+    StudioOption { value: "minimal", label: "Minimal Line", hint: "Clean borderless inline toggle row expanding the scrollable stream below" },
+    StudioOption { value: "pill", label: "Compact Pill", hint: "Rounded capsule trigger expanding the scrollable drawer underneath" },
+    StudioOption { value: "accent_rail", label: "Accent Left Rail", hint: "Crisp 2px global-accent vertical bar framing header and scrollable drawer" },
+    StudioOption { value: "glass", label: "Subtle Glass", hint: "Translucent elevated glass surface with crisp hairline edge" },
+];
+
 pub(crate) const OPT_CHATCN_THINKING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "label", label: "Shimmer Sweep", hint: "Quiet shimmering `Thinking` text sweep (Default)" },
     StudioOption { value: "beui_shimmer", label: "BeUI Text Shimmer", hint: "BeUI animated kinetic light sweep across thinking text" },

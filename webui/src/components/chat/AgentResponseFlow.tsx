@@ -1698,8 +1698,8 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
         <div
           className={cn(
             isFramed || isTerminalMonologue
-              ? 'border-t border-[var(--border)]/65 px-3 py-2'
-              : 'mt-1.5 ml-1',
+              ? 'px-3 pb-2 pt-0.5'
+              : 'mt-1 ml-1',
           )}
         >
           <div
@@ -1845,7 +1845,7 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
         railChrome,
       )}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/55 px-3 py-1.5">
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5">
         <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--muted)]">
           {showIcons ? <Wrench className="size-3 shrink-0 text-[var(--accent)]" /> : null}
           <span className="truncate text-[var(--fg)]/85">
@@ -1912,11 +1912,35 @@ const WORKED_FOR_BUTTON_CLASSES: Readonly<Record<WorkedForStyle, string>> = {
     'flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] font-medium text-[var(--fg)]/85 transition-colors hover:text-[var(--fg)]',
 }
 
-function WorkedForSubgroup({
+export type WorkedForGroupStyle = 'card' | 'minimal' | 'pill' | 'accent_rail' | 'glass'
+
+const WORKED_FOR_GROUP_WRAPPER_CLASSES: Readonly<Record<WorkedForGroupStyle, string>> = {
+  card: 'min-w-0 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)]/65 bg-[var(--surface)]/45',
+  minimal: 'min-w-0',
+  pill: 'min-w-0',
+  accent_rail: 'min-w-0 border-l-2 border-[var(--accent)]/65 pl-2.5',
+  glass:
+    'min-w-0 overflow-hidden rounded-[var(--radius)] border border-[var(--border)]/70 bg-[color-mix(in_srgb,var(--surface)_68%,transparent)] backdrop-blur-md shadow-xs',
+}
+
+const WORKED_FOR_GROUP_BUTTON_CLASSES: Readonly<Record<WorkedForGroupStyle, string>> = {
+  card: 'flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+  minimal:
+    'inline-flex min-w-0 cursor-pointer items-center gap-2 py-1 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+  pill: 'inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-full border border-[var(--border)]/75 bg-[var(--surface)]/75 px-3 py-1 text-left text-[12px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
+  accent_rail:
+    'flex w-full cursor-pointer items-center justify-between gap-2 py-1 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+  glass:
+    'flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+}
+
+export function WorkedForSubgroup({
   slot,
   label,
   meta,
   icon: Icon,
+  groupStyle = 'card',
+  chromeClass,
   defaultOpen = false,
   children,
 }: {
@@ -1924,21 +1948,33 @@ function WorkedForSubgroup({
   label: string
   meta?: string
   icon: typeof Brain
+  groupStyle?: WorkedForGroupStyle
+  chromeClass?: string
   defaultOpen?: boolean
   children: ReactNode
 }) {
   const [open, setOpen] = useState(defaultOpen)
+  const isWrapperFramed = groupStyle === 'card' || groupStyle === 'glass' || groupStyle === 'accent_rail'
+  const isInlineCompact = groupStyle === 'minimal' || groupStyle === 'pill'
+
   return (
     <div
       data-slot={slot}
+      data-group-style={groupStyle}
       data-open={open ? 'true' : 'false'}
-      className="min-w-0 rounded-[var(--radius-sm)] border border-[var(--border)]/65 bg-[var(--surface)]/45"
+      className={cn(
+        WORKED_FOR_GROUP_WRAPPER_CLASSES[groupStyle] || WORKED_FOR_GROUP_WRAPPER_CLASSES.card,
+        isWrapperFramed && chromeClass,
+      )}
     >
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
+        className={cn(
+          WORKED_FOR_GROUP_BUTTON_CLASSES[groupStyle] || WORKED_FOR_GROUP_BUTTON_CLASSES.card,
+          !isWrapperFramed && chromeClass,
+        )}
       >
         <span className="inline-flex min-w-0 items-center gap-2">
           <Icon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]/85" />
@@ -1956,9 +1992,196 @@ function WorkedForSubgroup({
         )}
       </button>
       {open ? (
-        <div className="border-t border-[var(--border)]/55 px-2.5 py-2">{children}</div>
+        <div className={cn(isInlineCompact ? 'mt-1.5 pl-1' : 'px-2.5 pb-2.5 pt-0.5')}>
+          {children}
+        </div>
       ) : null}
     </div>
+  )
+}
+
+/**
+ * Scrollable Reasoning Stream body rendered inside an expanded Worked For -> Thoughts box.
+ * Uses the user's Reasoning Stream style (defaulting to Transitions.dev masked mono viewport)
+ * without duplicating headers or drawing horizontal divider lines.
+ */
+export function WorkedForThoughtsStreamBody({
+  text,
+  streamStyle = 'transitions_reasoning',
+  maxHeightPx = 168,
+}: {
+  text: string
+  streamStyle?: string
+  maxHeightPx?: number
+}) {
+  if (streamStyle === 'beui_agent_activity') {
+    const activityItems = splitReasoningToActivityItems(text)
+    return (
+      <div
+        data-slot="worked-for-thoughts-scroll"
+        data-stream-style="beui_agent_activity"
+        data-scrollable="true"
+        className="zenko-chat-scroll flex flex-col gap-1.5 overflow-y-auto pr-1.5 py-1 text-[12px] leading-[1.6] text-[var(--muted)]"
+        style={{
+          maxHeight: maxHeightPx,
+          maskImage:
+            'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 10px), transparent 100%)',
+          WebkitMaskImage:
+            'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 10px), transparent 100%)',
+        }}
+      >
+        {activityItems.map((item) =>
+          item.type === 'text' ? (
+            <div key={item.id} className="min-w-0 whitespace-pre-wrap">
+              {item.content}
+            </div>
+          ) : null,
+        )}
+      </div>
+    )
+  }
+
+  const isTerminal = streamStyle === 'terminal_monologue'
+  const isAccentRail = streamStyle === 'accent_rail_scroll'
+  const isAicss = streamStyle === 'aicss_thinking_reasoning'
+
+  return (
+    <div
+      data-slot="worked-for-thoughts-scroll"
+      data-stream-style={streamStyle}
+      data-scrollable="true"
+      className={cn(
+        'zenko-chat-scroll overflow-y-auto pr-1.5 py-1 whitespace-pre-wrap text-[var(--muted)]',
+        isTerminal
+          ? 'rounded-[var(--radius-sm)] bg-[var(--bg)]/70 px-2.5 py-1.5 font-mono text-[11.5px] leading-[1.6]'
+          : isAccentRail
+            ? 'border-l-2 border-[var(--accent)]/70 pl-3 text-[12px] leading-[1.6]'
+            : isAicss
+              ? 'border-l border-[var(--accent)]/50 pl-3 text-[12px] leading-[1.6]'
+              : 'border-l border-[var(--accent)]/45 pl-2.5 font-mono text-[11.5px] leading-[1.6]',
+      )}
+      style={{
+        maxHeight: maxHeightPx,
+        maskImage:
+          'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 10px), transparent 100%)',
+        WebkitMaskImage:
+          'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 10px), transparent 100%)',
+      }}
+    >
+      {isTerminal ? (
+        <div className="mb-1 text-[10px] uppercase tracking-wider text-[var(--accent)]">
+          $ thought stream
+        </div>
+      ) : null}
+      {text}
+    </div>
+  )
+}
+
+/**
+ * Scrollable Tool Calls / Agent Activity body rendered inside an expanded Worked For -> Agent Activity box.
+ * Lets the user smoothly scroll up/down through all tool calls & compactions with soft edge fade.
+ */
+export function WorkedForActivityScrollBody({
+  items,
+  chatSlot,
+  railStyle,
+  railDensity,
+  railColor,
+  treeRailChrome,
+  maxHeightPx = 210,
+}: {
+  items: readonly FlatRailItem[]
+  chatSlot: ComponentSlots['chat_page']
+  railStyle: TreeRailStyle
+  railDensity: TreeRailDensity
+  railColor: string
+  treeRailChrome?: string
+  maxHeightPx?: number
+}) {
+  return (
+    <div
+      data-slot="worked-for-tools-scroll"
+      data-scrollable="true"
+      data-tool-variant={chatSlot.chatcn_tool_variant || 'inline'}
+      className={cn('zenko-chat-scroll flex flex-col overflow-y-auto pr-1 py-0.5', treeRailChrome)}
+      style={{
+        maxHeight: maxHeightPx,
+        maskImage:
+          items.length > 5
+            ? 'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)'
+            : undefined,
+        WebkitMaskImage:
+          items.length > 5
+            ? 'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)'
+            : undefined,
+      }}
+    >
+      <div data-slot="agent-tree-rail" className="flex flex-col">
+        {items.map((item, idx) => (
+          <TreeRailRow
+            key={item.key}
+            isLast={idx === items.length - 1}
+            railStyle={railStyle}
+            density={railDensity}
+            railColor={railColor}
+          >
+            {item.node}
+          </TreeRailRow>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Reusable standalone Worked For -> Agent Activity collapsible drawer used by Studio preview
+ * so live chat and Appearance Studio render identical scrollable tool calls.
+ */
+export function WorkedForActivityDrawer({
+  tools,
+  chatSlot,
+  defaultOpen = true,
+  maxHeightPx = 188,
+}: {
+  tools: readonly NormalizedToolStep[]
+  chatSlot: ComponentSlots['chat_page']
+  defaultOpen?: boolean
+  maxHeightPx?: number
+}) {
+  const railStyle = (chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle
+  const railDensity = (chatSlot.agent_tree_density || 'balanced') as TreeRailDensity
+  const railColor = resolveTreeRailColor(chatSlot)
+  const treeRailChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', {
+    padIfStyled: 'px-2.5 py-2',
+  })
+  const activityGroupStyle = (chatSlot.worked_for_activity_style || 'card') as WorkedForGroupStyle
+  const activityChrome = resolveComponentChrome(chatSlot, 'worked_for_activity')
+  const items = buildFlatRailItems({
+    entries: [{ id: 'wf-preview-tools', kind: 'tools', tools: [...tools] }],
+    chatSlot,
+    findApprovalForTool: () => undefined,
+  })
+  return (
+    <WorkedForSubgroup
+      slot="worked-for-agent-activity"
+      label="Agent Activity"
+      meta={`${tools.length} ${tools.length === 1 ? 'step' : 'steps'}`}
+      icon={Wrench}
+      groupStyle={activityGroupStyle}
+      chromeClass={activityChrome}
+      defaultOpen={defaultOpen}
+    >
+      <WorkedForActivityScrollBody
+        items={items}
+        chatSlot={chatSlot}
+        railStyle={railStyle}
+        railDensity={railDensity}
+        railColor={railColor}
+        treeRailChrome={treeRailChrome}
+        maxHeightPx={maxHeightPx}
+      />
+    </WorkedForSubgroup>
   )
 }
 
@@ -2069,6 +2292,10 @@ function CompletedWorkedForDrawer({
               const thoughtEntries = allEntries.filter(
                 (e): e is Extract<ExecutionTimelineEntry, { kind: 'thinking' }> => e.kind === 'thinking',
               )
+              const combinedThoughts = thoughtEntries
+                .map((e) => e.text.trim())
+                .filter(Boolean)
+                .join('\n\n')
               const activityEntries = allEntries.filter(
                 (e) => e.kind === 'tools' || e.kind === 'compaction',
               )
@@ -2076,13 +2303,6 @@ function CompletedWorkedForDrawer({
                 (e): e is Extract<ExecutionTimelineEntry, { kind: 'note' }> =>
                   e.kind === 'note' && e.text.trim().length > 0,
               )
-              const thoughtItems = buildFlatRailItems({
-                entries: thoughtEntries,
-                chatSlot,
-                findApprovalForTool,
-                onResolveApproval,
-                onRetryTool,
-              })
               const activityItems = buildFlatRailItems({
                 entries: activityEntries,
                 chatSlot,
@@ -2095,25 +2315,35 @@ function CompletedWorkedForDrawer({
                 0,
               )
               const thoughtDur = thoughtEntries.reduce((acc, e) => acc + (e.durationMs ?? 0), 0)
+              const thoughtsGroupStyle = (chatSlot.worked_for_thoughts_style ||
+                'card') as WorkedForGroupStyle
+              const activityGroupStyle = (chatSlot.worked_for_activity_style ||
+                'card') as WorkedForGroupStyle
+              const thoughtsChrome = resolveComponentChrome(chatSlot, 'worked_for_thoughts')
+              const activityChrome = resolveComponentChrome(chatSlot, 'worked_for_activity')
+              const thoughtStreamStyle =
+                chatSlot.chatcn_reasoning_stream_style || 'transitions_reasoning'
               return (
                 <>
-                  {thoughtItems.length > 0 ? (
+                  {combinedThoughts.length > 0 ? (
                     <WorkedForSubgroup
                       slot="worked-for-thoughts"
                       label="Thoughts"
                       meta={
                         thoughtDur > 0
                           ? formatCompactDuration(thoughtDur)
-                          : `${thoughtItems.length} ${thoughtItems.length === 1 ? 'note' : 'notes'}`
+                          : `${thoughtEntries.length} ${thoughtEntries.length === 1 ? 'note' : 'notes'}`
                       }
                       icon={Brain}
+                      groupStyle={thoughtsGroupStyle}
+                      chromeClass={thoughtsChrome}
                       defaultOpen={false}
                     >
-                      <div className="flex flex-col gap-1.5">
-                        {thoughtItems.map((item) => (
-                          <div key={item.key}>{item.node}</div>
-                        ))}
-                      </div>
+                      <WorkedForThoughtsStreamBody
+                        text={combinedThoughts}
+                        streamStyle={thoughtStreamStyle}
+                        maxHeightPx={168}
+                      />
                     </WorkedForSubgroup>
                   ) : null}
 
@@ -2123,24 +2353,19 @@ function CompletedWorkedForDrawer({
                       label="Agent Activity"
                       meta={`${toolCount} ${toolCount === 1 ? 'step' : 'steps'}`}
                       icon={Wrench}
+                      groupStyle={activityGroupStyle}
+                      chromeClass={activityChrome}
                       defaultOpen={false}
                     >
-                      <div
-                        data-slot="agent-tree-rail"
-                        className={cn('flex flex-col', treeRailChrome)}
-                      >
-                        {activityItems.map((item, idx) => (
-                          <TreeRailRow
-                            key={item.key}
-                            isLast={idx === activityItems.length - 1}
-                            railStyle={railStyle}
-                            density={railDensity}
-                            railColor={railColor}
-                          >
-                            {item.node}
-                          </TreeRailRow>
-                        ))}
-                      </div>
+                      <WorkedForActivityScrollBody
+                        items={activityItems}
+                        chatSlot={chatSlot}
+                        railStyle={railStyle}
+                        railDensity={railDensity}
+                        railColor={railColor}
+                        treeRailChrome={treeRailChrome}
+                        maxHeightPx={210}
+                      />
                     </WorkedForSubgroup>
                   ) : null}
 
@@ -2150,7 +2375,9 @@ function CompletedWorkedForDrawer({
                       className="flex flex-col gap-2 pl-2 text-[13.5px] text-[var(--fg)]/85"
                     >
                       {interimNoteEntries.map((note) => (
-                        <div key={note.id}>{renderMarkdown(note.text, false)}</div>
+                        <div key={note.id} data-slot="worked-for-interim-note">
+                          {renderMarkdown(note.text, false)}
+                        </div>
                       ))}
                     </div>
                   ) : null}
@@ -2668,7 +2895,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
 
   const phases = useMemo(() => splitIntoWorkPhases(timeline), [timeline])
   const hasWorkSteps = timeline.some(
-    (e) => e.kind === 'thinking' || e.kind === 'tools' || e.kind === 'compaction',
+    (e) => e.kind === 'thinking' || e.kind === 'tools' || e.kind === 'compaction' || e.kind === 'note',
   )
   const effectiveDurationMs =
     turnDurationMs && turnDurationMs > 0 ? turnDurationMs : thoughtDurationMs
@@ -2785,10 +3012,12 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         ? getToolDescriptor(unwrapNormalizedTool(runningTool).name).verb
         : undefined
       const compactionEntries = timeline.filter((e) => e.kind === 'compaction')
-      const interimNotes = timeline
-        .filter((e): e is Extract<ExecutionTimelineEntry, { kind: 'note' }> => e.kind === 'note')
-        .map((e) => e.text.trim())
-        .filter(Boolean)
+      const interimNotes = timeline.filter(
+        (e): e is Extract<ExecutionTimelineEntry, { kind: 'note' }> =>
+          e.kind === 'note' && e.text.trim().length > 0,
+      )
+      const latestInterimNote =
+        interimNotes.length > 0 ? interimNotes[interimNotes.length - 1] : undefined
       const toolAndCompactionEntries: ExecutionTimelineEntry[] = [
         ...(aggregatedTools.length > 0
           ? [{ id: 'vertical-tools', kind: 'tools' as const, tools: [...aggregatedTools] }]
@@ -2803,12 +3032,10 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         onResolveApproval,
         onRetryTool,
       })
-      const liveWordsCombined =
-        interimNotes.length > 0 && finalText.trim().length > 0
-          ? `${interimNotes.join('\n\n')}\n\n${finalText}`
-          : finalText.trim().length > 0
-            ? finalText
-            : interimNotes.join('\n\n')
+      // While working in Vertical Stream mode: show ONLY the active/latest interim words
+      // (hiding earlier interim updates as new ones arrive), or final streaming output once started.
+      // When the turn completes, ALL interim words are revealed inside `Worked for`!
+      const hasLiveFinalText = finalText.trim().length > 0
       const thinkDurLabel = thoughtDurationMs ? formatCompactDuration(thoughtDurationMs) : undefined
 
       return (
@@ -2830,7 +3057,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
               renderThinkingIndicatorNode(
                 activeToolLabel
                   ? `${activeToolLabel}…`
-                  : finalText.trim().length > 0
+                  : hasLiveFinalText
                     ? 'Writing'
                     : 'Thinking',
               )
@@ -2844,7 +3071,21 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
             />
           </div>
           {renderUnmatchedApprovals()}
-          {renderMarkdown(liveWordsCombined, isLive && isRunning)}
+          {hasLiveFinalText ? (
+            renderMarkdown(finalText, isLive && isRunning)
+          ) : latestInterimNote ? (
+            <div
+              key={latestInterimNote.id}
+              data-slot="vertical-live-interim-note"
+              data-note-id={latestInterimNote.id}
+              className="min-w-0"
+            >
+              {renderMarkdown(
+                latestInterimNote.text,
+                Boolean(latestInterimNote.active && isLive && isRunning),
+              )}
+            </div>
+          ) : null}
         </div>
       )
     },

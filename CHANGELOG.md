@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.161] - 2026-12-11
+
+Added full theme customization and scrollable stream viewports for the nested **Thoughts** and **Agent Activity** boxes inside completed **Worked for** drawers, upgraded live **Vertical Stream** mode so newer interim agent words cleanly replace earlier interim updates while working and reveal every interim note inside **Worked for** once complete, and removed the horizontal divider line beneath the `Thinking` header across all **Reasoning Stream** styles.
+
+### Added
+- **Customizable `Worked For: Thoughts Box` (`chatcn_worked_for_thoughts`) & `Worked For: Agent Activity Box` (`chatcn_worked_for_activity`) (`crates/zenko-core/src/{ui.rs,studio_schema/{mod,tree}.rs}`, `webui/src/lib/{types.ts,api.ts}`, `webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Added `worked_for_thoughts_style` and `worked_for_activity_style` with 5 declarative box styles (`card`, `minimal`, `pill`, `accent_rail`, `glass`) plus independent per-component Border, Corner Radius & Background chrome (`component_chrome.worked_for_thoughts` & `component_chrome.worked_for_activity`) in Appearance Studio under **Agent Work Flow & Canvas**.
+  - Added dedicated `WorkedForThoughtsStreamBody` and `WorkedForActivityScrollBody` scrollable viewports: expanding **Thoughts** inside `Worked for` directly renders the user's scrollable **Reasoning Stream** (defaulting to Transitions.dev masked mono stream with left accent bar — zero double disclosure buttons), and expanding **Agent Activity** renders a smoothly scrollable **Tool Calls** list with soft vertical edge fade.
+
+### Changed & Fixed
+- **Live Vertical Stream Interim Agent Words Replacement (`webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - While the agent is working in `vertical_stream` mode, only the **latest** interim agent message displays below the tools feed — when new interim words arrive, earlier interim words are hidden automatically; once the turn completes, all interim notes collapse inside **Worked for** alongside `Thoughts` and `Agent Activity`, leaving only the final markdown output visible outside, and expanding **Worked for** reveals all interim notes in chronological order.
+  - Updated Appearance Studio's `vertical_stream` mode preview with 3 interactive states (`Working (Note 1)`, `Working (Note 2)`, `Completed (Worked for)`) demonstrating live replacement and full disclosure.
+- **Dividerless Reasoning Stream Headers (`webui/src/components/transitions/TransitionsPack.tsx`, `webui/src/components/aicss/AiCssKit.tsx`, `webui/src/components/chat/AgentResponseFlow.tsx`):**
+  - Removed the horizontal `border-t`/`border-b` divider lines beneath the `Thinking` header across all 5 **Reasoning Stream** styles (`transitions_reasoning`, `beui_agent_activity`, `aicss_thinking_reasoning`, `accent_rail_scroll`, `terminal_monologue`) as well as the vertical stream Tools feed and `WorkedForSubgroup` containers.
+
+### Verified
+- `npx tsc --noEmit` (0 errors), `cargo test -p zenko-core studio_schema` (3/3), 83/83 SSR smoke tests (including all 106 `chat_page` Studio previews, dividerless Reasoning Stream verification, live interim note replacement + complete `Worked for` disclosure, and all 5 `Worked For: Thoughts` / `Agent Activity` styles), and full `just verify`.
+
 ## [0.1.160] - 2026-12-11
 
 Upgraded **Vertical Stream** mode into a bounded 5-line auto-scrolling **Thoughts** stream + 5-latest-calls auto-scrolling **Agent Activity** feed + interim agent words with completed work nested cleanly inside **Worked for** (`Thoughts` & `Agent Activity` disclosures), separated **Reasoning Stream** (defaulting to **Transitions.dev Reasoning Stream**) from **Thinking Style**, curated and deduplicated option lists across **User Message Bubble**, **Thinking Animation**, **Thinking Loader** (moving **BeUI Agent Progress** into Loader), **Live State Animation**, **Tool: Web Search**, **Subagent**, **Trace / Trace Group / Tool Call**, **Plan / Todo / Task / Checkboxes**, **Code Block / Command Block**, and **Tool: Code Exec**, and fixed **RareUI StreamingResponse** plus all specialized tool Studio previews.

@@ -4,7 +4,7 @@
  * Specialized Tools, Planning, Agents, and Notices).
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import { FolderSearch, Hand, ListChecks, Paperclip, Pencil, RotateCcw, Terminal, Zap } from 'lucide-react'
+import { Brain, FolderSearch, Hand, ListChecks, Paperclip, Pencil, RotateCcw, Terminal, Zap } from 'lucide-react'
 import type {
   ModelInfo,
   PermissionMode as ZenkoPermissionMode,
@@ -22,6 +22,12 @@ import {
   ZenkoChatGutterAvatar,
   ZenkoConversationDivider,
 } from '@/components/chat/ChatStream'
+import {
+  WorkedForActivityDrawer,
+  WorkedForSubgroup,
+  WorkedForThoughtsStreamBody,
+  type WorkedForGroupStyle,
+} from '@/components/chat/AgentResponseFlow'
 import { formatTokenCount } from '@/lib/api'
 import { PromptComposer } from '@/components/chat/PromptComposer'
 import { ComposerRimLoader } from '@/components/chat/ComposerRimLoader'
@@ -294,20 +300,27 @@ function ChatCnModeOverviewPreview({ ui, replayTick = 0 }: { ui: UiCustomization
     | 'vertical_stream'
   const layout = (chatSlot.chatcn_message_layout || 'auto') as MessageLayout
   const [step, setStep] = useState(0)
-  const [pinnedStage, setPinnedStage] = useState<'auto' | 'working' | 'done'>('auto')
+  const [pinnedStage, setPinnedStage] = useState<'auto' | 'working1' | 'working2' | 'done'>('auto')
 
   useEffect(() => {
     setPinnedStage('auto')
     setStep(0)
     const timers = [
-      window.setTimeout(() => setStep(1), 950),
-      window.setTimeout(() => setStep(2), 2150),
-      window.setTimeout(() => setStep(3), 3350),
+      window.setTimeout(() => setStep(1), 1150),
+      window.setTimeout(() => setStep(2), 2350),
+      window.setTimeout(() => setStep(3), 3550),
     ]
     return () => timers.forEach((t) => window.clearTimeout(t))
   }, [mode, replayTick])
 
-  const effectiveStep = pinnedStage === 'working' ? 1 : pinnedStage === 'done' ? 3 : step
+  const effectiveStep =
+    pinnedStage === 'working1'
+      ? 0
+      : pinnedStage === 'working2'
+        ? 1
+        : pinnedStage === 'done'
+          ? 3
+          : step
   const isRunning = effectiveStep < 3
   const isCalm = mode === 'calm_status'
   const isVertical = mode === 'vertical_stream'
@@ -325,7 +338,7 @@ function ChatCnModeOverviewPreview({ ui, replayTick = 0 }: { ui: UiCustomization
 
   const activeTools =
     effectiveStep === 0
-      ? SAMPLE_TOOLS_1.slice(0, 2)
+      ? SAMPLE_TOOLS_1.slice(0, 4)
       : effectiveStep === 1
         ? [
             ...SAMPLE_TOOLS_1,
@@ -341,20 +354,29 @@ function ChatCnModeOverviewPreview({ ui, replayTick = 0 }: { ui: UiCustomization
         ? SAMPLE_THOUGHT_VERTICAL.split('\n').slice(0, 6).join('\n')
         : SAMPLE_THOUGHT_VERTICAL
 
+  const verticalNote1 = {
+    id: 'v-note-1',
+    kind: 'note' as const,
+    text: 'Audit complete — one high-severity finding: unpinned verify algorithms at `src/middleware/auth.ts:42`. Pinning HS256 and running regression tests next.',
+  }
+  const verticalNote2 = {
+    id: 'v-note-2',
+    kind: 'note' as const,
+    text: 'Pinned `HS256` allowlist in `src/middleware/auth.ts` — running the 28-case auth regression suite next.',
+  }
+
   const verticalTimeline: ExecutionTimelineEntry[] =
     effectiveStep === 0
       ? [
           { id: 'v-th-0', kind: 'thinking', text: verticalThinking, durationMs: 1400, active: true },
           { id: 'v-tl-0', kind: 'tools', tools: SAMPLE_TOOLS_1.slice(0, 4) },
+          verticalNote1,
         ]
       : [
           { id: 'v-th-1', kind: 'thinking', text: verticalThinking, durationMs: 2200, active: effectiveStep === 1 },
           { id: 'v-tl-1', kind: 'tools', tools: activeTools },
-          {
-            id: 'v-note',
-            kind: 'note',
-            text: 'Audit complete — one high-severity finding: unpinned verify algorithms at `src/middleware/auth.ts:42`. Pinning HS256 and running regression tests next.',
-          },
+          verticalNote1,
+          verticalNote2,
           {
             id: 'v-compact',
             kind: 'compaction',
@@ -380,19 +402,48 @@ function ChatCnModeOverviewPreview({ ui, replayTick = 0 }: { ui: UiCustomization
   return (
     <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
       <div className="flex flex-col gap-4">
-        <div className="flex items-center justify-end gap-1 text-[11px]">
-          <button
-            type="button"
-            onClick={() => setPinnedStage('working')}
-            className={cn(
-              'cursor-pointer rounded-md border px-2 py-0.5 transition-colors',
-              isRunning
-                ? 'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--fg)]'
-                : 'border-transparent text-[var(--muted)] hover:text-[var(--fg)]',
-            )}
-          >
-            Live working
-          </button>
+        <div className="flex flex-wrap items-center justify-end gap-1 text-[11px]">
+          {isVertical ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setPinnedStage('working1')}
+                className={cn(
+                  'cursor-pointer rounded-md border px-2 py-0.5 transition-colors',
+                  isRunning && effectiveStep === 0
+                    ? 'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--fg)]'
+                    : 'border-transparent text-[var(--muted)] hover:text-[var(--fg)]',
+                )}
+              >
+                Working (Note 1)
+              </button>
+              <button
+                type="button"
+                onClick={() => setPinnedStage('working2')}
+                className={cn(
+                  'cursor-pointer rounded-md border px-2 py-0.5 transition-colors',
+                  isRunning && effectiveStep >= 1
+                    ? 'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--fg)]'
+                    : 'border-transparent text-[var(--muted)] hover:text-[var(--fg)]',
+                )}
+              >
+                Working (Note 2)
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setPinnedStage('working2')}
+              className={cn(
+                'cursor-pointer rounded-md border px-2 py-0.5 transition-colors',
+                isRunning
+                  ? 'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--fg)]'
+                  : 'border-transparent text-[var(--muted)] hover:text-[var(--fg)]',
+              )}
+            >
+              Live working
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setPinnedStage('done')}
@@ -1502,6 +1553,61 @@ export function renderChatCnStudioPreview(
     chatcn_mode_overview: () => <ChatCnModeOverviewPreview ui={ui} replayTick={replayTick} />,
     chatcn_tree_rail: () => <ChatCnTreeRailPreview ui={ui} />,
     chatcn_worked_for: () => <ChatCnWorkedForPreview ui={ui} />,
+    chatcn_worked_for_thoughts: () => {
+      const groupStyle = (chatSlot.worked_for_thoughts_style || 'card') as WorkedForGroupStyle
+      const chrome = resolveComponentChrome(chatSlot, 'worked_for_thoughts')
+      const streamStyle = chatSlot.chatcn_reasoning_stream_style || 'transitions_reasoning'
+      return (
+        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[620px]">
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
+              <span>
+                box: <strong style={{ color: 'var(--accent)' }}>{groupStyle}</strong> · stream:{' '}
+                <strong className="text-[var(--fg)]">{streamStyle}</strong>
+              </span>
+              <span>click header to fold/expand</span>
+            </div>
+            <WorkedForSubgroup
+              slot="worked-for-thoughts"
+              label="Thoughts"
+              meta="48s"
+              icon={Brain}
+              groupStyle={groupStyle}
+              chromeClass={chrome}
+              defaultOpen={true}
+            >
+              <WorkedForThoughtsStreamBody
+                text={SAMPLE_THOUGHT_VERTICAL}
+                streamStyle={streamStyle}
+                maxHeightPx={148}
+              />
+            </WorkedForSubgroup>
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_worked_for_activity: () => {
+      const groupStyle = (chatSlot.worked_for_activity_style || 'card') as WorkedForGroupStyle
+      return (
+        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[620px]">
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
+              <span>
+                box: <strong style={{ color: 'var(--accent)' }}>{groupStyle}</strong> · tools:{' '}
+                <strong className="text-[var(--fg)]">{chatSlot.chatcn_tool_variant || 'inline'}</strong>
+              </span>
+              <span>scrollable up/down · click header to fold</span>
+            </div>
+            <WorkedForActivityDrawer
+              tools={[...SAMPLE_TOOLS_1, ...SAMPLE_TOOLS_2]}
+              chatSlot={chatSlot}
+              defaultOpen={true}
+              maxHeightPx={172}
+            />
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_canvas_layout: () => <ChatCnCanvasLayoutPreview ui={ui} />,
     chatcn_surface_chrome: () => <ChatCnCanvasLayoutPreview ui={ui} />,
 
@@ -2922,6 +3028,8 @@ export function renderChatCnStudioPreview(
     'chatcn_mode_overview',
     'chatcn_tree_rail',
     'chatcn_worked_for',
+    'chatcn_worked_for_thoughts',
+    'chatcn_worked_for_activity',
     'chatcn_canvas_layout',
     'chatcn_surface_chrome',
     'chatcn_message',

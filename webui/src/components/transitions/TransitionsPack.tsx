@@ -246,7 +246,7 @@ export function TransitionsReasoningStream({
       </button>
 
       {open && text.trim().length > 0 ? (
-        <div className="border-t border-[var(--border)]/55 px-3 py-2">
+        <div className="px-3 pb-2 pt-0.5">
           <div
             ref={scrollRef}
             onScroll={() => {

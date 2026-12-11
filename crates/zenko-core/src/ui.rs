@@ -1494,6 +1494,10 @@ pub struct ChatPageSlotConfig {
     pub chatcn_reasoning_stream_style: String,
     #[serde(default = "default_chatcn_tool_code_exec_variant")]
     pub chatcn_tool_code_exec_variant: String,
+    #[serde(default = "default_worked_for_group_style")]
+    pub worked_for_thoughts_style: String,
+    #[serde(default = "default_worked_for_group_style")]
+    pub worked_for_activity_style: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1761,6 +1765,8 @@ impl Default for ChatPageSlotConfig {
             chatcn_handoff_variant: default_chatcn_handoff_variant(),
             chatcn_reasoning_stream_style: default_chatcn_reasoning_stream_style(),
             chatcn_tool_code_exec_variant: default_chatcn_tool_code_exec_variant(),
+            worked_for_thoughts_style: default_worked_for_group_style(),
+            worked_for_activity_style: default_worked_for_group_style(),
         }
     }
 }
@@ -1769,6 +1775,7 @@ fn default_chatcn_mode() -> String { "interleaved".into() }
 fn default_vertical_stream_style() -> String { "transitions_reasoning".into() }
 fn default_chatcn_reasoning_stream_style() -> String { "transitions_reasoning".into() }
 fn default_chatcn_tool_code_exec_variant() -> String { "chatcn".into() }
+fn default_worked_for_group_style() -> String { "card".into() }
 fn default_activity_badges_position() -> String { "under_header".into() }
 fn default_chatcn_trace_group_variant() -> String { "chatcn".into() }
 fn default_chatcn_system_notice_variant() -> String { "chatcn".into() }

@@ -215,6 +215,8 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     agent_tree_show_durations: true,
     agent_tree_density: 'balanced',
     worked_for_style: 'minimal',
+    worked_for_thoughts_style: 'card',
+    worked_for_activity_style: 'card',
     worked_for_show_duration: true,
     worked_for_show_summary: true,
     worked_for_default_open: false,

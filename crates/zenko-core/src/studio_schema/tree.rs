@@ -277,6 +277,50 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
+                id: "chatcn_worked_for_thoughts",
+                group: "Agent Work Flow & Canvas",
+                label: "Worked For: Thoughts Box",
+                description: "Customize the nested collapsible 'Thoughts' box inside Worked For — container style, expanded scrollable Reasoning Stream style, border, corner radius & background.",
+                preview: "chatcn_worked_for_thoughts",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.worked_for_thoughts_style",
+                        "Thoughts Box Style",
+                        "Structured box, minimal line, compact pill, accent left rail, or subtle glass.",
+                        OPT_WORKED_FOR_GROUP_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_reasoning_stream_style",
+                        "Expanded Thoughts Stream",
+                        "Transitions.dev Reasoning Stream (default scrollable view), BeUI Agent Activity, AICSS Scrollable, Accent Rail, or Terminal Monologue.",
+                        OPT_CHATCN_REASONING_STREAM_STYLE,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.worked_for_thoughts"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_worked_for_activity",
+                group: "Agent Work Flow & Canvas",
+                label: "Worked For: Agent Activity Box",
+                description: "Customize the nested collapsible 'Agent Activity' box inside Worked For — container style, expanded scrollable tool calls style, border, corner radius & background.",
+                preview: "chatcn_worked_for_activity",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.worked_for_activity_style",
+                        "Agent Activity Box Style",
+                        "Structured box, minimal line, compact pill, accent left rail, or subtle glass.",
+                        OPT_WORKED_FOR_GROUP_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_tool_variant",
+                        "Expanded Tool Calls Style",
+                        "Choose how tool calls render inside the scrollable Agent Activity drawer.",
+                        OPT_CHATCN_TOOL_VARIANT,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.worked_for_activity"),
+                ],
+            },
+            StudioSubComponent {
                 id: "chatcn_canvas_layout",
                 group: "Agent Work Flow & Canvas",
                 label: "Chat Canvas & Column",
