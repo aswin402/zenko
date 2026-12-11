@@ -526,28 +526,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
-                id: "chatcn_message_parts",
-                group: "Messages & Conversation",
-                label: "Message Parts",
-                description: "Structured multi-part turn renderer sequencing text, reasoning, tools, and files inside a message.",
-                preview: "chatcn_message_parts",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.chatcn_tool_variant",
-                        "Part Tool Style",
-                        "Inline rows or structured cards for tool parts inside a turn.",
-                        OPT_CHATCN_TOOL_VARIANT,
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.chatcn_reasoning_variant",
-                        "Part Reasoning Style",
-                        "Minimal chevron line, inline vertical guide, or structured card.",
-                        OPT_CHATCN_REASONING_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_message_parts"),
-                ],
-            },
-            StudioSubComponent {
                 id: "chatcn_message_actions",
                 group: "Messages & Conversation",
                 label: "Message Actions",
@@ -1050,66 +1028,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
-                id: "chatcn_mention_menu",
-                group: "Composer & Controls",
-                label: "Mention Menu (@)",
-                description: "Searchable `@` reference menu for inserting files, symbols, workspace folders, memories, and skills.",
-                preview: "chatcn_mention_menu",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.composer_menu_animation",
-                        "Menu Animation",
-                        "Opening transition for the @mention popup list.",
-                        OPT_COMPOSER_MENU_ANIMATION,
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.composer_menu_density",
-                        "Menu Density",
-                        "Row padding inside the mention menu.",
-                        OPT_COMPOSER_MENU_DENSITY,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_mention_menu"),
-                ],
-            },
-            StudioSubComponent {
-                id: "chatcn_slash_menu",
-                group: "Composer & Controls",
-                label: "Slash Command Menu (/)",
-                description: "Keyboard-first `/` command palette popup inside the composer for skills, workflows, and session actions.",
-                preview: "chatcn_slash_menu",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.composer_menu_animation",
-                        "Menu Animation",
-                        "Opening transition for the slash command popup.",
-                        OPT_COMPOSER_MENU_ANIMATION,
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.composer_menu_density",
-                        "Menu Density",
-                        "Row padding inside the slash command menu.",
-                        OPT_COMPOSER_MENU_DENSITY,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_slash_menu"),
-                ],
-            },
-            StudioSubComponent {
-                id: "chatcn_mode_switcher",
-                group: "Composer & Controls",
-                label: "Agent Mode Switcher",
-                description: "Segmented composer mode bar switching cleanly between Web Search, Deep Research, Canvas, and Agent workflows.",
-                preview: "chatcn_mode_switcher",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.chatcn_mode_switcher_variant",
-                        "Mode Switcher Layout",
-                        "Dropdown menu + active chips, single exclusive mode toggle, or inline segmented pills.",
-                        OPT_CHATCN_MODE_SWITCHER_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_mode_switcher"),
-                ],
-            },
-            StudioSubComponent {
                 id: "chatcn_send_button",
                 group: "Composer & Controls",
                 label: "Send Button",
@@ -1231,39 +1149,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     surface_chrome("components.chat_page.component_chrome.uistacks_connectors_strip"),
                 ],
             },
-            StudioSubComponent {
-                id: "uistacks_prompt_attachments",
-                group: "Composer & Controls",
-                label: "Prompt Attachments Strip",
-                description: "UIStacks horizontal file/diff attachment strip rendered above the prompt textarea.",
-                preview: "uistacks_prompt_attachments",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.uistacks_prompt_attachments_style",
-                        "Attachments Strip Layout",
-                        "Full attachment chip strip with Attach CTA or ultra-compact file pills.",
-                        OPT_UISTACKS_PROMPT_ATTACHMENTS_STYLE,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.uistacks_prompt_attachments"),
-                ],
-            },
-            StudioSubComponent {
-                id: "uistacks_mention_prompt",
-                group: "Composer & Controls",
-                label: "Mention Prompt Bar",
-                description: "UIStacks interactive `@workspace`, `@git-diff`, `@memories`, and `@skills` scope toggle bar.",
-                preview: "uistacks_mention_prompt",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.uistacks_mention_prompt_style",
-                        "Mention Bar Style",
-                        "Interactive scope toggle pills or compact inline prompt bar.",
-                        OPT_UISTACKS_MENTION_PROMPT_STYLE,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.uistacks_mention_prompt"),
-                ],
-            },
-
             // ── Group 4: Live Activity & Reasoning ───────────────────────────
             StudioSubComponent {
                 id: "chatcn_thinking_indicator",
@@ -1448,22 +1333,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_CHATCN_MARKDOWN_DENSITY,
                     ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_markdown"),
-                ],
-            },
-            StudioSubComponent {
-                id: "uistacks_redacted_text",
-                group: "Markdown & Rich Content",
-                label: "Redacted Text",
-                description: "UIStacks click-to-reveal redaction span for masked API keys, secrets, and sensitive prose.",
-                preview: "uistacks_redacted_text",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.uistacks_redacted_mode",
-                        "Redaction Mask Style",
-                        "Optical privacy blur, solid dot mask (••••), or explicit `[REDACTED]` label pill.",
-                        OPT_UISTACKS_REDACTED_MODE,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.uistacks_redacted_text"),
                 ],
             },
             StudioSubComponent {
@@ -2189,38 +2058,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
-                id: "chatcn_follow_ups",
-                group: "Planning, Agents & Git",
-                label: "Suggested Follow-Ups",
-                description: "Contextual next-step prompt suggestions (ChatCN List/Chips or shadcn/ui AI Elements Suggestions).",
-                preview: "chatcn_follow_ups",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.chatcn_follow_ups_variant",
-                        "Follow-Ups Style",
-                        "ChatCN hairline rows, wrapped chips, or shadcn/ui AI Elements capsule suggestions.",
-                        OPT_CHATCN_FOLLOW_UPS_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_follow_ups"),
-                ],
-            },
-            StudioSubComponent {
-                id: "chatcn_confirmation_card",
-                group: "Planning, Agents & Git",
-                label: "Confirmation Card",
-                description: "High-clarity confirmation card for sensitive actions (ChatCN ConfirmationCard or shadcn/ui AI Elements Confirmation).",
-                preview: "chatcn_confirmation_card",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.chatcn_confirmation_variant",
-                        "Confirmation Style",
-                        "ChatCN ConfirmationCard receipt or shadcn/ui AI Elements Alert Confirmation bar.",
-                        OPT_CHATCN_CONFIRMATION_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_confirmation_card"),
-                ],
-            },
-            StudioSubComponent {
                 id: "chatcn_background_run",
                 group: "Planning, Agents & Git",
                 label: "Background Run Status",
@@ -2234,118 +2071,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_CHATCN_BACKGROUND_RUN_VARIANT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_background_run"),
-                ],
-            },
-            StudioSubComponent {
-                id: "chatcn_generation_stats",
-                group: "Planning, Agents & Git",
-                label: "Generation Stats",
-                description: "Compact streaming telemetry strip displaying TTFT, tokens/sec throughput, output tokens, and model latency.",
-                preview: "chatcn_generation_stats",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.chatcn_generation_stats_variant",
-                        "Stats Presentation",
-                        "Full breakdown panel, inline telemetry line, or clickable popover pill.",
-                        OPT_CHATCN_GENERATION_STATS_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_generation_stats"),
-                ],
-            },
-            StudioSubComponent {
-                id: "ai_elements_artifact",
-                group: "Planning, Agents & Git",
-                label: "AI Elements: Artifact Canvas",
-                description: "Official shadcn/ui AI Elements framed artifact header, toolbar actions, and generated document canvas.",
-                preview: "ai_elements_artifact",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.ai_elements_artifact_variant",
-                        "Artifact Frame Style",
-                        "Full framed Artifact card or compact workspace artifact panel.",
-                        OPT_AI_ELEMENTS_ARTIFACT_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.ai_elements_artifact"),
-                ],
-            },
-            StudioSubComponent {
-                id: "ai_elements_file_tree",
-                group: "Planning, Agents & Git",
-                label: "AI Elements: File Tree",
-                description: "Official shadcn/ui AI Elements interactive collapsible workspace directory & file tree.",
-                preview: "ai_elements_file_tree",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.ai_elements_file_tree_variant",
-                        "File Tree Presentation",
-                        "Expanded interactive folder tree or compact workspace manifest.",
-                        OPT_AI_ELEMENTS_FILE_TREE_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.ai_elements_file_tree"),
-                ],
-            },
-            StudioSubComponent {
-                id: "uistacks_review_stack",
-                group: "Planning, Agents & Git",
-                label: "Review Stack",
-                description: "UIStacks interactive card stack for stepping through proposed file edits and agent actions with Accept / Skip.",
-                preview: "uistacks_review_stack",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.uistacks_review_stack_variant",
-                        "Review Stack Layout",
-                        "Layered card deck or compact review queue list.",
-                        OPT_UISTACKS_REVIEW_STACK_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.uistacks_review_stack"),
-                ],
-            },
-            StudioSubComponent {
-                id: "ai_elements_schema",
-                group: "Planning, Agents & Git",
-                label: "AI Elements: Schema Display",
-                description: "Official shadcn/ui AI Elements structured HTTP method + typed JSON API schema inspector.",
-                preview: "ai_elements_schema",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.ai_elements_artifact_variant",
-                        "Schema Panel Density",
-                        "Full framed schema card or compact inline inspector.",
-                        OPT_AI_ELEMENTS_ARTIFACT_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.ai_elements_schema"),
-                ],
-            },
-            StudioSubComponent {
-                id: "ai_elements_env",
-                group: "Planning, Agents & Git",
-                label: "AI Elements: Environment Variables",
-                description: "Official shadcn/ui AI Elements masked secret & environment variable inspector with reveal and copy.",
-                preview: "ai_elements_env",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.uistacks_redacted_mode",
-                        "Secret Mask Style",
-                        "Choose how masked environment values display before reveal.",
-                        OPT_UISTACKS_REDACTED_MODE,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.ai_elements_env"),
-                ],
-            },
-            StudioSubComponent {
-                id: "ai_elements_package",
-                group: "Planning, Agents & Git",
-                label: "AI Elements: Package Info",
-                description: "Official shadcn/ui AI Elements dependency version upgrade & release diff card.",
-                preview: "ai_elements_package",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.ai_elements_artifact_variant",
-                        "Package Card Density",
-                        "Full framed package card or compact inline version row.",
-                        OPT_AI_ELEMENTS_ARTIFACT_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.ai_elements_package"),
                 ],
             },
 

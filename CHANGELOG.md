@@ -4,6 +4,26 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.163] - 2026-12-12
+
+Wired the remaining high-value live **ChatCN** components (`ResearchProgress`, `AgentCard`, `FileCard`) plus full Studio variant and independent per-component chrome dispatch across every specialized tool renderer, and decluttered Appearance Studio & the WebUI codebase by removing **16 duplicated or preview-only Studio entries** and **11 dead zero-import ChatCN component files**.
+
+### Added & Wired Live
+- **Live Multi-Step `ResearchProgress` (`webui/src/components/chat/{ZenkoActivityBadges,AgentResponseFlow}.tsx`):**
+  - Added `<TurnResearchProgress>` automatically surfacing live phase tracking (`Searching` -> `Reading` -> `Writing` -> `Complete`), discovered/read source counts, and expandable search/read activity during multi-step web research turns (`zsearch`, `web_search`, `zcrawl`, `web_fetch`, `research_vault`) and inside expanded `Worked for` drawers.
+  - Honors `chatcn_research_variant` (`card`, `plain`, `ai_elements_cot` -> `AiElementsChainOfThought`) and independent `component_chrome.chatcn_research_progress` border/radius/background overrides.
+- **Live `AgentCard` & `FileCard` Tool Renderers (`webui/src/components/chat/ChatCnToolRenderer.tsx`):**
+  - Wired `agent_list`, `agent_wait`, `agent_kill`, `agent_worktree`, and `orchestrate_control` to `<AgentCard>` / `<AiElementsAgent>` (with deterministic multi-agent roster parsing, `card` / `row` / `ai_elements_agent` variants, and `component_chrome.chatcn_agent_card`).
+  - Wired `desktop_open` / `open_file` / `export_file` and deliverable non-code artifacts written by `file_write` (`.pdf`, `.png`, `.svg`, `.csv`, `.xlsx`, `.zip`, `.docx`, `.pptx`, `.html`, etc.) to `<FileCard>` / `<UiStacksAttachment>` / `<BeuiFileTree>` with inline text preview dialogs and `component_chrome.chatcn_file_card`.
+- **Full Studio Variant & Per-Component Chrome Propagation Across Specialized Tools (`webui/src/components/chat/{ChatCnToolRenderer,AgentResponseFlow}.tsx`):**
+  - Passed `chatSlot` directly into `ChatCnToolRenderer` so live `TestResults` (`chatcn`, `ai_elements_tests`, `compact`), `StackTrace` (`card`, `compact`, `ai_elements_stack`), `RetrievedChunks` (`score`, `aui_retrieval_chunks`, `rank`, `compact`), `BackgroundRun` (`card`, `row`, `ai_elements_queue`), `Handoff` (`card_banner`, `arrow_pill`, `timeline_step`, `minimal_inline`), `CommitCard` (`chatcn`, `ai_elements_commit`), and every `Tool:*` card immediately reflect their selected Studio variant and independent border/radius/background chrome.
+
+### Removed (Deduplication & Dead-Code Cleanup)
+- **Removed 16 Duplicated or Unwired Preview-Only Studio Entries (`crates/zenko-core/src/studio_schema/{tree,mod}.rs`, `webui/src/components/views/{ChatCnStudioPreviews,ChatCnRichPreviews}.tsx`):**
+  - Deduplicated and removed `chatcn_message_parts`, `chatcn_mention_menu`, `chatcn_slash_menu`, `chatcn_mode_switcher`, `uistacks_prompt_attachments`, `uistacks_mention_prompt`, `uistacks_redacted_text`, `chatcn_follow_ups`, `chatcn_confirmation_card` (covered by `Tool Approval & Approval Card`), `chatcn_generation_stats` (covered by `Turn Telemetry & Metadata` + `Cost Display`), `ai_elements_file_tree` (covered by `Changed Files & File Tree`), `uistacks_review_stack`, `ai_elements_artifact`, `ai_elements_schema`, `ai_elements_env`, and `ai_elements_package`.
+- **Deleted 11 Dead Zero-Import ChatCN Component Files (`webui/src/components/ui/chatcn/`):**
+  - Removed unused `attachment.tsx`, `citation.tsx`, `model-picker.tsx`, `reasoning-effort.tsx`, `message-parts.tsx`, `mention-menu.tsx`, `slash-menu.tsx`, `mode-switcher.tsx`, `follow-ups.tsx`, `confirmation-card.tsx`, and `generation-stats.tsx`.
+
 ## [0.1.162] - 2026-12-12
 
 Fixed live streaming Markdown alignment & formatting across all streaming styles, bundled offline **KaTeX Math** with full inline `$...$` / `\( ... \)` and display `$$...$$` / `\[ ... \]` rendering plus Tier-1 agent formatting guidance, eliminated the "eye-close" transition blink across all 3 **Agent Working Modes**, fixed **Model Picker** popover clipping via `document.body` portal and added trigger button customization (**Button Style**, **Show Provider Name**, **Show Model Icon**), wired **Interleaved** mode to respect the selected **Reasoning Stream** (`Transitions.dev`), unified **User Message Bubble** Copy/Edit actions on the same row as the timestamp, fixed sticky table header overlap with opaque theme surface fills, replaced tall native scrollbars on tables and the chat viewport with compact draggable pill scrollbars, fixed **Left Menubar** customization across all 5 frame styles & collapsed rail while removing the unused **Workspace Profile Menu**, and wired 5 additional **ChatCN** components (`TestResults`, `StackTrace`, `RetrievedChunks`, `BackgroundRun`, `Handoff`) plus real Zenko tool mappings.

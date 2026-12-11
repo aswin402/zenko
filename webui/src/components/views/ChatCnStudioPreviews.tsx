@@ -51,16 +51,12 @@ import {
 } from '@/components/chat/ThinkingActivityKit'
 import { PromptInputButton } from '@/components/ui/chatcn/prompt-input'
 import { PermissionMode } from '@/components/ui/chatcn/permission-mode'
-import { MentionMenu } from '@/components/ui/chatcn/mention-menu'
-import { SlashMenu } from '@/components/ui/chatcn/slash-menu'
-import { ModeChips, ModeSwitcher } from '@/components/ui/chatcn/mode-switcher'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import {
   AiElementsChainOfThought,
   AiElementsCheckpoint,
   AiElementsContext,
   AiElementsSuggestions,
-  AiElementsTool,
 } from '@/components/ai-elements'
 import { BoardUiChip } from '@/components/boardui/BoardUiKit'
 import { LibrariesMetalFx } from '@/components/libraries/LibrariesDevKit'
@@ -91,8 +87,6 @@ import {
   UiStacksConnectorsStrip,
   UiStacksContextMeter,
   UiStacksFeedback,
-  UiStacksMentionPrompt,
-  UiStacksPromptAttachments,
   UiStacksRestorePoints,
 } from '@/components/uistacks'
 import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
@@ -126,7 +120,6 @@ import {
   MessageActionCopy,
   MessageActions,
 } from '@/components/ui/chatcn/message-actions'
-import { MessageParts } from '@/components/ui/chatcn/message-parts'
 import { MessageFeedback } from '@/components/ui/chatcn/message-feedback'
 import { ReadAloud } from '@/components/ui/chatcn/read-aloud'
 import { Conversation } from '@/components/ui/chatcn/conversation'
@@ -828,121 +821,6 @@ function PromptMenuPanelPreview({ ui, replayTick = 0 }: { ui: UiCustomization; r
   )
 }
 
-function ChatCnMentionMenuPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
-  const chatSlot = ui.components.chat_page
-  const chrome = resolveComponentChrome(chatSlot, 'chatcn_mention_menu')
-  const menuAnim = chatSlot.composer_menu_animation || 'transitions_dropdown'
-  return (
-    <ChatCnPreviewStage ui={ui} key={`mm-${menuAnim}-${replayTick}`}>
-      <div className="flex justify-start">
-        <MentionMenu
-          open
-          anchor={null}
-          query=""
-          onSelect={() => {}}
-          data-composer-menu-anim={menuAnim}
-          className={chrome}
-          items={[
-            { id: 'f1', kind: 'file', label: 'AgentResponseFlow.tsx', detail: 'webui/src/components/chat' },
-            { id: 'f2', kind: 'file', label: 'studio_schema/tree.rs', detail: 'crates/zenko-core/src' },
-            { id: 'd1', kind: 'folder', label: 'crates/zenko-runtime', detail: 'Autonomous agent runtime' },
-            { id: 's1', kind: 'symbol', label: 'ThinkingActivityKit', detail: 'Separated thinking & loader kit' },
-            { id: 'a1', kind: 'agent', label: 'Codebase Researcher', detail: 'Read-only specialist subagent' },
-          ]}
-        />
-      </div>
-    </ChatCnPreviewStage>
-  )
-}
-
-function ChatCnSlashMenuPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
-  const chatSlot = ui.components.chat_page
-  const chrome = resolveComponentChrome(chatSlot, 'chatcn_slash_menu')
-  const menuAnim = chatSlot.composer_menu_animation || 'transitions_dropdown'
-  return (
-    <ChatCnPreviewStage ui={ui} key={`sm-${menuAnim}-${replayTick}`}>
-      <div className="flex justify-start">
-        <SlashMenu
-          open
-          anchor={null}
-          query=""
-          onSelect={() => {}}
-          data-composer-menu-anim={menuAnim}
-          className={chrome}
-          commands={[
-            { name: 'verify', description: 'Run WebUI build + workspace check & tests', category: 'Workflow', shortcut: ['⌘', '⇧', 'V'] },
-            { name: 'compact', description: 'Summarize older turns to reclaim context window', category: 'Session', immediate: true },
-            { name: 'review', description: 'Audit uncommitted git diff for security & minimalism', category: 'Skills', kind: 'skill', argumentHint: '[--strict]' },
-            { name: 'graph', description: 'Inspect Knowledge Graph entities and linked skills', category: 'Memory', argumentHint: '<query>' },
-          ]}
-        />
-      </div>
-    </ChatCnPreviewStage>
-  )
-}
-
-function ChatCnModeSwitcherPreview({ ui }: { ui: UiCustomization }) {
-  const [modes, setModes] = useState<string[]>(['web-search', 'deep-research'])
-  const variant = ui.components.chat_page.chatcn_mode_switcher_variant || 'menu_chips'
-  const chrome = resolveComponentChrome(ui.components.chat_page, 'chatcn_mode_switcher')
-
-  if (variant === 'pills') {
-    const opts = [
-      { id: 'web-search', label: 'Web Search' },
-      { id: 'deep-research', label: 'Deep Research' },
-      { id: 'canvas', label: 'Canvas' },
-      { id: 'image', label: 'Image' },
-    ]
-    return (
-      <ChatCnPreviewStage ui={ui}>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {opts.map((m) => {
-            const active = modes.includes(m.id)
-            return (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() =>
-                  setModes((prev) =>
-                    prev.includes(m.id) ? prev.filter((x) => x !== m.id) : [...prev, m.id],
-                  )
-                }
-                className={cn(
-                  'cursor-pointer rounded-full border px-3 py-1 text-[12px] transition-colors',
-                  active
-                    ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] font-medium text-[var(--fg)]'
-                    : 'border-[var(--border)] bg-[var(--surface)]/70 text-[var(--muted)] hover:text-[var(--fg)]',
-                  chrome,
-                )}
-              >
-                {m.label}
-              </button>
-            )
-          })}
-        </div>
-      </ChatCnPreviewStage>
-    )
-  }
-
-  return (
-    <ChatCnPreviewStage ui={ui}>
-      <div className="flex flex-wrap items-center gap-2.5">
-        <ModeSwitcher
-          exclusive={variant === 'exclusive'}
-          value={variant === 'exclusive' ? modes.slice(0, 1) : modes}
-          onValueChange={setModes}
-          side="bottom"
-          className={chrome}
-        />
-        <ModeChips
-          value={variant === 'exclusive' ? modes.slice(0, 1) : modes}
-          onValueChange={setModes}
-        />
-      </div>
-    </ChatCnPreviewStage>
-  )
-}
-
 function ChatCnUserMessagePreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
   const rawLayout = chatSlot.chatcn_message_layout || 'auto'
@@ -1622,141 +1500,6 @@ export function renderChatCnStudioPreview(
     chatcn_avatars: () => <ChatCnAgentAvatarPreview ui={ui} />,
     chatcn_turn_header: () => <ChatCnTurnHeaderPreview ui={ui} />,
     chatcn_turn_meta: () => <ChatCnTurnMetaPreview ui={ui} />,
-    chatcn_message_parts: () => {
-      const partsChrome = resolveComponentChrome(chatSlot, 'chatcn_message_parts', {
-        padIfStyled: 'p-3',
-      })
-      const rawReasonVar = chatSlot.chatcn_reasoning_variant || 'minimal'
-      const rawToolVar = chatSlot.chatcn_tool_variant || 'inline'
-      const toolVar: 'inline' | 'card' = rawToolVar === 'card' ? 'card' : 'inline'
-      return (
-        <ChatCnPreviewStage ui={ui}>
-          <MessageParts
-            className={partsChrome}
-            toolVariant={toolVar}
-            renderText={(text, { streaming }) => <Markdown streaming={streaming}>{text}</Markdown>}
-            components={{
-              reasoning: ({ part }) =>
-                rawReasonVar === 'ai_elements_cot' ? (
-                  <AiElementsChainOfThought
-                    title="Chain of Thought"
-                    durationLabel="2.0s"
-                    steps={[
-                      {
-                        id: 'mp-cot-1',
-                        label: 'Inspecting JWT verification path',
-                        description: part.text,
-                        status: 'complete',
-                        kind: 'search',
-                        badges: ['src/middleware/auth.ts'],
-                      },
-                    ]}
-                  />
-                ) : rawReasonVar === 'beui_reasoning' ? (
-                  <div className="flex flex-col gap-1.5">
-                    <BeuiReasoningText phrases={['Inspecting JWT verification…', 'Pinning HS256…']} />
-                    <p className="text-xs text-[var(--muted)]">{part.text}</p>
-                  </div>
-                ) : (
-                  <Reasoning
-                    text={part.text}
-                    state={part.state === 'streaming' ? 'streaming' : 'done'}
-                    durationMs={2000}
-                    variant={rawReasonVar === 'inline' || rawReasonVar === 'card' ? rawReasonVar : 'minimal'}
-                    defaultOpen={rawReasonVar !== 'minimal'}
-                  />
-                ),
-              ...(rawToolVar === 'ai_elements_tool' ||
-              rawToolVar === 'beui_activity' ||
-              rawToolVar === 'beui_tool_result'
-                ? {
-                    tool: ({ part }) => {
-                      const name = part.toolName || part.type.replace(/^tool-/, '')
-                      return rawToolVar === 'ai_elements_tool' ? (
-                        <AiElementsTool
-                          name={name}
-                          state="completed"
-                          input={(part.input as Record<string, unknown>) || {}}
-                          output={String(part.output || '')}
-                        />
-                      ) : rawToolVar === 'beui_activity' ? (
-                        <BeuiAgentActivity
-                          status="complete"
-                          duration={1}
-                          defaultOpen
-                          items={[
-                            {
-                              id: part.toolCallId,
-                              type: 'tool',
-                              action: name.includes('search') ? 'search' : 'read',
-                              target:
-                                String(
-                                  (part.input as { path?: string; query?: string } | undefined)?.path ||
-                                    (part.input as { query?: string } | undefined)?.query ||
-                                    name,
-                                ),
-                            },
-                          ]}
-                        />
-                      ) : (
-                        <BeuiToolResult
-                          tool={name}
-                          title={name}
-                          kind="custom"
-                          status="success"
-                          meta="0.2s"
-                          defaultOpen
-                        >
-                          <BeuiToolResultOutput language="typescript">
-                            {String(part.output || '')}
-                          </BeuiToolResultOutput>
-                        </BeuiToolResult>
-                      )
-                    },
-                  }
-                : {}),
-            }}
-            message={{
-              id: 'demo-parts',
-              role: 'assistant',
-              parts: [
-                { type: 'reasoning', text: SAMPLE_THOUGHT, state: 'done' },
-                {
-                  type: 'tool-read_file',
-                  toolCallId: 'mp-1',
-                  state: 'output-available',
-                  input: { path: 'src/middleware/auth.ts' },
-                  output: 'export function verifyToken(token: string) { return jwt.verify(token, SECRET) }',
-                },
-                {
-                  type: 'tool-search_code',
-                  toolCallId: 'mp-2',
-                  state: 'output-available',
-                  input: { query: 'jwt.verify' },
-                  output: 'src/middleware/auth.ts:42  return jwt.verify(token, SECRET)',
-                },
-                {
-                  type: 'file',
-                  filename: 'auth-audit-report.md',
-                  mediaType: 'text/markdown',
-                  url: '#auth-audit-report',
-                },
-                {
-                  type: 'source-url',
-                  sourceId: 'rfc-7519',
-                  url: 'https://datatracker.ietf.org/doc/html/rfc7519',
-                  title: 'RFC 7519 — JSON Web Token (JWT)',
-                },
-                {
-                  type: 'text',
-                  text: 'Structured **Message Parts** sequence reasoning, tool invocations, generated files, sources, and Markdown prose cleanly in chronological order.',
-                },
-              ],
-            }}
-          />
-        </ChatCnPreviewStage>
-      )
-    },
     chatcn_message_actions: () => (
       <ChatCnPreviewStage ui={ui}>
         <div className="flex flex-col gap-2">
@@ -2295,9 +2038,6 @@ export function renderChatCnStudioPreview(
     prompt_permission_mode: () => <PromptPermissionPreview ui={ui} />,
     prompt_zmode: () => <PromptZModePreview ctx={ctx} />,
     prompt_menu_panel: () => <PromptMenuPanelPreview ui={ui} replayTick={replayTick} />,
-    chatcn_mention_menu: () => <ChatCnMentionMenuPreview ui={ui} replayTick={replayTick} />,
-    chatcn_slash_menu: () => <ChatCnSlashMenuPreview ui={ui} replayTick={replayTick} />,
-    chatcn_mode_switcher: () => <ChatCnModeSwitcherPreview ui={ui} />,
     chatcn_send_button: () => <ChatCnSendButtonPreview ui={ui} />,
     chatcn_reasoning_effort: () => <ChatCnReasoningEffortPreview ui={ui} />,
     chatcn_context_meter: () => {
@@ -2564,33 +2304,6 @@ export function renderChatCnStudioPreview(
             { id: 'c3', label: 'MCP Pool', kind: 'mcp', active: true, detail: '3 active servers' },
             { id: 'c4', label: 'Telegram', kind: 'telegram', active: false, detail: 'Gateway offline' },
           ]}
-        />
-      </ChatCnPreviewStage>
-    ),
-    uistacks_prompt_attachments: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <UiStacksPromptAttachments
-          styleVariant={
-            (chatSlot.uistacks_prompt_attachments_style || 'strip') as 'strip' | 'compact'
-          }
-          className={resolveComponentChrome(chatSlot, 'uistacks_prompt_attachments')}
-          onAdd={() => {}}
-          onRemove={() => {}}
-          items={[
-            { id: 'a1', name: 'ChatStream.tsx', kind: 'code', size: '44 KB', meta: 'TypeScript' },
-            { id: 'a2', name: 'auth-diff.patch', kind: 'diff', size: '2.1 KB', meta: '+42 −11' },
-            { id: 'a3', name: 'architecture.png', kind: 'image', size: '184 KB', meta: 'PNG' },
-          ]}
-        />
-      </ChatCnPreviewStage>
-    ),
-    uistacks_mention_prompt: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <UiStacksMentionPrompt
-          styleVariant={
-            (chatSlot.uistacks_mention_prompt_style || 'pills') as 'pills' | 'inline_menu'
-          }
-          className={resolveComponentChrome(chatSlot, 'uistacks_mention_prompt')}
         />
       </ChatCnPreviewStage>
     ),

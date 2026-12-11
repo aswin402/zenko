@@ -10,6 +10,9 @@
  */
 import { memo, type ReactNode } from 'react'
 import type { ApprovalRecord, ComponentSlots } from '@/lib/types'
+import { resolveComponentChrome } from '@/lib/chrome'
+import { HANDOFF_VARIANT_CLASS } from '@/lib/variant-styles'
+import { cn } from '@/lib/utils'
 import type { NormalizedToolStep } from '@/components/chat/ChatElements'
 import type { ToolDisplayState } from '@/lib/chatcn-types'
 import { ToolCall, type ToolCallProps } from '@/components/ui/chatcn/tool-call'
@@ -27,6 +30,8 @@ import { ToolMcp, isMcpToolName, parseMcpToolName } from '@/components/ui/chatcn
 import { ToolFallback, type ToolBaseProps } from '@/components/ui/chatcn/tool-fallback'
 import { CommitCard } from '@/components/ui/chatcn/commit-card'
 import { Subagent } from '@/components/ui/chatcn/subagent'
+import { AgentCard, type AgentStatus } from '@/components/ui/chatcn/agent-card'
+import { FileCard } from '@/components/ui/chatcn/file-card'
 import { DiffViewer } from '@/components/ui/chatcn/diff-viewer'
 import { TestResults, type TestCase } from '@/components/ui/chatcn/test-results'
 import { StackTrace } from '@/components/ui/chatcn/stack-trace'
@@ -41,7 +46,19 @@ import {
   FileDiff as BeuiFileDiff,
   type FileDiffLine,
 } from '@/components/beui-kit/components/agents/file-diff'
-import { AiElementsTool } from '@/components/ai-elements'
+import {
+  FileTree as BeuiFileTree,
+  FileTreeFile as BeuiFileTreeFile,
+  FileTreeFolder as BeuiFileTreeFolder,
+} from '@/components/beui-kit/components/motion/file-tree'
+import {
+  AiElementsAgent,
+  AiElementsCommit,
+  AiElementsQueue,
+  AiElementsStackTrace,
+  AiElementsTestResults,
+  AiElementsTool,
+} from '@/components/ai-elements'
 import KokonutAIDiffReview, { unifiedDiffToKokonutFiles } from '@/components/kokonutui/ai-diff-review'
 import { KokonutTerminal } from '@/components/kokonutui/ai-extended'
 import { WebSearch as RareUiWebSearch } from '@/components/rareui/web-search'
@@ -50,8 +67,9 @@ import { CodeRunner as AuiCodeRunner } from '@/components/assistant-ui/elements/
 import { WebSearch as AuiWebSearch } from '@/components/assistant-ui/elements/web-search'
 import { CodeDiff as AuiCodeDiff, type DiffLine as AuiDiffLine } from '@/components/assistant-ui/elements/code-diff'
 import { ReviewableDiff as AuiReviewableDiff } from '@/components/assistant-ui/elements/reviewable-diff'
+import { AuiRetrievalChunks } from '@/components/assistant-ui/elements/extended-elements'
 import { BeuiProDiffReviewFiles } from '@/components/beui-pro'
-import { UiStacksWebSearchProgress } from '@/components/uistacks'
+import { UiStacksAttachment, UiStacksWebSearchProgress } from '@/components/uistacks'
 import { CopyCommand } from '@/components/aimran/copy-command'
 import type { Source } from '@/components/ui/chatcn/sources'
 import {
@@ -435,10 +453,191 @@ function parseRetrievedChunks(content: string | undefined): RetrievedChunk[] {
   return out
 }
 
+/** Deterministic stack trace header + frames parser for AI Elements Stack Trace. */
+function parseStackTraceSummary(trace: string, fallbackName: string): {
+  errorType: string
+  message: string
+  frames: Array<{ fn: string; file: string; internal?: boolean }>
+} {
+  const lines = trace
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+  const firstLine = lines[0] || fallbackName
+  const colonIdx = firstLine.indexOf(':')
+  const errorType =
+    colonIdx > 0 && colonIdx < 36 ? firstLine.slice(0, colonIdx).trim() : fallbackName
+  const message =
+    colonIdx > 0 && colonIdx < 36 ? firstLine.slice(colonIdx + 1).trim() || firstLine : firstLine
+  const frames: Array<{ fn: string; file: string; internal?: boolean }> = []
+  for (const line of lines.slice(1)) {
+    if (frames.length >= 16) break
+    if (line.startsWith('at ')) {
+      const rest = line.slice(3).trim()
+      const openP = rest.indexOf('(')
+      const closeP = rest.lastIndexOf(')')
+      const fn = openP > 0 ? rest.slice(0, openP).trim() : 'anonymous'
+      const file = openP > 0 && closeP > openP ? rest.slice(openP + 1, closeP).trim() : rest
+      const internal =
+        file.includes('node:internal') || file.includes('node_modules') || file.startsWith('internal/')
+      frames.push({ fn, file, internal })
+    } else if (line.includes('.rs:') || line.includes('.ts:') || line.includes('.py:')) {
+      frames.push({ fn: 'frame', file: line })
+    }
+  }
+  return { errorType, message, frames }
+}
+
+const DELIVERABLE_EXTENSIONS = new Set([
+  'pdf',
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'gif',
+  'svg',
+  'csv',
+  'tsv',
+  'xlsx',
+  'xls',
+  'zip',
+  'tar',
+  'gz',
+  'docx',
+  'pptx',
+  'mp3',
+  'mp4',
+  'wav',
+  'html',
+])
+
+function pathExtension(filePath: string | undefined): string {
+  if (!filePath) return ''
+  const slash = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'))
+  const base = slash >= 0 ? filePath.slice(slash + 1) : filePath
+  const dot = base.lastIndexOf('.')
+  return dot > 0 ? base.slice(dot + 1).toLowerCase() : ''
+}
+
+function fileBasename(filePath: string): string {
+  const slash = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'))
+  return slash >= 0 ? filePath.slice(slash + 1) || filePath : filePath
+}
+
+function isDeliverableArtifactPath(filePath: string | undefined): boolean {
+  return DELIVERABLE_EXTENSIONS.has(pathExtension(filePath))
+}
+
+interface ParsedAgentCardItem {
+  id: string
+  name: string
+  description?: string
+  model?: string
+  tools?: string[]
+  status: AgentStatus
+}
+
+const AGENT_STATUS_TABLE: Readonly<Record<string, AgentStatus>> = {
+  running: 'running',
+  active: 'running',
+  working: 'running',
+  in_progress: 'running',
+  waiting: 'waiting',
+  pending: 'waiting',
+  done: 'done',
+  completed: 'done',
+  ok: 'done',
+  finished: 'done',
+  failed: 'failed',
+  error: 'failed',
+  killed: 'offline',
+  stopped: 'offline',
+  offline: 'offline',
+  idle: 'idle',
+}
+
+/** Deterministic extraction of one or more agent profiles from multi-agent orchestration tools. */
+function parseAgentCardItems(
+  tool: NormalizedToolStep,
+  args: Record<string, unknown>,
+): ParsedAgentCardItem[] {
+  const outObj = asObj(tool.content)
+  const rawList = Array.isArray(outObj.agents)
+    ? outObj.agents
+    : Array.isArray(outObj.workers)
+      ? outObj.workers
+      : Array.isArray(outObj.subagents)
+        ? outObj.subagents
+        : Array.isArray(outObj.items)
+          ? outObj.items
+          : null
+
+  const fallbackStatus: AgentStatus =
+    tool.status === 'running' ? 'running' : tool.status === 'error' ? 'failed' : 'done'
+
+  if (rawList && rawList.length > 0) {
+    const items: ParsedAgentCardItem[] = []
+    rawList.slice(0, 8).forEach((entry, idx) => {
+      if (!entry || typeof entry !== 'object') return
+      const rec = entry as Record<string, unknown>
+      const name =
+        pickStr(rec, ['role', 'name', 'agent', 'type', 'id', 'conversation_id']) || `Agent #${idx + 1}`
+      const rawStatus = (pickStr(rec, ['status', 'state']) || '').toLowerCase()
+      const rawTools = Array.isArray(rec.tools)
+        ? rec.tools.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        : undefined
+      items.push({
+        id: pickStr(rec, ['id', 'conversation_id']) || `${tool.id}-ag-${idx}`,
+        name,
+        description: pickStr(rec, ['task', 'description', 'summary', 'goal', 'prompt'])?.slice(0, 160),
+        model: pickStr(rec, ['model', 'model_id']),
+        tools: rawTools,
+        status: AGENT_STATUS_TABLE[rawStatus] ?? fallbackStatus,
+      })
+    })
+    if (items.length > 0) return items
+  }
+
+  const singleName =
+    pickStr(args, ['role', 'name', 'agent', 'agent_id', 'worker', 'target']) ??
+    pickStr(outObj, ['role', 'name', 'agent_id']) ??
+    humanChatCnToolTitle(tool.name)
+  const rawStatus = (pickStr(outObj, ['status', 'state']) || pickStr(args, ['action']) || '').toLowerCase()
+  const rawTools = Array.isArray(args.tools)
+    ? args.tools.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+    : undefined
+  return [
+    {
+      id: tool.id,
+      name: singleName,
+      description:
+        pickStr(args, ['task', 'prompt', 'goal', 'action']) ??
+        (tool.status !== 'running' ? tool.content?.slice(0, 160) : undefined),
+      model: pickStr(args, ['model']) ?? pickStr(outObj, ['model']),
+      tools: rawTools,
+      status:
+        tool.name.toLowerCase() === 'agent_kill' && tool.status === 'ok'
+          ? 'offline'
+          : (AGENT_STATUS_TABLE[rawStatus] ?? fallbackStatus),
+    },
+  ]
+}
+
+function chromeFor(
+  chatSlot: ComponentSlots['chat_page'] | undefined,
+  key: string,
+  fallback?: string,
+): string | undefined {
+  if (!chatSlot) return fallback
+  const specific = resolveComponentChrome(chatSlot, key)
+  return specific || fallback
+}
+
 type SpecializedKind =
   | 'file_read'
   | 'file_edit'
   | 'file_write'
+  | 'file_card'
   | 'search_code'
   | 'bash'
   | 'web_fetch'
@@ -448,6 +647,7 @@ type SpecializedKind =
   | 'code_exec'
   | 'commit'
   | 'subagent'
+  | 'agent_card'
   | 'retrieved_chunks'
   | 'background_run'
   | 'handoff'
@@ -464,6 +664,9 @@ const SPECIALIZED_KIND_MAP: Readonly<Record<string, SpecializedKind>> = {
   write_file: 'file_write',
   file_write: 'file_write',
   create_file: 'file_write',
+  desktop_open: 'file_card',
+  open_file: 'file_card',
+  export_file: 'file_card',
   search_code: 'search_code',
   code_search: 'search_code',
   search_files: 'search_code',
@@ -495,6 +698,11 @@ const SPECIALIZED_KIND_MAP: Readonly<Record<string, SpecializedKind>> = {
   spawn_agent: 'subagent',
   spawn_subagent: 'subagent',
   invoke_subagent: 'subagent',
+  agent_list: 'agent_card',
+  agent_wait: 'agent_card',
+  agent_kill: 'agent_card',
+  agent_worktree: 'agent_card',
+  orchestrate_control: 'agent_card',
   zsearch_recall: 'retrieved_chunks',
   knowledge_catalog: 'retrieved_chunks',
   project_brain: 'retrieved_chunks',
@@ -545,38 +753,129 @@ interface ToolRenderCtx {
   args: Record<string, unknown>
   base: ToolBaseProps
   fallbackBase: Omit<ToolCallProps, 'children'>
+  chatSlot?: ComponentSlots['chat_page']
   showCommitCards: boolean
   showSubagents: boolean
 }
 
+function renderDeliverableFileCard(
+  filePath: string,
+  tool: NormalizedToolStep,
+  args: Record<string, unknown>,
+  chatSlot: ComponentSlots['chat_page'] | undefined,
+  fallbackClass?: string,
+): ReactNode {
+  const fcVar = chatSlot?.chatcn_file_card_variant || 'default'
+  const fcChrome = chromeFor(chatSlot, 'chatcn_file_card', fallbackClass)
+  const displayName = fileBasename(filePath)
+  const contentText = pickStr(args, ['content', 'text']) ?? tool.content
+  const sizeBytes =
+    pickNum(args, ['size', 'bytes']) ?? (contentText ? contentText.length : undefined)
+  const ext = pathExtension(filePath).toUpperCase() || 'FILE'
+
+  if (fcVar === 'uistacks_attachment') {
+    const kind =
+      ext === 'PNG' || ext === 'JPG' || ext === 'JPEG' || ext === 'WEBP' || ext === 'SVG'
+        ? 'image'
+        : ext === 'JSON' || ext === 'TS' || ext === 'RS' || ext === 'PY'
+          ? 'code'
+          : 'document'
+    return (
+      <UiStacksAttachment
+        item={{
+          id: tool.id,
+          name: displayName,
+          kind,
+          size: sizeBytes ? `${Math.max(1, Math.round(sizeBytes / 1024))} KB` : undefined,
+          meta: filePath !== displayName ? filePath : ext,
+        }}
+        className={fcChrome}
+      />
+    )
+  }
+
+  if (fcVar === 'beui_file_tree') {
+    const slash = filePath.lastIndexOf('/')
+    const folder = slash > 0 ? filePath.slice(0, slash) : 'workspace'
+    return (
+      <BeuiFileTree
+        defaultExpandedIds={[folder]}
+        defaultValue={filePath}
+        className={fcChrome}
+      >
+        <BeuiFileTreeFolder value={folder} name={folder}>
+          <BeuiFileTreeFile value={filePath} name={displayName} />
+        </BeuiFileTreeFolder>
+      </BeuiFileTree>
+    )
+  }
+
+  return (
+    <FileCard
+      name={displayName}
+      size={sizeBytes}
+      detail={filePath !== displayName ? filePath : tool.name === 'desktop_open' ? 'Opened artifact' : 'Generated file'}
+      state={tool.status === 'running' ? 'generating' : tool.status === 'error' ? 'error' : 'ready'}
+      errorText={tool.status === 'error' ? tool.content?.slice(0, 160) : undefined}
+      variant={fcVar === 'compact' ? 'compact' : 'default'}
+      renderPreview={
+        contentText && tool.status === 'ok'
+          ? () => (
+              <pre className="max-h-96 overflow-auto whitespace-pre-wrap font-mono text-xs text-[var(--fg)]">
+                {contentText.slice(0, 6000)}
+              </pre>
+            )
+          : undefined
+      }
+      className={fcChrome}
+    />
+  )
+}
+
 const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => ReactNode> = {
-  file_read: ({ tool, args, base }) => (
+  file_read: ({ tool, args, base, chatSlot }) => (
     <ToolFileRead
       {...base}
+      className={chromeFor(chatSlot, 'chatcn_tool_file_read', base.className)}
       path={pickStr(args, ['path', 'file_path', 'file'])}
       content={tool.content}
       startLine={pickNum(args, ['start_line', 'startLine', 'offset'])}
       endLine={pickNum(args, ['end_line', 'endLine'])}
     />
   ),
-  file_edit: ({ tool, args, base }) => (
+  file_edit: ({ tool, args, base, chatSlot }) => (
     <ToolFileEdit
       {...base}
+      className={chromeFor(chatSlot, 'file_diff', base.className)}
       path={pickStr(args, ['path', 'file_path', 'file'])}
       oldText={pickStr(args, ['old_text', 'old_string', 'target', 'oldText'])}
       newText={pickStr(args, ['new_text', 'new_string', 'replacement', 'newText'])}
       diff={tool.diff || undefined}
     />
   ),
-  file_write: ({ tool, args, base }) => (
-    <ToolFileWrite
-      {...base}
-      path={pickStr(args, ['path', 'file_path', 'file'])}
-      content={pickStr(args, ['content', 'text']) ?? tool.content}
-      overwrite={Boolean(args.overwrite)}
-    />
-  ),
-  search_code: ({ tool, args, base }) => {
+  file_write: ({ tool, args, base, chatSlot }) => {
+    const filePath = pickStr(args, ['path', 'file_path', 'file'])
+    if (filePath && isDeliverableArtifactPath(filePath)) {
+      return renderDeliverableFileCard(filePath, tool, args, chatSlot, base.className)
+    }
+    return (
+      <ToolFileWrite
+        {...base}
+        className={chromeFor(chatSlot, 'chatcn_tool_file_write', base.className)}
+        path={filePath}
+        content={pickStr(args, ['content', 'text']) ?? tool.content}
+        overwrite={Boolean(args.overwrite)}
+      />
+    )
+  },
+  file_card: ({ tool, args, base, chatSlot }) => {
+    const filePath =
+      pickStr(args, ['path', 'file_path', 'file', 'target', 'url']) ??
+      extractChatCnToolDetail(tool) ??
+      'artifact'
+    return renderDeliverableFileCard(filePath, tool, args, chatSlot, base.className)
+  },
+  search_code: ({ tool, args, base, chatSlot }) => {
     const outObj = asObj(tool.content)
     const parsedMatches = codeMatchesFrom(
       Array.isArray(outObj.matches) ? outObj.matches : tool.content,
@@ -584,33 +883,90 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
     return (
       <ToolSearchCode
         {...base}
+        className={chromeFor(chatSlot, 'chatcn_tool_search_code', base.className)}
         query={pickStr(args, ['query', 'pattern', 'q', 'text'])}
         regex={Boolean(args.regex || args.is_regex)}
         matches={parsedMatches}
       />
     )
   },
-  bash: ({ tool, args, base }) => {
+  bash: ({ tool, args, base, chatSlot }) => {
     const command = pickStr(args, ['command', 'cmd']) ?? tool.args_preview
     if (tool.status !== 'running') {
       const testCases = parseTestCasesFromOutput(command, tool.content)
       if (testCases.length >= 2) {
+        const trVar = chatSlot?.chatcn_test_results_variant || 'chatcn'
+        const trChrome = chromeFor(chatSlot, 'chatcn_test_results', base.className)
+        const passed = testCases.filter((c) => c.status === 'passed').length
+        const failed = testCases.filter((c) => c.status === 'failed').length
+        const skipped = testCases.filter((c) => c.status === 'skipped').length
+        const title = command ? `Tests · ${command.slice(0, 48)}` : 'Test Results'
+        if (trVar === 'ai_elements_tests') {
+          return (
+            <AiElementsTestResults
+              title={title}
+              passed={passed}
+              failed={failed}
+              skipped={skipped}
+              durationMs={tool.duration_ms}
+              cases={testCases.map((c) => ({
+                id: c.id,
+                name: c.name,
+                status: c.status === 'passed' ? 'passed' : c.status === 'failed' ? 'failed' : 'skipped',
+                durationMs: c.durationMs,
+              }))}
+              className={trChrome}
+            />
+          )
+        }
+        if (trVar === 'compact') {
+          return (
+            <div
+              data-slot="test-results-compact"
+              className={cn(
+                'flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/80 px-3.5 py-2 text-xs',
+                trChrome,
+              )}
+            >
+              <span className="min-w-0 truncate font-mono font-medium text-[var(--fg)]">{title}</span>
+              <span className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
+                <span className="text-[var(--success)]">{passed} passed</span>
+                {failed > 0 ? <span className="text-[var(--destructive)]">{failed} failed</span> : null}
+                {skipped > 0 ? <span className="text-[var(--muted)]">{skipped} skipped</span> : null}
+              </span>
+            </div>
+          )
+        }
         return (
           <TestResults
             tests={testCases}
             durationMs={tool.duration_ms}
-            title={command ? `Tests · ${command.slice(0, 48)}` : 'Test Results'}
-            className={base.className}
+            title={title}
+            className={trChrome}
           />
         )
       }
       if (tool.status === 'error' && looksLikeStackTrace(tool.content)) {
+        const stVar = chatSlot?.chatcn_stack_trace_variant || 'card'
+        const stChrome = chromeFor(chatSlot, 'chatcn_stack_trace', base.className)
+        const rawTrace = tool.content || ''
+        if (stVar === 'ai_elements_stack') {
+          const parsed = parseStackTraceSummary(rawTrace, command ? command.slice(0, 48) : 'Command failed')
+          return (
+            <AiElementsStackTrace
+              errorType={parsed.errorType}
+              message={parsed.message}
+              frames={parsed.frames}
+              className={stChrome}
+            />
+          )
+        }
         return (
           <StackTrace
-            trace={tool.content || ''}
+            trace={rawTrace}
             name={command ? command.slice(0, 48) : 'Command failed'}
-            variant="card"
-            className={base.className}
+            variant={stVar === 'compact' ? 'compact' : 'card'}
+            className={stChrome}
           />
         )
       }
@@ -618,6 +974,7 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
     return (
       <ToolBash
         {...base}
+        className={chromeFor(chatSlot, 'chatcn_tool_bash', base.className)}
         command={command}
         output={tool.status === 'error' ? undefined : tool.content}
         stderr={tool.status === 'error' ? tool.content : undefined}
@@ -626,11 +983,12 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
       />
     )
   },
-  web_fetch: ({ tool, args, base }) => {
+  web_fetch: ({ tool, args, base, chatSlot }) => {
     const outObj = asObj(tool.content)
     return (
       <ToolWebFetch
         {...base}
+        className={chromeFor(chatSlot, 'chatcn_tool_web_fetch', base.className)}
         url={pickStr(args, ['url', 'href']) ?? pickStr(outObj, ['url'])}
         pageTitle={pickStr(outObj, ['title', 'pageTitle']) ?? pickStr(args, ['query', 'q'])}
         excerpt={pickStr(outObj, ['excerpt', 'summary', 'content']) ?? tool.content?.slice(0, 600)}
@@ -638,7 +996,7 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
       />
     )
   },
-  web_search: ({ tool, args, base }) => {
+  web_search: ({ tool, args, base, chatSlot }) => {
     const outObj = asObj(tool.content)
     const parsed = webSearchResultsFrom(
       Array.isArray(outObj.results) ? outObj.results : outObj,
@@ -648,12 +1006,13 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
     return (
       <ToolWebSearch
         {...base}
+        className={chromeFor(chatSlot, 'chatcn_tool_web_search', base.className)}
         query={pickStr(args, ['query', 'q', 'topic', 'pattern'])}
         results={fallbackSources}
       />
     )
   },
-  browser: ({ tool, args, base }) => {
+  browser: ({ tool, args, base, chatSlot }) => {
     const outObj = asObj(tool.content)
     const rawAction = (pickStr(args, ['action', 'kind', 'command']) || 'navigate').toLowerCase()
     const kind: BrowserActionKind = BROWSER_ACTION_MAP[rawAction] ?? 'navigate'
@@ -669,6 +1028,7 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
     return (
       <ToolBrowser
         {...base}
+        className={chromeFor(chatSlot, 'chatcn_tool_browser', base.className)}
         url={url}
         pageTitle={pickStr(outObj, ['title', 'pageTitle'])}
         screenshot={pickStr(outObj, ['screenshot', 'screenshotUrl', 'image'])}
@@ -676,7 +1036,7 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
       />
     )
   },
-  memory: ({ tool, args, base }) => {
+  memory: ({ tool, args, base, chatSlot }) => {
     const outObj = asObj(tool.content)
     const rawAction = (pickStr(args, ['action', 'op', 'mode']) || 'save').toLowerCase()
     const action: MemoryAction =
@@ -688,6 +1048,7 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
     return (
       <ToolMemory
         {...base}
+        className={chromeFor(chatSlot, 'chatcn_tool_memory', base.className)}
         action={action}
         memory={
           pickStr(args, ['memory', 'content', 'fact', 'value', 'note', 'text']) ??
@@ -698,31 +1059,47 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
       />
     )
   },
-  code_exec: ({ tool, args, base }) => (
+  code_exec: ({ tool, args, base, chatSlot }) => (
     <ToolCodeExec
       {...base}
+      className={chromeFor(chatSlot, 'chatcn_tool_code_exec', base.className)}
       language={pickStr(args, ['language', 'lang']) ?? 'python'}
       code={pickStr(args, ['code', 'script', 'source'])}
       stdout={tool.status === 'error' ? undefined : tool.content}
       stderr={tool.status === 'error' ? tool.content : undefined}
     />
   ),
-  commit: ({ tool, args, fallbackBase, showCommitCards }) => {
+  commit: ({ tool, args, base, fallbackBase, chatSlot, showCommitCards }) => {
     if (!showCommitCards) {
       return <ToolFallback {...fallbackBase} input={tool.raw_args ?? tool.args_preview} output={tool.content} />
     }
     const outObj = asObj(tool.content)
+    const cmVar = chatSlot?.chatcn_commit_variant || 'chatcn'
+    const cmChrome = chromeFor(chatSlot, 'chatcn_commit_card', base.className)
+    const message = pickStr(args, ['message', 'title']) ?? pickStr(outObj, ['message']) ?? 'Git commit'
+    const sha = pickStr(outObj, ['sha', 'commit', 'hash'])
+    if (cmVar === 'ai_elements_commit') {
+      return (
+        <AiElementsCommit
+          sha={sha || 'HEAD'}
+          message={message}
+          author={pickStr(outObj, ['author']) || 'Zenko'}
+          className={cmChrome}
+        />
+      )
+    }
     return (
       <CommitCard
         state={tool.status === 'running' ? 'drafting' : tool.status === 'error' ? 'failed' : 'created'}
-        message={pickStr(args, ['message', 'title']) ?? pickStr(outObj, ['message']) ?? 'Git commit'}
-        sha={pickStr(outObj, ['sha', 'commit', 'hash'])}
+        message={message}
+        sha={sha}
         branch={pickStr(args, ['branch']) ?? pickStr(outObj, ['branch'])}
         errorText={tool.status === 'error' ? tool.content : undefined}
+        className={cmChrome}
       />
     )
   },
-  subagent: ({ tool, args, fallbackBase, showSubagents }) => {
+  subagent: ({ tool, args, base, fallbackBase, chatSlot, showSubagents }) => {
     if (!showSubagents) {
       return <ToolFallback {...fallbackBase} input={tool.raw_args ?? tool.args_preview} output={tool.content} />
     }
@@ -733,54 +1110,153 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
         task={pickStr(args, ['task', 'prompt', 'goal'])}
         summary={tool.status !== 'running' ? tool.content?.slice(0, 240) : undefined}
         durationMs={tool.duration_ms}
+        className={chromeFor(chatSlot, 'chatcn_subagent', base.className)}
       />
     )
   },
-  retrieved_chunks: ({ tool, args, base, fallbackBase }) => {
+  agent_card: ({ tool, args, base, fallbackBase, chatSlot, showSubagents }) => {
+    if (!showSubagents) {
+      return <ToolFallback {...fallbackBase} input={tool.raw_args ?? tool.args_preview} output={tool.content} />
+    }
+    const agVar = chatSlot?.chatcn_agent_card_variant || 'card'
+    const agChrome = chromeFor(chatSlot, 'chatcn_agent_card', base.className)
+    const items = parseAgentCardItems(tool, args)
+    return (
+      <div data-slot="agent-card-list" className="flex flex-col gap-1.5">
+        {items.map((item) =>
+          agVar === 'ai_elements_agent' ? (
+            <AiElementsAgent
+              key={item.id}
+              name={item.name}
+              model={item.model}
+              instructions={item.description}
+              tools={item.tools}
+              className={agChrome}
+            />
+          ) : (
+            <AgentCard
+              key={item.id}
+              name={item.name}
+              description={item.description}
+              model={item.model}
+              tools={item.tools}
+              status={item.status}
+              variant={agVar === 'row' ? 'row' : 'card'}
+              className={agChrome}
+            />
+          ),
+        )}
+      </div>
+    )
+  },
+  retrieved_chunks: ({ tool, args, base, fallbackBase, chatSlot }) => {
     const query = pickStr(args, ['query', 'q', 'topic', 'pattern', 'slug', 'action'])
     const chunks = parseRetrievedChunks(tool.content)
     if (chunks.length > 0 || tool.status === 'running') {
+      const rcVar = chatSlot?.chatcn_retrieved_chunks_variant || 'score'
+      const rcChrome = chromeFor(chatSlot, 'chatcn_retrieved_chunks', base.className)
+      if (rcVar === 'aui_retrieval_chunks' && chunks.length > 0) {
+        return (
+          <AuiRetrievalChunks
+            title={humanChatCnToolTitle(tool.name)}
+            className={rcChrome}
+            chunks={chunks.map((c, idx) => ({
+              id: c.id || `rc-${idx}`,
+              source: c.source,
+              section: c.location || (query ? `query: ${query}` : 'match'),
+              score: c.score ?? 0.8,
+              excerpt: c.text,
+            }))}
+          />
+        )
+      }
       return (
         <RetrievedChunks
           chunks={chunks}
           query={query}
           loading={tool.status === 'running'}
           title={humanChatCnToolTitle(tool.name)}
+          sort={rcVar === 'rank' ? 'rank' : 'score'}
+          lineClamp={rcVar === 'compact' ? 2 : 3}
           maxHeight={240}
-          className={base.className}
+          className={rcChrome}
         />
       )
     }
     return <ToolFallback {...fallbackBase} input={tool.raw_args ?? tool.args_preview} output={tool.content} />
   },
-  background_run: ({ tool, args, base }) => (
-    <BackgroundRun
-      id={tool.id}
-      title={pickStr(args, ['goal', 'command', 'name', 'action']) ?? humanChatCnToolTitle(tool.name)}
-      status={
-        tool.status === 'running'
-          ? 'running'
-          : tool.status === 'error'
-            ? 'failed'
-            : 'done'
-      }
-      context={pickStr(args, ['job_id', 'id', 'cwd'])}
-      step={tool.status === 'running' ? tool.args_preview?.slice(0, 120) : undefined}
-      summary={tool.status === 'ok' ? tool.content?.slice(0, 160) : undefined}
-      error={tool.status === 'error' ? tool.content?.slice(0, 200) : undefined}
-      durationMs={tool.duration_ms}
-      className={base.className}
-    />
-  ),
-  handoff: ({ tool, args, base }) => (
-    <Handoff
-      from="Coordinator"
-      to={pickStr(args, ['to', 'agent_id', 'recipient', 'role']) ?? 'Subagent'}
-      reason={pickStr(args, ['message', 'reason', 'task'])?.slice(0, 140)}
-      status={tool.status === 'running' ? 'pending' : 'done'}
-      className={base.className}
-    />
-  ),
+  background_run: ({ tool, args, base, chatSlot }) => {
+    const brVar = chatSlot?.chatcn_background_run_variant || 'card'
+    const brChrome = chromeFor(chatSlot, 'chatcn_background_run', base.className)
+    const title = pickStr(args, ['goal', 'command', 'name', 'action']) ?? humanChatCnToolTitle(tool.name)
+    const context = pickStr(args, ['job_id', 'id', 'cwd'])
+    if (brVar === 'ai_elements_queue') {
+      return (
+        <AiElementsQueue
+          title="Background Run"
+          className={brChrome}
+          items={[
+            {
+              id: tool.id,
+              title,
+              description: context || tool.content?.slice(0, 120) || undefined,
+              completed: tool.status === 'ok',
+            },
+          ]}
+        />
+      )
+    }
+    if (brVar === 'row') {
+      return (
+        <div
+          data-slot="background-run-row"
+          className={cn(
+            'flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/80 px-3 py-2 text-xs',
+            brChrome,
+          )}
+        >
+          <span className="min-w-0 truncate font-medium text-[var(--fg)]">{title}</span>
+          <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--accent)]">
+            {tool.status === 'running' ? 'running' : tool.status === 'error' ? 'failed' : 'done'}
+          </span>
+        </div>
+      )
+    }
+    return (
+      <BackgroundRun
+        id={tool.id}
+        title={title}
+        status={
+          tool.status === 'running'
+            ? 'running'
+            : tool.status === 'error'
+              ? 'failed'
+              : 'done'
+        }
+        context={context}
+        step={tool.status === 'running' ? tool.args_preview?.slice(0, 120) : undefined}
+        summary={tool.status === 'ok' ? tool.content?.slice(0, 160) : undefined}
+        error={tool.status === 'error' ? tool.content?.slice(0, 200) : undefined}
+        durationMs={tool.duration_ms}
+        className={brChrome}
+      />
+    )
+  },
+  handoff: ({ tool, args, base, chatSlot }) => {
+    const hoVar = chatSlot?.chatcn_handoff_variant || 'card_banner'
+    const hoChrome = chromeFor(chatSlot, 'chatcn_handoff', base.className)
+    return (
+      <div data-handoff-variant={hoVar}>
+        <Handoff
+          from="Coordinator"
+          to={pickStr(args, ['to', 'agent_id', 'recipient', 'role']) ?? 'Subagent'}
+          reason={pickStr(args, ['message', 'reason', 'task'])?.slice(0, 140)}
+          status={tool.status === 'running' ? 'pending' : 'done'}
+          className={cn(HANDOFF_VARIANT_CLASS[hoVar], hoChrome)}
+        />
+      </div>
+    )
+  },
 }
 
 /**
@@ -826,6 +1302,7 @@ export function parseUnifiedDiffToBeuiLines(patch: string): FileDiffLine[] {
  */
 export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   tool: rawTool,
+  chatSlot,
   variant = 'inline',
   diffStyle,
   bashVariant,
@@ -842,6 +1319,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   onRetryTool,
 }: {
   tool: NormalizedToolStep
+  chatSlot?: ComponentSlots['chat_page']
   variant?:
     | 'inline'
     | 'card'
@@ -1175,11 +1653,11 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   if (specialized) {
     // Check git commit sub-action on generic git tool
     if (showCommitCards && (lower === 'git' || lower === 'git_tool') && pickStr(args, ['action']) === 'commit') {
-      return <>{SPECIALIZED_RENDERERS.commit({ tool, args, base: specializedBase, fallbackBase: base, showCommitCards, showSubagents })}</>
+      return <>{SPECIALIZED_RENDERERS.commit({ tool, args, base: specializedBase, fallbackBase: base, chatSlot, showCommitCards, showSubagents })}</>
     }
     const kind = SPECIALIZED_KIND_MAP[lower]
     if (kind) {
-      return <>{SPECIALIZED_RENDERERS[kind]({ tool, args, base: specializedBase, fallbackBase: base, showCommitCards, showSubagents })}</>
+      return <>{SPECIALIZED_RENDERERS[kind]({ tool, args, base: specializedBase, fallbackBase: base, chatSlot, showCommitCards, showSubagents })}</>
     }
     if (isMcpToolName(tool.name)) {
       const parsed = parseMcpToolName(tool.name)
@@ -1187,6 +1665,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
         return (
           <ToolMcp
             {...specializedBase}
+            className={chromeFor(chatSlot, 'chatcn_tool_mcp', specializedBase.className)}
             server={parsed.server}
             tool={parsed.tool}
             input={tool.raw_args ?? args}
@@ -1211,6 +1690,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   return (
     <ToolFallback
       {...base}
+      className={chromeFor(chatSlot, 'chatcn_tool_fallback', base.className)}
       input={Object.keys(args).length > 0 ? args : undefined}
       inputText={tool.args_preview}
       output={tool.content}

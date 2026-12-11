@@ -70,27 +70,19 @@ import { Questionnaire } from '@/components/ui/chatcn/questionnaire'
 import { CommitCard } from '@/components/ui/chatcn/commit-card'
 import { ResearchProgress } from '@/components/ui/chatcn/research-progress'
 import { RetrievedChunks } from '@/components/ui/chatcn/retrieved-chunks'
-import { FollowUps } from '@/components/ui/chatcn/follow-ups'
-import { ConfirmationCard } from '@/components/ui/chatcn/confirmation-card'
 import { BackgroundRun } from '@/components/ui/chatcn/background-run'
-import { GenerationStats } from '@/components/ui/chatcn/generation-stats'
 import { MemoryChip } from '@/components/ui/chatcn/memory-chip'
 import {
   AiElementsAgent,
-  AiElementsArtifact,
   AiElementsChainOfThought,
   AiElementsCommit,
   AiElementsConfirmation,
-  AiElementsEnvironmentVariables,
   AiElementsFileTree,
-  AiElementsPackageInfo,
   AiElementsPlan,
   AiElementsQueue,
-  AiElementsSchemaDisplay,
   AiElementsSnippet,
   AiElementsSources,
   AiElementsStackTrace,
-  AiElementsSuggestions,
   AiElementsTask,
   AiElementsTestResults,
   AiElementsTool,
@@ -112,8 +104,6 @@ import {
   UiStacksCitationRow,
   UiStacksClarifyingQuestion,
   UiStacksPlanCard,
-  UiStacksRedactedText,
-  UiStacksReviewStack,
   UiStacksStreamingTable,
   UiStacksWebSearchProgress,
 } from '@/components/uistacks'
@@ -792,20 +782,6 @@ export function renderChatCnRichStudioPreview(
   const MAP: Record<string, () => ReactNode> = {
     // ── Markdown & Rich Content ──────────────────────────────────────────────
     chatcn_markdown: () => <MarkdownPreview ui={ui} replayTick={replayTick} />,
-    uistacks_redacted_text: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <p className="chatcn-text-14 leading-relaxed text-[var(--fg)]">
-          Loaded provider secret{' '}
-          <UiStacksRedactedText
-            value="sk-or-v1-84c92a7f901e4b3c"
-            label="OPENROUTER_API_KEY"
-            mode={(chatSlot.uistacks_redacted_mode || 'blur') as 'blur' | 'blocks' | 'pill'}
-            className={resolveComponentChrome(chatSlot, 'uistacks_redacted_text')}
-          />{' '}
-          from encrypted ChaCha20-Poly1305 vault.
-        </p>
-      </ChatCnPreviewStage>
-    ),
     chatcn_streaming_text: () => <StreamingTextPreview ui={ui} replayTick={replayTick} />,
     chatcn_code_block: () => (
       <ChatCnPreviewStage ui={ui}>
@@ -2988,69 +2964,6 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_follow_ups: () => {
-      const fuVar = chatSlot.chatcn_follow_ups_variant || 'list'
-      const fuChrome = resolveComponentChrome(chatSlot, 'chatcn_follow_ups')
-      return (
-        <ChatCnPreviewStage ui={ui}>
-          {fuVar === 'ai_elements_suggestions' ? (
-            <AiElementsSuggestions
-              className={fuChrome}
-              items={[
-                'Run cargo test across zenko-core and zenko-runtime',
-                'Profile VmRSS before and after WAL checkpointing',
-                'Inspect Knowledge Graph links for memory_manage',
-              ]}
-              onSelect={() => {}}
-            />
-          ) : (
-            <FollowUps
-              label="Suggested next steps"
-              variant={fuVar === 'chips' ? 'chips' : 'list'}
-              className={fuChrome}
-              items={[
-                'Run cargo test across zenko-core and zenko-runtime',
-                'Profile VmRSS before and after WAL checkpointing',
-                'Inspect Knowledge Graph links for memory_manage',
-              ]}
-              onSelect={() => {}}
-            />
-          )}
-        </ChatCnPreviewStage>
-      )
-    },
-    chatcn_confirmation_card: () => {
-      const cfVar = chatSlot.chatcn_confirmation_variant || 'chatcn'
-      const cfChrome = resolveComponentChrome(chatSlot, 'chatcn_confirmation_card')
-      return (
-        <ChatCnPreviewStage ui={ui}>
-          {cfVar === 'ai_elements_confirmation' ? (
-            <AiElementsConfirmation
-              title="Tag and push release v0.1.148?"
-              description="Creates annotated git tag v0.1.148 on main and pushes commits + tag to origin."
-              className={cfChrome}
-              onApprove={() => {}}
-              onReject={() => {}}
-            />
-          ) : (
-            <ConfirmationCard
-              title="Tag and push release v0.1.148"
-              source="Requested by Release Orchestrator"
-              description="Creates annotated git tag v0.1.148 on main and pushes commits + tag to origin."
-              confirmLabel="Push release"
-              armDelayMs={0}
-              className={cfChrome}
-              details={[
-                { label: 'Branch', value: 'main', detail: 'fast-forward clean' },
-                { label: 'Checks', value: 'just verify passed', detail: '0 warnings · all tests green' },
-              ]}
-              onConfirm={() => ({ reference: 'v0.1.148' })}
-              onCancel={() => {}}
-            />
-          )}
-        </ChatCnPreviewStage>
-      )
-    },
     chatcn_background_run: () => {
       const brVar = chatSlot.chatcn_background_run_variant || 'card'
       const brChrome = resolveComponentChrome(chatSlot, 'chatcn_background_run')
@@ -3093,167 +3006,6 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_generation_stats: () => {
-      const gsVar = (chatSlot.chatcn_generation_stats_variant || 'panel') as 'panel' | 'inline' | 'popover'
-      return (
-        <ChatCnPreviewStage ui={ui}>
-          <GenerationStats
-            variant={gsVar}
-            model="MiniMax-M3.1-Flash"
-            ttftMs={240}
-            tokensPerSecond={92.4}
-            inputTokens={18_420}
-            cachedInputTokens={12_800}
-            outputTokens={1_140}
-            reasoningTokens={420}
-            durationMs={12_340}
-            cost={0.0084}
-            finishReason="stop"
-            className={resolveComponentChrome(chatSlot, 'chatcn_generation_stats')}
-          />
-        </ChatCnPreviewStage>
-      )
-    },
-    ai_elements_artifact: () => {
-      const artVar = chatSlot.ai_elements_artifact_variant || 'card'
-      return (
-        <ChatCnPreviewStage ui={ui}>
-          <AiElementsArtifact
-            title="Architecture Audit Report"
-            description={artVar === 'compact' ? undefined : 'Generated from workspace crates · 28.4 MB VmRSS'}
-            className={resolveComponentChrome(chatSlot, 'ai_elements_artifact')}
-          >
-            <p className="leading-relaxed text-[var(--muted)]">
-              All 10 workspace crates compile cleanly with zero warnings, bounded Tokio workers,
-              SQLite WAL, and embedded React 19 WebUI assets via rust-embed.
-            </p>
-          </AiElementsArtifact>
-        </ChatCnPreviewStage>
-      )
-    },
-    ai_elements_file_tree: () => {
-      const ftVar = chatSlot.ai_elements_file_tree_variant || 'expanded'
-      const ftChrome = resolveComponentChrome(chatSlot, 'ai_elements_file_tree')
-      return (
-        <ChatCnPreviewStage ui={ui}>
-          {ftVar === 'beui_file_tree' ? (
-            <BeuiFileTree
-              defaultExpandedIds={['ai-elements']}
-              defaultValue="ai-elements/index.ts"
-              className={ftChrome}
-            >
-              <BeuiFileTreeFolder value="ai-elements" name="webui/src/components/ai-elements">
-                <BeuiFileTreeFile value="ai-elements/shimmer-and-cot.tsx" name="shimmer-and-cot.tsx" />
-                <BeuiFileTreeFile value="ai-elements/tools-and-planning.tsx" name="tools-and-planning.tsx" />
-                <BeuiFileTreeFile value="ai-elements/code-and-inspectors.tsx" name="code-and-inspectors.tsx" />
-                <BeuiFileTreeFile value="ai-elements/index.ts" name="index.ts" />
-              </BeuiFileTreeFolder>
-            </BeuiFileTree>
-          ) : (
-            <AiElementsFileTree
-              className={ftChrome}
-              defaultSelected="webui/src/components/ai-elements/index.ts"
-              nodes={
-                ftVar === 'compact'
-                  ? [
-                      { path: 'Cargo.toml', name: 'Cargo.toml', kind: 'file', badge: 'v0.1.156' },
-                      { path: 'webui/src/components/ai-elements/index.ts', name: 'ai-elements/index.ts', kind: 'file', badge: '21 exports' },
-                      { path: 'crates/zenko-core/src/ui.rs', name: 'zenko-core/src/ui.rs', kind: 'file', badge: 'schema' },
-                    ]
-                  : [
-                      {
-                        path: 'webui/src/components/ai-elements',
-                        name: 'ai-elements',
-                        kind: 'folder',
-                        children: [
-                          { path: 'webui/src/components/ai-elements/shimmer-and-cot.tsx', name: 'shimmer-and-cot.tsx', kind: 'file' },
-                          { path: 'webui/src/components/ai-elements/tools-and-planning.tsx', name: 'tools-and-planning.tsx', kind: 'file' },
-                          { path: 'webui/src/components/ai-elements/code-and-inspectors.tsx', name: 'code-and-inspectors.tsx', kind: 'file' },
-                          { path: 'webui/src/components/ai-elements/index.ts', name: 'index.ts', kind: 'file', badge: 'barrel' },
-                        ],
-                      },
-                    ]
-              }
-            />
-          )}
-        </ChatCnPreviewStage>
-      )
-    },
-    uistacks_review_stack: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <UiStacksReviewStack
-          variant={(chatSlot.uistacks_review_stack_variant || 'stacked') as 'stacked' | 'compact_list'}
-          className={resolveComponentChrome(chatSlot, 'uistacks_review_stack')}
-          items={[
-            {
-              id: 'rev-1',
-              title: 'Pin JWT HS256 verification algorithm',
-              path: 'src/middleware/auth.ts',
-              summary: 'Explicitly allowlist HS256 in jwt.verify() to eliminate alg=none confusion.',
-              additions: 14,
-              deletions: 3,
-            },
-            {
-              id: 'rev-2',
-              title: 'Restore top assistant header & model badge',
-              path: 'webui/src/components/chat/ChatStream.tsx',
-              summary: 'Display Zenko + MiniMax-M3.1-Flash directly above Worked for with granular bottom telemetry.',
-              additions: 64,
-              deletions: 18,
-            },
-          ]}
-        />
-      </ChatCnPreviewStage>
-    ),
-    ai_elements_schema: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <AiElementsSchemaDisplay
-          method="POST"
-          path="/api/ui/customization"
-          className={resolveComponentChrome(chatSlot, 'ai_elements_schema')}
-          fields={[
-            { name: 'turn_meta_model_position', type: 'enum', required: true, description: 'top | bottom | both | hidden' },
-            { name: 'markdown_style', type: 'enum', description: 'default | chatcn_markdown | compact_docs | editorial_warm | terminal_mono' },
-            { name: 'component_chrome', type: 'Record<string, SurfaceChrome>', description: 'Independent Border, Corner Radius & Background per component' },
-          ]}
-        />
-      </ChatCnPreviewStage>
-    ),
-    ai_elements_env: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <AiElementsEnvironmentVariables
-          className={resolveComponentChrome(chatSlot, 'ai_elements_env')}
-          variables={[
-            { key: 'ZENKO_PORT', value: '7878' },
-            { key: 'OPENROUTER_API_KEY', value: 'sk-or-v1-redacted-token', secret: true },
-            { key: 'ZENKO_LOG_LEVEL', value: 'info' },
-          ]}
-        />
-      </ChatCnPreviewStage>
-    ),
-    ai_elements_package: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <AiElementsPackageInfo
-          name="zenko-webui"
-          currentVersion="0.1.148"
-          newVersion="0.1.149"
-          description="Embedded React 19 + Tailwind v4 WebUI with ChatCN, BeUI, Transitions.dev, UIStacks, and shadcn/ui AI Elements."
-          className={resolveComponentChrome(chatSlot, 'ai_elements_package')}
-        />
-      </ChatCnPreviewStage>
-    ),
-    ai_elements_schema_env: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <AiElementsSchemaDisplay
-          method="POST"
-          path="/api/ui/customization"
-          className={resolveComponentChrome(chatSlot, 'ai_elements_schema')}
-          fields={[
-            { name: 'turn_meta_model_position', type: 'enum', required: true, description: 'top | bottom | both | hidden' },
-          ]}
-        />
-      </ChatCnPreviewStage>
-    ),
 
     // ── Notices, Memory & Telemetry ──────────────────────────────────────────
     chatcn_memory_chip: () => {

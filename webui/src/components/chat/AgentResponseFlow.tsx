@@ -50,6 +50,7 @@ import {
   extractJsonStringField,
   unwrapNormalizedTool,
 } from '@/components/chat/ChatCnToolRenderer'
+import { TurnResearchProgress } from '@/components/chat/ZenkoActivityBadges'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import { ToolCall } from '@/components/ui/chatcn/tool-call'
 import { Trace, TraceStep } from '@/components/ui/chatcn/trace'
@@ -122,11 +123,13 @@ const TOOL_DESCRIPTOR_TABLE: Readonly<Record<string, ToolDescriptor>> = {
   view_file: { verb: 'Read', bucket: 'read', isFileTarget: true, icon: FileText },
   edit_file: { verb: 'Edit', bucket: 'edit', isFileTarget: true, icon: Pencil },
   file_edit: { verb: 'Edit', bucket: 'edit', isFileTarget: true, icon: Pencil },
+  hash_edit: { verb: 'Edit', bucket: 'edit', isFileTarget: true, icon: Pencil },
   patch_file: { verb: 'Edit', bucket: 'edit', isFileTarget: true, icon: Pencil },
   apply_patch: { verb: 'Edit', bucket: 'edit', isFileTarget: true, icon: Pencil },
   write_file: { verb: 'Write', bucket: 'edit', isFileTarget: true, icon: FilePlus2 },
   file_write: { verb: 'Write', bucket: 'edit', isFileTarget: true, icon: FilePlus2 },
   create_file: { verb: 'Create', bucket: 'edit', isFileTarget: true, icon: FilePlus2 },
+  desktop_open: { verb: 'Open', bucket: 'read', isFileTarget: true, icon: FileText },
   shell_exec: { verb: 'Run', bucket: 'run', icon: Terminal },
   shell: { verb: 'Run', bucket: 'run', icon: Terminal },
   bash: { verb: 'Run', bucket: 'run', icon: Terminal },
@@ -134,6 +137,24 @@ const TOOL_DESCRIPTOR_TABLE: Readonly<Record<string, ToolDescriptor>> = {
   pty_exec: { verb: 'Run', bucket: 'run', icon: Terminal },
   code_exec: { verb: 'Execute', bucket: 'run', icon: FileCode2 },
   python_exec: { verb: 'Execute', bucket: 'run', icon: FileCode2 },
+  script_block: { verb: 'Execute', bucket: 'run', icon: FileCode2 },
+  job_list: { verb: 'Jobs', bucket: 'run', icon: Terminal },
+  job_read: { verb: 'Job log', bucket: 'run', icon: Terminal },
+  job_wait: { verb: 'Wait job', bucket: 'run', icon: Terminal },
+  job_input: { verb: 'Job input', bucket: 'run', icon: Terminal },
+  job_stop: { verb: 'Stop job', bucket: 'run', icon: Terminal },
+  goal_loop: { verb: 'Goal loop', bucket: 'run', icon: Gauge },
+  spawn_agent: { verb: 'Subagent', bucket: 'other', icon: Sparkles },
+  agent_list: { verb: 'Agents', bucket: 'other', icon: Sparkles },
+  agent_wait: { verb: 'Wait agent', bucket: 'other', icon: Sparkles },
+  agent_kill: { verb: 'Stop agent', bucket: 'other', icon: Sparkles },
+  agent_worktree: { verb: 'Worktree', bucket: 'other', icon: Sparkles },
+  agent_message: { verb: 'Handoff', bucket: 'other', icon: Sparkles },
+  orchestrate_control: { verb: 'Orchestrate', bucket: 'other', icon: Sparkles },
+  zsearch_recall: { verb: 'Recall', bucket: 'search', icon: Search },
+  knowledge_catalog: { verb: 'Catalog', bucket: 'search', icon: Search },
+  session_search: { verb: 'History', bucket: 'search', icon: Search },
+  memory_tool: { verb: 'Memory', bucket: 'other', icon: Brain },
   search_files: { verb: 'Search', bucket: 'search', icon: Search },
   search_code: { verb: 'Search', bucket: 'search', icon: Search },
   grep_search: { verb: 'Search', bucket: 'search', icon: Search },
@@ -875,6 +896,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
     return (
       <ChatCnToolRenderer
         tool={tool}
+        chatSlot={chatSlot}
         variant={rawToolVariant}
         diffStyle={chatSlot.diff_style}
         chromeClass={toolChrome}
@@ -1027,6 +1049,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
         <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3">
           <ChatCnToolRenderer
             tool={tool}
+            chatSlot={chatSlot}
             variant="card"
             diffStyle={chatSlot.diff_style}
             bashVariant={chatSlot.chatcn_tool_bash_variant}
@@ -2331,6 +2354,13 @@ function CompletedWorkedForDrawer({
                 isCardShell ? 'px-3 pb-2.5 pt-1' : 'mt-2',
               )}
             >
+              <TurnResearchProgress
+                tools={allEntries.flatMap((e) => (e.kind === 'tools' ? e.tools : []))}
+                isRunning={false}
+                hasFinalText
+                durationMs={totalDurationMs}
+                chatSlot={chatSlot}
+              />
           {mode === 'vertical_stream' ? (
             (() => {
               const thoughtEntries = allEntries.filter(
@@ -3096,6 +3126,14 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
             transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             className="flex min-w-0 flex-col gap-3"
           >
+            <TurnResearchProgress
+              tools={aggregatedTools}
+              isRunning={isRunning}
+              hasFinalText={finalText.trim().length > 0}
+              startedAt={startedAt}
+              durationMs={effectiveDurationMs}
+              chatSlot={chatSlot}
+            />
             {LIVE_WORK_RENDERERS[mode]()}
           </motion.div>
         )}

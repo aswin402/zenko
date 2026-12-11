@@ -747,12 +747,6 @@ pub(crate) const OPT_CHATCN_AGENT_CARD_VARIANT: &[StudioOption] = &[
     StudioOption { value: "ai_elements_agent", label: "AI Elements Agent", hint: "shadcn/ui AI Elements agent header, model badge, instructions & tool list" },
 ];
 
-pub(crate) const OPT_CHATCN_MODE_SWITCHER_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "menu_chips", label: "Menu + Active Chips", hint: "Tools dropdown paired with removable active mode chips (Default)" },
-    StudioOption { value: "exclusive", label: "Single Active Mode", hint: "Exclusive switcher allowing one active agent mode at a time" },
-    StudioOption { value: "pills", label: "Inline Mode Pills", hint: "Direct segmented mode pills directly inside the composer" },
-];
-
 pub(crate) const OPT_CHATCN_INLINE_CODE_VARIANT: &[StudioOption] = &[
     StudioOption { value: "pill", label: "Surface Pill", hint: "Subtle bordered monospace badge with click-to-copy (Default)" },
     StudioOption { value: "accent", label: "Accent Tint", hint: "Monospace token lightly tinted with your active global accent" },
@@ -846,38 +840,10 @@ pub(crate) const OPT_CHATCN_RETRIEVED_CHUNKS_VARIANT: &[StudioOption] = &[
     StudioOption { value: "compact", label: "Compact Passages", hint: "2-line clamped passages for denser RAG audits" },
 ];
 
-pub(crate) const OPT_CHATCN_FOLLOW_UPS_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "list", label: "ChatCN Rows", hint: "Full-width hairline next-step question rows (Default)" },
-    StudioOption { value: "chips", label: "ChatCN Chips", hint: "Compact wrapped follow-up pills" },
-    StudioOption { value: "ai_elements_suggestions", label: "AI Elements Suggestions", hint: "shadcn/ui AI Elements rounded capsule suggestion buttons" },
-];
-
-pub(crate) const OPT_CHATCN_CONFIRMATION_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "chatcn", label: "ChatCN Confirmation Card", hint: "Detailed receipt card with metadata rows and armed confirm (Default)" },
-    StudioOption { value: "ai_elements_confirmation", label: "AI Elements Confirmation", hint: "shadcn/ui AI Elements compact alert-framed Approve / Reject bar" },
-];
-
 pub(crate) const OPT_CHATCN_BACKGROUND_RUN_VARIANT: &[StudioOption] = &[
     StudioOption { value: "card", label: "ChatCN Run Card", hint: "Full status card with progress edge and Open/Cancel actions (Default)" },
     StudioOption { value: "row", label: "ChatCN Compact Row", hint: "Dense single-row run item for lists and sidebars" },
     StudioOption { value: "ai_elements_queue", label: "AI Elements Queue", hint: "shadcn/ui AI Elements collapsible background task queue" },
-];
-
-pub(crate) const OPT_CHATCN_GENERATION_STATS_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "panel", label: "Breakdown Panel", hint: "Full TTFT, tok/s, cache read, reasoning tokens & cost panel (Default)" },
-    StudioOption { value: "inline", label: "Inline Telemetry Line", hint: "Single quiet tabular readout tucked beneath assistant turns" },
-    StudioOption { value: "popover", label: "Popover Pill", hint: "Compact info pill opening full breakdown on click" },
-];
-
-pub(crate) const OPT_AI_ELEMENTS_ARTIFACT_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "card", label: "AI Elements Artifact Card", hint: "Full framed artifact panel with header bar, actions & body (Default)" },
-    StudioOption { value: "compact", label: "Compact Artifact", hint: "Tighter artifact header for inline workspace previews" },
-];
-
-pub(crate) const OPT_AI_ELEMENTS_FILE_TREE_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "expanded", label: "Expanded Tree", hint: "Interactive workspace directory tree open to source files (Default)" },
-    StudioOption { value: "beui_file_tree", label: "BeUI File Tree", hint: "@beui/file-tree springing folder branches with gliding selection & keyboard navigation" },
-    StudioOption { value: "compact", label: "Compact File List", hint: "Dense workspace manifest with file change badges" },
 ];
 
 pub(crate) const OPT_AI_ELEMENTS_INSPECTOR_VARIANT: &[StudioOption] = &[
@@ -2174,30 +2140,9 @@ pub(crate) const OPT_UISTACKS_CONNECTORS_VARIANT: &[StudioOption] = &[
     StudioOption { value: "minimal_count", label: "Connected Count Pill", hint: "Single compact pill showing active connector count" },
 ];
 
-pub(crate) const OPT_UISTACKS_REVIEW_STACK_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "stacked", label: "UIStacks Card Deck", hint: "Layered card deck stepping through proposed changes one at a time (Default)" },
-    StudioOption { value: "compact_list", label: "Compact Review List", hint: "Flat vertical review queue with inline Accept / Skip buttons" },
-];
-
-pub(crate) const OPT_UISTACKS_REDACTED_MODE: &[StudioOption] = &[
-    StudioOption { value: "blur", label: "Optical Blur (Default)", hint: "Soft privacy blur over sensitive tokens with one-click Reveal" },
-    StudioOption { value: "blocks", label: "Masked Dots (••••)", hint: "Solid dot masking concealing exact character length" },
-    StudioOption { value: "pill", label: "Labeled Redaction Pill", hint: "Explicit `[REDACTED]` label tag with reveal toggle" },
-];
-
 pub(crate) const OPT_UISTACKS_CHAT_SEARCH_VARIANT: &[StudioOption] = &[
     StudioOption { value: "floating", label: "Floating Pill Bar", hint: "Rounded floating conversation search capsule with match counter (Default)" },
     StudioOption { value: "inline_bar", label: "Docked Inline Bar", hint: "Crisp full-width search bar tucked neatly below the header" },
-];
-
-pub(crate) const OPT_UISTACKS_PROMPT_ATTACHMENTS_STYLE: &[StudioOption] = &[
-    StudioOption { value: "strip", label: "Attachment Strip", hint: "Horizontal removable chips + dashed Attach trigger above composer (Default)" },
-    StudioOption { value: "compact", label: "Compact Pills", hint: "Ultra-tight file pills minimizing vertical composer height" },
-];
-
-pub(crate) const OPT_UISTACKS_MENTION_PROMPT_STYLE: &[StudioOption] = &[
-    StudioOption { value: "pills", label: "UIStacks Scope Pills", hint: "Quick-toggle `@workspace`, `@git-diff`, `@memories` & `@skills` pills (Default)" },
-    StudioOption { value: "inline_menu", label: "Compact Inline Prompt", hint: "Minimal single-row mention bar with live scoped counter" },
 ];
 
 pub(crate) const OPT_NOTICE_BANNER_STYLE: &[StudioOption] = &[
