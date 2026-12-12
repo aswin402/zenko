@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Check,
+  Cpu,
   Download,
   ExternalLink,
   KeyRound,
@@ -8,6 +9,7 @@ import {
   Mic,
   Play,
   RefreshCw,
+  Square,
   Trash2,
   Volume2,
 } from 'lucide-react'
@@ -19,6 +21,7 @@ import {
   type VoiceBootstrapPayload,
   type VoiceConfigState,
   type VoiceEdgeVoiceInfo,
+  type VoiceLocalEngineStatus,
   type VoiceLocalModelInfo,
   type VoiceProviderInfo,
 } from '@/lib/voice'
@@ -39,7 +42,10 @@ export function VoiceSettingsPanel({
   const [ttsProviders, setTtsProviders] = useState<VoiceProviderInfo[]>([])
   const [sttProviders, setSttProviders] = useState<VoiceProviderInfo[]>([])
   const [edgeVoices, setEdgeVoices] = useState<VoiceEdgeVoiceInfo[]>([])
+  const [kokoroVoices, setKokoroVoices] = useState<VoiceEdgeVoiceInfo[]>([])
   const [localModels, setLocalModels] = useState<VoiceLocalModelInfo[]>([])
+  const [localEngine, setLocalEngine] = useState<VoiceLocalEngineStatus | null>(null)
+  const [engineBusy, setEngineBusy] = useState<'start' | 'stop' | 'unload' | 'probe' | null>(null)
   const [modelsDir, setModelsDir] = useState('')
   const [keys, setKeys] = useState({
     groq: false,
@@ -57,6 +63,41 @@ export function VoiceSettingsPanel({
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
 
+  const probeLocalEngine = async (quiet = true) => {
+    if (!quiet) setEngineBusy('probe')
+    try {
+      const st = await api<VoiceLocalEngineStatus>('/api/voice/local/status')
+      setLocalEngine(st)
+    } catch {
+      // ignore probe hiccup
+    } finally {
+      if (!quiet) setEngineBusy(null)
+    }
+  }
+
+  const controlLocalEngine = async (action: 'start' | 'stop' | 'unload') => {
+    setEngineBusy(action)
+    try {
+      const res = await api<{ ok?: boolean; status?: VoiceLocalEngineStatus; error?: string }>(
+        '/api/voice/local/control',
+        { method: 'POST', body: JSON.stringify({ action }) },
+      )
+      if (res.status) setLocalEngine(res.status)
+      else await probeLocalEngine(true)
+      const msg =
+        action === 'start'
+          ? 'Local CPU voice engine started'
+          : action === 'stop'
+            ? 'Local CPU voice engine stopped'
+            : 'Unloaded local voice model weights from RAM'
+      toast(msg, 'success')
+    } catch (e: any) {
+      toast(e?.message || `Failed to ${action} local voice engine`, 'error')
+    } finally {
+      setEngineBusy(null)
+    }
+  }
+
   const refresh = async () => {
     try {
       const res = await api<VoiceBootstrapPayload>('/api/voice/config')
@@ -67,12 +108,14 @@ export function VoiceSettingsPanel({
       if (Array.isArray(res.tts_providers)) setTtsProviders(res.tts_providers)
       if (Array.isArray(res.stt_providers)) setSttProviders(res.stt_providers)
       if (Array.isArray(res.edge_voices)) setEdgeVoices(res.edge_voices)
+      if (Array.isArray(res.kokoro_voices)) setKokoroVoices(res.kokoro_voices)
       if (Array.isArray(res.local_models)) setLocalModels(res.local_models)
       if (res.models_dir) setModelsDir(res.models_dir)
       if (res.keys) setKeys(res.keys)
     } catch {
       // ignore initial load hiccup
     }
+    void probeLocalEngine(true)
   }
 
   useEffect(() => {
@@ -187,11 +230,148 @@ export function VoiceSettingsPanel({
     }
   }
 
-  const enVoices = edgeVoices.filter((v) => v.lang === 'en')
+  const isLocalTts = cfg.tts_provider === 'local_server'
+  const enVoices = isLocalTts && kokoroVoices.length > 0
+    ? kokoroVoices
+    : edgeVoices.filter((v) => v.lang === 'en')
   const taVoices = edgeVoices.filter((v) => v.lang === 'ta')
+  const localHealth = localEngine?.health
+  const localActiveBoth = cfg.tts_provider === 'local_server' && cfg.stt_provider === 'local_server'
 
   return (
     <div className="flex flex-col gap-5">
+      {/* 0. Local CPU Voice Engine (Kokoro EN + MMS Tamil + Faster-Whisper + Ada Tamil 74M) */}
+      <div className="z-surface-card flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="inline-flex items-center gap-2 text-[14.5px] font-semibold text-[var(--fg)]">
+              <Cpu className="size-4 text-[var(--accent)]" />
+              <span>Local CPU Voice Engine (Offline EN + தமிழ்)</span>
+              <span
+                className={cn(
+                  'rounded-full border px-2 py-0.5 font-mono text-[10px]',
+                  localEngine?.online
+                    ? 'border-[var(--accent)]/50 bg-[var(--accent)]/14 text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]',
+                )}
+              >
+                {localEngine?.online
+                  ? `Online · ${localHealth?.rss_mb ?? 0} MB RAM`
+                  : localEngine?.engine_installed
+                    ? 'Installed · Offline'
+                    : 'Not Installed'}
+              </span>
+            </h2>
+            <p className="mt-0.5 text-[12px] text-[var(--muted)]">
+              Zero-PyTorch ONNX + CTranslate2 server on{' '}
+              <code className="font-mono text-[11px] text-[var(--fg)]">
+                {localEngine?.base_url || 'http://127.0.0.1:8880'}
+              </code>{' '}
+              with automatic idle model unloading and mixed English/Tamil routing.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {!localActiveBoth && localEngine?.online ? (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  void patchVoice({
+                    tts_provider: 'local_server',
+                    stt_provider: 'local_server',
+                    tts_voice_en: cfg.tts_voice_en.startsWith('af_') || cfg.tts_voice_en.startsWith('am_') || cfg.tts_voice_en.startsWith('bf_') || cfg.tts_voice_en.startsWith('bm_')
+                      ? cfg.tts_voice_en
+                      : 'af_heart',
+                    tts_local_url: `${localEngine.base_url}/v1/audio/speech`,
+                    stt_local_url: `${localEngine.base_url}/v1/audio/transcriptions`,
+                  })
+                }
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-50"
+              >
+                <Check className="size-3" />
+                <span>Use Local TTS + STT</span>
+              </button>
+            ) : null}
+            {localEngine?.online ? (
+              <>
+                <button
+                  type="button"
+                  disabled={engineBusy !== null}
+                  onClick={() => void controlLocalEngine('unload')}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11.5px] text-[var(--fg)] hover:border-[var(--accent)]/60 disabled:opacity-50"
+                >
+                  {engineBusy === 'unload' ? <Loader2 className="size-3 animate-spin" /> : null}
+                  <span>Unload RAM</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={engineBusy !== null}
+                  onClick={() => void controlLocalEngine('stop')}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11.5px] text-[var(--fg)] hover:border-[var(--accent)]/60 disabled:opacity-50"
+                >
+                  {engineBusy === 'stop' ? (
+                    <Loader2 className="size-3 animate-spin" />
+                  ) : (
+                    <Square className="size-3" />
+                  )}
+                  <span>Stop</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={engineBusy !== null || !localEngine?.engine_installed}
+                onClick={() => void controlLocalEngine('start')}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--accent)]/50 bg-[color-mix(in_srgb,var(--accent)_14%,var(--card))] px-2.5 py-1 text-[11.5px] font-medium text-[var(--fg)] hover:border-[var(--accent)] disabled:opacity-45"
+              >
+                {engineBusy === 'start' ? (
+                  <Loader2 className="size-3 animate-spin text-[var(--accent)]" />
+                ) : (
+                  <Play className="size-3 text-[var(--accent)]" />
+                )}
+                <span>Start Engine</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={engineBusy !== null}
+              onClick={() => void probeLocalEngine(false)}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11.5px] text-[var(--muted)] hover:border-[var(--accent)]/60 hover:text-[var(--fg)]"
+            >
+              <RefreshCw className={cn('size-3', engineBusy === 'probe' && 'animate-spin')} />
+            </button>
+          </div>
+        </div>
+
+        {localHealth?.installed ? (
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            {[
+              { key: 'tts_en', label: 'EN TTS · Kokoro-82M', ok: !!localHealth.installed.tts_en },
+              { key: 'tts_ta', label: 'தமிழ் TTS · MMS VITS', ok: !!localHealth.installed.tts_ta },
+              { key: 'stt_en', label: 'EN/Auto STT · Whisper Small', ok: !!localHealth.installed.stt_en },
+              { key: 'stt_ta', label: 'தமிழ் STT · Ada 74M', ok: !!localHealth.installed.stt_ta },
+            ].map((cap) => {
+              const loaded = (localHealth.loaded || []).includes(cap.key)
+              return (
+                <span
+                  key={cap.key}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10.5px]',
+                    cap.ok
+                      ? 'border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--fg)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]',
+                  )}
+                >
+                  {cap.ok ? <Check className="size-2.5 text-[var(--accent)]" /> : null}
+                  <span>{cap.label}</span>
+                  {loaded ? <span className="text-[var(--accent)]">· warm</span> : null}
+                </span>
+              )
+            })}
+          </div>
+        ) : null}
+      </div>
+
       {/* 1. Text-to-Speech (Read Aloud) */}
       <div className="z-surface-card flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -268,9 +448,15 @@ export function VoiceSettingsPanel({
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="flex flex-col gap-1">
-            <label className="text-[11.5px] font-medium text-[var(--fg)]">English Neural Voice</label>
+            <label className="text-[11.5px] font-medium text-[var(--fg)]">
+              {isLocalTts ? 'English Local Voice (Kokoro-82M)' : 'English Neural Voice'}
+            </label>
             <select
-              value={cfg.tts_voice_en}
+              value={
+                enVoices.some((v) => v.id === cfg.tts_voice_en)
+                  ? cfg.tts_voice_en
+                  : enVoices[0]?.id || cfg.tts_voice_en
+              }
               onChange={(e) => void patchVoice({ tts_voice_en: e.target.value })}
               className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-[12px] text-[var(--fg)] outline-none focus:border-[var(--accent)]"
             >
@@ -448,7 +634,7 @@ export function VoiceSettingsPanel({
               value={cfg.stt_local_url}
               onChange={(e) => setCfg((c) => ({ ...c, stt_local_url: e.target.value }))}
               onBlur={() => void patchVoice({ stt_local_url: cfg.stt_local_url }, true)}
-              placeholder="http://127.0.0.1:8080/v1/audio/transcriptions"
+              placeholder="http://127.0.0.1:8880/v1/audio/transcriptions"
               className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 font-mono text-[12px] text-[var(--fg)] outline-none focus:border-[var(--accent)]"
             />
           </div>

@@ -189,6 +189,8 @@ pub fn build_router(state: WebState) -> Router {
         )
         .route("/api/voice/tts", post(api::api_voice_tts))
         .route("/api/voice/stt", post(api::api_voice_stt))
+        .route("/api/voice/local/status", get(api::api_voice_local_status))
+        .route("/api/voice/local/control", post(api::api_voice_local_control))
         .route(
             "/api/voice/models/{id}/download",
             post(api::api_download_voice_model),

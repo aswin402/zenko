@@ -1,11 +1,13 @@
 use super::*;
 use base64::Engine as _;
-use std::path::PathBuf;
+use std::path::{Path as FsPath, PathBuf};
 use zenko_core::{
     VAULT_KEY_DEEPGRAM_VOICE, VAULT_KEY_GROQ_VOICE, VAULT_KEY_OPENAI, VAULT_KEY_SARVAM_VOICE,
-    VAULT_KEY_VOICE_CUSTOM, VOICE_EDGE_VOICES, VOICE_LOCAL_MODEL_CATALOG,
-    VOICE_MAX_MODEL_DOWNLOAD_BYTES, VOICE_STT_PROVIDER_REGISTRY, VOICE_TTS_PROVIDER_REGISTRY,
-    find_voice_local_model,
+    VAULT_KEY_VOICE_CUSTOM, VOICE_DEFAULT_LOCAL_HEALTH_URL, VOICE_DEFAULT_LOCAL_PORT,
+    VOICE_EDGE_VOICES, VOICE_KOKORO_VOICES, VOICE_LOCAL_ENGINE_SUBDIR,
+    VOICE_LOCAL_HEALTH_TIMEOUT_SECS, VOICE_LOCAL_LOG_FILE, VOICE_LOCAL_MODEL_CATALOG,
+    VOICE_LOCAL_PID_FILE, VOICE_LOCAL_SCRIPT_NAME, VOICE_MAX_MODEL_DOWNLOAD_BYTES,
+    VOICE_STT_PROVIDER_REGISTRY, VOICE_TTS_PROVIDER_REGISTRY, find_voice_local_model,
 };
 use zenko_providers::{
     SttRequest, TtsRequest, VoiceApiKeys, synthesize_speech, transcribe_audio,
@@ -13,6 +15,67 @@ use zenko_providers::{
 
 fn voice_models_root(cfg: &zenko_core::ZenkoConfig) -> PathBuf {
     cfg.resolved_data_dir().join("models").join("voice")
+}
+
+fn voice_engine_root(cfg: &zenko_core::ZenkoConfig) -> PathBuf {
+    cfg.resolved_data_dir().join(VOICE_LOCAL_ENGINE_SUBDIR)
+}
+
+fn dir_size_bytes(dir: &FsPath, depth: u8) -> u64 {
+    if depth > 2 {
+        return 0;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        } else if meta.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&entry.path(), depth + 1));
+        }
+    }
+    total
+}
+
+fn derive_local_base_url(tts_url: &str, stt_url: &str) -> String {
+    let raw = match tts_url.trim().is_empty() {
+        false => tts_url.trim(),
+        true => stt_url.trim(),
+    };
+    if let Some(idx) = raw.find("/v1/") {
+        return raw[..idx].trim_end_matches('/').to_string();
+    }
+    if let Some(rest) = raw.strip_prefix("http://").or_else(|| raw.strip_prefix("https://")) {
+        let scheme = match raw.starts_with("https://") {
+            true => "https://",
+            false => "http://",
+        };
+        let host_port = rest.split('/').next().unwrap_or("");
+        if !host_port.is_empty() {
+            return format!("{scheme}{host_port}");
+        }
+    }
+    VOICE_DEFAULT_LOCAL_HEALTH_URL
+        .trim_end_matches("/health")
+        .to_string()
+}
+
+fn extract_local_port(base_url: &str) -> u16 {
+    let stripped = base_url
+        .strip_prefix("http://")
+        .or_else(|| base_url.strip_prefix("https://"))
+        .unwrap_or(base_url);
+    let authority = stripped.split('/').next().unwrap_or("");
+    authority
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+        .filter(|&p| p >= 1024)
+        .unwrap_or(VOICE_DEFAULT_LOCAL_PORT)
 }
 
 fn load_voice_keys(state: &WebState) -> VoiceApiKeys {
@@ -32,9 +95,17 @@ fn build_local_models_status(cfg: &zenko_core::ZenkoConfig) -> Vec<Value> {
         .map(|m| {
             let dir = root.join(m.id);
             let file_path = dir.join(m.filename);
-            let meta = std::fs::metadata(&file_path).ok();
-            let installed = meta.as_ref().is_some_and(|mt| mt.len() > 0);
-            let size_on_disk = meta.map(|mt| mt.len()).unwrap_or(0);
+            let primary_meta = std::fs::metadata(&file_path).ok();
+            let dir_bytes = match dir.is_dir() {
+                true => dir_size_bytes(&dir, 0),
+                false => 0,
+            };
+            let installed = primary_meta.as_ref().is_some_and(|mt| mt.len() > 0)
+                || dir_bytes >= 1_000_000;
+            let size_on_disk = match dir_bytes > 0 {
+                true => dir_bytes,
+                false => primary_meta.map(|mt| mt.len()).unwrap_or(0),
+            };
             json!({
                 "id": m.id,
                 "kind": m.kind,
@@ -65,6 +136,7 @@ pub async fn api_get_voice_config(State(state): State<WebState>) -> Response {
         "tts_providers": VOICE_TTS_PROVIDER_REGISTRY,
         "stt_providers": VOICE_STT_PROVIDER_REGISTRY,
         "edge_voices": VOICE_EDGE_VOICES,
+        "kokoro_voices": VOICE_KOKORO_VOICES,
         "local_models": models,
         "models_dir": voice_models_root(&cfg).display().to_string(),
         "keys": {
@@ -457,4 +529,206 @@ pub async fn api_delete_voice_model(
         "local_models": build_local_models_status(&cfg),
     }))
     .into_response()
+}
+
+async fn probe_local_voice_status(cfg: &zenko_core::ZenkoConfig) -> Value {
+    let engine_dir = voice_engine_root(cfg);
+    let venv_py = engine_dir.join(".venv").join("bin").join("python");
+    let script_path = engine_dir.join(VOICE_LOCAL_SCRIPT_NAME);
+    let engine_installed = venv_py.is_file() && script_path.is_file();
+    let base_url = derive_local_base_url(&cfg.voice.tts_local_url, &cfg.voice.stt_local_url);
+    let health_url = format!("{base_url}/health");
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(VOICE_LOCAL_HEALTH_TIMEOUT_SECS))
+        .build();
+
+    let (online, health, error) = match client {
+        Ok(c) => match c.get(&health_url).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+                Ok(val) => (true, Some(val), None),
+                Err(e) => (false, None, Some(format!("invalid health json: {e}"))),
+            },
+            Ok(resp) => (
+                false,
+                None,
+                Some(format!("local voice server HTTP {}", resp.status())),
+            ),
+            Err(e) => (false, None, Some(e.to_string())),
+        },
+        Err(e) => (false, None, Some(e.to_string())),
+    };
+
+    json!({
+        "online": online,
+        "engine_installed": engine_installed,
+        "base_url": base_url,
+        "engine_dir": engine_dir.display().to_string(),
+        "health": health,
+        "error": error,
+    })
+}
+
+pub async fn api_voice_local_status(State(state): State<WebState>) -> Response {
+    let cfg = state.runtime.config();
+    Json(probe_local_voice_status(&cfg).await).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct VoiceLocalControlReq {
+    pub action: String,
+}
+
+pub async fn api_voice_local_control(
+    State(state): State<WebState>,
+    Json(req): Json<VoiceLocalControlReq>,
+) -> Response {
+    let cfg = state.runtime.config();
+    let engine_dir = voice_engine_root(&cfg);
+    let base_url = derive_local_base_url(&cfg.voice.tts_local_url, &cfg.voice.stt_local_url);
+
+    match req.action.trim() {
+        "unload" => {
+            let unload_url = format!("{base_url}/v1/unload");
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build();
+            match client {
+                Ok(c) => match c.post(&unload_url).send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        let body = resp.json::<Value>().await.unwrap_or_else(|_| json!({ "ok": true }));
+                        let status = probe_local_voice_status(&cfg).await;
+                        Json(json!({ "ok": true, "result": body, "status": status })).into_response()
+                    }
+                    Ok(resp) => (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({ "error": format!("unload returned HTTP {}", resp.status()) })),
+                    )
+                        .into_response(),
+                    Err(e) => (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({ "error": format!("local voice engine unreachable: {e}") })),
+                    )
+                        .into_response(),
+                },
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response(),
+            }
+        }
+        "stop" => {
+            let _ = tokio::process::Command::new("systemctl")
+                .args(["--user", "stop", "zenko-voice.service"])
+                .status()
+                .await;
+            let pid_path = engine_dir.join(VOICE_LOCAL_PID_FILE);
+            if let Ok(raw) = std::fs::read_to_string(&pid_path)
+                && let Ok(pid) = raw.trim().parse::<u32>()
+            {
+                let _ = tokio::process::Command::new("kill")
+                    .arg("-TERM")
+                    .arg(pid.to_string())
+                    .status()
+                    .await;
+                let _ = std::fs::remove_file(&pid_path);
+            }
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let status = probe_local_voice_status(&cfg).await;
+            Json(json!({ "ok": true, "status": status })).into_response()
+        }
+        "start" => {
+            let current = probe_local_voice_status(&cfg).await;
+            if current.get("online").and_then(Value::as_bool).unwrap_or(false) {
+                return Json(json!({ "ok": true, "already_running": true, "status": current }))
+                    .into_response();
+            }
+            let venv_py = engine_dir.join(".venv").join("bin").join("python");
+            let script_path = engine_dir.join(VOICE_LOCAL_SCRIPT_NAME);
+            if !venv_py.is_file() || !script_path.is_file() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "Local voice engine not installed yet. Run `./scripts/install_local_voice.sh` first.",
+                        "status": current,
+                    })),
+                )
+                    .into_response();
+            }
+
+            let systemd_started = tokio::process::Command::new("systemctl")
+                .args(["--user", "start", "zenko-voice.service"])
+                .status()
+                .await
+                .is_ok_and(|s| s.success());
+            if systemd_started {
+                for _ in 0..16 {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    let st = probe_local_voice_status(&cfg).await;
+                    if st.get("online").and_then(Value::as_bool).unwrap_or(false) {
+                        return Json(json!({ "ok": true, "managed_by": "systemd", "status": st }))
+                            .into_response();
+                    }
+                }
+            }
+
+            let logs_dir = cfg.resolved_data_dir().join("logs");
+            let _ = std::fs::create_dir_all(&logs_dir);
+            let log_file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(logs_dir.join(VOICE_LOCAL_LOG_FILE));
+            let port = extract_local_port(&base_url);
+            let models_dir = voice_models_root(&cfg);
+
+            let mut cmd = std::process::Command::new(&venv_py);
+            cmd.arg(&script_path)
+                .arg("--host")
+                .arg("127.0.0.1")
+                .arg("--port")
+                .arg(port.to_string())
+                .arg("--models-dir")
+                .arg(&models_dir)
+                .stdin(std::process::Stdio::null());
+            if let Ok(lf) = log_file
+                && let Ok(lf_err) = lf.try_clone()
+            {
+                cmd.stdout(std::process::Stdio::from(lf))
+                    .stderr(std::process::Stdio::from(lf_err));
+            } else {
+                cmd.stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+            }
+
+            match cmd.spawn() {
+                Ok(child) => {
+                    let _ = std::fs::write(
+                        engine_dir.join(VOICE_LOCAL_PID_FILE),
+                        child.id().to_string(),
+                    );
+                    for _ in 0..16 {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        let st = probe_local_voice_status(&cfg).await;
+                        if st.get("online").and_then(Value::as_bool).unwrap_or(false) {
+                            return Json(json!({ "ok": true, "pid": child.id(), "status": st }))
+                                .into_response();
+                        }
+                    }
+                    let st = probe_local_voice_status(&cfg).await;
+                    Json(json!({ "ok": true, "pid": child.id(), "status": st })).into_response()
+                }
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("failed to launch local voice engine: {e}") })),
+                )
+                    .into_response(),
+            }
+        }
+        other => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("unsupported action `{other}` (use start|stop|unload)") })),
+        )
+            .into_response(),
+    }
 }

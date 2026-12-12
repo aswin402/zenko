@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.168] - 2026-12-12
+
+Shipped the unified **Local CPU Voice Engine** (zero-PyTorch ONNX + CTranslate2 for **English & Tamil (`தமிழ்`)**) with automated installation, `systemd --user` service wiring, idle RAM eviction, and live WebUI status & controls.
+
+### Added
+- **Unified Local CPU Voice Server & Installer (`scripts/zenko_voice_server.py`, `scripts/install_local_voice.sh`):**
+  - OpenAI-compatible local HTTP engine on `127.0.0.1:8880` serving `GET /health`, `POST /v1/audio/speech`, `POST /v1/audio/transcriptions`, and `POST /v1/unload`.
+  - **English TTS:** `kokoro-onnx` (`kokoro-v1.0.int8.onnx` + `voices-v1.0.bin`) with selectable voices (`af_heart`, `af_bella`, `af_sarah`, `af_nova`, `am_michael`, `am_adam`, `bf_emma`, `bm_george`).
+  - **Tamil (`தமிழ்`) TTS:** `sherpa-onnx` VITS (`mms-tts-tam` ONNX) plus deterministic mixed English+Tamil Unicode segmentation stitched cleanly at 24 kHz WAV.
+  - **English/Auto/Tanglish STT:** `faster-whisper` (`Systran/faster-whisper-small`, CTranslate2 INT8 + Silero VAD + ffmpeg/PCM 16 kHz decoder).
+  - **Dedicated Tamil STT:** `abishek-aiml/ada-stt-tamil-74m` (CTranslate2 INT8, `without_timestamps=True`, sub-second CPU transcription, auto-routed on `ta`/`ta-IN` or detected Tamil speech).
+  - **Low-RAM Discipline:** Lazy model loading (~71 MB idle RSS), automatic 5-minute idle weight eviction, and `malloc_trim(0)` heap trimming back to Linux.
+  - Auto-generates and enables `~/.config/systemd/user/zenko-voice.service` when `systemd --user` is active.
+- **Zenko Local Engine Wiring (`crates/zenko-core/src/{constants,config,registry}.rs`, `crates/zenko-providers/src/voice.rs`, `crates/zenko-webui/src/{api/voice,lib}.rs`, `webui/src/{lib/voice,components/views/VoiceSettingsPanel}.tsx`):**
+  - Unified local default TTS & STT endpoints on `http://127.0.0.1:8880`, added `VOICE_KOKORO_VOICES` registry, `faster-whisper-small` catalog entry, recursive bundle disk-size detection, and direct WAV requests for zero-transcode local TTS playback.
+  - Added `GET /api/voice/local/status` and `POST /api/voice/local/control` (`start`, `stop`, `unload`, supporting both `systemd --user` and PID-file lifecycles).
+  - Added the live **Local CPU Voice Engine** status & control card inside **Settings Studio → Voice (TTS & STT)** showing online/RAM status, per-model EN/தமிழ் readiness badges, one-click **Use Local TTS + STT**, **Start/Stop/Unload RAM**, and Kokoro voice selector.
+
 ## [0.1.167] - 2026-12-12
 
 Added full **Voice (TTS + STT)** support for **English & Tamil (`தமிழ்`)** across the Chat Composer Mic button, assistant **Read Aloud**, Appearance Studio, and a dedicated **Settings Studio → Voice (TTS & STT)** panel with free cloud providers, pure-Rust **Microsoft Edge Neural TTS**, encrypted vault API keys, and a curated **Local Small CPU Model** Hugging Face download manager.

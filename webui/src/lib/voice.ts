@@ -55,11 +55,37 @@ export interface VoiceLocalModelInfo {
   local_path: string
 }
 
+export interface VoiceLocalHealth {
+  ok: boolean
+  engine?: string
+  rss_mb?: number
+  idle_unload_secs?: number
+  cpu_threads?: number
+  models_dir?: string
+  installed?: {
+    tts_en?: boolean
+    tts_ta?: boolean
+    stt_en?: boolean
+    stt_ta?: boolean
+  }
+  loaded?: string[]
+}
+
+export interface VoiceLocalEngineStatus {
+  online: boolean
+  engine_installed: boolean
+  base_url: string
+  engine_dir?: string
+  health?: VoiceLocalHealth | null
+  error?: string | null
+}
+
 export interface VoiceBootstrapPayload {
   config: VoiceConfigState
   tts_providers: VoiceProviderInfo[]
   stt_providers: VoiceProviderInfo[]
   edge_voices: VoiceEdgeVoiceInfo[]
+  kokoro_voices?: VoiceEdgeVoiceInfo[]
   local_models: VoiceLocalModelInfo[]
   models_dir: string
   keys: {
@@ -82,10 +108,10 @@ export const DEFAULT_VOICE_CONFIG: VoiceConfigState = {
   stt_provider: 'browser',
   stt_language: 'auto',
   stt_model: 'whisper-large-v3-turbo',
-  stt_local_url: 'http://127.0.0.1:8080/v1/audio/transcriptions',
+  stt_local_url: 'http://127.0.0.1:8880/v1/audio/transcriptions',
   auto_send_after_dictation: false,
   active_local_tts_model: 'kokoro-82m-onnx',
-  active_local_stt_model: 'whisper-small-q5',
+  active_local_stt_model: 'faster-whisper-small',
 }
 
 let cachedVoiceConfig: VoiceConfigState | null = null

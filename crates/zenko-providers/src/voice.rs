@@ -250,16 +250,27 @@ pub async fn synthesize_speech(
                 true => zenko_core::VOICE_DEFAULT_LOCAL_TTS_URL,
                 false => cfg.tts_local_url.trim(),
             };
+            let local_en_voice = match cfg.tts_voice_en.as_str() {
+                v if v.starts_with("af_")
+                    || v.starts_with("am_")
+                    || v.starts_with("bf_")
+                    || v.starts_with("bm_") =>
+                {
+                    v
+                }
+                _ => "af_heart",
+            };
             synthesize_openai_compat_tts(
                 url,
                 secret_str(&keys.custom),
                 &cfg.tts_model,
                 &clean,
                 req.voice_override.as_deref().unwrap_or(match is_tamil {
-                    true => "ta_female",
-                    false => "af_heart",
+                    true => "ta_mms",
+                    false => local_en_voice,
                 }),
                 rate,
+                "wav",
                 "local_server",
             )
             .await
@@ -278,6 +289,7 @@ pub async fn synthesize_speech(
                 &clean,
                 req.voice_override.as_deref().unwrap_or("alloy"),
                 rate,
+                "mp3",
                 "openai",
             )
             .await
@@ -495,6 +507,7 @@ async fn synthesize_deepgram_tts(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn synthesize_openai_compat_tts(
     url: &str,
     api_key: Option<&str>,
@@ -502,6 +515,7 @@ async fn synthesize_openai_compat_tts(
     text: &str,
     voice: &str,
     rate: f32,
+    response_format: &str,
     provider_label: &str,
 ) -> Result<TtsAudio> {
     let client = build_voice_http_client()?;
@@ -510,7 +524,7 @@ async fn synthesize_openai_compat_tts(
         "input": text,
         "voice": voice,
         "speed": rate.clamp(0.5, 2.0),
-        "response_format": "mp3",
+        "response_format": response_format,
     }));
     if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
         builder = builder.bearer_auth(key);
