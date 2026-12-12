@@ -30,7 +30,15 @@ import {
 } from '@/components/chat/AgentResponseFlow'
 import { formatTokenCount } from '@/lib/api'
 import { PromptComposer } from '@/components/chat/PromptComposer'
-import { VoiceMicButton } from '@/components/chat/VoiceMicButton'
+import {
+  AssistantUiComposerVoiceBar,
+  BeuiVoiceNoteBar,
+  ComposerDeckRecorderBar,
+  TweenlyAiRecorderBar,
+  VoiceMicButton,
+  deterministicWaveArray,
+  isComposerDeckVoiceVariant,
+} from '@/components/chat/VoiceMicButton'
 import { ComposerRimLoader } from '@/components/chat/ComposerRimLoader'
 import { SmoothCaretTextarea } from '@/components/chat/SmoothCaretTextarea'
 import { ModelPicker } from '@/components/chat/ModelPicker'
@@ -2150,34 +2158,143 @@ export function renderChatCnStudioPreview(
       const micVariant = chatSlot.prompt_voice_mic_variant || 'ghost_icon'
       const micChrome = resolveComponentChrome(chatSlot, 'prompt_voice_mic')
       const micVisible = chatSlot.chatcn_show_voice_mic !== false
+      const isDeck = isComposerDeckVoiceVariant(micVariant)
+      const sampleBins = deterministicWaveArray(32, 1.9)
+      const sampleHistory = deterministicWaveArray(44, 2.3)
+      const samplePeaks = deterministicWaveArray(28, 2.7)
+
+      const deckPreviewMap: Record<string, () => React.ReactNode> = {
+        beui_voice_note: () => (
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+              Composer Voice Bar (Live Recording)
+            </span>
+            <BeuiVoiceNoteBar
+              phase="recording"
+              elapsedMs={8000}
+              history={sampleHistory}
+              providerLabel="Local Rust Whisper"
+              chromeClassName={micChrome}
+              className="mx-0 my-0"
+            />
+          </div>
+        ),
+        composer_deck_recorder: () => (
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+              Full-Composer Voice Deck (32-bar Visualizer)
+            </span>
+            <ComposerDeckRecorderBar
+              phase="recording"
+              elapsedMs={14000}
+              bins={sampleBins}
+              interimText="Summarize the latest cargo workspace benchmarks…"
+              providerLabel="Local Rust Whisper"
+              chromeClassName={micChrome}
+              className="mx-0 my-0"
+            />
+          </div>
+        ),
+        assistant_ui_composer_voice: () => (
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-1">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                Recording State
+              </span>
+              <AssistantUiComposerVoiceBar
+                phase="recording"
+                elapsedMs={6000}
+                bins={sampleBins}
+                interimText="Refactor the SQLite memory pool…"
+                chromeClassName={micChrome}
+                className="mx-0 my-0"
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                Transcribing State
+              </span>
+              <AssistantUiComposerVoiceBar
+                phase="transcribing"
+                elapsedMs={6000}
+                bins={sampleBins}
+                chromeClassName={micChrome}
+                className="mx-0 my-0"
+              />
+            </div>
+          </div>
+        ),
+        tweenly_ai_recorder: () => (
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-1">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                Live Capture (Pause / Resume)
+              </span>
+              <TweenlyAiRecorderBar
+                phase="recording"
+                elapsedMs={11000}
+                history={sampleHistory}
+                canPause
+                chromeClassName={micChrome}
+                className="mx-0 my-0"
+                previewMode
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                Playback Review (Scrubbable Waveform)
+              </span>
+              <TweenlyAiRecorderBar
+                phase="review"
+                elapsedMs={11000}
+                history={sampleHistory}
+                reviewPeaks={samplePeaks}
+                reviewDurationMs={11000}
+                chromeClassName={micChrome}
+                className="mx-0 my-0"
+                previewMode
+              />
+            </div>
+          </div>
+        ),
+      }
+      const renderDeckPreview = deckPreviewMap[micVariant]
+
       return (
-        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[540px]">
+        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[580px]">
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
               <span>
                 style: <strong style={{ color: 'var(--accent)' }}>{micVariant}</strong> ·{' '}
                 {micVisible ? 'visible in composer' : 'hidden'}
               </span>
-              <span>EN + தமிழ் STT dictation</span>
+              <span>{isDeck ? 'Full-composer voice deck' : 'Inline toolbar control'}</span>
             </div>
-            <div className={cn('flex flex-wrap items-center gap-4', !micVisible && 'opacity-40')}>
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-[10.5px] text-[var(--muted)]">Idle:</span>
-                <VoiceMicButton
-                  variant={micVariant}
-                  className={micChrome}
-                  onTranscript={() => {}}
-                />
+
+            <div className={cn('flex flex-col gap-3', !micVisible && 'opacity-40')}>
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[10.5px] text-[var(--muted)]">Idle:</span>
+                  <VoiceMicButton
+                    variant={micVariant}
+                    className={micChrome}
+                    onTranscript={() => {}}
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[10.5px] text-[var(--muted)]">
+                    {isDeck ? 'Active Trigger:' : 'Recording:'}
+                  </span>
+                  <VoiceMicButton
+                    variant={micVariant}
+                    className={micChrome}
+                    previewRecording
+                    onTranscript={() => {}}
+                  />
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-[10.5px] text-[var(--muted)]">Recording:</span>
-                <VoiceMicButton
-                  variant={micVariant}
-                  className={micChrome}
-                  previewRecording
-                  onTranscript={() => {}}
-                />
-              </div>
+
+              {renderDeckPreview ? renderDeckPreview() : null}
             </div>
           </div>
         </ChatCnPreviewStage>

@@ -1,68 +1,158 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Loader2, Mic, Square } from 'lucide-react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { Check, CircleStop, Loader2, Mic, Square, X } from 'lucide-react'
 import { Tooltip } from '@/components/ui/chatcn/tooltip'
-import {
-  getCachedVoiceConfig,
-  loadVoiceConfig,
-  subscribeVoiceConfig,
-  transcribeAudioBlob,
-  type VoiceConfigState,
-} from '@/lib/voice'
 import { cn } from '@/lib/utils'
+import {
+  deterministicWaveArray,
+  formatVoiceClock,
+  useVoiceRecorder,
+  type VoiceRecorderController,
+} from '@/components/chat/voice/useVoiceRecorder'
+import type { ComposerDeckVoiceVariant } from '@/components/chat/voice/VoiceComposerDeck'
 
-export type VoiceMicVariant = 'ghost_icon' | 'soft_pill' | 'accent_orb' | 'waveform_pill'
+export {
+  VoiceComposerDeck,
+  BeuiVoiceNoteBar,
+  ComposerDeckRecorderBar,
+  AssistantUiComposerVoiceBar,
+  TweenlyAiRecorderBar,
+  type ComposerDeckVoiceVariant,
+} from '@/components/chat/voice/VoiceComposerDeck'
+export {
+  useVoiceRecorder,
+  deterministicWaveArray,
+  formatVoiceClock,
+  type VoiceRecorderController,
+  type VoiceRecorderPhase,
+} from '@/components/chat/voice/useVoiceRecorder'
 
-interface BrowserSpeechRecognition {
-  lang: string
-  continuous: boolean
-  interimResults: boolean
-  onresult: ((event: any) => void) | null
-  onerror: ((event: any) => void) | null
-  onend: (() => void) | null
-  start: () => void
-  stop: () => void
+export type VoiceMicVariant =
+  | 'ghost_icon'
+  | 'soft_pill'
+  | 'accent_orb'
+  | 'waveform_pill'
+  | 'morph_voice_pill'
+  | 'beui_voice_note'
+  | 'composer_deck_recorder'
+  | 'assistant_ui_composer_voice'
+  | 'tweenly_ai_recorder'
+
+interface VoiceVariantDescriptor {
+  usesComposerDeck: boolean
+  enableReview: boolean
+  idleClass: string
+  activeClass: string
 }
 
-function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null {
-  if (typeof window === 'undefined') return null
-  const w = window as unknown as Record<string, any>
-  return w.SpeechRecognition || w.webkitSpeechRecognition || null
+const VOICE_VARIANT_TABLE: Record<VoiceMicVariant, VoiceVariantDescriptor> = {
+  ghost_icon: {
+    usesComposerDeck: false,
+    enableReview: false,
+    idleClass: 'size-8 rounded-full text-[var(--muted)] hover:bg-chatcn-fill-hover hover:text-[var(--fg)]',
+    activeClass:
+      'h-8 w-auto rounded-full border border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_16%,var(--card))] px-2.5 text-[var(--accent)]',
+  },
+  soft_pill: {
+    usesComposerDeck: false,
+    enableReview: false,
+    idleClass:
+      'h-8 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] font-medium text-[var(--fg)] hover:border-[var(--accent)]/55',
+    activeClass:
+      'h-8 w-auto rounded-full border border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_16%,var(--card))] px-2.5 text-[var(--accent)]',
+  },
+  accent_orb: {
+    usesComposerDeck: false,
+    enableReview: false,
+    idleClass:
+      'size-8 rounded-full border border-[var(--accent)]/40 bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] text-[var(--accent)] hover:bg-[color-mix(in_srgb,var(--accent)_22%,var(--surface))]',
+    activeClass:
+      'h-8 w-auto rounded-full border border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_20%,var(--card))] px-2.5 text-[var(--accent)]',
+  },
+  waveform_pill: {
+    usesComposerDeck: false,
+    enableReview: false,
+    idleClass:
+      'h-8 rounded-full border border-[var(--border)] bg-[var(--card)] px-2.5 text-[11.5px] text-[var(--fg)] hover:border-[var(--accent)]/55',
+    activeClass:
+      'h-8 w-auto rounded-full border border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_16%,var(--card))] px-2.5 text-[var(--accent)]',
+  },
+  morph_voice_pill: {
+    usesComposerDeck: false,
+    enableReview: false,
+    idleClass:
+      'h-8 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 text-[var(--fg)] hover:border-[var(--accent)]/60',
+    activeClass:
+      'h-8 rounded-full border border-[var(--accent)]/75 bg-[var(--card)] px-2.5 text-[var(--fg)]',
+  },
+  beui_voice_note: {
+    usesComposerDeck: true,
+    enableReview: false,
+    idleClass:
+      'size-8 rounded-full border border-[var(--border)] bg-[var(--bg)] text-[var(--muted)] hover:border-[var(--accent)]/55 hover:text-[var(--fg)]',
+    activeClass:
+      'size-8 rounded-full border border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_16%,var(--card))] text-[var(--accent)]',
+  },
+  composer_deck_recorder: {
+    usesComposerDeck: true,
+    enableReview: false,
+    idleClass:
+      'size-8 rounded-full text-[var(--muted)] hover:bg-chatcn-fill-hover hover:text-[var(--fg)]',
+    activeClass:
+      'size-8 rounded-full border border-[var(--accent)]/60 bg-[color-mix(in_srgb,var(--accent)_16%,var(--surface))] text-[var(--accent)]',
+  },
+  assistant_ui_composer_voice: {
+    usesComposerDeck: true,
+    enableReview: false,
+    idleClass:
+      'size-8 rounded-full text-[var(--muted)] hover:bg-chatcn-fill-hover hover:text-[var(--fg)]',
+    activeClass: 'size-8 rounded-full bg-[var(--fg)] text-[var(--bg)] hover:opacity-90',
+  },
+  tweenly_ai_recorder: {
+    usesComposerDeck: true,
+    enableReview: true,
+    idleClass:
+      'size-8 rounded-full border border-[var(--border)] bg-[var(--card)] text-[var(--fg)] hover:border-[var(--accent)]/60',
+    activeClass:
+      'size-8 rounded-full border border-[var(--accent)] bg-[var(--accent)] text-[var(--primary-fg)]',
+  },
 }
 
-function resolveBrowserRecognitionLang(lang: string): string {
-  switch (lang) {
-    case 'ta':
-    case 'ta-IN':
-      return 'ta-IN'
-    case 'en-IN':
-      return 'en-IN'
-    case 'en':
-    case 'en-US':
-      return 'en-US'
-    default:
-      return typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US'
+export function normalizeVoiceMicVariant(variant?: string): VoiceMicVariant {
+  if (variant && Object.prototype.hasOwnProperty.call(VOICE_VARIANT_TABLE, variant)) {
+    return variant as VoiceMicVariant
   }
+  return 'ghost_icon'
 }
 
-function formatRecTime(secs: number): string {
-  const m = Math.floor(secs / 60)
-  const s = secs % 60
-  return `${m}:${String(s).padStart(2, '0')}`
+export function isComposerDeckVoiceVariant(variant?: string): variant is ComposerDeckVoiceVariant {
+  const norm = normalizeVoiceMicVariant(variant)
+  return VOICE_VARIANT_TABLE[norm].usesComposerDeck
 }
+
+export function voiceVariantEnablesReview(variant?: string): boolean {
+  const norm = normalizeVoiceMicVariant(variant)
+  return VOICE_VARIANT_TABLE[norm].enableReview
+}
+
+const MORPH_BAR_COUNT = 12
+const MORPH_PREVIEW_WAVE = deterministicWaveArray(MORPH_BAR_COUNT, 1.35)
 
 /**
- * Dual-engine Chat Composer Speech-to-Text Microphone button:
- * - `browser`: instant live streaming SpeechRecognition (English & Tamil `ta-IN`).
- * - `groq` / `sarvam` / `deepgram` / `local_server` / `openai`: captures mic audio via
- *   `MediaRecorder` and transcribes through Zenko's pure-Rust `/api/voice/stt` backend.
+ * Dual-engine Chat Composer Speech-to-Text trigger & inline morphing voice input.
+ *
+ * Supports 9 themed variants:
+ * - Inline toolbar pills: `ghost_icon`, `soft_pill`, `accent_orb`, `waveform_pill`, `morph_voice_pill`
+ * - Full-composer recording decks (paired with `<VoiceComposerDeck>`):
+ *   `beui_voice_note`, `composer_deck_recorder`, `assistant_ui_composer_voice`, `tweenly_ai_recorder`
  */
 export function VoiceMicButton({
   variant = 'ghost_icon',
   className,
   disabled = false,
   previewRecording = false,
+  recorder: externalRecorder,
   onTranscript,
   onNotify,
 }: {
@@ -70,239 +160,197 @@ export function VoiceMicButton({
   className?: string
   disabled?: boolean
   previewRecording?: boolean
-  onTranscript: (text: string, autoSend: boolean) => void
+  recorder?: VoiceRecorderController
+  onTranscript?: (text: string, autoSend: boolean) => void
   onNotify?: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }) {
-  const [voiceCfg, setVoiceCfg] = useState<VoiceConfigState>(getCachedVoiceConfig)
-  const [recording, setRecording] = useState(false)
-  const [transcribing, setTranscribing] = useState(false)
-  const [elapsedSec, setElapsedSec] = useState(0)
+  const reduce = useReducedMotion() ?? false
+  const normalizedVariant = normalizeVoiceMicVariant(variant)
+  const spec = VOICE_VARIANT_TABLE[normalizedVariant]
 
-  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null)
-  const mediaRecRef = useRef<MediaRecorder | null>(null)
-  const mediaStreamRef = useRef<MediaStream | null>(null)
-  const chunksRef = useRef<Blob[]>([])
-  const timerRef = useRef<number | undefined>(undefined)
+  const internalRecorder = useVoiceRecorder({
+    disabled: disabled || Boolean(externalRecorder) || previewRecording,
+    enableReview: spec.enableReview,
+    onTranscript: onTranscript ?? (() => {}),
+    onNotify,
+  })
+  const rec = externalRecorder ?? internalRecorder
 
-  useEffect(() => {
-    const unsub = subscribeVoiceConfig(setVoiceCfg)
-    void loadVoiceConfig()
-    return unsub
-  }, [])
+  const isRecording = rec.phase === 'recording' || rec.phase === 'paused' || previewRecording
+  const isTranscribing = rec.phase === 'transcribing'
+  const isReview = rec.phase === 'review'
+  const isSent = rec.phase === 'sent' && !previewRecording
+  const isActive = isRecording || isReview
 
-  useEffect(() => {
-    if (!recording) {
-      window.clearInterval(timerRef.current)
-      setElapsedSec(0)
-      return
-    }
-    const started = Date.now()
-    timerRef.current = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - started) / 1000))
-    }, 300)
-    return () => window.clearInterval(timerRef.current)
-  }, [recording])
+  const elapsedMs = previewRecording ? 4000 : rec.elapsedMs
+  const tipLabel = isTranscribing
+    ? `Transcribing via ${rec.providerLabel}…`
+    : isReview
+      ? 'Transcribe recorded voice note'
+      : isRecording
+        ? 'Stop voice recording'
+        : `Voice dictation (${rec.providerLabel})`
 
-  const cleanupMedia = useCallback(() => {
-    try {
-      mediaStreamRef.current?.getTracks().forEach((t) => t.stop())
-    } catch {
-      // ignore
-    }
-    mediaStreamRef.current = null
-    mediaRecRef.current = null
-  }, [])
+  // Variant: Expanding Morph Pill (`voice-input.tsx`)
+  if (normalizedVariant === 'morph_voice_pill') {
+    const morphBars = previewRecording
+      ? MORPH_PREVIEW_WAVE
+      : Array.from({ length: MORPH_BAR_COUNT }, (_, i) => {
+          const idx = Math.floor((i / MORPH_BAR_COUNT) * rec.bins.length)
+          return rec.bins[idx] ?? MORPH_PREVIEW_WAVE[i]
+        })
 
-  useEffect(() => {
-    return () => {
-      try {
-        recognitionRef.current?.stop()
-      } catch {
-        // ignore
-      }
-      cleanupMedia()
-    }
-  }, [cleanupMedia])
+    return (
+      <div
+        data-slot="prompt-voice-mic"
+        data-mic-variant={normalizedVariant}
+        data-recording={isRecording ? 'true' : undefined}
+        className="inline-flex shrink-0 items-center gap-1"
+      >
+        <Tooltip content={tipLabel}>
+          <motion.button
+            type="button"
+            layout
+            disabled={disabled || isTranscribing}
+            aria-label={tipLabel}
+            aria-pressed={isRecording}
+            transition={{ layout: { duration: reduce ? 0 : 0.35 } }}
+            onClick={() => {
+              if (previewRecording) return
+              rec.toggle()
+            }}
+            className={cn(
+              'inline-flex shrink-0 cursor-pointer items-center justify-center outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+              isRecording ? spec.activeClass : spec.idleClass,
+              className,
+            )}
+          >
+            <span className="flex size-5 items-center justify-center">
+              {isTranscribing ? (
+                <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
+              ) : isRecording ? (
+                <motion.span
+                  className="size-3 rounded-[3px] bg-[var(--accent)]"
+                  animate={reduce ? undefined : { rotate: [0, 180, 360] }}
+                  transition={{ duration: 2, repeat: Number.POSITIVE_INFINITY, ease: 'easeInOut' }}
+                />
+              ) : isSent ? (
+                <Check className="size-3.5 text-[var(--accent)]" />
+              ) : (
+                <Mic className="size-4" />
+              )}
+            </span>
 
-  const stopRecording = useCallback(() => {
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop()
-      } catch {
-        // ignore
-      }
-      recognitionRef.current = null
-      setRecording(false)
-      return
-    }
-    if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
-      mediaRecRef.current.stop()
-    }
-    setRecording(false)
-  }, [])
+            <AnimatePresence mode="wait" initial={false}>
+              {isRecording ? (
+                <motion.span
+                  key="morph-active"
+                  initial={reduce ? { opacity: 0 } : { opacity: 0, width: 0, marginLeft: 0 }}
+                  animate={{ opacity: 1, width: 'auto', marginLeft: 8 }}
+                  exit={reduce ? { opacity: 0 } : { opacity: 0, width: 0, marginLeft: 0 }}
+                  transition={{ duration: reduce ? 0.1 : 0.3 }}
+                  className="flex items-center gap-2 overflow-hidden"
+                >
+                  <span className="flex h-4 items-center gap-[2px]" aria-hidden="true">
+                    {morphBars.map((level, i) => (
+                      <span
+                        key={i}
+                        className="w-[2px] rounded-full bg-[var(--accent)] transition-[height] duration-150 motion-reduce:transition-none"
+                        style={{ height: `${Math.round(3 + level * 11)}px` }}
+                      />
+                    ))}
+                  </span>
+                  <span className="w-10 text-center font-mono text-[11px] tabular-nums text-[var(--muted)]">
+                    {formatVoiceClock(elapsedMs, true)}
+                  </span>
+                </motion.span>
+              ) : null}
+            </AnimatePresence>
+          </motion.button>
+        </Tooltip>
 
-  const startRecording = useCallback(async () => {
-    if (disabled || transcribing) return
-    const cfg = await loadVoiceConfig()
+        {isRecording && !previewRecording ? (
+          <Tooltip content="Discard recording">
+            <button
+              type="button"
+              aria-label="Discard recording"
+              onClick={rec.discard}
+              className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-full text-[var(--muted)] transition-colors hover:bg-chatcn-fill-hover hover:text-[var(--fg)]"
+            >
+              <X className="size-3.5" />
+            </button>
+          </Tooltip>
+        ) : null}
+      </div>
+    )
+  }
 
-    // Mode 1: Browser Live Web Speech Recognition
-    if (cfg.stt_provider === 'browser') {
-      const Ctor = getSpeechRecognitionCtor()
-      if (!Ctor) {
-        onNotify?.(
-          'Browser SpeechRecognition unavailable here — switch STT provider to Groq Whisper, Sarvam, or Local CPU in Settings -> Voice.',
-          'error',
-        )
-        return
-      }
-      try {
-        const rec = new Ctor()
-        rec.lang = resolveBrowserRecognitionLang(cfg.stt_language)
-        rec.continuous = false
-        rec.interimResults = false
-        rec.onresult = (event: any) => {
-          const parts: string[] = []
-          for (let i = event.resultIndex ?? 0; i < (event.results?.length ?? 0); i++) {
-            const alt = event.results[i]?.[0]
-            if (alt?.transcript) parts.push(String(alt.transcript).trim())
-          }
-          const combined = parts.join(' ').trim()
-          if (combined) {
-            onTranscript(combined, Boolean(cfg.auto_send_after_dictation))
-          }
-        }
-        rec.onerror = (event: any) => {
-          const code = event?.error || 'mic error'
-          if (code !== 'no-speech' && code !== 'aborted') {
-            onNotify?.(`Dictation error: ${code}`, 'error')
-          }
-          setRecording(false)
-          recognitionRef.current = null
-        }
-        rec.onend = () => {
-          setRecording(false)
-          recognitionRef.current = null
-        }
-        recognitionRef.current = rec
-        setRecording(true)
-        rec.start()
-      } catch (e: any) {
-        onNotify?.(e?.message || 'Could not start browser dictation', 'error')
-        setRecording(false)
-      }
-      return
-    }
+  // Full-composer deck triggers keep a crisp compact button in the toolbar while
+  // `<VoiceComposerDeck>` takes over the composer input slot cleanly.
+  if (spec.usesComposerDeck) {
+    return (
+      <Tooltip content={tipLabel}>
+        <button
+          type="button"
+          disabled={disabled || isTranscribing}
+          aria-label={tipLabel}
+          aria-pressed={isActive}
+          data-slot="prompt-voice-mic"
+          data-mic-variant={normalizedVariant}
+          data-recording={isActive ? 'true' : undefined}
+          onClick={() => {
+            if (previewRecording) return
+            rec.toggle()
+          }}
+          className={cn(
+            'inline-flex shrink-0 cursor-pointer items-center justify-center transition-all outline-none disabled:cursor-not-allowed disabled:opacity-50',
+            isActive ? spec.activeClass : spec.idleClass,
+            isSent && 'text-[var(--accent)]',
+            className,
+          )}
+        >
+          {isTranscribing ? (
+            <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
+          ) : isActive ? (
+            normalizedVariant === 'composer_deck_recorder' ? (
+              <CircleStop className="size-4" />
+            ) : (
+              <Square className="size-3 fill-current" />
+            )
+          ) : isSent ? (
+            <Check className="size-4 text-[var(--accent)]" />
+          ) : (
+            <Mic className="size-4" />
+          )}
+        </button>
+      </Tooltip>
+    )
+  }
 
-    // Mode 2: Real Microphone Recording -> Zenko Rust `/api/voice/stt` (Groq / Sarvam / Deepgram / Local CPU)
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      onNotify?.('Microphone access is unavailable in this browser context.', 'error')
-      return
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      mediaStreamRef.current = stream
-      chunksRef.current = []
-      const mimeType =
-        typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-          ? 'audio/webm;codecs=opus'
-          : typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm')
-            ? 'audio/webm'
-            : ''
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data)
-      }
-      recorder.onstop = async () => {
-        const recordedMime = recorder.mimeType || 'audio/webm'
-        const blob = new Blob(chunksRef.current, { type: recordedMime })
-        chunksRef.current = []
-        cleanupMedia()
-        if (blob.size < 256) return
-        setTranscribing(true)
-        try {
-          const res = await transcribeAudioBlob(blob, {
-            provider: cfg.stt_provider,
-            language: cfg.stt_language,
-          })
-          if (res.text?.trim()) {
-            onTranscript(res.text.trim(), Boolean(cfg.auto_send_after_dictation))
-          } else {
-            onNotify?.('No speech detected in recording.', 'info')
-          }
-        } catch (err: any) {
-          onNotify?.(err?.message || 'Transcription failed — check Settings -> Voice', 'error')
-        } finally {
-          setTranscribing(false)
-        }
-      }
-      mediaRecRef.current = recorder
-      setRecording(true)
-      recorder.start()
-    } catch (e: any) {
-      cleanupMedia()
-      onNotify?.(e?.message || 'Microphone permission denied', 'error')
-      setRecording(false)
-    }
-  }, [cleanupMedia, disabled, onNotify, onTranscript, transcribing])
-
-  const isActive = recording || previewRecording
-  const normalizedVariant: VoiceMicVariant =
-    variant === 'soft_pill' || variant === 'accent_orb' || variant === 'waveform_pill'
-      ? variant
-      : 'ghost_icon'
-
-  const providerLabel =
-    voiceCfg.stt_provider === 'groq'
-      ? 'Groq Whisper'
-      : voiceCfg.stt_provider === 'sarvam'
-        ? 'Sarvam Tamil/EN'
-        : voiceCfg.stt_provider === 'deepgram'
-          ? 'Deepgram Nova-3'
-          : voiceCfg.stt_provider === 'local_server'
-            ? 'Local CPU STT'
-            : voiceCfg.stt_provider === 'openai'
-              ? 'OpenAI STT'
-              : 'Browser Live'
-
-  const tipLabel = transcribing
-    ? `Transcribing via ${providerLabel}…`
-    : isActive
-      ? 'Stop voice recording'
-      : `Voice dictation (${providerLabel})`
-
+  // Classic inline toolbar variants: `ghost_icon`, `soft_pill`, `accent_orb`, `waveform_pill`
   return (
     <Tooltip content={tipLabel}>
       <button
         type="button"
-        disabled={disabled || transcribing}
+        disabled={disabled || isTranscribing}
         aria-label={tipLabel}
-        aria-pressed={isActive}
+        aria-pressed={isRecording}
         data-slot="prompt-voice-mic"
         data-mic-variant={normalizedVariant}
-        data-recording={isActive ? 'true' : undefined}
+        data-recording={isRecording ? 'true' : undefined}
         onClick={() => {
           if (previewRecording) return
-          if (recording) stopRecording()
-          else void startRecording()
+          rec.toggle()
         }}
         className={cn(
           'inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 transition-all outline-none disabled:cursor-not-allowed disabled:opacity-50',
-          normalizedVariant === 'ghost_icon' &&
-            'size-8 rounded-full text-[var(--muted)] hover:bg-chatcn-fill-hover hover:text-[var(--fg)]',
-          normalizedVariant === 'soft_pill' &&
-            'h-8 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] font-medium text-[var(--fg)] hover:border-[var(--accent)]/55',
-          normalizedVariant === 'accent_orb' &&
-            'size-8 rounded-full border border-[var(--accent)]/40 bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] text-[var(--accent)] hover:bg-[color-mix(in_srgb,var(--accent)_22%,var(--surface))]',
-          normalizedVariant === 'waveform_pill' &&
-            'h-8 rounded-full border border-[var(--border)] bg-[var(--card)] px-2.5 text-[11.5px] text-[var(--fg)] hover:border-[var(--accent)]/55',
-          isActive &&
-            'border-[var(--accent)]! bg-[color-mix(in_srgb,var(--accent)_16%,var(--card))]! text-[var(--accent)]! px-2.5 w-auto',
+          isRecording ? spec.activeClass : spec.idleClass,
           className,
         )}
       >
-        {transcribing ? (
+        {isTranscribing ? (
           <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
-        ) : isActive ? (
+        ) : isRecording ? (
           <>
             <span className="inline-flex h-3 items-end gap-[2px]" aria-hidden="true">
               <span className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]" />
@@ -316,10 +364,12 @@ export function VoiceMicButton({
               />
             </span>
             <span className="font-mono text-[10.5px] tabular-nums">
-              {formatRecTime(previewRecording ? 4 : elapsedSec)}
+              {formatVoiceClock(elapsedMs)}
             </span>
             <Square className="size-2.5 fill-current" />
           </>
+        ) : isSent ? (
+          <Check className="size-4 text-[var(--accent)]" />
         ) : (
           <>
             <Mic className="size-4" />

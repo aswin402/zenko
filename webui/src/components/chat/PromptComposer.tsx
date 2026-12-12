@@ -37,7 +37,13 @@ import { cn } from '@/lib/utils'
 import { CHAT_WIDTH_CLASS, resolveChatColumnMaxWidthStyle } from '@/components/chat/ChatStream'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { ZModeControl } from '@/components/chat/ZModeControl'
-import { VoiceMicButton } from '@/components/chat/VoiceMicButton'
+import {
+  VoiceComposerDeck,
+  VoiceMicButton,
+  isComposerDeckVoiceVariant,
+  useVoiceRecorder,
+  voiceVariantEnablesReview,
+} from '@/components/chat/VoiceMicButton'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
 import { Tooltip } from '@/components/ui/chatcn/tooltip'
 import { InlineChip, type InlineChipKind } from '@/components/ui/chatcn/inline-chip'
@@ -693,6 +699,28 @@ export const PromptComposer = memo(function PromptComposer({
   const showVoiceMic = chatSlot?.chatcn_show_voice_mic !== false
   const voiceMicVariant = chatSlot?.prompt_voice_mic_variant || 'ghost_icon'
   const voiceMicChrome = resolveComponentChrome(chatSlot, 'prompt_voice_mic')
+  const latestValueRef = useRef(value)
+  latestValueRef.current = value
+  const voiceRecorder = useVoiceRecorder({
+    disabled: !showVoiceMic,
+    enableReview: voiceVariantEnablesReview(voiceMicVariant),
+    onNotify,
+    onTranscript: (spoken, autoSend) => {
+      const current = latestValueRef.current
+      const next = current.trim() ? `${current.trimEnd()} ${spoken}` : spoken
+      onChange(next)
+      if (autoSend) {
+        window.setTimeout(() => onSend(), 40)
+      }
+    },
+  })
+  const showVoiceDeck =
+    showVoiceMic &&
+    isComposerDeckVoiceVariant(voiceMicVariant) &&
+    (voiceRecorder.phase === 'recording' ||
+      voiceRecorder.phase === 'paused' ||
+      voiceRecorder.phase === 'review' ||
+      voiceRecorder.phase === 'transcribing')
   const showInlineChips = chatSlot?.chatcn_show_inline_chips !== false
   const thinkingSelectorStyle = composerStyle.thinking_selector_style || 'chatcn_reasoning_effort'
   const modelPickerStyle = composerStyle.model_picker_style || 'chatcn_model_picker'
@@ -976,22 +1004,30 @@ export const PromptComposer = memo(function PromptComposer({
             </PromptInputAttachments>
           ) : null}
 
-          <PromptInputTextarea
-            placeholder={placeholder}
-            cursorStyle={composerCursorStyle}
-            cursorSpeed={composerCursorSpeed}
-            inputAnimation={composerInputAnimation}
-            cursorWrapperClassName={composerCursorChrome}
-            ghostText={autocompleteEnabled ? ghostState.text : ''}
-            ghostSource={ghostState.source}
-            ghostStyle={autocompleteStyle}
-            ghostOpacity={autocompleteOpacity}
-            ghostHintBadge={autocompleteHint}
-            ghostBadgeChrome={autocompleteChrome}
-            onAcceptGhostFull={acceptGhostFull}
-            onAcceptGhostWord={acceptGhostWord}
-            onDismissGhost={dismissGhost}
-          />
+          {showVoiceDeck && isComposerDeckVoiceVariant(voiceMicVariant) ? (
+            <VoiceComposerDeck
+              variant={voiceMicVariant}
+              recorder={voiceRecorder}
+              chromeClassName={voiceMicChrome}
+            />
+          ) : (
+            <PromptInputTextarea
+              placeholder={placeholder}
+              cursorStyle={composerCursorStyle}
+              cursorSpeed={composerCursorSpeed}
+              inputAnimation={composerInputAnimation}
+              cursorWrapperClassName={composerCursorChrome}
+              ghostText={autocompleteEnabled ? ghostState.text : ''}
+              ghostSource={ghostState.source}
+              ghostStyle={autocompleteStyle}
+              ghostOpacity={autocompleteOpacity}
+              ghostHintBadge={autocompleteHint}
+              ghostBadgeChrome={autocompleteChrome}
+              onAcceptGhostFull={acceptGhostFull}
+              onAcceptGhostWord={acceptGhostWord}
+              onDismissGhost={dismissGhost}
+            />
+          )}
 
           {composerVariant === 'minimal' ? (
             submitButtonNode
@@ -1434,15 +1470,8 @@ export const PromptComposer = memo(function PromptComposer({
                 {showVoiceMic ? (
                   <VoiceMicButton
                     variant={voiceMicVariant}
+                    recorder={voiceRecorder}
                     className={voiceMicChrome}
-                    onNotify={onNotify}
-                    onTranscript={(spoken, autoSend) => {
-                      const next = value.trim() ? `${value.trimEnd()} ${spoken}` : spoken
-                      onChange(next)
-                      if (autoSend) {
-                        window.setTimeout(() => onSend(), 40)
-                      }
-                    }}
                   />
                 ) : null}
                 {submitButtonNode}

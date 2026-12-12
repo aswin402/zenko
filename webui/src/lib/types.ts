@@ -1544,7 +1544,16 @@ export interface ComponentSlots {
     composer_autocomplete_opacity?: number
     composer_autocomplete_hint?: 'tab_pill' | 'arrow_pill' | 'source_pill' | 'hidden'
     chatcn_show_voice_mic?: boolean
-    prompt_voice_mic_variant?: 'ghost_icon' | 'soft_pill' | 'accent_orb' | 'waveform_pill'
+    prompt_voice_mic_variant?:
+      | 'ghost_icon'
+      | 'soft_pill'
+      | 'accent_orb'
+      | 'waveform_pill'
+      | 'morph_voice_pill'
+      | 'beui_voice_note'
+      | 'composer_deck_recorder'
+      | 'assistant_ui_composer_voice'
+      | 'tweenly_ai_recorder'
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'

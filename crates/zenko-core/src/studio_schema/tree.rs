@@ -1078,8 +1078,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "prompt_voice_mic",
                 group: "Composer & Controls",
-                label: "Voice Dictation Mic",
-                description: "Speech-to-text microphone trigger inside the chat composer supporting Browser Live Dictation, Groq Whisper, Sarvam Tamil/Tanglish, Deepgram Nova-3, and Local CPU models.",
+                label: "Voice Dictation & Recorder",
+                description: "Speech-to-text microphone trigger and full-composer voice recorder deck supporting Native Rust Whisper, Browser Live, Groq, Sarvam, Deepgram, and OpenAI.",
                 preview: "prompt_voice_mic",
                 controls: &[
                     toggle_ctrl(
@@ -1089,8 +1089,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     ),
                     cards_ctrl(
                         "components.chat_page.prompt_voice_mic_variant",
-                        "Mic Button Style",
-                        "Ghost icon, labeled Voice pill, circular accent orb, or live waveform capsule.",
+                        "Voice Recorder Style",
+                        "Choose between compact toolbar pills, Morph Voice Input, BeUI Voice Note, Full-Composer Voice Deck, Assistant-UI Composer Voice, or Tweenly AI Recorder.",
                         OPT_PROMPT_VOICE_MIC_VARIANT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.prompt_voice_mic"),

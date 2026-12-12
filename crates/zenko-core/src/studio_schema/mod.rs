@@ -778,6 +778,11 @@ pub(crate) const OPT_PROMPT_VOICE_MIC_VARIANT: &[StudioOption] = &[
     StudioOption { value: "soft_pill", label: "Labeled Voice Pill", hint: "Compact pill showing Mic icon + Voice label & recording timer" },
     StudioOption { value: "accent_orb", label: "Accent Tint Orb", hint: "Circular subtle theme-accent microphone orb" },
     StudioOption { value: "waveform_pill", label: "Live Waveform Pill", hint: "Compact dictation capsule with animated 3-bar accent waveform while recording" },
+    StudioOption { value: "morph_voice_pill", label: "Morph Voice Input", hint: "Circular mic pill that morphs smoothly into a rotating accent stop square, 12-bar frequency wave & MM:SS timer" },
+    StudioOption { value: "beui_voice_note", label: "BeUI Voice Note", hint: "Spring-unfolding full-width composer bar with discard, pulsing timer, left-scrolling waveform & send trigger" },
+    StudioOption { value: "composer_deck_recorder", label: "Full-Composer Voice Deck", hint: "Swaps the composer textarea into a centered pulsing timer + full-width 32-bar reactive waveform deck" },
+    StudioOption { value: "assistant_ui_composer_voice", label: "Assistant-UI Composer Voice", hint: "Minimal inline 14-bar voice composer row with pulsing dot, live interim preview & shimmering Transcribing state" },
+    StudioOption { value: "tweenly_ai_recorder", label: "Tweenly AI Recorder", hint: "Spring recorder capsule with live waveform, pause/resume, cancel & scrubbable playback review row before transcribing" },
 ];
 
 pub(crate) const OPT_CHATCN_AGENT_CARD_VARIANT: &[StudioOption] = &[

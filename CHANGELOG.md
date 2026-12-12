@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.171] - 2026-12-12
+
+Upgraded Zenko's Chat Composer voice message & dictation UI with **5 new modular, theme-synchronized voice recorder styles** (`Morph Voice Input`, `BeUI Voice Note`, `Full-Composer Voice Deck`, `Assistant-UI Composer Voice`, and `Tweenly AI Recorder`), powered by a shared live Web Audio `AnalyserNode` recording controller and full Appearance Studio customization.
+
+### Added
+- **Unified Live Voice Recorder Engine (`webui/src/components/chat/voice/useVoiceRecorder.ts`):**
+  - Centralized dual-engine STT (`native_rust` 4-bit Whisper, `browser` live `SpeechRecognition` with interim transcript streaming, `groq`, `sarvam`, `deepgram`, `openai`, `local_server`) with real-time Web Audio `AnalyserNode` frequency bins and scrolling amplitude history.
+  - Added full recording controls including **Pause / Resume**, **Discard (`Escape` or Trash/X without transcribing)**, post-transcription confirmation checkmark flash, and optional **Scrubbable Playback Review** before transcribing.
+- **5 New Chat Composer Voice Recorder UIs (`webui/src/components/chat/voice/VoiceComposerDeck.tsx`, `webui/src/components/chat/VoiceMicButton.tsx`, `webui/src/components/chat/PromptComposer.tsx`):**
+  - **Morph Voice Input (`morph_voice_pill`):** Circular mic pill that smoothly morphs via `motion/react` `layout` into a rotating accent stop square, 12-bar reactive frequency visualizer, `MM:SS` timer, and quick discard button.
+  - **BeUI Voice Note (`beui_voice_note`):** Spring-unfolding full-composer recording bar with discard (`Trash2`), pulsing accent dot + timer, left-fading scrolling live waveform strip, and accent send/transcribe trigger.
+  - **Full-Composer Voice Deck (`composer_deck_recorder`):** Swaps the composer textarea cleanly into a centered pulsing timer + full-width 32-bar reactive waveform deck with live interim preview and discard/stop controls.
+  - **Assistant-UI Composer Voice (`assistant_ui_composer_voice`):** Minimal inline 14-bar voice composer row with pulsing accent dot, live interim transcript, ink-pill stop control, and shimmering `Transcribing…` settling state.
+  - **Tweenly AI Recorder (`tweenly_ai_recorder`):** Morphing spring capsule with live waveform, timer, pause/resume, cancel & check, transitioning into an interactive scrubbable playback review row before transcribing.
+- **Appearance Studio Wiring (`crates/zenko-core/src/studio_schema/{mod,tree}.rs`, `webui/src/components/views/ChatCnStudioPreviews.tsx`, `webui/src/lib/types.ts`):**
+  - Exposed all 9 voice dictation & recorder styles under **Chat Page → Composer & Controls → Voice Dictation & Recorder (`prompt_voice_mic`)** with live single-frame Idle, Recording, Transcribing, and Playback Review previews plus independent Border, Corner Radius & Background chrome.
+  - Strict 60/30/10 global theme inheritance across all variants (zero hardcoded hex/palette tokens, deterministic SSR-safe waveform curves, unified `Tooltip`).
+
 ## [0.1.170] - 2026-12-12
 
 Optimized Zenko's built-in pure-Rust Candle Voice engine for **ultra-low RAM usage**: switched default local STT to **4-bit `Whisper Tiny EN (Q4_0 GGUF)` (`25 MB` on disk, ~95 MB active RAM)**, added **one-time Kokoro `.pth → mmap .safetensors` caching** (eliminating the ~650 MB Pickle load spike and halving cold reload latency), and added **per-engine automatic RAM unload policies** (`Immediate 0 MB idle` / `30s` / `1m` / `5m`).
