@@ -15,7 +15,16 @@ export interface VoiceConfigState {
   auto_send_after_dictation: boolean
   active_local_tts_model: string
   active_local_stt_model: string
+  tts_idle_unload_secs?: number
+  stt_idle_unload_secs?: number
 }
+
+export const VOICE_RAM_POLICY_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
+  { value: 0, label: 'Immediate (0 MB idle)' },
+  { value: 30, label: 'After 30 seconds' },
+  { value: 60, label: 'After 1 minute' },
+  { value: 300, label: 'After 5 minutes' },
+]
 
 export interface VoiceProviderInfo {
   id: string
@@ -97,7 +106,9 @@ export const DEFAULT_VOICE_CONFIG: VoiceConfigState = {
   stt_local_url: 'http://127.0.0.1:8880/v1/audio/transcriptions',
   auto_send_after_dictation: false,
   active_local_tts_model: 'kokoro-82m-candle',
-  active_local_stt_model: 'whisper-tiny-en-q8',
+  active_local_stt_model: 'whisper-tiny-en-q4',
+  tts_idle_unload_secs: 30,
+  stt_idle_unload_secs: 30,
 }
 
 export function formatVoiceBytes(bytes: number): string {

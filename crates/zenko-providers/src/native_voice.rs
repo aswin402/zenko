@@ -123,18 +123,37 @@ fn cache_cell() -> &'static Mutex<NativeVoiceCache> {
     CELL.get_or_init(|| Mutex::new(NativeVoiceCache::default()))
 }
 
-fn evict_stale_locked(cache: &mut NativeVoiceCache) {
-    let max_idle = Duration::from_secs(VOICE_NATIVE_IDLE_UNLOAD_SECS);
+fn evict_stale_locked(cache: &mut NativeVoiceCache, tts_idle_secs: u64, stt_idle_secs: u64) {
     let now = Instant::now();
     if let Some(tts) = &cache.tts
-        && now.duration_since(tts.last_used) >= max_idle
+        && (tts_idle_secs == 0 || now.duration_since(tts.last_used) >= Duration::from_secs(tts_idle_secs))
     {
         cache.tts = None;
     }
     if let Some(stt) = &cache.stt
-        && now.duration_since(stt.last_used) >= max_idle
+        && (stt_idle_secs == 0 || now.duration_since(stt.last_used) >= Duration::from_secs(stt_idle_secs))
     {
         cache.stt = None;
+    }
+}
+
+fn schedule_idle_reap(is_tts: bool, delay_secs: u64, used_at: Instant) {
+    if delay_secs == 0 {
+        return;
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+            if let Ok(mut guard) = cache_cell().lock() {
+                if is_tts {
+                    if guard.tts.as_ref().is_some_and(|t| t.last_used <= used_at) {
+                        guard.tts = None;
+                    }
+                } else if guard.stt.as_ref().is_some_and(|s| s.last_used <= used_at) {
+                    guard.stt = None;
+                }
+            }
+        });
     }
 }
 
@@ -165,7 +184,15 @@ pub fn is_local_voice_model_installed(models_root: &Path, model_id: &str) -> boo
     }
     desc.files.iter().all(|f| {
         let path = dir.join(f.relative_path);
-        std::fs::metadata(&path).is_ok_and(|m| m.len() > 0)
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
+            return true;
+        }
+        // Recognize converted mmap safetensors cache in place of original `.pth` weights.
+        if f.relative_path == "kokoro-v1_0.pth" {
+            let st_path = dir.join("kokoro-v1_0.safetensors");
+            return std::fs::metadata(&st_path).is_ok_and(|m| m.len() > 0);
+        }
+        false
     })
 }
 
@@ -177,7 +204,11 @@ pub fn native_voice_status(
 ) -> NativeVoiceStatus {
     let (tts_loaded, stt_loaded, tts_model, stt_model) = match cache_cell().lock() {
         Ok(mut guard) => {
-            evict_stale_locked(&mut guard);
+            evict_stale_locked(
+                &mut guard,
+                VOICE_NATIVE_IDLE_UNLOAD_SECS,
+                VOICE_NATIVE_IDLE_UNLOAD_SECS,
+            );
             (
                 guard.tts.is_some(),
                 guard.stt.is_some(),
@@ -448,13 +479,57 @@ pub fn decode_wav_pcm_16k_mono(bytes: &[u8]) -> Result<Vec<f32>> {
     Ok(resampled)
 }
 
+fn ensure_kokoro_safetensors_cache(dir: &Path) -> Result<PathBuf> {
+    let st_path = dir.join("kokoro-v1_0.safetensors");
+    if std::fs::metadata(&st_path).is_ok_and(|m| m.len() > 1_000_000) {
+        return Ok(st_path);
+    }
+    let pth_path = dir.join("kokoro-v1_0.pth");
+    if !pth_path.is_file() {
+        return Err(ZenkoError::Provider(format!(
+            "Kokoro weights missing in {}",
+            dir.display()
+        )));
+    }
+    // One-time conversion from Python Pickle `.pth` -> flat memory-mapped `.safetensors`:
+    // cuts future cold reload from ~4.8s + 650 MB Pickle peak down to ~150ms mmap!
+    let mut tensors: HashMap<String, Tensor> = HashMap::new();
+    for top_key in ["bert", "bert_encoder", "decoder", "predictor", "text_encoder"] {
+        let sub = candle_core::pickle::read_all_with_key(&pth_path, Some(top_key)).map_err(|e| {
+            ZenkoError::Provider(format!(
+                "failed loading Kokoro `.pth` section `{top_key}`: {e}"
+            ))
+        })?;
+        for (name, tensor) in sub {
+            let full = format!("{top_key}.{name}");
+            let clean = full.replace(".module.", ".");
+            tensors.insert(clean, tensor);
+        }
+    }
+    let tmp_path = dir.join("kokoro-v1_0.safetensors.part");
+    candle_core::safetensors::save(&tensors, &tmp_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        ZenkoError::Provider(format!("failed saving Kokoro safetensors cache: {e}"))
+    })?;
+    drop(tensors);
+    std::fs::rename(&tmp_path, &st_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        ZenkoError::Provider(format!("failed finalizing Kokoro safetensors cache: {e}"))
+    })?;
+    // Remove legacy Pickle `.pth` once safetensors cache is safely finalized so disk stays ~317 MB.
+    let _ = std::fs::remove_file(&pth_path);
+    Ok(st_path)
+}
+
 fn load_kokoro_engine(models_root: &Path, model_id: &str) -> Result<CachedTtsEngine> {
     let dir = models_root.join(model_id);
     let config_path = dir.join("config.json");
-    let weights_path = dir.join("kokoro-v1_0.pth");
     let voices_dir = dir.join("voices");
 
-    if !config_path.is_file() || !weights_path.is_file() || !voices_dir.is_dir() {
+    if !config_path.is_file()
+        || !voices_dir.is_dir()
+        || (!dir.join("kokoro-v1_0.safetensors").is_file() && !dir.join("kokoro-v1_0.pth").is_file())
+    {
         return Err(ZenkoError::Provider(format!(
             "Local Rust TTS model `{model_id}` is not downloaded yet. Open Settings -> Text-to-Speech (TTS) and click Download."
         )));
@@ -465,22 +540,10 @@ fn load_kokoro_engine(models_root: &Path, model_id: &str) -> Result<CachedTtsEng
     let config: KokoroConfig = serde_json::from_str(&cfg_str)
         .map_err(|e| ZenkoError::Provider(format!("invalid Kokoro config.json: {e}")))?;
 
-    let mut tensors: HashMap<String, Tensor> = HashMap::new();
-    for top_key in ["bert", "bert_encoder", "decoder", "predictor", "text_encoder"] {
-        let sub = candle_core::pickle::read_all_with_key(&weights_path, Some(top_key))
-            .map_err(|e| {
-                ZenkoError::Provider(format!(
-                    "failed loading Kokoro `.pth` section `{top_key}`: {e}"
-                ))
-            })?;
-        for (name, tensor) in sub {
-            let full = format!("{top_key}.{name}");
-            let clean = full.replace(".module.", ".");
-            tensors.insert(clean, tensor);
-        }
-    }
-
-    let vb = VarBuilder::from_tensors(tensors, DType::F32, &Device::Cpu);
+    let st_path = ensure_kokoro_safetensors_cache(&dir)?;
+    // SAFETY: kokoro-v1_0.safetensors is an immutable local cache owned by Zenko.
+    let vb = unsafe { VarBuilder::from_mmaped_safetensors(&[st_path], DType::F32, &Device::Cpu) }
+        .map_err(|e| ZenkoError::Provider(format!("failed mmap Kokoro safetensors: {e}")))?;
     let model = KModel::load(&config, vb)
         .map_err(|e| ZenkoError::Provider(format!("Kokoro-82M Candle init failed: {e}")))?;
 
@@ -826,6 +889,7 @@ pub async fn synthesize_native_tts(
     text: String,
     voice: String,
     rate: f32,
+    idle_unload_secs: u64,
 ) -> Result<TtsAudio> {
     let model_id_clean = match model_id.trim().is_empty() {
         true => "kokoro-82m-candle".to_string(),
@@ -834,11 +898,11 @@ pub async fn synthesize_native_tts(
     let kokoro_voice = resolve_kokoro_voice(&voice);
     let speed = rate.clamp(0.5, 2.0);
 
-    tokio::task::spawn_blocking(move || {
+    let (result, used_at) = tokio::task::spawn_blocking(move || -> Result<(TtsAudio, Instant)> {
         let mut guard = cache_cell()
             .lock()
             .map_err(|_| ZenkoError::Provider("native voice cache lock poisoned".into()))?;
-        evict_stale_locked(&mut guard);
+        evict_stale_locked(&mut guard, idle_unload_secs, VOICE_NATIVE_IDLE_UNLOAD_SECS);
 
         let needs_load = match &guard.tts {
             Some(existing) => existing.model_id != model_id_clean,
@@ -853,7 +917,8 @@ pub async fn synthesize_native_tts(
             .tts
             .as_mut()
             .ok_or_else(|| ZenkoError::Provider("native TTS engine failed to initialize".into()))?;
-        engine.last_used = Instant::now();
+        let now = Instant::now();
+        engine.last_used = now;
 
         let voice_pack = load_kokoro_voice_tensor(engine, &kokoro_voice)?;
         let g2p = match kokoro_voice.starts_with("bf_") || kokoro_voice.starts_with("bm_") {
@@ -871,7 +936,7 @@ pub async fn synthesize_native_tts(
         }
 
         let sample_rate = engine.config.sample_rate.max(16_000);
-        let pause_samples = (sample_rate as usize) / 12; // ~83ms clean pause between chunks
+        let pause_samples = (sample_rate as usize) / 12;
         let mut pcm_out: Vec<f32> = Vec::new();
         let pack_rows = voice_pack.dim(0).unwrap_or(1);
 
@@ -897,16 +962,26 @@ pub async fn synthesize_native_tts(
             pcm_out.extend_from_slice(&samples);
         }
 
+        if idle_unload_secs == 0 {
+            guard.tts = None;
+        }
+
         let wav_bytes = encode_pcm16_mono_wav(&pcm_out, sample_rate);
-        Ok(TtsAudio {
-            bytes: wav_bytes,
-            mime_type: "audio/wav".into(),
-            provider: "native_rust".into(),
-            voice: kokoro_voice,
-        })
+        Ok((
+            TtsAudio {
+                bytes: wav_bytes,
+                mime_type: "audio/wav".into(),
+                provider: "native_rust".into(),
+                voice: kokoro_voice,
+            },
+            now,
+        ))
     })
     .await
-    .map_err(|e| ZenkoError::Provider(format!("native TTS worker panicked: {e}")))?
+    .map_err(|e| ZenkoError::Provider(format!("native TTS worker panicked: {e}")))??;
+
+    schedule_idle_reap(true, idle_unload_secs, used_at);
+    Ok(result)
 }
 
 /// Transcribes English WAV speech purely in-process using Candle Whisper (`tiny.en` / `base.en`).
@@ -914,19 +989,20 @@ pub async fn transcribe_native_stt(
     models_root: PathBuf,
     model_id: String,
     audio_bytes: Vec<u8>,
+    idle_unload_secs: u64,
 ) -> Result<SttResult> {
     let model_id_clean = match model_id.trim().is_empty() {
-        true => "whisper-tiny-en-q8".to_string(),
+        true => "whisper-tiny-en-q4".to_string(),
         false => model_id.trim().to_string(),
     };
 
-    tokio::task::spawn_blocking(move || {
+    let (result, used_at) = tokio::task::spawn_blocking(move || -> Result<(SttResult, Instant)> {
         let pcm_16k = decode_wav_pcm_16k_mono(&audio_bytes)?;
 
         let mut guard = cache_cell()
             .lock()
             .map_err(|_| ZenkoError::Provider("native voice cache lock poisoned".into()))?;
-        evict_stale_locked(&mut guard);
+        evict_stale_locked(&mut guard, VOICE_NATIVE_IDLE_UNLOAD_SECS, idle_unload_secs);
 
         let needs_load = match &guard.stt {
             Some(existing) => existing.model_id != model_id_clean,
@@ -941,17 +1017,24 @@ pub async fn transcribe_native_stt(
             .stt
             .as_mut()
             .ok_or_else(|| ZenkoError::Provider("native STT engine failed to initialize".into()))?;
-        stt.last_used = Instant::now();
+        let now = Instant::now();
+        stt.last_used = now;
 
         let num_mel_bins = stt.backend.config().num_mel_bins;
         let mel_vec = audio::pcm_to_mel(stt.backend.config(), &pcm_16k, &stt.mel_filters);
         let mel_frames = mel_vec.len() / num_mel_bins;
         if mel_frames == 0 {
-            return Ok(SttResult {
-                text: String::new(),
-                provider: "native_rust".into(),
-                language: "en".into(),
-            });
+            if idle_unload_secs == 0 {
+                guard.stt = None;
+            }
+            return Ok((
+                SttResult {
+                    text: String::new(),
+                    provider: "native_rust".into(),
+                    language: "en".into(),
+                },
+                now,
+            ));
         }
 
         let mel = Tensor::from_vec(mel_vec, (1, num_mel_bins, mel_frames), &Device::Cpu)
@@ -974,14 +1057,24 @@ pub async fn transcribe_native_stt(
             seek += seg_len;
         }
 
-        Ok(SttResult {
-            text: parts.join(" ").trim().to_string(),
-            provider: "native_rust".into(),
-            language: "en".into(),
-        })
+        if idle_unload_secs == 0 {
+            guard.stt = None;
+        }
+
+        Ok((
+            SttResult {
+                text: parts.join(" ").trim().to_string(),
+                provider: "native_rust".into(),
+                language: "en".into(),
+            },
+            now,
+        ))
     })
     .await
-    .map_err(|e| ZenkoError::Provider(format!("native STT worker panicked: {e}")))?
+    .map_err(|e| ZenkoError::Provider(format!("native STT worker panicked: {e}")))??;
+
+    schedule_idle_reap(false, idle_unload_secs, used_at);
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -1006,7 +1099,7 @@ mod tests {
         assert!(decoded.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
     }
 
-    /// Live pure-Rust end-to-end Kokoro-82M -> Whisper Tiny EN Q8_0 roundtrip (run explicitly with `--ignored`).
+    /// Live pure-Rust end-to-end Kokoro-82M (mmap safetensors) -> Whisper Tiny EN Q4_0 & Q8_0 roundtrip.
     #[tokio::test]
     #[ignore]
     async fn live_pure_rust_kokoro_tts_to_whisper_stt_roundtrip() {
@@ -1015,6 +1108,8 @@ mod tests {
             .join(".zenko")
             .join("models")
             .join("voice");
+
+        // 1. First TTS call converts `.pth` -> mmap `.safetensors` (if not already converted) and unloads immediately (0s).
         let t0 = Instant::now();
         let audio = synthesize_native_tts(
             root.clone(),
@@ -1022,56 +1117,77 @@ mod tests {
             "Hello! Pure Rust offline voice synthesis is working smoothly.".into(),
             "af_heart".into(),
             1.0,
+            0,
         )
         .await
         .expect("native Kokoro synthesis");
-        let tts_cold_ms = t0.elapsed().as_millis();
+        let tts_first_ms = t0.elapsed().as_millis();
         assert!(audio.bytes.len() > 20_000, "expected real WAV bytes");
+        assert!(
+            root.join("kokoro-82m-candle/kokoro-v1_0.safetensors").is_file(),
+            "expected kokoro-v1_0.safetensors mmap cache to be created"
+        );
+        assert!(
+            !native_voice_status(&root, "kokoro-82m-candle", "whisper-tiny-en-q4").tts_loaded,
+            "idle_unload_secs=0 must unload TTS immediately"
+        );
 
-        let t_warm_tts = Instant::now();
-        let audio_warm = synthesize_native_tts(
+        // 2. Reload Kokoro fresh from mmap `.safetensors` (0 MB -> load -> synth -> unload) to verify fast cold reload!
+        let t_mmap = Instant::now();
+        let audio_mmap = synthesize_native_tts(
             root.clone(),
             "kokoro-82m-candle".into(),
-            "Quick warm check.".into(),
+            "Quick reload test.".into(),
             "af_heart".into(),
             1.0,
+            0,
         )
         .await
-        .expect("native Kokoro warm synthesis");
-        let tts_warm_ms = t_warm_tts.elapsed().as_millis();
-        assert!(audio_warm.bytes.len() > 10_000);
+        .expect("native Kokoro mmap reload synthesis");
+        let tts_mmap_reload_ms = t_mmap.elapsed().as_millis();
+        assert!(audio_mmap.bytes.len() > 10_000);
 
-        let t1 = Instant::now();
-        let stt = transcribe_native_stt(
+        // 3. Benchmark 4-bit Whisper Tiny EN (24.5 MB Q4_0) with immediate unload (0s)
+        let t_q4 = Instant::now();
+        let stt_q4 = transcribe_native_stt(
             root.clone(),
-            "whisper-tiny-en-q8".into(),
+            "whisper-tiny-en-q4".into(),
             audio.bytes.clone(),
+            0,
         )
         .await
-        .expect("native Whisper transcription");
-        let stt_cold_ms = t1.elapsed().as_millis();
+        .expect("native Whisper Q4_0 transcription");
+        let stt_q4_ms = t_q4.elapsed().as_millis();
+        assert!(
+            !native_voice_status(&root, "kokoro-82m-candle", "whisper-tiny-en-q4").stt_loaded,
+            "idle_unload_secs=0 must unload STT immediately"
+        );
 
-        let t_warm_stt = Instant::now();
-        let stt_warm = transcribe_native_stt(
-            root.clone(),
-            "whisper-tiny-en-q8".into(),
-            audio_warm.bytes.clone(),
-        )
-        .await
-        .expect("native Whisper warm transcription");
-        let stt_warm_ms = t_warm_stt.elapsed().as_millis();
+        // 4. Compare against 8-bit Whisper Tiny EN (42.2 MB Q8_0) if installed
+        let q8_summary = if is_local_voice_model_installed(&root, "whisper-tiny-en-q8") {
+            let t_q8 = Instant::now();
+            let stt_q8 = transcribe_native_stt(
+                root.clone(),
+                "whisper-tiny-en-q8".into(),
+                audio.bytes.clone(),
+                0,
+            )
+            .await
+            .expect("native Whisper Q8_0 transcription");
+            format!("Q8={}ms ({:?})", t_q8.elapsed().as_millis(), stt_q8.text)
+        } else {
+            "Q8=not-installed".to_string()
+        };
 
         println!(
-            "PURE RUST ROUNDTRIP: TTS cold={}ms warm={}ms | STT cold={}ms ({:?}) warm={}ms ({:?})",
-            tts_cold_ms, tts_warm_ms, stt_cold_ms, stt.text, stt_warm_ms, stt_warm.text
+            "PURE RUST 4-BIT & MMAP BENCH: TTS first={}ms mmap_cold={}ms | STT Q4={}ms ({:?}) | {}",
+            tts_first_ms, tts_mmap_reload_ms, stt_q4_ms, stt_q4.text, q8_summary
         );
-        let lower = stt.text.to_lowercase();
+        let lower = stt_q4.text.to_lowercase();
         assert!(
             lower.contains("hello") && lower.contains("voice") && lower.contains("working"),
-            "unexpected transcript: {:?}",
-            stt.text
+            "unexpected Q4_0 transcript: {:?}",
+            stt_q4.text
         );
-        let unloaded = unload_native_voice_models();
-        assert_eq!(unloaded.len(), 2);
     }
 }

@@ -12,6 +12,7 @@ import {
 import { api } from '@/lib/api'
 import {
   DEFAULT_VOICE_CONFIG,
+  VOICE_RAM_POLICY_OPTIONS,
   formatVoiceBytes,
   publishVoiceConfig,
   transcribeAudioBlob,
@@ -357,11 +358,27 @@ export function SttSettingsPanel({
       {/* Contextual: Built-in Rust Whisper Models */}
       {isNative ? (
         <div className="z-surface-card flex flex-col gap-3">
-          <div>
-            <h3 className="text-[13px] font-semibold text-[var(--fg)]">Built-in Rust STT Models (Candle)</h3>
-            <p className="text-[11.5px] text-[var(--muted)]">
-              Ultra-small quantized English Whisper running natively in Rust. Zero Python, zero FFmpeg.
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-[13px] font-semibold text-[var(--fg)]">Built-in Rust STT Models (Candle)</h3>
+              <p className="text-[11.5px] text-[var(--muted)]">
+                4-bit Q4_0 (24 MB) &amp; 8-bit Q8_0 (42 MB) English Whisper running natively in Rust.
+              </p>
+            </div>
+            <label className="flex items-center gap-2 text-[11.5px] text-[var(--muted)]">
+              <span>RAM Unload</span>
+              <select
+                value={cfg.stt_idle_unload_secs ?? 30}
+                onChange={(e) => void patch({ stt_idle_unload_secs: Number(e.target.value) })}
+                className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[11.5px] text-[var(--fg)] outline-none focus:border-[var(--accent)]"
+              >
+                {VOICE_RAM_POLICY_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
           <div className="flex flex-col gap-2">
             {models.map((m) => {

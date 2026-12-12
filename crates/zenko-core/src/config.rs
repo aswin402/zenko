@@ -1716,6 +1716,12 @@ pub struct VoiceConfig {
     pub active_local_tts_model: String,
     #[serde(default = "default_voice_local_stt_model_id")]
     pub active_local_stt_model: String,
+    /// Seconds of inactivity before pure-Rust TTS weights unload from RAM (`0` = unload immediately after speak).
+    #[serde(default = "default_voice_idle_unload_secs")]
+    pub tts_idle_unload_secs: u64,
+    /// Seconds of inactivity before pure-Rust STT weights unload from RAM (`0` = unload immediately after transcribe).
+    #[serde(default = "default_voice_idle_unload_secs")]
+    pub stt_idle_unload_secs: u64,
 }
 
 impl Default for VoiceConfig {
@@ -1735,6 +1741,8 @@ impl Default for VoiceConfig {
             auto_send_after_dictation: false,
             active_local_tts_model: default_voice_local_tts_model_id(),
             active_local_stt_model: default_voice_local_stt_model_id(),
+            tts_idle_unload_secs: default_voice_idle_unload_secs(),
+            stt_idle_unload_secs: default_voice_idle_unload_secs(),
         }
     }
 }
@@ -1750,7 +1758,8 @@ fn default_voice_stt_language() -> String { "auto".into() }
 fn default_voice_stt_model() -> String { "whisper-large-v3-turbo".into() }
 fn default_voice_local_stt_url() -> String { VOICE_DEFAULT_LOCAL_STT_URL.into() }
 fn default_voice_local_tts_model_id() -> String { "kokoro-82m-candle".into() }
-fn default_voice_local_stt_model_id() -> String { "whisper-tiny-en-q8".into() }
+fn default_voice_local_stt_model_id() -> String { "whisper-tiny-en-q4".into() }
+fn default_voice_idle_unload_secs() -> u64 { VOICE_NATIVE_IDLE_UNLOAD_SECS }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ZenkoConfig {

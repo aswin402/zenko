@@ -242,6 +242,7 @@ pub async fn synthesize_speech(
                 clean,
                 voice,
                 rate,
+                cfg.tts_idle_unload_secs,
             )
             .await
         }
@@ -652,6 +653,7 @@ pub async fn transcribe_audio(
                 models_root,
                 cfg.active_local_stt_model.clone(),
                 req.audio_bytes.clone(),
+                cfg.stt_idle_unload_secs,
             )
             .await
         }

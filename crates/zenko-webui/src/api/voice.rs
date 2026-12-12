@@ -129,6 +129,8 @@ pub struct VoiceConfigPatch {
     pub auto_send_after_dictation: Option<bool>,
     pub active_local_tts_model: Option<String>,
     pub active_local_stt_model: Option<String>,
+    pub tts_idle_unload_secs: Option<u64>,
+    pub stt_idle_unload_secs: Option<u64>,
     pub groq_api_key: Option<String>,
     pub sarvam_api_key: Option<String>,
     pub deepgram_api_key: Option<String>,
@@ -211,6 +213,12 @@ pub async fn api_update_voice_config(
             .filter(|s| !s.is_empty())
         {
             cfg.voice.active_local_stt_model = v.to_string();
+        }
+        if let Some(v) = patch.tts_idle_unload_secs {
+            cfg.voice.tts_idle_unload_secs = v.min(3600);
+        }
+        if let Some(v) = patch.stt_idle_unload_secs {
+            cfg.voice.stt_idle_unload_secs = v.min(3600);
         }
     });
 

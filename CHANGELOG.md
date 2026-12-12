@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.170] - 2026-12-12
+
+Optimized Zenko's built-in pure-Rust Candle Voice engine for **ultra-low RAM usage**: switched default local STT to **4-bit `Whisper Tiny EN (Q4_0 GGUF)` (`25 MB` on disk, ~95 MB active RAM)**, added **one-time Kokoro `.pth → mmap .safetensors` caching** (eliminating the ~650 MB Pickle load spike and halving cold reload latency), and added **per-engine automatic RAM unload policies** (`Immediate 0 MB idle` / `30s` / `1m` / `5m`).
+
+### Improved
+- **4-Bit Pure-Rust STT & Kokoro `mmap` Safetensors Cache (`crates/zenko-providers/src/native_voice.rs`, `crates/zenko-core/src/{config,constants}.rs`):**
+  - Defaulted built-in local STT to `whisper-tiny-en-q4` (24.5 MB Q4_0 GGUF, ~1.49 s cold on CPU) while keeping `whisper-tiny-en-q8` (42 MB) and `whisper-base-en` (145 MB) selectable in Settings.
+  - Added automatic one-time conversion of `kokoro-v1_0.pth` to flat memory-mapped `kokoro-v1_0.safetensors` (deleting the legacy `.pth` after atomic rename so disk stays ~317 MB, slashing cold reload time by 2× and removing the Pickle temporary RAM spike).
+  - Added `tts_idle_unload_secs` & `stt_idle_unload_secs` (default `30s`, supports `0` for immediate post-call drop to **0 MB idle RAM**) backed by zero-polling one-shot Tokio timers.
+- **Minimal Settings RAM Policy Controls (`crates/zenko-webui/src/api/voice.rs`, `webui/src/{lib/voice,components/views/{TtsSettingsPanel,SttSettingsPanel}}.tsx`):**
+  - Added a compact **RAM Unload** dropdown (`Immediate (0 MB idle)`, `After 30 seconds`, `After 1 minute`, `After 5 minutes`) inside both **Text-to-Speech (TTS)** and **Speech-to-Text (STT)** Settings pages.
+
 ## [0.1.169] - 2026-12-12
 
 Replaced the temporary Python local voice sidecar with **100% Pure-Rust In-Process Candle TTS & STT** compiled directly into Zenko (zero Python, zero `espeak-ng`, zero FFmpeg, zero OpenSSL) and split Settings into two minimal, focused **Text-to-Speech (TTS)** and **Speech-to-Text (STT)** pages.

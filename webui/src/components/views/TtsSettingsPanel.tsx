@@ -12,6 +12,7 @@ import {
 import { api } from '@/lib/api'
 import {
   DEFAULT_VOICE_CONFIG,
+  VOICE_RAM_POLICY_OPTIONS,
   formatVoiceBytes,
   publishVoiceConfig,
   synthesizeWithZenkoVoice,
@@ -344,13 +345,27 @@ export function TtsSettingsPanel({
       {/* Contextual: Built-in Rust Model */}
       {isNative ? (
         <div className="z-surface-card flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-[13px] font-semibold text-[var(--fg)]">Built-in Rust TTS Model</h3>
               <p className="text-[11.5px] text-[var(--muted)]">
-                Runs directly inside Zenko via pure-Rust Candle. Zero Python, zero espeak-ng.
+                Pure-Rust Candle with memory-mapped safetensors cache &amp; automatic RAM unload.
               </p>
             </div>
+            <label className="flex items-center gap-2 text-[11.5px] text-[var(--muted)]">
+              <span>RAM Unload</span>
+              <select
+                value={cfg.tts_idle_unload_secs ?? 30}
+                onChange={(e) => void patch({ tts_idle_unload_secs: Number(e.target.value) })}
+                className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[11.5px] text-[var(--fg)] outline-none focus:border-[var(--accent)]"
+              >
+                {VOICE_RAM_POLICY_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
           <div className="flex flex-col gap-2">
             {models.map((m) => {
