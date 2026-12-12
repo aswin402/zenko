@@ -54,7 +54,6 @@ pub struct SuggestStats {
 #[derive(Debug, Clone)]
 struct PromptRecord {
     text: String,
-    lower: String,
     score: f32,
 }
 
@@ -227,12 +226,11 @@ impl ZenkoSuggestIndex {
         }
 
         let mut prompts: Vec<PromptRecord> = dedup
-            .into_iter()
-            .map(|(lower, (text, base_score, freq))| {
+            .into_values()
+            .map(|(text, base_score, freq)| {
                 let freq_boost = 1.0 + ((freq.saturating_sub(1)) as f32 * 0.22).min(1.5);
                 PromptRecord {
                     text,
-                    lower,
                     score: base_score * freq_boost,
                 }
             })

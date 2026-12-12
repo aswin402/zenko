@@ -1076,6 +1076,27 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
+                id: "prompt_voice_mic",
+                group: "Composer & Controls",
+                label: "Voice Dictation Mic",
+                description: "Speech-to-text microphone trigger inside the chat composer supporting Browser Live Dictation, Groq Whisper, Sarvam Tamil/Tanglish, Deepgram Nova-3, and Local CPU models.",
+                preview: "prompt_voice_mic",
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_voice_mic",
+                        "Show Voice Mic Button",
+                        "Display the speech-to-text microphone button in the prompt composer.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.prompt_voice_mic_variant",
+                        "Mic Button Style",
+                        "Ghost icon, labeled Voice pill, circular accent orb, or live waveform capsule.",
+                        OPT_PROMPT_VOICE_MIC_VARIANT,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.prompt_voice_mic"),
+                ],
+            },
+            StudioSubComponent {
                 id: "chatcn_reasoning_effort",
                 group: "Composer & Controls",
                 label: "Reasoning Effort",

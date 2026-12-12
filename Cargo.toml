@@ -15,7 +15,7 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.1.166"
+version = "0.1.167"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
@@ -46,7 +46,7 @@ axum = { version = "0.8", features = ["ws", "macros"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["compression-gzip", "limit", "trace"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip"] }
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 rust-embed = "8.7"
 mime_guess = "2.0"
 

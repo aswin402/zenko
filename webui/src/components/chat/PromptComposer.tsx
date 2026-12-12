@@ -37,6 +37,7 @@ import { cn } from '@/lib/utils'
 import { CHAT_WIDTH_CLASS, resolveChatColumnMaxWidthStyle } from '@/components/chat/ChatStream'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { ZModeControl } from '@/components/chat/ZModeControl'
+import { VoiceMicButton } from '@/components/chat/VoiceMicButton'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
 import { Tooltip } from '@/components/ui/chatcn/tooltip'
 import { InlineChip, type InlineChipKind } from '@/components/ui/chatcn/inline-chip'
@@ -689,6 +690,9 @@ export const PromptComposer = memo(function PromptComposer({
   const showPermission = chatSlot?.chatcn_show_permission_mode !== false
   const showZMode = chatSlot?.chatcn_show_zmode !== false
   const showContextMeter = chatSlot?.chatcn_show_context_meter !== false
+  const showVoiceMic = chatSlot?.chatcn_show_voice_mic !== false
+  const voiceMicVariant = chatSlot?.prompt_voice_mic_variant || 'ghost_icon'
+  const voiceMicChrome = resolveComponentChrome(chatSlot, 'prompt_voice_mic')
   const showInlineChips = chatSlot?.chatcn_show_inline_chips !== false
   const thinkingSelectorStyle = composerStyle.thinking_selector_style || 'chatcn_reasoning_effort'
   const modelPickerStyle = composerStyle.model_picker_style || 'chatcn_model_picker'
@@ -1426,6 +1430,20 @@ export const PromptComposer = memo(function PromptComposer({
                       menuAnimation={menuAnim}
                     />
                   )
+                ) : null}
+                {showVoiceMic ? (
+                  <VoiceMicButton
+                    variant={voiceMicVariant}
+                    className={voiceMicChrome}
+                    onNotify={onNotify}
+                    onTranscript={(spoken, autoSend) => {
+                      const next = value.trim() ? `${value.trimEnd()} ${spoken}` : spoken
+                      onChange(next)
+                      if (autoSend) {
+                        window.setTimeout(() => onSend(), 40)
+                      }
+                    }}
+                  />
                 ) : null}
                 {submitButtonNode}
               </PromptInputActions>

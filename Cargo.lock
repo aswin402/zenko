@@ -1099,7 +1099,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -2036,7 +2036,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -2602,8 +2602,12 @@ checksum = "8f72a05e828585856dacd553fba484c242c46e391fb0e58917c942ee9202915c"
 dependencies = [
  "futures-util",
  "log",
+ "rustls",
+ "rustls-pki-types",
  "tokio",
+ "tokio-rustls",
  "tungstenite",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -2793,6 +2797,8 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.5",
+ "rustls",
+ "rustls-pki-types",
  "sha1",
  "thiserror",
 ]
@@ -3039,6 +3045,15 @@ dependencies = [
 
 [[package]]
 name = "webpki-roots"
+version = "0.26.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
+dependencies = [
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "webpki-roots"
 version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
@@ -3264,7 +3279,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-browser"
-version = "0.1.166"
+version = "0.1.167"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3284,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-cli"
-version = "0.1.166"
+version = "0.1.167"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3311,7 +3326,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-core"
-version = "0.1.166"
+version = "0.1.167"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3335,7 +3350,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-gateways"
-version = "0.1.166"
+version = "0.1.167"
 dependencies = [
  "chrono",
  "hex",
@@ -3355,7 +3370,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-memory"
-version = "0.1.166"
+version = "0.1.167"
 dependencies = [
  "chrono",
  "hex",
@@ -3370,16 +3385,20 @@ dependencies = [
 
 [[package]]
 name = "zenko-providers"
-version = "0.1.166"
+version = "0.1.167"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "futures-util",
+ "hex",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tokio-stream",
+ "tokio-tungstenite",
  "tokio-util",
  "zenko-core",
  "zeroize",
@@ -3387,7 +3406,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-runtime"
-version = "0.1.166"
+version = "0.1.167"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3416,7 +3435,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-tools"
-version = "0.1.166"
+version = "0.1.167"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3441,7 +3460,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-webkit"
-version = "0.1.166"
+version = "0.1.167"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -3453,7 +3472,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-webui"
-version = "0.1.166"
+version = "0.1.167"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3461,6 +3480,7 @@ dependencies = [
  "croner",
  "futures-util",
  "mime_guess",
+ "reqwest",
  "rust-embed",
  "serde",
  "serde_json",

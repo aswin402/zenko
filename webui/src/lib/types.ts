@@ -1543,6 +1543,8 @@ export interface ComponentSlots {
     composer_autocomplete_style?: 'muted_ghost' | 'italic_whisper' | 'accent_tint' | 'shimmer_hint' | 'underline_draft'
     composer_autocomplete_opacity?: number
     composer_autocomplete_hint?: 'tab_pill' | 'arrow_pill' | 'source_pill' | 'hidden'
+    chatcn_show_voice_mic?: boolean
+    prompt_voice_mic_variant?: 'ghost_icon' | 'soft_pill' | 'accent_orb' | 'waveform_pill'
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'

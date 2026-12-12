@@ -168,6 +168,8 @@ import SearchXRaw from 'lucide-react/dist/esm/icons/search-x.js'
 import WifiRaw from 'lucide-react/dist/esm/icons/wifi.js'
 import GitPullRequestRaw from 'lucide-react/dist/esm/icons/git-pull-request.js'
 import Volume2Raw from 'lucide-react/dist/esm/icons/volume-2.js'
+import MicRaw from 'lucide-react/dist/esm/icons/mic.js'
+import MicOffRaw from 'lucide-react/dist/esm/icons/mic-off.js'
 
 export type { LucideIcon, LucideProps }
 
@@ -402,4 +404,13 @@ export const Volume2: LucideIcon = forwardRef<SVGSVGElement, LucideProps>(functi
   ref,
 ) {
   return <Volume2Raw ref={ref} {...props} />
+})
+export const Mic: LucideIcon = forwardRef<SVGSVGElement, LucideProps>(function MicIcon(props, ref) {
+  return <MicRaw ref={ref} {...props} />
+})
+export const MicOff: LucideIcon = forwardRef<SVGSVGElement, LucideProps>(function MicOffIcon(
+  props,
+  ref,
+) {
+  return <MicOffRaw ref={ref} {...props} />
 })

@@ -1727,6 +1727,23 @@ pub const SUGGEST_DEFAULT_DEBOUNCE_MS: u16 = 50;
 pub const SUGGEST_AI_PAUSE_MS: u16 = 400;
 pub const SUGGEST_AI_MAX_TOKENS: u32 = 32;
 pub const SUGGEST_AI_TIMEOUT_SECS: u64 = 4;
+/// Voice (TTS & STT) endpoints, bounds, and Edge Neural TTS constants.
+pub const VOICE_GROQ_STT_URL: &str = "https://api.groq.com/openai/v1/audio/transcriptions";
+pub const VOICE_SARVAM_STT_URL: &str = "https://api.sarvam.ai/speech-to-text";
+pub const VOICE_SARVAM_TTS_URL: &str = "https://api.sarvam.ai/text-to-speech";
+pub const VOICE_DEEPGRAM_STT_URL: &str = "https://api.deepgram.com/v1/listen";
+pub const VOICE_DEEPGRAM_TTS_URL: &str = "https://api.deepgram.com/v1/speak";
+pub const VOICE_OPENAI_STT_URL: &str = "https://api.openai.com/v1/audio/transcriptions";
+pub const VOICE_OPENAI_TTS_URL: &str = "https://api.openai.com/v1/audio/speech";
+pub const VOICE_DEFAULT_LOCAL_TTS_URL: &str = "http://127.0.0.1:8880/v1/audio/speech";
+pub const VOICE_DEFAULT_LOCAL_STT_URL: &str = "http://127.0.0.1:8080/v1/audio/transcriptions";
+pub const VOICE_EDGE_TTS_WS_URL: &str = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1";
+pub const VOICE_EDGE_TRUSTED_CLIENT_TOKEN: &str = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
+pub const VOICE_EDGE_SEC_MS_GEC_VERSION: &str = "1-130.0.2849.68";
+pub const VOICE_MAX_TTS_CHARS: usize = 4_000;
+pub const VOICE_MAX_STT_AUDIO_BYTES: usize = 16 * 1024 * 1024;
+pub const VOICE_HTTP_TIMEOUT_SECS: u64 = 45;
+pub const VOICE_MAX_MODEL_DOWNLOAD_BYTES: u64 = 600 * 1024 * 1024;
 pub const ZBROWSER_SPA_SHELL_MARKERS: &[&str] = &[
     "id=\"root\"",
     "id=\"app\"",
@@ -3235,6 +3252,10 @@ pub const VAULT_KEY_WEBHOOK_SECRET: &str = "WEBHOOK_HMAC_SECRET";
 pub const VAULT_KEY_BRAVE_SEARCH: &str = "BRAVE_API_KEY";
 pub const VAULT_KEY_TAVILY_SEARCH: &str = "TAVILY_API_KEY";
 pub const VAULT_KEY_GITHUB_TOKEN: &str = "GITHUB_TOKEN";
+pub const VAULT_KEY_GROQ_VOICE: &str = "GROQ_API_KEY";
+pub const VAULT_KEY_SARVAM_VOICE: &str = "SARVAM_API_KEY";
+pub const VAULT_KEY_DEEPGRAM_VOICE: &str = "DEEPGRAM_API_KEY";
+pub const VAULT_KEY_VOICE_CUSTOM: &str = "VOICE_CUSTOM_API_KEY";
 pub const GITHUB_TOKEN_ENV_FALLBACKS: &[&str] = &["GITHUB_TOKEN", "GH_TOKEN"];
 /// Knowledge/memory persistence tools exempt from ZPowers' source-code plan-first gate
 /// (saving a research dossier, memory note, or project wiki page is not a workspace code edit).

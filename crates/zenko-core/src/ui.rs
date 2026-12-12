@@ -1516,6 +1516,10 @@ pub struct ChatPageSlotConfig {
     pub composer_autocomplete_opacity: u8,
     #[serde(default = "default_composer_autocomplete_hint")]
     pub composer_autocomplete_hint: String,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_show_voice_mic: bool,
+    #[serde(default = "default_prompt_voice_mic_variant")]
+    pub prompt_voice_mic_variant: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1791,6 +1795,8 @@ impl Default for ChatPageSlotConfig {
             composer_autocomplete_style: default_composer_autocomplete_style(),
             composer_autocomplete_opacity: default_composer_autocomplete_opacity(),
             composer_autocomplete_hint: default_composer_autocomplete_hint(),
+            chatcn_show_voice_mic: true,
+            prompt_voice_mic_variant: default_prompt_voice_mic_variant(),
         }
     }
 }
@@ -1956,6 +1962,7 @@ fn default_composer_attachments_variant() -> String { "aui_composer_attachments"
 fn default_composer_autocomplete_style() -> String { "muted_ghost".into() }
 fn default_composer_autocomplete_opacity() -> u8 { 48 }
 fn default_composer_autocomplete_hint() -> String { "tab_pill".into() }
+fn default_prompt_voice_mic_variant() -> String { "ghost_icon".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardSlotConfig {

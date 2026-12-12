@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.167] - 2026-12-12
+
+Added full **Voice (TTS + STT)** support for **English & Tamil (`தமிழ்`)** across the Chat Composer Mic button, assistant **Read Aloud**, Appearance Studio, and a dedicated **Settings Studio → Voice (TTS & STT)** panel with free cloud providers, pure-Rust **Microsoft Edge Neural TTS**, encrypted vault API keys, and a curated **Local Small CPU Model** Hugging Face download manager.
+
+### Added
+- **Pure-Rust Voice Synthesis & Transcription Engine (`crates/zenko-providers/src/voice.rs`, `crates/zenko-core/src/{config,constants,registry}.rs`, `crates/zenko-webui/src/api/voice.rs`):**
+  - **Text-to-Speech (TTS):** Pure-Rust `rustls` WebSocket **Microsoft Edge Neural TTS** (100% free, zero API key, automatic Tamil script `U+0B80..=U+0BFF` voice routing between `en-US-AriaNeural` / `en-IN-NeerjaNeural` and `ta-IN-PallaviNeural` / `ta-IN-ValluvarNeural`), **Sarvam AI Bulbul** (`bulbul:v2` Tamil + Indian EN), **Deepgram Aura-2**, **Local CPU Server** (`/v1/audio/speech`), **OpenAI TTS**, and **Browser Web Speech**.
+  - **Speech-to-Text (STT):** **Browser Live Dictation** (EN + `ta-IN`), **Groq Whisper Turbo** (`whisper-large-v3-turbo`, free tier), **Sarvam AI Saarika/Saaras** (Tamil & Tanglish), **Deepgram Nova-3**, **Local CPU Server** (`/v1/audio/transcriptions`), and **OpenAI Whisper**.
+  - **Local Small CPU Model Manager (`VOICE_LOCAL_MODEL_CATALOG`):** Curated Hugging Face links, disk install detection under `<data_dir>/models/voice/`, and one-click direct download/removal for **Kokoro-82M ONNX INT8**, **Kyutai Pocket-TTS**, **Meta MMS-TTS Tamil (VITS)**, **Ekam Libra-TTS**, **Whisper Small GGML q5_1**, **AI4Bharat IndicConformer INT8**, and **Ada STT Tamil 74M**.
+  - Added `GET/PATCH /api/voice/config`, `POST /api/voice/tts`, `POST /api/voice/stt`, `POST /api/voice/models/{id}/download`, and `DELETE /api/voice/models/{id}` endpoints with encrypted ChaCha20-Poly1305 vault key storage (`GROQ_API_KEY`, `SARVAM_API_KEY`, `DEEPGRAM_API_KEY`, `VOICE_CUSTOM_API_KEY`).
+- **Chat Composer Dictation Mic & Upgraded Read Aloud (`webui/src/lib/voice.ts`, `webui/src/components/chat/{VoiceMicButton,PromptComposer,ChatStream}.tsx`):**
+  - Added dual-engine `<VoiceMicButton>` inside the composer (live Browser SpeechRecognition or `MediaRecorder` → `/api/voice/stt` with pulsing waveform & recording timer, optional auto-send, and themed `Mic`/`MicOff` icons).
+  - Wired `<ReadAloud>` in `ChatStream` to synthesize audio via `/api/voice/tts` (stripping markdown fences/links cleanly) whenever a server/neural/local TTS provider is selected, with Tamil auto-detection for Browser Speech mode too.
+- **Voice Settings & Appearance Studio Controls (`webui/src/components/views/{VoiceSettingsPanel,SetupView,ChatCnStudioPreviews}.tsx`, `crates/zenko-core/src/{ui,studio_schema/mod,studio_schema/tree}.rs`):**
+  - Added **Settings Studio → Intelligence & Economy → Voice (TTS & STT)** with live **Test EN** and **Test தமிழ்** synthesis playback buttons, provider cards, voice selectors, encrypted key inputs, and the Local CPU Model Manager.
+  - Added **Voice Dictation Mic** (`prompt_voice_mic`) under **Appearance Studio → Chat Page → Composer & Controls** with 4 variants (`Ghost Mic Icon`, `Labeled Voice Pill`, `Accent Tint Orb`, `Live Waveform Pill`) and independent Border, Corner Radius & Background chrome.
+
 ## [0.1.166] - 2026-12-12
 
 Built **ZenkoSuggest** — an ultra-fast, offline-first 2-Tier Hybrid **Inline Ghost-Text Autocomplete** system for the Chat Composer with Appearance Studio customization and a dedicated Settings Studio control panel.

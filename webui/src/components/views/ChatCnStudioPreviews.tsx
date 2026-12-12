@@ -30,6 +30,7 @@ import {
 } from '@/components/chat/AgentResponseFlow'
 import { formatTokenCount } from '@/lib/api'
 import { PromptComposer } from '@/components/chat/PromptComposer'
+import { VoiceMicButton } from '@/components/chat/VoiceMicButton'
 import { ComposerRimLoader } from '@/components/chat/ComposerRimLoader'
 import { SmoothCaretTextarea } from '@/components/chat/SmoothCaretTextarea'
 import { ModelPicker } from '@/components/chat/ModelPicker'
@@ -2145,6 +2146,43 @@ export function renderChatCnStudioPreview(
     prompt_zmode: () => <PromptZModePreview ctx={ctx} />,
     prompt_menu_panel: () => <PromptMenuPanelPreview ui={ui} replayTick={replayTick} />,
     chatcn_send_button: () => <ChatCnSendButtonPreview ui={ui} />,
+    prompt_voice_mic: () => {
+      const micVariant = chatSlot.prompt_voice_mic_variant || 'ghost_icon'
+      const micChrome = resolveComponentChrome(chatSlot, 'prompt_voice_mic')
+      const micVisible = chatSlot.chatcn_show_voice_mic !== false
+      return (
+        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[540px]">
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+              <span>
+                style: <strong style={{ color: 'var(--accent)' }}>{micVariant}</strong> ·{' '}
+                {micVisible ? 'visible in composer' : 'hidden'}
+              </span>
+              <span>EN + தமிழ் STT dictation</span>
+            </div>
+            <div className={cn('flex flex-wrap items-center gap-4', !micVisible && 'opacity-40')}>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[10.5px] text-[var(--muted)]">Idle:</span>
+                <VoiceMicButton
+                  variant={micVariant}
+                  className={micChrome}
+                  onTranscript={() => {}}
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[10.5px] text-[var(--muted)]">Recording:</span>
+                <VoiceMicButton
+                  variant={micVariant}
+                  className={micChrome}
+                  previewRecording
+                  onTranscript={() => {}}
+                />
+              </div>
+            </div>
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_reasoning_effort: () => <ChatCnReasoningEffortPreview ui={ui} />,
     chatcn_context_meter: () => {
       const meterChrome = resolveComponentChrome(chatSlot, 'context_meter')
@@ -2888,6 +2926,7 @@ export function renderChatCnStudioPreview(
     'chatcn_slash_menu',
     'chatcn_mode_switcher',
     'chatcn_send_button',
+    'prompt_voice_mic',
     'chatcn_reasoning_effort',
     'chatcn_context_meter',
     'chatcn_inline_chip',

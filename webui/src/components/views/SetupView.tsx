@@ -22,6 +22,7 @@ import {
   Sliders,
   Sparkles,
   Trash2,
+  Volume2,
   X,
   Zap,
   type LucideIcon,
@@ -53,6 +54,7 @@ import type {
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { AutocompleteSettingsPanel } from '@/components/views/AutocompleteSettingsPanel'
+import { VoiceSettingsPanel } from '@/components/views/VoiceSettingsPanel'
 import {
   FALLBACK_CONCISE_MODES,
   FALLBACK_ZMODES,
@@ -79,6 +81,7 @@ const PAGE_ICON_MAP: Record<string, LucideIcon> = {
   plug: Braces,
   compass: Globe2,
   sparkles: Sparkles,
+  volume: Volume2,
 }
 
 const DEFAULT_SETTINGS_GROUPS: readonly SettingsGroupSchema[] = [
@@ -1327,6 +1330,7 @@ export function SetupView({
     ),
 
     autocomplete: () => <AutocompleteSettingsPanel toast={toast} />,
+    voice: () => <VoiceSettingsPanel toast={toast} />,
 
     telegram: () => (
       <div className="flex flex-col gap-5">

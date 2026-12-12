@@ -773,6 +773,13 @@ pub(crate) const OPT_COMPOSER_AUTOCOMPLETE_HINT: &[StudioOption] = &[
     StudioOption { value: "hidden", label: "Hidden", hint: "Pure ghost text with zero trailing keycap badge" },
 ];
 
+pub(crate) const OPT_PROMPT_VOICE_MIC_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "ghost_icon", label: "Ghost Mic Icon (Default)", hint: "Quiet toolbar microphone trigger blending into composer actions" },
+    StudioOption { value: "soft_pill", label: "Labeled Voice Pill", hint: "Compact pill showing Mic icon + Voice label & recording timer" },
+    StudioOption { value: "accent_orb", label: "Accent Tint Orb", hint: "Circular subtle theme-accent microphone orb" },
+    StudioOption { value: "waveform_pill", label: "Live Waveform Pill", hint: "Compact dictation capsule with animated 3-bar accent waveform while recording" },
+];
+
 pub(crate) const OPT_CHATCN_AGENT_CARD_VARIANT: &[StudioOption] = &[
     StudioOption { value: "card", label: "Profile Card", hint: "Rich card with monogram, model, status badge & tool chips" },
     StudioOption { value: "row", label: "Compact Row", hint: "Single horizontal strip for rosters and handoffs" },
@@ -2321,6 +2328,13 @@ pub const SETTINGS_STUDIO_SCHEMA: &[SettingsGroupSchema] = &[
                 subtitle: "Configure instant offline ghost-text completion (History Trie, Kneser-Ney Phrase Graph, Workspace Slots) and optional Tier-2 Fast AI fallback.",
                 icon: "sparkles",
                 keywords: &["autocomplete", "ghost", "suggest", "zenkosuggest", "tab", "history", "phrase", "ngram", "hybrid", "prompt"],
+            },
+            SettingsPageSchema {
+                id: "voice",
+                label: "Voice (TTS & STT)",
+                subtitle: "Configure English & Tamil speech synthesis (Edge Neural TTS, Sarvam Bulbul, Deepgram, Local CPU) and dictation (Groq Whisper, Sarvam, Browser, Local models).",
+                icon: "volume",
+                keywords: &["voice", "tts", "stt", "speech", "mic", "read aloud", "tamil", "edge", "groq", "whisper", "sarvam", "deepgram", "kokoro", "pocket-tts", "mms", "ada"],
             },
         ],
     },

@@ -1684,6 +1684,74 @@ fn default_suggest_ai_pause_ms() -> u16 {
     SUGGEST_AI_PAUSE_MS
 }
 
+/// Declarative configuration for Zenko Voice (TTS Read Aloud & STT Mic Dictation)
+/// supporting English, Tamil (`தமிழ்`), Tanglish, free cloud APIs, and local CPU models.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceConfig {
+    #[serde(default = "default_voice_tts_provider")]
+    pub tts_provider: String,
+    #[serde(default = "default_voice_tts_en")]
+    pub tts_voice_en: String,
+    #[serde(default = "default_voice_tts_ta")]
+    pub tts_voice_ta: String,
+    #[serde(default = "default_true")]
+    pub tts_auto_detect_tamil: bool,
+    #[serde(default = "default_voice_tts_rate")]
+    pub tts_rate: f32,
+    #[serde(default = "default_voice_local_tts_url")]
+    pub tts_local_url: String,
+    #[serde(default = "default_voice_tts_model")]
+    pub tts_model: String,
+    #[serde(default = "default_voice_stt_provider")]
+    pub stt_provider: String,
+    #[serde(default = "default_voice_stt_language")]
+    pub stt_language: String,
+    #[serde(default = "default_voice_stt_model")]
+    pub stt_model: String,
+    #[serde(default = "default_voice_local_stt_url")]
+    pub stt_local_url: String,
+    #[serde(default)]
+    pub auto_send_after_dictation: bool,
+    #[serde(default = "default_voice_local_tts_model_id")]
+    pub active_local_tts_model: String,
+    #[serde(default = "default_voice_local_stt_model_id")]
+    pub active_local_stt_model: String,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            tts_provider: default_voice_tts_provider(),
+            tts_voice_en: default_voice_tts_en(),
+            tts_voice_ta: default_voice_tts_ta(),
+            tts_auto_detect_tamil: true,
+            tts_rate: default_voice_tts_rate(),
+            tts_local_url: default_voice_local_tts_url(),
+            tts_model: default_voice_tts_model(),
+            stt_provider: default_voice_stt_provider(),
+            stt_language: default_voice_stt_language(),
+            stt_model: default_voice_stt_model(),
+            stt_local_url: default_voice_local_stt_url(),
+            auto_send_after_dictation: false,
+            active_local_tts_model: default_voice_local_tts_model_id(),
+            active_local_stt_model: default_voice_local_stt_model_id(),
+        }
+    }
+}
+
+fn default_voice_tts_provider() -> String { "edge_tts".into() }
+fn default_voice_tts_en() -> String { "en-US-AriaNeural".into() }
+fn default_voice_tts_ta() -> String { "ta-IN-PallaviNeural".into() }
+fn default_voice_tts_rate() -> f32 { 1.0 }
+fn default_voice_local_tts_url() -> String { VOICE_DEFAULT_LOCAL_TTS_URL.into() }
+fn default_voice_tts_model() -> String { "kokoro".into() }
+fn default_voice_stt_provider() -> String { "browser".into() }
+fn default_voice_stt_language() -> String { "auto".into() }
+fn default_voice_stt_model() -> String { "whisper-large-v3-turbo".into() }
+fn default_voice_local_stt_url() -> String { VOICE_DEFAULT_LOCAL_STT_URL.into() }
+fn default_voice_local_tts_model_id() -> String { "kokoro-82m-onnx".into() }
+fn default_voice_local_stt_model_id() -> String { "whisper-small-q5".into() }
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ZenkoConfig {
     #[serde(default)]
@@ -1728,6 +1796,8 @@ pub struct ZenkoConfig {
     pub hooks: Vec<HookConfig>,
     #[serde(default)]
     pub autocomplete: AutocompleteConfig,
+    #[serde(default)]
+    pub voice: VoiceConfig,
 }
 
 impl ZenkoConfig {

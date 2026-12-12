@@ -182,6 +182,21 @@ pub fn build_router(state: WebState) -> Router {
             "/api/suggest/config",
             get(api::api_suggest_stats).patch(api::api_update_suggest_config),
         )
+        // Voice (TTS Read Aloud + STT Mic Dictation + Local CPU Model Manager)
+        .route(
+            "/api/voice/config",
+            get(api::api_get_voice_config).patch(api::api_update_voice_config),
+        )
+        .route("/api/voice/tts", post(api::api_voice_tts))
+        .route("/api/voice/stt", post(api::api_voice_stt))
+        .route(
+            "/api/voice/models/{id}/download",
+            post(api::api_download_voice_model),
+        )
+        .route(
+            "/api/voice/models/{id}",
+            delete(api::api_delete_voice_model),
+        )
         .route("/api/sessions/{id}/steer", post(api::api_steer_session))
         .route(
             "/api/sessions/{id}/background",

@@ -9,6 +9,14 @@ import {
 } from 'lucide-react'
 import { formatTokenCount } from '@/lib/api'
 import { formatTurnTimestamp, resolveComponentChrome } from '@/lib/chrome'
+import {
+  getCachedVoiceConfig,
+  hasTamilScript,
+  loadVoiceConfig,
+  subscribeVoiceConfig,
+  synthesizeWithZenkoVoice,
+  type VoiceConfigState,
+} from '@/lib/voice'
 import { READ_ALOUD_VARIANT_CLASS, SUBAGENT_VARIANT_CLASS } from '@/lib/variant-styles'
 import { formatDayBucket } from '@/lib/elements'
 import type {
@@ -1044,6 +1052,13 @@ export function ChatStream({
     setEditingEventId(null)
   }, [sessionId])
 
+  const [voiceCfg, setVoiceCfg] = useState<VoiceConfigState>(getCachedVoiceConfig)
+  useEffect(() => {
+    const unsub = subscribeVoiceConfig(setVoiceCfg)
+    void loadVoiceConfig()
+    return unsub
+  }, [])
+
   const normalizedLiveTools = useMemo<NormalizedToolStep[]>(
     () =>
       liveTools.map((t) =>
@@ -1675,7 +1690,18 @@ export function ChatStream({
                         />
                       </span>
                     ) : null}
-                    <ReadAloud text={answerText} className={readAloudChrome} />
+                    <ReadAloud
+                      text={answerText}
+                      className={readAloudChrome}
+                      lang={hasTamilScript(answerText) ? 'ta-IN' : 'en-US'}
+                      defaultRate={voiceCfg.tts_rate || 1}
+                      onSynthesize={
+                        voiceCfg.tts_provider !== 'browser'
+                          ? (speechText, { signal }) =>
+                              synthesizeWithZenkoVoice(speechText, { signal })
+                          : undefined
+                      }
+                    />
                     {readAloudVariant === 'pill_player' || readAloudVariant === 'minimal_label' ? (
                       <span className="pr-0.5 text-[11px] text-[var(--muted)]">Listen</span>
                     ) : null}

@@ -1,0 +1,897 @@
+//! Pure-Rust Voice Engine (TTS + STT) — zero Python, zero OpenSSL, 100% `rustls`.
+//!
+//! Supported TTS backends:
+//! - **`edge_tts`**: Free Microsoft Edge Neural TTS over `rustls` WebSocket (auto-switches
+//!   between English & Tamil voices via deterministic Tamil Unicode script detection).
+//! - **`sarvam`**: Sarvam AI Bulbul (`bulbul:v2`) for natural Tamil & Indian English.
+//! - **`deepgram`**: Deepgram Aura-2 neural TTS.
+//! - **`local_server` / `openai`**: OpenAI-compatible `/v1/audio/speech` (Kokoro-82M,
+//!   kyutai/pocket-tts, MMS-TTS-Tam sherpa-onnx, OpenAI).
+//!
+//! Supported STT backends:
+//! - **`groq`**: Groq Whisper Turbo (`whisper-large-v3-turbo`) free LPU API.
+//! - **`sarvam`**: Sarvam AI Saarika / Saaras for Tamil & Tanglish.
+//! - **`deepgram`**: Deepgram Nova-3 multilingual STT.
+//! - **`local_server` / `openai`**: OpenAI-compatible `/v1/audio/transcriptions`
+//!   (`whisper.cpp` server, `faster-whisper`, `ada-stt-tamil-74m`, `IndicConformer`, OpenAI).
+
+use base64::Engine as _;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use zeroize::Zeroizing;
+use zenko_core::{
+    Result, VOICE_DEEPGRAM_STT_URL, VOICE_DEEPGRAM_TTS_URL, VOICE_EDGE_SEC_MS_GEC_VERSION,
+    VOICE_EDGE_TRUSTED_CLIENT_TOKEN, VOICE_EDGE_TTS_WS_URL, VOICE_GROQ_STT_URL,
+    VOICE_HTTP_TIMEOUT_SECS, VOICE_MAX_STT_AUDIO_BYTES, VOICE_MAX_TTS_CHARS, VOICE_OPENAI_STT_URL,
+    VOICE_OPENAI_TTS_URL, VOICE_SARVAM_STT_URL, VOICE_SARVAM_TTS_URL, VoiceConfig, ZenkoError,
+    new_id,
+};
+
+#[derive(Default, Clone)]
+pub struct VoiceApiKeys {
+    pub groq: Option<Zeroizing<String>>,
+    pub sarvam: Option<Zeroizing<String>>,
+    pub deepgram: Option<Zeroizing<String>>,
+    pub openai: Option<Zeroizing<String>>,
+    pub custom: Option<Zeroizing<String>>,
+}
+
+fn secret_str(opt: &Option<Zeroizing<String>>) -> Option<&str> {
+    opt.as_ref()
+        .map(|z| z.as_str().trim())
+        .filter(|s| !s.is_empty())
+}
+
+#[derive(Debug, Clone)]
+pub struct TtsRequest {
+    pub text: String,
+    pub provider_override: Option<String>,
+    pub voice_override: Option<String>,
+    pub rate_override: Option<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TtsAudio {
+    pub bytes: Vec<u8>,
+    pub mime_type: String,
+    pub provider: String,
+    pub voice: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SttRequest {
+    pub audio_bytes: Vec<u8>,
+    pub mime_type: String,
+    pub filename: String,
+    pub provider_override: Option<String>,
+    pub language_override: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SttResult {
+    pub text: String,
+    pub provider: String,
+    pub language: String,
+}
+
+/// Deterministic Unicode check for Tamil script (`U+0B80..=U+0BFF`).
+pub fn detect_tamil_script(text: &str) -> bool {
+    let mut tamil_chars = 0usize;
+    for ch in text.chars() {
+        if ('\u{0B80}'..='\u{0BFF}').contains(&ch) {
+            tamil_chars += 1;
+            if tamil_chars >= 2 {
+                return true;
+            }
+        }
+    }
+    tamil_chars > 0
+}
+
+/// Deterministic zero-regex markdown cleaner so Read Aloud speaks natural prose instead of symbols.
+pub fn strip_markdown_for_speech(input: &str) -> String {
+    let mut out = String::with_capacity(input.len().min(VOICE_MAX_TTS_CHARS));
+    let mut in_fence = false;
+
+    for raw_line in input.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || trimmed.is_empty() {
+            continue;
+        }
+        let line = trimmed
+            .trim_start_matches('#')
+            .trim_start_matches('>')
+            .trim_start_matches("- ")
+            .trim_start_matches("* ")
+            .trim();
+        if line.is_empty() || line.chars().all(|c| matches!(c, '-' | '=' | '|' | ':' | ' ')) {
+            continue;
+        }
+
+        // Convert `[label](url)` -> `label`, drop raw inline formatting markers `*`, `_`, `` ` ``, `~`
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            if chars[i] == '['
+                && let Some(close_br) = chars[i + 1..].iter().position(|&c| c == ']')
+            {
+                let close_idx = i + 1 + close_br;
+                if close_idx + 1 < chars.len()
+                    && chars[close_idx + 1] == '('
+                    && let Some(close_par) = chars[close_idx + 2..].iter().position(|&c| c == ')')
+                {
+                    for &c in &chars[(i + 1)..close_idx] {
+                        if !matches!(c, '`' | '*' | '_') {
+                            out.push(c);
+                        }
+                    }
+                    i = close_idx + 2 + close_par + 1;
+                    continue;
+                }
+            }
+            let c = chars[i];
+            if !matches!(c, '`' | '*' | '~') {
+                out.push(c);
+            }
+            i += 1;
+        }
+        out.push(' ');
+        if out.chars().count() >= VOICE_MAX_TTS_CHARS {
+            break;
+        }
+    }
+
+    let mut truncated = String::with_capacity(out.len().min(VOICE_MAX_TTS_CHARS));
+    for (n, ch) in out.trim().chars().enumerate() {
+        if n >= VOICE_MAX_TTS_CHARS {
+            break;
+        }
+        truncated.push(ch);
+    }
+    truncated
+}
+
+fn xml_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Computes Microsoft Edge Read Aloud `Sec-MS-GEC` SHA-256 token (5-minute Windows epoch ticks).
+pub fn compute_edge_sec_ms_gec(unix_secs: i64) -> String {
+    const WIN_EPOCH_SECS: i64 = 11_644_473_600;
+    let adjusted = unix_secs + WIN_EPOCH_SECS;
+    let rounded = adjusted - (adjusted % 300);
+    let ticks = (rounded as i128) * 10_000_000;
+    let payload = format!("{ticks}{VOICE_EDGE_TRUSTED_CLIENT_TOKEN}");
+    let digest = Sha256::digest(payload.as_bytes());
+    hex::encode_upper(digest)
+}
+
+fn format_edge_rate(rate: f32) -> String {
+    let clamped = rate.clamp(0.5, 2.0);
+    let pct = ((clamped - 1.0) * 100.0).round() as i32;
+    match pct >= 0 {
+        true => format!("+{pct}%"),
+        false => format!("{pct}%"),
+    }
+}
+
+fn build_voice_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(VOICE_HTTP_TIMEOUT_SECS))
+        .build()
+        .map_err(|e| ZenkoError::Provider(format!("voice http client init failed: {e}")))
+}
+
+/// Synthesizes speech audio bytes via the configured Voice TTS backend.
+pub async fn synthesize_speech(
+    cfg: &VoiceConfig,
+    keys: &VoiceApiKeys,
+    req: &TtsRequest,
+) -> Result<TtsAudio> {
+    let clean = strip_markdown_for_speech(&req.text);
+    if clean.is_empty() {
+        return Err(ZenkoError::Provider("nothing speakable in message text".into()));
+    }
+    let provider = req
+        .provider_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cfg.tts_provider);
+    let is_tamil = cfg.tts_auto_detect_tamil && detect_tamil_script(&clean);
+    let rate = req.rate_override.unwrap_or(cfg.tts_rate).clamp(0.5, 2.0);
+
+    match provider {
+        "edge_tts" => {
+            let voice = req
+                .voice_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(match is_tamil {
+                    true => cfg.tts_voice_ta.as_str(),
+                    false => cfg.tts_voice_en.as_str(),
+                });
+            synthesize_edge_tts(&clean, voice, rate).await
+        }
+        "sarvam" => {
+            let key = secret_str(&keys.sarvam).ok_or_else(|| {
+                ZenkoError::Provider("SARVAM_API_KEY not configured in Settings -> Voice".into())
+            })?;
+            synthesize_sarvam_tts(&clean, key, is_tamil, rate).await
+        }
+        "deepgram" => {
+            let key = secret_str(&keys.deepgram).ok_or_else(|| {
+                ZenkoError::Provider("DEEPGRAM_API_KEY not configured in Settings -> Voice".into())
+            })?;
+            synthesize_deepgram_tts(&clean, key, req.voice_override.as_deref()).await
+        }
+        "local_server" => {
+            let url = match cfg.tts_local_url.trim().is_empty() {
+                true => zenko_core::VOICE_DEFAULT_LOCAL_TTS_URL,
+                false => cfg.tts_local_url.trim(),
+            };
+            synthesize_openai_compat_tts(
+                url,
+                secret_str(&keys.custom),
+                &cfg.tts_model,
+                &clean,
+                req.voice_override.as_deref().unwrap_or(match is_tamil {
+                    true => "ta_female",
+                    false => "af_heart",
+                }),
+                rate,
+                "local_server",
+            )
+            .await
+        }
+        "openai" => {
+            let key = secret_str(&keys.openai)
+                .ok_or_else(|| ZenkoError::Provider("OPENAI_API_KEY not configured".into()))?;
+            let model = match cfg.tts_model.trim().is_empty() || cfg.tts_model == "kokoro" {
+                true => "gpt-4o-mini-tts",
+                false => cfg.tts_model.trim(),
+            };
+            synthesize_openai_compat_tts(
+                VOICE_OPENAI_TTS_URL,
+                Some(key),
+                model,
+                &clean,
+                req.voice_override.as_deref().unwrap_or("alloy"),
+                rate,
+                "openai",
+            )
+            .await
+        }
+        "browser" => Err(ZenkoError::Provider(
+            "TTS provider is set to browser Web Speech API".into(),
+        )),
+        other => Err(ZenkoError::Provider(format!(
+            "unsupported TTS provider `{other}`"
+        ))),
+    }
+}
+
+async fn synthesize_edge_tts(text: &str, voice: &str, rate: f32) -> Result<TtsAudio> {
+    let conn_id = hex::encode(new_id().as_bytes());
+    let req_id = hex::encode(new_id().as_bytes());
+    let gec = compute_edge_sec_ms_gec(chrono::Utc::now().timestamp());
+    let ws_url = format!(
+        "{VOICE_EDGE_TTS_WS_URL}?TrustedClientToken={VOICE_EDGE_TRUSTED_CLIENT_TOKEN}&ConnectionId={conn_id}&Sec-MS-GEC={gec}&Sec-MS-GEC-Version={VOICE_EDGE_SEC_MS_GEC_VERSION}"
+    );
+
+    let mut request = ws_url
+        .into_client_request()
+        .map_err(|e| ZenkoError::Provider(format!("edge_tts request build failed: {e}")))?;
+    let headers = request.headers_mut();
+    if let Ok(v) = "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold".parse() {
+        headers.insert("Origin", v);
+    }
+    if let Ok(v) =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0".parse()
+    {
+        headers.insert("User-Agent", v);
+    }
+
+    let (mut ws, _) = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio_tungstenite::connect_async(request),
+    )
+    .await
+    .map_err(|_| ZenkoError::Provider("Edge TTS WebSocket connect timed out".into()))?
+    .map_err(|e| ZenkoError::Provider(format!("Edge TTS WebSocket connect failed: {e}")))?;
+
+    let ts = chrono::Utc::now().format("%a %b %d %Y %H:%M:%S GMT+0000 (Coordinated Universal Time)");
+    let config_msg = format!(
+        "X-Timestamp:{ts}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{{\"context\":{{\"synthesis\":{{\"audio\":{{\"metadataoptions\":{{\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"}},\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}}}}}"
+    );
+    ws.send(WsMessage::Text(config_msg.into()))
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Edge TTS config send failed: {e}")))?;
+
+    let rate_str = format_edge_rate(rate);
+    let escaped = xml_escape(text);
+    let lang = voice.split('-').take(2).collect::<Vec<_>>().join("-");
+    let ssml = format!(
+        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{lang}'><voice name='{voice}'><prosody pitch='+0Hz' rate='{rate_str}' volume='+0%'>{escaped}</prosody></voice></speak>"
+    );
+    let ssml_msg = format!(
+        "X-RequestId:{req_id}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:{ts}Z\r\nPath:ssml\r\n\r\n{ssml}"
+    );
+    ws.send(WsMessage::Text(ssml_msg.into()))
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Edge TTS SSML send failed: {e}")))?;
+
+    let mut audio = Vec::with_capacity(32_768);
+    let read_result = tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(frame) = ws.next().await {
+            match frame {
+                Ok(WsMessage::Binary(bin)) => {
+                    if bin.len() >= 2 {
+                        let header_len = u16::from_be_bytes([bin[0], bin[1]]) as usize;
+                        let payload_start = 2 + header_len;
+                        if payload_start < bin.len() {
+                            audio.extend_from_slice(&bin[payload_start..]);
+                        }
+                    }
+                }
+                Ok(WsMessage::Text(txt)) => {
+                    if txt.contains("Path:turn.end") {
+                        break;
+                    }
+                }
+                Ok(WsMessage::Close(_)) => break,
+                Err(e) => return Err(ZenkoError::Provider(format!("Edge TTS stream error: {e}"))),
+                _ => {}
+            }
+        }
+        Ok(())
+    })
+    .await;
+
+    let _ = ws.close(None).await;
+    match read_result {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return Err(ZenkoError::Provider("Edge TTS synthesis timed out".into())),
+    }
+
+    if audio.is_empty() {
+        return Err(ZenkoError::Provider(
+            "Edge TTS returned empty audio stream".into(),
+        ));
+    }
+    Ok(TtsAudio {
+        bytes: audio,
+        mime_type: "audio/mpeg".into(),
+        provider: "edge_tts".into(),
+        voice: voice.to_string(),
+    })
+}
+
+async fn synthesize_sarvam_tts(
+    text: &str,
+    api_key: &str,
+    is_tamil: bool,
+    rate: f32,
+) -> Result<TtsAudio> {
+    let client = build_voice_http_client()?;
+    let target_lang = match is_tamil {
+        true => "ta-IN",
+        false => "en-IN",
+    };
+    let speaker = match is_tamil {
+        true => "anushka",
+        false => "anushka",
+    };
+    let clipped: String = text.chars().take(500).collect();
+    let resp = client
+        .post(VOICE_SARVAM_TTS_URL)
+        .header("api-subscription-key", api_key)
+        .json(&json!({
+            "inputs": [clipped],
+            "target_language_code": target_lang,
+            "speaker": speaker,
+            "pace": rate.clamp(0.5, 2.0),
+            "model": "bulbul:v2",
+            "enable_preprocessing": true,
+        }))
+        .send()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Sarvam TTS request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(ZenkoError::Provider(format!(
+            "Sarvam TTS HTTP {code}: {}",
+            body.chars().take(240).collect::<String>()
+        )));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Sarvam TTS JSON parse failed: {e}")))?;
+    let b64 = val
+        .get("audios")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(Value::as_str)
+        .ok_or_else(|| ZenkoError::Provider("Sarvam TTS response missing `audios[0]`".into()))?;
+    let wav = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| ZenkoError::Provider(format!("Sarvam TTS base64 decode failed: {e}")))?;
+
+    Ok(TtsAudio {
+        bytes: wav,
+        mime_type: "audio/wav".into(),
+        provider: "sarvam".into(),
+        voice: format!("{speaker} ({target_lang})"),
+    })
+}
+
+async fn synthesize_deepgram_tts(
+    text: &str,
+    api_key: &str,
+    voice_override: Option<&str>,
+) -> Result<TtsAudio> {
+    let client = build_voice_http_client()?;
+    let model = voice_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.starts_with("aura-"))
+        .unwrap_or("aura-2-thalia-en");
+    let url = format!("{VOICE_DEEPGRAM_TTS_URL}?model={model}");
+    let resp = client
+        .post(&url)
+        .header("Authorization", format!("Token {api_key}"))
+        .json(&json!({ "text": text }))
+        .send()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Deepgram TTS request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(ZenkoError::Provider(format!(
+            "Deepgram TTS HTTP {code}: {}",
+            body.chars().take(240).collect::<String>()
+        )));
+    }
+    let mime = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("audio/mpeg")
+        .to_string();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Deepgram TTS body read failed: {e}")))?
+        .to_vec();
+    Ok(TtsAudio {
+        bytes,
+        mime_type: mime,
+        provider: "deepgram".into(),
+        voice: model.to_string(),
+    })
+}
+
+async fn synthesize_openai_compat_tts(
+    url: &str,
+    api_key: Option<&str>,
+    model: &str,
+    text: &str,
+    voice: &str,
+    rate: f32,
+    provider_label: &str,
+) -> Result<TtsAudio> {
+    let client = build_voice_http_client()?;
+    let mut builder = client.post(url).json(&json!({
+        "model": model,
+        "input": text,
+        "voice": voice,
+        "speed": rate.clamp(0.5, 2.0),
+        "response_format": "mp3",
+    }));
+    if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+        builder = builder.bearer_auth(key);
+    }
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("{provider_label} TTS request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(ZenkoError::Provider(format!(
+            "{provider_label} TTS HTTP {code}: {}",
+            body.chars().take(240).collect::<String>()
+        )));
+    }
+    let mime = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("audio/mpeg")
+        .to_string();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("{provider_label} TTS read failed: {e}")))?
+        .to_vec();
+    Ok(TtsAudio {
+        bytes,
+        mime_type: mime,
+        provider: provider_label.to_string(),
+        voice: voice.to_string(),
+    })
+}
+
+/// Pure-Rust `multipart/form-data` builder (zero extra reqwest feature dependency).
+pub fn build_multipart_audio_body(
+    boundary: &str,
+    fields: &[(&str, &str)],
+    file_field: &str,
+    filename: &str,
+    mime_type: &str,
+    file_bytes: &[u8],
+) -> Vec<u8> {
+    let mut body = Vec::with_capacity(file_bytes.len() + 512);
+    for (k, v) in fields {
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes(),
+        );
+    }
+    let safe_name = filename.replace(['"', '\r', '\n'], "_");
+    let safe_mime = mime_type.replace(['\r', '\n'], "");
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!(
+            "Content-Disposition: form-data; name=\"{file_field}\"; filename=\"{safe_name}\"\r\nContent-Type: {safe_mime}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(file_bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+/// Transcribes recorded audio bytes via the configured Voice STT backend.
+pub async fn transcribe_audio(
+    cfg: &VoiceConfig,
+    keys: &VoiceApiKeys,
+    req: &SttRequest,
+) -> Result<SttResult> {
+    if req.audio_bytes.is_empty() {
+        return Err(ZenkoError::Provider("audio recording is empty".into()));
+    }
+    if req.audio_bytes.len() > VOICE_MAX_STT_AUDIO_BYTES {
+        return Err(ZenkoError::Provider(
+            "audio clip exceeds 16 MiB upload limit".into(),
+        ));
+    }
+
+    let provider = req
+        .provider_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cfg.stt_provider);
+    let lang = req
+        .language_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cfg.stt_language);
+
+    match provider {
+        "groq" => {
+            let key = secret_str(&keys.groq).ok_or_else(|| {
+                ZenkoError::Provider("GROQ_API_KEY not configured in Settings -> Voice".into())
+            })?;
+            let model = match cfg.stt_model.trim().is_empty() {
+                true => "whisper-large-v3-turbo",
+                false => cfg.stt_model.trim(),
+            };
+            transcribe_openai_multipart(
+                VOICE_GROQ_STT_URL,
+                Some(key),
+                None,
+                model,
+                lang,
+                &req.audio_bytes,
+                &req.filename,
+                &req.mime_type,
+                "groq",
+            )
+            .await
+        }
+        "sarvam" => {
+            let key = secret_str(&keys.sarvam).ok_or_else(|| {
+                ZenkoError::Provider("SARVAM_API_KEY not configured in Settings -> Voice".into())
+            })?;
+            let lang_code = match lang {
+                "ta" | "ta-IN" => "ta-IN",
+                "en" | "en-US" | "en-IN" => "en-IN",
+                _ => "unknown",
+            };
+            transcribe_sarvam_stt(key, lang_code, &req.audio_bytes, &req.filename, &req.mime_type).await
+        }
+        "deepgram" => {
+            let key = secret_str(&keys.deepgram).ok_or_else(|| {
+                ZenkoError::Provider("DEEPGRAM_API_KEY not configured in Settings -> Voice".into())
+            })?;
+            transcribe_deepgram_stt(key, lang, &req.audio_bytes, &req.mime_type).await
+        }
+        "local_server" => {
+            let url = match cfg.stt_local_url.trim().is_empty() {
+                true => zenko_core::VOICE_DEFAULT_LOCAL_STT_URL,
+                false => cfg.stt_local_url.trim(),
+            };
+            let model = match cfg.stt_model.trim().is_empty() {
+                true => "whisper-1",
+                false => cfg.stt_model.trim(),
+            };
+            transcribe_openai_multipart(
+                url,
+                secret_str(&keys.custom),
+                None,
+                model,
+                lang,
+                &req.audio_bytes,
+                &req.filename,
+                &req.mime_type,
+                "local_server",
+            )
+            .await
+        }
+        "openai" => {
+            let key = secret_str(&keys.openai)
+                .ok_or_else(|| ZenkoError::Provider("OPENAI_API_KEY not configured".into()))?;
+            transcribe_openai_multipart(
+                VOICE_OPENAI_STT_URL,
+                Some(key),
+                None,
+                "whisper-1",
+                lang,
+                &req.audio_bytes,
+                &req.filename,
+                &req.mime_type,
+                "openai",
+            )
+            .await
+        }
+        "browser" => Err(ZenkoError::Provider(
+            "STT provider is set to Browser Live Dictation".into(),
+        )),
+        other => Err(ZenkoError::Provider(format!(
+            "unsupported STT provider `{other}`"
+        ))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn transcribe_openai_multipart(
+    url: &str,
+    bearer_key: Option<&str>,
+    extra_header: Option<(&str, &str)>,
+    model: &str,
+    lang: &str,
+    audio_bytes: &[u8],
+    filename: &str,
+    mime_type: &str,
+    provider_label: &str,
+) -> Result<SttResult> {
+    let client = build_voice_http_client()?;
+    let boundary = format!("----ZenkoVoice{}", new_id());
+    let iso_lang = match lang {
+        "ta" | "ta-IN" => Some("ta"),
+        "en" | "en-US" | "en-IN" => Some("en"),
+        _ => None,
+    };
+    let mut fields: Vec<(&str, &str)> = vec![("model", model)];
+    if let Some(l) = iso_lang {
+        fields.push(("language", l));
+    }
+    let body = build_multipart_audio_body(&boundary, &fields, "file", filename, mime_type, audio_bytes);
+
+    let mut builder = client
+        .post(url)
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body);
+    if let Some(k) = bearer_key.map(str::trim).filter(|s| !s.is_empty()) {
+        builder = builder.bearer_auth(k);
+    }
+    if let Some((hk, hv)) = extra_header {
+        builder = builder.header(hk, hv);
+    }
+
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("{provider_label} STT request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(ZenkoError::Provider(format!(
+            "{provider_label} STT HTTP {code}: {}",
+            body.chars().take(240).collect::<String>()
+        )));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("{provider_label} STT JSON parse failed: {e}")))?;
+    let text = val
+        .get("text")
+        .or_else(|| val.get("transcript"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Ok(SttResult {
+        text,
+        provider: provider_label.to_string(),
+        language: iso_lang.unwrap_or("auto").to_string(),
+    })
+}
+
+async fn transcribe_sarvam_stt(
+    api_key: &str,
+    lang_code: &str,
+    audio_bytes: &[u8],
+    filename: &str,
+    mime_type: &str,
+) -> Result<SttResult> {
+    let client = build_voice_http_client()?;
+    let boundary = format!("----ZenkoSarvam{}", new_id());
+    let fields = vec![("model", "saarika:v2.5"), ("language_code", lang_code)];
+    let body = build_multipart_audio_body(&boundary, &fields, "file", filename, mime_type, audio_bytes);
+
+    let resp = client
+        .post(VOICE_SARVAM_STT_URL)
+        .header("api-subscription-key", api_key)
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Sarvam STT request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(ZenkoError::Provider(format!(
+            "Sarvam STT HTTP {code}: {}",
+            body.chars().take(240).collect::<String>()
+        )));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Sarvam STT JSON parse failed: {e}")))?;
+    let text = val
+        .get("transcript")
+        .or_else(|| val.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Ok(SttResult {
+        text,
+        provider: "sarvam".into(),
+        language: lang_code.to_string(),
+    })
+}
+
+async fn transcribe_deepgram_stt(
+    api_key: &str,
+    lang: &str,
+    audio_bytes: &[u8],
+    mime_type: &str,
+) -> Result<SttResult> {
+    let client = build_voice_http_client()?;
+    let query = match lang {
+        "ta" | "ta-IN" => "model=nova-3&smart_format=true&language=ta",
+        "en" | "en-US" | "en-IN" => "model=nova-3&smart_format=true&language=en",
+        _ => "model=nova-3&smart_format=true&detect_language=true",
+    };
+    let url = format!("{VOICE_DEEPGRAM_STT_URL}?{query}");
+    let resp = client
+        .post(&url)
+        .header("Authorization", format!("Token {api_key}"))
+        .header(reqwest::header::CONTENT_TYPE, mime_type)
+        .body(audio_bytes.to_vec())
+        .send()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Deepgram STT request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(ZenkoError::Provider(format!(
+            "Deepgram STT HTTP {code}: {}",
+            body.chars().take(240).collect::<String>()
+        )));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Deepgram STT JSON parse failed: {e}")))?;
+    let text = val
+        .pointer("/results/channels/0/alternatives/0/transcript")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Ok(SttResult {
+        text,
+        provider: "deepgram".into(),
+        language: lang.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tamil_detection_markdown_clean_gec_and_multipart() {
+        assert!(detect_tamil_script("வணக்கம் நண்பா"));
+        assert!(!detect_tamil_script("Hello Zenko world"));
+        assert!(detect_tamil_script("Check தமிழ் output"));
+
+        let cleaned = strip_markdown_for_speech(
+            "## Summary\nCheck [PromptComposer](https://example.com) and **fix** `code`.\n```rs\nfn main() {}\n```\nDone.",
+        );
+        assert!(cleaned.contains("Summary"));
+        assert!(cleaned.contains("PromptComposer"));
+        assert!(!cleaned.contains("fn main"));
+        assert!(!cleaned.contains("https://example.com"));
+
+        let gec = compute_edge_sec_ms_gec(1_700_000_000);
+        assert_eq!(gec.len(), 64);
+        assert!(gec.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase()));
+
+        let body = build_multipart_audio_body(
+            "BOUND123",
+            &[("model", "whisper-large-v3-turbo")],
+            "file",
+            "clip.webm",
+            "audio/webm",
+            b"RIFFdata",
+        );
+        let s = String::from_utf8_lossy(&body);
+        assert!(s.contains("--BOUND123\r\n"));
+        assert!(s.contains("name=\"model\""));
+        assert!(s.contains("filename=\"clip.webm\""));
+        assert!(s.contains("RIFFdata"));
+    }
+}

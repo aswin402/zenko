@@ -330,6 +330,8 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     composer_autocomplete_style: 'muted_ghost',
     composer_autocomplete_opacity: 48,
     composer_autocomplete_hint: 'tab_pill',
+    chatcn_show_voice_mic: true,
+    prompt_voice_mic_variant: 'ghost_icon',
   },
   dashboard: {
     layout: 'bento_grid',
