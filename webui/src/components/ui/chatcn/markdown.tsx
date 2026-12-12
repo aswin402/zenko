@@ -37,6 +37,7 @@ import { CheckIcon } from "@/lib/chatcn-icons"
 import { safeHref } from "@/components/assistant-ui/utils/href"
 import { cn } from "@/lib/utils"
 import { SiteFavicon } from "@/components/ui/SiteFavicon"
+import { UiStacksCitation } from "@/components/uistacks"
 import {
   ANSI_OUTPUT_VARIANT_CLASS,
   JSON_VIEWER_VARIANT_CLASS,
@@ -320,6 +321,14 @@ function MarkdownSpan({
   return <span {...spanProps}>{children}</span>
 }
 
+const INLINE_CODE_VARIANT_CLASS: Readonly<Record<string, string>> = {
+  pill: "rounded-[5px] border border-[var(--border)] bg-[var(--surface)]/85 px-1.5 py-[0.1rem] text-[var(--fg)] shadow-none",
+  accent: "rounded-[5px] border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent)_13%,transparent)] px-1.5 py-[0.1rem] text-[var(--accent)] shadow-none",
+  accent_solid: "rounded-[5px] border border-[var(--accent)] bg-[var(--accent)] px-1.5 py-[0.1rem] font-medium text-[var(--bg)] shadow-none",
+  outline_chip: "rounded-full border border-[var(--border)] bg-transparent px-2 py-[0.08rem] text-[var(--fg)] shadow-none",
+  plain: "rounded-none border-0 bg-transparent px-0.5 py-0 text-[var(--fg)] shadow-none",
+}
+
 function MarkdownCode({
   className,
   children,
@@ -331,12 +340,7 @@ function MarkdownCode({
 
   if (!isBlock) {
     const icVar = settings.inlineCodeVariant || "pill"
-    const icClass =
-      icVar === "accent"
-        ? "bg-[color-mix(in_srgb,var(--accent)_13%,transparent)] text-[var(--accent)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent)_28%,transparent)]"
-        : icVar === "plain"
-          ? "bg-transparent shadow-none px-0.5 text-[var(--fg)]"
-          : undefined
+    const icClass = INLINE_CODE_VARIANT_CLASS[icVar] ?? INLINE_CODE_VARIANT_CLASS.pill
     return (
       <InlineCode
         data-inline-code-variant={icVar}
@@ -469,6 +473,112 @@ function extractHostForCitation(url: string): string {
   }
 }
 
+function formatCitationLabelFromUrl(url: string, host: string): string {
+  try {
+    const parsed = new URL(url)
+    const seg = parsed.pathname.split("/").filter(Boolean).slice(-1)[0]
+    if (!seg) return host
+    const clean = decodeURIComponent(seg).replace(/[-_]+/g, " ").trim()
+    return clean.length > 2 ? clean.slice(0, 64) : host
+  } catch {
+    return host
+  }
+}
+
+interface InlineCitationRenderProps {
+  index: number
+  href: string
+  host: string
+  title: string
+  chrome?: string
+}
+
+const INLINE_CITATION_STYLE_RENDERERS: Readonly<
+  Record<string, (p: InlineCitationRenderProps) => React.ReactNode>
+> = {
+  uistacks_citation: ({ index, href, host, title, chrome }) => (
+    <span data-slot="inline-citation" data-citation-style="uistacks_citation" className="inline-flex align-baseline">
+      <UiStacksCitation
+        index={index}
+        title={title}
+        domain={host}
+        href={href}
+        className={chrome}
+      />
+    </span>
+  ),
+  kokonut_citations: ({ index, href, host, title, chrome }) => (
+    <a
+      data-slot="inline-citation"
+      data-citation-style="kokonut_citations"
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={`${title} · ${host}`}
+      className={cn(
+        "group/kcit relative mx-0.5 inline-flex items-center gap-1 align-baseline rounded-full border border-[var(--border)] bg-[var(--card)]/90 px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-[var(--fg)]/85 no-underline transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--fg)]",
+        chrome,
+      )}
+    >
+      <SiteFavicon url={href} domain={host} size={12} />
+      <span className="font-semibold text-[var(--accent)] tabular-nums">{index}</span>
+      <span className="max-w-[84px] truncate text-[10px] text-[var(--muted)]">{host}</span>
+    </a>
+  ),
+  beui_inline_badge: ({ index, href, host, title, chrome }) => (
+    <a
+      data-slot="inline-citation"
+      data-citation-style="beui_inline_badge"
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={`${title} · ${host}`}
+      className={cn(
+        "mx-0.5 inline-flex items-center gap-1 align-baseline rounded-md border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 font-mono text-[10.5px] leading-none font-semibold text-[var(--fg)]/85 no-underline transition-colors hover:border-[var(--accent)]/60",
+        chrome,
+      )}
+    >
+      <SiteFavicon url={href} domain={host} size={11} />
+      <span className="text-[var(--accent)] tabular-nums">{index}</span>
+    </a>
+  ),
+  minimal_pills: ({ href, host, title, chrome }) => (
+    <a
+      data-slot="inline-citation"
+      data-citation-style="minimal_pills"
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={`${title} · ${host}`}
+      className={cn(
+        "mx-0.5 inline-flex items-center gap-1 align-baseline rounded-full border border-[var(--border)]/75 bg-transparent px-2 py-0.5 font-mono text-[10.5px] leading-none text-[var(--muted)] no-underline transition-colors hover:border-[var(--accent)]/55 hover:text-[var(--fg)]",
+        chrome,
+      )}
+    >
+      <SiteFavicon url={href} domain={host} size={12} />
+      <span className="max-w-[100px] truncate">{host}</span>
+    </a>
+  ),
+  aicss_inline_citations: ({ index, href, host, title, chrome }) => (
+    <a
+      data-slot="inline-citation"
+      data-citation-style="aicss_inline_citations"
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={`${title} · ${host}`}
+      className={cn(
+        "mx-0.5 inline-flex items-center gap-1 align-baseline rounded-full border border-[var(--border)] bg-[var(--surface)]/85 px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-[var(--muted)] no-underline transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--fg)]",
+        chrome,
+      )}
+    >
+      <SiteFavicon url={href} domain={host} size={12} />
+      <span className="font-semibold text-[var(--accent)] tabular-nums">[{index}]</span>
+      <span className="max-w-[96px] truncate">{host}</span>
+    </a>
+  ),
+}
+
 function MarkdownLink({
   href,
   children,
@@ -492,33 +602,18 @@ function MarkdownLink({
   if (citationIndex !== null) {
     const host = extractHostForCitation(cleanHref)
     const cStyle = settings.citationsStyle || "aicss_inline_citations"
+    const renderer =
+      INLINE_CITATION_STYLE_RENDERERS[cStyle] ?? INLINE_CITATION_STYLE_RENDERERS.aicss_inline_citations
     return (
-      <a
-        data-slot="inline-citation"
-        data-citation-style={cStyle}
-        href={cleanHref}
-        target="_blank"
-        rel="noopener noreferrer"
-        title={host}
-        className={cn(
-          "mx-0.5 inline-flex items-center gap-1 align-baseline font-mono text-[10.5px] leading-none no-underline transition-colors",
-          cStyle === "beui_inline_badge"
-            ? "rounded-md border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 font-semibold text-[var(--fg)]/85 hover:border-[var(--accent)]/60"
-            : cStyle === "uistacks_citation"
-              ? "rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[var(--muted)] hover:border-[var(--accent)]/55 hover:text-[var(--fg)]"
-              : cStyle === "minimal_pills"
-                ? "rounded-full border border-[var(--border)]/75 bg-transparent px-1.5 py-0.5 text-[var(--muted)] hover:border-[var(--accent)]/55 hover:text-[var(--fg)]"
-                : "rounded-full border border-[var(--border)] bg-[var(--surface)]/85 px-1.5 py-0.5 text-[var(--muted)] hover:border-[var(--accent)]/60 hover:text-[var(--fg)]",
-          settings.citationsChrome,
-        )}
-      >
-        <SiteFavicon url={cleanHref} domain={host} size={11} />
-        {cStyle === "minimal_pills" ? (
-          <span className="max-w-[96px] truncate">{host}</span>
-        ) : (
-          <span className="font-semibold text-[var(--accent)]">[{citationIndex}]</span>
-        )}
-      </a>
+      <>
+        {renderer({
+          index: citationIndex,
+          href: cleanHref,
+          host,
+          title: formatCitationLabelFromUrl(cleanHref, host),
+          chrome: settings.citationsChrome,
+        })}
+      </>
     )
   }
   return (

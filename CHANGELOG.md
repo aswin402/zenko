@@ -4,6 +4,30 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.173] - 2026-12-13
+
+Fixed memory/graph/workflow activity badges and live operational toasts, unified circular website favicons, switched Read Aloud to seamless single-clip full-output playback, added full customization for Markdown inline code badges, pinned the live agent header across all 3 working modes, added Interleaved auto-scroll, deduplicated trailing markdown sources & wired all 5 inline citation styles, and eliminated double-nested tool headers with a clean **Unified Tool Header + Per-Tool Drawer** Studio architecture.
+
+### Added & Improved
+- **Memory, Graph, Skill & Workflow Badges + Live Event Toasts (`webui/src/lib/elements.ts`, `webui/src/App.tsx`):**
+  - Expanded internal tool badge extraction to cover `memory_manage`, `save_memory`, `update_memory`, `forget_memory`, `delete_memory`, `memory_add`, `memory_write`, `memory_read`, `knowledge_graph`, `kg_tool`, `graph_tool`, `skill_compile`, and `skill_load`, including `fact`/`memory`/`note`/`summary`/`content` payload fields.
+  - Added deduplicated live toast notifications whenever the agent runs or performs CRUD on **Skills, Workflows, Knowledge Graph, Memory, or Research Vault**, completes a session task / turn, or asks a clarifying question (`clarification_requested`).
+- **Circular Website Favicons Everywhere (`webui/src/components/ui/SiteFavicon.tsx`, `webui/src/components/ui/chatcn/sources.tsx`, `webui/src/components/kokonutui/ai-citations.tsx`, `webui/src/components/{beui-kit/components/,}agents/citations.tsx`):**
+  - Standardized all website favicons across inline citations, sources triggers, and expanded source drawers to circular `rounded-full object-cover` avatars.
+- **Seamless Full-Output Markdown Read Aloud (`webui/src/hooks/use-chatcn-read-aloud.ts`, `webui/src/components/views/ChatCnStudioPreviews.tsx`, `crates/zenko-core/src/studio_schema/tree.rs`):**
+  - Switched `useChatcnReadAloud` from choppy sentence-by-sentence pauses back to synthesizing the entire cleaned output markdown (`extractSpokenMarkdown`) in a single continuous cached audio playback, while preserving the animated 5-bar theme-accent equalizer (`ReadAloudWave`).
+- **Markdown Inline Code Badge Customization (`webui/src/index.css`, `webui/src/components/ui/chatcn/markdown.tsx`, `webui/src/components/views/ChatCnRichPreviews.tsx`, `crates/zenko-core/src/studio_schema/{mod,tree}.rs`, `webui/src/lib/types.ts`):**
+  - Scoped `.zenko-prose code:not([data-slot="inline-code"])` so hardcoded orange no longer overrides `<InlineCode>`, added 5 selectable inline code badge variants (`pill`, `accent`, `accent_solid`, `outline_chip`, `plain`) with full border/radius/background chrome, and exposed the selector directly in Markdown & Inline Code Studio panels.
+- **Sticky Live Agent Header & Interleaved Auto-Scroll (`webui/src/components/chat/ChatStream.tsx`, `webui/src/components/chat/AgentResponseFlow.tsx`):**
+  - Pinned the active agent header (`Zenko · Model · Stage`) with `sticky top-0 z-20` and a subtle translucent theme veil while working across all 3 Agent Working Modes (`interleaved`, `calm_status`, `vertical_stream`).
+  - Added `InterleavedAutoScrollViewport` so Interleaved mode auto-scrolls smoothly to the latest thought/tool call while live and inside expanded `Worked for` drawers, pausing cleanly when the user scrolls up.
+- **Deduplicated Trailing Sources & Wired All 5 Inline Citation Styles (`webui/src/lib/elements.ts`, `webui/src/components/chat/ChatStream.tsx`, `webui/src/components/ui/chatcn/markdown.tsx`):**
+  - Added deterministic zero-regex `stripTrailingSourcesBlock` to remove redundant trailing `Sources: [1] [2] ...` or `### Sources` link blocks when the bottom collapsible Sources drawer renders, preserving all inline citations inside body prose.
+  - Upgraded `MarkdownLink` via a declarative renderer table to genuinely dispatch all 5 `OPT_INLINE_CITATIONS_STYLE` presets (`aicss_inline_citations`, `uistacks_citation`, `kokonut_citations`, `beui_inline_badge`, `minimal_pills`) with circular favicons and per-component chrome.
+- **Drawer-Only Expanded Tools & Consolidated Studio Tool Customization (`webui/src/components/ui/chatcn/tool-call.tsx`, `webui/src/components/chat/ChatCnToolRenderer.tsx`, `webui/src/components/chat/AgentResponseFlow.tsx`, `crates/zenko-core/src/studio_schema/tree.rs`, `webui/src/components/views/ChatCnRichPreviews.tsx`):**
+  - Added `drawerOnly?: boolean` to `ToolCall` and `ChatCnToolRenderer` and passed `drawerOnly={true}` from all expanded `ToolTraceRow` panels, eliminating double-nested collapsible tool headers so clicking any tool row opens straight to its drawer body on a single click.
+  - Unified all tool header row customization under **Tool Header, Trace & Activity** (`chatcn_tool_call`), removed duplicate `Container Variant` header pickers from specialized tools, and consolidated specialized tools into clean **Drawer-Only** Studio customizers (`Drawer: Bash / Shell`, `Drawer: Code Exec`, `Drawer: File Edit & Diff`, `Drawer: File Read & Write`, `Drawer: Web Search & Fetch`, `Drawer: Search Code`, `Drawer: Browser / Computer Use`, `Drawer: Memory, MCP & Generic Tools`).
+
 ## [0.1.172] - 2026-12-12
 
 Upgraded Zenko Read Aloud TTS to **fast sentence-by-sentence pipelined output-markdown synthesis** (zero wait for full-message rendering), replaced the horizontal progress line with a **live theme-accent animated soundwave equalizer**, ensured Read Aloud stays cleanly visible in the WebUI, and widened assistant message bubbles to align pixel-for-pixel with the chat input box.

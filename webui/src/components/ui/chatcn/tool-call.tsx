@@ -83,6 +83,10 @@ interface ToolCallProps extends Omit<React.ComponentProps<"div">, "title"> {
   /** Epoch ms when the tool started. Drives the live elapsed counter while running. */
   startedAt?: number
   variant?: "card" | "inline"
+  /** Render ONLY the drawer body directly (no collapsible header), for nested tool rows & drawer previews. */
+  drawerOnly?: boolean
+  /** Optional drawer body layout style preset (compact, framed, plain_raw, or native default). */
+  drawerStyle?: string
   open?: boolean
   defaultOpen?: boolean
   onOpenChange?: (open: boolean) => void
@@ -533,6 +537,18 @@ function ToolCallApproval({
  * ToolCall
  * -----------------------------------------------------------------------------------------------*/
 
+const TOOL_DRAWER_STYLE_CLASS: Readonly<Record<string, string>> = {
+  compact_lines: "gap-1.5 text-[11.5px] leading-4 [&_pre]:text-[11px] [&_pre]:leading-4",
+  compact_list: "gap-1.5 text-[11.5px] leading-4 [&_pre]:text-[11px] [&_pre]:leading-4",
+  compact_steps: "gap-1.5 text-[11.5px] leading-4",
+  compact_kv: "gap-1.5 font-mono text-[11.5px] leading-4",
+  framed_surface: "rounded-lg border border-[var(--border)] bg-[var(--card)]/75 p-2.5 shadow-xs",
+  framed_cards: "rounded-lg border border-[var(--border)] bg-[var(--card)]/75 p-2.5 shadow-xs",
+  framed_viewport: "rounded-lg border border-[var(--border)] bg-[var(--card)]/75 p-2.5 shadow-xs",
+  framed_io: "rounded-lg border border-[var(--border)] bg-[var(--card)]/75 p-2.5 shadow-xs",
+  plain_raw: "bg-transparent p-0 [&_[data-slot=tool-code-preview]]:bg-transparent [&_[data-slot=terminal]]:bg-transparent",
+}
+
 function ToolCall({
   name,
   title,
@@ -555,6 +571,8 @@ function ToolCall({
   durationMs,
   startedAt,
   variant = "card",
+  drawerOnly = false,
+  drawerStyle,
   open: openProp,
   defaultOpen,
   onOpenChange,
@@ -606,6 +624,118 @@ function ToolCall({
   })
   const shownDetail = detail ?? detailFrom(shownInput)
   const isCard = variant === "card"
+
+  const drawerBody = children ?? (
+    <>
+      {hasInput ? (
+        <ToolCallSection
+          label="Input"
+          action={
+            streamingInput ? null : (
+              <CopyButton
+                size="icon-xs"
+                value={() => stringify(shownInput)}
+                label="Copy input"
+              />
+            )
+          }
+        >
+          <ToolCallCode streaming={streamingInput}>
+            {typeof shownInput === "string" ? (
+              shownInput
+            ) : (
+              <JsonValue value={shownInput} depth={0} />
+            )}
+          </ToolCallCode>
+        </ToolCallSection>
+      ) : streamingInput ? (
+        <ToolCallSection label="Input">
+          <ToolCallCode streaming>{""}</ToolCallCode>
+        </ToolCallSection>
+      ) : null}
+
+      {hasOutput ? (
+        <ToolCallSection
+          label="Output"
+          action={
+            outputCopyValue !== undefined || !React.isValidElement(output) ? (
+              <CopyButton
+                size="icon-xs"
+                value={() => outputCopyValue ?? stringify(output)}
+                label="Copy output"
+              />
+            ) : null
+          }
+        >
+          {React.isValidElement(output) ? (
+            output
+          ) : (
+            <ToolCallCode>
+              {typeof output === "string" ? output : <JsonValue value={output} depth={0} />}
+            </ToolCallCode>
+          )}
+        </ToolCallSection>
+      ) : null}
+
+      {state === "output-error" ? (
+        <ToolCallSection
+          label="Error"
+          action={
+            onRetry ? (
+              <Button size="xs" onClick={onRetry}>
+                <RotateCcwIcon />
+                Retry
+              </Button>
+            ) : null
+          }
+        >
+          <ToolCallCode className="text-chatcn-fg">
+            {errorText ?? "The tool failed without a message."}
+          </ToolCallCode>
+        </ToolCallSection>
+      ) : null}
+
+      {decision ? (
+        <p className="chatcn-text-12 text-chatcn-fg-subtle">
+          {decision.approved
+            ? decision.scope === "always"
+              ? `Always allowed for ${target}`
+              : "Allowed once"
+            : decision.reason
+              ? `Denied: ${decision.reason}`
+              : "Denied"}
+        </p>
+      ) : null}
+    </>
+  )
+
+  if (drawerOnly) {
+    const drawerCls = drawerStyle ? TOOL_DRAWER_STYLE_CLASS[drawerStyle] : undefined
+    return (
+      <div
+        data-slot="tool-call-drawer"
+        data-tool-state={state}
+        data-drawer-style={drawerStyle || undefined}
+        className={cn(
+          "chatcn-text-14 text-chatcn-fg flex min-w-0 flex-col gap-3 rounded-chatcn-md",
+          drawerCls,
+          className,
+        )}
+        {...props}
+      >
+        {drawerBody}
+        {state === "approval-requested" && approval ? (
+          <ToolCallApproval
+            inline={!isCard}
+            approval={approval}
+            toolLabel={target}
+            onApprove={onApprove}
+            onDeny={onDeny}
+          />
+        ) : null}
+      </div>
+    )
+  }
 
   return (
     <Collapsible.Root
@@ -686,89 +816,7 @@ function ToolCall({
                 ),
           )}
         >
-          {children ?? (
-            <>
-              {hasInput ? (
-                <ToolCallSection
-                  label="Input"
-                  action={
-                    streamingInput ? null : (
-                      <CopyButton
-                        size="icon-xs"
-                        value={() => stringify(shownInput)}
-                        label="Copy input"
-                      />
-                    )
-                  }
-                >
-                  <ToolCallCode streaming={streamingInput}>
-                    {typeof shownInput === "string" ? (
-                      shownInput
-                    ) : (
-                      <JsonValue value={shownInput} depth={0} />
-                    )}
-                  </ToolCallCode>
-                </ToolCallSection>
-              ) : streamingInput ? (
-                <ToolCallSection label="Input">
-                  <ToolCallCode streaming>{""}</ToolCallCode>
-                </ToolCallSection>
-              ) : null}
-
-              {hasOutput ? (
-                <ToolCallSection
-                  label="Output"
-                  action={
-                    outputCopyValue !== undefined || !React.isValidElement(output) ? (
-                      <CopyButton
-                        size="icon-xs"
-                        value={() => outputCopyValue ?? stringify(output)}
-                        label="Copy output"
-                      />
-                    ) : null
-                  }
-                >
-                  {React.isValidElement(output) ? (
-                    output
-                  ) : (
-                    <ToolCallCode>
-                      {typeof output === "string" ? output : <JsonValue value={output} depth={0} />}
-                    </ToolCallCode>
-                  )}
-                </ToolCallSection>
-              ) : null}
-
-              {state === "output-error" ? (
-                <ToolCallSection
-                  label="Error"
-                  action={
-                    onRetry ? (
-                      <Button size="xs" onClick={onRetry}>
-                        <RotateCcwIcon />
-                        Retry
-                      </Button>
-                    ) : null
-                  }
-                >
-                  <ToolCallCode className="text-chatcn-fg">
-                    {errorText ?? "The tool failed without a message."}
-                  </ToolCallCode>
-                </ToolCallSection>
-              ) : null}
-
-              {decision ? (
-                <p className="chatcn-text-12 text-chatcn-fg-subtle">
-                  {decision.approved
-                    ? decision.scope === "always"
-                      ? `Always allowed for ${target}`
-                      : "Allowed once"
-                    : decision.reason
-                      ? `Denied: ${decision.reason}`
-                      : "Denied"}
-                </p>
-              ) : null}
-            </>
-          )}
+          {drawerBody}
         </div>
       </Collapsible.Content>
 

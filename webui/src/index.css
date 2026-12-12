@@ -892,12 +892,11 @@ html, body, #root {
   padding: 0.04em 0.28em;
   border-radius: 4px;
 }
-.zenko-prose [data-slot="inline-code"],
-.zenko-prose code:not(pre code) {
+.zenko-prose code:not(pre code):not([data-slot="inline-code"]) {
   font-family: var(--font-mono);
   font-size: 0.84em;
-  background: color-mix(in srgb, var(--accent) 13%, var(--card));
-  color: color-mix(in srgb, var(--accent) 78%, var(--fg));
+  background: color-mix(in srgb, var(--fg) 8%, var(--card));
+  color: var(--fg);
   padding: 0.14rem 0.42rem;
   border-radius: 6px;
 }

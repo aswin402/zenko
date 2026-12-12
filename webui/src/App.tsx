@@ -86,6 +86,7 @@ import { ChatStream, type LiveToolItem } from '@/components/chat/ChatStream'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { PromptComposer } from '@/components/chat/PromptComposer'
 import type { ComposerAttachmentItem } from '@/components/assistant-ui/elements/composer-attachments'
+import { describeToolActivityToast } from '@/lib/elements'
 import { UiStacksMemoryToast, type UiStacksConnectorItem } from '@/components/uistacks'
 import {
   ChatCnAgentNotification,
@@ -517,6 +518,23 @@ export default function App() {
       pendingText = ''
     }
 
+    const inFlightToolMeta = new Map<string, { name: string; args_preview?: string }>()
+    const completedTaskIds = new Set<string>()
+    const recentToastKeys = new Map<string, number>()
+    let lastTaskCompletedToastAt = 0
+    const emitDedupedToast = (key: string, msg: string, tone: 'info' | 'success' | 'error') => {
+      const now = Date.now()
+      const prev = recentToastKeys.get(key)
+      if (prev && now - prev < 2500) return
+      recentToastKeys.set(key, now)
+      if (recentToastKeys.size > 60) {
+        for (const [k, ts] of recentToastKeys) {
+          if (now - ts > 10_000) recentToastKeys.delete(k)
+        }
+      }
+      toast(msg, tone)
+    }
+
     const handlers: Record<string, (ev: any, sid: string | null) => void> = {
       session_updated: (ev, sid) => {
         setSessions((prev) =>
@@ -557,6 +575,12 @@ export default function App() {
       },
       tool_call_started: (ev, sid) => {
         if (!sid || ev.session_id !== sid) return
+        if (ev.call_id && ev.tool_name) {
+          inFlightToolMeta.set(String(ev.call_id), {
+            name: String(ev.tool_name),
+            args_preview: typeof ev.args_preview === 'string' ? ev.args_preview : undefined,
+          })
+        }
         flushStreamBuffers()
         const bufferedNote = liveTextRef.current.trim()
         if (bufferedNote) {
@@ -605,6 +629,23 @@ export default function App() {
       },
       tool_call_finished: (ev, sid) => {
         if (!sid || ev.session_id !== sid) return
+        const toolMeta = ev.call_id ? inFlightToolMeta.get(String(ev.call_id)) : undefined
+        if (ev.call_id) inFlightToolMeta.delete(String(ev.call_id))
+        if (toolMeta) {
+          const activityToast = describeToolActivityToast({
+            name: toolMeta.name,
+            args_preview: toolMeta.args_preview,
+            content: typeof ev.output_preview === 'string' ? ev.output_preview : undefined,
+            is_error: Boolean(ev.is_error),
+          })
+          if (activityToast) {
+            emitDedupedToast(
+              `tool:${activityToast.message}`,
+              activityToast.message,
+              activityToast.tone,
+            )
+          }
+        }
         setLiveTools((prev) =>
           prev.map((t) =>
             t.call_id === ev.call_id
@@ -656,6 +697,9 @@ export default function App() {
         setLiveTurnError(null)
         loadSession(sid)
         api<DaemonTelemetry>('/api/telemetry').then(setTelemetry).catch(() => {})
+        if (Date.now() - lastTaskCompletedToastAt > 3000) {
+          emitDedupedToast(`turn_done:${sid}`, 'Task completed', 'success')
+        }
       },
       turn_error: (ev, sid) => {
         if (!sid || ev.session_id !== sid) return
@@ -751,7 +795,11 @@ export default function App() {
       },
       clarification_requested: (ev, sid) => {
         if (!ev.clarification) return
-        toast(`Input needed: ${ev.clarification.title || ev.clarification.question}`, 'info')
+        emitDedupedToast(
+          `clarify:${ev.clarification.id || ev.clarification.question}`,
+          `Question: ${ev.clarification.title || ev.clarification.question}`,
+          'info',
+        )
         if (sid && ev.clarification.session_id === sid) {
           setPendingClarifications((prev) =>
             prev.some((c) => c.id === ev.clarification.id) ? prev : [...prev, ev.clarification],
@@ -778,6 +826,18 @@ export default function App() {
       },
       session_tasks_updated: (ev, sid) => {
         if (!sid || ev.session_id !== sid || !Array.isArray(ev.tasks)) return
+        for (const task of ev.tasks as SessionTask[]) {
+          const st = String(task.status || '').toLowerCase()
+          if ((st === 'completed' || st === 'done') && task.id && !completedTaskIds.has(task.id)) {
+            completedTaskIds.add(task.id)
+            lastTaskCompletedToastAt = Date.now()
+            emitDedupedToast(
+              `task_done:${task.id}`,
+              `Task completed: ${task.title || 'Task'}`,
+              'success',
+            )
+          }
+        }
         setSessionTasks(ev.tasks)
       },
       checkpoint_created: (ev, sid) => {

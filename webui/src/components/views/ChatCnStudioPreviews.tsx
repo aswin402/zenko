@@ -1725,7 +1725,7 @@ export function renderChatCnStudioPreview(
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
               <span>
-                style: <strong style={{ color: 'var(--accent)' }}>{raVar}</strong> · sentence-by-sentence TTS
+                style: <strong style={{ color: 'var(--accent)' }}>{raVar}</strong> · full output markdown TTS
               </span>
               <span>Animated soundwave</span>
             </div>
@@ -1733,7 +1733,7 @@ export function renderChatCnStudioPreview(
               <div className="flex items-center gap-2">
                 <span className="font-mono text-[10.5px] text-[var(--muted)]">Idle:</span>
                 <ReadAloud
-                  text="Zenko speaks your output markdown sentence by sentence with instant prefetch."
+                  text="Zenko speaks your full cleaned output markdown seamlessly in one continuous playback."
                   variant={raVar}
                   className={raChrome}
                 />
@@ -1743,8 +1743,7 @@ export function renderChatCnStudioPreview(
                 <ReadAloudPlayer
                   status="playing"
                   elapsed={6}
-                  sentenceIndex={1}
-                  sentenceCount={5}
+                  duration={24}
                   rate={1}
                   className={raChrome}
                   onToggle={() => {}}
@@ -1756,8 +1755,6 @@ export function renderChatCnStudioPreview(
                 <span className="font-mono text-[10.5px] text-[var(--muted)]">Preparing:</span>
                 <ReadAloudPlayer
                   status="loading"
-                  sentenceIndex={0}
-                  sentenceCount={5}
                   rate={1}
                   className={raChrome}
                   onToggle={() => {}}

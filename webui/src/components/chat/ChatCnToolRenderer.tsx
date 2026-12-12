@@ -623,6 +623,13 @@ function parseAgentCardItems(
   ]
 }
 
+const CHROME_KEY_FALLBACK: Readonly<Record<string, string>> = {
+  chatcn_tool_file_write: 'chatcn_tool_file_read',
+  chatcn_tool_web_fetch: 'chatcn_tool_web_search',
+  chatcn_tool_memory: 'chatcn_tool_fallback',
+  chatcn_tool_mcp: 'chatcn_tool_fallback',
+}
+
 function chromeFor(
   chatSlot: ComponentSlots['chat_page'] | undefined,
   key: string,
@@ -630,7 +637,13 @@ function chromeFor(
 ): string | undefined {
   if (!chatSlot) return fallback
   const specific = resolveComponentChrome(chatSlot, key)
-  return specific || fallback
+  if (specific) return specific
+  const mergedKey = CHROME_KEY_FALLBACK[key]
+  if (mergedKey) {
+    const merged = resolveComponentChrome(chatSlot, mergedKey)
+    if (merged) return merged
+  }
+  return fallback
 }
 
 type SpecializedKind =
@@ -836,6 +849,7 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
   file_read: ({ tool, args, base, chatSlot }) => (
     <ToolFileRead
       {...base}
+      drawerStyle={chatSlot?.chatcn_tool_file_read_variant}
       className={chromeFor(chatSlot, 'chatcn_tool_file_read', base.className)}
       path={pickStr(args, ['path', 'file_path', 'file'])}
       content={tool.content}
@@ -861,6 +875,7 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
     return (
       <ToolFileWrite
         {...base}
+        drawerStyle={chatSlot?.chatcn_tool_file_read_variant}
         className={chromeFor(chatSlot, 'chatcn_tool_file_write', base.className)}
         path={filePath}
         content={pickStr(args, ['content', 'text']) ?? tool.content}
@@ -883,6 +898,7 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
     return (
       <ToolSearchCode
         {...base}
+        drawerStyle={chatSlot?.chatcn_tool_search_code_variant}
         className={chromeFor(chatSlot, 'chatcn_tool_search_code', base.className)}
         query={pickStr(args, ['query', 'pattern', 'q', 'text'])}
         regex={Boolean(args.regex || args.is_regex)}
@@ -1028,6 +1044,7 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
     return (
       <ToolBrowser
         {...base}
+        drawerStyle={chatSlot?.chatcn_tool_browser_variant}
         className={chromeFor(chatSlot, 'chatcn_tool_browser', base.className)}
         url={url}
         pageTitle={pickStr(outObj, ['title', 'pageTitle'])}
@@ -1048,6 +1065,7 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
     return (
       <ToolMemory
         {...base}
+        drawerStyle={chatSlot?.chatcn_tool_fallback_variant}
         className={chromeFor(chatSlot, 'chatcn_tool_memory', base.className)}
         action={action}
         memory={
@@ -1304,6 +1322,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   tool: rawTool,
   chatSlot,
   variant = 'inline',
+  drawerOnly = false,
   diffStyle,
   bashVariant,
   codeExecVariant,
@@ -1335,6 +1354,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
     | 'chatcn_trace'
     | 'chatcn_trace_group'
     | 'shadcn_trace'
+  drawerOnly?: boolean
   diffStyle?: string
   bashVariant?: string
   codeExecVariant?: string
@@ -1354,6 +1374,10 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   const args = asObj(tool.raw_args ?? tool.args_preview)
   const lower = tool.name.toLowerCase()
   const chatcnVariant: 'inline' | 'card' = variant === 'card' ? 'card' : 'inline'
+  const bashDrawerChrome = chromeFor(chatSlot, 'chatcn_tool_bash', chromeClass)
+  const codeExecDrawerChrome = chromeFor(chatSlot, 'chatcn_tool_code_exec', chromeClass)
+  const webSearchDrawerChrome = chromeFor(chatSlot, 'chatcn_tool_web_search', chromeClass)
+  const diffDrawerChrome = chromeFor(chatSlot, 'file_diff', fileDiffChromeClass || chromeClass)
 
   if (codeExecVariant === 'aui_code_runner' && SPECIALIZED_KIND_MAP[lower] === 'code_exec' && !approval) {
     const outLines = (tool.content || '').split('\n').filter(Boolean)
@@ -1364,7 +1388,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
         state={tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'ok'}
         durationMs={tool.duration_ms}
         output={outLines}
-        className={chromeClass}
+        className={codeExecDrawerChrome}
       />
     )
   }
@@ -1380,7 +1404,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
         done={tool.status !== 'running'}
         visibleCount={Math.max(outLines.length, 1)}
         lines={outLines}
-        className={chromeClass}
+        className={bashDrawerChrome}
       />
     )
   }
@@ -1394,7 +1418,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
         state={tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'ok'}
         durationMs={tool.duration_ms}
         output={outLines}
-        className={chromeClass}
+        className={bashDrawerChrome}
       />
     )
   }
@@ -1403,7 +1427,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
     return (
       <CopyCommand
         command={pickStr(args, ['command', 'cmd']) ?? tool.args_preview ?? tool.name}
-        className={chromeClass}
+        className={bashDrawerChrome}
       />
     )
   }
@@ -1416,7 +1440,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
         output={tool.content || ''}
         exitCode={tool.status === 'error' ? 1 : 0}
         durationLabel={tool.duration_ms ? `${Math.round(tool.duration_ms)}ms` : undefined}
-        className={chromeClass}
+        className={bashDrawerChrome}
       />
     )
   }
@@ -1440,7 +1464,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
           domain: s.domain || s.url,
           url: s.url,
         }))}
-        className={chromeClass}
+        className={webSearchDrawerChrome}
       />
     )
   }
@@ -1462,7 +1486,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
           domain: s.domain || s.url,
           url: s.url,
         }))}
-        className={chromeClass}
+        className={webSearchDrawerChrome}
       />
     )
   }
@@ -1485,7 +1509,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
           url: s.url,
           snippet: s.snippet,
         }))}
-        className={chromeClass}
+        className={webSearchDrawerChrome}
       />
     )
   }
@@ -1509,7 +1533,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
         deletions={deletions}
         cycle={0}
         lines={auiLines}
-        className={fileDiffChromeClass || chromeClass}
+        className={diffDrawerChrome}
       />
     )
   }
@@ -1528,7 +1552,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
       <AuiReviewableDiff
         filename={filePath}
         hunks={[{ id: 'h1', range: '@@ diff @@', decision: 'pending', lines: auiLines }]}
-        className={fileDiffChromeClass || chromeClass}
+        className={diffDrawerChrome}
       />
     )
   }
@@ -1542,7 +1566,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
       <BeuiProDiffReviewFiles
         diff={tool.diff}
         fallbackName={filePath}
-        className={fileDiffChromeClass || chromeClass}
+        className={diffDrawerChrome}
       />
     )
   }
@@ -1555,7 +1579,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
     return (
       <KokonutAIDiffReview
         files={unifiedDiffToKokonutFiles(tool.diff, filePath)}
-        className={fileDiffChromeClass || chromeClass}
+        className={diffDrawerChrome}
       />
     )
   }
@@ -1572,7 +1596,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
           file={filePath}
           lines={lines}
           status={tool.status === 'running' ? 'streaming' : 'complete'}
-          className={fileDiffChromeClass || chromeClass}
+          className={diffDrawerChrome}
         />
       )
     }
@@ -1630,6 +1654,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
     name: tool.name,
     state,
     variant: chatcnVariant,
+    drawerOnly,
     className: chromeClass,
     durationMs: tool.duration_ms,
     errorText: tool.status === 'error' ? tool.content || 'Tool execution failed' : undefined,
@@ -1665,6 +1690,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
         return (
           <ToolMcp
             {...specializedBase}
+            drawerStyle={chatSlot?.chatcn_tool_fallback_variant}
             className={chromeFor(chatSlot, 'chatcn_tool_mcp', specializedBase.className)}
             server={parsed.server}
             tool={parsed.tool}
@@ -1690,6 +1716,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   return (
     <ToolFallback
       {...base}
+      drawerStyle={chatSlot?.chatcn_tool_fallback_variant}
       className={chromeFor(chatSlot, 'chatcn_tool_fallback', base.className)}
       input={Object.keys(args).length > 0 ? args : undefined}
       inputText={tool.args_preview}

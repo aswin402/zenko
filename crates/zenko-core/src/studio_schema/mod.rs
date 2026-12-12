@@ -190,9 +190,37 @@ pub(crate) const OPT_CHATCN_TOOL_BASH_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CHATCN_TOOL_CODE_EXEC_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "chatcn", label: "ChatCN Code Exec (Inline)", hint: "Clean inline sandboxed script execution row with expandable code, stdout & result (Default)" },
-    StudioOption { value: "chatcn_card", label: "ChatCN Code Exec (Card)", hint: "Framed sandboxed script execution card with language tag, stdout & return value" },
+    StudioOption { value: "chatcn", label: "ChatCN Code Exec Drawer", hint: "Clean sandboxed script drawer showing language, script, stdout & return value (Default)" },
+    StudioOption { value: "chatcn_card", label: "Framed Code Exec Drawer", hint: "Framed sandboxed script drawer card with language tag, stdout & return value" },
     StudioOption { value: "aui_code_runner", label: "Assistant-UI Code Runner", hint: "Assistant-UI sandboxed script execution runner with code block & stdout output" },
+];
+
+pub(crate) const OPT_TOOL_FILE_READ_DRAWER: &[StudioOption] = &[
+    StudioOption { value: "code_gutter", label: "Syntax Gutter Preview", hint: "Line-numbered code gutter preview drawer (Default)" },
+    StudioOption { value: "compact_lines", label: "Compact Condensed", hint: "Tighter monospace line density for scanning large files" },
+    StudioOption { value: "framed_surface", label: "Framed Inset Card", hint: "Hairline-bordered elevated card around the file code preview" },
+    StudioOption { value: "plain_raw", label: "Plain Unframed", hint: "Transparent flush code surface with zero inset background" },
+];
+
+pub(crate) const OPT_TOOL_SEARCH_CODE_DRAWER: &[StudioOption] = &[
+    StudioOption { value: "grouped_matches", label: "Grouped File Matches", hint: "Grouped per-file code search match list with line highlights (Default)" },
+    StudioOption { value: "compact_list", label: "Compact Match List", hint: "High-density single-line path & match rows" },
+    StudioOption { value: "framed_cards", label: "Framed Match Cards", hint: "Hairline-bordered elevated surface around grouped search hits" },
+    StudioOption { value: "plain_raw", label: "Plain Unframed", hint: "Quiet transparent match list without background fill" },
+];
+
+pub(crate) const OPT_TOOL_BROWSER_DRAWER: &[StudioOption] = &[
+    StudioOption { value: "timeline_viewport", label: "Action Timeline & Viewport", hint: "Step-by-step browser action timeline with viewport preview (Default)" },
+    StudioOption { value: "compact_steps", label: "Compact Step Trail", hint: "Condensed step list for multi-step navigation sequences" },
+    StudioOption { value: "framed_viewport", label: "Framed Browser Card", hint: "Hairline-bordered elevated card around browser steps & viewport" },
+    StudioOption { value: "plain_raw", label: "Plain Unframed", hint: "Quiet transparent browser action log" },
+];
+
+pub(crate) const OPT_TOOL_FALLBACK_DRAWER: &[StudioOption] = &[
+    StudioOption { value: "structured_fields", label: "Structured Summary", hint: "Clean field-list summary with raw JSON toggle for memory, MCP & generic tools (Default)" },
+    StudioOption { value: "compact_kv", label: "Compact Key-Value", hint: "Tight monospace key-value rows for high-density I/O inspection" },
+    StudioOption { value: "framed_io", label: "Framed I/O Card", hint: "Hairline-bordered elevated card wrapping tool inputs & outputs" },
+    StudioOption { value: "plain_raw", label: "Plain Unframed", hint: "Quiet transparent I/O block without inset boxes" },
 ];
 
 pub(crate) const OPT_CHATCN_WEB_SEARCH_VARIANT: &[StudioOption] = &[
@@ -792,8 +820,10 @@ pub(crate) const OPT_CHATCN_AGENT_CARD_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CHATCN_INLINE_CODE_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "pill", label: "Surface Pill", hint: "Subtle bordered monospace badge with click-to-copy (Default)" },
-    StudioOption { value: "accent", label: "Accent Tint", hint: "Monospace token lightly tinted with your active global accent" },
+    StudioOption { value: "pill", label: "Surface Pill", hint: "Subtle neutral surface monospace badge with click-to-copy (Default)" },
+    StudioOption { value: "accent", label: "Accent Tint Badge", hint: "Warm accent-tinted inline code badge with accent text" },
+    StudioOption { value: "accent_solid", label: "Accent Filled Pill", hint: "High-contrast solid theme-accent badge pill" },
+    StudioOption { value: "outline_chip", label: "Hairline Outline Chip", hint: "Transparent monospace badge with crisp hairline border" },
     StudioOption { value: "plain", label: "Minimal Mono", hint: "Clean borderless monospace span blending into prose" },
 ];
 

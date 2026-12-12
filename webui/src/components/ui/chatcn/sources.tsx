@@ -75,7 +75,7 @@ function SourceTile({ source, className, ...props }: SourceTileProps) {
       data-favicon-host={domain}
       aria-hidden="true"
       className={cn(
-        "bg-chatcn-fill-active text-chatcn-fg-muted rounded-chatcn-xs relative grid size-[1.125rem] shrink-0 place-items-center overflow-hidden",
+        "bg-chatcn-fill-active text-chatcn-fg-muted relative grid size-[1.125rem] shrink-0 place-items-center overflow-hidden rounded-full",
         "chatcn-text-12 leading-none font-medium select-none",
         className,
       )}
@@ -90,7 +90,7 @@ function SourceTile({ source, className, ...props }: SourceTileProps) {
           loading="lazy"
           referrerPolicy="no-referrer"
           onError={() => setStage((s) => (s === 0 ? 1 : 2))}
-          className="size-full object-contain p-[1px]"
+          className="size-full rounded-full object-cover"
         />
       ) : (
         letter

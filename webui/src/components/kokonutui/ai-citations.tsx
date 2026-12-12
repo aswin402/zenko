@@ -73,7 +73,7 @@ function Monogram({
       url={source.url}
       domain={siteOf(source)}
       size={16}
-      className={cn('rounded-[4px]', className)}
+      className={cn('rounded-full', className)}
     />
   )
 }

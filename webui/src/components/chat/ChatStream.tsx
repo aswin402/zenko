@@ -18,7 +18,7 @@ import {
   type VoiceConfigState,
 } from '@/lib/voice'
 import { SUBAGENT_VARIANT_CLASS } from '@/lib/variant-styles'
-import { formatDayBucket } from '@/lib/elements'
+import { formatDayBucket, stripTrailingSourcesBlock } from '@/lib/elements'
 import type {
   ApprovalRecord,
   AskUserResolution,
@@ -1495,6 +1495,8 @@ export function ChatStream({
             grp.orchestrator ??
             (blockIdx === lastAssistantBlockIdx && !hasLiveTurn ? liveOrchestrator : null)
           const turnSources = showSources ? extractSourcesFromTurn(grp.tools, answerText) : []
+          const displayAnswerText =
+            turnSources.length > 0 ? stripTrailingSourcesBlock(answerText) : answerText
           const tokenFormat = chatSlot.token_format || 'compact_whole'
           const shortModel = shortModelDisplay(grp.model)
           const formattedDuration =
@@ -1744,7 +1746,7 @@ export function ChatStream({
                   timeline={grp.timeline}
                   aggregatedThinking={grp.thinking}
                   aggregatedTools={normalizedTools}
-                  finalText={answerText}
+                  finalText={displayAnswerText}
                   isLive={false}
                   isRunning={false}
                   thoughtDurationMs={thoughtMs > 0 ? thoughtMs : undefined}
@@ -2139,7 +2141,15 @@ export function ChatStream({
               />
             ) : null}
             <MessageContent className={cn(agentSurfaceClass, agentMessageChrome)}>
-              <div className="flex flex-wrap items-center gap-2">
+              <div
+                data-slot="live-agent-header"
+                data-sticky={isRunning ? 'true' : 'false'}
+                className={cn(
+                  'flex flex-wrap items-center gap-2',
+                  isRunning &&
+                    'sticky top-0 z-20 -mx-2 rounded-b-lg bg-[color-mix(in_srgb,var(--bg)_90%,transparent)] px-2 py-1.5 backdrop-blur-md',
+                )}
+              >
                 <ZenkoAssistantHeader
                   model={activeModel}
                   timestamp={turnStartedAt ? new Date(turnStartedAt).toISOString() : undefined}

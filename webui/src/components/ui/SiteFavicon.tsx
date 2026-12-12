@@ -56,7 +56,7 @@ export function SiteFavicon({
           loading="lazy"
           referrerPolicy="no-referrer"
           onError={() => setStage((s) => (s === 0 ? 1 : 2))}
-          className="size-full object-contain p-[1px]"
+          className="size-full rounded-full object-cover"
         />
       ) : (
         letter

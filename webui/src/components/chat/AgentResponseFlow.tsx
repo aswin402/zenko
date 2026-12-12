@@ -943,11 +943,11 @@ const ToolTreeRow = memo(function ToolTreeRow({
               tool={tool}
               chatSlot={chatSlot}
               variant="card"
+              drawerOnly={true}
               diffStyle={chatSlot.diff_style}
               bashVariant={chatSlot.chatcn_tool_bash_variant}
               codeExecVariant={chatSlot.chatcn_tool_code_exec_variant}
               webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
-              chromeClass={toolChrome}
               fileDiffChromeClass={fileDiffChrome}
               specialized={chatSlot.chatcn_specialized_tools !== false}
               showCommitCards={chatSlot.chatcn_show_commit_cards !== false}
@@ -986,11 +986,11 @@ const ToolTreeRow = memo(function ToolTreeRow({
               tool={tool}
               chatSlot={chatSlot}
               variant="card"
+              drawerOnly={true}
               diffStyle={chatSlot.diff_style}
               bashVariant={chatSlot.chatcn_tool_bash_variant}
               codeExecVariant={chatSlot.chatcn_tool_code_exec_variant}
               webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
-              chromeClass={toolChrome}
               fileDiffChromeClass={fileDiffChrome}
               specialized={chatSlot.chatcn_specialized_tools !== false}
               showCommitCards={chatSlot.chatcn_show_commit_cards !== false}
@@ -1043,11 +1043,11 @@ const ToolTreeRow = memo(function ToolTreeRow({
               tool={tool}
               chatSlot={chatSlot}
               variant="card"
+              drawerOnly={true}
               diffStyle={chatSlot.diff_style}
               bashVariant={chatSlot.chatcn_tool_bash_variant}
               codeExecVariant={chatSlot.chatcn_tool_code_exec_variant}
               webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
-              chromeClass={toolChrome}
               fileDiffChromeClass={fileDiffChrome}
               specialized={chatSlot.chatcn_specialized_tools !== false}
               showCommitCards={chatSlot.chatcn_show_commit_cards !== false}
@@ -1095,11 +1095,11 @@ const ToolTreeRow = memo(function ToolTreeRow({
               tool={tool}
               chatSlot={chatSlot}
               variant="card"
+              drawerOnly={true}
               diffStyle={chatSlot.diff_style}
               bashVariant={chatSlot.chatcn_tool_bash_variant}
               codeExecVariant={chatSlot.chatcn_tool_code_exec_variant}
               webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
-              chromeClass={toolChrome}
               fileDiffChromeClass={fileDiffChrome}
               specialized={chatSlot.chatcn_specialized_tools !== false}
               showCommitCards={chatSlot.chatcn_show_commit_cards !== false}
@@ -1170,11 +1170,11 @@ const ToolTreeRow = memo(function ToolTreeRow({
               tool={tool}
               chatSlot={chatSlot}
               variant="card"
+              drawerOnly={true}
               diffStyle={chatSlot.diff_style}
               bashVariant={chatSlot.chatcn_tool_bash_variant}
               codeExecVariant={chatSlot.chatcn_tool_code_exec_variant}
               webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
-              chromeClass={toolChrome}
               fileDiffChromeClass={fileDiffChrome}
               specialized={chatSlot.chatcn_specialized_tools !== false}
               showCommitCards={chatSlot.chatcn_show_commit_cards !== false}
@@ -1279,11 +1279,11 @@ const ToolTreeRow = memo(function ToolTreeRow({
             tool={tool}
             chatSlot={chatSlot}
             variant="card"
+            drawerOnly={true}
             diffStyle={chatSlot.diff_style}
             bashVariant={chatSlot.chatcn_tool_bash_variant}
             codeExecVariant={chatSlot.chatcn_tool_code_exec_variant}
             webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
-            chromeClass={toolChrome}
             fileDiffChromeClass={fileDiffChrome}
             specialized={chatSlot.chatcn_specialized_tools !== false}
             showCommitCards={chatSlot.chatcn_show_commit_cards !== false}
@@ -2381,6 +2381,45 @@ export function WorkedForActivityDrawer({
   )
 }
 
+function InterleavedAutoScrollViewport({
+  watchKey,
+  maxHeightPx,
+  autoScroll = true,
+  children,
+}: {
+  watchKey: string | number
+  maxHeightPx: number
+  autoScroll?: boolean
+  children: ReactNode
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const pinnedRef = useRef(true)
+
+  useEffect(() => {
+    if (!autoScroll) return
+    const el = scrollRef.current
+    if (!el || !pinnedRef.current) return
+    el.scrollTop = el.scrollHeight
+  }, [watchKey, autoScroll])
+
+  return (
+    <div
+      ref={scrollRef}
+      onScroll={() => {
+        const el = scrollRef.current
+        if (!el) return
+        pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+      }}
+      data-slot="interleaved-autoscroll-viewport"
+      data-scrollable="true"
+      className="zenko-chat-scroll flex min-w-0 flex-col gap-2 overflow-y-auto overflow-x-hidden pr-1"
+      style={{ maxHeight: maxHeightPx }}
+    >
+      {children}
+    </div>
+  )
+}
+
 function CompletedWorkedForDrawer({
   mode,
   phases,
@@ -2593,42 +2632,48 @@ function CompletedWorkedForDrawer({
               )
             })()
           ) : (
-            phases.map((phase) => {
-              const items = buildFlatRailItems({
-                entries: phase.workEntries,
-                chatSlot,
-                findApprovalForTool,
-                onResolveApproval,
-                onRetryTool,
-              })
-              return (
-                <div key={phase.id} className="flex flex-col gap-2">
-                  {items.length > 0 ? (
-                    <div
-                      data-slot="agent-tree-rail"
-                      className={cn('flex flex-col', treeRailChrome)}
-                    >
-                      {items.map((item, idx) => (
-                        <TreeRailRow
-                          key={item.key}
-                          isLast={idx === items.length - 1}
-                          railStyle={railStyle}
-                          density={railDensity}
-                          railColor={railColor}
-                        >
-                          {item.node}
-                        </TreeRailRow>
-                      ))}
-                    </div>
-                  ) : null}
-                  {phase.interimNote?.text.trim() ? (
-                    <div className="pl-6 text-[13.5px] text-[var(--fg)]/85">
-                      {renderMarkdown(phase.interimNote.text, false)}
-                    </div>
-                  ) : null}
-                </div>
-              )
-            })
+            <InterleavedAutoScrollViewport
+              watchKey={`${phases.length}-${allEntries.length}`}
+              maxHeightPx={320}
+              autoScroll={open}
+            >
+              {phases.map((phase) => {
+                const items = buildFlatRailItems({
+                  entries: phase.workEntries,
+                  chatSlot,
+                  findApprovalForTool,
+                  onResolveApproval,
+                  onRetryTool,
+                })
+                return (
+                  <div key={phase.id} className="flex flex-col gap-2">
+                    {items.length > 0 ? (
+                      <div
+                        data-slot="agent-tree-rail"
+                        className={cn('flex flex-col', treeRailChrome)}
+                      >
+                        {items.map((item, idx) => (
+                          <TreeRailRow
+                            key={item.key}
+                            isLast={idx === items.length - 1}
+                            railStyle={railStyle}
+                            density={railDensity}
+                            railColor={railColor}
+                          >
+                            {item.node}
+                          </TreeRailRow>
+                        ))}
+                      </div>
+                    ) : null}
+                    {phase.interimNote?.text.trim() ? (
+                      <div className="pl-6 text-[13.5px] text-[var(--fg)]/85">
+                        {renderMarkdown(phase.interimNote.text, false)}
+                      </div>
+                    ) : null}
+                  </div>
+                )
+              })}
+            </InterleavedAutoScrollViewport>
           )}
             </div>
           </motion.div>
@@ -3089,7 +3134,11 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   // "eye-close" unmount/remount blink across all 3 Agent Working Modes when tools finish or complete!
   const LIVE_WORK_RENDERERS: Record<AgentResponseFlowProps['mode'], () => ReactNode> = {
     interleaved: () => (
-      <>
+      <InterleavedAutoScrollViewport
+        watchKey={`${phases.length}-${timeline.length}-${aggregatedTools.length}`}
+        maxHeightPx={280}
+        autoScroll={true}
+      >
         {phases.map((phase, idx) => {
           const isLastPhase = idx === phases.length - 1
           const phaseActive = isLastPhase && finalText.trim().length === 0
@@ -3120,7 +3169,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
             </div>
           )
         })}
-      </>
+      </InterleavedAutoScrollViewport>
     ),
 
     calm_status: () => (

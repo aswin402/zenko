@@ -1316,7 +1316,7 @@ export interface ComponentSlots {
       | 'instant'
     composer_menu_density?: 'compact' | 'comfortable'
     chatcn_mode_switcher_variant?: 'menu_chips' | 'exclusive' | 'pills'
-    chatcn_inline_code_variant?: 'pill' | 'accent' | 'plain'
+    chatcn_inline_code_variant?: 'pill' | 'accent' | 'accent_solid' | 'outline_chip' | 'plain'
     chatcn_table_variant?:
       | 'default'
       | 'aui_data_table'
@@ -1428,6 +1428,10 @@ export interface ComponentSlots {
       | 'kokonut_terminal'
       | 'aimran_copy_command'
     chatcn_tool_code_exec_variant?: 'chatcn' | 'chatcn_card' | 'aui_code_runner'
+    chatcn_tool_file_read_variant?: 'code_gutter' | 'compact_lines' | 'framed_surface' | 'plain_raw'
+    chatcn_tool_search_code_variant?: 'grouped_matches' | 'compact_list' | 'framed_cards' | 'plain_raw'
+    chatcn_tool_browser_variant?: 'timeline_viewport' | 'compact_steps' | 'framed_viewport' | 'plain_raw'
+    chatcn_tool_fallback_variant?: 'structured_fields' | 'compact_kv' | 'framed_io' | 'plain_raw'
     chatcn_reasoning_stream_style?:
       | 'transitions_reasoning'
       | 'beui_agent_activity'

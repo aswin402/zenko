@@ -457,7 +457,11 @@ const MUTATING_VAULT_ACTIONS = new Set([
   'save',
   'create',
   'update',
+  'update_root',
+  'edit',
   'patch',
+  'write',
+  'remember',
   'add_source',
   'pin',
   'refresh',
@@ -469,22 +473,34 @@ const MUTATING_VAULT_ACTIONS = new Set([
   'create_page',
   'update_truth',
   'ingest_raw',
+  'ingest',
   'import',
   'delete',
+  'forget',
+  'remove',
+  'archive',
   'link',
   'unlink',
   'consolidate',
   'compress_doc',
+  'build',
+  'compile',
+  'sync',
 ])
 
 const ACTION_VERBS: Readonly<Record<string, { change: MemoryChip['change']; verb: string }>> = {
   create: { change: 'added', verb: 'created' },
-  add: { change: 'added', verb: 'saved' },
-  save: { change: 'added', verb: 'saved' },
-  store: { change: 'added', verb: 'saved' },
+  add: { change: 'added', verb: 'stored' },
+  save: { change: 'added', verb: 'stored' },
+  store: { change: 'added', verb: 'stored' },
+  write: { change: 'added', verb: 'stored' },
+  remember: { change: 'added', verb: 'stored' },
   upsert: { change: 'added', verb: 'saved' },
+  build: { change: 'added', verb: 'built' },
+  compile: { change: 'added', verb: 'compiled' },
   create_page: { change: 'added', verb: 'created' },
   add_source: { change: 'added', verb: 'added' },
+  ingest: { change: 'added', verb: 'ingested' },
   ingest_raw: { change: 'added', verb: 'ingested' },
   import: { change: 'added', verb: 'imported' },
   import_bundle: { change: 'added', verb: 'imported' },
@@ -498,8 +514,11 @@ const ACTION_VERBS: Readonly<Record<string, { change: MemoryChip['change']; verb
   patch: { change: 'updated', verb: 'patched' },
   patch_doc: { change: 'updated', verb: 'patched' },
   append_doc: { change: 'updated', verb: 'updated' },
+  edit: { change: 'updated', verb: 'updated' },
   update: { change: 'updated', verb: 'updated' },
+  update_root: { change: 'updated', verb: 'updated' },
   update_truth: { change: 'updated', verb: 'updated' },
+  sync: { change: 'updated', verb: 'synced' },
   refresh: { change: 'updated', verb: 'refreshed' },
   merge: { change: 'updated', verb: 'merged' },
   consolidate: { change: 'updated', verb: 'merged' },
@@ -519,6 +538,9 @@ const ACTION_VERBS: Readonly<Record<string, { change: MemoryChip['change']; verb
   record_review: { change: 'updated', verb: 'reviewed' },
   run_review: { change: 'updated', verb: 'reviewed' },
   delete: { change: 'updated', verb: 'deleted' },
+  forget: { change: 'updated', verb: 'forgotten' },
+  remove: { change: 'updated', verb: 'removed' },
+  archive: { change: 'updated', verb: 'archived' },
   remove_dir: { change: 'updated', verb: 'removed' },
   remove_subfile: { change: 'updated', verb: 'removed' },
   forget_pattern: { change: 'updated', verb: 'forgot' },
@@ -541,6 +563,19 @@ const ZENKO_INTERNAL_TOOL_BADGES: Record<string, InternalBadgeDescriptor> = {
     prefix: 'skill',
     fields: ['slug', 'name', 'skill'],
     mutatingActions: new Set(),
+  },
+  skill_load: {
+    kind: 'skill',
+    prefix: 'skill',
+    fields: ['slug', 'name', 'skill'],
+    mutatingActions: new Set(),
+  },
+  skill_compile: {
+    kind: 'skill',
+    prefix: 'skill',
+    fields: ['slug', 'name', 'source', 'target'],
+    mutatingActions: new Set(['', 'compile', 'build', 'create']),
+    alwaysMutating: true,
   },
   skill_manage: {
     kind: 'skill',
@@ -647,38 +682,127 @@ const ZENKO_INTERNAL_TOOL_BADGES: Record<string, InternalBadgeDescriptor> = {
   memory_tool: {
     kind: 'memory',
     prefix: 'memory',
-    fields: ['doc_name', 'title', 'from_uri', 'uri', 'query', 'key', 'scope', 'action'],
+    fields: ['doc_name', 'title', 'topic', 'key', 'fact', 'memory', 'note', 'summary', 'content', 'text', 'from_uri', 'uri', 'query', 'scope', 'action'],
+    mutatingActions: MUTATING_VAULT_ACTIONS,
+  },
+  memory_manage: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['title', 'topic', 'key', 'fact', 'memory', 'note', 'summary', 'content', 'text', 'uri', 'query', 'action'],
     mutatingActions: MUTATING_VAULT_ACTIONS,
   },
   memory_store: {
     kind: 'memory',
     prefix: 'memory',
-    fields: ['title', 'topic', 'key', 'content'],
-    mutatingActions: new Set(['store', 'save', '']),
+    fields: ['title', 'topic', 'key', 'fact', 'memory', 'note', 'content', 'text'],
+    mutatingActions: new Set(['store', 'save', 'add', '']),
+    alwaysMutating: true,
   },
   memory_save: {
     kind: 'memory',
     prefix: 'memory',
-    fields: ['title', 'topic', 'key', 'content'],
-    mutatingActions: new Set(['store', 'save', '']),
+    fields: ['title', 'topic', 'key', 'fact', 'memory', 'note', 'content', 'text'],
+    mutatingActions: new Set(['store', 'save', 'add', '']),
+    alwaysMutating: true,
+  },
+  save_memory: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['title', 'topic', 'key', 'fact', 'memory', 'note', 'content', 'text'],
+    mutatingActions: new Set(['store', 'save', 'add', '']),
+    alwaysMutating: true,
+  },
+  memory_add: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['title', 'topic', 'key', 'fact', 'memory', 'note', 'content', 'text'],
+    mutatingActions: new Set(['store', 'save', 'add', '']),
+    alwaysMutating: true,
+  },
+  memory_write: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['title', 'topic', 'key', 'fact', 'memory', 'note', 'content', 'text'],
+    mutatingActions: new Set(['write', 'store', 'save', '']),
+    alwaysMutating: true,
   },
   memory_update: {
     kind: 'memory',
     prefix: 'memory',
-    fields: ['title', 'topic', 'key', 'content'],
-    mutatingActions: new Set(['update', '']),
+    fields: ['title', 'topic', 'key', 'fact', 'memory', 'note', 'content', 'text'],
+    mutatingActions: new Set(['update', 'edit', 'patch', '']),
+    alwaysMutating: true,
+  },
+  update_memory: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['title', 'topic', 'key', 'fact', 'memory', 'note', 'content', 'text'],
+    mutatingActions: new Set(['update', 'edit', 'patch', '']),
+    alwaysMutating: true,
+  },
+  memory_forget: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['title', 'topic', 'key', 'id', 'fact', 'memory'],
+    mutatingActions: new Set(['forget', 'delete', 'remove', '']),
+    alwaysMutating: true,
+  },
+  forget_memory: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['title', 'topic', 'key', 'id', 'fact', 'memory'],
+    mutatingActions: new Set(['forget', 'delete', 'remove', '']),
+    alwaysMutating: true,
+  },
+  memory_delete: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['title', 'topic', 'key', 'id', 'fact', 'memory'],
+    mutatingActions: new Set(['delete', 'forget', 'remove', '']),
+    alwaysMutating: true,
+  },
+  delete_memory: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['title', 'topic', 'key', 'id', 'fact', 'memory'],
+    mutatingActions: new Set(['delete', 'forget', 'remove', '']),
+    alwaysMutating: true,
   },
   memory_search: {
     kind: 'memory',
     prefix: 'memory',
-    fields: ['query', 'title', 'topic'],
+    fields: ['query', 'title', 'topic', 'key'],
     mutatingActions: new Set(),
   },
   memory_recall: {
     kind: 'memory',
     prefix: 'memory',
-    fields: ['query', 'title', 'topic'],
+    fields: ['query', 'title', 'topic', 'key'],
     mutatingActions: new Set(),
+  },
+  memory_read: {
+    kind: 'memory',
+    prefix: 'memory',
+    fields: ['doc_name', 'uri', 'key', 'title', 'query'],
+    mutatingActions: new Set(),
+  },
+  knowledge_graph: {
+    kind: 'graph',
+    prefix: 'graph',
+    fields: ['entity', 'node', 'name', 'title', 'query', 'relation', 'source', 'target', 'action'],
+    mutatingActions: MUTATING_VAULT_ACTIONS,
+  },
+  kg_tool: {
+    kind: 'graph',
+    prefix: 'graph',
+    fields: ['entity', 'node', 'name', 'title', 'query', 'action'],
+    mutatingActions: MUTATING_VAULT_ACTIONS,
+  },
+  graph_tool: {
+    kind: 'graph',
+    prefix: 'graph',
+    fields: ['entity', 'node', 'name', 'title', 'query', 'action'],
+    mutatingActions: MUTATING_VAULT_ACTIONS,
   },
   project_brain: {
     kind: 'brain',
@@ -1028,6 +1152,52 @@ export function extractMemoryAndSkillChips(
   return { chips, skills, memories, badges }
 }
 
+const TOAST_PREFIX_TITLE: Readonly<Record<ZenkoVaultBadgeKind, string>> = {
+  skill: 'Skill',
+  workflow: 'Workflow',
+  loop: 'Workflow',
+  memory: 'Memory',
+  graph: 'Knowledge Graph',
+  brain: 'Knowledge Graph',
+  okf: 'Knowledge Graph',
+  research_vault: 'Research Vault',
+  host: 'Host',
+  context: 'Context',
+  sessions: 'Memory',
+  subagent: 'Subagent',
+}
+
+/**
+ * Formats a concise live toast payload when the agent uses or performs CRUD on
+ * Skills, Workflows, Knowledge Graph, Memory, or Research Vault tools.
+ */
+export function describeToolActivityToast(tool: {
+  name: string
+  args_preview?: string
+  raw_args?: unknown
+  content?: string
+  is_error?: boolean
+}): { message: string; tone: 'info' | 'success' | 'error' } | null {
+  if (tool.is_error) return null
+  const { badges } = extractMemoryAndSkillChips([tool])
+  if (badges.length === 0) return null
+  const primary = badges[0]
+  if (primary.kind === 'host' || primary.kind === 'subagent') return null
+  const title = TOAST_PREFIX_TITLE[primary.kind] || 'Zenko'
+  const verb =
+    primary.actionLabel ||
+    (primary.change === 'added' ? 'stored' : primary.change === 'updated' ? 'updated' : 'used')
+  const showLabel =
+    primary.label &&
+    primary.label.toLowerCase() !== primary.prefix.toLowerCase() &&
+    primary.label.toLowerCase() !== verb.toLowerCase()
+  const message = showLabel ? `${title} ${verb}: ${primary.label}` : `${title} ${verb}`
+  return {
+    message,
+    tone: primary.change !== 'existing' ? 'success' : 'info',
+  }
+}
+
 /** Converts an ApprovalRecord into PermissionGrant component props. */
 export function parsePermissionGrantProps(apr: ApprovalRecord): {
   capability: string
@@ -1198,4 +1368,143 @@ export function extractMarkdownTableData(
   })
 
   return { columns, rows }
+}
+
+const TRAILING_SOURCES_LABELS = new Set(['sources', 'source', 'references', 'citations'])
+
+function stripMdHeadingTokens(raw: string): string {
+  let start = 0
+  let end = raw.length
+  while (start < end) {
+    const ch = raw[start]
+    if (ch === ' ' || ch === '\t' || ch === '#' || ch === '*' || ch === '_' || ch === '>') {
+      start += 1
+    } else {
+      break
+    }
+  }
+  while (end > start) {
+    const ch = raw[end - 1]
+    if (ch === ' ' || ch === '\t' || ch === '*' || ch === '_' || ch === ':') {
+      end -= 1
+    } else {
+      break
+    }
+  }
+  return raw.slice(start, end).toLowerCase()
+}
+
+function isOnlyCitationLinksAndSeparators(raw: string): boolean {
+  let i = 0
+  let linkCount = 0
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (
+      ch === ' ' ||
+      ch === '\t' ||
+      ch === ',' ||
+      ch === ';' ||
+      ch === '·' ||
+      ch === '|' ||
+      ch === '-' ||
+      ch === '—' ||
+      ch === '•' ||
+      ch === '[' ||
+      ch === ']'
+    ) {
+      i += 1
+      continue
+    }
+    if (ch === '(') {
+      const close = raw.indexOf(')', i + 1)
+      if (close < 0) return false
+      const inside = raw.slice(i + 1, close).trim().toLowerCase()
+      if (!inside.startsWith('http://') && !inside.startsWith('https://')) return false
+      linkCount += 1
+      i = close + 1
+      continue
+    }
+    // Allow link labels inside `[label](https://...)`
+    const openParen = raw.indexOf('](', i)
+    if (openParen >= i) {
+      const closeParen = raw.indexOf(')', openParen + 2)
+      if (closeParen < 0) return false
+      const urlPart = raw.slice(openParen + 2, closeParen).trim().toLowerCase()
+      if (!urlPart.startsWith('http://') && !urlPart.startsWith('https://')) return false
+      linkCount += 1
+      i = closeParen + 1
+      continue
+    }
+    return false
+  }
+  return linkCount > 0
+}
+
+function isHorizontalRuleLine(raw: string): boolean {
+  const s = raw.trim()
+  if (s.length < 3) return false
+  const ch = s[0]
+  if (ch !== '-' && ch !== '*' && ch !== '_') return false
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== ch && s[i] !== ' ') return false
+  }
+  return true
+}
+
+function trimTrailingRuleAndBlanks(lines: string[], endExclusive: number): string {
+  let cut = endExclusive
+  while (cut > 0 && lines[cut - 1].trim() === '') cut -= 1
+  if (cut > 0 && isHorizontalRuleLine(lines[cut - 1])) {
+    cut -= 1
+    while (cut > 0 && lines[cut - 1].trim() === '') cut -= 1
+  }
+  return lines.slice(0, cut).join('\n').trimEnd()
+}
+
+/**
+ * Strips a redundant trailing `Sources: [1](url) [2](url)...` or `## Sources` link block
+ * from assistant markdown when the bottom collapsible Sources drawer already renders them.
+ * Inline citations inside body paragraphs are untouched.
+ */
+export function stripTrailingSourcesBlock(markdown: string): string {
+  if (!markdown || !markdown.includes('http')) return markdown
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n')
+  let end = lines.length
+  while (end > 0 && lines[end - 1].trim() === '') end -= 1
+  if (end === 0) return markdown
+
+  // Case 1: Single trailing line like `Sources: [1](https://...) [2](https://...)`
+  const lastLine = lines[end - 1].trim()
+  const colonIdx = lastLine.indexOf(':')
+  if (colonIdx > 0 && colonIdx < 24) {
+    const label = stripMdHeadingTokens(lastLine.slice(0, colonIdx))
+    const rest = lastLine.slice(colonIdx + 1).trim()
+    if (TRAILING_SOURCES_LABELS.has(label) && isOnlyCitationLinksAndSeparators(rest)) {
+      return trimTrailingRuleAndBlanks(lines, end - 1)
+    }
+  }
+
+  // Case 2: Trailing `Sources:` / `## Sources` / `**References**` heading followed solely by link entries
+  let scan = end - 1
+  let urlLines = 0
+  while (scan >= 0) {
+    const line = lines[scan].trim()
+    if (!line) {
+      scan -= 1
+      continue
+    }
+    const maybeHeading = stripMdHeadingTokens(line)
+    if (TRAILING_SOURCES_LABELS.has(maybeHeading) && urlLines > 0) {
+      return trimTrailingRuleAndBlanks(lines, scan)
+    }
+    const lower = line.toLowerCase()
+    if (lower.includes('http://') || lower.includes('https://')) {
+      urlLines += 1
+      scan -= 1
+      continue
+    }
+    break
+  }
+
+  return markdown
 }
