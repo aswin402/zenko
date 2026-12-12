@@ -96,18 +96,46 @@ pub fn detect_tamil_script(text: &str) -> bool {
     tamil_chars > 0
 }
 
+fn strip_xml_block(input: &str, open_tag: &str, close_tag: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    while pos < input.len() {
+        let Some(rel_start) = lower[pos..].find(open_tag) else {
+            out.push_str(&input[pos..]);
+            break;
+        };
+        let start = pos + rel_start;
+        out.push_str(&input[pos..start]);
+        let after_open = start + open_tag.len();
+        let Some(rel_end) = lower[after_open..].find(close_tag) else {
+            break;
+        };
+        pos = after_open + rel_end + close_tag.len();
+    }
+    out
+}
+
 /// Deterministic zero-regex markdown cleaner so Read Aloud speaks natural prose instead of symbols.
 pub fn strip_markdown_for_speech(input: &str) -> String {
-    let mut out = String::with_capacity(input.len().min(VOICE_MAX_TTS_CHARS));
+    let without_thoughts = strip_xml_block(
+        &strip_xml_block(input, "<thought>", "</thought>"),
+        "<thinking>",
+        "</thinking>",
+    );
+    let mut out = String::with_capacity(without_thoughts.len().min(VOICE_MAX_TTS_CHARS));
     let mut in_fence = false;
 
-    for raw_line in input.lines() {
+    for raw_line in without_thoughts.lines() {
         let trimmed = raw_line.trim();
-        if trimmed.starts_with("```") {
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             in_fence = !in_fence;
             continue;
         }
         if in_fence || trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('|') && trimmed.ends_with('|') {
             continue;
         }
         let line = trimmed
@@ -115,15 +143,30 @@ pub fn strip_markdown_for_speech(input: &str) -> String {
             .trim_start_matches('>')
             .trim_start_matches("- ")
             .trim_start_matches("* ")
+            .trim_start_matches("• ")
             .trim();
         if line.is_empty() || line.chars().all(|c| matches!(c, '-' | '=' | '|' | ':' | ' ')) {
             continue;
         }
 
-        // Convert `[label](url)` -> `label`, drop raw inline formatting markers `*`, `_`, `` ` ``, `~`
+        // Convert `[label](url)` -> `label`, drop bare URLs and inline markers `*`, `_`, `` ` ``, `~`
         let chars: Vec<char> = line.chars().collect();
         let mut i = 0usize;
         while i < chars.len() {
+            if chars[i] == '!'
+                && i + 1 < chars.len()
+                && chars[i + 1] == '['
+                && let Some(close_br) = chars[i + 2..].iter().position(|&c| c == ']')
+            {
+                let close_idx = i + 2 + close_br;
+                if close_idx + 1 < chars.len()
+                    && chars[close_idx + 1] == '('
+                    && let Some(close_par) = chars[close_idx + 2..].iter().position(|&c| c == ')')
+                {
+                    i = close_idx + 2 + close_par + 1;
+                    continue;
+                }
+            }
             if chars[i] == '['
                 && let Some(close_br) = chars[i + 1..].iter().position(|&c| c == ']')
             {
@@ -133,7 +176,7 @@ pub fn strip_markdown_for_speech(input: &str) -> String {
                     && let Some(close_par) = chars[close_idx + 2..].iter().position(|&c| c == ')')
                 {
                     for &c in &chars[(i + 1)..close_idx] {
-                        if !matches!(c, '`' | '*' | '_') {
+                        if !matches!(c, '`' | '*' | '~') {
                             out.push(c);
                         }
                     }
@@ -141,8 +184,17 @@ pub fn strip_markdown_for_speech(input: &str) -> String {
                     continue;
                 }
             }
+            if chars[i] == 'h'
+                && (chars[i..].starts_with(&['h', 't', 't', 'p', 's', ':', '/', '/'])
+                    || chars[i..].starts_with(&['h', 't', 't', 'p', ':', '/', '/']))
+            {
+                while i < chars.len() && !chars[i].is_whitespace() {
+                    i += 1;
+                }
+                continue;
+            }
             let c = chars[i];
-            if !matches!(c, '`' | '*' | '~') {
+            if !matches!(c, '`' | '*' | '~' | '$') {
                 out.push(c);
             }
             i += 1;
@@ -920,12 +972,15 @@ mod tests {
         assert!(detect_tamil_script("Check தமிழ் output"));
 
         let cleaned = strip_markdown_for_speech(
-            "## Summary\nCheck [PromptComposer](https://example.com) and **fix** `code`.\n```rs\nfn main() {}\n```\nDone.",
+            "<thought>hidden reasoning</thought>\n## Summary\nCheck [PromptComposer](https://example.com) and https://raw.example.org/file.txt and **fix** `code`.\n| A | B |\n|---|---|\n```rs\nfn main() {}\n```\nDone.",
         );
         assert!(cleaned.contains("Summary"));
         assert!(cleaned.contains("PromptComposer"));
+        assert!(!cleaned.contains("hidden reasoning"));
         assert!(!cleaned.contains("fn main"));
         assert!(!cleaned.contains("https://example.com"));
+        assert!(!cleaned.contains("raw.example.org"));
+        assert!(!cleaned.contains("| A |"));
 
         let gec = compute_edge_sec_ms_gec(1_700_000_000);
         assert_eq!(gec.len(), 64);

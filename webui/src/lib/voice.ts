@@ -155,6 +155,271 @@ export function hasTamilScript(text: string): boolean {
   return /[\u0B80-\u0BFF]/.test(text)
 }
 
+const KNOWN_ABBREVIATIONS = new Set([
+  'mr',
+  'mrs',
+  'ms',
+  'dr',
+  'prof',
+  'sr',
+  'jr',
+  'st',
+  'vs',
+  'etc',
+  'e.g',
+  'i.e',
+  'eg',
+  'ie',
+  'fig',
+  'no',
+  'inc',
+  'ltd',
+])
+
+function stripTaggedBlocks(input: string, openTag: string, closeTag: string): string {
+  const lower = input.toLowerCase()
+  let out = ''
+  let pos = 0
+  while (pos < input.length) {
+    const start = lower.indexOf(openTag, pos)
+    if (start < 0) {
+      out += input.slice(pos)
+      break
+    }
+    out += input.slice(pos, start)
+    const end = lower.indexOf(closeTag, start + openTag.length)
+    if (end < 0) break
+    pos = end + closeTag.length
+  }
+  return out
+}
+
+function isSentenceEndChar(ch: string): boolean {
+  return ch === '.' || ch === '!' || ch === '?' || ch === '।' || ch === '。' || ch === '！' || ch === '？'
+}
+
+function stripInlineMarkdownLine(line: string): string {
+  let out = ''
+  let i = 0
+  while (i < line.length) {
+    // Strip markdown images `![alt](url)`
+    if (line[i] === '!' && line[i + 1] === '[') {
+      const closeBr = line.indexOf(']', i + 2)
+      if (closeBr > i && line[closeBr + 1] === '(') {
+        const closePar = line.indexOf(')', closeBr + 2)
+        if (closePar > closeBr) {
+          i = closePar + 1
+          continue
+        }
+      }
+    }
+    // Convert markdown links `[label](url)` -> `label`
+    if (line[i] === '[') {
+      const closeBr = line.indexOf(']', i + 1)
+      if (closeBr > i && line[closeBr + 1] === '(') {
+        const closePar = line.indexOf(')', closeBr + 2)
+        if (closePar > closeBr) {
+          const label = line.slice(i + 1, closeBr)
+          for (const c of label) {
+            if (c !== '`' && c !== '*' && c !== '~') out += c
+          }
+          i = closePar + 1
+          continue
+        }
+      }
+    }
+    // Skip bare URLs (`http://...`, `https://...`) so TTS does not spell out links
+    if (line.startsWith('https://', i) || line.startsWith('http://', i)) {
+      while (i < line.length && !/\s/.test(line[i])) i++
+      continue
+    }
+    // Skip inline HTML tags `<...>`
+    if (line[i] === '<') {
+      const closeTag = line.indexOf('>', i + 1)
+      if (closeTag > i && closeTag - i <= 48) {
+        i = closeTag + 1
+        continue
+      }
+    }
+    const ch = line[i]
+    if (ch === '`' || ch === '*' || ch === '~' || ch === '$') {
+      i++
+      continue
+    }
+    if (ch === '—' || ch === '–') {
+      out += ', '
+      i++
+      continue
+    }
+    if (ch === '/' && i > 0 && i + 1 < line.length && line[i - 1] !== ' ' && line[i + 1] !== ' ') {
+      out += ' or '
+      i++
+      continue
+    }
+    out += ch
+    i++
+  }
+  return out.replace(/\s+/g, ' ').trim()
+}
+
+function trimListPrefix(trimmed: string): string {
+  let s = trimmed
+  while (s.startsWith('#') || s.startsWith('>')) {
+    s = s.slice(1).trimStart()
+  }
+  if (s.startsWith('- ') || s.startsWith('* ') || s.startsWith('+ ') || s.startsWith('• ')) {
+    s = s.slice(2).trimStart()
+  } else {
+    // Strip leading numbered list marker like `1. ` or `2) `
+    let idx = 0
+    while (idx < s.length && s[idx] >= '0' && s[idx] <= '9') idx++
+    if (idx > 0 && idx <= 3 && (s[idx] === '.' || s[idx] === ')') && s[idx + 1] === ' ') {
+      s = s.slice(idx + 2).trimStart()
+    }
+  }
+  if (s.startsWith('[ ] ') || s.startsWith('[x] ') || s.startsWith('[X] ')) {
+    s = s.slice(4).trimStart()
+  }
+  return s.trim()
+}
+
+/**
+ * Extracts clean, natural prose sentences from assistant output markdown alone:
+ * strips `<thought>`/`<thinking>` blocks, fenced code blocks, markdown tables,
+ * formatting syntax, and raw URLs so TTS speaks only the actual answer cleanly.
+ */
+export function extractSpokenMarkdown(markdown: string): string {
+  if (!markdown || !markdown.trim()) return ''
+  let src = stripTaggedBlocks(markdown, '<thought>', '</thought>')
+  src = stripTaggedBlocks(src, '<thinking>', '</thinking>')
+
+  const lines = src.split(/\r?\n/)
+  const cleanLines: string[] = []
+  let inFence = false
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim()
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence || !trimmed) continue
+
+    // Skip horizontal rules & markdown table separator rows
+    let allRuleChars = true
+    for (const ch of trimmed) {
+      if (ch !== '-' && ch !== '=' && ch !== '|' && ch !== ':' && ch !== ' ' && ch !== '_') {
+        allRuleChars = false
+        break
+      }
+    }
+    if (allRuleChars) continue
+
+    // Skip markdown table rows (`| col | col |`) so TTS doesn't drone over raw pipe tables
+    if (trimmed.startsWith('|') && trimmed.endsWith('|')) continue
+
+    const strippedPrefix = trimListPrefix(trimmed)
+    if (!strippedPrefix) continue
+    const cleaned = stripInlineMarkdownLine(strippedPrefix)
+    if (!cleaned) continue
+
+    // Ensure standalone headings & bullet lines terminate cleanly as sentences
+    const lastCh = cleaned[cleaned.length - 1]
+    cleanLines.push(isSentenceEndChar(lastCh) ? cleaned : `${cleaned}.`)
+  }
+
+  return cleanLines.join('\n')
+}
+
+function splitLongClause(sentence: string, maxChars: number): string[] {
+  if (sentence.length <= maxChars) return [sentence]
+  const out: string[] = []
+  let remaining = sentence.trim()
+  while (remaining.length > maxChars) {
+    let splitAt = -1
+    for (const sep of ['; ', ': ', ', ']) {
+      const idx = remaining.lastIndexOf(sep, maxChars)
+      if (idx >= Math.floor(maxChars * 0.35)) {
+        splitAt = idx + sep.length
+        break
+      }
+    }
+    if (splitAt < 0) {
+      const spaceIdx = remaining.lastIndexOf(' ', maxChars)
+      splitAt = spaceIdx > 24 ? spaceIdx + 1 : maxChars
+    }
+    const head = remaining.slice(0, splitAt).trim()
+    if (head) out.push(head)
+    remaining = remaining.slice(splitAt).trim()
+  }
+  if (remaining) out.push(remaining)
+  return out
+}
+
+/**
+ * Splits assistant output markdown into short, speakable sentences (~40–190 chars each)
+ * so sentence-by-sentence pipelined TTS starts speaking immediately instead of waiting
+ * for the entire message to synthesize at once.
+ */
+export function splitSpokenSentences(markdown: string, maxChars = 190): string[] {
+  const prose = extractSpokenMarkdown(markdown)
+  if (!prose) return []
+
+  const sentences: string[] = []
+  for (const line of prose.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+
+    let start = 0
+    for (let i = 0; i < trimmed.length; i++) {
+      const ch = trimmed[i]
+      if (!isSentenceEndChar(ch)) continue
+
+      // Keep decimal numbers (`3.14`) and version strings (`0.1.171`) intact
+      if (ch === '.') {
+        const prev = i > 0 ? trimmed[i - 1] : ''
+        const next = i + 1 < trimmed.length ? trimmed[i + 1] : ''
+        if (prev >= '0' && prev <= '9' && next >= '0' && next <= '9') continue
+        // Keep common abbreviations (`Dr.`, `e.g.`, `v0.1`) intact
+        const before = trimmed.slice(start, i)
+        const lastSpace = before.lastIndexOf(' ')
+        const word = (lastSpace >= 0 ? before.slice(lastSpace + 1) : before).toLowerCase()
+        if (KNOWN_ABBREVIATIONS.has(word)) continue
+        if (next && next !== ' ' && next !== '"' && next !== "'" && next !== ')' && next !== ']') {
+          continue
+        }
+      }
+
+      // Advance past trailing closing quotes/brackets or repeated punctuation (`?!`, `...`)
+      let end = i + 1
+      while (
+        end < trimmed.length &&
+        (isSentenceEndChar(trimmed[end]) ||
+          trimmed[end] === '"' ||
+          trimmed[end] === "'" ||
+          trimmed[end] === ')' ||
+          trimmed[end] === ']')
+      ) {
+        end++
+      }
+      const chunk = trimmed.slice(start, end).trim()
+      if (chunk) {
+        sentences.push(...splitLongClause(chunk, maxChars))
+      }
+      start = end
+      while (start < trimmed.length && trimmed[start] === ' ') start++
+      i = start - 1
+    }
+
+    if (start < trimmed.length) {
+      const tail = trimmed.slice(start).trim()
+      if (tail) sentences.push(...splitLongClause(tail, maxChars))
+    }
+  }
+
+  return sentences.filter((s) => /[A-Za-z0-9\u0B80-\u0BFF]/.test(s))
+}
+
 /**
  * Calls Zenko's backend `/api/voice/tts` (Built-in Pure-Rust Candle Kokoro-82M, Edge Neural,
  * Sarvam Bulbul, Deepgram Aura-2, OpenAI, or Custom Endpoint) and returns an audio object URL.

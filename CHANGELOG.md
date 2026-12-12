@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.172] - 2026-12-12
+
+Upgraded Zenko Read Aloud TTS to **fast sentence-by-sentence pipelined output-markdown synthesis** (zero wait for full-message rendering), replaced the horizontal progress line with a **live theme-accent animated soundwave equalizer**, ensured Read Aloud stays cleanly visible in the WebUI, and widened assistant message bubbles to align pixel-for-pixel with the chat input box.
+
+### Improved
+- **Sentence-by-Sentence Pipelined Output Markdown TTS (`webui/src/lib/voice.ts`, `webui/src/hooks/use-chatcn-read-aloud.ts`, `crates/zenko-providers/src/{native_voice,voice}.rs`, `Cargo.toml`):**
+  - Added deterministic `extractSpokenMarkdown` & `splitSpokenSentences` cleaners that extract **only the final output markdown** (stripping `<thought>`/`<thinking>` blocks, fenced code blocks, pipe tables, raw `http(s)://` URLs, and markdown syntax) into crisp short sentences (~40–190 chars).
+  - Upgraded `useChatcnReadAloud` to synthesize **one sentence at a time with automatic 1-sentence lookahead prefetch** — the first sentence starts speaking immediately while the next sentence synthesizes in parallel for gapless playback, with clean `AbortController` cancellation and automatic `blob:` URL revocation.
+  - Made Kokoro `g2p_us` / `g2p_gb` lazy-initialized, tightened `KOKORO_MAX_CHUNK_TOKENS` (`450 → 260`), and added `opt-level = 3` for `misaki-rs`, `rustfft`, `candle-nn`, and `candle-transformers` across build profiles.
+- **Animated Soundwave Read Aloud UI & Visibility (`webui/src/components/ui/chatcn/read-aloud.tsx`, `webui/src/index.css`, `webui/src/components/chat/ChatStream.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Removed the legacy horizontal progress bar line (`h-[3px]`) and replaced it with a live 5-bar theme-accent equalizer (`ReadAloudWave`) with distinct `Preparing`, `Speaking`, and `Paused` states plus live sentence counter (`1/5`), elapsed clock, and speed toggle.
+  - Integrated all 4 Read Aloud trigger variants directly into `ReadAloud` with crisp theme-bordered surfaces and ensured Read Aloud renders in `ChatStream` even when message actions are toggled off, plus bumped bottom transcript clearance (`pb-48`).
+- **Full-Width Assistant Message Alignment (`webui/src/components/ui/chatcn/{message,message-error}.tsx`):**
+  - Removed the hardcoded `max-w-[68ch]` clamp from assistant `MessageContent` and `MessageError` (`w-full max-w-none`) so assistant replies span the exact same right-edge width as the chat input box across all width presets and custom widths.
+
 ## [0.1.171] - 2026-12-12
 
 Upgraded Zenko's Chat Composer voice message & dictation UI with **5 new modular, theme-synchronized voice recorder styles** (`Morph Voice Input`, `BeUI Voice Note`, `Full-Composer Voice Deck`, `Assistant-UI Composer Voice`, and `Tweenly AI Recorder`), powered by a shared live Web Audio `AnalyserNode` recording controller and full Appearance Studio customization.

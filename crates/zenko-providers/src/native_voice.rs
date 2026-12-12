@@ -26,7 +26,7 @@ use zenko_core::{
 use crate::voice::{SttResult, TtsAudio};
 
 const DEFAULT_KOKORO_VOICE: &str = "af_heart";
-const KOKORO_MAX_CHUNK_TOKENS: usize = 450;
+const KOKORO_MAX_CHUNK_TOKENS: usize = 260;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct NativeVoiceStatus {
@@ -92,8 +92,8 @@ struct CachedTtsEngine {
     model_dir: PathBuf,
     config: KokoroConfig,
     model: KModel,
-    g2p_us: G2P,
-    g2p_gb: G2P,
+    g2p_us: Option<G2P>,
+    g2p_gb: Option<G2P>,
     voice_cache: HashMap<String, Tensor>,
     last_used: Instant,
 }
@@ -552,8 +552,8 @@ fn load_kokoro_engine(models_root: &Path, model_id: &str) -> Result<CachedTtsEng
         model_dir: dir,
         config,
         model,
-        g2p_us: G2P::new(Language::EnglishUS),
-        g2p_gb: G2P::new(Language::EnglishGB),
+        g2p_us: None,
+        g2p_gb: None,
         voice_cache: HashMap::new(),
         last_used: Instant::now(),
     })
@@ -922,8 +922,8 @@ pub async fn synthesize_native_tts(
 
         let voice_pack = load_kokoro_voice_tensor(engine, &kokoro_voice)?;
         let g2p = match kokoro_voice.starts_with("bf_") || kokoro_voice.starts_with("bm_") {
-            true => &engine.g2p_gb,
-            false => &engine.g2p_us,
+            true => engine.g2p_gb.get_or_insert_with(|| G2P::new(Language::EnglishGB)),
+            false => engine.g2p_us.get_or_insert_with(|| G2P::new(Language::EnglishUS)),
         };
         let (phonemes, _) = g2p
             .g2p(&text)

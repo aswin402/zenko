@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   CheckCircle2,
   Compass,
@@ -17,7 +17,7 @@ import {
   synthesizeWithZenkoVoice,
   type VoiceConfigState,
 } from '@/lib/voice'
-import { READ_ALOUD_VARIANT_CLASS, SUBAGENT_VARIANT_CLASS } from '@/lib/variant-styles'
+import { SUBAGENT_VARIANT_CLASS } from '@/lib/variant-styles'
 import { formatDayBucket } from '@/lib/elements'
 import type {
   ApprovalRecord,
@@ -1026,7 +1026,6 @@ export function ChatStream({
   const feedbackChrome = resolveComponentChrome(chatSlot, 'chatcn_message_feedback')
   const readAloudChrome = resolveComponentChrome(chatSlot, 'chatcn_read_aloud')
   const readAloudVariant = chatSlot.chatcn_read_aloud_variant || 'icon_button'
-  const readAloudVariantCls = READ_ALOUD_VARIANT_CLASS[readAloudVariant] || ''
   const subagentVariant = chatSlot.chatcn_subagent_variant || 'card'
   const subagentVariantCls = SUBAGENT_VARIANT_CLASS[subagentVariant] || ''
   const subagentChrome = resolveComponentChrome(chatSlot, 'chatcn_subagent')
@@ -1053,6 +1052,11 @@ export function ChatStream({
   }, [sessionId])
 
   const [voiceCfg, setVoiceCfg] = useState<VoiceConfigState>(getCachedVoiceConfig)
+  const synthesizeReadAloudSentence = useCallback(
+    (speechText: string, { signal }: { signal: AbortSignal }) =>
+      synthesizeWithZenkoVoice(speechText, { signal }),
+    [],
+  )
   useEffect(() => {
     const unsub = subscribeVoiceConfig(setVoiceCfg)
     void loadVoiceConfig()
@@ -1672,40 +1676,18 @@ export function ChatStream({
             (feedbackControlNode && rawFeedbackMode !== 'uistacks_feedback_form') ? (
               <span className="inline-flex items-center gap-1">
                 {showReadAloud && answerText.trim() ? (
-                  <span
-                    data-slot="read-aloud-wrap"
-                    data-read-aloud-variant={readAloudVariant}
-                    className={cn('inline-flex items-center gap-1', readAloudVariantCls)}
-                  >
-                    {readAloudVariant === 'waveform_mini' ? (
-                      <span aria-hidden="true" className="inline-flex h-3 items-end gap-[2px]">
-                        <span className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]" />
-                        <span
-                          className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]"
-                          style={{ animationDelay: '180ms' }}
-                        />
-                        <span
-                          className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]"
-                          style={{ animationDelay: '360ms' }}
-                        />
-                      </span>
-                    ) : null}
-                    <ReadAloud
-                      text={answerText}
-                      className={readAloudChrome}
-                      lang={hasTamilScript(answerText) ? 'ta-IN' : 'en-US'}
-                      defaultRate={voiceCfg.tts_rate || 1}
-                      onSynthesize={
-                        voiceCfg.tts_provider !== 'browser'
-                          ? (speechText, { signal }) =>
-                              synthesizeWithZenkoVoice(speechText, { signal })
-                          : undefined
-                      }
-                    />
-                    {readAloudVariant === 'pill_player' || readAloudVariant === 'minimal_label' ? (
-                      <span className="pr-0.5 text-[11px] text-[var(--muted)]">Listen</span>
-                    ) : null}
-                  </span>
+                  <ReadAloud
+                    text={answerText}
+                    variant={readAloudVariant}
+                    className={readAloudChrome}
+                    lang={hasTamilScript(answerText) ? 'ta-IN' : 'en-US'}
+                    defaultRate={voiceCfg.tts_rate || 1}
+                    onSynthesize={
+                      voiceCfg.tts_provider !== 'browser'
+                        ? synthesizeReadAloudSentence
+                        : undefined
+                    }
+                  />
                 ) : null}
                 {classicSkillAction}
                 {classicCheckpointAction}
@@ -1952,8 +1934,11 @@ export function ChatStream({
                   />
                   {rawFeedbackMode === 'uistacks_feedback_form' ? feedbackControlNode : null}
                 </>
-              ) : tokenMetaNode ? (
-                <div className="mt-1.5 flex items-center">{tokenMetaNode}</div>
+              ) : extraFooterActions || tokenMetaNode ? (
+                <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
+                  {extraFooterActions}
+                  {tokenMetaNode}
+                </div>
               ) : null}
               {activityBadgesPos === 'below_footer' && activityBadges.length > 0 ? (
                 <ZenkoActivityBadgesBar
@@ -2343,7 +2328,7 @@ export function ChatStream({
           <div
             style={columnMaxWidthStyle}
             className={cn(
-              'mx-auto flex w-full flex-col px-5 pb-44 pt-6 sm:px-14 md:px-16',
+              'mx-auto flex w-full flex-col px-5 pb-48 pt-6 sm:px-14 md:px-16',
               turnGapClass,
               columnWidthClass,
             )}
@@ -2354,7 +2339,7 @@ export function ChatStream({
       ) : (
         <ConversationContent
           useHeroScrollShadow={useHeroScrollShadow}
-          viewportClassName={cn('zenko-chat-scroll px-5 pb-44 pt-6 sm:px-14 md:px-16', scrollbarChrome)}
+          viewportClassName={cn('zenko-chat-scroll px-5 pb-48 pt-6 sm:px-14 md:px-16', scrollbarChrome)}
           className={cn(columnWidthClass, turnGapClass)}
           style={columnMaxWidthStyle}
         >

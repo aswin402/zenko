@@ -2935,6 +2935,31 @@ html, body, #root {
   animation: zenko-waveform-kf 0.9s ease-in-out infinite;
 }
 
+@keyframes zenko-ra-eq-kf {
+  0%, 100% { transform: scaleY(0.24); }
+  30% { transform: scaleY(0.96); }
+  62% { transform: scaleY(0.42); }
+  82% { transform: scaleY(0.84); }
+}
+@keyframes zenko-ra-prep-kf {
+  0%, 100% { transform: scaleY(0.26); opacity: 0.4; }
+  50% { transform: scaleY(0.76); opacity: 1; }
+}
+.zenko-ra-eq-bar {
+  transform-origin: center;
+  animation: zenko-ra-eq-kf var(--ra-dur, 0.85s) ease-in-out infinite;
+}
+.zenko-ra-prep-bar {
+  transform-origin: center;
+  animation: zenko-ra-prep-kf 1.05s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .zenko-ra-eq-bar,
+  .zenko-ra-prep-bar {
+    animation: none !important;
+  }
+}
+
 /* Streaming Caret Style Variants (used by live Markdown streaming + Studio preview) */
 @keyframes zenko-caret-blink-kf {
   0%, 49% { opacity: 1; }

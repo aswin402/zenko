@@ -107,7 +107,6 @@ import { resolveComponentChrome } from '@/lib/chrome'
 import {
   PROMPT_ATTACH_VARIANT_CLASS,
   PROMPT_PERMISSION_VARIANT_CLASS,
-  READ_ALOUD_VARIANT_CLASS,
 } from '@/lib/variant-styles'
 import { cn } from '@/lib/utils'
 import { Message as BeuiMessage, MessageContent as BeuiMessageContent } from '@/components/beui-kit/components/agents/message'
@@ -134,7 +133,7 @@ import {
   MessageActions,
 } from '@/components/ui/chatcn/message-actions'
 import { MessageFeedback } from '@/components/ui/chatcn/message-feedback'
-import { ReadAloud } from '@/components/ui/chatcn/read-aloud'
+import { ReadAloud, ReadAloudPlayer } from '@/components/ui/chatcn/read-aloud'
 import { Conversation } from '@/components/ui/chatcn/conversation'
 import { ScrollToBottom } from '@/components/ui/chatcn/scroll-to-bottom'
 import { Checkpoint } from '@/components/ui/chatcn/checkpoint'
@@ -1720,40 +1719,53 @@ export function renderChatCnStudioPreview(
     },
     chatcn_read_aloud: () => {
       const raVar = chatSlot.chatcn_read_aloud_variant || 'icon_button'
-      const raVarCls = READ_ALOUD_VARIANT_CLASS[raVar] || ''
       const raChrome = resolveComponentChrome(chatSlot, 'chatcn_read_aloud')
       return (
-        <ChatCnPreviewStage ui={ui}>
-          <div className="flex items-center justify-between gap-3">
-            <span className="chatcn-text-13 text-chatcn-fg-muted">
-              Click to play via native Web Speech API ({raVar})
-            </span>
-            <span
-              data-slot="read-aloud-wrap"
-              data-read-aloud-variant={raVar}
-              className={cn('inline-flex items-center gap-1', raVarCls)}
-            >
-              {raVar === 'waveform_mini' ? (
-                <span aria-hidden="true" className="inline-flex h-3 items-end gap-[2px]">
-                  <span className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]" />
-                  <span
-                    className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]"
-                    style={{ animationDelay: '180ms' }}
-                  />
-                  <span
-                    className="zenko-waveform-bar h-full w-[2px] rounded-full bg-[var(--accent)]"
-                    style={{ animationDelay: '360ms' }}
-                  />
-                </span>
-              ) : null}
-              <ReadAloud
-                text="Zenko is running smoothly with your active global theme."
-                className={raChrome}
-              />
-              {raVar === 'pill_player' || raVar === 'minimal_label' ? (
-                <span className="pr-0.5 text-[11px] text-[var(--muted)]">Listen</span>
-              ) : null}
-            </span>
+        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[580px]">
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+              <span>
+                style: <strong style={{ color: 'var(--accent)' }}>{raVar}</strong> · sentence-by-sentence TTS
+              </span>
+              <span>Animated soundwave</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[10.5px] text-[var(--muted)]">Idle:</span>
+                <ReadAloud
+                  text="Zenko speaks your output markdown sentence by sentence with instant prefetch."
+                  variant={raVar}
+                  className={raChrome}
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[10.5px] text-[var(--muted)]">Speaking:</span>
+                <ReadAloudPlayer
+                  status="playing"
+                  elapsed={6}
+                  sentenceIndex={1}
+                  sentenceCount={5}
+                  rate={1}
+                  className={raChrome}
+                  onToggle={() => {}}
+                  onStop={() => {}}
+                  onRateChange={() => {}}
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[10.5px] text-[var(--muted)]">Preparing:</span>
+                <ReadAloudPlayer
+                  status="loading"
+                  sentenceIndex={0}
+                  sentenceCount={5}
+                  rate={1}
+                  className={raChrome}
+                  onToggle={() => {}}
+                  onStop={() => {}}
+                  onRateChange={() => {}}
+                />
+              </div>
+            </div>
           </div>
         </ChatCnPreviewStage>
       )

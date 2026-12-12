@@ -107,7 +107,7 @@ function Message({
         data-latest={latest ? "" : undefined}
         aria-busy={state === "streaming" || undefined}
         className={cn(
-          "group/message relative flex min-w-0 flex-col",
+          "group/message relative flex w-full min-w-0 flex-col",
           layout === "compact" ? "gap-1" : "gap-2",
           layout === "bubble" ? "items-end" : "items-start",
           from === "system" && layout !== "compact" && "items-center text-center",
@@ -155,11 +155,11 @@ function MessageContent({ className, children, ...props }: React.ComponentProps<
         plain && "whitespace-pre-wrap",
         layout === "bubble" &&
           "chatcn-text-15 rounded-chatcn-xl bg-chatcn-fill max-w-[80%] px-4 py-2.5 text-start",
-        layout === "flat" && "chatcn-text-15 w-full max-w-[68ch]",
+        layout === "flat" && "chatcn-text-15 w-full max-w-none",
         layout === "compact" &&
           (from === "user"
             ? "chatcn-text-14 rounded-chatcn-md bg-chatcn-fill max-w-full px-3 py-1.5"
-            : "chatcn-text-14 w-full max-w-[68ch]"),
+            : "chatcn-text-14 w-full max-w-none"),
         from === "system" && "chatcn-text-13 text-chatcn-fg-muted max-w-[60ch]",
         // Queued turns are not sent yet: an outline instead of a fill says "pending".
         state === "queued" &&

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { splitSpokenSentences } from "@/lib/voice"
 
 /* -------------------------------------------------------------------------------------------------
  * Types
@@ -28,13 +29,16 @@ export interface ReadAloudSentence {
 }
 
 export interface UseChatcnReadAloudOptions {
-  /** The message text. Spoken by the speech engine and split into sentences for highlighting. */
+  /** The assistant output markdown. Cleaned and split sentence-by-sentence for fast TTS playback. */
   text: string
   /** A ready audio URL. Wins over `onSynthesize` and speech. */
   src?: string
   /** Sentence timings for `src`, for highlighting the sentence being read. */
   timings?: ReadAloudTiming[]
-  /** Generate speech on demand. Called once; the result is reused for replays. */
+  /**
+   * Generate speech on demand for a single spoken sentence.
+   * Invoked sentence-by-sentence with 1-sentence lookahead prefetch so playback begins immediately.
+   */
   onSynthesize?: (
     text: string,
     options: { signal: AbortSignal },
@@ -60,12 +64,14 @@ export interface UseChatcnReadAloudResult {
   progress: number
   /** Seconds read so far. */
   elapsed: number
-  /** Length in seconds when known (audio only). */
+  /** Length in seconds when known (single `src` audio only). */
   duration?: number
   rate: number
   setRate: (rate: number) => void
-  /** Index into `sentences` of the one being read, or -1. */
+  /** Zero-based index of the sentence currently being spoken, or -1. */
   sentence: number
+  /** Total speakable sentences extracted from output markdown. */
+  sentenceCount: number
   sentences: ReadAloudSentence[]
   /** False when there is no audio and the browser has no speech engine. */
   supported: boolean
@@ -114,6 +120,19 @@ export function splitSentences(text: string, locale?: string): ReadAloudSentence
   return out
 }
 
+function revokeBlobUrls(cache: Map<number, string>) {
+  for (const url of cache.values()) {
+    if (url.startsWith("blob:")) {
+      try {
+        URL.revokeObjectURL(url)
+      } catch {
+        // ignore
+      }
+    }
+  }
+  cache.clear()
+}
+
 /* -------------------------------------------------------------------------------------------------
  * Hook
  * -----------------------------------------------------------------------------------------------*/
@@ -123,9 +142,11 @@ function speechAvailable() {
 }
 
 /**
- * Read a message aloud. Plays `src`, or the URL from `onSynthesize`, through an `Audio` element;
- * with neither, speaks through the Web Speech API one sentence at a time (reliable pause and
- * speed changes, and the sentence index comes for free). Pause and stop are instant.
+ * Read an assistant message aloud cleanly from output markdown alone:
+ * - With `onSynthesize`: synthesizes **sentence-by-sentence** with 1-sentence lookahead prefetch
+ *   so the first sentence starts playing quickly and subsequent sentences transition gaplessly.
+ * - With static `src`: plays the provided audio URL directly.
+ * - With neither: speaks cleaned markdown sentences through the browser Web Speech API.
  */
 export function useChatcnReadAloud({
   text,
@@ -153,19 +174,42 @@ export function useChatcnReadAloud({
   const rate = rateProp ?? innerRate
 
   const sentences = React.useMemo(() => splitSentences(text, lang), [text, lang])
+  const spokenQueue = React.useMemo(() => splitSpokenSentences(text), [text])
   const engine: "audio" | "speech" | null =
     src || onSynthesize ? "audio" : speech && canSpeak ? "speech" : null
 
   React.useEffect(() => setCanSpeak(speechAvailable()), [])
 
-  // Refs keep callbacks stable and let event handlers read the latest values.
-  const latest = React.useRef({ onSentenceChange, onEnd, onError, rate, text, voice, lang })
-  latest.current = { onSentenceChange, onEnd, onError, rate, text, voice, lang }
+  const latest = React.useRef({
+    onSentenceChange,
+    onEnd,
+    onError,
+    onSynthesize,
+    rate,
+    text,
+    voice,
+    lang,
+    spokenQueue,
+  })
+  latest.current = {
+    onSentenceChange,
+    onEnd,
+    onError,
+    onSynthesize,
+    rate,
+    text,
+    voice,
+    lang,
+    spokenQueue,
+  }
+
   const audio = React.useRef<HTMLAudioElement | null>(null)
-  const resolved = React.useRef<{ url: string; timings?: ReadAloudTiming[] } | null>(null)
+  const urlCacheRef = React.useRef<Map<number, string>>(new Map())
+  const pendingRef = React.useRef<Map<number, Promise<string>>>(new Map())
   const abort = React.useRef<AbortController | null>(null)
+  const runToken = React.useRef(0)
+  const activeIdxRef = React.useRef(0)
   const speechPos = React.useRef({ index: 0, char: 0 })
-  const speechToken = React.useRef(0)
   const clock = React.useRef({ base: 0, since: 0 })
   const startTimer = React.useRef(0)
 
@@ -183,73 +227,78 @@ export function useChatcnReadAloud({
     latest.current.onError?.(new Error(message))
   }, [])
 
-  /* ------------------------------ audio ------------------------------ */
+  /* ------------------------------ pipelined sentence audio ------------------------------ */
 
-  const timingsRef = React.useRef(timingsProp)
-  timingsRef.current = resolved.current?.timings ?? timingsProp
+  const fetchSentenceUrl = React.useCallback(
+    async (idx: number, token: number): Promise<string | null> => {
+      const cached = urlCacheRef.current.get(idx)
+      if (cached) return cached
+      const existing = pendingRef.current.get(idx)
+      if (existing) return existing
 
-  const ensureAudio = React.useCallback(
-    (url: string) => {
-      if (audio.current && audio.current.src === new URL(url, location.href).href)
-        return audio.current
-      audio.current?.pause()
-      const el = new Audio(url)
-      el.preload = "auto"
-      el.playbackRate = latest.current.rate
-      el.addEventListener("loadedmetadata", () => {
-        if (Number.isFinite(el.duration)) setDuration(el.duration)
-      })
-      el.addEventListener("playing", () => setStatus("playing"))
-      el.addEventListener("ended", () => {
+      const synthFn = latest.current.onSynthesize
+      const chunk = latest.current.spokenQueue[idx]
+      if (!synthFn || !chunk) return null
+
+      if (!abort.current || abort.current.signal.aborted) {
+        abort.current = new AbortController()
+      }
+      const signal = abort.current.signal
+
+      const promise = synthFn(chunk, { signal })
+        .then((res) => {
+          const url = typeof res === "string" ? res : res.url
+          if (token === runToken.current && !signal.aborted) {
+            urlCacheRef.current.set(idx, url)
+            return url
+          }
+          if (url.startsWith("blob:")) {
+            try {
+              URL.revokeObjectURL(url)
+            } catch {
+              // ignore
+            }
+          }
+          return ""
+        })
+        .finally(() => {
+          pendingRef.current.delete(idx)
+        })
+
+      pendingRef.current.set(idx, promise)
+      const url = await promise
+      return url || null
+    },
+    [],
+  )
+
+  const playSentenceAt = React.useCallback(
+    async (idx: number, token: number) => {
+      const queue = latest.current.spokenQueue
+      if (token !== runToken.current) return
+      if (idx >= queue.length) {
         setStatus("idle")
         setProgress(0)
         setElapsed(0)
+        activeIdxRef.current = 0
         report(-1)
         latest.current.onEnd?.()
-      })
-      el.addEventListener("error", () =>
-        fail("The audio could not load. Check your connection, then retry."),
-      )
-      audio.current = el
-      return el
-    },
-    [fail, report],
-  )
-
-  // Follow the playhead every frame while audio plays.
-  React.useEffect(() => {
-    if (engine !== "audio" || status !== "playing") return
-    let raf = 0
-    const tick = () => {
-      const el = audio.current
-      if (el) {
-        const d = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0
-        setElapsed(el.currentTime)
-        setProgress(d ? el.currentTime / d : 0)
-        const t = timingsRef.current
-        if (t) report(t.findIndex((s) => el.currentTime >= s.start && el.currentTime < s.end))
+        return
       }
-      raf = requestAnimationFrame(tick)
-    }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
-  }, [engine, status, report])
 
-  const playAudio = React.useCallback(async () => {
-    setError(undefined)
-    let source = src ? { url: src, timings: timingsProp } : resolved.current
-    if (!source && onSynthesize) {
-      setStatus("loading")
-      abort.current?.abort()
-      const controller = new AbortController()
-      abort.current = controller
+      activeIdxRef.current = idx
+      report(idx)
+
+      const hasCached = urlCacheRef.current.has(idx)
+      if (!hasCached) {
+        setStatus("loading")
+      }
+
+      let url: string | null = null
       try {
-        const result = await onSynthesize(latest.current.text, { signal: controller.signal })
-        if (controller.signal.aborted) return
-        source = typeof result === "string" ? { url: result } : result
-        resolved.current = source
+        url = await fetchSentenceUrl(idx, token)
       } catch (err) {
-        if (controller.signal.aborted) return
+        if (token !== runToken.current || abort.current?.signal.aborted) return
         fail(
           err instanceof Error && err.message
             ? err.message
@@ -257,9 +306,85 @@ export function useChatcnReadAloud({
         )
         return
       }
-    }
-    if (!source) return
-    const el = ensureAudio(source.url)
+
+      if (token !== runToken.current || !url) return
+
+      // Immediately prefetch the next sentence while this sentence speaks (zero-gap pipeline!)
+      if (idx + 1 < queue.length) {
+        void fetchSentenceUrl(idx + 1, token).catch(() => {})
+      }
+
+      audio.current?.pause()
+      const el = new Audio(url)
+      el.preload = "auto"
+      el.playbackRate = latest.current.rate
+      audio.current = el
+
+      el.addEventListener("playing", () => {
+        if (token !== runToken.current) return
+        clock.current.since = performance.now()
+        setStatus("playing")
+      })
+
+      el.addEventListener("ended", () => {
+        if (token !== runToken.current) return
+        if (clock.current.since > 0) {
+          clock.current.base += (performance.now() - clock.current.since) / 1000
+          clock.current.since = 0
+        }
+        setProgress((idx + 1) / Math.max(1, queue.length))
+        void playSentenceAt(idx + 1, token)
+      })
+
+      el.addEventListener("error", () => {
+        if (token !== runToken.current) return
+        fail("The audio clip could not play. Retry, or check your voice settings.")
+      })
+
+      try {
+        await el.play()
+      } catch (err) {
+        if (token !== runToken.current) return
+        if ((err as Error)?.name === "AbortError") return
+        fail("Playback was blocked. Press play again to start it.")
+      }
+    },
+    [fail, fetchSentenceUrl, report],
+  )
+
+  /* ------------------------------ static src audio ------------------------------ */
+
+  const timingsRef = React.useRef(timingsProp)
+  timingsRef.current = timingsProp
+
+  const playStaticSrc = React.useCallback(async () => {
+    if (!src) return
+    setError(undefined)
+    const token = ++runToken.current
+    audio.current?.pause()
+    const el = new Audio(src)
+    el.preload = "auto"
+    el.playbackRate = latest.current.rate
+    audio.current = el
+    el.addEventListener("loadedmetadata", () => {
+      if (Number.isFinite(el.duration)) setDuration(el.duration)
+    })
+    el.addEventListener("playing", () => {
+      if (token === runToken.current) setStatus("playing")
+    })
+    el.addEventListener("ended", () => {
+      if (token !== runToken.current) return
+      setStatus("idle")
+      setProgress(0)
+      setElapsed(0)
+      report(-1)
+      latest.current.onEnd?.()
+    })
+    el.addEventListener("error", () => {
+      if (token === runToken.current) {
+        fail("The audio could not load. Check your connection, then retry.")
+      }
+    })
     if (el.readyState < 3) setStatus("loading")
     try {
       await el.play()
@@ -267,17 +392,47 @@ export function useChatcnReadAloud({
       if ((err as Error)?.name === "AbortError") return
       fail("Playback was blocked. Press play again to start it.")
     }
-  }, [src, timingsProp, onSynthesize, ensureAudio, fail])
+  }, [src, fail, report])
 
-  /* ------------------------------ speech ------------------------------ */
+  // Follow playhead / elapsed clock while playing audio.
+  React.useEffect(() => {
+    if (engine !== "audio" || status !== "playing") return
+    let raf = 0
+    const tick = () => {
+      const el = audio.current
+      if (src && el) {
+        const d = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0
+        setElapsed(el.currentTime)
+        setProgress(d ? el.currentTime / d : 0)
+        const t = timingsRef.current
+        if (t) report(t.findIndex((s) => el.currentTime >= s.start && el.currentTime < s.end))
+      } else if (el) {
+        const total = Math.max(1, latest.current.spokenQueue.length)
+        const idx = activeIdxRef.current
+        const d = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0
+        const frac = d ? Math.min(1, el.currentTime / d) : 0
+        setProgress((idx + frac) / total)
+        const nowElapsed =
+          clock.current.base +
+          (clock.current.since > 0 ? (performance.now() - clock.current.since) / 1000 : 0)
+        setElapsed(nowElapsed)
+      }
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [engine, status, src, report])
+
+  /* ------------------------------ browser speech fallback ------------------------------ */
 
   const speakFrom = React.useCallback(
     (index: number, char: number) => {
       const synth = window.speechSynthesis
-      const token = ++speechToken.current
+      const token = ++runToken.current
       synth.cancel()
-      const s = sentences[index]
-      if (!s) {
+      const queue = latest.current.spokenQueue
+      const line = queue[index]
+      if (!line) {
         setStatus("idle")
         setProgress(0)
         setElapsed(0)
@@ -286,7 +441,7 @@ export function useChatcnReadAloud({
         return
       }
       speechPos.current = { index, char }
-      const utter = new SpeechSynthesisUtterance(s.text.slice(char))
+      const utter = new SpeechSynthesisUtterance(line.slice(char))
       utter.rate = latest.current.rate
       if (latest.current.lang) utter.lang = latest.current.lang
       const wanted = latest.current.voice
@@ -294,47 +449,49 @@ export function useChatcnReadAloud({
         const match = synth.getVoices().find((v) => v.name === wanted)
         if (match) utter.voice = match
       }
-      const total = latest.current.text.length || 1
+      const total = Math.max(1, queue.length)
       utter.onstart = () => {
-        if (token !== speechToken.current) return
+        if (token !== runToken.current) return
         window.clearTimeout(startTimer.current)
         clock.current.since = performance.now()
         setStatus("playing")
         report(index)
-        setProgress(s.start / total)
+        setProgress(index / total)
       }
       utter.onboundary = (event) => {
-        if (token !== speechToken.current) return
+        if (token !== runToken.current) return
         const at = char + event.charIndex
         speechPos.current = { index, char: at }
-        setProgress((s.start + at) / total)
+        setProgress((index + Math.min(1, at / Math.max(1, line.length))) / total)
       }
       utter.onend = () => {
-        if (token !== speechToken.current) return
+        if (token !== runToken.current) return
+        if (clock.current.since > 0) {
+          clock.current.base += (performance.now() - clock.current.since) / 1000
+          clock.current.since = 0
+        }
         speakFrom(index + 1, 0)
       }
       utter.onerror = (event) => {
-        if (token !== speechToken.current) return
+        if (token !== runToken.current) return
         if (event.error === "interrupted" || event.error === "canceled") return
         fail("Speech stopped unexpectedly. Check your system voices, then retry.")
       }
       synth.speak(utter)
-      // Some engines never start without installed voices: fail loudly instead of hanging.
       window.clearTimeout(startTimer.current)
       startTimer.current = window.setTimeout(() => {
-        if (token === speechToken.current && !synth.speaking)
+        if (token === runToken.current && !synth.speaking)
           fail("Speech did not start. Check that a system voice is installed, then retry.")
       }, 5000)
     },
-    [sentences, fail, report],
+    [fail, report],
   )
 
-  // Elapsed time for speech: a clock that only runs while speaking.
   React.useEffect(() => {
     if (engine !== "speech" || status !== "playing") return
     const id = window.setInterval(() => {
       const c = clock.current
-      setElapsed(c.base + (performance.now() - c.since) / 1000)
+      setElapsed(c.base + (c.since > 0 ? (performance.now() - c.since) / 1000 : 0))
     }, 250)
     return () => window.clearInterval(id)
   }, [engine, status])
@@ -342,9 +499,46 @@ export function useChatcnReadAloud({
   /* ------------------------------ controls ------------------------------ */
 
   const play = React.useCallback(() => {
-    if (engine === "audio") return void playAudio()
-    if (engine !== "speech") return
     setError(undefined)
+    if (engine === "audio") {
+      if (src) {
+        if (status === "paused" && audio.current) {
+          void audio.current.play()
+          return
+        }
+        void playStaticSrc()
+        return
+      }
+      if (latest.current.spokenQueue.length === 0) {
+        fail("Nothing speakable in output markdown.")
+        return
+      }
+      if (status === "paused" && audio.current) {
+        clock.current.since = performance.now()
+        void audio.current.play().catch(() => {
+          const token = ++runToken.current
+          abort.current = new AbortController()
+          void playSentenceAt(activeIdxRef.current, token)
+        })
+        return
+      }
+      abort.current?.abort()
+      abort.current = new AbortController()
+      const token = ++runToken.current
+      if (status === "idle" || status === "error") {
+        clock.current = { base: 0, since: 0 }
+        setElapsed(0)
+        setProgress(0)
+        activeIdxRef.current = 0
+      }
+      void playSentenceAt(activeIdxRef.current, token)
+      return
+    }
+    if (engine !== "speech") return
+    if (latest.current.spokenQueue.length === 0) {
+      fail("Nothing speakable in output markdown.")
+      return
+    }
     if (status === "idle" || status === "error") {
       clock.current = { base: 0, since: performance.now() }
       setElapsed(0)
@@ -355,35 +549,45 @@ export function useChatcnReadAloud({
     clock.current.since = performance.now()
     setStatus("loading")
     speakFrom(speechPos.current.index, speechPos.current.char)
-  }, [engine, status, playAudio, speakFrom])
+  }, [engine, src, status, playStaticSrc, playSentenceAt, speakFrom, fail])
 
   const pause = React.useCallback(() => {
     if (engine === "audio") {
       audio.current?.pause()
+      if (status === "playing" && clock.current.since > 0) {
+        clock.current.base += (performance.now() - clock.current.since) / 1000
+        clock.current.since = 0
+      }
       setStatus("paused")
       return
     }
     if (engine === "speech") {
-      // Cancel rather than speechSynthesis.pause(): resuming is unreliable across browsers.
-      speechToken.current++
+      runToken.current++
       window.clearTimeout(startTimer.current)
       window.speechSynthesis.cancel()
-      const c = clock.current
-      if (status === "playing") c.base += (performance.now() - c.since) / 1000
+      if (status === "playing" && clock.current.since > 0) {
+        clock.current.base += (performance.now() - clock.current.since) / 1000
+        clock.current.since = 0
+      }
       setStatus("paused")
     }
   }, [engine, status])
 
   const stop = React.useCallback(() => {
     abort.current?.abort()
-    speechToken.current++
+    abort.current = null
+    pendingRef.current.clear()
+    runToken.current++
     window.clearTimeout(startTimer.current)
     if (speechAvailable()) window.speechSynthesis.cancel()
     if (audio.current) {
       audio.current.pause()
       audio.current.currentTime = 0
+      audio.current = null
     }
+    activeIdxRef.current = 0
     speechPos.current = { index: 0, char: 0 }
+    clock.current = { base: 0, since: 0 }
     setStatus("idle")
     setProgress(0)
     setElapsed(0)
@@ -392,7 +596,6 @@ export function useChatcnReadAloud({
   }, [report])
 
   const toggle = React.useCallback(() => {
-    // While audio is still being prepared there is nothing to pause: cancel instead.
     if (status === "loading") stop()
     else if (status === "playing") pause()
     else play()
@@ -404,7 +607,6 @@ export function useChatcnReadAloud({
       onRateChange?.(next)
       latest.current.rate = next
       if (audio.current) audio.current.playbackRate = next
-      // Speech cannot change speed mid-utterance: restart the current sentence where it was.
       if (engine === "speech" && status === "playing")
         speakFrom(speechPos.current.index, speechPos.current.char)
     },
@@ -412,26 +614,42 @@ export function useChatcnReadAloud({
   )
 
   const retry = React.useCallback(() => {
-    if (engine === "audio" && !src) resolved.current = null
+    if (engine === "audio" && !src) {
+      const idx = activeIdxRef.current
+      const old = urlCacheRef.current.get(idx)
+      if (old?.startsWith("blob:")) {
+        try {
+          URL.revokeObjectURL(old)
+        } catch {
+          // ignore
+        }
+      }
+      urlCacheRef.current.delete(idx)
+      pendingRef.current.delete(idx)
+    }
     if (audio.current?.error) audio.current = null
     play()
   }, [engine, src, play])
 
-  // A new text or source starts over.
+  // Reset & clean up blob URLs whenever message text or static source changes.
   React.useEffect(() => {
     void text
     void src
-    resolved.current = null
     setStatus("idle")
     setProgress(0)
     setElapsed(0)
+    setDuration(undefined)
+    activeIdxRef.current = 0
     return () => {
       abort.current?.abort()
-      speechToken.current++
+      abort.current = null
+      pendingRef.current.clear()
+      runToken.current++
       window.clearTimeout(startTimer.current)
       if (speechAvailable()) window.speechSynthesis.cancel()
       audio.current?.pause()
       audio.current = null
+      revokeBlobUrls(urlCacheRef.current)
     }
   }, [text, src])
 
@@ -443,8 +661,9 @@ export function useChatcnReadAloud({
     rate,
     setRate,
     sentence,
+    sentenceCount: spokenQueue.length,
     sentences,
-    supported: engine !== null,
+    supported: engine !== null && (Boolean(src) || spokenQueue.length > 0),
     engine,
     error,
     play,

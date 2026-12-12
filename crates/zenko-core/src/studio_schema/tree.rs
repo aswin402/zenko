@@ -571,7 +571,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_read_aloud",
                 group: "Messages & Conversation",
                 label: "Read Aloud",
-                description: "Native browser speech-synthesis reader with play/pause, rate toggle, and customizable trigger style.",
+                description: "Sentence-by-sentence pipelined output markdown reader with animated soundwave equalizer, speed cycle, and customizable trigger style.",
                 preview: "chatcn_read_aloud",
                 controls: &[
                     toggle_ctrl(

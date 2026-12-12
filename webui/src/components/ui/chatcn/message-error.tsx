@@ -161,7 +161,7 @@ function MessageError({
       data-slot="message-error"
       data-kind={kind}
       className={cn(
-        "rounded-chatcn-lg shadow-chatcn-border flex w-full max-w-[68ch] flex-col gap-3 p-4",
+        "rounded-chatcn-lg shadow-chatcn-border flex w-full max-w-none flex-col gap-3 p-4",
         className,
       )}
       {...props}

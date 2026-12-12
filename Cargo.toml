@@ -15,7 +15,7 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.1.171"
+version = "0.1.172"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
@@ -126,6 +126,10 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.omp-voice-kokoro]
 opt-level = 3
+[profile.dev.package.misaki-rs]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
 
 [profile.dev.build-override]
 debug = 0
@@ -153,6 +157,10 @@ opt-level = 3
 opt-level = 3
 [profile.test.package.omp-voice-kokoro]
 opt-level = 3
+[profile.test.package.misaki-rs]
+opt-level = 3
+[profile.test.package.rustfft]
+opt-level = 3
 
 [profile.test.build-override]
 debug = 0
@@ -168,6 +176,10 @@ incremental = false
 
 [profile.release.package.candle-core]
 opt-level = 3
+[profile.release.package.candle-nn]
+opt-level = 3
+[profile.release.package.candle-transformers]
+opt-level = 3
 [profile.release.package.gemm]
 opt-level = 3
 [profile.release.package.gemm-f32]
@@ -177,4 +189,8 @@ opt-level = 3
 [profile.release.package.pulp]
 opt-level = 3
 [profile.release.package.omp-voice-kokoro]
+opt-level = 3
+[profile.release.package.misaki-rs]
+opt-level = 3
+[profile.release.package.rustfft]
 opt-level = 3
