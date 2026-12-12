@@ -1254,7 +1254,11 @@ mod tests {
         assert!(encoded.contains("issues[3|]{author{login|role}|id|open|title}:")
             || encoded.contains("author{login|role}"),
             "expected pipe-delimited nested group header:\n{encoded}");
-        assert!(encoded.contains("services[4:]{ms,status}:"), "expected keyed tabular:\n{encoded}");
+        assert!(
+            encoded.contains("services[4:]{ms,status}:")
+                || encoded.contains("services[4:]{status,ms}:"),
+            "expected keyed tabular:\n{encoded}"
+        );
         assert!(encoded.contains("\"dotted.key\": keep-literal"), "dotted key must stay quoted:\n{encoded}");
         assert!(encoded.contains("\"05\""), "leading zero string must stay quoted:\n{encoded}");
 

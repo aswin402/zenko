@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.169] - 2026-12-12
+
+Replaced the temporary Python local voice sidecar with **100% Pure-Rust In-Process Candle TTS & STT** compiled directly into Zenko (zero Python, zero `espeak-ng`, zero FFmpeg, zero OpenSSL) and split Settings into two minimal, focused **Text-to-Speech (TTS)** and **Speech-to-Text (STT)** pages.
+
+### Added
+- **In-Process Pure-Rust Candle Voice Engine (`crates/zenko-providers/src/native_voice.rs`, `crates/zenko-providers/src/voice.rs`):**
+  - **Built-in English TTS (`native_rust`):** Pure-Rust **Kokoro-82M** via `any-tts` on `candle 0.10.2` with in-tree pure-Rust English G2P (zero `espeak-ng`, 8 US/UK voices: `af_heart`, `af_bella`, `af_sarah`, `af_nova`, `am_michael`, `am_adam`, `bf_emma`, `bm_george`).
+  - **Built-in English STT (`native_rust`):** Pure-Rust **Whisper Tiny EN** (`Q8_0` ~42 MB / `Q4_0` ~24 MB GGUF) and **Whisper Base EN** (~145 MB Safetensors) on `candle-transformers 0.10.2`, with deterministic Slaney Mel filterbank math, pure-Rust PCM/float WAV decoder, and repetition loop guard.
+  - **Zero-Idle-RAM Lazy Cache:** Weights load on first request, auto-evict after 5 minutes idle, and expose instant in-process **Unload RAM** via `POST /api/voice/local/control`.
+  - **Multi-File `rustls` Model Downloader (`crates/zenko-core/src/registry.rs`, `crates/zenko-webui/src/api/voice.rs`):** One-click download/delete of complete Hugging Face model bundles directly into `<data_dir>/models/voice/<id>/`.
+- **Browser-Side 16 kHz Mono WAV Capture (`webui/src/lib/voice.ts`):**
+  - Converts browser `MediaRecorder` recordings to clean 16 kHz mono PCM WAV via `AudioContext` + `OfflineAudioContext` so the Rust backend needs zero FFmpeg or C codec bindings.
+- **Minimal Separated Settings Pages (`webui/src/components/views/{TtsSettingsPanel,SttSettingsPanel,SetupView}.tsx`, `crates/zenko-core/src/studio_schema/mod.rs`):**
+  - Split **Voice (TTS & STT)** into two focused minimal Settings pages: **Text-to-Speech (TTS)** (with **Test Voice**, Voice + Speed controls, contextual local model download, and contextual single-provider API key) and **Speech-to-Text (STT)** (with live inline **Test Mic** recorder, tiny 24–42 MB local Whisper selector, and contextual API key).
+
+### Removed
+- Removed temporary Python local voice sidecar scripts (`scripts/zenko_voice_server.py`, `scripts/install_local_voice.sh`) and merged `VoiceSettingsPanel.tsx` to preserve Zenko's single-binary Zero-Python architecture.
+
 ## [0.1.168] - 2026-12-12
 
 Shipped the unified **Local CPU Voice Engine** (zero-PyTorch ONNX + CTranslate2 for **English & Tamil (`தமிழ்`)**) with automated installation, `systemd --user` service wiring, idle RAM eviction, and live WebUI status & controls.

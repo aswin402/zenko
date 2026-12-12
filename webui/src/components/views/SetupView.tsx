@@ -12,6 +12,7 @@ import {
   Globe,
   Globe2,
   MessageSquare,
+  Mic,
   Palette,
   PanelLeftOpen,
   Plus,
@@ -54,7 +55,8 @@ import type {
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { AutocompleteSettingsPanel } from '@/components/views/AutocompleteSettingsPanel'
-import { VoiceSettingsPanel } from '@/components/views/VoiceSettingsPanel'
+import { TtsSettingsPanel } from '@/components/views/TtsSettingsPanel'
+import { SttSettingsPanel } from '@/components/views/SttSettingsPanel'
 import {
   FALLBACK_CONCISE_MODES,
   FALLBACK_ZMODES,
@@ -82,6 +84,7 @@ const PAGE_ICON_MAP: Record<string, LucideIcon> = {
   compass: Globe2,
   sparkles: Sparkles,
   volume: Volume2,
+  mic: Mic,
 }
 
 const DEFAULT_SETTINGS_GROUPS: readonly SettingsGroupSchema[] = [
@@ -124,6 +127,27 @@ const DEFAULT_SETTINGS_GROUPS: readonly SettingsGroupSchema[] = [
         subtitle: 'Manage Micro-Skills, soft tool pruning, P90 loop guardrails, and ROI savings.',
         icon: 'gauge',
         keywords: ['economy', 'pruning', 'roi'],
+      },
+      {
+        id: 'autocomplete',
+        label: 'ZenkoSuggest Autocomplete',
+        subtitle: 'Offline ghost-text completion and optional Tier-2 Fast AI fallback.',
+        icon: 'sparkles',
+        keywords: ['autocomplete', 'ghost', 'suggest'],
+      },
+      {
+        id: 'tts',
+        label: 'Text-to-Speech (TTS)',
+        subtitle: 'Read Aloud speech synthesis (Built-in Rust Candle, Edge Neural, Browser, Cloud).',
+        icon: 'volume',
+        keywords: ['tts', 'voice', 'speech', 'kokoro'],
+      },
+      {
+        id: 'stt',
+        label: 'Speech-to-Text (STT)',
+        subtitle: 'Chat mic dictation (Built-in Rust Candle Whisper, Browser Live, Cloud).',
+        icon: 'mic',
+        keywords: ['stt', 'mic', 'whisper', 'dictation'],
       },
     ],
   },
@@ -1330,7 +1354,8 @@ export function SetupView({
     ),
 
     autocomplete: () => <AutocompleteSettingsPanel toast={toast} />,
-    voice: () => <VoiceSettingsPanel toast={toast} />,
+    tts: () => <TtsSettingsPanel toast={toast} />,
+    stt: () => <SttSettingsPanel toast={toast} />,
 
     telegram: () => (
       <div className="flex flex-col gap-5">

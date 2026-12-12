@@ -15,10 +15,12 @@
 //! - **`local_server` / `openai`**: OpenAI-compatible `/v1/audio/transcriptions`
 //!   (`whisper.cpp` server, `faster-whisper`, `ada-stt-tamil-74m`, `IndicConformer`, OpenAI).
 
+use crate::native_voice::{synthesize_native_tts, transcribe_native_stt};
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::path::PathBuf;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -52,6 +54,7 @@ pub struct TtsRequest {
     pub provider_override: Option<String>,
     pub voice_override: Option<String>,
     pub rate_override: Option<f32>,
+    pub models_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +72,7 @@ pub struct SttRequest {
     pub filename: String,
     pub provider_override: Option<String>,
     pub language_override: Option<String>,
+    pub models_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -221,6 +225,26 @@ pub async fn synthesize_speech(
     let rate = req.rate_override.unwrap_or(cfg.tts_rate).clamp(0.5, 2.0);
 
     match provider {
+        "native_rust" => {
+            let models_root = req.models_root.clone().ok_or_else(|| {
+                ZenkoError::Provider("models_root required for built-in Rust TTS".into())
+            })?;
+            let voice = req
+                .voice_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&cfg.tts_voice_en)
+                .to_string();
+            synthesize_native_tts(
+                models_root,
+                cfg.active_local_tts_model.clone(),
+                clean,
+                voice,
+                rate,
+            )
+            .await
+        }
         "edge_tts" => {
             let voice = req
                 .voice_override
@@ -620,6 +644,17 @@ pub async fn transcribe_audio(
         .unwrap_or(&cfg.stt_language);
 
     match provider {
+        "native_rust" => {
+            let models_root = req.models_root.clone().ok_or_else(|| {
+                ZenkoError::Provider("models_root required for built-in Rust STT".into())
+            })?;
+            transcribe_native_stt(
+                models_root,
+                cfg.active_local_stt_model.clone(),
+                req.audio_bytes.clone(),
+            )
+            .await
+        }
         "groq" => {
             let key = secret_str(&keys.groq).ok_or_else(|| {
                 ZenkoError::Provider("GROQ_API_KEY not configured in Settings -> Voice".into())

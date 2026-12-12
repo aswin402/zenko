@@ -1749,8 +1749,8 @@ fn default_voice_stt_provider() -> String { "browser".into() }
 fn default_voice_stt_language() -> String { "auto".into() }
 fn default_voice_stt_model() -> String { "whisper-large-v3-turbo".into() }
 fn default_voice_local_stt_url() -> String { VOICE_DEFAULT_LOCAL_STT_URL.into() }
-fn default_voice_local_tts_model_id() -> String { "kokoro-82m-onnx".into() }
-fn default_voice_local_stt_model_id() -> String { "faster-whisper-small".into() }
+fn default_voice_local_tts_model_id() -> String { "kokoro-82m-candle".into() }
+fn default_voice_local_stt_model_id() -> String { "whisper-tiny-en-q8".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ZenkoConfig {
