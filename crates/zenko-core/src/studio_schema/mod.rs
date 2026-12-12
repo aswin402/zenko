@@ -758,6 +758,21 @@ pub(crate) const OPT_COMPOSER_ATTACHMENTS_VARIANT: &[StudioOption] = &[
     StudioOption { value: "minimal_pills", label: "Minimal Inline Pills", hint: "Dense single-row monospace pills with mini image previews" },
 ];
 
+pub(crate) const OPT_COMPOSER_AUTOCOMPLETE_STYLE: &[StudioOption] = &[
+    StudioOption { value: "muted_ghost", label: "Muted Ghost (Default)", hint: "Clean translucent neutral ghost completion matching your active typography" },
+    StudioOption { value: "italic_whisper", label: "Italic Whisper", hint: "Subtle italicized ghost continuation distinguishing draft suggestion from typed text" },
+    StudioOption { value: "accent_tint", label: "Accent Tint", hint: "Soft theme-accent tinted completion echoing your active global accent" },
+    StudioOption { value: "shimmer_hint", label: "Shimmer Sweep", hint: "Gentle kinetic light sweep gliding across the suggested completion" },
+    StudioOption { value: "underline_draft", label: "Dashed Underline", hint: "Ghost text with a subtle dashed accent underline indicating Tab acceptance" },
+];
+
+pub(crate) const OPT_COMPOSER_AUTOCOMPLETE_HINT: &[StudioOption] = &[
+    StudioOption { value: "tab_pill", label: "Tab Keycap (Default)", hint: "Compact inline `Tab` badge following the ghost completion" },
+    StudioOption { value: "arrow_pill", label: "Arrow Keycap (→)", hint: "Ultra-compact directional arrow badge" },
+    StudioOption { value: "source_pill", label: "Tab + Engine Source", hint: "Shows `Tab · History / Workspace / Suggest / AI` next to the completion" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Pure ghost text with zero trailing keycap badge" },
+];
+
 pub(crate) const OPT_CHATCN_AGENT_CARD_VARIANT: &[StudioOption] = &[
     StudioOption { value: "card", label: "Profile Card", hint: "Rich card with monogram, model, status badge & tool chips" },
     StudioOption { value: "row", label: "Compact Row", hint: "Single horizontal strip for rosters and handoffs" },
@@ -2299,6 +2314,13 @@ pub const SETTINGS_STUDIO_SCHEMA: &[SettingsGroupSchema] = &[
                 subtitle: "Manage Micro-Skills, soft tool pruning, P90 loop guardrails, minimalism audits, and net ROI savings.",
                 icon: "gauge",
                 keywords: &["economy", "micro-skills", "pruning", "roi", "loop", "guard", "minimalism", "filters", "savings", "audit"],
+            },
+            SettingsPageSchema {
+                id: "autocomplete",
+                label: "ZenkoSuggest Autocomplete",
+                subtitle: "Configure instant offline ghost-text completion (History Trie, Kneser-Ney Phrase Graph, Workspace Slots) and optional Tier-2 Fast AI fallback.",
+                icon: "sparkles",
+                keywords: &["autocomplete", "ghost", "suggest", "zenkosuggest", "tab", "history", "phrase", "ngram", "hybrid", "prompt"],
             },
         ],
     },

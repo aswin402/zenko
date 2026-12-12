@@ -11,6 +11,8 @@ import { type SubmitOn, useChatcnImeSubmit } from "@/hooks/use-chatcn-ime-submit
 import { PaperclipIcon } from "@/lib/chatcn-icons"
 import {
   SmoothCaretTextarea,
+  type ComposerAutocompleteHint,
+  type ComposerAutocompleteStyle,
   type ComposerCursorSpeed,
   type ComposerCursorStyle,
   type ComposerInputAnimation,
@@ -334,6 +336,16 @@ interface PromptInputTextareaProps
   cursorSpeed?: ComposerCursorSpeed
   inputAnimation?: ComposerInputAnimation
   cursorWrapperClassName?: string
+  ghostText?: string
+  ghostSource?: string
+  ghostStyle?: ComposerAutocompleteStyle
+  ghostOpacity?: number
+  ghostHintBadge?: ComposerAutocompleteHint
+  ghostBadgeChrome?: string
+  ghostPreviewForce?: boolean
+  onAcceptGhostFull?: () => void
+  onAcceptGhostWord?: () => void
+  onDismissGhost?: () => void
 }
 
 /**
@@ -347,6 +359,16 @@ function PromptInputTextarea({
   cursorSpeed = "smooth",
   inputAnimation = "none",
   cursorWrapperClassName,
+  ghostText,
+  ghostSource,
+  ghostStyle,
+  ghostOpacity,
+  ghostHintBadge,
+  ghostBadgeChrome,
+  ghostPreviewForce,
+  onAcceptGhostFull,
+  onAcceptGhostWord,
+  onDismissGhost,
   onChange,
   onKeyDown,
   onPaste,
@@ -401,6 +423,16 @@ function PromptInputTextarea({
       cursorSpeed={cursorSpeed}
       inputAnimation={inputAnimation}
       wrapperClassName={cn(variant === "minimal" && "flex-1", cursorWrapperClassName)}
+      ghostText={ghostText}
+      ghostSource={ghostSource}
+      ghostStyle={ghostStyle}
+      ghostOpacity={ghostOpacity}
+      ghostHintBadge={ghostHintBadge}
+      ghostBadgeChrome={ghostBadgeChrome}
+      ghostPreviewForce={ghostPreviewForce}
+      onAcceptGhostFull={onAcceptGhostFull}
+      onAcceptGhostWord={onAcceptGhostWord}
+      onDismissGhost={onDismissGhost}
       onChange={(event) => {
         onChange?.(event)
         setValue(event.target.value)

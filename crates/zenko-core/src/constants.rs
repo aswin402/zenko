@@ -1718,6 +1718,15 @@ pub const WORKSPACE_FILE_SEARCH_IGNORED_DIRS: &[&str] = &[
     ".venv",
     "venv",
 ];
+/// ZenkoSuggest ghost-text autocomplete bounds (Tier-1 local + optional Tier-2 fast AI).
+pub const SUGGEST_DEFAULT_MAX_HISTORY_PROMPTS: usize = 600;
+pub const SUGGEST_MAX_CANDIDATES: usize = 5;
+pub const SUGGEST_MIN_PREFIX_CHARS: usize = 2;
+pub const SUGGEST_MAX_GHOST_CHARS: usize = 160;
+pub const SUGGEST_DEFAULT_DEBOUNCE_MS: u16 = 50;
+pub const SUGGEST_AI_PAUSE_MS: u16 = 400;
+pub const SUGGEST_AI_MAX_TOKENS: u32 = 32;
+pub const SUGGEST_AI_TIMEOUT_SECS: u64 = 4;
 pub const ZBROWSER_SPA_SHELL_MARKERS: &[&str] = &[
     "id=\"root\"",
     "id=\"app\"",

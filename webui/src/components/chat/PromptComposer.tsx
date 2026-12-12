@@ -349,6 +349,12 @@ export const PromptComposer = memo(function PromptComposer({
     Array<{ path: string; name: string; is_dir: boolean; size_bytes: number; ext: string }>
   >([])
   const [wsLoading, setWsLoading] = useState(false)
+  const [ghostState, setGhostState] = useState<{ text: string; source: string }>({
+    text: '',
+    source: 'history',
+  })
+  const [ghostDismissedFor, setGhostDismissedFor] = useState<string>('')
+  const prevValueRef = useRef<string>(value)
   const filePickerRef = useRef<HTMLInputElement>(null)
   const folderPickerRef = useRef<HTMLInputElement>(null)
 
@@ -536,6 +542,125 @@ export const PromptComposer = memo(function PromptComposer({
   const composerCursorStyle = chatSlot?.composer_cursor_style || 'skiper106_smooth'
   const composerCursorSpeed = chatSlot?.composer_cursor_speed || 'smooth'
   const composerInputAnimation = chatSlot?.composer_input_animation || 'skiper106_focus'
+  const autocompleteEnabled = chatSlot?.composer_autocomplete_enabled !== false
+  const autocompleteStyle = (chatSlot?.composer_autocomplete_style || 'muted_ghost') as
+    | 'muted_ghost'
+    | 'italic_whisper'
+    | 'accent_tint'
+    | 'shimmer_hint'
+    | 'underline_draft'
+  const autocompleteOpacity = Number(chatSlot?.composer_autocomplete_opacity ?? 48)
+  const autocompleteHint = (chatSlot?.composer_autocomplete_hint || 'tab_pill') as
+    | 'tab_pill'
+    | 'arrow_pill'
+    | 'source_pill'
+    | 'hidden'
+  const autocompleteChrome = resolveComponentChrome(chatSlot, 'composer_autocomplete')
+
+  // Zero-flicker local prefix slicing + debounced Tier-1 ZenkoSuggest + optional Tier-2 AI pause fetch
+  useEffect(() => {
+    const prev = prevValueRef.current
+    prevValueRef.current = value
+
+    if (!autocompleteEnabled || previewBackdrop || value.trim().length < 2) {
+      if (ghostState.text) setGhostState({ text: '', source: 'history' })
+      return
+    }
+    if (ghostDismissedFor === value) {
+      return
+    }
+    if (ghostDismissedFor && ghostDismissedFor !== value) {
+      setGhostDismissedFor('')
+    }
+
+    // If the user typed characters matching the start of our current ghost text, slice it synchronously!
+    if (
+      ghostState.text &&
+      value.length > prev.length &&
+      value.startsWith(prev)
+    ) {
+      const typedDelta = value.slice(prev.length)
+      if (ghostState.text.toLowerCase().startsWith(typedDelta.toLowerCase())) {
+        setGhostState((cur) => ({ ...cur, text: cur.text.slice(typedDelta.length) }))
+      } else {
+        setGhostState({ text: '', source: 'history' })
+      }
+    } else if (value !== prev) {
+      setGhostState({ text: '', source: 'history' })
+    }
+
+    let cancelled = false
+    const controller = new AbortController()
+    let aiTimer: number | undefined
+
+    const tier1Timer = window.setTimeout(() => {
+      api<{
+        completion: string
+        source: string
+        confidence: number
+        engine_mode: string
+      }>('/api/suggest', {
+        method: 'POST',
+        body: JSON.stringify({ prefix: value, allow_ai: false }),
+        signal: controller.signal,
+      })
+        .then((res) => {
+          if (cancelled) return
+          if (res.completion) {
+            setGhostState({ text: res.completion, source: res.source || 'history' })
+          }
+          const wantsAiPause =
+            (res.engine_mode === 'hybrid' && (!res.completion || res.confidence < 0.58)) ||
+            res.engine_mode === 'ai_only'
+          if (wantsAiPause && value.trim().length >= 4) {
+            aiTimer = window.setTimeout(() => {
+              if (cancelled) return
+              api<{ completion: string; source: string }>('/api/suggest', {
+                method: 'POST',
+                body: JSON.stringify({ prefix: value, allow_ai: true }),
+                signal: controller.signal,
+              })
+                .then((aiRes) => {
+                  if (!cancelled && aiRes.completion) {
+                    setGhostState({ text: aiRes.completion, source: aiRes.source || 'fast_ai' })
+                  }
+                })
+                .catch(() => {})
+            }, 380)
+          }
+        })
+        .catch(() => {})
+    }, 50)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(tier1Timer)
+      if (aiTimer !== undefined) window.clearTimeout(aiTimer)
+      controller.abort()
+    }
+  }, [autocompleteEnabled, previewBackdrop, value, ghostDismissedFor])
+
+  const acceptGhostFull = useCallback(() => {
+    if (!ghostState.text) return
+    const next = `${value}${ghostState.text}`
+    setGhostState({ text: '', source: 'history' })
+    onChange(next)
+  }, [ghostState.text, onChange, value])
+
+  const acceptGhostWord = useCallback(() => {
+    if (!ghostState.text) return
+    // Consume leading whitespace + next word/path segment cleanly (Fish Shell / VS Code style)
+    const match = ghostState.text.match(/^(\s*\S+)/)
+    const chunk = match ? match[1] : ghostState.text
+    const remainder = ghostState.text.slice(chunk.length)
+    setGhostState((cur) => ({ ...cur, text: remainder }))
+    onChange(`${value}${chunk}`)
+  }, [ghostState.text, onChange, value])
+
+  const dismissGhost = useCallback(() => {
+    setGhostDismissedFor(value)
+    setGhostState({ text: '', source: 'history' })
+  }, [value])
   const rawBackdropStyle = (chatSlot?.composer_backdrop_style ||
     'soft_blur_shadow') as ComposerBackdropStyle
   const backdropSpec =
@@ -853,6 +978,15 @@ export const PromptComposer = memo(function PromptComposer({
             cursorSpeed={composerCursorSpeed}
             inputAnimation={composerInputAnimation}
             cursorWrapperClassName={composerCursorChrome}
+            ghostText={autocompleteEnabled ? ghostState.text : ''}
+            ghostSource={ghostState.source}
+            ghostStyle={autocompleteStyle}
+            ghostOpacity={autocompleteOpacity}
+            ghostHintBadge={autocompleteHint}
+            ghostBadgeChrome={autocompleteChrome}
+            onAcceptGhostFull={acceptGhostFull}
+            onAcceptGhostWord={acceptGhostWord}
+            onDismissGhost={dismissGhost}
           />
 
           {composerVariant === 'minimal' ? (

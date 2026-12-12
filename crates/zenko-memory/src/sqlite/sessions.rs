@@ -630,6 +630,27 @@ impl SqliteStore {
         })
     }
 
+    /// Returns recent non-empty user prompt texts alongside their session's workspace directory,
+    /// ordered newest-first for ZenkoSuggest's Tier-1 history trie & Kneser-Ney phrase graph.
+    pub fn list_recent_user_prompts(&self, limit: usize) -> Result<Vec<(String, String)>> {
+        let cap = limit.clamp(1, 2_000) as i64;
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT COALESCE(json_extract(e.content_json, '$.text'), ''), COALESCE(s.workspace_dir, '')
+                 FROM session_events e
+                 JOIN sessions s ON s.id = e.session_id
+                 WHERE e.role = 'user' AND e.kind = 'message'
+                   AND length(trim(COALESCE(json_extract(e.content_json, '$.text'), ''))) >= 2
+                 ORDER BY e.created_at DESC
+                 LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![cap], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+    }
+
     pub fn list_sibling_branches(
         &self,
         session_id: &str,

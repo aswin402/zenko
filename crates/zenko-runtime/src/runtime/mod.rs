@@ -3283,6 +3283,200 @@ impl AgentRuntime {
         }
     }
 
+    /// Builds a fresh Tier-1 `ZenkoSuggestIndex` from SQLite prompt history, active workspace paths,
+    /// and recent memory/Knowledge Graph entity titles.
+    fn build_suggest_index(&self, cfg: &ZenkoConfig) -> crate::suggest::ZenkoSuggestIndex {
+        let ws = cfg.resolved_workspace_dir();
+        let ws_str = ws.display().to_string();
+        let limit = cfg.autocomplete.max_history_prompts.clamp(20, 2_000);
+        let history = self
+            .store
+            .list_recent_user_prompts(limit)
+            .unwrap_or_default();
+        let mut slot_targets = match cfg.autocomplete.use_workspace_slots {
+            true => crate::suggest::collect_workspace_slot_targets(&ws, 240),
+            false => Vec::new(),
+        };
+        if cfg.autocomplete.use_workspace_slots
+            && let Ok(entries) = self.store.list_memories(60)
+        {
+            for entry in entries {
+                let title = entry.title.trim();
+                if title.len() >= 3 && title.len() <= 48 && !title.contains('\n') {
+                    slot_targets.push(title.to_string());
+                }
+            }
+        }
+        crate::suggest::ZenkoSuggestIndex::build(
+            &history,
+            &ws_str,
+            slot_targets,
+            cfg.autocomplete.use_phrase_graph,
+            cfg.autocomplete.use_workspace_slots,
+        )
+    }
+
+    /// Returns ZenkoSuggest index statistics for Settings diagnostics.
+    pub fn suggest_stats(&self) -> crate::suggest::SuggestStats {
+        let cfg = self.config();
+        let idx = self.build_suggest_index(&cfg);
+        idx.stats(&cfg.autocomplete)
+    }
+
+    /// Computes an inline ghost-text prompt completion using Tier-1 local `ZenkoSuggest`
+    /// (<3 ms offline Rust trie + Kneser-Ney phrase graph + workspace slots) with optional
+    /// Tier-2 bounded fast-AI fallback when `allow_ai` is true and mode is `Hybrid` or `AiOnly`.
+    pub async fn suggest_completion(
+        &self,
+        prefix: &str,
+        allow_ai: bool,
+    ) -> crate::suggest::SuggestResponse {
+        let started = std::time::Instant::now();
+        let cfg = self.config();
+        let mode = cfg.autocomplete.mode;
+        if !cfg.autocomplete.enabled || mode == zenko_core::AutocompleteMode::Off {
+            return crate::suggest::SuggestResponse {
+                completion: String::new(),
+                source: "off".into(),
+                confidence: 0.0,
+                alternates: Vec::new(),
+                latency_ms: started.elapsed().as_millis() as u64,
+                engine_mode: mode.as_str().to_string(),
+            };
+        }
+
+        let mut candidates = match mode {
+            zenko_core::AutocompleteMode::AiOnly => Vec::new(),
+            _ => {
+                let idx = self.build_suggest_index(&cfg);
+                idx.suggest(prefix)
+            }
+        };
+
+        let top_conf = candidates.first().map(|c| c.confidence).unwrap_or(0.0);
+        let should_try_ai = allow_ai
+            && prefix.trim().chars().count() >= 4
+            && match mode {
+                zenko_core::AutocompleteMode::AiOnly => true,
+                zenko_core::AutocompleteMode::Hybrid => top_conf < 0.58,
+                _ => false,
+            };
+
+        if should_try_ai
+            && let Some(ai_suffix) = self.run_suggest_ai_fallback(&cfg, prefix).await
+            && !ai_suffix.trim().is_empty()
+        {
+            candidates.insert(
+                0,
+                crate::suggest::SuggestCandidate {
+                    completion: ai_suffix,
+                    source: "fast_ai".into(),
+                    confidence: 0.76,
+                },
+            );
+            candidates.truncate(zenko_core::SUGGEST_MAX_CANDIDATES);
+        }
+
+        let (completion, source, confidence) = match candidates.first() {
+            Some(best) => (best.completion.clone(), best.source.clone(), best.confidence),
+            None => (String::new(), "none".into(), 0.0),
+        };
+        let alternates = candidates.into_iter().skip(1).collect();
+
+        crate::suggest::SuggestResponse {
+            completion,
+            source,
+            confidence,
+            alternates,
+            latency_ms: started.elapsed().as_millis() as u64,
+            engine_mode: mode.as_str().to_string(),
+        }
+    }
+
+    async fn run_suggest_ai_fallback(&self, cfg: &ZenkoConfig, prefix: &str) -> Option<String> {
+        let model = [
+            cfg.autocomplete.ai_model.as_str(),
+            cfg.provider.fast_model.as_str(),
+            cfg.provider.lead_model.as_str(),
+        ]
+        .into_iter()
+        .map(str::trim)
+        .find(|m| !m.is_empty())?
+        .to_string();
+
+        let trimmed = prefix.chars().rev().take(280).collect::<String>();
+        let tail: String = trimmed.chars().rev().collect();
+        let req = ChatRequest {
+            session_id: format!("suggest_{}", new_id()),
+            model,
+            fallbacks: Vec::new(),
+            system_prompt: "You are an inline ghost-text autocomplete engine for a coding & AI agent chat box. Given the user's partial prompt, output ONLY the natural 3 to 12 word continuation suffix that comes immediately after the final character. Never repeat the prefix, never wrap in quotes, no explanations, single line only.".into(),
+            messages: vec![ChatMessage {
+                role: EventRole::User,
+                content: tail,
+                reasoning_content: None,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                name: None,
+                images: Vec::new(),
+            }],
+            tools: Vec::new(),
+            disable_tool_calls: true,
+            temperature: 0.15,
+            max_tokens: zenko_core::SUGGEST_AI_MAX_TOKENS,
+            enable_streaming: false,
+            enable_prompt_caching: false,
+            sticky_session_routing: false,
+            provider_sort: cfg.provider.provider_sort.clone(),
+            reasoning_effort: None,
+            prompt_cache_key: None,
+        };
+
+        let cancel = CancellationToken::new();
+        let timeout = Duration::from_secs(zenko_core::SUGGEST_AI_TIMEOUT_SECS);
+        let text = tokio::time::timeout(timeout, async {
+            let mut stream = self.provider.stream_chat(req, cancel.clone()).await?;
+            let mut out = String::new();
+            while let Some(item) = stream.next().await {
+                if let LlmDelta::Text(t) = item? {
+                    out.push_str(&t);
+                    if out.len() >= zenko_core::SUGGEST_MAX_GHOST_CHARS {
+                        break;
+                    }
+                }
+            }
+            Ok::<String, ZenkoError>(out)
+        })
+        .await
+        .ok()?
+        .ok()?;
+
+        let single_line = text
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim_matches(|c| c == '"' || c == '\'' || c == '`');
+        let cleaned = match single_line.strip_prefix(prefix) {
+            Some(stripped) => stripped,
+            None => single_line,
+        };
+        let needs_space = !prefix.ends_with(char::is_whitespace)
+            && !cleaned.is_empty()
+            && !cleaned.starts_with(char::is_whitespace)
+            && cleaned
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric());
+        let final_str = match needs_space {
+            true => format!(" {cleaned}"),
+            false => cleaned.to_string(),
+        };
+        match final_str.trim().is_empty() {
+            true => None,
+            false => Some(final_str),
+        }
+    }
+
     /// Async Stage-B iterative-merge checkpoint summarizer using `compaction_model -> fast_model
     /// -> active_model` with automatic zero-LLM deterministic fallback on timeout or error.
     #[allow(clippy::too_many_arguments)]

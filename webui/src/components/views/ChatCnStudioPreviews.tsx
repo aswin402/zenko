@@ -843,6 +843,81 @@ function ComposerAttachmentsPreview({ ui }: { ui: UiCustomization }) {
   )
 }
 
+function ComposerAutocompletePreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const [text, setText] = useState('fix the ui bug in ')
+  const sampleGhost = 'webui/src/components/chat/PromptComposer.tsx and run just verify'
+  const enabled = chatSlot.composer_autocomplete_enabled !== false
+  const ghostStyle = (chatSlot.composer_autocomplete_style || 'muted_ghost') as
+    | 'muted_ghost'
+    | 'italic_whisper'
+    | 'accent_tint'
+    | 'shimmer_hint'
+    | 'underline_draft'
+  const ghostOpacity = Number(chatSlot.composer_autocomplete_opacity ?? 48)
+  const ghostHint = (chatSlot.composer_autocomplete_hint || 'tab_pill') as
+    | 'tab_pill'
+    | 'arrow_pill'
+    | 'source_pill'
+    | 'hidden'
+  const badgeChrome = resolveComponentChrome(chatSlot, 'composer_autocomplete')
+  const activeGhost = enabled
+    ? text === 'fix the ui bug in '
+      ? sampleGhost
+      : sampleGhost.toLowerCase().startsWith(text.replace(/^fix the ui bug in /i, '').toLowerCase())
+        ? sampleGhost.slice(text.replace(/^fix the ui bug in /i, '').length)
+        : ''
+    : ''
+
+  return (
+    <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
+          <span>
+            style: <strong style={{ color: 'var(--accent)' }}>{ghostStyle}</strong> · opacity:{' '}
+            {ghostOpacity}% · Tab = full · → = word
+          </span>
+          {text !== 'fix the ui bug in ' ? (
+            <button
+              type="button"
+              onClick={() => setText('fix the ui bug in ')}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] text-[var(--fg)] hover:border-[var(--accent)]"
+            >
+              <RotateCcw className="size-3" /> Reset
+            </button>
+          ) : null}
+        </div>
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)]">
+          <SmoothCaretTextarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={2}
+            cursorStyle={chatSlot.composer_cursor_style || 'skiper106_smooth'}
+            cursorSpeed={chatSlot.composer_cursor_speed || 'smooth'}
+            ghostText={activeGhost}
+            ghostSource="workspace_slot"
+            ghostStyle={ghostStyle}
+            ghostOpacity={ghostOpacity}
+            ghostHintBadge={ghostHint}
+            ghostBadgeChrome={badgeChrome}
+            ghostPreviewForce={enabled}
+            onAcceptGhostFull={() => {
+              if (activeGhost) setText(`${text}${activeGhost}`)
+            }}
+            onAcceptGhostWord={() => {
+              if (!activeGhost) return
+              const m = activeGhost.match(/^(\s*\S+)/)
+              const chunk = m ? m[1] : activeGhost
+              setText(`${text}${chunk}`)
+            }}
+            className="block min-h-[68px] w-full resize-none bg-transparent px-4 py-3 text-[14px] leading-relaxed text-[var(--fg)] outline-none"
+          />
+        </div>
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
 function PromptMenuPanelPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
   const chatSlot = ui.components.chat_page
   const [animSeq, setAnimSeq] = useState(0)
@@ -2062,6 +2137,7 @@ export function renderChatCnStudioPreview(
     // ── Composer & Controls ──────────────────────────────────────────────────
     chatcn_prompt_input: () => <ChatCnPromptInputPreview ctx={ctx} />,
     chatcn_composer_cursor: () => <ChatCnComposerCursorPreview ui={ui} />,
+    composer_autocomplete: () => <ComposerAutocompletePreview ui={ui} />,
     prompt_attach_btn: () => <PromptAttachPreview ui={ui} />,
     composer_attachments: () => <ComposerAttachmentsPreview ui={ui} />,
     prompt_model_picker: () => <PromptModelPickerPreview ctx={ctx} />,
@@ -2801,6 +2877,7 @@ export function renderChatCnStudioPreview(
     'chatcn_scroll_to_bottom',
     'chatcn_prompt_input',
     'chatcn_composer_cursor',
+    'composer_autocomplete',
     'prompt_attach_btn',
     'composer_attachments',
     'prompt_model_picker',

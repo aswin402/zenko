@@ -1508,6 +1508,14 @@ pub struct ChatPageSlotConfig {
     pub composer_attachments_variant: String,
     #[serde(default = "default_true_ui")]
     pub composer_attachments_show_size: bool,
+    #[serde(default = "default_true_ui")]
+    pub composer_autocomplete_enabled: bool,
+    #[serde(default = "default_composer_autocomplete_style")]
+    pub composer_autocomplete_style: String,
+    #[serde(default = "default_composer_autocomplete_opacity")]
+    pub composer_autocomplete_opacity: u8,
+    #[serde(default = "default_composer_autocomplete_hint")]
+    pub composer_autocomplete_hint: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1779,6 +1787,10 @@ impl Default for ChatPageSlotConfig {
             worked_for_activity_style: default_worked_for_group_style(),
             composer_attachments_variant: default_composer_attachments_variant(),
             composer_attachments_show_size: true,
+            composer_autocomplete_enabled: true,
+            composer_autocomplete_style: default_composer_autocomplete_style(),
+            composer_autocomplete_opacity: default_composer_autocomplete_opacity(),
+            composer_autocomplete_hint: default_composer_autocomplete_hint(),
         }
     }
 }
@@ -1941,6 +1953,9 @@ fn default_notice_banner_style() -> String { "chatcn_banners".into() }
 fn default_selection_toolbar_style() -> String { "chatcn_floating".into() }
 fn default_rich_blocks_style() -> String { "chatcn_rich".into() }
 fn default_composer_attachments_variant() -> String { "aui_composer_attachments".into() }
+fn default_composer_autocomplete_style() -> String { "muted_ghost".into() }
+fn default_composer_autocomplete_opacity() -> u8 { 48 }
+fn default_composer_autocomplete_hint() -> String { "tab_pill".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardSlotConfig {

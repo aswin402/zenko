@@ -326,6 +326,10 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_handoff_variant: 'card_banner',
     composer_attachments_variant: 'aui_composer_attachments',
     composer_attachments_show_size: true,
+    composer_autocomplete_enabled: true,
+    composer_autocomplete_style: 'muted_ghost',
+    composer_autocomplete_opacity: 48,
+    composer_autocomplete_hint: 'tab_pill',
   },
   dashboard: {
     layout: 'bento_grid',

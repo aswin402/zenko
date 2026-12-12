@@ -177,6 +177,11 @@ pub fn build_router(state: WebState) -> Router {
             get(api::api_get_session_attachment),
         )
         .route("/api/workspace/files", get(api::api_search_workspace_files))
+        .route("/api/suggest", post(api::api_suggest))
+        .route(
+            "/api/suggest/config",
+            get(api::api_suggest_stats).patch(api::api_update_suggest_config),
+        )
         .route("/api/sessions/{id}/steer", post(api::api_steer_session))
         .route(
             "/api/sessions/{id}/background",

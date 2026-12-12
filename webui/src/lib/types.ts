@@ -1539,6 +1539,10 @@ export interface ComponentSlots {
     chatcn_handoff_variant?: 'card_banner' | 'arrow_pill' | 'timeline_step' | 'minimal_inline'
     composer_attachments_variant?: 'aui_composer_attachments' | 'chatcn_file_cards' | 'uistacks_attachments' | 'minimal_pills'
     composer_attachments_show_size?: boolean
+    composer_autocomplete_enabled?: boolean
+    composer_autocomplete_style?: 'muted_ghost' | 'italic_whisper' | 'accent_tint' | 'shimmer_hint' | 'underline_draft'
+    composer_autocomplete_opacity?: number
+    composer_autocomplete_hint?: 'tab_pill' | 'arrow_pill' | 'source_pill' | 'hidden'
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'

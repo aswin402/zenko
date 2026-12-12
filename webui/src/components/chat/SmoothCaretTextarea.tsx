@@ -28,6 +28,22 @@ export type ComposerInputAnimation =
   | 'keystroke_bloom'
   | 'placeholder_slide'
 
+export type ComposerAutocompleteStyle =
+  | 'muted_ghost'
+  | 'italic_whisper'
+  | 'accent_tint'
+  | 'shimmer_hint'
+  | 'underline_draft'
+
+export type ComposerAutocompleteHint = 'tab_pill' | 'arrow_pill' | 'source_pill' | 'hidden'
+
+const GHOST_SOURCE_LABELS: Readonly<Record<string, string>> = {
+  history: 'History',
+  workspace_slot: 'Workspace',
+  phrase_graph: 'Suggest',
+  fast_ai: 'AI',
+}
+
 const CURSOR_SPRING_PRESETS: Readonly<
   Record<ComposerCursorSpeed, { stiffness: number; damping: number; mass: number }>
 > = {
@@ -70,6 +86,18 @@ export interface SmoothCaretTextareaProps
   cursorSpeed?: ComposerCursorSpeed
   inputAnimation?: ComposerInputAnimation
   wrapperClassName?: string
+  /** Inline ghost-text autocomplete suffix rendered seamlessly after the caret. */
+  ghostText?: string
+  ghostSource?: string
+  ghostStyle?: ComposerAutocompleteStyle
+  ghostOpacity?: number
+  ghostHintBadge?: ComposerAutocompleteHint
+  ghostBadgeChrome?: string
+  /** Forces ghost overlay visibility even when unfocused (for Appearance Studio preview). */
+  ghostPreviewForce?: boolean
+  onAcceptGhostFull?: () => void
+  onAcceptGhostWord?: () => void
+  onDismissGhost?: () => void
 }
 
 /**
@@ -89,10 +117,22 @@ export const SmoothCaretTextarea = forwardRef<HTMLTextAreaElement, SmoothCaretTe
       inputAnimation = 'none',
       className,
       wrapperClassName,
+      ghostText = '',
+      ghostSource = 'history',
+      ghostStyle = 'muted_ghost',
+      ghostOpacity = 48,
+      ghostHintBadge = 'tab_pill',
+      ghostBadgeChrome,
+      ghostPreviewForce = false,
+      onAcceptGhostFull,
+      onAcceptGhostWord,
+      onDismissGhost,
       onChange,
       onFocus,
       onBlur,
+      onKeyDown,
       onKeyUp,
+      onScroll,
       onClick,
       onSelect,
       placeholder,
@@ -103,13 +143,26 @@ export const SmoothCaretTextarea = forwardRef<HTMLTextAreaElement, SmoothCaretTe
   ) {
     const innerRef = useRef<HTMLTextAreaElement>(null)
     const mirrorRef = useRef<HTMLDivElement>(null)
+    const ghostOverlayRef = useRef<HTMLDivElement>(null)
     const prefersReducedMotion = useReducedMotion() === true
 
     useImperativeHandle(forwardedRef, () => innerRef.current as HTMLTextAreaElement)
 
     const [focused, setFocused] = useState(false)
+    const [caretAtEnd, setCaretAtEnd] = useState(true)
     const [bloomTick, setBloomTick] = useState(0)
     const [caretHeight, setCaretHeight] = useState(18)
+
+    const syncCaretEnd = useCallback((ta: HTMLTextAreaElement | null) => {
+      if (!ta) return
+      const s = ta.selectionStart ?? ta.value.length
+      const e = ta.selectionEnd ?? ta.value.length
+      setCaretAtEnd(s === e && e === ta.value.length)
+      if (ghostOverlayRef.current) {
+        ghostOverlayRef.current.scrollTop = ta.scrollTop
+        ghostOverlayRef.current.scrollLeft = ta.scrollLeft
+      }
+    }, [])
 
     const caretX = useMotionValue(0)
     const caretY = useMotionValue(0)
@@ -203,6 +256,12 @@ export const SmoothCaretTextarea = forwardRef<HTMLTextAreaElement, SmoothCaretTe
 
     const showSlidePlaceholder =
       inputAnimation === 'placeholder_slide' && value.length === 0 && Boolean(placeholder)
+    const showGhost =
+      Boolean(ghostText) &&
+      value.length > 0 &&
+      (ghostPreviewForce || (focused && caretAtEnd))
+    const ghostSourceLabel = GHOST_SOURCE_LABELS[ghostSource] || 'Suggest'
+    const ghostAlpha = Math.max(0.2, Math.min(0.85, (ghostOpacity ?? 48) / 100))
 
     return (
       <div
@@ -210,11 +269,58 @@ export const SmoothCaretTextarea = forwardRef<HTMLTextAreaElement, SmoothCaretTe
         data-cursor-style={cursorStyle}
         data-input-animation={inputAnimation}
         data-focused={focused ? 'true' : undefined}
+        data-has-ghost={showGhost ? 'true' : undefined}
         className={cn(
           'relative w-full transition-[transform,box-shadow] duration-200',
           wrapperClassName,
         )}
       >
+        {showGhost ? (
+          <div
+            ref={ghostOverlayRef}
+            aria-hidden="true"
+            data-slot="composer-ghost-overlay"
+            className={cn(
+              'pointer-events-none absolute inset-0 z-0 overflow-hidden whitespace-pre-wrap [overflow-wrap:anywhere] select-none',
+              className,
+            )}
+          >
+            <span className="invisible">{value}</span>
+            <span
+              data-slot="composer-ghost-text"
+              data-ghost-style={ghostStyle}
+              data-ghost-source={ghostSource}
+              style={{ opacity: ghostAlpha }}
+              className={cn(
+                'transition-opacity duration-150',
+                ghostStyle === 'italic_whisper' && 'italic text-[var(--muted)]',
+                ghostStyle === 'accent_tint' && 'text-[var(--accent)]',
+                ghostStyle === 'shimmer_hint' && 'zenko-ghost-shimmer',
+                ghostStyle === 'underline_draft' &&
+                  'text-[var(--muted)] underline decoration-dashed decoration-[var(--accent)]/60 underline-offset-4',
+                ghostStyle === 'muted_ghost' && 'text-[var(--muted)]',
+              )}
+            >
+              {ghostText}
+            </span>
+            {ghostHintBadge !== 'hidden' ? (
+              <span
+                data-slot="composer-ghost-hint"
+                data-hint-style={ghostHintBadge}
+                className={cn(
+                  'ml-1.5 inline-flex align-baseline items-center rounded border border-[var(--border)] bg-[var(--surface)]/92 px-1.5 py-0.5 font-mono text-[9.5px] leading-none text-[var(--muted)]',
+                  ghostBadgeChrome,
+                )}
+              >
+                {ghostHintBadge === 'arrow_pill'
+                  ? '→'
+                  : ghostHintBadge === 'source_pill'
+                    ? `Tab · ${ghostSourceLabel}`
+                    : 'Tab'}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
         {inputAnimation === 'keystroke_bloom' && bloomTick > 0 && !prefersReducedMotion ? (
           <motion.span
             key={bloomTick}
@@ -256,10 +362,36 @@ export const SmoothCaretTextarea = forwardRef<HTMLTextAreaElement, SmoothCaretTe
           onChange={(e) => {
             onChange?.(e)
             if (inputAnimation === 'keystroke_bloom') setBloomTick((t) => t + 1)
+            syncCaretEnd(e.target)
             requestAnimationFrame(() => syncCaret(e.target))
+          }}
+          onKeyDown={(e) => {
+            if (showGhost && !e.nativeEvent.isComposing) {
+              if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault()
+                onAcceptGhostFull?.()
+                return
+              }
+              if (
+                e.key === 'ArrowRight' &&
+                !e.shiftKey &&
+                (e.altKey || e.ctrlKey || e.metaKey || caretAtEnd)
+              ) {
+                e.preventDefault()
+                onAcceptGhostWord?.()
+                return
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                onDismissGhost?.()
+                return
+              }
+            }
+            onKeyDown?.(e)
           }}
           onFocus={(e) => {
             setFocused(true)
+            syncCaretEnd(e.target)
             onFocus?.(e)
             requestAnimationFrame(() => syncCaret(e.target))
           }}
@@ -268,16 +400,26 @@ export const SmoothCaretTextarea = forwardRef<HTMLTextAreaElement, SmoothCaretTe
             caretOpacity.set(0)
             onBlur?.(e)
           }}
+          onScroll={(e) => {
+            if (ghostOverlayRef.current) {
+              ghostOverlayRef.current.scrollTop = e.currentTarget.scrollTop
+              ghostOverlayRef.current.scrollLeft = e.currentTarget.scrollLeft
+            }
+            onScroll?.(e)
+          }}
           onKeyUp={(e) => {
             onKeyUp?.(e)
+            syncCaretEnd(e.currentTarget)
             syncCaret(e.currentTarget)
           }}
           onClick={(e) => {
             onClick?.(e)
+            syncCaretEnd(e.currentTarget)
             syncCaret(e.currentTarget)
           }}
           onSelect={(e) => {
             onSelect?.(e)
+            syncCaretEnd(e.currentTarget)
             syncCaret(e.currentTarget)
           }}
         />

@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.166] - 2026-12-12
+
+Built **ZenkoSuggest** — an ultra-fast, offline-first 2-Tier Hybrid **Inline Ghost-Text Autocomplete** system for the Chat Composer with Appearance Studio customization and a dedicated Settings Studio control panel.
+
+### Added
+- **ZenkoSuggest Rust Engine (`crates/zenko-runtime/src/suggest.rs`, `crates/zenko-memory/src/sqlite/sessions.rs`, `crates/zenko-core/src/{config,constants}.rs`, `crates/zenko-webui/src/api/suggest.rs`):**
+  - **Tier-1 Local Engine (<3 ms, <5 MB RAM, 100% offline):**
+    1. **Recency + Frequency + Workspace-Weighted History Prefix Matcher** (`source: "history"`) over recent SQLite user prompts.
+    2. **Parameterized `<file>` Workspace & Knowledge Graph Slot Templates** (`source: "workspace_slot"`) completing live workspace paths, basenames, and Knowledge Graph titles.
+    3. **Interpolated Kneser-Ney Phrase Graph** (`source: "phrase_graph"`, order 4 → 3 → 2 backoff with distinct-left-context diversity) supporting both mid-word and natural multi-word continuations without random word-salad.
+  - **Tier-2 Optional Fast AI Pause Fallback (`source: "fast_ai"`):** In `Hybrid` or `AiOnly` mode, triggers a bounded 32-token / 4-second fast-model continuation only after a typing pause when Tier-1 confidence is low.
+  - Added `POST /api/suggest`, `GET /api/suggest/config`, and `PATCH /api/suggest/config` endpoints plus persisted `[autocomplete]` config in `zenko.toml`.
+- **Inline Ghost-Text Composer & Zero-Flicker UX (`webui/src/components/chat/{SmoothCaretTextarea,PromptComposer}.tsx`, `webui/src/components/ui/chatcn/prompt-input.tsx`):**
+  - Added subpixel-aligned inline ghost-text mirror layer synced with textarea scroll & caret-at-end state, zero-flicker synchronous prefix slicing while typing, **`Tab`** full-accept, **`→` / `Alt+→`** word-by-word accept, and **`Esc`** dismiss.
+- **Appearance Studio & Settings Studio Integration (`crates/zenko-core/src/{ui,studio_schema/mod,studio_schema/tree}.rs`, `webui/src/components/views/{ChatCnStudioPreviews,AutocompleteSettingsPanel,SetupView}.tsx`):**
+  - Added **`Ghost-Text Autocomplete`** (`composer_autocomplete`) in **Appearance Studio → Chat Page → Composer & Controls** with 5 styles (`Muted Ghost`, `Italic Whisper`, `Accent Tint`, `Shimmer Sweep`, `Dashed Underline`), opacity slider (`25%–80%`), 4 hint keycap styles (`Tab`, `→`, `Tab · Source`, `Hidden`), and independent Border, Corner Radius & Background chrome.
+  - Added **`ZenkoSuggest Autocomplete`** page in **Settings Studio → Intelligence & Economy** with live index telemetry, engine mode selector (`ZenkoSuggest Local`, `2-Tier Hybrid`, `Fast AI Only`, `Off`), layer toggles, history depth slider, fast-model override, and an interactive live tester.
+
 ## [0.1.165] - 2026-12-12
 
 Added full **Chat Composer Attachments** (`Ctrl+V` clipboard image/file paste, OS file & folder upload pickers, drag-and-drop, live workspace file & folder search, click-to-zoom lightbox, end-to-end multimodal vision & document backend wiring, and dedicated Appearance Studio customization based on **Assistant-UI `elements/composer-attachments`**) and unified **Global Tooltips** so the Chat Input Box and Chat Page strictly inherit Foundations -> Tooltips & Hover Hints.

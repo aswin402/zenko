@@ -27,6 +27,7 @@ pub mod scheduler;
 pub mod shunt;
 pub mod skill_lift;
 pub mod skill_opt;
+pub mod suggest;
 pub mod telemetry;
 pub mod tool_router;
 pub mod watchers;
@@ -98,5 +99,9 @@ pub use quality_hooks::{
 };
 pub use runtime::{AgentRuntime, TurnOptions, TurnResult};
 pub use scheduler::{ToolWave, execute_tool_waves, partition_tool_waves};
+pub use suggest::{
+    SuggestCandidate, SuggestResponse, SuggestStats, ZenkoSuggestIndex,
+    collect_workspace_slot_targets,
+};
 pub use telemetry::{LogBroadcastLayer, LogBuffer, current_rss_bytes};
 pub use watchers::run_workspace_watchers;

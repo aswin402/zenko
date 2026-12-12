@@ -56,6 +56,7 @@ mod openai_webhooks;
 mod research_vault;
 mod sessions;
 mod setup_gateways;
+mod suggest;
 mod tasks_checkpoints;
 mod ui_models;
 
@@ -70,5 +71,6 @@ pub use openai_webhooks::*;
 pub use research_vault::*;
 pub use sessions::*;
 pub use setup_gateways::*;
+pub use suggest::*;
 pub use tasks_checkpoints::*;
 pub use ui_models::*;

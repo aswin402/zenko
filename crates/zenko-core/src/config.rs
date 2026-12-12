@@ -1605,6 +1605,85 @@ fn default_economy_p90_multiplier() -> f64 {
     ECONOMY_LOOP_P90_MULTIPLIER
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AutocompleteMode {
+    Off,
+    #[default]
+    LocalOnly,
+    Hybrid,
+    AiOnly,
+}
+
+impl AutocompleteMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::LocalOnly => "local_only",
+            Self::Hybrid => "hybrid",
+            Self::AiOnly => "ai_only",
+        }
+    }
+
+    pub fn from_str_loose(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "disabled" | "none" => Self::Off,
+            "hybrid" => Self::Hybrid,
+            "ai_only" | "ai" => Self::AiOnly,
+            _ => Self::LocalOnly,
+        }
+    }
+}
+
+/// Declarative configuration for ZenkoSuggest inline ghost-text prompt autocomplete.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutocompleteConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mode: AutocompleteMode,
+    #[serde(default = "default_suggest_max_history")]
+    pub max_history_prompts: usize,
+    #[serde(default = "default_true")]
+    pub use_phrase_graph: bool,
+    #[serde(default = "default_true")]
+    pub use_workspace_slots: bool,
+    /// Optional explicit fast model ID for Tier-2 hybrid/AI fallback (defaults to `provider.fast_model`).
+    #[serde(default)]
+    pub ai_model: String,
+    #[serde(default = "default_suggest_debounce_ms")]
+    pub debounce_ms: u16,
+    #[serde(default = "default_suggest_ai_pause_ms")]
+    pub ai_pause_ms: u16,
+}
+
+impl Default for AutocompleteConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: AutocompleteMode::LocalOnly,
+            max_history_prompts: default_suggest_max_history(),
+            use_phrase_graph: true,
+            use_workspace_slots: true,
+            ai_model: String::new(),
+            debounce_ms: default_suggest_debounce_ms(),
+            ai_pause_ms: default_suggest_ai_pause_ms(),
+        }
+    }
+}
+
+fn default_suggest_max_history() -> usize {
+    SUGGEST_DEFAULT_MAX_HISTORY_PROMPTS
+}
+
+fn default_suggest_debounce_ms() -> u16 {
+    SUGGEST_DEFAULT_DEBOUNCE_MS
+}
+
+fn default_suggest_ai_pause_ms() -> u16 {
+    SUGGEST_AI_PAUSE_MS
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ZenkoConfig {
     #[serde(default)]
@@ -1647,6 +1726,8 @@ pub struct ZenkoConfig {
     pub watchers: Vec<WorkspaceWatcherConfig>,
     #[serde(default)]
     pub hooks: Vec<HookConfig>,
+    #[serde(default)]
+    pub autocomplete: AutocompleteConfig,
 }
 
 impl ZenkoConfig {

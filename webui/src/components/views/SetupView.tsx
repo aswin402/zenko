@@ -52,6 +52,7 @@ import type {
   ZModeDescriptor,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { AutocompleteSettingsPanel } from '@/components/views/AutocompleteSettingsPanel'
 import {
   FALLBACK_CONCISE_MODES,
   FALLBACK_ZMODES,
@@ -1324,6 +1325,8 @@ export function SetupView({
         />
       </div>
     ),
+
+    autocomplete: () => <AutocompleteSettingsPanel toast={toast} />,
 
     telegram: () => (
       <div className="flex flex-col gap-5">
