@@ -1690,6 +1690,34 @@ pub const ZBROWSER_MAX_CURSOR_SIZE_PX: u16 = 48;
 pub const ZBROWSER_DEFAULT_MENU_POSITION: &str = "bottom-center";
 pub const ZBROWSER_VISION_MAX_IMAGE_BYTES: usize = 1_500_000;
 pub const ZBROWSER_VISION_MAX_ATTACHMENTS_PER_TURN: usize = 2;
+/// WebUI HTTP request body cap (bounded for pasted screenshots & document uploads).
+pub const WEBUI_MAX_REQUEST_BODY_BYTES: usize = 24 * 1024 * 1024;
+/// Maximum number of attachments accepted per user chat turn.
+pub const COMPOSER_MAX_ATTACHMENTS: usize = 8;
+/// Maximum raw byte size accepted per individual composer attachment (10 MiB).
+pub const COMPOSER_MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
+/// Maximum raw byte size forwarded inline as base64 vision payload per image.
+pub const COMPOSER_VISION_MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum user-attached vision images replayed into the active LLM context window.
+pub const COMPOSER_VISION_MAX_IMAGES_PER_TURN: usize = 4;
+/// Maximum UTF-8 characters of a text/code attachment excerpt injected per attachment.
+pub const COMPOSER_MAX_INLINE_TEXT_CHARS: usize = 24_000;
+/// Workspace file/folder search bounds for the chat composer attachment picker.
+pub const WORKSPACE_FILE_SEARCH_DEFAULT_LIMIT: usize = 36;
+pub const WORKSPACE_FILE_SEARCH_MAX_LIMIT: usize = 80;
+pub const WORKSPACE_FILE_SEARCH_MAX_SCAN: usize = 4_000;
+pub const WORKSPACE_FILE_SEARCH_IGNORED_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    ".next",
+    "dist",
+    "build",
+    ".cache",
+    "__pycache__",
+    ".venv",
+    "venv",
+];
 pub const ZBROWSER_SPA_SHELL_MARKERS: &[&str] = &[
     "id=\"root\"",
     "id=\"app\"",

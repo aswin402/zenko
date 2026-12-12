@@ -1,13 +1,20 @@
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Brain,
+  FileCode2,
+  FileText,
   FolderOpen,
+  FolderPlus,
+  FolderSearch,
   GitBranch,
   Hand,
   ListChecks,
+  Loader2,
   Network,
   Paperclip,
   Pencil,
+  Search,
+  Upload,
   Wrench,
   X,
   Zap,
@@ -36,6 +43,7 @@ import { InlineChip, type InlineChipKind } from '@/components/ui/chatcn/inline-c
 import {
   PromptInput,
   PromptInputActions,
+  PromptInputAttachments,
   PromptInputButton,
   PromptInputSubmit,
   PromptInputTextarea,
@@ -43,6 +51,14 @@ import {
   PromptInputTools,
   type PromptInputVariant,
 } from '@/components/ui/chatcn/prompt-input'
+import {
+  COMPOSER_MAX_ATTACHMENTS,
+  COMPOSER_MAX_FILE_BYTES,
+  ComposerAttachmentsStrip,
+  filesToComposerAttachments,
+  formatAttachmentBytes,
+  type ComposerAttachmentItem,
+} from '@/components/assistant-ui/elements/composer-attachments'
 import {
   PermissionMode,
   type PermissionModeOption,
@@ -272,6 +288,9 @@ export const PromptComposer = memo(function PromptComposer({
   compactWrapper = false,
   previewActiveLoader = false,
   previewBackdrop = false,
+  attachments,
+  onAttachmentsChange,
+  onNotify,
 }: {
   value: string
   onChange: (v: string) => void
@@ -315,11 +334,115 @@ export const PromptComposer = memo(function PromptComposer({
   compactWrapper?: boolean
   previewActiveLoader?: boolean
   previewBackdrop?: boolean
+  attachments?: ComposerAttachmentItem[]
+  onAttachmentsChange?: (next: ComposerAttachmentItem[]) => void
+  onNotify?: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }) {
   const [attachOpen, setAttachOpen] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
   const [conciseOpen, setConciseOpen] = useState(false)
   const [contextData, setContextData] = useState<ContextBreakdown | null>(null)
+  const [internalAttachments, setInternalAttachments] = useState<ComposerAttachmentItem[]>([])
+  const [wsQuery, setWsQuery] = useState('')
+  const [wsKind, setWsKind] = useState<'all' | 'files' | 'dirs'>('all')
+  const [wsResults, setWsResults] = useState<
+    Array<{ path: string; name: string; is_dir: boolean; size_bytes: number; ext: string }>
+  >([])
+  const [wsLoading, setWsLoading] = useState(false)
+  const filePickerRef = useRef<HTMLInputElement>(null)
+  const folderPickerRef = useRef<HTMLInputElement>(null)
+
+  const stagedAttachments = attachments ?? internalAttachments
+  const setStagedAttachments = useCallback(
+    (updater: ComposerAttachmentItem[] | ((prev: ComposerAttachmentItem[]) => ComposerAttachmentItem[])) => {
+      if (onAttachmentsChange) {
+        const next = typeof updater === 'function' ? updater(stagedAttachments) : updater
+        onAttachmentsChange(next)
+      } else {
+        setInternalAttachments(updater)
+      }
+    },
+    [onAttachmentsChange, stagedAttachments],
+  )
+
+  const handleIncomingFiles = useCallback(
+    async (files: File[], source: 'paste' | 'drop' | 'picker' | 'folder') => {
+      if (!files.length) return
+      const { accepted, rejected } = await filesToComposerAttachments(
+        files,
+        source,
+        stagedAttachments.length,
+      )
+      if (accepted.length > 0) {
+        setStagedAttachments([...stagedAttachments, ...accepted])
+      }
+      if (rejected.length > 0) {
+        onNotify?.(rejected[0], 'error')
+      }
+    },
+    [onNotify, setStagedAttachments, stagedAttachments],
+  )
+
+  const handleAttachWorkspaceHit = useCallback(
+    (hit: { path: string; name: string; is_dir: boolean; size_bytes: number; ext: string }) => {
+      if (stagedAttachments.some((a) => a.workspace_path === hit.path)) {
+        onNotify?.(`Already attached: ${hit.path}`, 'info')
+        return
+      }
+      if (stagedAttachments.length >= COMPOSER_MAX_ATTACHMENTS) {
+        onNotify?.(`Limit of ${COMPOSER_MAX_ATTACHMENTS} attachments reached.`, 'error')
+        return
+      }
+      const nextItem: ComposerAttachmentItem = {
+        id: `ws_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        name: hit.name || hit.path,
+        mime_type: hit.is_dir ? 'inode/directory' : 'text/plain',
+        size_bytes: hit.size_bytes,
+        kind: hit.is_dir ? 'workspace_folder' : 'workspace_file',
+        workspace_path: hit.path,
+        source: 'workspace',
+      }
+      setStagedAttachments([...stagedAttachments, nextItem])
+      setAttachOpen(false)
+    },
+    [onNotify, setStagedAttachments, stagedAttachments],
+  )
+
+  const handleRemoveAttachment = useCallback(
+    (id: string) => {
+      setStagedAttachments(stagedAttachments.filter((a) => a.id !== id))
+    },
+    [setStagedAttachments, stagedAttachments],
+  )
+
+  useEffect(() => {
+    if (!attachOpen) return
+    let alive = true
+    setWsLoading(true)
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams()
+      if (wsQuery.trim()) params.set('q', wsQuery.trim())
+      if (wsKind !== 'all') params.set('kind', wsKind)
+      params.set('limit', '24')
+      api<{
+        root: string
+        entries: Array<{ path: string; name: string; is_dir: boolean; size_bytes: number; ext: string }>
+      }>(`/api/workspace/files?${params.toString()}`)
+        .then((res) => {
+          if (alive) setWsResults(Array.isArray(res.entries) ? res.entries : [])
+        })
+        .catch(() => {
+          if (alive) setWsResults([])
+        })
+        .finally(() => {
+          if (alive) setWsLoading(false)
+        })
+    }, 120)
+    return () => {
+      alive = false
+      window.clearTimeout(timer)
+    }
+  }, [attachOpen, wsQuery, wsKind])
 
   useEffect(() => {
     setContextData(null)
@@ -397,6 +520,9 @@ export const PromptComposer = memo(function PromptComposer({
   const contextMeterVariant = chatSlot?.chatcn_context_meter_variant || 'ring'
   const promptInputChrome = resolveComponentChrome(chatSlot, 'prompt_input')
   const attachChrome = resolveComponentChrome(chatSlot, 'prompt_attach')
+  const attachmentsChrome = resolveComponentChrome(chatSlot, 'composer_attachments')
+  const attachmentsVariant = chatSlot?.composer_attachments_variant || 'aui_composer_attachments'
+  const attachmentsShowSize = chatSlot?.composer_attachments_show_size !== false
   const modelPickerChrome = resolveComponentChrome(chatSlot, 'prompt_model_picker')
   const permissionChrome = resolveComponentChrome(chatSlot, 'prompt_permission')
   const zmodeChrome = resolveComponentChrome(chatSlot, 'prompt_zmode')
@@ -458,7 +584,7 @@ export const PromptComposer = memo(function PromptComposer({
     : 'Ask Zenko anything…'
 
   const promptStatus = isRunning
-    ? value.trim().length > 0
+    ? value.trim().length > 0 || stagedAttachments.length > 0
       ? 'idle'
       : 'streaming'
     : 'idle'
@@ -641,9 +767,23 @@ export const PromptComposer = memo(function PromptComposer({
           value={value}
           onValueChange={onChange}
           onSubmit={() => {
-            if (value.trim()) onSend()
+            if (value.trim() || stagedAttachments.length > 0) onSend()
           }}
           onStop={onStop}
+          onFiles={(files, source) => void handleIncomingFiles(files, source)}
+          onFilesRejected={(rejections) => {
+            if (rejections[0]) {
+              onNotify?.(
+                `${rejections[0].file.name}: ${rejections[0].reason.replace('-', ' ')}`,
+                'error',
+              )
+            }
+          }}
+          maxFiles={COMPOSER_MAX_ATTACHMENTS}
+          maxFileSize={COMPOSER_MAX_FILE_BYTES}
+          hasContent={stagedAttachments.length > 0}
+          dropLabel="Drop images, docs, or code files"
+          dropHint="Also supports Ctrl+V paste & workspace folder search"
           status={promptStatus}
           variant={composerVariant}
           suppressDefaultSurface={Boolean(customShellClass)}
@@ -660,6 +800,53 @@ export const PromptComposer = memo(function PromptComposer({
           data-composer-shadow={showBackdropShadow ? backdropSpec.shadowVariant : undefined}
           data-composer-focus={composerInputAnimation}
         >
+          <input
+            ref={filePickerRef}
+            type="file"
+            multiple
+            accept="image/*,.pdf,.txt,.md,.markdown,.json,.csv,.tsv,.xml,.yml,.yaml,.toml,.rs,.ts,.tsx,.js,.jsx,.py,.go,.java,.c,.cpp,.h,.html,.css,.sql,.sh,.doc,.docx,.xlsx,.zip"
+            tabIndex={-1}
+            aria-hidden="true"
+            className="hidden"
+            onChange={(e) => {
+              const picked = Array.from(e.target.files ?? [])
+              if (picked.length > 0) void handleIncomingFiles(picked, 'picker')
+              e.target.value = ''
+            }}
+          />
+          <input
+            ref={(el) => {
+              folderPickerRef.current = el
+              if (el) {
+                el.setAttribute('webkitdirectory', '')
+                el.setAttribute('directory', '')
+              }
+            }}
+            type="file"
+            multiple
+            tabIndex={-1}
+            aria-hidden="true"
+            className="hidden"
+            onChange={(e) => {
+              const picked = Array.from(e.target.files ?? [])
+              if (picked.length > 0) void handleIncomingFiles(picked, 'folder')
+              e.target.value = ''
+            }}
+          />
+
+          {stagedAttachments.length > 0 ? (
+            <PromptInputAttachments className="px-3 pt-3 pb-0.5">
+              <ComposerAttachmentsStrip
+                items={stagedAttachments}
+                variant={attachmentsVariant}
+                showSize={attachmentsShowSize}
+                itemChromeClass={attachmentsChrome}
+                onRemove={handleRemoveAttachment}
+                onAdd={() => setAttachOpen(true)}
+              />
+            </PromptInputAttachments>
+          ) : null}
+
           <PromptInputTextarea
             placeholder={placeholder}
             cursorStyle={composerCursorStyle}
@@ -675,16 +862,16 @@ export const PromptComposer = memo(function PromptComposer({
               <PromptInputTools className="flex-wrap">
                 {showAttach ? (
                   <Popover open={attachOpen} onOpenChange={setAttachOpen}>
-                    <Tooltip content="Insert context reference">
+                    <Tooltip content="Attach files, search folders, or paste (Ctrl+V)">
                       <PopoverTrigger asChild>
                         <PromptInputButton
-                          aria-label="Insert context reference"
+                          aria-label="Attach files or search workspace folders"
                           data-attach-variant={attachVariant}
                           className={cn(attachVariantCls, attachChrome)}
                         >
                           <Paperclip className="size-4" />
                           {attachVariant === 'labeled_pill' || attachVariant === 'dashed_chip' ? (
-                            <span className="text-[11.5px] font-medium">Context</span>
+                            <span className="text-[11.5px] font-medium">Attach</span>
                           ) : null}
                         </PromptInputButton>
                       </PopoverTrigger>
@@ -693,40 +880,149 @@ export const PromptComposer = memo(function PromptComposer({
                       side="top"
                       align="start"
                       data-composer-menu-anim={menuAnim}
-                      className={cn('w-64 p-1.5', menuPanelChrome)}
+                      className={cn('w-80 p-2', menuPanelChrome)}
                     >
-                      <div className="flex flex-col gap-0.5">
-                        {CONTEXT_MENTION_ITEMS.map((item) => {
-                          const Icon = item.icon
-                          return (
-                            <button
-                              key={item.id}
-                              type="button"
-                              onClick={() => {
-                                onChange(
-                                  value && !value.endsWith(' ')
-                                    ? `${value} ${item.insert}`
-                                    : `${value}${item.insert}`,
-                                )
-                                setAttachOpen(false)
-                              }}
-                              className={cn(
-                                'flex w-full cursor-pointer items-start gap-2.5 rounded-chatcn-sm px-2.5 text-left transition-colors hover:bg-chatcn-fill-hover',
-                                menuDensity === 'comfortable' ? 'py-2.5' : 'py-1.5',
-                              )}
-                            >
-                              <Icon className="mt-0.5 size-3.5 shrink-0 text-chatcn-fg-subtle" />
-                              <span className="flex min-w-0 flex-col">
-                                <span className="chatcn-text-13 font-medium text-chatcn-fg">
-                                  {item.label}
-                                </span>
-                                <span className="chatcn-text-12 text-chatcn-fg-subtle">
-                                  {item.hint}
-                                </span>
-                              </span>
-                            </button>
-                          )
-                        })}
+                      {/* Row 1: OS File & Folder Upload Triggers */}
+                      <div className="grid grid-cols-2 gap-1.5 pb-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAttachOpen(false)
+                            filePickerRef.current?.click()
+                          }}
+                          className="flex cursor-pointer items-center justify-center gap-1.5 rounded-chatcn-sm border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--card)]"
+                        >
+                          <Upload className="size-3.5 text-[var(--accent)]" />
+                          <span>Upload files</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAttachOpen(false)
+                            folderPickerRef.current?.click()
+                          }}
+                          className="flex cursor-pointer items-center justify-center gap-1.5 rounded-chatcn-sm border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--card)]"
+                        >
+                          <FolderPlus className="size-3.5 text-[var(--accent)]" />
+                          <span>Upload folder</span>
+                        </button>
+                      </div>
+
+                      {/* Row 2: Live Workspace Files & Folders Search */}
+                      <div className="border-t border-[var(--border)]/70 pt-2 pb-1.5">
+                        <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
+                          <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                            <FolderSearch className="size-3 text-[var(--accent)]" />
+                            <span>Search workspace</span>
+                          </span>
+                          <div className="flex items-center gap-0.5">
+                            {(['all', 'files', 'dirs'] as const).map((k) => (
+                              <button
+                                key={k}
+                                type="button"
+                                onClick={() => setWsKind(k)}
+                                className={cn(
+                                  'cursor-pointer rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors',
+                                  wsKind === k
+                                    ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                                    : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                                )}
+                              >
+                                {k === 'all' ? 'All' : k === 'files' ? 'Files' : 'Folders'}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="relative mb-1.5">
+                          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted)]" />
+                          <input
+                            type="text"
+                            value={wsQuery}
+                            onChange={(e) => setWsQuery(e.target.value)}
+                            placeholder="Filter files or folders…"
+                            aria-label="Search workspace files and folders"
+                            className="w-full rounded-chatcn-sm border border-[var(--border)] bg-[var(--bg)] py-1.5 pl-8 pr-2.5 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)] outline-none focus:border-[var(--accent)]/60"
+                          />
+                        </div>
+                        <div className="max-h-40 space-y-0.5 overflow-y-auto pr-0.5">
+                          {wsLoading ? (
+                            <div className="flex items-center justify-center gap-1.5 py-3 text-[11.5px] text-[var(--muted)]">
+                              <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
+                              <span>Scanning workspace…</span>
+                            </div>
+                          ) : wsResults.length === 0 ? (
+                            <div className="py-2.5 text-center text-[11.5px] text-[var(--muted)]">
+                              No matching files or folders
+                            </div>
+                          ) : (
+                            wsResults.map((hit) => {
+                              const already = stagedAttachments.some(
+                                (a) => a.workspace_path === hit.path,
+                              )
+                              return (
+                                <button
+                                  key={hit.path}
+                                  type="button"
+                                  onClick={() => handleAttachWorkspaceHit(hit)}
+                                  className={cn(
+                                    'flex w-full cursor-pointer items-center gap-2 rounded-chatcn-sm px-2 text-left transition-colors hover:bg-chatcn-fill-hover',
+                                    menuDensity === 'comfortable' ? 'py-1.5' : 'py-1',
+                                    already && 'opacity-55',
+                                  )}
+                                >
+                                  {hit.is_dir ? (
+                                    <FolderOpen className="size-3.5 shrink-0 text-[var(--accent)]" />
+                                  ) : hit.ext ? (
+                                    <FileCode2 className="size-3.5 shrink-0 text-[var(--muted)]" />
+                                  ) : (
+                                    <FileText className="size-3.5 shrink-0 text-[var(--muted)]" />
+                                  )}
+                                  <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--fg)]">
+                                    {hit.path}
+                                    {hit.is_dir ? '/' : ''}
+                                  </span>
+                                  {!hit.is_dir && hit.size_bytes > 0 ? (
+                                    <span className="shrink-0 font-mono text-[10px] text-[var(--muted)]">
+                                      {formatAttachmentBytes(hit.size_bytes)}
+                                    </span>
+                                  ) : null}
+                                </button>
+                              )
+                            })
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Row 3: Quick @context Mentions */}
+                      <div className="border-t border-[var(--border)]/70 pt-1.5">
+                        <div className="mb-1 flex items-center justify-between px-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                          <span>Context references</span>
+                          <span>Ctrl+V to paste</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {CONTEXT_MENTION_ITEMS.map((item) => {
+                            const Icon = item.icon
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => {
+                                  onChange(
+                                    value && !value.endsWith(' ')
+                                      ? `${value} ${item.insert}`
+                                      : `${value}${item.insert}`,
+                                  )
+                                  setAttachOpen(false)
+                                }}
+                                title={item.hint}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--accent)]"
+                              >
+                                <Icon className="size-3 text-[var(--muted)]" />
+                                <span>{item.label}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
                       </div>
                     </PopoverContent>
                   </Popover>

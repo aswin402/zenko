@@ -743,39 +743,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     surface_chrome("components.chat_page.component_chrome.chatcn_scrollbar"),
                 ],
             },
-            StudioSubComponent {
-                id: "chatcn_tooltips",
-                group: "Messages & Conversation",
-                label: "Chat Hover Hints & Tooltips",
-                description: "Independent tooltip surface, shape, and motion for Chat Page token badges, timestamps, and composer triggers.",
-                preview: "chatcn_tooltips",
-                controls: &[
-                    toggle_ctrl(
-                        "components.chat_page.chat_show_hover_hints",
-                        "Enable Chat Hover Hints",
-                        "Show floating hints when hovering chat actions, token readouts, and toolbar icons.",
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.chat_tooltip_style",
-                        "Chat Tooltip Surface",
-                        "Visual style of hover hints inside the Chat Page.",
-                        OPT_TOOLTIP_STYLE,
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.chat_tooltip_shape",
-                        "Chat Tooltip Shape",
-                        "Corner silhouette of Chat Page hover hints.",
-                        OPT_TOOLTIP_SHAPE,
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.chat_tooltip_motion",
-                        "Chat Tooltip Animation",
-                        "Entrance motion for Chat Page hover hints.",
-                        OPT_TOOLTIP_MOTION,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_tooltips"),
-                ],
-            },
 
             // ── Group 3: Composer & Input Controls ───────────────────────────
             StudioSubComponent {
@@ -918,6 +885,27 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_PROMPT_ATTACH_VARIANT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.prompt_attach"),
+                ],
+            },
+            StudioSubComponent {
+                id: "composer_attachments",
+                group: "Composer & Controls",
+                label: "Composer Attachments",
+                description: "Staged & sent image thumbnails (Ctrl+V paste / drag-drop), documents, and workspace folder picks built on Assistant-UI elements/composer-attachments with independent border, corner radius & background.",
+                preview: "composer_attachments",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.composer_attachments_variant",
+                        "Attachment Tile Style",
+                        "Assistant-UI visual thumbnail & file tiles, ChatCN compact FileCards, UIStacks attachment strip, or minimal inline pills.",
+                        OPT_COMPOSER_ATTACHMENTS_VARIANT,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.composer_attachments_show_size",
+                        "Show File Size & Path Metadata",
+                        "Display file byte size and workspace path subtitles on staged and sent attachment cards.",
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.composer_attachments"),
                 ],
             },
             StudioSubComponent {

@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.165] - 2026-12-12
+
+Added full **Chat Composer Attachments** (`Ctrl+V` clipboard image/file paste, OS file & folder upload pickers, drag-and-drop, live workspace file & folder search, click-to-zoom lightbox, end-to-end multimodal vision & document backend wiring, and dedicated Appearance Studio customization based on **Assistant-UI `elements/composer-attachments`**) and unified **Global Tooltips** so the Chat Input Box and Chat Page strictly inherit Foundations -> Tooltips & Hover Hints.
+
+### Added
+- **Assistant-UI `elements/composer-attachments` & Multi-Variant Attachment Strip (`webui/src/components/assistant-ui/elements/composer-attachments.tsx`, `webui/src/components/chat/{PromptComposer,ChatStream}.tsx`):**
+  - Added `ComposerAttachmentsStrip` with click-to-zoom image lightbox, MIME/extension icon badges, byte-size & workspace-path metadata, remove pills, and 4 Studio-customizable variants: **`Assistant-UI Composer Attachments`** (default), **`ChatCN Compact File Cards`**, **`UIStacks Attachment Strip`**, and **`Minimal Inline Pills`**, plus independent Border, Corner Radius & Background chrome (`composer_attachments` under Chat Page -> Composer & Controls).
+  - Enabled **`Ctrl+V` paste** of screenshots/images/files (reading both `clipboardData.files` and `clipboardData.items`), **drag-and-drop**, **Upload Files**, **Upload Folder** (`webkitdirectory`), and **live Workspace Files & Folders Search** (`All` / `Files` / `Folders` filter tabs) inside the composer Attach popover.
+  - Displayed sent user attachments cleanly above/inside user message bubbles in `ChatStream` (allowing attachment-only turns even with empty text).
+- **End-to-End Backend Attachments & Workspace File Search (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-runtime/src/runtime/{mod,turn}.rs`, `crates/zenko-webui/src/api/{attachments,sessions}.rs`, `crates/zenko-webui/src/lib.rs`):**
+  - Added `UserAttachment` / `UserAttachmentKind`, bounded attachment persistence under `<data_dir>/attachments/<session_id>/`, canonical path-traversal checks for workspace picks, `GET /api/sessions/{id}/attachments/{file}` preview serving, and bounded BFS `GET /api/workspace/files` search (skipping `.git`, `target`, `node_modules`, `dist`).
+  - Wired user-attached images directly into `ChatMessage.images` (`zenko_core::ImageAttachment`, capped to the latest 4 images per turn) for vision-capable models and injected structured `<attached_files>` metadata & bounded UTF-8 excerpts for text/code/workspace attachments.
+
+### Fixed
+- **Global Tooltip Inheritance on Chat Box & Chat Page (`webui/src/App.tsx`, `webui/src/components/ui/chatcn/tooltip.tsx`, `webui/src/lib/api.ts`, `crates/zenko-core/src/studio_schema/tree.rs`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Removed the nested chat-scoped `<ZenkoTooltipProvider override={...}>` wrapper and duplicate `chatcn_tooltips` Studio subcomponent so every tooltip on the Chat Input Box (including `ZMode`, `Attach`, `Model Picker`, and `Send`) and Chat Page inherits the single Global Tooltip settings (`surface.tooltip_style`, `tooltip_shape`, `tooltip_motion`, `show_hover_hints`, and `hover_hints` chrome).
+
 ## [0.1.164] - 2026-12-12
 
 Fixed **Sources** trigger label wrapping (`Source\ns`), removed the redundant `TurnResearchProgress` block under `Worked for`, eliminated horizontal scrolling & duplicate target labels in **Assistant-UI Tool Call** inside Vertical Stream `Worked For: Agent Activity`, restored full per-row **Agent Tree Rail** connector lines across all 14 tool call variants (`BeautifulUI Tool Chips`, `BeUI Agent Activity`, `KokonutUI Tool Calls`, `ChatCN Trace`, `shadcn Trace`, `Assistant-UI Timeline/Run Activity`, etc.), removed nested `"Ran N tools"` / `"Used N tools"` click gates inside tool lists, and promoted **`BeUI "Ran N tools"`** and **`KokonutUI "Used N tools"`** into dedicated **`Worked For: Agent Activity Box`** customization styles.

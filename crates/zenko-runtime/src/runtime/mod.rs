@@ -199,6 +199,8 @@ pub struct TurnOptions {
     pub custom_read_only: Option<bool>,
     /// Optional narrowed tool allowlist intersected with role & permission policy.
     pub custom_tool_subset: Vec<String>,
+    /// Optional user-attached images, documents, and workspace paths for this turn.
+    pub attachments: Vec<zenko_core::UserAttachment>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -4741,6 +4743,38 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
         vision_event_indices = vision_event_indices.split_off(keep_from);
     }
 
+    // Bound user-attached vision images replayed into the active context window so older turns
+    // do not bloat prompt payloads while the latest user screenshots remain visible to vision models.
+    let mut user_vision_refs: Vec<(usize, usize)> = Vec::new();
+    for (ev_idx, ev) in events.iter().copied().enumerate() {
+        if ev.role != EventRole::User {
+            continue;
+        }
+        if let Some(arr) = ev.content_json.get("attachments").and_then(Value::as_array) {
+            for (att_idx, item) in arr.iter().enumerate() {
+                let is_img = item
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| k == "image")
+                    || item
+                        .get("mime_type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|m| m.starts_with("image/"));
+                let has_path = item
+                    .get("saved_path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| !p.trim().is_empty());
+                if is_img && has_path {
+                    user_vision_refs.push((ev_idx, att_idx));
+                }
+            }
+        }
+    }
+    if user_vision_refs.len() > zenko_core::COMPOSER_VISION_MAX_IMAGES_PER_TURN {
+        let keep_from = user_vision_refs.len() - zenko_core::COMPOSER_VISION_MAX_IMAGES_PER_TURN;
+        user_vision_refs = user_vision_refs.split_off(keep_from);
+    }
+
     let mut pending_images: Vec<zenko_core::ImageAttachment> = Vec::new();
 
     for (ev_idx, ev) in events.iter().copied().enumerate() {
@@ -4757,12 +4791,71 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
         }
         match ev.role {
             EventRole::User => {
-                let text = ev
+                let mut text = ev
                     .content_json
                     .get("text")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let mut user_images: Vec<zenko_core::ImageAttachment> = Vec::new();
+                if let Some(raw_atts) = ev.content_json.get("attachments")
+                    && let Ok(atts) = serde_json::from_value::<Vec<zenko_core::UserAttachment>>(raw_atts.clone())
+                    && !atts.is_empty()
+                {
+                    let mut notes = String::new();
+                    for (att_idx, att) in atts.iter().enumerate() {
+                        let is_img = att.kind == zenko_core::UserAttachmentKind::Image
+                            || att.mime_type.starts_with("image/");
+                        if is_img
+                            && user_vision_refs.contains(&(ev_idx, att_idx))
+                            && let Some(path) = att.saved_path.as_deref()
+                            && let Ok(bytes) = std::fs::read(path)
+                            && !bytes.is_empty()
+                            && bytes.len() <= zenko_core::COMPOSER_VISION_MAX_IMAGE_BYTES
+                        {
+                            let mime = match att.mime_type.starts_with("image/") {
+                                true => att.mime_type.clone(),
+                                false => "image/png".into(),
+                            };
+                            user_images.push(zenko_core::ImageAttachment {
+                                mime_type: mime,
+                                data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                                label: Some(att.name.clone()),
+                            });
+                        }
+                        let loc = att
+                            .workspace_path
+                            .as_deref()
+                            .or(att.saved_path.as_deref())
+                            .unwrap_or("");
+                        notes.push_str(&format!(
+                            "\n- [{}] {} ({}, {} bytes{})",
+                            att.kind.as_str(),
+                            att.name,
+                            att.mime_type,
+                            att.size_bytes,
+                            match loc.is_empty() {
+                                true => String::new(),
+                                false => format!(", path: {loc}"),
+                            }
+                        ));
+                        if let Some(excerpt) = att.text_excerpt.as_deref()
+                            && !excerpt.trim().is_empty()
+                        {
+                            notes.push_str("\n```\n");
+                            notes.push_str(excerpt);
+                            notes.push_str("\n```");
+                        }
+                    }
+                    if !notes.is_empty() {
+                        if !text.trim().is_empty() {
+                            text.push_str("\n\n");
+                        }
+                        text.push_str("<attached_files>");
+                        text.push_str(&notes);
+                        text.push_str("\n</attached_files>");
+                    }
+                }
                 out.push(ChatMessage {
                     role: EventRole::User,
                     content: text,
@@ -4770,7 +4863,7 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
                     tool_calls: Vec::new(),
                     tool_call_id: None,
                     name: None,
-                    images: Vec::new(),
+                    images: user_images,
                 });
             }
             EventRole::Assistant => {

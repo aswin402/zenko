@@ -172,6 +172,11 @@ pub fn build_router(state: WebState) -> Router {
         )
         .route("/api/sessions/{id}/clear", post(api::api_clear_session))
         .route("/api/sessions/{id}/messages", post(api::api_send_message))
+        .route(
+            "/api/sessions/{id}/attachments/{file}",
+            get(api::api_get_session_attachment),
+        )
+        .route("/api/workspace/files", get(api::api_search_workspace_files))
         .route("/api/sessions/{id}/steer", post(api::api_steer_session))
         .route(
             "/api/sessions/{id}/background",
@@ -526,7 +531,9 @@ pub fn build_router(state: WebState) -> Router {
             state.clone(),
             middleware::hono_logger_middleware,
         ))
-        .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024))
+        .layer(RequestBodyLimitLayer::new(
+            zenko_core::WEBUI_MAX_REQUEST_BODY_BYTES,
+        ))
         .layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
         .with_state(state)
 }

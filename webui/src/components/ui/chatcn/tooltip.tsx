@@ -62,12 +62,22 @@ interface TooltipProps {
   shortcut?: React.ReactNode
 }
 
+const CHATCN_TOOLTIP_ARROW_POS: Readonly<Record<"top" | "bottom" | "left" | "right", string>> = {
+  top: "-bottom-[5px] left-1/2 -translate-x-1/2 border-b border-r",
+  bottom: "-top-[5px] left-1/2 -translate-x-1/2 border-t border-l",
+  left: "-right-[5px] top-1/2 -translate-y-1/2 border-t border-r",
+  right: "-left-[5px] top-1/2 -translate-y-1/2 border-b border-l",
+}
+
 function Tooltip({ content, children, side = "top", align = "center", shortcut }: TooltipProps) {
   const cfg = useZenkoTooltipConfig()
   if (!cfg.enabled) return children
 
   const styleCls = CHATCN_TOOLTIP_STYLE[cfg.style] || CHATCN_TOOLTIP_STYLE.accent_edge
-  const shapeCls = CHATCN_TOOLTIP_SHAPE[cfg.shape] || CHATCN_TOOLTIP_SHAPE.rounded
+  const shapeCls =
+    cfg.style === "skiper43_vercel"
+      ? "rounded-[7px] px-2.5 py-1"
+      : CHATCN_TOOLTIP_SHAPE[cfg.shape] || CHATCN_TOOLTIP_SHAPE.rounded
 
   return (
     <TooltipPrimitive.Root>
@@ -77,13 +87,13 @@ function Tooltip({ content, children, side = "top", align = "center", shortcut }
           collisionPadding={5}
           side={side}
           align={align}
-          sideOffset={6}
+          sideOffset={8}
           data-slot="tooltip"
           data-tooltip-style={cfg.style}
           data-tooltip-shape={cfg.shape}
           data-tooltip-motion={cfg.motion}
           className={cn(
-            "z-50",
+            "relative z-[10000]",
             "chatcn-text-12 flex max-w-xs origin-(--radix-tooltip-content-transform-origin) items-center gap-2 font-medium text-pretty",
             shapeCls,
             styleCls,
@@ -96,8 +106,23 @@ function Tooltip({ content, children, side = "top", align = "center", shortcut }
             cfg.chromeClass,
           )}
         >
+          {cfg.style === "skecher_gooey" ? (
+            <span
+              aria-hidden="true"
+              className="size-1.5 shrink-0 rounded-full bg-[var(--accent)]"
+            />
+          ) : null}
           {content}
           {shortcut ? <span className="font-normal opacity-60">{shortcut}</span> : null}
+          {cfg.style === "skiper101_arrow" ? (
+            <span
+              aria-hidden="true"
+              className={cn(
+                "pointer-events-none absolute size-2 rotate-45 border-[var(--border)] bg-[var(--surface)]",
+                CHATCN_TOOLTIP_ARROW_POS[side],
+              )}
+            />
+          ) : null}
         </TooltipPrimitive.Content>
       </TooltipPrimitive.Portal>
     </TooltipPrimitive.Root>

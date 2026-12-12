@@ -324,6 +324,8 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_ansi_output_variant: 'terminal_card',
     chatcn_subagent_variant: 'card',
     chatcn_handoff_variant: 'card_banner',
+    composer_attachments_variant: 'aui_composer_attachments',
+    composer_attachments_show_size: true,
   },
   dashboard: {
     layout: 'bento_grid',
@@ -549,12 +551,9 @@ export function applyUiCustomization(cfg: UiCustomization) {
     cfg.components?.chat_page?.chat_scrollbar_style || cfg.surface.scrollbar_style || 'accent_thin'
   root.dataset.chatLinkHover =
     cfg.components?.chat_page?.link_hover_style || cfg.surface.link_hover_style || 'zenko_underline'
-  root.dataset.chatTooltipStyle =
-    cfg.components?.chat_page?.chat_tooltip_style || cfg.surface.tooltip_style || 'accent_edge'
-  root.dataset.chatTooltipShape =
-    cfg.components?.chat_page?.chat_tooltip_shape || cfg.surface.tooltip_shape || 'pill'
-  root.dataset.chatTooltipMotion =
-    cfg.components?.chat_page?.chat_tooltip_motion || cfg.surface.tooltip_motion || 'spring'
+  root.dataset.chatTooltipStyle = cfg.surface.tooltip_style || 'accent_edge'
+  root.dataset.chatTooltipShape = cfg.surface.tooltip_shape || 'pill'
+  root.dataset.chatTooltipMotion = cfg.surface.tooltip_motion || 'spring'
   root.dataset.scrollIndicator = cfg.surface.scroll_indicator || 'none'
   root.dataset.inputCaret = cfg.surface.input_caret_style || 'skiper106_smooth'
   root.dataset.tabsVariant = cfg.surface.tabs_variant || 'pill'

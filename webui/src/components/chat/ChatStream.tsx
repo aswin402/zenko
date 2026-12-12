@@ -75,6 +75,10 @@ import { EmptyState } from '@/components/ui/chatcn/empty-state'
 import { Suggestion, Suggestions } from '@/components/ui/chatcn/suggestions'
 import { ConversationDivider } from '@/components/ui/chatcn/conversation-divider'
 import { DayDivider as AuiDayDivider } from '@/components/assistant-ui/elements/day-separator'
+import {
+  ComposerAttachmentsStrip,
+  type ComposerAttachmentItem,
+} from '@/components/assistant-ui/elements/composer-attachments'
 import { Checkpoint } from '@/components/ui/chatcn/checkpoint'
 import {
   BeuiNoticeCard,
@@ -1333,6 +1337,25 @@ export function ChatStream({
                 )
               ) : null
 
+            const rawAtts = Array.isArray(ev.content_json?.attachments)
+              ? (ev.content_json.attachments as Array<Record<string, any>>)
+              : []
+            const userAttachments: ComposerAttachmentItem[] = rawAtts
+              .filter((a) => a && typeof a.name === 'string')
+              .map((a, idx) => ({
+                id: String(a.id || `${ev.id}-att-${idx}`),
+                name: String(a.name),
+                mime_type: String(a.mime_type || 'application/octet-stream'),
+                size_bytes: Number(a.size_bytes || 0),
+                kind: (a.kind || 'document') as ComposerAttachmentItem['kind'],
+                preview_url: typeof a.preview_url === 'string' ? a.preview_url : undefined,
+                workspace_path: typeof a.workspace_path === 'string' ? a.workspace_path : undefined,
+              }))
+            const attachmentsVariant =
+              chatSlot.composer_attachments_variant || 'aui_composer_attachments'
+            const attachmentsShowSize = chatSlot.composer_attachments_show_size !== false
+            const attachmentsChrome = resolveComponentChrome(chatSlot, 'composer_attachments')
+
             return (
               <div key={ev.id} className="flex flex-col gap-4">
                 {showDay && dayLabel ? (
@@ -1345,6 +1368,18 @@ export function ChatStream({
                 {inlineCheckpointNode}
                 <Message from="user" layout={messageLayout} latest={isLatestBlock}>
                   {showUserAvatar ? <ZenkoChatGutterAvatar role="user" ui={ui} /> : null}
+                  {userAttachments.length > 0 ? (
+                    <div className="flex w-full justify-end pb-1">
+                      <ComposerAttachmentsStrip
+                        items={userAttachments}
+                        variant={attachmentsVariant}
+                        showSize={attachmentsShowSize}
+                        itemChromeClass={attachmentsChrome}
+                        readOnly
+                        className="justify-end"
+                      />
+                    </div>
+                  ) : null}
                   {isEditing ? (
                     <MessageEdit
                       defaultValue={text}
@@ -1357,23 +1392,25 @@ export function ChatStream({
                       onCancel={() => setEditingEventId(null)}
                       className="w-full max-w-[85%]"
                     />
-                  ) : isBeuiMessageLayout ? (
-                    <BeuiMessage from="user" className="w-full">
-                      <BeuiMessageContent>
-                        <BeuiMessageBubble
-                          variant={rawMessageLayout === 'beui_bubble' ? 'tint' : 'soft'}
-                          align="end"
-                          className={userMessageChrome}
-                        >
-                          <BeuiMessageBubbleContent>{text}</BeuiMessageBubbleContent>
-                        </BeuiMessageBubble>
-                      </BeuiMessageContent>
-                    </BeuiMessage>
-                  ) : (
-                    <MessageContent className={cn(userBubbleClass, userMessageChrome)}>
-                      {text}
-                    </MessageContent>
-                  )}
+                  ) : text.trim().length > 0 ? (
+                    isBeuiMessageLayout ? (
+                      <BeuiMessage from="user" className="w-full">
+                        <BeuiMessageContent>
+                          <BeuiMessageBubble
+                            variant={rawMessageLayout === 'beui_bubble' ? 'tint' : 'soft'}
+                            align="end"
+                            className={userMessageChrome}
+                          >
+                            <BeuiMessageBubbleContent>{text}</BeuiMessageBubbleContent>
+                          </BeuiMessageBubble>
+                        </BeuiMessageContent>
+                      </BeuiMessage>
+                    ) : (
+                      <MessageContent className={cn(userBubbleClass, userMessageChrome)}>
+                        {text}
+                      </MessageContent>
+                    )
+                  ) : null}
                   {(showMeta || (!isEditing && showMessageActions)) ? (
                     <div
                       data-slot="user-message-footer"

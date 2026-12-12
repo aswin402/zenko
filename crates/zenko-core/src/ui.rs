@@ -1504,6 +1504,10 @@ pub struct ChatPageSlotConfig {
     pub worked_for_thoughts_style: String,
     #[serde(default = "default_worked_for_group_style")]
     pub worked_for_activity_style: String,
+    #[serde(default = "default_composer_attachments_variant")]
+    pub composer_attachments_variant: String,
+    #[serde(default = "default_true_ui")]
+    pub composer_attachments_show_size: bool,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1773,6 +1777,8 @@ impl Default for ChatPageSlotConfig {
             chatcn_tool_code_exec_variant: default_chatcn_tool_code_exec_variant(),
             worked_for_thoughts_style: default_worked_for_group_style(),
             worked_for_activity_style: default_worked_for_group_style(),
+            composer_attachments_variant: default_composer_attachments_variant(),
+            composer_attachments_show_size: true,
         }
     }
 }
@@ -1934,6 +1940,7 @@ fn default_markdown_style() -> String { "default".into() }
 fn default_notice_banner_style() -> String { "chatcn_banners".into() }
 fn default_selection_toolbar_style() -> String { "chatcn_floating".into() }
 fn default_rich_blocks_style() -> String { "chatcn_rich".into() }
+fn default_composer_attachments_variant() -> String { "aui_composer_attachments".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardSlotConfig {

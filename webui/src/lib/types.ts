@@ -37,6 +37,18 @@ export interface Session {
   updated_at: string
 }
 
+export interface UserAttachment {
+  id: string
+  name: string
+  mime_type: string
+  size_bytes: number
+  kind: 'image' | 'document' | 'code' | 'workspace_file' | 'workspace_folder'
+  saved_path?: string | null
+  workspace_path?: string | null
+  preview_url?: string | null
+  text_excerpt?: string | null
+}
+
 export interface SessionEvent {
   id: string
   session_id: string
@@ -1525,6 +1537,8 @@ export interface ComponentSlots {
     chatcn_ansi_output_variant?: 'terminal_card' | 'minimal_console' | 'accent_header' | 'framed_log'
     chatcn_subagent_variant?: 'card' | 'compact_row' | 'timeline_rail' | 'status_pill'
     chatcn_handoff_variant?: 'card_banner' | 'arrow_pill' | 'timeline_step' | 'minimal_inline'
+    composer_attachments_variant?: 'aui_composer_attachments' | 'chatcn_file_cards' | 'uistacks_attachments' | 'minimal_pills'
+    composer_attachments_show_size?: boolean
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'

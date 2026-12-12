@@ -559,6 +559,7 @@ impl SubagentSupervisor {
                     custom_directive: custom_directive.clone(),
                     custom_read_only,
                     custom_tool_subset: custom_tool_subset.clone(),
+                    attachments: Vec::new(),
                 },
             );
 

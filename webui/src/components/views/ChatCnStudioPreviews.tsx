@@ -68,6 +68,10 @@ import {
   AuiContextDisplay,
   AuiConversationMap,
 } from '@/components/assistant-ui/elements/extended-elements'
+import {
+  ComposerAttachmentsStrip,
+  type ComposerAttachmentItem,
+} from '@/components/assistant-ui/elements/composer-attachments'
 import { RunActivity as AuiRunActivity } from '@/components/assistant-ui/elements/run-activity'
 import { ToolTimeline as AuiToolTimeline } from '@/components/assistant-ui/elements/tool-timeline'
 import { BeuiProContextMeter } from '@/components/beui-pro'
@@ -756,6 +760,84 @@ function PromptZModePreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
             onOpenChange={setOpen}
           />
         ) : null}
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+const SAMPLE_ATTACHMENT_SVG_DATA_URL =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 240 160"><rect width="240" height="160" rx="14" fill="#141417"/><rect x="16" y="16" width="208" height="24" rx="6" fill="#232329"/><circle cx="30" cy="28" r="4" fill="#ea5829"/><rect x="44" y="24" width="88" height="8" rx="4" fill="#3a3a44"/><rect x="16" y="52" width="130" height="90" rx="8" fill="#1d1d22"/><rect x="156" y="52" width="68" height="40" rx="8" fill="#ea5829" fill-opacity="0.22"/><rect x="156" y="102" width="68" height="40" rx="8" fill="#232329"/></svg>',
+  )
+
+const SAMPLE_COMPOSER_ATTACHMENTS: readonly ComposerAttachmentItem[] = [
+  {
+    id: 'att-img-1',
+    name: 'pasted-screenshot.png',
+    mime_type: 'image/png',
+    size_bytes: 284_120,
+    kind: 'image',
+    preview_url: SAMPLE_ATTACHMENT_SVG_DATA_URL,
+  },
+  {
+    id: 'att-doc-2',
+    name: 'architecture-spec.pdf',
+    mime_type: 'application/pdf',
+    size_bytes: 1_420_000,
+    kind: 'document',
+  },
+  {
+    id: 'att-code-3',
+    name: 'turn.rs',
+    mime_type: 'text/rust',
+    size_bytes: 14_820,
+    kind: 'workspace_file',
+    workspace_path: 'crates/zenko-runtime/src/runtime/turn.rs',
+  },
+  {
+    id: 'att-dir-4',
+    name: 'zenko-webui',
+    mime_type: 'inode/directory',
+    size_bytes: 0,
+    kind: 'workspace_folder',
+    workspace_path: 'crates/zenko-webui',
+  },
+]
+
+function ComposerAttachmentsPreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const [items, setItems] = useState<ComposerAttachmentItem[]>([...SAMPLE_COMPOSER_ATTACHMENTS])
+  const variant = chatSlot.composer_attachments_variant || 'aui_composer_attachments'
+  const showSize = chatSlot.composer_attachments_show_size !== false
+  const chrome = resolveComponentChrome(chatSlot, 'composer_attachments')
+
+  return (
+    <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
+          <span>
+            style: <strong style={{ color: 'var(--accent)' }}>{variant}</strong> · Ctrl+V paste ·
+            file/folder picker · workspace search
+          </span>
+          {items.length < SAMPLE_COMPOSER_ATTACHMENTS.length ? (
+            <button
+              type="button"
+              onClick={() => setItems([...SAMPLE_COMPOSER_ATTACHMENTS])}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] text-[var(--fg)] hover:border-[var(--accent)]"
+            >
+              <RotateCcw className="size-3" /> Reset samples
+            </button>
+          ) : null}
+        </div>
+        <ComposerAttachmentsStrip
+          items={items}
+          variant={variant}
+          showSize={showSize}
+          itemChromeClass={chrome}
+          onRemove={(id) => setItems((prev) => prev.filter((item) => item.id !== id))}
+          onAdd={() => setItems([...SAMPLE_COMPOSER_ATTACHMENTS])}
+        />
       </div>
     </ChatCnPreviewStage>
   )
@@ -1861,59 +1943,6 @@ export function renderChatCnStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_tooltips: () => {
-      const tipStyle = chatSlot.chat_tooltip_style || 'accent_edge'
-      const tipShape = chatSlot.chat_tooltip_shape || 'pill'
-      const tipMotion = chatSlot.chat_tooltip_motion || 'spring'
-      const hintsOn = chatSlot.chat_show_hover_hints !== false
-      const tipChrome = resolveComponentChrome(chatSlot, 'chatcn_tooltips')
-      const shapeCls =
-        tipShape === 'sharp' ? 'rounded-[4px]' : tipShape === 'rounded' ? 'rounded-lg' : 'rounded-full'
-      return (
-        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[540px]">
-          <div
-            data-slot="chatcn-tooltips-preview"
-            data-chat-tooltip-style={tipStyle}
-            data-chat-tooltip-shape={tipShape}
-            data-chat-tooltip-motion={tipMotion}
-            className="flex flex-col items-center gap-3 py-2"
-          >
-            <div className="flex flex-wrap items-center justify-center gap-2.5">
-              <span
-                className={cn(
-                  'inline-flex items-center gap-1.5 border px-3 py-1 font-mono text-[11px] shadow-md',
-                  shapeCls,
-                  tipStyle === 'solid_ink'
-                    ? 'border-transparent bg-[var(--fg)] text-[var(--bg)]'
-                    : tipStyle === 'minimal_mono'
-                      ? 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)]'
-                      : tipStyle === 'soft_card'
-                        ? 'border-[var(--border)] bg-[var(--card)] text-[var(--fg)]'
-                        : 'border-[var(--accent)]/45 bg-[var(--surface)] text-[var(--fg)]',
-                  !hintsOn && 'opacity-40 line-through',
-                  tipChrome,
-                )}
-              >
-                <span>186,811 tokens · 130k cached · $0.012</span>
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <ZenkoTooltip label="Copy markdown response" side="top" disabled={!hintsOn}>
-                <button
-                  type="button"
-                  className="cursor-pointer rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11.5px] text-[var(--muted)] hover:text-[var(--fg)]"
-                >
-                  Hover for hint
-                </button>
-              </ZenkoTooltip>
-              <span className="font-mono text-[10.5px] text-[var(--muted)]">
-                {hintsOn ? `${tipStyle} · ${tipShape} · ${tipMotion}` : 'hints disabled'}
-              </span>
-            </div>
-          </div>
-        </ChatCnPreviewStage>
-      )
-    },
     composer_rim_loader: () => {
       const style = chatSlot.composer_loader_style || 'none'
       const tone = chatSlot.composer_loader_color_tone || 'theme_accent'
@@ -2034,6 +2063,7 @@ export function renderChatCnStudioPreview(
     chatcn_prompt_input: () => <ChatCnPromptInputPreview ctx={ctx} />,
     chatcn_composer_cursor: () => <ChatCnComposerCursorPreview ui={ui} />,
     prompt_attach_btn: () => <PromptAttachPreview ui={ui} />,
+    composer_attachments: () => <ComposerAttachmentsPreview ui={ui} />,
     prompt_model_picker: () => <PromptModelPickerPreview ctx={ctx} />,
     prompt_permission_mode: () => <PromptPermissionPreview ui={ui} />,
     prompt_zmode: () => <PromptZModePreview ctx={ctx} />,
@@ -2761,7 +2791,6 @@ export function renderChatCnStudioPreview(
     'chatcn_suggestions',
     'uistacks_chat_search',
     'chatcn_scrollbar',
-    'chatcn_tooltips',
     'composer_rim_loader',
     'chatcn_link_hover',
     'chatcn_checkbox',
@@ -2773,6 +2802,7 @@ export function renderChatCnStudioPreview(
     'chatcn_prompt_input',
     'chatcn_composer_cursor',
     'prompt_attach_btn',
+    'composer_attachments',
     'prompt_model_picker',
     'prompt_permission_mode',
     'prompt_zmode',

@@ -211,6 +211,50 @@ pub struct ImageAttachment {
     pub label: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UserAttachmentKind {
+    Image,
+    #[default]
+    Document,
+    Code,
+    WorkspaceFile,
+    WorkspaceFolder,
+}
+
+impl UserAttachmentKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Document => "document",
+            Self::Code => "code",
+            Self::WorkspaceFile => "workspace_file",
+            Self::WorkspaceFolder => "workspace_folder",
+        }
+    }
+}
+
+/// Persisted user-attached file, pasted screenshot, or workspace path stored on a user `SessionEvent`.
+/// Raw binary bytes live on disk under `<data_dir>/attachments/<session_id>/` to keep SQLite compact.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserAttachment {
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub kind: UserAttachmentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_excerpt: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: EventRole,

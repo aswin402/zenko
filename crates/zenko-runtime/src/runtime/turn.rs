@@ -268,7 +268,11 @@ impl AgentRuntime {
                 || session.title == "CLI Session")
         {
             true => {
-                let t = make_session_title(user_text);
+                let title_seed = match (user_text.trim().is_empty(), opts.attachments.first()) {
+                    (true, Some(first)) => format!("Attached: {}", first.name),
+                    _ => user_text.to_string(),
+                };
+                let t = make_session_title(&title_seed);
                 self.store.update_session_meta(&session_id, Some(&t), None, None)?;
                 session.title = t.clone();
                 Some(t)
@@ -341,12 +345,16 @@ impl AgentRuntime {
             }
             None => session.head_event_id.clone(),
         };
+        let user_content_json = match opts.attachments.is_empty() {
+            true => json!({ "text": user_text }),
+            false => json!({ "text": user_text, "attachments": opts.attachments }),
+        };
         let user_ev = self.store.append_event(
             &session_id,
             parent_for_user.as_deref(),
             EventRole::User,
             EventKind::Message,
-            json!({ "text": user_text }),
+            user_content_json,
             &UsageStats::default(),
         )?;
         let mut head_id = Some(user_ev.id.clone());

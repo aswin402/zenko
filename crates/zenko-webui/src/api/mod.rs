@@ -46,6 +46,7 @@ use zenko_runtime::TurnOptions;
 
 
 mod agents;
+mod attachments;
 mod auth;
 mod economy;
 mod knowledge_graph;
@@ -59,6 +60,7 @@ mod tasks_checkpoints;
 mod ui_models;
 
 pub use agents::*;
+pub use attachments::*;
 pub use auth::*;
 pub use economy::*;
 pub use knowledge_graph::*;

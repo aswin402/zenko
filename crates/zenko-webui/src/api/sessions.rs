@@ -532,12 +532,15 @@ pub async fn api_delete_project(
 
 #[derive(Deserialize)]
 pub struct SendMessageReq {
+    #[serde(default)]
     text: String,
     parent_event_id: Option<Option<String>>,
     #[serde(default)]
     mode: Option<String>,
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    attachments: Vec<IncomingAttachment>,
 }
 
 pub async fn api_send_message(
@@ -545,6 +548,44 @@ pub async fn api_send_message(
     Path(id): Path<String>,
     Json(req): Json<SendMessageReq>,
 ) -> Response {
+    if req.text.trim().is_empty() && req.attachments.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "message text or at least one attachment is required" })),
+        )
+            .into_response();
+    }
+    let cfg = state.runtime.config();
+    let attachments = match materialize_incoming_attachments(&cfg, &id, req.attachments) {
+        Ok(list) => list,
+        Err(msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": msg })),
+            )
+                .into_response();
+        }
+    };
+    let effective_followup_text = match (req.text.trim().is_empty(), attachments.is_empty()) {
+        (false, true) => req.text.clone(),
+        (true, false) => {
+            let names = attachments
+                .iter()
+                .map(|a| a.workspace_path.as_deref().unwrap_or(&a.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("Attached: {names}")
+        }
+        (false, false) => {
+            let names = attachments
+                .iter()
+                .map(|a| a.workspace_path.as_deref().unwrap_or(&a.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{}\n\n[Attached: {names}]", req.text)
+        }
+        (true, true) => String::new(),
+    };
     let send_mode = req
         .mode
         .as_deref()
@@ -552,7 +593,7 @@ pub async fn api_send_message(
         .unwrap_or(SendMode::Auto);
     match state.runtime.resolve_session_dispatch(&id, send_mode) {
         zenko_core::AutoDispatchDecision::Steer => {
-            if state.runtime.steer_session(&id, &req.text) {
+            if state.runtime.steer_session(&id, &effective_followup_text) {
                 return Json(json!({
                     "accepted": true,
                     "steered": true,
@@ -563,7 +604,10 @@ pub async fn api_send_message(
             }
         }
         zenko_core::AutoDispatchDecision::Queue => {
-            return match state.runtime.enqueue_session_followup(&id, &req.text) {
+            return match state
+                .runtime
+                .enqueue_session_followup(&id, &effective_followup_text)
+            {
                 Ok((queued, count)) => (
                     StatusCode::ACCEPTED,
                     Json(json!({
@@ -592,6 +636,7 @@ pub async fn api_send_message(
         .model
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let attachment_count = attachments.len();
     tokio::spawn(async move {
         let _ = rt
             .run_turn_with_options(
@@ -601,6 +646,7 @@ pub async fn api_send_message(
                     parent_event_override: parent,
                     model_override,
                     send_mode,
+                    attachments,
                     ..TurnOptions::default()
                 },
             )
@@ -608,7 +654,12 @@ pub async fn api_send_message(
     });
     (
         StatusCode::ACCEPTED,
-        Json(json!({"accepted": true, "steered": false, "queued": false})),
+        Json(json!({
+            "accepted": true,
+            "steered": false,
+            "queued": false,
+            "attachment_count": attachment_count
+        })),
     )
         .into_response()
 }

@@ -751,6 +751,13 @@ pub(crate) const OPT_CHATCN_FILE_CARD_VARIANT: &[StudioOption] = &[
     StudioOption { value: "beui_file_tree", label: "BeUI File Tree", hint: "@beui/file-tree springing collapsible file & folder browser with gliding selection" },
 ];
 
+pub(crate) const OPT_COMPOSER_ATTACHMENTS_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "aui_composer_attachments", label: "Assistant-UI Composer Attachments", hint: "Assistant-UI elements/composer-attachments image thumbnails with click-to-zoom lightbox & file/folder tiles (Default)" },
+    StudioOption { value: "chatcn_file_cards", label: "ChatCN Compact File Cards", hint: "Compact ChatCN FileCard strip with MIME badges, byte size & quick remove" },
+    StudioOption { value: "uistacks_attachments", label: "UIStacks Attachment Strip", hint: "UIStacks tactile attachment cards with icon tiles & path metadata" },
+    StudioOption { value: "minimal_pills", label: "Minimal Inline Pills", hint: "Dense single-row monospace pills with mini image previews" },
+];
+
 pub(crate) const OPT_CHATCN_AGENT_CARD_VARIANT: &[StudioOption] = &[
     StudioOption { value: "card", label: "Profile Card", hint: "Rich card with monogram, model, status badge & tool chips" },
     StudioOption { value: "row", label: "Compact Row", hint: "Single horizontal strip for rosters and handoffs" },

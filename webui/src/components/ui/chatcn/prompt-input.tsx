@@ -187,13 +187,25 @@ function PromptInput({
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     if (!onFiles) return
     const data = event.clipboardData
-    const files = Array.from(data.files)
+    const seen = new Set<string>()
+    const collected: File[] = []
+    const pushUnique = (f: File | null) => {
+      if (!f) return
+      const key = `${f.name}:${f.size}:${f.type}:${f.lastModified}`
+      if (seen.has(key)) return
+      seen.add(key)
+      collected.push(f)
+    }
+    for (const f of Array.from(data.files ?? [])) pushUnique(f)
+    for (const item of Array.from(data.items ?? [])) {
+      if (item.kind === "file") pushUnique(item.getAsFile())
+    }
     const text = data.getData("text/plain")
-    // Only take over when the paste would otherwise be lost (files, no text) or when the text is
-    // long enough to be a document. Ordinary text pastes are never blocked.
-    if (files.length > 0 && text.length === 0) {
+    // Attach pasted screenshots, images, or files immediately (even if the clipboard also carries
+    // an image URL or filename caption in text/plain). Plain text pastes remain completely native.
+    if (collected.length > 0) {
       event.preventDefault()
-      deliver(files, "paste")
+      deliver(collected, "paste")
     } else if (pasteTextAsFileAt !== undefined && text.length >= pasteTextAsFileAt) {
       event.preventDefault()
       deliver([new File([text], "Pasted text.txt", { type: "text/plain" })], "paste")

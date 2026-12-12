@@ -85,6 +85,7 @@ import { FloatingModeMenu } from '@/components/chat/FloatingModeMenu'
 import { ChatStream, type LiveToolItem } from '@/components/chat/ChatStream'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { PromptComposer } from '@/components/chat/PromptComposer'
+import type { ComposerAttachmentItem } from '@/components/assistant-ui/elements/composer-attachments'
 import { UiStacksMemoryToast, type UiStacksConnectorItem } from '@/components/uistacks'
 import {
   ChatCnAgentNotification,
@@ -208,6 +209,7 @@ export default function App() {
 
   // Live streaming state
   const [composerText, setComposerText] = useState('')
+  const [composerAttachments, setComposerAttachments] = useState<ComposerAttachmentItem[]>([])
   const [draftPolicy, setDraftPolicy] = useState<PermissionMode | null>(null)
   const [branchParent, setBranchParent] = useState<string | null | undefined>(undefined)
   const [liveThinking, setLiveThinking] = useState('')
@@ -1266,12 +1268,16 @@ export default function App() {
 
   const sendMessage = async (overrideText?: string, overrideParentId?: string | null) => {
     const text = (overrideText ?? composerText).trim()
-    if (!text) return
-    lastPromptRef.current = text
+    const outgoingAttachments = overrideText === undefined ? composerAttachments : []
+    if (!text && outgoingAttachments.length === 0) return
+    lastPromptRef.current =
+      text ||
+      (outgoingAttachments[0] ? `Attached: ${outgoingAttachments[0].name}` : '')
     setLiveTurnError(null)
     setStoppedRun(null)
     const wasRunning = isRunning
     const restoreComposer = overrideText === undefined ? composerText : undefined
+    const restoreAttachments = overrideText === undefined ? outgoingAttachments : undefined
     let sid = activeSessionId
     try {
       if (!sid) {
@@ -1308,6 +1314,19 @@ export default function App() {
         text,
         mode: 'auto',
         ...(activeModel ? { model: activeModel } : {}),
+        ...(outgoingAttachments.length > 0
+          ? {
+              attachments: outgoingAttachments.map((a) => ({
+                name: a.name,
+                mime_type: a.mime_type,
+                size_bytes: a.size_bytes,
+                kind: a.kind,
+                ...(a.data_base64 ? { data_base64: a.data_base64 } : {}),
+                ...(a.text_content ? { text_content: a.text_content } : {}),
+                ...(a.workspace_path ? { workspace_path: a.workspace_path } : {}),
+              })),
+            }
+          : {}),
       }
       const effectiveParent = overrideParentId !== undefined ? overrideParentId : branchParent
       if (effectiveParent !== undefined) {
@@ -1325,6 +1344,7 @@ export default function App() {
       })
       if (overrideText === undefined) {
         setComposerText('')
+        setComposerAttachments([])
       }
       if (res.steered) {
         toast('Steered active orchestrator live', 'info')
@@ -1338,6 +1358,9 @@ export default function App() {
       }
       if (restoreComposer !== undefined) {
         setComposerText((cur) => (cur === '' ? restoreComposer : cur))
+      }
+      if (restoreAttachments !== undefined && restoreAttachments.length > 0) {
+        setComposerAttachments((cur) => (cur.length === 0 ? restoreAttachments : cur))
       }
       toast(e?.message || 'Failed to send message', 'error')
     }
@@ -1485,7 +1508,10 @@ export default function App() {
 
   return (
     <ZenkoIconProvider value={ui.icons}>
-    <ZenkoTooltipProvider surface={ui.surface}>
+    <ZenkoTooltipProvider
+      surface={ui.surface}
+      override={{ chromeClass: resolveComponentChrome(ui.components.chat_page, 'hover_hints') }}
+    >
     <div className="zenko-canvas flex h-full w-full overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
       {/* Left Minimal Session Sidebar — hides automatically in full-screen Studios */}
       {activeView !== 'appearance' && activeView !== 'setup' && (
@@ -1613,6 +1639,9 @@ export default function App() {
               compactWrapper={useCenteredEmptyComposer}
               value={composerText}
               onChange={setComposerText}
+              attachments={composerAttachments}
+              onAttachmentsChange={setComposerAttachments}
+              onNotify={toast}
               onSend={() => sendMessage()}
               onStop={async () => {
                 if (!activeSessionId) return
@@ -1728,22 +1757,6 @@ export default function App() {
           )
 
           return (
-          <ZenkoTooltipProvider
-            surface={ui.surface}
-            override={{
-              style: (ui.components.chat_page.chat_tooltip_style ||
-                ui.surface.tooltip_style ||
-                'accent_edge') as NonNullable<UiCustomization['surface']['tooltip_style']>,
-              shape: (ui.components.chat_page.chat_tooltip_shape ||
-                ui.surface.tooltip_shape ||
-                'pill') as NonNullable<UiCustomization['surface']['tooltip_shape']>,
-              motion: (ui.components.chat_page.chat_tooltip_motion ||
-                ui.surface.tooltip_motion ||
-                'spring') as NonNullable<UiCustomization['surface']['tooltip_motion']>,
-              enabled: ui.components.chat_page.chat_show_hover_hints !== false,
-              chromeClass: resolveComponentChrome(ui.components.chat_page, 'chatcn_tooltips'),
-            }}
-          >
           <div
             data-chat-bg={ui.components.chat_page.background}
             className="zenko-chat-bg relative flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -1939,7 +1952,6 @@ export default function App() {
               </div>
             ) : null}
           </div>
-          </ZenkoTooltipProvider>
           )
         })()}
 
