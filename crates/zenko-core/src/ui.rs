@@ -1420,7 +1420,7 @@ pub struct ChatPageSlotConfig {
     pub chatcn_show_changed_files: bool,
     #[serde(default = "default_true_ui")]
     pub chatcn_show_brainstorm_cards: bool,
-    #[serde(default = "default_true_ui")]
+    #[serde(default)]
     pub chatcn_show_orchestrator_strip: bool,
     #[serde(default = "default_link_hover_style")]
     pub link_hover_style: String,
@@ -1462,6 +1462,12 @@ pub struct ChatPageSlotConfig {
     pub composer_cursor_speed: String,
     #[serde(default = "default_composer_input_animation")]
     pub composer_input_animation: String,
+    #[serde(default = "default_composer_focus_style")]
+    pub composer_focus_style: String,
+    #[serde(default = "default_composer_focus_color")]
+    pub composer_focus_color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer_focus_custom_color: Option<String>,
     #[serde(default = "default_true_ui")]
     pub composer_loader_gradient: bool,
     #[serde(default = "default_true_ui")]
@@ -1755,7 +1761,7 @@ impl Default for ChatPageSlotConfig {
             show_vault_badges: true,
             chatcn_show_changed_files: true,
             chatcn_show_brainstorm_cards: true,
-            chatcn_show_orchestrator_strip: true,
+            chatcn_show_orchestrator_strip: false,
             link_hover_style: default_link_hover_style(),
             chat_checkbox_style: default_checkbox_style(),
             chat_scrollbar_style: default_scrollbar_style(),
@@ -1776,6 +1782,9 @@ impl Default for ChatPageSlotConfig {
             composer_cursor_style: default_composer_cursor_style(),
             composer_cursor_speed: default_composer_cursor_speed(),
             composer_input_animation: default_composer_input_animation(),
+            composer_focus_style: default_composer_focus_style(),
+            composer_focus_color: default_composer_focus_color(),
+            composer_focus_custom_color: None,
             composer_loader_gradient: true,
             composer_loader_glow: true,
             chatcn_sources_variant: default_chatcn_sources_variant(),
@@ -1830,6 +1839,8 @@ fn default_chatcn_agent_notification_variant() -> String { "chatcn".into() }
 fn default_composer_cursor_style() -> String { "skiper106_smooth".into() }
 fn default_composer_cursor_speed() -> String { "smooth".into() }
 fn default_composer_input_animation() -> String { "skiper106_focus".into() }
+fn default_composer_focus_style() -> String { "accent_border".into() }
+fn default_composer_focus_color() -> String { "theme_accent".into() }
 fn default_chatcn_sources_variant() -> String { "chatcn_source_document".into() }
 fn default_composer_backdrop_style() -> String { "soft_blur_shadow".into() }
 fn default_composer_backdrop_blur_px() -> u8 { 12 }

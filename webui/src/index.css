@@ -2412,19 +2412,57 @@ html, body, #root {
   }
 }
 
-[data-composer-menu-anim="transitions_dropdown"] {
-  transform-origin: bottom left;
+@keyframes zenko-dropdown-gooey {
+  from {
+    opacity: 0;
+    filter: blur(5px);
+    transform: translateY(8px) scale(0.92);
+  }
+  65% {
+    opacity: 1;
+    filter: blur(0.6px);
+    transform: translateY(-1px) scale(1.015);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes zenko-dropdown-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(3px) scale(0.98);
+  }
+}
+
+[data-composer-menu-anim="transitions_dropdown"]:not([data-state="closed"]) {
+  transform-origin: var(--radix-popper-transform-origin, bottom left);
   animation: zenko-dropdown-in var(--dropdown-open-dur) var(--dropdown-ease) both;
 }
-[data-composer-menu-anim="spring_pop"] {
-  transform-origin: bottom center;
+[data-composer-menu-anim="spring_pop"]:not([data-state="closed"]) {
+  transform-origin: var(--radix-popper-transform-origin, bottom center);
   animation: zenko-dropdown-spring 260ms cubic-bezier(0.34, 1.36, 0.64, 1) both;
 }
-[data-composer-menu-anim="blur_rise"] {
-  transform-origin: bottom left;
+[data-composer-menu-anim="blur_rise"]:not([data-state="closed"]) {
+  transform-origin: var(--radix-popper-transform-origin, bottom left);
   animation: zenko-dropdown-blur-rise 220ms var(--dropdown-ease) both;
 }
-[data-composer-menu-anim="instant"] {
+[data-composer-menu-anim="gooey_morph"]:not([data-state="closed"]) {
+  transform-origin: var(--radix-popper-transform-origin, bottom center);
+  animation: zenko-dropdown-gooey 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+[data-composer-menu-anim][data-state="closed"] {
+  transform-origin: var(--radix-popper-transform-origin, bottom center);
+  animation: zenko-dropdown-out 130ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+[data-composer-menu-anim="instant"],
+[data-composer-menu-anim="instant"][data-state="closed"] {
   animation: none !important;
   transition: none !important;
 }
@@ -2575,14 +2613,86 @@ html, body, #root {
 .zenko-composer-edge-bottom {
   background: linear-gradient(to top, color-mix(in srgb, var(--composer-shadow-color-bot) 42%, transparent) 0%, transparent 100%);
 }
+@keyframes zenko-composer-focus-breathe {
+  0%, 100% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 68%, transparent),
+      0 0 0 3px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 14%, transparent),
+      var(--composer-float-shadow);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1.5px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 92%, transparent),
+      0 0 0 5px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 22%, transparent),
+      var(--composer-float-shadow);
+  }
+}
+
+@keyframes zenko-composer-focus-sweep {
+  0% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 40%, transparent),
+      0 0 0 0px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 36%, transparent),
+      var(--composer-float-shadow);
+  }
+  45% {
+    box-shadow:
+      0 0 0 1.5px var(--zenko-composer-focus-color, var(--accent)),
+      0 0 0 6px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 18%, transparent),
+      var(--composer-float-shadow);
+  }
+  100% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 75%, transparent),
+      0 0 0 3px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 12%, transparent),
+      var(--composer-float-shadow);
+  }
+}
+
+[data-composer-focus-style] {
+  transition: border-color 180ms ease, box-shadow 200ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-composer-focus-style="accent_border"]:focus-within {
+  border-color: color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 72%, var(--border)) !important;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 62%, transparent),
+    var(--composer-float-shadow) !important;
+}
+[data-composer-focus-style="glow_halo"]:focus-within {
+  border-color: color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 74%, var(--border)) !important;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 68%, transparent),
+    0 0 0 4px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 18%, transparent),
+    var(--composer-float-shadow) !important;
+}
+[data-composer-focus-style="breathe_ring"]:focus-within {
+  border-color: color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 78%, var(--border)) !important;
+  animation: zenko-composer-focus-breathe 2.4s ease-in-out infinite;
+}
+[data-composer-focus-style="lift_elevate"]:focus-within {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 74%, var(--border)) !important;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 65%, transparent),
+    0 18px 40px -16px rgba(0, 0, 0, 0.62),
+    0 0 0 3px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 14%, transparent) !important;
+}
+[data-composer-focus-style="sweep_border"]:focus-within {
+  border-color: color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 78%, var(--border)) !important;
+  animation: zenko-composer-focus-sweep 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+[data-composer-focus-style="none"]:focus-within {
+  box-shadow: var(--composer-float-shadow) !important;
+}
+
 .zenko-composer-skiper-focus {
   transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 .zenko-composer-skiper-focus:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 58%, var(--border));
+  border-color: color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 58%, var(--border));
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--accent) 58%, transparent),
-    0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 58%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 14%, transparent),
     var(--composer-float-shadow);
 }
 

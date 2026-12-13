@@ -1,5 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Check,
@@ -10,9 +9,8 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react'
-import { AnimatePresence, motion } from 'motion/react'
 import { api, formatCompactTokens } from '@/lib/api'
-import { SPRING_PANEL } from '@/lib/ease'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
 import type {
   ComponentSlots,
   ModelInfo,
@@ -131,9 +129,6 @@ export function ModelPicker({
     MODEL_TRIGGER_CHROME_CLASS[triggerChrome] || MODEL_TRIGGER_CHROME_CLASS.bordered_filled,
     pillClass,
   )
-  const containerRef = useRef<HTMLDivElement>(null)
-  const popoverRef = useRef<HTMLDivElement>(null)
-  const [popoverCoords, setPopoverCoords] = useState<{ left: number; bottom: number } | null>(null)
   const [step, setStep] = useState<'providers' | 'models'>('providers')
   const [browsingProvider, setBrowsingProvider] = useState<string>(activeProvider)
   const [cache, setCache] = useState<Record<string, ModelInfo[]>>({})
@@ -148,56 +143,6 @@ export function ModelPicker({
       setCache((prev) => ({ ...prev, [activeProvider]: activeModels }))
     }
   }, [activeProvider, activeModels])
-
-  // Position portalled popover cleanly above trigger so overflow-hidden composer loaders never clip it!
-  useLayoutEffect(() => {
-    if (!open || inlinePreview || typeof window === 'undefined') {
-      setPopoverCoords(null)
-      return
-    }
-    const updatePosition = () => {
-      const el = containerRef.current
-      if (!el) return
-      const rect = el.getBoundingClientRect()
-      const maxWidth = pickerStyle === 'split_pane' ? 470 : 350
-      const clampedLeft = Math.max(12, Math.min(rect.left, window.innerWidth - maxWidth - 12))
-      const bottom = Math.max(12, window.innerHeight - rect.top + 8)
-      setPopoverCoords({ left: clampedLeft, bottom })
-    }
-    updatePosition()
-    window.addEventListener('resize', updatePosition)
-    window.addEventListener('scroll', updatePosition, true)
-    return () => {
-      window.removeEventListener('resize', updatePosition)
-      window.removeEventListener('scroll', updatePosition, true)
-    }
-  }, [open, inlinePreview, pickerStyle])
-
-  // Close popover on outside click or Escape key (non-preview mode)
-  useEffect(() => {
-    if (!open || inlinePreview) return
-    const onPointer = (e: MouseEvent) => {
-      const target = e.target as Node
-      if (
-        containerRef.current?.contains(target) ||
-        popoverRef.current?.contains(target)
-      ) {
-        return
-      }
-      onOpenChange(false)
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onOpenChange(false)
-      }
-    }
-    window.addEventListener('mousedown', onPointer)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('mousedown', onPointer)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [open, inlinePreview, onOpenChange])
 
   // Reset to Providers step every time drilldown popover opens
   useEffect(() => {
@@ -794,7 +739,6 @@ export function ModelPicker({
       data-trigger-chrome={triggerChrome}
       data-show-provider={showProvider ? 'true' : 'false'}
       data-show-icon={showIcon ? 'true' : 'false'}
-      onClick={() => !inlinePreview && onOpenChange(!open)}
       className={cn(
         'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[12px] transition-colors',
         effectiveTriggerClass,
@@ -848,34 +792,22 @@ export function ModelPicker({
     )
   }
 
-  const portalPopover =
-    typeof document !== 'undefined'
-      ? createPortal(
-          <AnimatePresence>
-            {open && popoverCoords ? (
-              <motion.div
-                ref={popoverRef}
-                initial={menuAnimation === 'instant' ? false : { opacity: 0, y: 6, scale: 0.98 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={menuAnimation === 'instant' ? undefined : { opacity: 0, y: 6, scale: 0.98 }}
-                transition={menuAnimation === 'instant' ? { duration: 0 } : SPRING_PANEL}
-                data-slot="model-picker-portal"
-                data-composer-menu-anim={menuAnimation || undefined}
-                style={{ left: popoverCoords.left, bottom: popoverCoords.bottom }}
-                className="fixed z-[90] max-h-[min(520px,calc(100vh-80px))]"
-              >
-                {popoverBody}
-              </motion.div>
-            ) : null}
-          </AnimatePresence>,
-          document.body,
-        )
-      : null
-
   return (
-    <div ref={containerRef} className="relative">
-      {triggerPillButton}
-      {portalPopover}
-    </div>
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverTrigger asChild>{triggerPillButton}</PopoverTrigger>
+      <PopoverContent
+        side="top"
+        align="start"
+        sideOffset={8}
+        collisionPadding={12}
+        avoidCollisions={true}
+        initialFocus={false}
+        data-slot="model-picker-portal"
+        data-composer-menu-anim={menuAnimation || 'transitions_dropdown'}
+        className="w-auto max-h-[min(460px,calc(var(--radix-popover-content-available-height)-8px))] overflow-y-auto border-0 bg-transparent p-0 shadow-none"
+      >
+        {popoverBody}
+      </PopoverContent>
+    </Popover>
   )
 }

@@ -4,7 +4,7 @@
  * Specialized Tools, Planning, Agents, and Notices).
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import { Brain, FolderSearch, Hand, ListChecks, Paperclip, Pencil, RotateCcw, Terminal, Zap } from 'lucide-react'
+import { Brain, FolderSearch, ListChecks, Paperclip, Pencil, RotateCcw, ShieldAlert, ShieldCheck, SlidersHorizontal, Terminal } from 'lucide-react'
 import type {
   ModelInfo,
   PermissionMode as ZenkoPermissionMode,
@@ -29,6 +29,11 @@ import {
   type WorkedForGroupStyle,
 } from '@/components/chat/AgentResponseFlow'
 import { formatTokenCount } from '@/lib/api'
+import {
+  ContextMeterControl,
+  ContextMeterMenuContent,
+  type ContextMeterMenuStyleKey,
+} from '@/components/chat/ContextMeterControl'
 import { PromptComposer } from '@/components/chat/PromptComposer'
 import {
   AssistantUiComposerVoiceBar,
@@ -711,9 +716,9 @@ function PromptPermissionPreview({ ui }: { ui: UiCustomization }) {
         {visible ? (
           <PermissionMode
             modes={[
-              { id: 'autonomous', label: 'Autonomous', icon: <Zap className="size-3.5" /> },
-              { id: 'balanced', label: 'Balanced', icon: <Pencil className="size-3.5" /> },
-              { id: 'strict', label: 'Strict', icon: <Hand className="size-3.5" /> },
+              { id: 'autonomous', label: 'Autonomous', icon: <ShieldCheck className="size-3.5" /> },
+              { id: 'balanced', label: 'Balanced', icon: <SlidersHorizontal className="size-3.5" /> },
+              { id: 'strict', label: 'Strict', icon: <ShieldAlert className="size-3.5" /> },
               { id: 'plan', label: 'Plan', icon: <ListChecks className="size-3.5" /> },
             ]}
             value={perm}
@@ -2313,10 +2318,8 @@ export function renderChatCnStudioPreview(
     chatcn_context_meter: () => {
       const meterChrome = resolveComponentChrome(chatSlot, 'context_meter')
       const menuChrome = resolveComponentChrome(chatSlot, 'context_meter_menu')
-      const menuStyle = (chatSlot.context_meter_menu_style || 'detailed_breakdown') as
-        | 'detailed_breakdown'
-        | 'compact_bars'
-        | 'minimal_summary'
+      const menuStyle = (chatSlot.context_meter_menu_style ||
+        'detailed_breakdown') as ContextMeterMenuStyleKey
       const menuAnim = chatSlot.composer_menu_animation || 'transitions_dropdown'
       const variant = chatSlot.chatcn_context_meter_variant || 'ring'
       const sampleSegments = [
@@ -2329,187 +2332,28 @@ export function renderChatCnStudioPreview(
         <ChatCnPreviewStage ui={ui}>
           <div className="flex flex-wrap items-center justify-between gap-4">
             <span className="chatcn-text-13 text-chatcn-fg-muted">
-              Click gauge to open the independently styled Context Meter Menu
+              Trigger gauge only — click to open your independently styled Context Meter Menu
             </span>
-            {variant === 'aui_context_display' ? (
-              <AuiContextDisplay
-                used={68_400}
-                limit={200_000}
-                model={ctx.activeModel || 'claude-sonnet-4-6'}
-                segments={sampleSegments}
-                menuAnimation={menuAnim}
-                className={meterChrome}
-                panelClassName={menuChrome}
-              />
-            ) : variant === 'beui_pro_context_meter' ? (
-              <Popover>
-                <PopoverTrigger asChild>
-                  <button type="button" className="inline-flex cursor-pointer border-0 bg-transparent p-0 outline-none">
-                    <BeuiProContextMeter
-                      used={68_400}
-                      limit={200_000}
-                      segments={sampleSegments.map((s) => ({
-                        id: s.key,
-                        label: s.label,
-                        tokens: s.tokens,
-                      }))}
-                      className={meterChrome}
-                    />
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent
-                  side="bottom"
-                  align="end"
-                  data-composer-menu-anim={menuAnim}
-                  className={cn('w-72 p-0', menuChrome)}
-                >
-                  <ContextMeterMenuBody
-                    limit={200_000}
-                    used={68_400}
-                    segments={sampleSegments}
-                    model={ctx.activeModel || 'claude-sonnet-4-6'}
-                    menuStyle={menuStyle}
-                  />
-                </PopoverContent>
-              </Popover>
-            ) : variant === 'uiarc_usage_meter' ? (
-              <Popover>
-                <PopoverTrigger asChild>
-                  <button
-                    type="button"
-                    className={cn(
-                      'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--card)]/85 px-2.5 font-mono text-[11px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]/55',
-                      meterChrome,
-                    )}
-                  >
-                    <span className="size-2 rounded-full bg-[var(--accent)]" />
-                    <span className="tabular-nums">34%</span>
-                    <span className="text-[var(--muted)]">68.4k/200k</span>
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent
-                  side="bottom"
-                  align="end"
-                  data-composer-menu-anim={menuAnim}
-                  className={cn('w-80 p-0', menuChrome)}
-                >
-                  <UiArcUsageMeter
-                    compact
-                    title="Context Window"
-                    primaryValue="34%"
-                    primaryCaption={ctx.activeModel || 'claude-sonnet-4-6'}
-                    primaryPct={34}
-                    segments={sampleSegments.map((s) => ({
-                      id: s.key,
-                      label: s.label,
-                      valueLabel: `${(s.tokens / 1000).toFixed(1)}k`,
-                      pct: Math.round((s.tokens / 200_000) * 100),
-                    }))}
-                  />
-                </PopoverContent>
-              </Popover>
-            ) : variant === 'smoothui_meter' ? (
-              <Popover>
-                <PopoverTrigger asChild>
-                  <div className="inline-flex items-center">
-                    <SmoothUiContextMeter
-                      used={68_400}
-                      limit={200_000}
-                      chrome="bordered_filled"
-                      className={meterChrome}
-                    />
-                  </div>
-                </PopoverTrigger>
-                <PopoverContent
-                  side="bottom"
-                  align="end"
-                  data-composer-menu-anim={menuAnim}
-                  className={cn('w-72 p-0', menuChrome)}
-                >
-                  <ContextMeterMenuBody
-                    limit={200_000}
-                    used={68_400}
-                    segments={sampleSegments}
-                    model={ctx.activeModel || 'claude-sonnet-4-6'}
-                    menuStyle={menuStyle}
-                  />
-                </PopoverContent>
-              </Popover>
-            ) : variant === 'kokonut_meter' ? (
-              <KokonutContextMeter
-                compact
-                chrome="bordered_filled"
-                limit={200_000}
-                model={ctx.activeModel || 'claude-sonnet-4-6'}
-                className={meterChrome}
-                panelClassName={menuChrome}
-                segments={sampleSegments.map((s) => ({
-                  id: s.key,
-                  label: s.label,
-                  tokens: s.tokens,
-                }))}
-              />
-            ) : variant === 'uistacks_meter' ? (
-              <Popover>
-                <PopoverTrigger asChild>
-                  <button type="button" className="inline-flex cursor-pointer border-0 bg-transparent p-0 outline-none">
-                    <UiStacksContextMeter used={68_400} limit={200_000} className={meterChrome} />
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent
-                  side="bottom"
-                  align="end"
-                  data-composer-menu-anim={menuAnim}
-                  className={cn('w-72 p-0', menuChrome)}
-                >
-                  <ContextMeterMenuBody
-                    limit={200_000}
-                    used={68_400}
-                    segments={sampleSegments}
-                    model={ctx.activeModel || 'claude-sonnet-4-6'}
-                    menuStyle={menuStyle}
-                  />
-                </PopoverContent>
-              </Popover>
-            ) : variant === 'beui_meter' ? (
-              <BeuiContextMeter
-                limit={200_000}
-                segments={sampleSegments}
-                className={meterChrome}
-                panelClassName={menuChrome}
-              />
-            ) : variant === 'ai_elements_context' ? (
-              <AiElementsContext
-                usedTokens={68_400}
-                maxTokens={200_000}
-                model={ctx.activeModel || 'claude-sonnet-4-6'}
-                className={meterChrome}
-                panelClassName={menuChrome}
-                segments={sampleSegments}
-              />
-            ) : (
-              <ContextMeter
-                limit={200_000}
-                used={68_400}
-                variant={variant === 'bar' ? 'bar' : 'ring'}
-                model={ctx.activeModel || 'claude-sonnet-4-6'}
-                className={meterChrome}
-                panelClassName={menuChrome}
-                menuStyle={menuStyle}
-                menuAnimation={menuAnim}
-                breakdown={sampleSegments}
-              />
-            )}
+            <ContextMeterControl
+              used={68_400}
+              limit={200_000}
+              segments={sampleSegments}
+              model={ctx.activeModel || 'claude-sonnet-4-6'}
+              triggerVariant={variant}
+              menuStyle={menuStyle}
+              menuAnimation={menuAnim}
+              side="bottom"
+              triggerClassName={meterChrome}
+              menuClassName={menuChrome}
+            />
           </div>
         </ChatCnPreviewStage>
       )
     },
     chatcn_context_meter_menu: () => {
       const menuChrome = resolveComponentChrome(chatSlot, 'context_meter_menu')
-      const menuStyle = (chatSlot.context_meter_menu_style || 'detailed_breakdown') as
-        | 'detailed_breakdown'
-        | 'compact_bars'
-        | 'minimal_summary'
+      const menuStyle = (chatSlot.context_meter_menu_style ||
+        'detailed_breakdown') as ContextMeterMenuStyleKey
       const menuAnim = chatSlot.composer_menu_animation || 'transitions_dropdown'
       return (
         <ChatCnPreviewStage ui={ui} key={`cmm-${menuStyle}-${menuAnim}-${replayTick}`}>
@@ -2517,11 +2361,12 @@ export function renderChatCnStudioPreview(
             <div
               data-composer-menu-anim={menuAnim}
               className={cn(
-                'w-full max-w-[300px] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-xl',
+                menuStyle === 'uiarc_arc_panel' ? 'w-full max-w-[330px]' : 'w-full max-w-[300px]',
+                'overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-xl',
                 menuChrome,
               )}
             >
-              <ContextMeterMenuBody
+              <ContextMeterMenuContent
                 limit={200_000}
                 used={68_400}
                 model={ctx.activeModel || 'claude-sonnet-4-6'}

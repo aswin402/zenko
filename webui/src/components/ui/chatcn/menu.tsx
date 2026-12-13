@@ -64,20 +64,21 @@ function MenuContent({
   className,
   ...props
 }: MenuContentProps) {
+  const hasCustomMenuAnim = Boolean((props as Record<string, unknown>)["data-composer-menu-anim"])
   return (
     <MenuPrimitive.Portal container={container}>
       <MenuPrimitive.Content
         loop
-        collisionPadding={5}
+        collisionPadding={12}
         side={side === "inline-end" ? "right" : side}
         align={align}
         sideOffset={sideOffset}
         alignOffset={alignOffset}
         data-slot="menu-content"
         className={cn(
-          "z-50 outline-none",
+          "z-[90] outline-none",
           popupSurface,
-          popupMotion,
+          !hasCustomMenuAnim && popupMotion,
           "min-w-[max(11rem,var(--radix-dropdown-menu-trigger-width))] overflow-y-auto p-1",
           className,
         )}

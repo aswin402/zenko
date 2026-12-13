@@ -4,6 +4,29 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.174] - 2026-12-13
+
+Polished the sticky live agent header and `Worked for` scroll fade/thumb sizing, strictly decoupled Context Meter Trigger from Context Meter Menu with portaled viewport-safe rendering, removed the redundant `Standard · Cached` orchestrator badge from the header by default, assigned distinct semantic icons to Permission Mode and ZMode, added full Chat Input Box focus animation & color customization, unified all 5 composer dropdown/popover menus under Zenko's global menu animation system, and fixed New Chat Model Picker top clipping and close-reopen flicker.
+
+### Added & Improved
+- **Solid Sticky Live Agent Header & Thoughts-Style Vertical Fade (`webui/src/components/chat/ChatStream.tsx`, `webui/src/components/chat/AgentResponseFlow.tsx`):**
+  - Replaced the translucent `backdrop-blur-md` sticky live header with an opaque `bg-[var(--bg)]` surface so scrolled `Thinking` text never bleeds behind `Zenko · Model`.
+  - Added the same top/bottom vertical fade mask used by Thoughts (`linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)`) on `InterleavedAutoScrollViewport`.
+- **Compact `Worked for` Scrollbar & Height (`webui/src/components/chat/AgentResponseFlow.tsx`):**
+  - Trimmed `Worked for` scroll viewport height (`320px → 236px` expanded, `280px → 228px` live) and replaced the tall native scrollbar inside `InterleavedAutoScrollViewport` and `WorkedForActivityScrollBody` with `scrollbar-hide` + `CompactScrollOverlay` (`minThumbPx={18}`, `maxThumbPx={30}`).
+- **Decoupled Context Meter Trigger & Viewport-Safe Portaled Context Meter Menu (`webui/src/components/chat/ContextMeterControl.tsx`, `webui/src/components/chat/PromptComposer.tsx`, `webui/src/components/kokonutui/ai-context-meter.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`, `crates/zenko-core/src/studio_schema/{mod,tree}.rs`):**
+  - Extracted `<ContextMeterControl>` and `<ContextMeterMenuContent>` so all 10 Context Meter Trigger variants act strictly as trigger buttons wrapped in a single portaled Radix `<Popover>` (`collisionPadding={12}`, `avoidCollisions={true}`, global `data-composer-menu-anim`).
+  - Moved all 8 breakdown menus (`detailed_breakdown`, `compact_bars`, `minimal_summary`, `kokonut_dithered`, `aui_breakdown`, `ai_elements_panel`, `beui_segmented`, `uiarc_arc_panel`) exclusively under **Context Meter Menu** (`context_meter_menu_style`), eliminating both trigger/menu coupling and clipped popovers inside the composer shell.
+- **Cleaner Agent Header (`crates/zenko-core/src/ui.rs`, `webui/src/components/chat/ChatStream.tsx`, `webui/src/lib/api.ts`):**
+  - Defaulted `chatcn_show_orchestrator_strip` to `false` so the redundant `Standard · Cached` / `Standard · Boost` orchestrator routing pill is hidden by default next to the active model badge while remaining toggleable in Studio.
+- **Distinct Themed Icons for Permission Mode & ZMode (`webui/src/components/chat/PromptComposer.tsx`, `webui/src/components/chat/ZModeControl.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Replaced duplicate `Zap` icons with semantic global-themed icons: `ShieldCheck` / `SlidersHorizontal` / `ShieldAlert` / `ListChecks` for Permission Mode and `Gauge` (plus per-level `Sparkles` / `Gauge` / `Flame` / `Zap`) for ZMode.
+- **Chat Input Box Focus Animation & Focus Border Color (`crates/zenko-core/src/studio_schema/{mod,tree}.rs`, `crates/zenko-core/src/ui.rs`, `webui/src/components/chat/PromptComposer.tsx`, `webui/src/components/views/AppearanceStudio.tsx`, `webui/src/index.css`, `webui/src/lib/{api,types}.ts`):**
+  - Added 6 selectable composer focus animations (`accent_border`, `glow_halo`, `breathe_ring`, `lift_elevate`, `sweep_border`, `none`) and 4 focus border color choices (`theme_accent`, `border_strong`, `foreground`, `custom` with hex picker) wired directly to `<PromptInput>`.
+- **Unified Global Composer Menu Animations & Responsive Flicker-Free Model Picker (`webui/src/components/chat/ModelPicker.tsx`, `webui/src/components/chat/ZModeControl.tsx`, `webui/src/components/ui/chatcn/{popover,menu}.tsx`, `webui/src/index.css`):**
+  - Migrated `ModelPicker` and `ZModeControl` onto the same portaled Radix `<Popover>` used by Attachments, Permission Mode, and Context Meter, with `avoidCollisions={true}`, `collisionPadding={12}`, viewport-clamped `max-h-[min(460px,calc(var(--radix-popover-content-available-height)-8px))]`, and global `data-composer-menu-anim`.
+  - Scoped `[data-composer-menu-anim]` open keyframes to `:not([data-state="closed"])`, added crisp `zenko-dropdown-out` exit motion, and suppressed conflicting legacy `popupMotion` transitions — fixing both top clipping on the New Chat greetings screen and the close-reopen flicker glitch.
+
 ## [0.1.173] - 2026-12-13
 
 Fixed memory/graph/workflow activity badges and live operational toasts, unified circular website favicons, switched Read Aloud to seamless single-clip full-output playback, added full customization for Markdown inline code badges, pinned the live agent header across all 3 working modes, added Interleaved auto-scroll, deduplicated trailing markdown sources & wired all 5 inline citation styles, and eliminated double-nested tool headers with a clean **Unified Tool Header + Per-Tool Drawer** Studio architecture.

@@ -966,7 +966,7 @@ export function ChatStream({
   const showTodoList = chatSlot.chatcn_show_todo_list !== false
   const showSubagents = chatSlot.chatcn_show_subagents !== false
   const showBrainstorms = chatSlot.chatcn_show_brainstorm_cards !== false
-  const showOrchestratorStrip = chatSlot.chatcn_show_orchestrator_strip !== false
+  const showOrchestratorStrip = chatSlot.chatcn_show_orchestrator_strip === true
   const activityBadgesPos = chatSlot.activity_badges_position || 'under_header'
   const systemNoticeVariant = chatSlot.chatcn_system_notice_variant || 'chatcn'
   const safetyNoticeVariant = chatSlot.chatcn_safety_notice_variant || 'chatcn'
@@ -2147,7 +2147,7 @@ export function ChatStream({
                 className={cn(
                   'flex flex-wrap items-center gap-2',
                   isRunning &&
-                    'sticky top-0 z-20 -mx-2 rounded-b-lg bg-[color-mix(in_srgb,var(--bg)_90%,transparent)] px-2 py-1.5 backdrop-blur-md',
+                    'sticky top-0 z-20 -mx-2 bg-[var(--bg)] px-2 pb-2 pt-1.5',
                 )}
               >
                 <ZenkoAssistantHeader

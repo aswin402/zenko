@@ -786,6 +786,18 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Top & Bottom Elevation Shadow",
                         "Render soft top & bottom ambient floating shadow separating the composer from scrolling chat text.",
                     ),
+                    cards_ctrl(
+                        "components.chat_page.composer_focus_style",
+                        "Focus Animation & Border Effect",
+                        "Choose how the chat input box border and shadow respond when focused (Crisp Border, Soft Glow Halo, Breathing Ring, Elevation Lift, Sweep Pulse, or Static).",
+                        OPT_COMPOSER_FOCUS_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_focus_color",
+                        "Focus Border Color",
+                        "Theme Accent, Strong Neutral, High-Contrast Ink, or Custom Hex color applied when the chat input is focused.",
+                        OPT_COMPOSER_FOCUS_COLOR,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.prompt_input"),
                 ],
             },
@@ -1115,7 +1127,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_context_meter",
                 group: "Composer & Controls",
                 label: "Context Meter Trigger",
-                description: "Live context window trigger gauge (Pie Ring, Progress Bar, UIStacks, AI Elements, or BeUI) with its own independent border, radius & background.",
+                description: "Pure trigger gauge button in the composer toolbar (Pie Ring, Progress Bar, Assistant-UI, SmoothUI, KokonutUI, UIStacks, AI Elements, BeUI, BeUI Pro, or UIArc) — never overrides your Context Meter Menu.",
                 preview: "chatcn_context_meter",
                 controls: &[
                     toggle_ctrl(
@@ -1126,7 +1138,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.chatcn_context_meter_variant",
                         "Meter Trigger Variant",
-                        "ChatCN 16px pie ring, horizontal progress bar, UIStacks capacity pill, AI Elements ring, or BeUI animated meter.",
+                        "Changes ONLY the toolbar gauge trigger — breakdown menu is controlled independently in Context Meter Menu.",
                         OPT_CHATCN_CONTEXT_METER,
                     ),
                     surface_chrome("components.chat_page.component_chrome.context_meter"),
@@ -1136,19 +1148,19 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_context_meter_menu",
                 group: "Composer & Controls",
                 label: "Context Meter Menu",
-                description: "Independent breakdown popover panel opened by the Context Meter — customize menu layout, open motion, border, corner radius & background separately.",
+                description: "Independent portaled breakdown popover opened by any Context Meter Trigger — choose ChatCN, KokonutUI Bayer Dither, Assistant-UI, AI Elements, BeUI Segmented, or UIArc Arc with custom border, radius & background.",
                 preview: "chatcn_context_meter_menu",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.context_meter_menu_style",
                         "Breakdown Menu Style",
-                        "Full segmented breakdown, compact tier bars, or minimal numeric readout.",
+                        "Detailed Breakdown, Compact Tier Bars, Minimal Readout, KokonutUI Bayer Dither, Assistant-UI, AI Elements, BeUI Segmented, or UIArc Arc.",
                         OPT_CONTEXT_METER_MENU_STYLE,
                     ),
                     cards_ctrl(
                         "components.chat_page.composer_menu_animation",
-                        "Menu Open Animation",
-                        "Opening transition choreography for the context breakdown popover.",
+                        "Global Composer Menu Animation",
+                        "Shared opening choreography applied uniformly across Context Meter, Model Picker, ZMode, Permission, and Attachments menus.",
                         OPT_COMPOSER_MENU_ANIMATION,
                     ),
                     surface_chrome("components.chat_page.component_chrome.context_meter_menu"),

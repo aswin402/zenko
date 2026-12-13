@@ -1,5 +1,5 @@
 import { memo, type CSSProperties } from 'react'
-import { ChevronDown, RotateCcw, Zap } from 'lucide-react'
+import { ChevronDown, Flame, Gauge, RotateCcw, Sparkles, Zap, type LucideIcon } from 'lucide-react'
 import type {
   ComponentSlots,
   ConciseMode,
@@ -8,8 +8,15 @@ import type {
   ZModeDescriptor,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/motion/popover'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
+
+const ZMODE_LEVEL_ICON: Readonly<Record<ZMode, LucideIcon>> = {
+  lite: Sparkles,
+  balanced: Gauge,
+  high: Flame,
+  ultra: Zap,
+}
 
 export type ZModeButtonStyle = NonNullable<ComponentSlots['composer']['concise_button_style']>
 export type ZModeButtonShape = NonNullable<ComponentSlots['composer']['concise_button_shape']>
@@ -391,7 +398,7 @@ export const ZModeControl = memo(function ZModeControl({
               isEmphasized ? 'text-[var(--zmode-accent)]' : 'text-[var(--muted)]',
             )}
           >
-            <Zap
+            <Gauge
               size={11.5}
               className={isEmphasized ? 'text-[var(--zmode-accent)]' : 'text-[var(--muted)]'}
             />
@@ -480,7 +487,7 @@ export const ZModeControl = memo(function ZModeControl({
               }}
             />
           ) : (
-            <Zap
+            <Gauge
               size={11.5}
               className="shrink-0"
               style={{
@@ -498,26 +505,10 @@ export const ZModeControl = memo(function ZModeControl({
 
       <span className={cn('h-3.5 w-px shrink-0', recipe.dividerClass)} aria-hidden="true" />
 
-      {/* Right Action: Full ZMode Profile Selector Popover */}
+      {/* Right Action: Full ZMode Profile Selector Popover (Unified Global Composer Menu Animation) */}
       <ZenkoTooltip label="Select ZMode efficiency profile" side="top" disabled={open}>
-        <Popover
-          open={open}
-          onOpenChange={onOpenChange}
-          side="top"
-          align="start"
-          sideOffset={10}
-          panelRadius={14}
-          gooStrength={
-            menuAnimation === 'gooey_morph'
-              ? 8
-              : menuAnimation
-                ? 0
-                : popoverStyle === 'gooey'
-                  ? 7
-                  : 0
-          }
-        >
-          <PopoverTrigger>
+        <Popover open={open} onOpenChange={onOpenChange}>
+          <PopoverTrigger asChild>
             <button
               type="button"
               aria-label="Select ZMode profile"
@@ -535,15 +526,21 @@ export const ZModeControl = memo(function ZModeControl({
             </button>
           </PopoverTrigger>
           <PopoverContent
+            side="top"
+            align="start"
+            sideOffset={8}
+            collisionPadding={12}
+            avoidCollisions={true}
+            data-slot="zmode-popover"
+            data-composer-menu-anim={menuAnimation || 'transitions_dropdown'}
             className={cn(
-              'w-76 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl',
+              'w-76 max-h-[min(420px,var(--radix-popover-content-available-height))] overflow-y-auto rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl',
               menuPanelClassName,
             )}
           >
-            <div data-composer-menu-anim={menuAnimation || undefined}>
             <div className="mb-1 flex items-center justify-between px-2 py-1">
               <div className="flex items-center gap-1.5">
-                <Zap size={12} style={{ color: 'var(--zmode-accent)' }} />
+                <Gauge size={12} style={{ color: 'var(--zmode-accent)' }} />
                 <span className="text-[11.5px] font-semibold text-[var(--fg)]">ZMode</span>
               </div>
               <span className="font-mono text-[10px] text-[var(--muted)]">
@@ -555,6 +552,7 @@ export const ZModeControl = memo(function ZModeControl({
               {modes.map((m) => {
                 const selected = zmode === m.id
                 const specs = formatZModeSpecChips(m)
+                const LevelIcon = ZMODE_LEVEL_ICON[m.id] || Gauge
                 return (
                   <button
                     key={m.id}
@@ -568,6 +566,10 @@ export const ZModeControl = memo(function ZModeControl({
                   >
                     <span className="flex items-center justify-between text-[12px] font-medium text-[var(--fg)]">
                       <span className="flex items-center gap-1.5">
+                        <LevelIcon
+                          size={11.5}
+                          style={{ color: selected ? 'var(--zmode-accent)' : 'var(--muted)' }}
+                        />
                         <span>{m.label}</span>
                         {m.id === 'balanced' && (
                           <span className="rounded border border-[var(--border)] bg-[var(--bg)] px-1 py-px font-mono text-[9.5px] text-[var(--muted)]">
@@ -605,7 +607,6 @@ export const ZModeControl = memo(function ZModeControl({
                 </button>
               </div>
             )}
-            </div>
           </PopoverContent>
         </Popover>
       </ZenkoTooltip>

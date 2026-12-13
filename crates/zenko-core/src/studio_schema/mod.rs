@@ -475,9 +475,14 @@ pub(crate) const OPT_AGENT_MESSAGE_LAYOUT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CONTEXT_METER_MENU_STYLE: &[StudioOption] = &[
-    StudioOption { value: "detailed_breakdown", label: "Detailed Breakdown (Default)", hint: "Full stacked progress bar, model badge & per-tier token rows" },
+    StudioOption { value: "detailed_breakdown", label: "Detailed Breakdown (Default)", hint: "ChatCN stacked progress bar, model badge & per-tier token rows" },
     StudioOption { value: "compact_bars", label: "Compact Tier Bars", hint: "Tight horizontal mini-bars per tier with tabular percentages" },
     StudioOption { value: "minimal_summary", label: "Minimal Readout", hint: "Quiet numeric used / remaining summary without extra clutter" },
+    StudioOption { value: "kokonut_dithered", label: "KokonutUI Bayer Dither", hint: "KokonutUI 4×4 Bayer-dithered segmented bar with auto-compact threshold & hover breakdown" },
+    StudioOption { value: "aui_breakdown", label: "Assistant-UI Context Display", hint: "Assistant-UI elements/context-display progress header & structured tier rows" },
+    StudioOption { value: "ai_elements_panel", label: "AI Elements Context Panel", hint: "shadcn/ui AI Elements compact percentage header, thin bar & token list" },
+    StudioOption { value: "beui_segmented", label: "BeUI Segmented Breakdown", hint: "BeUI multi-segment progress bar with System / Memory / Tools / History / Free rows" },
+    StudioOption { value: "uiarc_arc_panel", label: "UIArc Usage Arc Telemetry", hint: "UIArc radial arc gauge & segmented breakdown card" },
 ];
 
 pub(crate) const OPT_COMPOSER_LOADER_STYLE: &[StudioOption] = &[
@@ -598,6 +603,22 @@ pub(crate) const OPT_COMPOSER_INPUT_ANIMATION: &[StudioOption] = &[
     StudioOption { value: "keystroke_bloom", label: "Keystroke Accent Bloom", hint: "Subtle bottom accent pulse sweeping on each keystroke" },
     StudioOption { value: "placeholder_slide", label: "Placeholder Glide", hint: "Placeholder copy gently glides forward on focus" },
     StudioOption { value: "none", label: "Clean Instant", hint: "No focus or keystroke motion animation" },
+];
+
+pub(crate) const OPT_COMPOSER_FOCUS_STYLE: &[StudioOption] = &[
+    StudioOption { value: "accent_border", label: "Crisp Focus Border", hint: "Clean 1px colored border lighting up around the chat input box on focus (Default)" },
+    StudioOption { value: "glow_halo", label: "Soft Glow Halo", hint: "Colored focus border paired with a soft 3px ambient focus halo" },
+    StudioOption { value: "breathe_ring", label: "Breathing Focus Ring", hint: "Calm animated breathing pulse along the focused composer border & halo" },
+    StudioOption { value: "lift_elevate", label: "Elevation Lift", hint: "Subtle upward lift with colored focus border and deeper grounding shadow" },
+    StudioOption { value: "sweep_border", label: "Focus Sweep Pulse", hint: "Quick luminous border highlight pulse sweeping around the composer on focus" },
+    StudioOption { value: "none", label: "None (Static)", hint: "Keep the chat input box border static when focused" },
+];
+
+pub(crate) const OPT_COMPOSER_FOCUS_COLOR: &[StudioOption] = &[
+    StudioOption { value: "theme_accent", label: "Theme Accent", hint: "Inherit the active theme's primary accent color (Default)" },
+    StudioOption { value: "border_strong", label: "Strong Neutral", hint: "Crisp neutral strong theme border without accent tint" },
+    StudioOption { value: "foreground", label: "High-Contrast Ink", hint: "High-contrast theme foreground ink edge on focus" },
+    StudioOption { value: "custom", label: "Custom Color", hint: "Pick any custom hex color for the focused chat input border" },
 ];
 
 pub(crate) const OPT_COMPOSER_BACKDROP_STYLE: &[StudioOption] = &[

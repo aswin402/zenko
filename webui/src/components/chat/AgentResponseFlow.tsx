@@ -83,6 +83,7 @@ import { UiStacksApprovalRequest } from '@/components/uistacks'
 import { KokonutReasoning } from '@/components/kokonutui/ai-extended'
 import KokonutAIToolApproval from '@/components/kokonutui/ai-tool-approval'
 import { TransitionsReasoningStream } from '@/components/transitions/TransitionsPack'
+import { CompactScrollOverlay } from '@/components/ui/CompactScrollThumb'
 import { AiCssThinkingReasoning } from '@/components/aicss/AiCssKit'
 import { AuiApprovalCard } from '@/components/assistant-ui/elements/extended-elements'
 import { ToolCall as AuiToolCall } from '@/components/assistant-ui/elements/tool-call'
@@ -2281,7 +2282,7 @@ export function WorkedForActivityScrollBody({
   railDensity,
   railColor,
   treeRailChrome,
-  maxHeightPx = 210,
+  maxHeightPx = 196,
 }: {
   items: readonly FlatRailItem[]
   chatSlot: ComponentSlots['chat_page']
@@ -2291,37 +2292,51 @@ export function WorkedForActivityScrollBody({
   treeRailChrome?: string
   maxHeightPx?: number
 }) {
+  const scrollRef = useRef<HTMLDivElement>(null)
   return (
-    <div
-      data-slot="worked-for-tools-scroll"
-      data-scrollable="true"
-      data-tool-variant={chatSlot.chatcn_tool_variant || 'inline'}
-      className={cn('zenko-chat-scroll flex w-full min-w-0 flex-col overflow-y-auto overflow-x-hidden pr-1 py-0.5', treeRailChrome)}
-      style={{
-        maxHeight: maxHeightPx,
-        maskImage:
-          items.length > 5
-            ? 'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)'
-            : undefined,
-        WebkitMaskImage:
-          items.length > 5
-            ? 'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)'
-            : undefined,
-      }}
-    >
-      <div data-slot="agent-tree-rail" className="flex w-full min-w-0 flex-col overflow-x-hidden">
-        {items.map((item, idx) => (
-          <TreeRailRow
-            key={item.key}
-            isLast={idx === items.length - 1}
-            railStyle={railStyle}
-            density={railDensity}
-            railColor={railColor}
-          >
-            {item.node}
-          </TreeRailRow>
-        ))}
+    <div className="relative min-w-0">
+      <div
+        ref={scrollRef}
+        data-slot="worked-for-tools-scroll"
+        data-scrollable="true"
+        data-tool-variant={chatSlot.chatcn_tool_variant || 'inline'}
+        className={cn(
+          'scrollbar-hide flex w-full min-w-0 flex-col overflow-y-auto overflow-x-hidden pr-2.5 py-0.5',
+          treeRailChrome,
+        )}
+        style={{
+          maxHeight: maxHeightPx,
+          maskImage:
+            items.length > 4
+              ? 'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)'
+              : undefined,
+          WebkitMaskImage:
+            items.length > 4
+              ? 'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)'
+              : undefined,
+        }}
+      >
+        <div data-slot="agent-tree-rail" className="flex w-full min-w-0 flex-col overflow-x-hidden">
+          {items.map((item, idx) => (
+            <TreeRailRow
+              key={item.key}
+              isLast={idx === items.length - 1}
+              railStyle={railStyle}
+              density={railDensity}
+              railColor={railColor}
+            >
+              {item.node}
+            </TreeRailRow>
+          ))}
+        </div>
       </div>
+      <CompactScrollOverlay
+        targetRef={scrollRef}
+        minThumbPx={18}
+        maxThumbPx={30}
+        insetPx={6}
+        chatScoped={true}
+      />
     </div>
   )
 }
@@ -2403,19 +2418,34 @@ function InterleavedAutoScrollViewport({
   }, [watchKey, autoScroll])
 
   return (
-    <div
-      ref={scrollRef}
-      onScroll={() => {
-        const el = scrollRef.current
-        if (!el) return
-        pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
-      }}
-      data-slot="interleaved-autoscroll-viewport"
-      data-scrollable="true"
-      className="zenko-chat-scroll flex min-w-0 flex-col gap-2 overflow-y-auto overflow-x-hidden pr-1"
-      style={{ maxHeight: maxHeightPx }}
-    >
-      {children}
+    <div className="relative min-w-0">
+      <div
+        ref={scrollRef}
+        onScroll={() => {
+          const el = scrollRef.current
+          if (!el) return
+          pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+        }}
+        data-slot="interleaved-autoscroll-viewport"
+        data-scrollable="true"
+        className="scrollbar-hide flex min-w-0 flex-col gap-2 overflow-y-auto overflow-x-hidden py-1.5 pr-2.5"
+        style={{
+          maxHeight: maxHeightPx,
+          maskImage:
+            'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
+          WebkitMaskImage:
+            'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
+        }}
+      >
+        {children}
+      </div>
+      <CompactScrollOverlay
+        targetRef={scrollRef}
+        minThumbPx={18}
+        maxThumbPx={30}
+        insetPx={6}
+        chatScoped={true}
+      />
     </div>
   )
 }
@@ -2634,7 +2664,7 @@ function CompletedWorkedForDrawer({
           ) : (
             <InterleavedAutoScrollViewport
               watchKey={`${phases.length}-${allEntries.length}`}
-              maxHeightPx={320}
+              maxHeightPx={236}
               autoScroll={open}
             >
               {phases.map((phase) => {
@@ -3136,7 +3166,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
     interleaved: () => (
       <InterleavedAutoScrollViewport
         watchKey={`${phases.length}-${timeline.length}-${aggregatedTools.length}`}
-        maxHeightPx={280}
+        maxHeightPx={228}
         autoScroll={true}
       >
         {phases.map((phase, idx) => {

@@ -166,7 +166,7 @@ function PopoverContent({
   align = "center",
   sideOffset = 6,
   alignOffset = 0,
-  collisionPadding = 5,
+  collisionPadding = 12,
   anchor,
   container,
   initialFocus,
@@ -200,6 +200,7 @@ function PopoverContent({
         : undefined,
     [anchor],
   )
+  const hasCustomMenuAnim = Boolean((props as Record<string, unknown>)["data-composer-menu-anim"])
   return (
     <>
       {virtualRef ? <PopoverPrimitive.Anchor virtualRef={virtualRef} /> : null}
@@ -225,9 +226,9 @@ function PopoverContent({
             onPointerDownOutside?.(event)
           }}
           className={cn(
-            "z-50",
+            "z-[90]",
             popupSurface,
-            popupMotion,
+            !hasCustomMenuAnim && popupMotion,
             "chatcn-text-14 overflow-auto p-1",
             className,
           )}

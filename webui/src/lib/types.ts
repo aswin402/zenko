@@ -1376,7 +1376,15 @@ export interface ComponentSlots {
     uistacks_prompt_attachments_style?: 'strip' | 'compact'
     uistacks_mention_prompt_style?: 'pills' | 'inline_menu'
     agent_message_layout?: 'flat' | 'subtle_surface' | 'hairline_card' | 'accent_rail' | 'beui_message' | 'beui_bubble'
-    context_meter_menu_style?: 'detailed_breakdown' | 'compact_bars' | 'minimal_summary'
+    context_meter_menu_style?:
+      | 'detailed_breakdown'
+      | 'compact_bars'
+      | 'minimal_summary'
+      | 'kokonut_dithered'
+      | 'aui_breakdown'
+      | 'ai_elements_panel'
+      | 'beui_segmented'
+      | 'uiarc_arc_panel'
     composer_loader_style?:
       | 'none'
       | 'boardui_composer_loader'
@@ -1505,6 +1513,15 @@ export interface ComponentSlots {
     composer_cursor_style?: 'native' | 'skiper106_smooth' | 'block_glide' | 'underline_glide' | 'beam_pulse'
     composer_cursor_speed?: 'snappy' | 'smooth' | 'elastic'
     composer_input_animation?: 'none' | 'skiper106_focus' | 'keystroke_bloom' | 'placeholder_slide'
+    composer_focus_style?:
+      | 'accent_border'
+      | 'glow_halo'
+      | 'breathe_ring'
+      | 'lift_elevate'
+      | 'sweep_border'
+      | 'none'
+    composer_focus_color?: 'theme_accent' | 'border_strong' | 'foreground' | 'custom'
+    composer_focus_custom_color?: string
     composer_loader_gradient?: boolean
     composer_loader_glow?: boolean
     chatcn_sources_variant?:

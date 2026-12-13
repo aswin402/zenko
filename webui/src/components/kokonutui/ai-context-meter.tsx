@@ -345,4 +345,108 @@ export default function KokonutContextMeter({
   )
 }
 
+export function KokonutContextBreakdownPanel({
+  segments,
+  limit = 128_000,
+  compactAt = 0.78,
+  model,
+  className,
+}: {
+  segments: KokonutContextSegment[]
+  limit?: number
+  compactAt?: number
+  model?: string
+  className?: string
+}) {
+  const [activeSeg, setActiveSeg] = useState<string | null>(null)
+  const safeLimit = Math.max(1, limit)
+  const used = segments.reduce((sum, s) => sum + Math.max(0, s.tokens), 0)
+  const free = Math.max(0, safeLimit - used)
+
+  return (
+    <div data-slot="kokonut-context-menu" className={cn('p-3', className)}>
+      <div className="mb-2.5 flex items-baseline justify-between gap-2">
+        <p className="text-[13px] font-medium text-[var(--fg)]">Context Window</p>
+        <p className="font-mono text-[11px] tabular-nums text-[var(--muted)]">
+          {formatTokens(used)} of {formatTokens(safeLimit)}
+        </p>
+      </div>
+      <div className="relative" onPointerLeave={() => setActiveSeg(null)}>
+        <span
+          aria-hidden="true"
+          className="absolute inset-y-0 left-0 rounded-l-full bg-[var(--muted)]"
+          style={{ ...FREE_DITHER, width: `${compactAt * 100}%` }}
+        />
+        <span
+          aria-hidden="true"
+          className="absolute inset-y-0 right-0 rounded-r-full bg-[var(--destructive)]"
+          style={{ ...LIMIT_DITHER, width: `${(1 - compactAt) * 100}%` }}
+        />
+        <div className="relative flex h-2 overflow-hidden rounded-full">
+          {segments.map((segment, index) => (
+            <span
+              key={segment.id}
+              className={cn(
+                'h-full transition-[width,opacity] duration-400',
+                index > 0 && segment.tokens > 0 && 'ml-px',
+                activeSeg && activeSeg !== segment.id && 'opacity-30',
+              )}
+              onPointerEnter={() => setActiveSeg(segment.id)}
+              style={{
+                width: `${(Math.max(0, segment.tokens) / safeLimit) * 100}%`,
+                backgroundColor: SEGMENT_TONES[index % SEGMENT_TONES.length],
+              }}
+            />
+          ))}
+        </div>
+        <span
+          aria-hidden="true"
+          className="absolute -top-1 -bottom-1 w-px bg-[var(--muted)]"
+          style={{ left: `${compactAt * 100}%` }}
+        />
+      </div>
+      <p className="mt-1.5 text-right font-mono text-[10.5px] text-[var(--muted)]">
+        Auto-compacts at {Math.round(compactAt * 100)}%{model ? ` · ${model}` : ''}
+      </p>
+      <ul className="mt-2 space-y-0.5">
+        {segments.map((segment, index) =>
+          segment.tokens > 0 ? (
+            <li
+              key={segment.id}
+              className={cn(
+                'flex items-center gap-2 rounded-[var(--radius-sm)] px-1.5 py-1 text-[11.5px] transition-colors',
+                activeSeg === segment.id && 'bg-[var(--card)]',
+              )}
+              onPointerEnter={() => setActiveSeg(segment.id)}
+              onPointerLeave={() => setActiveSeg(null)}
+            >
+              <span
+                className="size-2 shrink-0 rounded-[3px]"
+                style={{ backgroundColor: SEGMENT_TONES[index % SEGMENT_TONES.length] }}
+              />
+              <span className="truncate text-[var(--fg)]/88">{segment.label}</span>
+              <span className="ml-auto font-mono text-[11px] tabular-nums text-[var(--muted)]">
+                {formatTokens(segment.tokens)}
+              </span>
+              <span className="w-10 text-right font-mono text-[10.5px] tabular-nums text-[var(--muted)]/80">
+                {formatPct((segment.tokens / safeLimit) * 100)}
+              </span>
+            </li>
+          ) : null,
+        )}
+        <li className="flex items-center gap-2 px-1.5 py-1 text-[11.5px]">
+          <span className="size-2 shrink-0 bg-[var(--muted)]" style={FREE_SWATCH} />
+          <span className="text-[var(--muted)]">Free</span>
+          <span className="ml-auto font-mono text-[11px] tabular-nums text-[var(--muted)]">
+            {formatTokens(free)}
+          </span>
+          <span className="w-10 text-right font-mono text-[10.5px] tabular-nums text-[var(--muted)]/80">
+            {formatPct((free / safeLimit) * 100)}
+          </span>
+        </li>
+      </ul>
+    </div>
+  )
+}
+
 export { KokonutContextMeter }
