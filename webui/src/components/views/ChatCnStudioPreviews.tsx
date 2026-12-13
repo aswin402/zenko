@@ -35,6 +35,10 @@ import {
   type ContextMeterMenuStyleKey,
 } from '@/components/chat/ContextMeterControl'
 import { PromptComposer } from '@/components/chat/PromptComposer'
+import {
+  ComposerFocusFrame,
+  resolveComposerShellRadiusPx,
+} from '@/components/chat/ComposerFocusFrame'
 import { LiveOrchestratorPill } from '@/components/chat/ZenkoActivityBadges'
 import {
   AssistantUiComposerVoiceBar,
@@ -1342,47 +1346,21 @@ function ChatCnTurnMetaPreview({ ui }: { ui: UiCustomization }) {
 function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
   const [draft, setDraft] = useState('@workspace Audit startup memory usage')
   const [perm, setPerm] = useState<'autonomous' | 'balanced' | 'strict' | 'plan'>('autonomous')
-  const [previewFocused, setPreviewFocused] = useState(true)
-  const [focusReplaySeq, setFocusReplaySeq] = useState(0)
   const chatSlot = ctx.ui.components.chat_page
   const variantLabel = chatSlot.chatcn_composer_variant || 'default'
   const backdropLabel = chatSlot.composer_backdrop_style || 'soft_blur_shadow'
-  const focusStyleLabel = chatSlot.composer_focus_style || 'accent_border'
-  const focusWidthPx = Number(chatSlot.composer_focus_width_px ?? 1.5)
   const blurPx = Number(chatSlot.composer_backdrop_blur_px ?? 12)
   const shadowOn = chatSlot.composer_backdrop_shadow !== false
-
-  useEffect(() => {
-    setFocusReplaySeq((n) => n + 1)
-  }, [focusStyleLabel, chatSlot.composer_focus_color, chatSlot.composer_focus_custom_color, focusWidthPx, chatSlot.composer_focus_intensity])
 
   return (
     <ChatCnPreviewStage ui={ctx.ui} maxWidth="max-w-full">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
         <span>
-          shell: <strong style={{ color: 'var(--accent)' }}>{variantLabel}</strong> · focus:{' '}
-          <strong style={{ color: 'var(--accent)' }}>{focusStyleLabel}</strong> ({focusWidthPx}px)
+          shell: <strong style={{ color: 'var(--accent)' }}>{variantLabel}</strong>
         </span>
-        <div className="flex items-center gap-2">
-          <span>
-            backdrop: {backdropLabel} · blur: {blurPx}px · shadow: {shadowOn ? 'on' : 'off'}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setPreviewFocused((f) => !f)
-              setFocusReplaySeq((n) => n + 1)
-            }}
-            className={cn(
-              'cursor-pointer rounded-md border px-2 py-0.5 text-[10px] transition-colors',
-              previewFocused
-                ? 'border-[var(--accent)]/60 bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
-                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
-            )}
-          >
-            {previewFocused ? 'Focus preview: ON' : 'Focus preview: OFF'}
-          </button>
-        </div>
+        <span>
+          backdrop: {backdropLabel} · blur: {blurPx}px · shadow: {shadowOn ? 'on' : 'off'}
+        </span>
       </div>
       <div className="relative w-full min-w-0 overflow-hidden rounded-[var(--radius)] border border-[var(--border)]/60 bg-[var(--bg)]">
         {/* Sample background chat transcript lines behind the sticky composer so top & bottom blur + shadow is unmistakably visible */}
@@ -1410,7 +1388,7 @@ function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
             </p>
             <div className="flex items-center gap-2 font-mono text-[11px] text-[var(--fg)]/70">
               <span className="rounded bg-[var(--accent)]/18 px-1.5 py-0.5 text-[var(--accent)]">
-                v0.1.177
+                v0.1.178
               </span>
               <span className="truncate">
                 Bottom edge content feathers smoothly under the floating bottom shadow gap.
@@ -1418,11 +1396,10 @@ function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
             </div>
           </div>
         </div>
-        <div key={`prompt-focus-${focusReplaySeq}`} className="relative z-10">
+        <div className="relative z-10">
           <PromptComposer
             compactWrapper
             previewBackdrop
-            previewFocused={previewFocused}
             menuOpenAnimation={resolveGlobalMenuOpenAnimation(ctx.ui.surface, chatSlot)}
             value={draft}
             onChange={setDraft}
@@ -1451,6 +1428,100 @@ function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
               chatSlot.composer_loader_style !== 'none'
             }
           />
+        </div>
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function ComposerFocusEffectPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
+  const [draft, setDraft] = useState('Click here or toggle preview to inspect live focus border')
+  const [previewFocused, setPreviewFocused] = useState(true)
+  const [replaySeq, setReplaySeq] = useState(0)
+  const chatSlot = ctx.ui.components.chat_page
+  const rawVariant = chatSlot.chatcn_composer_variant || 'default'
+  const focusStyle = chatSlot.composer_focus_style || 'accent_border'
+  const focusWidthPx = Number(chatSlot.composer_focus_width_px ?? 1.5)
+  const focusIntensity = chatSlot.composer_focus_intensity || 'balanced'
+  const radiusPx = resolveComposerShellRadiusPx(rawVariant, chatSlot.component_chrome?.prompt_input)
+  const promptInputChrome = resolveComponentChrome(chatSlot, 'prompt_input')
+
+  useEffect(() => {
+    setReplaySeq((n) => n + 1)
+  }, [
+    focusStyle,
+    chatSlot.composer_focus_color,
+    chatSlot.composer_focus_custom_color,
+    focusWidthPx,
+    focusIntensity,
+  ])
+
+  return (
+    <ChatCnPreviewStage ui={ctx.ui} maxWidth="max-w-full">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
+        <span>
+          style: <strong style={{ color: 'var(--accent)' }}>{focusStyle}</strong> ·{' '}
+          {focusWidthPx}px · {focusIntensity}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setPreviewFocused(true)
+              setReplaySeq((n) => n + 1)
+            }}
+            className="cursor-pointer rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]"
+          >
+            Replay
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPreviewFocused((f) => !f)
+              setReplaySeq((n) => n + 1)
+            }}
+            className={cn(
+              'cursor-pointer rounded-md border px-2 py-0.5 text-[10px] transition-colors',
+              previewFocused
+                ? 'border-[var(--accent)]/60 bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
+            )}
+          >
+            {previewFocused ? 'Focus preview: ON' : 'Focus preview: OFF'}
+          </button>
+        </div>
+      </div>
+
+      <div className="mx-auto w-full max-w-[600px] py-3">
+        <div key={`focus-frame-preview-${replaySeq}`}>
+          <ComposerFocusFrame
+            chatSlot={chatSlot}
+            rawComposerVariant={rawVariant}
+            previewFocused={previewFocused}
+          >
+            <div
+              className={cn(
+                'flex flex-col border border-[var(--border)] bg-[var(--card)] px-4 py-3',
+                promptInputChrome,
+              )}
+              style={{ borderRadius: `${radiusPx}px` }}
+            >
+              <input
+                type="text"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                aria-label="Composer focus preview input"
+                className="w-full bg-transparent text-[13.5px] text-[var(--fg)] placeholder:text-[var(--muted)] outline-none"
+                placeholder="Ask Zenko anything…"
+              />
+              <div className="mt-3 flex items-center justify-between text-[11px] text-[var(--muted)]">
+                <span className="font-mono">MiniMax-M3.1-Flash · Autonomous</span>
+                <span className="rounded-md bg-[var(--surface)] px-2 py-0.5 font-mono text-[10px] text-[var(--fg)]/80">
+                  {previewFocused ? 'Focused' : 'Click input to focus'}
+                </span>
+              </div>
+            </div>
+          </ComposerFocusFrame>
         </div>
       </div>
     </ChatCnPreviewStage>
@@ -2204,6 +2275,7 @@ export function renderChatCnStudioPreview(
 
     // ── Composer & Controls ──────────────────────────────────────────────────
     chatcn_prompt_input: () => <ChatCnPromptInputPreview ctx={ctx} />,
+    composer_focus_effect: () => <ComposerFocusEffectPreview ctx={ctx} />,
     chatcn_composer_cursor: () => <ChatCnComposerCursorPreview ui={ui} />,
     composer_autocomplete: () => <ComposerAutocompletePreview ui={ui} />,
     prompt_attach_btn: () => <PromptAttachPreview ui={ui} />,
@@ -2929,6 +3001,7 @@ export function renderChatCnStudioPreview(
     'chatcn_trace',
     'chatcn_scroll_to_bottom',
     'chatcn_prompt_input',
+    'composer_focus_effect',
     'chatcn_composer_cursor',
     'composer_autocomplete',
     'prompt_attach_btn',

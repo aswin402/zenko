@@ -7,7 +7,8 @@
  */
 import { createContext, useEffect, useState, type ReactNode } from 'react'
 import { Brain, FileText, FolderSearch, Globe, Pencil, Plug, Terminal, Wrench } from 'lucide-react'
-import type { UiCustomization } from '@/lib/types'
+import type { SessionTask, UiCustomization } from '@/lib/types'
+import { ComposerTodoDrawer } from '@/components/chat/ComposerTodoDrawer'
 import { resolveComponentChrome } from '@/lib/chrome'
 import {
   ANSI_OUTPUT_VARIANT_CLASS,
@@ -575,6 +576,68 @@ const INLINE_CODE_PREVIEW_CLASS: Readonly<Record<string, string>> = {
   accent_solid: 'rounded-[5px] border border-[var(--accent)] bg-[var(--accent)] px-1.5 py-[0.1rem] font-medium text-[var(--bg)] shadow-none',
   outline_chip: 'rounded-full border border-[var(--border)] bg-transparent px-2 py-[0.08rem] text-[var(--fg)] shadow-none',
   plain: 'rounded-none border-0 bg-transparent px-0.5 py-0 text-[var(--fg)] shadow-none',
+}
+
+const DEMO_DRAWER_TASKS: readonly SessionTask[] = [
+  { id: 'd1', session_id: 'demo', title: 'Recon: map popover motion hooks & focus shell', active_label: 'Mapping popover motion hooks…', description: '', status: 'in_progress', depends_on: [], priority: 1, created_at: '', updated_at: '' },
+  { id: 'd2', session_id: 'demo', title: 'Build ComposerFocusFrame cross-browser overlay', description: '', status: 'pending', depends_on: [], priority: 2, created_at: '', updated_at: '' },
+  { id: 'd3', session_id: 'demo', title: 'Attach 4-line sliding Todo Drawer above composer', description: '', status: 'pending', depends_on: [], priority: 3, created_at: '', updated_at: '' },
+  { id: 'd4', session_id: 'demo', title: 'Remove detached chat-page Todo block', description: '', status: 'pending', depends_on: [], priority: 4, created_at: '', updated_at: '' },
+  { id: 'd5', session_id: 'demo', title: 'Run just verify & 103 SSR smoke assertions', description: '', status: 'pending', depends_on: [], priority: 5, created_at: '', updated_at: '' },
+  { id: 'd6', session_id: 'demo', title: 'Bump version, update CHANGELOG, commit & push', description: '', status: 'pending', depends_on: [], priority: 6, created_at: '', updated_at: '' },
+]
+
+function DockedTodoDrawerPreview({ chatSlot }: { chatSlot: UiCustomization['components']['chat_page'] }) {
+  const [completedCount, setCompletedCount] = useState(0)
+  const demoTasks = DEMO_DRAWER_TASKS.map((t, idx) => ({
+    ...t,
+    status: (
+      idx < completedCount
+        ? 'done'
+        : idx === completedCount
+          ? 'in_progress'
+          : 'pending'
+    ) as SessionTask['status'],
+  }))
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
+        <span>
+          Docked sticky drawer · rows:{' '}
+          <strong style={{ color: 'var(--accent)' }}>{chatSlot.todo_drawer_max_rows ?? 4}</strong> ·
+          auto-hide done:{' '}
+          <strong style={{ color: 'var(--accent)' }}>
+            {chatSlot.todo_drawer_auto_hide_done !== false ? 'on' : 'off'}
+          </strong>
+        </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setCompletedCount((c) => Math.min(DEMO_DRAWER_TASKS.length, c + 1))}
+            disabled={completedCount >= DEMO_DRAWER_TASKS.length}
+            className="cursor-pointer rounded-md border border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] px-2 py-0.5 text-[10px] text-[var(--accent)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Complete Next
+          </button>
+          <button
+            type="button"
+            onClick={() => setCompletedCount(0)}
+            className="cursor-pointer rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
+          >
+            Reset
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-col">
+        <ComposerTodoDrawer tasks={demoTasks} chatSlot={chatSlot} />
+        <div className="rounded-[16px] border border-[var(--border)] bg-[var(--card)] px-4 py-2.5 text-[12.5px] text-[var(--muted)]">
+          Ask Zenko anything…
+        </div>
+      </div>
+    </div>
+  )
 }
 
 export function renderChatCnRichStudioPreview(
@@ -2099,6 +2162,7 @@ export function renderChatCnRichStudioPreview(
       return (
         <ChatCnPreviewStage ui={ui}>
           <div className="flex flex-col gap-3">
+            <DockedTodoDrawerPreview chatSlot={chatSlot} />
             {chatSlot.task_list_style === 'chatcn_task' ? (
               <div className={cn('flex flex-col gap-2', todoChrome)}>
                 <Task status="done" title="Index workspace symbols" durationMs={840} detail="184 files" />

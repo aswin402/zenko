@@ -52,11 +52,9 @@ import { Citations as BeuiCitations } from '@/components/beui-kit/components/age
 import { Message as BeuiMessage, MessageContent as BeuiMessageContent } from '@/components/beui-kit/components/agents/message'
 import { MessageBubble as BeuiMessageBubble, MessageBubbleContent as BeuiMessageBubbleContent } from '@/components/beui-kit/components/agents/message-bubble'
 import { MessageScroller as BeuiMessageScroller } from '@/components/beui-kit/components/agents/message-scroller'
-import { TodoList as BeuiTodoList } from '@/components/beui-kit/components/agents/todo-list'
-import { SmoothUiSources, SmoothUiTaskList } from '@/components/smoothui/ai-extras'
-import { RareUiTaskList } from '@/components/rareui/task-list-and-toast'
+import { SmoothUiSources } from '@/components/smoothui/ai-extras'
 import KokonutAICitations from '@/components/kokonutui/ai-citations'
-import { KokonutPlan, KokonutTodo } from '@/components/kokonutui/ai-extended'
+import { KokonutPlan } from '@/components/kokonutui/ai-extended'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { CheckpointMenuButton } from '@/components/chat/Phase6Bar'
@@ -101,10 +99,7 @@ import {
   ZenkoActivityBadgesBar,
 } from '@/components/chat/ZenkoActivityBadges'
 import { AuiAgentPlan, AuiConversationMap } from '@/components/assistant-ui/elements/extended-elements'
-import { TodoList as AuiTodoList } from '@/components/assistant-ui/elements/todo-list'
-import { KobraPlanCard, KobraTaskList } from '@/components/kobra'
-import { InteriorTaskSteps } from '@/components/interior/task-steps'
-import { DissolveTaskList } from '@/components/dissolve/task-check'
+import { KobraPlanCard } from '@/components/kobra'
 import { Subagent } from '@/components/ui/chatcn/subagent'
 import { ContextCompactionDivider } from '@/components/ui/chatcn/context-meter'
 import { MessageFeedback } from '@/components/ui/chatcn/message-feedback'
@@ -121,7 +116,6 @@ import {
 import {
   UiStacksChatFeedbackForm,
   UiStacksChatSearch,
-  UiStacksChecksList,
   UiStacksCitationRow,
   UiStacksFeedback,
   UiStacksPlanCard,
@@ -132,7 +126,6 @@ import { RateLimitBanner } from '@/components/ui/chatcn/rate-limit-banner'
 import { SafetyNotice } from '@/components/ui/chatcn/safety-notice'
 import { AgentNotifications } from '@/components/ui/chatcn/agent-notification'
 import { Plan } from '@/components/ui/chatcn/plan'
-import { TodoList } from '@/components/ui/chatcn/todo-list'
 import {
   extractSourcesFromTurn,
   unwrapNormalizedTool,
@@ -971,7 +964,6 @@ export function ChatStream({
   const showSafetyNotices = chatSlot.chatcn_show_safety_notices !== false
   const showAgentNotifications = chatSlot.chatcn_show_agent_notifications !== false
   const showPlan = chatSlot.chatcn_show_plan !== false
-  const showTodoList = chatSlot.chatcn_show_todo_list !== false
   const showSubagents = chatSlot.chatcn_show_subagents !== false
   const showBrainstorms = chatSlot.chatcn_show_brainstorm_cards !== false
   const showOrchestratorStrip = chatSlot.chatcn_show_orchestrator_strip === true
@@ -994,15 +986,6 @@ export function ChatStream({
   const useAiElementsPlan = chatSlot.chatcn_plan_variant === 'ai_elements_plan'
   const useUiStacksPlan = chatSlot.chatcn_plan_variant === 'uistacks_plan_card'
   const useKokonutPlan = chatSlot.chatcn_plan_variant === 'kokonut_plan'
-  const useAuiTodo = chatSlot.task_list_style === 'aui_todo_list'
-  const useInteriorTasks = chatSlot.task_list_style === 'interior_task_steps'
-  const useDissolveTasks = chatSlot.task_list_style === 'dissolve_task_check'
-  const useKobraTasks = chatSlot.task_list_style === 'kobra_task_list'
-  const useBeuiTodo = chatSlot.task_list_style === 'beui_todo'
-  const useUiStacksChecks = chatSlot.task_list_style === 'uistacks_checks_list'
-  const useSmoothUiTasks = chatSlot.task_list_style === 'smoothui_task_list'
-  const useRareUiTasks = chatSlot.task_list_style === 'rareui_task_list'
-  const useKokonutTodo = chatSlot.task_list_style === 'kokonut_todo'
   const messageChrome = resolveComponentChrome(chatSlot, 'message')
   const userMessageChrome =
     resolveComponentChrome(chatSlot, 'user_message') || messageChrome
@@ -1026,7 +1009,6 @@ export function ChatStream({
   const agentSurfaceClass =
     AGENT_SURFACE_STYLE_CLASS[agentSurfaceStyle] || ''
   const sourcesChrome = resolveComponentChrome(chatSlot, 'sources')
-  const todoChrome = resolveComponentChrome(chatSlot, 'todo_list')
   const scrollerChrome = resolveComponentChrome(chatSlot, 'scroller')
   const scrollbarChrome = resolveComponentChrome(chatSlot, 'chatcn_scrollbar')
   const emptyStateChrome = resolveComponentChrome(chatSlot, 'chatcn_empty_state')
@@ -1961,142 +1943,7 @@ export function ChatStream({
           )
         })}
 
-        {/* Session TodoList (active milestones) */}
-        {showTodoList && sessionTasks.length > 0 ? (
-          useAuiTodo ? (
-            <AuiTodoList
-              title="Session Tasks"
-              className={todoChrome}
-              items={sessionTasks.map((t) => ({
-                id: t.id,
-                text: t.title,
-                status:
-                  t.status === 'done'
-                    ? 'done'
-                    : t.status === 'in_progress'
-                      ? 'active'
-                      : 'pending',
-              }))}
-            />
-          ) : useInteriorTasks ? (
-            <InteriorTaskSteps
-              title="Session Tasks"
-              current={Math.max(
-                0,
-                sessionTasks.findIndex((t) => t.status === 'in_progress'),
-              )}
-              className={todoChrome}
-              steps={sessionTasks.map((t) => ({ id: t.id, label: t.title }))}
-            />
-          ) : useDissolveTasks ? (
-            <DissolveTaskList
-              title="Session Tasks"
-              className={todoChrome}
-              items={sessionTasks.map((t) => ({
-                id: t.id,
-                text: t.title,
-                status:
-                  t.status === 'done'
-                    ? 'done'
-                    : t.status === 'in_progress'
-                      ? 'active'
-                      : 'pending',
-              }))}
-            />
-          ) : useKobraTasks ? (
-            <KobraTaskList
-              title="Session Tasks"
-              className={todoChrome}
-              items={sessionTasks.map((t) => ({
-                id: t.id,
-                text: t.title,
-                status:
-                  t.status === 'done'
-                    ? 'done'
-                    : t.status === 'in_progress'
-                      ? 'active'
-                      : 'pending',
-              }))}
-            />
-          ) : useSmoothUiTasks ? (
-            <SmoothUiTaskList
-              title="Session Tasks"
-              className={todoChrome}
-              items={sessionTasks.map((t) => ({
-                id: t.id,
-                title: t.title,
-                status:
-                  t.status === 'done'
-                    ? 'done'
-                    : t.status === 'in_progress'
-                      ? 'in_progress'
-                      : 'pending',
-              }))}
-            />
-          ) : useRareUiTasks ? (
-            <RareUiTaskList
-              title="Session Tasks"
-              className={todoChrome}
-              items={sessionTasks.map((t) => ({
-                id: t.id,
-                title: t.title,
-                status:
-                  t.status === 'done'
-                    ? 'done'
-                    : t.status === 'in_progress'
-                      ? 'in_progress'
-                      : 'pending',
-              }))}
-            />
-          ) : useKokonutTodo ? (
-            <KokonutTodo
-              title="Session Tasks"
-              className={todoChrome}
-              items={sessionTasks.map((t) => ({
-                id: t.id,
-                label: t.title,
-                status:
-                  t.status === 'done'
-                    ? 'done'
-                    : t.status === 'in_progress'
-                      ? 'running'
-                      : 'pending',
-              }))}
-            />
-          ) : useUiStacksChecks ? (
-            <UiStacksChecksList title="Session Tasks" tasks={sessionTasks} className={todoChrome} />
-          ) : useBeuiTodo ? (
-            <BeuiTodoList
-              title="Session Tasks"
-              defaultOpen={sessionTasks.some((t) => t.status === 'in_progress')}
-              className={todoChrome}
-              items={sessionTasks.map((t) => ({
-                id: t.id,
-                title: t.title,
-                status:
-                  t.status === 'done'
-                    ? 'completed'
-                    : t.status === 'in_progress'
-                      ? 'in-progress'
-                      : 'pending',
-              }))}
-            />
-          ) : (
-            <TodoList
-              title="Session Tasks"
-              collapsible
-              defaultOpen={sessionTasks.some((t) => t.status === 'in_progress')}
-              className={todoChrome}
-              items={sessionTasks.map((t) => ({
-                id: t.id,
-                title: t.title,
-                activeTitle: t.active_label || undefined,
-                status: ZENKO_TASK_STATUS_MAP[t.status] ?? 'pending',
-                detail: t.description || undefined,
-              }))}
-            />
-          )
-        ) : null}
+        {/* Session Todos now live in the sticky composer-attached ComposerTodoDrawer */}
 
         {/* Active Session Subagents */}
         {showSubagents && subagents.length > 0 ? (
@@ -2364,6 +2211,9 @@ export function ChatStream({
   )
 
   const turnGapClass = TURN_SPACING_GAP[chatSlot.turn_spacing || 'balanced'] || 'gap-6'
+  const hasDockedTodoDrawer =
+    chatSlot.chatcn_show_todo_list !== false && sessionTasks.length > 0
+  const composerClearanceClass = hasDockedTodoDrawer ? 'pb-72' : 'pb-48'
 
   return (
     <Conversation
@@ -2391,7 +2241,8 @@ export function ChatStream({
           <div
             style={columnMaxWidthStyle}
             className={cn(
-              'mx-auto flex w-full flex-col px-5 pb-48 pt-6 sm:px-14 md:px-16',
+              'mx-auto flex w-full flex-col px-5 pt-6 sm:px-14 md:px-16',
+              composerClearanceClass,
               turnGapClass,
               columnWidthClass,
             )}
@@ -2403,7 +2254,11 @@ export function ChatStream({
         <ConversationContent
           useHeroScrollShadow={useHeroScrollShadow}
           disableTopFade={isRunning}
-          viewportClassName={cn('zenko-chat-scroll px-5 pb-48 sm:px-14 md:px-16', scrollbarChrome)}
+          viewportClassName={cn(
+            'zenko-chat-scroll px-5 sm:px-14 md:px-16',
+            composerClearanceClass,
+            scrollbarChrome,
+          )}
           className={cn('pt-6', columnWidthClass, turnGapClass)}
           style={columnMaxWidthStyle}
         >
@@ -2412,7 +2267,9 @@ export function ChatStream({
       )}
 
       {showScrollToBottom && !useBeuiScroller ? (
-        <ScrollToBottom className={cn('bottom-36 z-30', scrollerChrome)} />
+        <ScrollToBottom
+          className={cn(hasDockedTodoDrawer ? 'bottom-56 z-30' : 'bottom-36 z-30', scrollerChrome)}
+        />
       ) : null}
       {useAuiConversationMap && visibleBlocks.length > 2 ? (() => {
         const mapNodes = visibleBlocks

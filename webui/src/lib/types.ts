@@ -1238,6 +1238,8 @@ export interface ComponentSlots {
     chatcn_show_agent_notifications?: boolean
     chatcn_show_plan?: boolean
     chatcn_show_todo_list?: boolean
+    todo_drawer_max_rows?: number
+    todo_drawer_auto_hide_done?: boolean
     chatcn_show_subagents?: boolean
     chatcn_show_commit_cards?: boolean
     chatcn_enable_math?: boolean

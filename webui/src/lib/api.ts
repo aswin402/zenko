@@ -203,6 +203,8 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_show_agent_notifications: true,
     chatcn_show_plan: true,
     chatcn_show_todo_list: true,
+    todo_drawer_max_rows: 4,
+    todo_drawer_auto_hide_done: true,
     chatcn_show_subagents: true,
     chatcn_show_commit_cards: true,
     chatcn_enable_math: true,

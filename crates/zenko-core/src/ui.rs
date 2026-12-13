@@ -1253,6 +1253,10 @@ pub struct ChatPageSlotConfig {
     pub chatcn_show_plan: bool,
     #[serde(default = "default_true_ui")]
     pub chatcn_show_todo_list: bool,
+    #[serde(default = "default_todo_drawer_max_rows")]
+    pub todo_drawer_max_rows: u8,
+    #[serde(default = "default_true_ui")]
+    pub todo_drawer_auto_hide_done: bool,
     #[serde(default = "default_true_ui")]
     pub chatcn_show_subagents: bool,
     #[serde(default = "default_true_ui")]
@@ -1699,6 +1703,8 @@ impl Default for ChatPageSlotConfig {
             chatcn_show_agent_notifications: true,
             chatcn_show_plan: true,
             chatcn_show_todo_list: true,
+            todo_drawer_max_rows: default_todo_drawer_max_rows(),
+            todo_drawer_auto_hide_done: true,
             chatcn_show_subagents: true,
             chatcn_show_commit_cards: true,
             chatcn_enable_math: true,
@@ -1879,6 +1885,7 @@ fn default_composer_focus_intensity() -> String { "balanced".into() }
 fn default_chatcn_sources_variant() -> String { "chatcn_source_document".into() }
 fn default_composer_backdrop_style() -> String { "soft_blur_shadow".into() }
 fn default_composer_backdrop_blur_px() -> u8 { 12 }
+fn default_todo_drawer_max_rows() -> u8 { 4 }
 fn default_chat_page_max_width_px() -> u16 { 960 }
 fn default_chatcn_streaming_caret_style() -> String { "pulse_dot".into() }
 fn default_chatcn_read_aloud_variant() -> String { "icon_button".into() }

@@ -6,6 +6,8 @@
 
 import { Popover as PopoverPrimitive } from "radix-ui"
 import * as React from "react"
+import { motion, useReducedMotion } from "motion/react"
+import { resolveMenuOpenMotion, resolveMenuTransformOrigin } from "@/lib/menu-motion"
 import { cn } from "@/lib/utils"
 
 /* -------------------------------------------------------------------------------------------------
@@ -176,10 +178,12 @@ function PopoverContent({
   onEscapeKeyDown,
   onPointerDownOutside,
   className,
+  style,
   children,
   ...props
 }: PopoverContentProps) {
   const [instant, markClose] = useInstant()
+  const reducedMotion = useReducedMotion() === true
   const titleId = React.useId()
   const descriptionId = React.useId()
   const [hasTitle, setTitle] = React.useState(false)
@@ -200,17 +204,23 @@ function PopoverContent({
         : undefined,
     [anchor],
   )
-  const explicitMenuAnim = (props as Record<string, unknown>)["data-composer-menu-anim"] as
-    | string
-    | undefined
+  const { ["data-composer-menu-anim" as keyof typeof props]: explicitMenuAnimRaw, ...restProps } =
+    props
+  const explicitMenuAnim = explicitMenuAnimRaw as string | undefined
   const globalMenuAnim =
     typeof document !== "undefined" ? document.documentElement.dataset.menuOpenAnim : undefined
   const resolvedMenuAnim = explicitMenuAnim || globalMenuAnim || "transitions_dropdown"
+  const motionSpec = React.useMemo(
+    () => resolveMenuOpenMotion(resolvedMenuAnim, side, reducedMotion),
+    [resolvedMenuAnim, side, reducedMotion],
+  )
+  const origin = resolveMenuTransformOrigin(side, align)
   return (
     <>
       {virtualRef ? <PopoverPrimitive.Anchor virtualRef={virtualRef} /> : null}
       <PopoverPrimitive.Portal container={container}>
         <PopoverPrimitive.Content
+          asChild
           data-slot="popover-content"
           data-instant={instant ? "" : undefined}
           side={side}
@@ -230,16 +240,29 @@ function PopoverContent({
             markClose()
             onPointerDownOutside?.(event)
           }}
-          className={cn(
-            "z-[90]",
-            popupSurface,
-            "chatcn-text-14 overflow-auto p-1",
-            className,
-          )}
-          {...props}
-          data-composer-menu-anim={resolvedMenuAnim}
+          {...restProps}
         >
-          <LabelContext.Provider value={labels}>{children}</LabelContext.Provider>
+          <motion.div
+            data-slot="popover-content"
+            data-composer-menu-anim={resolvedMenuAnim}
+            data-motion-driven="true"
+            initial={motionSpec.initial}
+            animate={motionSpec.animate}
+            transition={motionSpec.transition}
+            style={{
+              transformOrigin: `var(--radix-popper-transform-origin, ${origin})`,
+              willChange: resolvedMenuAnim === "instant" ? undefined : "transform, opacity, filter",
+              ...style,
+            }}
+            className={cn(
+              "z-[90]",
+              popupSurface,
+              "chatcn-text-14 overflow-auto p-1",
+              className,
+            )}
+          >
+            <LabelContext.Provider value={labels}>{children}</LabelContext.Provider>
+          </motion.div>
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
     </>

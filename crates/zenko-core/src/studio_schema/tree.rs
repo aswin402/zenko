@@ -757,6 +757,16 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Top & Bottom Elevation Shadow",
                         "Render soft top & bottom ambient floating shadow separating the composer from scrolling chat text.",
                     ),
+                    surface_chrome("components.chat_page.component_chrome.prompt_input"),
+                ],
+            },
+            StudioSubComponent {
+                id: "composer_focus_effect",
+                group: "Composer & Controls",
+                label: "Composer Focus Effect",
+                description: "Dedicated focus border, glow halo, orbiting beam, and corner bracket animations when the chat input box is active.",
+                preview: "composer_focus_effect",
+                controls: &[
                     cards_ctrl(
                         "components.chat_page.composer_focus_style",
                         "Focus Animation & Border Effect",
@@ -786,7 +796,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Control how subtle, balanced, or vivid the focus border & ambient glow appear.",
                         OPT_COMPOSER_FOCUS_INTENSITY,
                     ),
-                    surface_chrome("components.chat_page.component_chrome.prompt_input"),
+                    surface_chrome("components.chat_page.component_chrome.composer_focus_effect"),
                 ],
             },
             StudioSubComponent {
@@ -1892,15 +1902,31 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_todo_list",
                 group: "Planning, Agents & Git",
-                label: "Todo List",
-                description: "Unified session todo list, task rows, verification queue, and Markdown checklist checkboxes (merged with Task & Task Checkboxes).",
+                label: "Todo Drawer (Composer-Docked)",
+                description: "Sticky 4-line sliding task drawer attached flush above the chat input box — completed items glide up & hide while upcoming todos stack into view.",
                 preview: "chatcn_todo_list",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.task_list_style",
-                        "Todo & Task Style",
-                        "ChatCN TodoList, ChatCN Task Rows, AI Elements Task/Queue, Assistant-UI Todo, SmoothUI, RareUI, KokonutUI, UIStacks Checks, BeUI Todo, Interior, Dissolve, or Kobra.",
+                        "Todo Drawer Style",
+                        "ChatCN TodoList, BeUI Todo, Assistant-UI Todo, SmoothUI, RareUI, KokonutUI, UIStacks Checks, Interior, Dissolve, or Kobra.",
                         OPT_TODO_STYLE_CHATCN,
+                    ),
+                    StudioControl {
+                        path: "components.chat_page.todo_drawer_max_rows",
+                        label: "Visible Stack Lines",
+                        description: "Number of active/upcoming todo lines visible at once in the docked composer drawer (default 4).",
+                        kind: ControlKind::Range,
+                        options: &[],
+                        min: Some(2.0),
+                        max: Some(6.0),
+                        step: Some(1.0),
+                        unit: " rows",
+                    },
+                    toggle_ctrl(
+                        "components.chat_page.todo_drawer_auto_hide_done",
+                        "Slide Up & Hide Completed Todos",
+                        "As each todo completes, smoothly move it up out of the visible stack so upcoming items rise into view (click the done counter pill anytime to peek).",
                     ),
                     cards_ctrl(
                         "components.chat_page.chat_checkbox_style",
@@ -1910,8 +1936,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_todo_list",
-                        "Show Session Todo List",
-                        "Render live session checklists and task rows inside the conversation stream.",
+                        "Show Docked Todo Drawer",
+                        "Automatically open the sticky task drawer above the chat input box whenever the agent creates todos.",
                     ),
                     surface_chrome("components.chat_page.component_chrome.todo_list"),
                 ],

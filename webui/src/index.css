@@ -2494,27 +2494,27 @@ html, body, #root {
   }
 }
 
-[data-composer-menu-anim="transitions_dropdown"]:not([data-state="closed"]) {
+[data-composer-menu-anim="transitions_dropdown"]:not([data-state="closed"]):not([data-motion-driven="true"]) {
   transform-origin: var(--radix-popper-transform-origin, bottom left);
   animation: zenko-dropdown-in var(--dropdown-open-dur) var(--dropdown-ease) both;
 }
-[data-composer-menu-anim="spring_pop"]:not([data-state="closed"]) {
+[data-composer-menu-anim="spring_pop"]:not([data-state="closed"]):not([data-motion-driven="true"]) {
   transform-origin: var(--radix-popper-transform-origin, bottom center);
   animation: zenko-dropdown-spring 310ms cubic-bezier(0.34, 1.48, 0.64, 1) both;
 }
-[data-composer-menu-anim="blur_rise"]:not([data-state="closed"]) {
+[data-composer-menu-anim="blur_rise"]:not([data-state="closed"]):not([data-motion-driven="true"]) {
   transform-origin: var(--radix-popper-transform-origin, bottom left);
   animation: zenko-dropdown-blur-rise 260ms var(--dropdown-ease) both;
 }
-[data-composer-menu-anim="gooey_morph"]:not([data-state="closed"]) {
+[data-composer-menu-anim="gooey_morph"]:not([data-state="closed"]):not([data-motion-driven="true"]) {
   transform-origin: var(--radix-popper-transform-origin, bottom center);
   animation: zenko-dropdown-gooey 310ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
-[data-composer-menu-anim="slide_glide"]:not([data-state="closed"]) {
+[data-composer-menu-anim="slide_glide"]:not([data-state="closed"]):not([data-motion-driven="true"]) {
   transform-origin: var(--radix-popper-transform-origin, bottom left);
   animation: zenko-dropdown-slide-glide 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
-[data-composer-menu-anim="unfold_clip"]:not([data-state="closed"]) {
+[data-composer-menu-anim="unfold_clip"]:not([data-state="closed"]):not([data-motion-driven="true"]) {
   transform-origin: var(--radix-popper-transform-origin, bottom center);
   animation: zenko-dropdown-unfold-clip 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -2747,154 +2747,12 @@ html, body, #root {
   }
 }
 
-/* Dedicated pseudo-element focus layer immune to per-component chrome !important rules */
-[data-composer-focus-style] {
-  position: relative;
-  transition: border-color 180ms ease, box-shadow 200ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-[data-composer-focus-style]::after {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  pointer-events: none;
-  z-index: 12;
-  opacity: 0;
-  transition: opacity 180ms ease, box-shadow 200ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-/* 1. Crisp Focus Border */
-[data-composer-focus-style="accent_border"]:focus-within::after,
-[data-composer-focus-style="accent_border"][data-preview-focused="true"]::after {
-  opacity: 1;
-  box-shadow:
-    0 0 0 var(--zenko-composer-focus-w, 1.5px) color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 84%, transparent);
-}
-
-/* 2. Soft Glow Halo */
-[data-composer-focus-style="glow_halo"]:focus-within::after,
-[data-composer-focus-style="glow_halo"][data-preview-focused="true"]::after {
-  opacity: 1;
-  box-shadow:
-    0 0 0 var(--zenko-composer-focus-w, 1.5px) color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 86%, transparent),
-    0 0 calc(16px * var(--zenko-composer-focus-glow-scale, 1)) calc(3px * var(--zenko-composer-focus-glow-scale, 1)) color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 28%, transparent);
-}
-
-/* 3. Breathing Focus Ring */
-[data-composer-focus-style="breathe_ring"]:focus-within::after,
-[data-composer-focus-style="breathe_ring"][data-preview-focused="true"]::after {
-  opacity: 1;
+/* Dedicated focus animation helpers for ComposerFocusFrame (`data-slot="composer-focus-layer"`) */
+.zenko-focus-layer-breathe {
   animation: zenko-composer-focus-breathe 2.2s ease-in-out infinite;
 }
-
-/* 4. Elevation Lift */
-[data-composer-focus-style="lift_elevate"]:focus-within,
-[data-composer-focus-style="lift_elevate"][data-preview-focused="true"] {
-  transform: translateY(-2.5px);
-}
-[data-composer-focus-style="lift_elevate"]:focus-within::after,
-[data-composer-focus-style="lift_elevate"][data-preview-focused="true"]::after {
-  opacity: 1;
-  box-shadow:
-    0 0 0 var(--zenko-composer-focus-w, 1.5px) color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 80%, transparent),
-    0 18px 38px -14px rgba(0, 0, 0, 0.58),
-    0 0 calc(12px * var(--zenko-composer-focus-glow-scale, 1)) calc(2px * var(--zenko-composer-focus-glow-scale, 1)) color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 22%, transparent);
-}
-
-/* 5. Focus Sweep Pulse */
-[data-composer-focus-style="sweep_border"]:focus-within::after,
-[data-composer-focus-style="sweep_border"][data-preview-focused="true"]::after {
-  opacity: 1;
+.zenko-focus-layer-sweep {
   animation: zenko-composer-focus-sweep 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-/* 6. Orbiting Focus Beam (Conic Perimeter Runner) */
-[data-composer-focus-style="conic_orbit"]:focus-within::after,
-[data-composer-focus-style="conic_orbit"][data-preview-focused="true"]::after {
-  opacity: 1;
-  padding: var(--zenko-composer-focus-w, 1.5px);
-  background: conic-gradient(
-    from var(--zenko-focus-angle),
-    transparent 0deg,
-    transparent 255deg,
-    color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 45%, transparent) 295deg,
-    var(--zenko-composer-focus-color, var(--accent)) 338deg,
-    color-mix(in srgb, var(--fg) 75%, var(--zenko-composer-focus-color, var(--accent))) 352deg,
-    transparent 360deg
-  );
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  mask-composite: exclude;
-  box-shadow:
-    0 0 calc(12px * var(--zenko-composer-focus-glow-scale, 1)) 0px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 22%, transparent);
-  animation: zenko-composer-focus-orbit 2.8s linear infinite;
-}
-
-/* 7. Top Accent Line */
-[data-composer-focus-style="top_accent_bar"]::after {
-  inset: auto;
-  top: -1px;
-  left: 16px;
-  right: 16px;
-  height: var(--zenko-composer-focus-w, 1.5px);
-  border-radius: 9999px;
-  transform-origin: center;
-  transform: scaleX(0.08);
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    var(--zenko-composer-focus-color, var(--accent)) 24%,
-    color-mix(in srgb, var(--fg) 42%, var(--zenko-composer-focus-color, var(--accent))) 50%,
-    var(--zenko-composer-focus-color, var(--accent)) 76%,
-    transparent 100%
-  );
-}
-[data-composer-focus-style="top_accent_bar"]:focus-within::after,
-[data-composer-focus-style="top_accent_bar"][data-preview-focused="true"]::after {
-  opacity: 1;
-  box-shadow: 0 0 calc(10px * var(--zenko-composer-focus-glow-scale, 1)) 1px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 55%, transparent);
-  animation: zenko-composer-focus-topbar 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-/* 8. Precision Corner Brackets */
-[data-composer-focus-style="corner_brackets"]::after {
-  inset: -2px;
-  border-radius: 0;
-  --cb-len: 14px;
-  --cb-w: var(--zenko-composer-focus-w, 1.5px);
-  --cb-c: var(--zenko-composer-focus-color, var(--accent));
-  background:
-    linear-gradient(var(--cb-c), var(--cb-c)) top left / var(--cb-len) var(--cb-w) no-repeat,
-    linear-gradient(var(--cb-c), var(--cb-c)) top left / var(--cb-w) var(--cb-len) no-repeat,
-    linear-gradient(var(--cb-c), var(--cb-c)) top right / var(--cb-len) var(--cb-w) no-repeat,
-    linear-gradient(var(--cb-c), var(--cb-c)) top right / var(--cb-w) var(--cb-len) no-repeat,
-    linear-gradient(var(--cb-c), var(--cb-c)) bottom left / var(--cb-len) var(--cb-w) no-repeat,
-    linear-gradient(var(--cb-c), var(--cb-c)) bottom left / var(--cb-w) var(--cb-len) no-repeat,
-    linear-gradient(var(--cb-c), var(--cb-c)) bottom right / var(--cb-len) var(--cb-w) no-repeat,
-    linear-gradient(var(--cb-c), var(--cb-c)) bottom right / var(--cb-w) var(--cb-len) no-repeat;
-}
-[data-composer-focus-style="corner_brackets"]:focus-within::after,
-[data-composer-focus-style="corner_brackets"][data-preview-focused="true"]::after {
-  opacity: 1;
-  filter: drop-shadow(0 0 calc(5px * var(--zenko-composer-focus-glow-scale, 1)) color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 65%, transparent));
-  animation: zenko-composer-focus-brackets 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-/* 9. None (Static) */
-[data-composer-focus-style="none"]::after {
-  display: none;
-}
-
-.zenko-composer-skiper-focus {
-  transition: border-color 180ms ease, box-shadow 180ms ease;
-}
-.zenko-composer-skiper-focus:focus-within {
-  border-color: color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 58%, var(--border));
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 58%, transparent),
-    0 0 0 3px color-mix(in srgb, var(--zenko-composer-focus-color, var(--accent)) 14%, transparent),
-    var(--composer-float-shadow);
 }
 
 /* Chat Page Link Hover Animations (all 15 OPT_LINK_HOVER_STYLE presets, theme-token driven) */
@@ -3419,7 +3277,8 @@ html, body, #root {
 
 @media (prefers-reduced-motion: reduce) {
   [data-composer-menu-anim],
-  [data-composer-focus-style]::after,
+  .zenko-focus-layer-breathe,
+  .zenko-focus-layer-sweep,
   .zenko-bar-indeterminate,
   .zenko-bar-pulse,
   .zenko-bar-seg,

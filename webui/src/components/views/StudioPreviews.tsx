@@ -17,7 +17,8 @@ import {
   Settings,
   Sparkles,
 } from 'lucide-react'
-import { formatTokenCount, resolveGlobalScrollbarTokens } from '@/lib/api'
+import { formatTokenCount, resolveGlobalMenuOpenAnimation, resolveGlobalScrollbarTokens } from '@/lib/api'
+import { resolveMenuOpenMotion, resolveMenuTransformOrigin } from '@/lib/menu-motion'
 import {
   formatTurnTimestamp,
   resolveArtifactDisplayStyle,
@@ -1754,10 +1755,8 @@ function OverlaysPreview({
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [menuReplayTick, setMenuReplayTick] = useState(0)
   const paletteStyle = ui.surface.command_palette_style || 'default'
-  const menuOpenAnim =
-    ui.surface.menu_open_animation ||
-    ui.components.chat_page.composer_menu_animation ||
-    'transitions_dropdown'
+  const menuOpenAnim = resolveGlobalMenuOpenAnimation(ui.surface, ui.components.chat_page)
+  const menuPreviewMotion = resolveMenuOpenMotion(menuOpenAnim, 'top', false)
   const showAlerts = section === 'all' || section === 'alerts'
   const showPalette = section === 'all' || section === 'palette'
   const showModals = section === 'all' || section === 'modals'
@@ -1836,11 +1835,16 @@ function OverlaysPreview({
               Replay
             </button>
           </div>
-          <div
+          <motion.div
             key={`global-menu-preview-${menuOpenAnim}-${menuReplayTick}`}
             data-slot="global-menu-anim-preview"
             data-side="top"
             data-composer-menu-anim={menuOpenAnim}
+            data-motion-driven="true"
+            initial={menuPreviewMotion.initial}
+            animate={menuPreviewMotion.animate}
+            transition={menuPreviewMotion.transition}
+            style={{ transformOrigin: resolveMenuTransformOrigin('top', 'start') }}
             className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-xl"
           >
             {[
@@ -1859,7 +1863,7 @@ function OverlaysPreview({
                 <span className="truncate font-mono text-[10px] text-[var(--muted)]">{row.hint}</span>
               </div>
             ))}
-          </div>
+          </motion.div>
         </div>
       )}
 

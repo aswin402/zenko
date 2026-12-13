@@ -1,7 +1,13 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { X } from 'lucide-react'
-import { api, applyUiCustomization, normalizeUiCustomization, setByPath } from '@/lib/api'
+import {
+  api,
+  applyUiCustomization,
+  normalizeUiCustomization,
+  resolveGlobalMenuOpenAnimation,
+  setByPath,
+} from '@/lib/api'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { SPRING_PANEL } from '@/lib/ease'
 import { trackThemeTransitionPointer } from '@/lib/theme-transitions'
@@ -1834,11 +1840,11 @@ export default function App() {
               onSelectConnector={() => setActiveView('setup')}
               composerStyle={ui.components.composer}
               chatSlot={ui.components.chat_page}
-              menuOpenAnimation={
-                ui.surface.menu_open_animation ||
-                ui.components.chat_page.composer_menu_animation ||
-                'transitions_dropdown'
-              }
+              sessionTasks={sessionTasks}
+              menuOpenAnimation={resolveGlobalMenuOpenAnimation(
+                ui.surface,
+                ui.components.chat_page,
+              )}
               popoverStyle={
                 (ui.components.chat_page.chat_popover_style || ui.surface.popover_style) === 'crisp'
                   ? 'crisp'

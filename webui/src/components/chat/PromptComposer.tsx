@@ -29,6 +29,7 @@ import type {
   ProviderDescriptor,
   QueuedPrompt,
   ReasoningEffort,
+  SessionTask,
   ThinkingLevelDescriptor,
   ZMode,
   ZModeDescriptor,
@@ -76,6 +77,12 @@ import {
 } from '@/components/chat/ContextMeterControl'
 import { BoardUiChip } from '@/components/boardui/BoardUiKit'
 import { ComposerRimLoader } from '@/components/chat/ComposerRimLoader'
+import {
+  ComposerFocusFrame,
+  resolveComposerFocusColor,
+  resolveComposerShellRadiusPx,
+} from '@/components/chat/ComposerFocusFrame'
+import { ComposerTodoDrawer } from '@/components/chat/ComposerTodoDrawer'
 import { LibrariesMetalFx } from '@/components/libraries/LibrariesDevKit'
 import { resolveComponentChrome } from '@/lib/chrome'
 import {
@@ -247,20 +254,6 @@ const ZENKO_PERMISSION_MODES: PermissionModeOption[] = [
   },
 ]
 
-const COMPOSER_FOCUS_COLOR_TOKENS: Readonly<Record<string, string>> = {
-  theme_accent: 'var(--accent)',
-  border_strong: 'var(--border-strong)',
-  foreground: 'var(--fg)',
-}
-
-function resolveComposerFocusColor(chatSlot?: ComponentSlots['chat_page']): string {
-  const tone = chatSlot?.composer_focus_color || 'theme_accent'
-  if (tone === 'custom' && chatSlot?.composer_focus_custom_color?.trim()) {
-    return chatSlot.composer_focus_custom_color.trim()
-  }
-  return COMPOSER_FOCUS_COLOR_TOKENS[tone] ?? 'var(--accent)'
-}
-
 /**
  * Zenko Chat Composer built cleanly on official ChatCN primitives (`PromptInput`,
  * `PermissionMode`, `ContextMeter`, `SendButton`, `QueuedMessages`) inheriting
@@ -306,6 +299,7 @@ export const PromptComposer = memo(function PromptComposer({
   previewActiveLoader = false,
   previewBackdrop = false,
   previewFocused = false,
+  sessionTasks = [],
   attachments,
   onAttachmentsChange,
   onNotify,
@@ -354,6 +348,7 @@ export const PromptComposer = memo(function PromptComposer({
   previewActiveLoader?: boolean
   previewBackdrop?: boolean
   previewFocused?: boolean
+  sessionTasks?: readonly SessionTask[]
   attachments?: ComposerAttachmentItem[]
   onAttachmentsChange?: (next: ComposerAttachmentItem[]) => void
   onNotify?: (msg: string, tone?: 'info' | 'success' | 'error') => void
@@ -1347,15 +1342,32 @@ export const PromptComposer = memo(function PromptComposer({
         </PromptInput>
           )
 
+          const showTodoDrawer =
+            chatSlot?.chatcn_show_todo_list !== false && sessionTasks.length > 0
+          const shellRadiusPx = resolveComposerShellRadiusPx(
+            rawComposerVariant,
+            chatSlot?.component_chrome?.prompt_input,
+          )
           return (
-            <ComposerRimLoader
-              chatSlot={chatSlot}
-              active={loaderActive}
-              themeMode={themeMode}
-              radius={20}
-            >
-              {promptInputEl}
-            </ComposerRimLoader>
+            <div className="flex w-full min-w-0 flex-col">
+              {showTodoDrawer ? (
+                <ComposerTodoDrawer tasks={sessionTasks} chatSlot={chatSlot} />
+              ) : null}
+              <ComposerFocusFrame
+                chatSlot={chatSlot}
+                rawComposerVariant={rawComposerVariant}
+                previewFocused={previewFocused}
+              >
+                <ComposerRimLoader
+                  chatSlot={chatSlot}
+                  active={loaderActive}
+                  themeMode={themeMode}
+                  radius={shellRadiusPx}
+                >
+                  {promptInputEl}
+                </ComposerRimLoader>
+              </ComposerFocusFrame>
+            </div>
           )
         })()}
       </div>

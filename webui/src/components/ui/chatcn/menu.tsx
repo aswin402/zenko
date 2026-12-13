@@ -5,9 +5,11 @@
 // `closeOnClick`. Same exports, props and look as the Base UI version.
 
 import { DropdownMenu as MenuPrimitive } from "radix-ui"
-import type * as React from "react"
-import { popupMotion, popupSurface } from "@/components/ui/chatcn/popover"
+import * as React from "react"
+import { motion, useReducedMotion } from "motion/react"
+import { popupSurface } from "@/components/ui/chatcn/popover"
 import { CheckIcon, ChevronRightIcon } from "@/lib/chatcn-icons"
+import { resolveMenuOpenMotion, resolveMenuTransformOrigin } from "@/lib/menu-motion"
 import { cn } from "@/lib/utils"
 
 /* -------------------------------------------------------------------------------------------------
@@ -62,33 +64,57 @@ function MenuContent({
   alignOffset = 0,
   container,
   className,
+  style,
+  children,
   ...props
 }: MenuContentProps) {
-  const explicitMenuAnim = (props as Record<string, unknown>)["data-composer-menu-anim"] as
-    | string
-    | undefined
+  const reducedMotion = useReducedMotion() === true
+  const { ["data-composer-menu-anim" as keyof typeof props]: explicitMenuAnimRaw, ...restProps } =
+    props
+  const explicitMenuAnim = explicitMenuAnimRaw as string | undefined
   const globalMenuAnim =
     typeof document !== "undefined" ? document.documentElement.dataset.menuOpenAnim : undefined
   const resolvedMenuAnim = explicitMenuAnim || globalMenuAnim || "transitions_dropdown"
+  const resolvedSide = side === "inline-end" ? "right" : side
+  const motionSpec = React.useMemo(
+    () => resolveMenuOpenMotion(resolvedMenuAnim, resolvedSide, reducedMotion),
+    [resolvedMenuAnim, resolvedSide, reducedMotion],
+  )
+  const origin = resolveMenuTransformOrigin(resolvedSide, align)
   return (
     <MenuPrimitive.Portal container={container}>
       <MenuPrimitive.Content
+        asChild
         loop
         collisionPadding={12}
-        side={side === "inline-end" ? "right" : side}
+        side={resolvedSide}
         align={align}
         sideOffset={sideOffset}
         alignOffset={alignOffset}
-        data-slot="menu-content"
-        className={cn(
-          "z-[90] outline-none",
-          popupSurface,
-          "min-w-[max(11rem,var(--radix-dropdown-menu-trigger-width))] overflow-y-auto p-1",
-          className,
-        )}
-        {...props}
-        data-composer-menu-anim={resolvedMenuAnim}
-      />
+        {...restProps}
+      >
+        <motion.div
+          data-slot="menu-content"
+          data-composer-menu-anim={resolvedMenuAnim}
+          data-motion-driven="true"
+          initial={motionSpec.initial}
+          animate={motionSpec.animate}
+          transition={motionSpec.transition}
+          style={{
+            transformOrigin: `var(--radix-popper-transform-origin, ${origin})`,
+            willChange: resolvedMenuAnim === "instant" ? undefined : "transform, opacity, filter",
+            ...style,
+          }}
+          className={cn(
+            "z-[90] outline-none",
+            popupSurface,
+            "min-w-[max(11rem,var(--radix-dropdown-menu-trigger-width))] overflow-y-auto p-1",
+            className,
+          )}
+        >
+          {children}
+        </motion.div>
+      </MenuPrimitive.Content>
     </MenuPrimitive.Portal>
   )
 }
@@ -283,33 +309,55 @@ function MenuSubContent({
   alignOffset = -4,
   container,
   className,
+  style,
+  children,
   ...props
 }: MenuContentProps) {
-  const explicitMenuAnim = (props as Record<string, unknown>)["data-composer-menu-anim"] as
-    | string
-    | undefined
+  const reducedMotion = useReducedMotion() === true
+  const { ["data-composer-menu-anim" as keyof typeof props]: explicitMenuAnimRaw, ...restProps } =
+    props
+  const explicitMenuAnim = explicitMenuAnimRaw as string | undefined
   const globalMenuAnim =
     typeof document !== "undefined" ? document.documentElement.dataset.menuOpenAnim : undefined
   const resolvedMenuAnim = explicitMenuAnim || globalMenuAnim || "transitions_dropdown"
+  const motionSpec = React.useMemo(
+    () => resolveMenuOpenMotion(resolvedMenuAnim, "right", reducedMotion),
+    [resolvedMenuAnim, reducedMotion],
+  )
   // Radix places submenus at the inline end of their trigger (left in RTL) and aligns them to
   // its start, which is what the Base UI version asks for.
   return (
     <MenuPrimitive.Portal container={container}>
       <MenuPrimitive.SubContent
+        asChild
         loop
         collisionPadding={5}
         sideOffset={sideOffset}
         alignOffset={alignOffset}
-        data-slot="menu-content"
-        className={cn(
-          "z-[90] outline-none",
-          popupSurface,
-          "min-w-[max(11rem,var(--radix-dropdown-menu-trigger-width))] overflow-y-auto p-1",
-          className,
-        )}
-        {...props}
-        data-composer-menu-anim={resolvedMenuAnim}
-      />
+        {...restProps}
+      >
+        <motion.div
+          data-slot="menu-content"
+          data-composer-menu-anim={resolvedMenuAnim}
+          data-motion-driven="true"
+          initial={motionSpec.initial}
+          animate={motionSpec.animate}
+          transition={motionSpec.transition}
+          style={{
+            transformOrigin: "var(--radix-popper-transform-origin, 0% 0%)",
+            willChange: resolvedMenuAnim === "instant" ? undefined : "transform, opacity, filter",
+            ...style,
+          }}
+          className={cn(
+            "z-[90] outline-none",
+            popupSurface,
+            "min-w-[max(11rem,var(--radix-dropdown-menu-trigger-width))] overflow-y-auto p-1",
+            className,
+          )}
+        >
+          {children}
+        </motion.div>
+      </MenuPrimitive.SubContent>
     </MenuPrimitive.Portal>
   )
 }
