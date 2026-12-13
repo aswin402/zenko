@@ -4,6 +4,7 @@ import {
   Activity,
   ArrowLeft,
   ArrowRight,
+  Bell,
   Braces,
   Check,
   ChevronDown,
@@ -48,6 +49,7 @@ import type {
   SettingsGroupSchema,
   SettingsPageSchema,
   StudioOption,
+  ToastNotificationsConfig,
   UiCustomization,
   WebSearchProviderDescriptor,
   ZMode,
@@ -55,6 +57,7 @@ import type {
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { AutocompleteSettingsPanel } from '@/components/views/AutocompleteSettingsPanel'
+import { ToastSettingsPanel } from '@/components/views/ToastSettingsPanel'
 import { TtsSettingsPanel } from '@/components/views/TtsSettingsPanel'
 import { SttSettingsPanel } from '@/components/views/SttSettingsPanel'
 import {
@@ -76,6 +79,7 @@ import { UiStacksMcpServers, UiStacksModelFallback } from '@/components/uistacks
 const PAGE_ICON_MAP: Record<string, LucideIcon> = {
   cpu: Cpu,
   shield: Shield,
+  bell: Bell,
   zap: Zap,
   gauge: Activity,
   message: MessageSquare,
@@ -106,6 +110,13 @@ const DEFAULT_SETTINGS_GROUPS: readonly SettingsGroupSchema[] = [
         subtitle: 'Control workspace directory, daily USD spend ceiling, policy, and streaming.',
         icon: 'shield',
         keywords: ['workspace', 'budget', 'policy', 'streaming'],
+      },
+      {
+        id: 'notifications',
+        label: 'Toast Notifications',
+        subtitle: 'Choose which live agent, task, memory, skill, approval, and system toasts appear.',
+        icon: 'bell',
+        keywords: ['toast', 'notifications', 'alerts', 'mute', 'thinking'],
       },
     ],
   },
@@ -310,6 +321,7 @@ export function SetupView({
   onLspUpdated,
   onSaved,
   onRefreshBootstrap,
+  onNotificationsUpdated,
   initialPageId = null,
   smoothScroll = true,
   toast,
@@ -349,6 +361,7 @@ export function SetupView({
   onLspUpdated?: (active: LspServerRuntimeStatus[]) => void
   onSaved: () => void
   onRefreshBootstrap?: () => void
+  onNotificationsUpdated?: (next: ToastNotificationsConfig) => void
   initialPageId?: string | null
   tabsVariant?: SecondaryTabsVariant
   smoothScroll?: boolean
@@ -1353,6 +1366,13 @@ export function SetupView({
       </div>
     ),
 
+    notifications: () => (
+      <ToastSettingsPanel
+        initialConfig={config?.notifications}
+        onConfigUpdated={onNotificationsUpdated}
+        toast={toast}
+      />
+    ),
     autocomplete: () => <AutocompleteSettingsPanel toast={toast} />,
     tts: () => <TtsSettingsPanel toast={toast} />,
     stt: () => <SttSettingsPanel toast={toast} />,

@@ -305,6 +305,7 @@ export function FloatingActivityMonitor({
       {open && (
         <motion.section
           aria-label="zenko_task Background Runner"
+          data-scrollbar-scope="right-dock"
           initial={reduce ? { opacity: 1 } : { opacity: 0, scale: 0.96, y: 10 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}

@@ -182,6 +182,10 @@ pub fn build_router(state: WebState) -> Router {
             "/api/suggest/config",
             get(api::api_suggest_stats).patch(api::api_update_suggest_config),
         )
+        .route(
+            "/api/notifications/config",
+            get(api::api_get_notifications_config).patch(api::api_update_notifications_config),
+        )
         // Voice (TTS Read Aloud + STT Mic Dictation + Local CPU Model Manager)
         .route(
             "/api/voice/config",

@@ -35,6 +35,7 @@ import {
   type ContextMeterMenuStyleKey,
 } from '@/components/chat/ContextMeterControl'
 import { PromptComposer } from '@/components/chat/PromptComposer'
+import { LiveOrchestratorPill } from '@/components/chat/ZenkoActivityBadges'
 import {
   AssistantUiComposerVoiceBar,
   BeuiVoiceNoteBar,
@@ -1241,16 +1242,32 @@ function ChatCnUserAvatarPreview({ ui }: { ui: UiCustomization }) {
 
 function ChatCnTurnHeaderPreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
+  const showOrchestratorBadge = chatSlot.chatcn_show_orchestrator_strip === true
   return (
     <ChatCnPreviewStage ui={ui}>
       <Message from="assistant" layout="auto" latest>
         {chatSlot.show_agent_avatar !== false ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
         <MessageContent>
-          <ZenkoAssistantHeader
-            model="MiniMax-M3.1-Flash"
-            timestamp={new Date(Date.now() - 180_000).toISOString()}
-            chatSlot={chatSlot}
-          />
+          <div className="mb-1.5 flex flex-wrap items-center gap-2">
+            <ZenkoAssistantHeader
+              model="MiniMax-M3.1-Flash"
+              timestamp={new Date(Date.now() - 180_000).toISOString()}
+              chatSlot={chatSlot}
+              className="mb-0"
+            />
+            {showOrchestratorBadge ? (
+              <LiveOrchestratorPill
+                status={{
+                  tier: 'standard',
+                  stage: 'prefix_cache',
+                  detail: 'Standard tier · Prefix cache hit',
+                  model: 'MiniMax-M3.1-Flash',
+                }}
+                live={false}
+                chatSlot={chatSlot}
+              />
+            ) : null}
+          </div>
           <div className="mb-2 inline-flex items-center gap-1.5 text-[13px] text-[var(--muted)]">
             <span>›</span>
             <span>Worked for 13s · ran 4 commands</span>
@@ -2875,7 +2892,6 @@ export function renderChatCnStudioPreview(
     'chatcn_empty_state',
     'chatcn_suggestions',
     'uistacks_chat_search',
-    'chatcn_scrollbar',
     'composer_rim_loader',
     'chatcn_link_hover',
     'chatcn_checkbox',

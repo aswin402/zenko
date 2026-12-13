@@ -593,6 +593,7 @@ export const FloatingDock = memo(function FloatingDock({
   return (
     <aside
       aria-label="Workspace navigation dock"
+      data-scrollbar-scope="right-dock"
       className={cn('flex flex-col items-center gap-1', shellClass)}
     >
       {showSearchBtn && (

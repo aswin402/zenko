@@ -1761,6 +1761,56 @@ fn default_voice_local_tts_model_id() -> String { "kokoro-82m-candle".into() }
 fn default_voice_local_stt_model_id() -> String { "whisper-tiny-en-q4".into() }
 fn default_voice_idle_unload_secs() -> u64 { VOICE_NATIVE_IDLE_UNLOAD_SECS }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToastNotificationsConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Show toast when a normal agent reply / thinking turn finishes (OFF by default).
+    #[serde(default)]
+    pub turn_completed: bool,
+    /// Show toast when a tracked Session Task transitions to completed.
+    #[serde(default = "default_true")]
+    pub task_completed: bool,
+    /// Show toast when the agent asks a clarifying question.
+    #[serde(default = "default_true")]
+    pub clarifications: bool,
+    /// Show toast when a tool execution requires approval.
+    #[serde(default = "default_true")]
+    pub approvals: bool,
+    /// Show toast when Skills, Workflows, or Loops are used or modified.
+    #[serde(default = "default_true")]
+    pub skills_workflows: bool,
+    /// Show toast when Memory or Knowledge Graph is updated.
+    #[serde(default = "default_true")]
+    pub memory_graph: bool,
+    /// Show toast when Research Vault dossiers are saved or read.
+    #[serde(default = "default_true")]
+    pub research_vault: bool,
+    /// Show toast for workspace/UI actions (model switch, theme, steering, settings saved).
+    #[serde(default = "default_true")]
+    pub system_actions: bool,
+    /// Show toast when errors or turn interruptions occur.
+    #[serde(default = "default_true")]
+    pub errors: bool,
+}
+
+impl Default for ToastNotificationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            turn_completed: false,
+            task_completed: true,
+            clarifications: true,
+            approvals: true,
+            skills_workflows: true,
+            memory_graph: true,
+            research_vault: true,
+            system_actions: true,
+            errors: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ZenkoConfig {
     #[serde(default)]
@@ -1807,6 +1857,8 @@ pub struct ZenkoConfig {
     pub autocomplete: AutocompleteConfig,
     #[serde(default)]
     pub voice: VoiceConfig,
+    #[serde(default)]
+    pub notifications: ToastNotificationsConfig,
 }
 
 impl ZenkoConfig {

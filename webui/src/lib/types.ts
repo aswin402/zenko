@@ -1684,6 +1684,19 @@ export interface StudioCategory {
   sub_components: StudioSubComponent[]
 }
 
+export interface ToastNotificationsConfig {
+  enabled: boolean
+  turn_completed: boolean
+  task_completed: boolean
+  clarifications: boolean
+  approvals: boolean
+  skills_workflows: boolean
+  memory_graph: boolean
+  research_vault: boolean
+  system_actions: boolean
+  errors: boolean
+}
+
 export interface SettingsPageSchema {
   id: string
   label: string
@@ -1765,6 +1778,9 @@ export interface UiCustomization {
     card_bg_style?: 'inherit' | 'card' | 'surface' | 'elevated' | 'tinted' | 'transparent'
     scrollbar_style?: 'accent_thin' | 'muted_thin' | 'minimal'
     scrollbar_width_px?: number
+    scrollbar_thumb_height_px?: number
+    scrollbar_color?: 'theme_accent' | 'muted_neutral' | 'foreground' | 'border_strong' | 'custom'
+    scrollbar_custom_color?: string
     scroll_indicator?:
       | 'none'
       | 'heroui_scroll_shadow'

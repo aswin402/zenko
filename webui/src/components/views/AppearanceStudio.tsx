@@ -936,6 +936,41 @@ export function AppearanceStudio({
       )
     }
 
+    if (ctrl.kind === 'cards' && ctrl.path === 'surface.scrollbar_color') {
+      const options = filterControlOptionsForUi(ctrl, ui)
+      return (
+        <TreeRailColorPicker
+          key={ctrl.path}
+          controlPath={ctrl.path}
+          label={ctrl.label}
+          description={ctrl.description}
+          options={options}
+          tone={String(currentVal || 'theme_accent')}
+          customColor={ui.surface.scrollbar_custom_color}
+          highlighted={isHighlighted}
+          onSelectTone={(nextTone) =>
+            onPatchUi((draft) => {
+              draft.surface.scrollbar_color = nextTone as any
+              if (nextTone !== 'custom') {
+                draft.surface.scrollbar_custom_color = ''
+              }
+            })
+          }
+          onChangeCustomColor={(hex) =>
+            onPatchUi((draft) => {
+              draft.surface.scrollbar_custom_color = hex
+            })
+          }
+          onReset={() =>
+            onPatchUi((draft) => {
+              draft.surface.scrollbar_color = 'theme_accent'
+              draft.surface.scrollbar_custom_color = ''
+            })
+          }
+        />
+      )
+    }
+
     if (ctrl.kind === 'cards' && ctrl.path === 'components.chat_page.composer_focus_color') {
       const options = filterControlOptionsForUi(ctrl, ui)
       const chatSlot = ui.components.chat_page

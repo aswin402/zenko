@@ -11,10 +11,26 @@ import { useReducedMotion } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { ScrollEffectsOverlay } from '@/components/skiperui/scroll-effects'
 
-const MIN_THUMB_PX = 28
-const MAX_THUMB_PX = 44
+const MIN_THUMB_PX = 12
+const MAX_THUMB_PX = 20
 const TRACK_INSET_PX = 8
 const EASE_SCROLL = (t: number) => Math.min(1, 1.001 - 2 ** (-10 * t))
+
+function readScopedThumbHeightPx(el: HTMLElement | null, fallbackMax: number): number {
+  if (typeof window === 'undefined') return fallbackMax
+  try {
+    const raw = getComputedStyle(el || document.documentElement)
+      .getPropertyValue('--scrollbar-thumb-height')
+      .trim()
+    const parsed = Number.parseFloat(raw)
+    if (Number.isFinite(parsed) && parsed >= 8) {
+      return Math.max(10, Math.min(64, Math.round(parsed)))
+    }
+  } catch {
+    // SSR / detached node fallback
+  }
+  return fallbackMax
+}
 
 /**
  * Universal compact overlay scroll container with a short, slightly wider rounded pill thumb
@@ -92,8 +108,11 @@ export function CompactScrollArea({
       return
     }
     const trackHeight = Math.max(20, clientHeight - insetPx * 2)
+    const globalHeight = readScopedThumbHeightPx(el, maxThumbPx)
+    const effectiveMax = Math.min(trackHeight, globalHeight)
+    const effectiveMin = Math.max(8, Math.min(effectiveMax, Math.min(minThumbPx, Math.round(globalHeight * 0.65))))
     const proportional = Math.round((clientHeight / scrollHeight) * trackHeight)
-    const thumbHeight = Math.max(minThumbPx, Math.min(maxThumbPx, Math.min(trackHeight, proportional)))
+    const thumbHeight = Math.max(effectiveMin, Math.min(effectiveMax, proportional))
     const travel = Math.max(1, trackHeight - thumbHeight)
     const progress = Math.max(0, Math.min(1, scrollTop / maxScroll))
     const thumbTop = insetPx + progress * travel
@@ -201,8 +220,10 @@ export function CompactScrollArea({
 
     const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(scheduleChange) : null
     mo?.observe(content ?? el, { childList: true, subtree: true, characterData: stickToBottom })
+    window.addEventListener('zenko-scrollbar-updated', scheduleChange)
 
     return () => {
+      window.removeEventListener('zenko-scrollbar-updated', scheduleChange)
       if (pendingRaf) cancelAnimationFrame(pendingRaf)
       ro?.disconnect()
       mo?.disconnect()
@@ -310,18 +331,21 @@ export function CompactScrollArea({
             }}
             style={{
               height: metrics.thumbHeight,
+              width: dragging
+                ? 'calc(max(2px, var(--scrollbar-size, 4px)) + 1px)'
+                : 'max(2px, var(--scrollbar-size, 4px))',
               transform: `translateY(${metrics.thumbTop}px)`,
               backgroundColor: dragging
-                ? 'var(--accent)'
+                ? 'var(--scrollbar-thumb-hover, var(--accent))'
                 : 'var(--scrollbar-thumb, color-mix(in srgb, var(--accent) 55%, transparent))',
             }}
             className={cn(
               'mx-auto rounded-full transition-[width,opacity,background-color] duration-150',
               dragging
-                ? 'w-[4.5px] opacity-100 cursor-grabbing'
+                ? 'opacity-100 cursor-grabbing'
                 : scrolling
-                  ? 'w-[3.5px] opacity-88 cursor-grab hover:w-[4.5px] hover:opacity-100'
-                  : 'w-[3.5px] opacity-55 cursor-grab group-hover/scroll:opacity-85 hover:w-[4.5px] hover:opacity-100',
+                  ? 'opacity-88 cursor-grab hover:opacity-100'
+                  : 'opacity-55 cursor-grab group-hover/scroll:opacity-85 hover:opacity-100',
             )}
           />
         </div>

@@ -17,7 +17,7 @@ import {
   Settings,
   Sparkles,
 } from 'lucide-react'
-import { formatTokenCount } from '@/lib/api'
+import { formatTokenCount, resolveGlobalScrollbarTokens } from '@/lib/api'
 import {
   formatTurnTimestamp,
   resolveArtifactDisplayStyle,
@@ -3522,7 +3522,7 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
 
     scrollbars_progress: () => {
       const ind = ui.surface.scroll_indicator || 'none'
-      const sbWidth = Math.max(2, Math.min(12, Math.round(Number(ui.surface.scrollbar_width_px ?? 4))))
+      const sb = resolveGlobalScrollbarTokens(ui.surface)
       if (ind === 'beui_smooth_scroll' || ind === 'beui_scroll_reveal') {
         return <BeuiScrollEffectPreview ui={ui} kind={ind} />
       }
@@ -3532,14 +3532,25 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       )
       return (
         <div
+          data-slot="global-scrollbar-preview"
+          data-scrollbar-width={sb.widthPx}
+          data-scrollbar-thumb-height={sb.thumbHeightPx}
+          data-scrollbar-color={sb.colorKey}
           className="flex w-full max-w-[580px] flex-col gap-2.5"
-          style={{ ['--scrollbar-size' as string]: `${sbWidth}px` }}
+          style={{
+            ['--scrollbar-size' as string]: `${sb.widthPx}px`,
+            ['--scrollbar-thumb-height' as string]: `${sb.thumbHeightPx}px`,
+            ['--scrollbar-thumb' as string]: sb.thumb,
+            ['--scrollbar-thumb-hover' as string]: sb.thumbHover,
+          }}
         >
-          <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
             <span>
-              scrollbar: {ui.surface.scrollbar_style || 'accent_thin'} · {sbWidth}px · indicator: {ind}
+              {sb.styleKey} · {sb.widthPx}px wide · {sb.thumbHeightPx}px tall · {sb.colorKey}
             </span>
-            <span>smooth: {ui.motion.smooth_scroll !== false ? 'on' : 'off'}</span>
+            <span>
+              indicator: {ind} · smooth: {ui.motion.smooth_scroll !== false ? 'on' : 'off'}
+            </span>
           </div>
           {ind === 'heroui_scroll_shadow' ? (
             <HeroScrollShadow
@@ -3566,6 +3577,8 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
             <CompactScrollArea
               autoHeight
               smooth={ui.motion.smooth_scroll !== false}
+              minThumbPx={Math.max(8, Math.round(sb.thumbHeightPx * 0.65))}
+              maxThumbPx={sb.thumbHeightPx}
               className={cn(
                 'rounded-xl border border-[var(--border)] bg-[var(--surface)]/75',
                 scrollChrome,
@@ -3573,10 +3586,9 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
               viewportClassName="max-h-36 p-4 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88"
             >
               <p className="mb-2.5">
-                Scroll inside this box to preview <strong>scrollbar styling</strong>,{' '}
-                <strong>HeroUI v3 ScrollShadow</strong>, <strong>Skiper41 Progressive Blur</strong>,{' '}
-                <strong>Skiper87 Edge Fade</strong>, <strong>Skiper89 Progress Bar</strong>, or{' '}
-                <strong>Skiper94 Progress Ring</strong> live.
+                Scroll inside this box to preview your <strong>Global Vertical Scrollbar</strong>{' '}
+                (width, pill height, color, and scroll indicator) applied across the entire website
+                except Right Dock.
               </p>
               <p className="mb-2.5 text-[var(--muted)]">
                 Native Rust 24/7 daemon with SQLite WAL storage, mimalloc, rustls, and bounded Tokio workers.

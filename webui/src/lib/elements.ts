@@ -1171,13 +1171,32 @@ const TOAST_PREFIX_TITLE: Readonly<Record<ZenkoVaultBadgeKind, string>> = {
  * Formats a concise live toast payload when the agent uses or performs CRUD on
  * Skills, Workflows, Knowledge Graph, Memory, or Research Vault tools.
  */
+const TOOL_TOAST_CATEGORY_BY_KIND: Readonly<
+  Record<string, 'skills_workflows' | 'memory_graph' | 'research_vault'>
+> = {
+  skill: 'skills_workflows',
+  workflow: 'skills_workflows',
+  loop: 'skills_workflows',
+  memory: 'memory_graph',
+  graph: 'memory_graph',
+  brain: 'memory_graph',
+  context: 'memory_graph',
+  sessions: 'memory_graph',
+  okf: 'memory_graph',
+  research_vault: 'research_vault',
+}
+
 export function describeToolActivityToast(tool: {
   name: string
   args_preview?: string
   raw_args?: unknown
   content?: string
   is_error?: boolean
-}): { message: string; tone: 'info' | 'success' | 'error' } | null {
+}): {
+  message: string
+  tone: 'info' | 'success' | 'error'
+  category: 'skills_workflows' | 'memory_graph' | 'research_vault'
+} | null {
   if (tool.is_error) return null
   const { badges } = extractMemoryAndSkillChips([tool])
   if (badges.length === 0) return null
@@ -1195,6 +1214,7 @@ export function describeToolActivityToast(tool: {
   return {
     message,
     tone: primary.change !== 'existing' ? 'success' : 'info',
+    category: TOOL_TOAST_CATEGORY_BY_KIND[primary.kind] ?? 'memory_graph',
   }
 }
 

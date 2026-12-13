@@ -1489,9 +1489,17 @@ pub(crate) const OPT_THEME_TOGGLE_ICON: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_SCROLLBAR_STYLE: &[StudioOption] = &[
-    StudioOption { value: "accent_thin", label: "Slim Accent", hint: "3.5px slim scrollbar tinted with active theme accent" },
-    StudioOption { value: "muted_thin", label: "Slim Neutral", hint: "3.5px quiet neutral hairline scrollbar" },
-    StudioOption { value: "minimal", label: "Ultra-Thin", hint: "2.5px minimal scrollbar fading on hover" },
+    StudioOption { value: "accent_thin", label: "Slim Accent", hint: "Crisp slim vertical scrollbar tinted with active color" },
+    StudioOption { value: "muted_thin", label: "Slim Neutral", hint: "Quiet neutral hairline vertical scrollbar" },
+    StudioOption { value: "minimal", label: "Ultra-Thin Ghost", hint: "Subtle low-opacity scrollbar brightening smoothly on hover/scroll" },
+];
+
+pub(crate) const OPT_SCROLLBAR_COLOR: &[StudioOption] = &[
+    StudioOption { value: "theme_accent", label: "Theme Accent", hint: "Uses the active global theme accent color (Default)" },
+    StudioOption { value: "muted_neutral", label: "Muted Neutral", hint: "Subtle theme muted text tone" },
+    StudioOption { value: "foreground", label: "Foreground", hint: "High-contrast primary foreground tone" },
+    StudioOption { value: "border_strong", label: "Border Strong", hint: "Architectural hairline border tone" },
+    StudioOption { value: "custom", label: "Custom Hex", hint: "Pick any custom hex tint for global vertical scrollbars" },
 ];
 
 pub(crate) const OPT_SCROLL_INDICATOR: &[StudioOption] = &[
@@ -2356,6 +2364,13 @@ pub const SETTINGS_STUDIO_SCHEMA: &[SettingsGroupSchema] = &[
                 subtitle: "Control workspace root directory, daily USD spend ceiling, tool execution policy, and live response streaming.",
                 icon: "shield",
                 keywords: &["workspace", "directory", "path", "budget", "usd", "cap", "policy", "autonomous", "balanced", "strict", "plan", "streaming"],
+            },
+            SettingsPageSchema {
+                id: "notifications",
+                label: "Toast Notifications",
+                subtitle: "Choose exactly which live agent, task, memory, skill, approval, and system toast notifications appear in the WebUI.",
+                icon: "bell",
+                keywords: &["toast", "toasts", "notification", "notifications", "alert", "alerts", "popup", "turn", "task", "thinking", "mute", "silence"],
             },
         ],
     },

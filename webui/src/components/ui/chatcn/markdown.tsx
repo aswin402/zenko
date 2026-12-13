@@ -247,7 +247,12 @@ const SPECIALIZED_FENCE_RENDERERS: Readonly<Record<string, FenceRenderer>> = {
       />
     ) : null
   },
-  snippet: (code, s) => renderConfiguredSnippet(code.trim(), s),
+  snippet: (code, s) => {
+    const trimmed = code.trim()
+    // Multi-line command sequences belong in the full multi-line CodeBlock, never a single-line pill
+    if (trimmed.includes("\n")) return null
+    return renderConfiguredSnippet(trimmed, s)
+  },
 }
 
 const heading = "font-semibold text-balance scroll-mt-20"
@@ -357,11 +362,14 @@ function MarkdownCode({
   const customBlock = specialized?.(code, settings)
   if (customBlock) return <>{customBlock}</>
 
+  const effectiveLanguage =
+    language?.toLowerCase() === "snippet" ? "bash" : language
+
   if (settings.codeBlock.style === "rareui_code_block") {
     return (
       <RareUiCodeBlock
         code={code}
-        language={language || "text"}
+        language={effectiveLanguage || "text"}
         showLineNumbers={settings.codeBlock.showLineNumbers}
         className={cn("my-5", settings.codeBlock.chromeClass)}
       />
@@ -384,7 +392,7 @@ function MarkdownCode({
     return (
       <ShadcnCodeBlock
         code={code}
-        language={language || "text"}
+        language={effectiveLanguage || "text"}
         showLineNumbers={settings.codeBlock.showLineNumbers}
         defaultWrap={settings.codeBlock.defaultWrap}
         className={cn("my-5", settings.codeBlock.chromeClass)}
@@ -396,7 +404,7 @@ function MarkdownCode({
     return (
       <BeuiCodeBlock
         code={code}
-        language={language || "text"}
+        language={effectiveLanguage || "text"}
         status={settings.streaming ? "streaming" : "complete"}
         showLineNumbers={settings.codeBlock.showLineNumbers}
         className={cn("my-5", settings.codeBlock.chromeClass)}
@@ -408,7 +416,7 @@ function MarkdownCode({
     return (
       <KobraCodeBlock
         code={code}
-        language={language || "text"}
+        language={effectiveLanguage || "text"}
         className={cn("my-5", settings.codeBlock.chromeClass)}
       />
     )
@@ -418,7 +426,7 @@ function MarkdownCode({
     return (
       <EaseCodeBlock
         code={code}
-        label={language || "code"}
+        label={effectiveLanguage || "code"}
         className={cn("my-5", settings.codeBlock.chromeClass)}
       />
     )
@@ -442,7 +450,7 @@ function MarkdownCode({
   return (
     <CodeBlock
       code={code}
-      language={language}
+      language={effectiveLanguage}
       streaming={settings.streaming}
       showLineNumbers={settings.codeBlock.showLineNumbers}
       collapseAfter={settings.codeBlock.collapseAfter}

@@ -996,14 +996,22 @@ html, body, #root {
   box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 60%, transparent);
 }
 
-/* Slim theme-colored scrollbars across WebKit & Firefox (customizable via data-scrollbar & --scrollbar-size) */
+/* Slim theme-colored scrollbars across WebKit & Firefox (customizable globally via --scrollbar-*) */
 :root {
   --scrollbar-size: 4px;
+  --scrollbar-thumb-height: 20px;
   --chat-scrollbar-size: 4px;
   --scrollbar-thumb: color-mix(in srgb, var(--accent) 54%, transparent);
   --scrollbar-thumb-hover: color-mix(in srgb, var(--accent) 88%, transparent);
-  --chat-scrollbar-thumb: color-mix(in srgb, var(--accent) 54%, transparent);
-  --chat-scrollbar-thumb-hover: color-mix(in srgb, var(--accent) 88%, transparent);
+  --chat-scrollbar-thumb: var(--scrollbar-thumb);
+  --chat-scrollbar-thumb-hover: var(--scrollbar-thumb-hover);
+}
+/* Right Dock stays isolated from global vertical scrollbar overrides */
+[data-scrollbar-scope="right-dock"] {
+  --scrollbar-size: 4px;
+  --scrollbar-thumb-height: 24px;
+  --scrollbar-thumb: color-mix(in srgb, var(--accent) 52%, transparent);
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--accent) 86%, transparent);
 }
 [data-scrollbar="muted_thin"] {
   --scrollbar-thumb: color-mix(in srgb, var(--muted) 42%, transparent);

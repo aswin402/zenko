@@ -99,6 +99,8 @@ function Snippet({
 
   const current = tabs?.find((t) => t.label === tab) ?? tabs?.[0]
   const line = current?.code ?? code ?? ""
+  const isMultiLine = line.includes("\n")
+  const commandLines = isMultiLine ? line.split("\n") : [line]
 
   const onTabKey = (e: React.KeyboardEvent) => {
     if (!tabs?.length) return
@@ -165,22 +167,47 @@ function Snippet({
               "aria-labelledby": `${groupId}-${current?.label}`,
             }
           : {})}
-        className="flex h-11 min-w-0 items-center gap-1 ps-3.5 pe-1.5"
+        className={cn(
+          "flex min-w-0 gap-1 ps-3.5 pe-1.5",
+          isMultiLine ? "min-h-11 items-start py-2.5" : "h-11 items-center",
+        )}
       >
         {/* A long command scrolls sideways, so the keyboard has to reach it. */}
         <div
           // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable regions must be reachable by keyboard
           tabIndex={0}
-          className="chatcn-scroll rounded-chatcn-sm focus-visible:outline-chatcn-accent relative min-w-0 flex-1 [scrollbar-width:none] overflow-x-auto [mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid rtl:[mask-image:linear-gradient(to_left,#000_calc(100%-1.5rem),transparent)] [&::-webkit-scrollbar]:hidden"
+          className={cn(
+            "chatcn-scroll rounded-chatcn-sm focus-visible:outline-chatcn-accent relative min-w-0 flex-1 [scrollbar-width:none] overflow-x-auto outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid [&::-webkit-scrollbar]:hidden",
+            !isMultiLine &&
+              "[mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] rtl:[mask-image:linear-gradient(to_left,#000_calc(100%-1.5rem),transparent)]",
+          )}
         >
-          <code className="chatcn-text-13 flex w-max items-center gap-2 pe-6 font-mono whitespace-pre">
-            {prefix !== null ? (
-              <span aria-hidden="true" className="text-chatcn-fg-subtle select-none">
-                {prefix}
-              </span>
-            ) : null}
-            <span className="text-chatcn-fg">{line}</span>
-          </code>
+          {isMultiLine ? (
+            <code
+              data-multiline="true"
+              className="chatcn-text-13 flex w-max flex-col gap-1 pe-4 font-mono leading-relaxed whitespace-pre"
+            >
+              {commandLines.map((cmdLine, idx) => (
+                <span key={idx} className="flex items-start gap-2">
+                  {prefix !== null ? (
+                    <span aria-hidden="true" className="text-chatcn-fg-subtle select-none">
+                      {cmdLine.trim().length > 0 && !cmdLine.trim().startsWith("#") ? prefix : " "}
+                    </span>
+                  ) : null}
+                  <span className="text-chatcn-fg">{cmdLine}</span>
+                </span>
+              ))}
+            </code>
+          ) : (
+            <code className="chatcn-text-13 flex w-max items-center gap-2 pe-6 font-mono whitespace-pre">
+              {prefix !== null ? (
+                <span aria-hidden="true" className="text-chatcn-fg-subtle select-none">
+                  {prefix}
+                </span>
+              ) : null}
+              <span className="text-chatcn-fg">{line}</span>
+            </code>
+          )}
         </div>
         <CopyButton value={line} label={copyLabel} onCopy={onCopyCode} />
       </div>

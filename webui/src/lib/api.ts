@@ -402,6 +402,9 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
       card_bg_style: 'inherit',
       scrollbar_style: 'accent_thin',
       scrollbar_width_px: 4,
+      scrollbar_thumb_height_px: 20,
+      scrollbar_color: 'theme_accent',
+      scrollbar_custom_color: '',
       scroll_indicator: 'none',
       input_caret_style: 'skiper106_smooth',
       tabs_variant: 'pill',
@@ -495,6 +498,46 @@ export async function api<T = any>(url: string, opts: RequestInit = {}): Promise
   return data as T
 }
 
+const SCROLLBAR_COLOR_BASE: Readonly<Record<string, string>> = {
+  theme_accent: 'var(--accent)',
+  muted_neutral: 'var(--muted)',
+  foreground: 'var(--fg)',
+  border_strong: 'var(--border-strong)',
+}
+
+const SCROLLBAR_STYLE_ALPHA: Readonly<Record<string, [number, number]>> = {
+  accent_thin: [54, 88],
+  muted_thin: [42, 74],
+  minimal: [30, 76],
+}
+
+export function resolveGlobalScrollbarTokens(surface: UiCustomization['surface']) {
+  const styleKey = surface.scrollbar_style || 'accent_thin'
+  const colorKey = surface.scrollbar_color || 'theme_accent'
+  const customHex = (surface.scrollbar_custom_color || '').trim()
+  const isValidHex = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(customHex)
+  const baseColor =
+    colorKey === 'custom' && isValidHex
+      ? customHex
+      : styleKey === 'muted_thin' && colorKey === 'theme_accent'
+        ? 'var(--muted)'
+        : SCROLLBAR_COLOR_BASE[colorKey] || 'var(--accent)'
+  const [idlePct, hoverPct] = SCROLLBAR_STYLE_ALPHA[styleKey] || SCROLLBAR_STYLE_ALPHA.accent_thin
+  const widthPx = Math.max(2, Math.min(12, Math.round(Number(surface.scrollbar_width_px ?? 4))))
+  const thumbHeightPx = Math.max(
+    10,
+    Math.min(64, Math.round(Number(surface.scrollbar_thumb_height_px ?? 20))),
+  )
+  return {
+    styleKey,
+    colorKey,
+    widthPx,
+    thumbHeightPx,
+    thumb: `color-mix(in srgb, ${baseColor} ${idlePct}%, transparent)`,
+    thumbHover: `color-mix(in srgb, ${baseColor} ${hoverPct}%, transparent)`,
+  }
+}
+
 export function applyUiCustomization(cfg: UiCustomization) {
   const root = document.documentElement
   const c = cfg.colors
@@ -551,16 +594,20 @@ export function applyUiCustomization(cfg: UiCustomization) {
   root.dataset.cardBg = cfg.surface.card_bg_style || 'inherit'
   root.dataset.borderContrast = cfg.surface.border_contrast || 'normal'
   root.dataset.bgPattern = cfg.surface.bg_pattern
-  root.dataset.scrollbar = cfg.surface.scrollbar_style || 'accent_thin'
-  const sbWidth = Math.max(2, Math.min(12, Math.round(Number(cfg.surface.scrollbar_width_px ?? 4))))
-  set('--scrollbar-size', `${sbWidth}px`)
-  const chatSbWidth = Math.max(
-    2,
-    Math.min(12, Math.round(Number(cfg.components?.chat_page?.chat_scrollbar_width_px ?? sbWidth))),
-  )
-  set('--chat-scrollbar-size', `${chatSbWidth}px`)
-  root.dataset.chatScrollbar =
-    cfg.components?.chat_page?.chat_scrollbar_style || cfg.surface.scrollbar_style || 'accent_thin'
+  const sb = resolveGlobalScrollbarTokens(cfg.surface)
+  root.dataset.scrollbar = sb.styleKey
+  root.dataset.chatScrollbar = sb.styleKey
+  set('--scrollbar-size', `${sb.widthPx}px`)
+  set('--scrollbar-thumb-height', `${sb.thumbHeightPx}px`)
+  set('--scrollbar-thumb', sb.thumb)
+  set('--scrollbar-thumb-hover', sb.thumbHover)
+  // Unify entire website (including Chat Page) onto the single global vertical scrollbar tokens
+  set('--chat-scrollbar-size', `${sb.widthPx}px`)
+  set('--chat-scrollbar-thumb', sb.thumb)
+  set('--chat-scrollbar-thumb-hover', sb.thumbHover)
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('zenko-scrollbar-updated'))
+  }
   root.dataset.chatLinkHover =
     cfg.components?.chat_page?.link_hover_style || cfg.surface.link_hover_style || 'zenko_underline'
   root.dataset.chatTooltipStyle = cfg.surface.tooltip_style || 'accent_edge'

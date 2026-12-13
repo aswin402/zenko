@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.176] - 2026-12-13
+
+Stopped unsolicited turn-finished toasts by default and added a dedicated **Toast Notifications** Settings page with granular per-category toggles, pinned Header + Badges + `Working for ...` together as one flush sticky block in Interleaved Trace mode, fixed multi-line Command Snippet clipping by routing multi-line blocks to `<CodeBlock>` and hardening `<Snippet>`, unified global vertical scrollbar customization (width, pill thumb height, style, and color) across the entire website while excluding Right Dock, and placed the explicit **Show Routing / Cache Badge (`Standard · Cached`)** toggle directly inside **Assistant Header & Model Badge**.
+
+### Added & Fixed
+- **Toast Notifications Settings Page & Quiet Turn Finish (`crates/zenko-core/src/{config,studio_schema/mod}.rs`, `crates/zenko-webui/src/{api/setup_gateways,lib}.rs`, `webui/src/components/views/{ToastSettingsPanel,SetupView}.tsx`, `webui/src/lib/{elements,types}.ts`, `webui/src/App.tsx`):**
+  - Added persisted `ToastNotificationsConfig` (`notifications` in `zenko.toml`, exposed via `GET/PATCH /api/notifications/config`) with `turn_completed: false` by default so normal thinking/reply completion no longer emits a "Task completed" toast.
+  - Added **Settings → Core & Models → Toast Notifications** (`ToastSettingsPanel`) with Master Switch, Essential Only / Defaults presets, Test Toast button, and 9 independent toggles (Agent Finished Thinking/Reply, Session Task Completed, Clarifying Questions, Tool Approval Required, Skills/Workflows/Loops, Memory/Knowledge Graph, Research Vault, Workspace/UI Actions, Errors/Interruptions).
+- **Sticky Header + Badges + `Working for ...` in Interleaved Trace Mode (`webui/src/components/chat/{AgentResponseFlow,ChatStream}.tsx`):**
+  - Exported `LiveInterleavedHeaderRow` and rendered it directly inside the flush `sticky top-0` `live-agent-header` block for Interleaved Trace mode (with `externalInterleavedHeader={true}` on `AgentResponseFlow`) so `Zenko · Model`, under-header badges, and `Working for ...` all stay pinned together while thoughts and tools auto-scroll smoothly underneath.
+- **Multi-Line Command / Snippet Rendering Fix (`webui/src/components/ui/chatcn/{markdown,snippet}.tsx`, `webui/src/components/aimran/copy-command.tsx`, `webui/src/components/ai-elements/code-and-inspectors.tsx`):**
+  - Updated `SPECIALIZED_FENCE_RENDERERS.snippet` so multi-line `snippet` fences fall through to the full multi-line `<CodeBlock language="bash">` instead of clipping inside a single-line command pill.
+  - Hardened `<Snippet>`, `<CopyCommand>`, and `<AiElementsSnippet>` so direct multi-line commands expand vertically (`min-h-11 items-start py-2.5`) with per-line `$` prompts instead of slicing top/bottom lines inside `h-11 overflow-hidden`.
+- **Unified Global Vertical Scrollbar Across Entire Website Except Right Dock (`crates/zenko-core/src/{ui,studio_schema/mod,studio_schema/tree}.rs`, `webui/src/lib/api.ts`, `webui/src/index.css`, `webui/src/components/ui/{CompactScrollArea,CompactScrollThumb}.tsx`, `webui/src/components/beui/FloatingDock.tsx`, `webui/src/components/ui/FloatingActivityMonitor.tsx`, `webui/src/components/views/{AppearanceStudio,StudioPreviews,ChatCnStudioPreviews}.tsx`, `webui/src/components/chat/ChatStream.tsx`):**
+  - Added `surface.scrollbar_thumb_height_px` (`10–64px`, default `20px`) and `surface.scrollbar_color` / `surface.scrollbar_custom_color` (`theme_accent`, `muted_neutral`, `foreground`, `border_strong`, `custom` hex picker) under **Foundation & Primitives → Global Vertical Scrollbar**.
+  - Removed redundant per-chat scrollbar settings and bound `CompactScrollOverlay`, `CompactScrollArea`, and CSS scrollbar tokens globally across the entire website with live `zenko-scrollbar-updated` updates, while isolating Right Dock (`FloatingDock` & `FloatingActivityMonitor`) via `data-scrollbar-scope="right-dock"`.
+- **Explicit `Standard · Cached` Hide Toggle in Assistant Header (`crates/zenko-core/src/studio_schema/tree.rs`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Moved `components.chat_page.chatcn_show_orchestrator_strip` (**Show Routing / Cache Badge (`Standard · Cached`)**) directly into **Chat Page → Assistant Header & Model Badge** with instant live preview support.
+
 ## [0.1.175] - 2026-12-13
 
 Shrunk vertical scrollbar thumb heights across the Model Picker, ZMode Menu, and Vertical Stream Agent Activity / Thoughts panels to ultra-compact `10px–18px` pill thumbs, fixed the flush top-pinned sticky live agent header (eliminating top gap and fade overlap), and unified live Interleaved Trace around a clean `Working` header above an auto-scrolling Agent Tree Rail.

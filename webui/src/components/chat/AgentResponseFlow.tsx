@@ -2399,6 +2399,81 @@ function InterleavedAutoScrollViewport({
   )
 }
 
+export function LiveInterleavedHeaderRow({
+  entries,
+  isRunning,
+  startedAt,
+  chatSlot,
+  open,
+  onToggle,
+}: {
+  entries: readonly ExecutionTimelineEntry[]
+  isRunning: boolean
+  startedAt?: number
+  chatSlot: ComponentSlots['chat_page']
+  open: boolean
+  onToggle: () => void
+}) {
+  const { ms: elapsedMs } = useChatcnElapsed({
+    running: isRunning,
+    startedAt,
+  })
+  const workedStyle = (chatSlot.worked_for_style || 'minimal') as WorkedForStyle
+  const workedForChrome = resolveComponentChrome(chatSlot, 'worked_for', {
+    padIfStyled: 'px-3 py-1.5',
+  })
+  const headerText = useMemo(
+    () =>
+      summarizeWorkEntries(entries, {
+        totalDurationMs: elapsedMs,
+        includeWorkedPrefix: true,
+        prefixWord: 'Working',
+        showDuration: chatSlot.worked_for_show_duration !== false,
+        showSummary: chatSlot.worked_for_show_summary !== false,
+      }),
+    [entries, elapsedMs, chatSlot.worked_for_show_duration, chatSlot.worked_for_show_summary],
+  )
+  const isCardShell = workedStyle === 'card'
+  const isRightChevron = workedStyle === 'bar' || workedStyle === 'card'
+
+  return (
+    <button
+      type="button"
+      data-slot="live-interleaved-header"
+      data-open={open ? 'true' : 'false'}
+      onClick={onToggle}
+      className={cn(
+        WORKED_FOR_BUTTON_CLASSES[workedStyle] || WORKED_FOR_BUTTON_CLASSES.minimal,
+        isCardShell
+          ? 'rounded-xl border border-[var(--border)] bg-[var(--surface)]/65'
+          : workedForChrome,
+      )}
+    >
+      {!isRightChevron ? (
+        open ? (
+          <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+        ) : (
+          <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+        )
+      ) : null}
+      {isRunning ? (
+        <ShimmerText active={true} className="truncate">
+          {headerText}
+        </ShimmerText>
+      ) : (
+        <span className="truncate">{headerText}</span>
+      )}
+      {isRightChevron ? (
+        open ? (
+          <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+        ) : (
+          <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+        )
+      ) : null}
+    </button>
+  )
+}
+
 function LiveInterleavedWorkSection({
   phases,
   allEntries,
@@ -2411,6 +2486,8 @@ function LiveInterleavedWorkSection({
   onResolveApproval,
   onRetryTool,
   trailingThinkingNode,
+  externalHeader = false,
+  controlledOpen,
 }: {
   phases: readonly WorkPhase[]
   allEntries: readonly ExecutionTimelineEntry[]
@@ -2423,12 +2500,11 @@ function LiveInterleavedWorkSection({
   onResolveApproval?: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
   onRetryTool?: (toolName: string, argsPreview?: string) => void
   trailingThinkingNode?: ReactNode
+  externalHeader?: boolean
+  controlledOpen?: boolean
 }) {
-  const [open, setOpen] = useState(true)
-  const { ms: elapsedMs } = useChatcnElapsed({
-    running: isRunning,
-    startedAt,
-  })
+  const [localOpen, setLocalOpen] = useState(true)
+  const open = externalHeader ? (controlledOpen ?? true) : localOpen
   const workedStyle = (chatSlot.worked_for_style || 'minimal') as WorkedForStyle
   const railStyle = (chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle
   const railDensity = (chatSlot.agent_tree_density || 'balanced') as TreeRailDensity
@@ -2442,24 +2518,7 @@ function LiveInterleavedWorkSection({
   const treeRailChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', {
     padIfStyled: 'px-2.5 py-2',
   })
-  const headerText = useMemo(
-    () =>
-      summarizeWorkEntries(allEntries, {
-        totalDurationMs: elapsedMs,
-        includeWorkedPrefix: true,
-        prefixWord: 'Working',
-        showDuration: chatSlot.worked_for_show_duration !== false,
-        showSummary: chatSlot.worked_for_show_summary !== false,
-      }),
-    [
-      allEntries,
-      elapsedMs,
-      chatSlot.worked_for_show_duration,
-      chatSlot.worked_for_show_summary,
-    ],
-  )
   const isCardShell = workedStyle === 'card'
-  const isRightChevron = workedStyle === 'bar' || workedStyle === 'card'
   if (phases.length === 0) {
     return trailingThinkingNode ? <div className="min-w-0 py-0.5">{trailingThinkingNode}</div> : null
   }
@@ -2469,42 +2528,23 @@ function LiveInterleavedWorkSection({
       data-slot="live-interleaved-work"
       data-worked-style={workedStyle}
       data-open={open ? 'true' : 'false'}
+      data-external-header={externalHeader ? 'true' : undefined}
       className={cn(
         'min-w-0',
-        isCardShell && 'rounded-xl border border-[var(--border)] bg-[var(--surface)]/65',
-        isCardShell ? workedForChrome : workChrome,
+        !externalHeader && isCardShell && 'rounded-xl border border-[var(--border)] bg-[var(--surface)]/65',
+        !externalHeader && isCardShell ? workedForChrome : workChrome,
       )}
     >
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className={cn(
-          WORKED_FOR_BUTTON_CLASSES[workedStyle] || WORKED_FOR_BUTTON_CLASSES.minimal,
-          !isCardShell && workedForChrome,
-        )}
-      >
-        {!isRightChevron ? (
-          open ? (
-            <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
-          ) : (
-            <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
-          )
-        ) : null}
-        {isRunning ? (
-          <ShimmerText active={true} className="truncate">
-            {headerText}
-          </ShimmerText>
-        ) : (
-          <span className="truncate">{headerText}</span>
-        )}
-        {isRightChevron ? (
-          open ? (
-            <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
-          ) : (
-            <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
-          )
-        ) : null}
-      </button>
+      {!externalHeader ? (
+        <LiveInterleavedHeaderRow
+          entries={allEntries}
+          isRunning={isRunning}
+          startedAt={startedAt}
+          chatSlot={chatSlot}
+          open={open}
+          onToggle={() => setLocalOpen((o) => !o)}
+        />
+      ) : null}
 
       <AnimatePresence initial={false}>
         {open ? (
@@ -2516,7 +2556,7 @@ function LiveInterleavedWorkSection({
             transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
             className="overflow-hidden"
           >
-            <div className={cn(isCardShell ? 'px-3 pb-2.5 pt-1' : 'mt-1.5')}>
+            <div className={cn(!externalHeader && isCardShell ? 'px-3 pb-2.5 pt-1' : externalHeader ? '' : 'mt-1.5')}>
               <InterleavedAutoScrollViewport
                 watchKey={`${phases.length}-${allEntries.length}-${trailingThinkingNode ? 1 : 0}`}
                 maxHeightPx={228}
@@ -2877,6 +2917,10 @@ export interface AgentResponseFlowProps {
   pendingApprovals?: readonly ApprovalRecord[]
   onResolveApproval?: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
   onRetryTool?: (toolName: string, argsPreview?: string) => void
+  /** When true, the caller renders `LiveInterleavedHeaderRow` inside the sticky turn header. */
+  externalInterleavedHeader?: boolean
+  /** Controlled open state when `externalInterleavedHeader` is true. */
+  interleavedOpen?: boolean
 }
 
 export const AgentResponseFlow = memo(function AgentResponseFlow({
@@ -2894,6 +2938,8 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   pendingApprovals = [],
   onResolveApproval,
   onRetryTool,
+  externalInterleavedHeader = false,
+  interleavedOpen,
 }: AgentResponseFlowProps) {
   const markdownDensity = (chatSlot.chatcn_markdown_density || 'default') as 'default' | 'comfortable'
   const cadence = chatSlot.chatcn_streaming_cadence !== false
@@ -3312,6 +3358,8 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         trailingThinkingNode={
           showTrailingInterleavedThinking ? renderThinkingIndicatorNode('Thinking') : null
         }
+        externalHeader={externalInterleavedHeader}
+        controlledOpen={interleavedOpen}
       />
     ),
 

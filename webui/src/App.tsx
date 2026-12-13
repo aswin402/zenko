@@ -5,6 +5,7 @@ import { api, applyUiCustomization, normalizeUiCustomization, setByPath } from '
 import { resolveComponentChrome } from '@/lib/chrome'
 import { SPRING_PANEL } from '@/lib/ease'
 import { trackThemeTransitionPointer } from '@/lib/theme-transitions'
+import { DEFAULT_TOAST_NOTIFICATIONS } from '@/components/views/ToastSettingsPanel'
 import { AnimatedToastStack as BeuiAnimatedToastStack } from '@/components/beui-kit/components/motion/animated-toast-stack'
 import { KnownsAlert, SpectrumToastStack } from '@/components/ui/extra-registry-variants'
 import { KryptoniteAlert, KryptoniteToast } from '@/components/kryptonite/KryptoniteKit'
@@ -43,6 +44,7 @@ import type {
   StudioCategory,
   StudioOption,
   StudioSubComponent,
+  ToastNotificationsConfig,
   SubagentRecord,
   SubagentRoleDescriptor,
   TaskKindMeta,
@@ -235,6 +237,11 @@ export default function App() {
   const prevSessionBeforeTempRef = useRef<string | null>(null)
   const uiRef = useRef<UiCustomization | null>(null)
   uiRef.current = ui
+  const notificationsRef = useRef<ToastNotificationsConfig>(DEFAULT_TOAST_NOTIFICATIONS)
+  notificationsRef.current = {
+    ...DEFAULT_TOAST_NOTIFICATIONS,
+    ...(config?.notifications || {}),
+  }
   const loadSessionSeqRef = useRef<number>(0)
   const loadSessionAbortRef = useRef<AbortController | null>(null)
   const lastPromptRef = useRef<string>('')
@@ -249,17 +256,28 @@ export default function App() {
     }
   }, [])
 
-  const toast = useCallback((message: string, kind: 'info' | 'success' | 'error' = 'info') => {
-    if (uiRef.current?.surface.toast_style === 'easeui_toast') {
-      if (kind === 'success') easeToast.success(message)
-      else if (kind === 'error') easeToast.error(message)
-      else easeToast(message)
-      return
-    }
-    const id = Date.now() + Math.random()
-    setToasts((prev) => [...prev.slice(-3), { id, message, kind }])
-    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 3400)
-  }, [])
+  const toast = useCallback(
+    (
+      message: string,
+      kind: 'info' | 'success' | 'error' = 'info',
+      category?: Exclude<keyof ToastNotificationsConfig, 'enabled'>,
+    ) => {
+      const prefs = notificationsRef.current
+      if (!prefs.enabled) return
+      const resolvedCategory = category ?? (kind === 'error' ? 'errors' : 'system_actions')
+      if (!prefs[resolvedCategory]) return
+      if (uiRef.current?.surface.toast_style === 'easeui_toast') {
+        if (kind === 'success') easeToast.success(message)
+        else if (kind === 'error') easeToast.error(message)
+        else easeToast(message)
+        return
+      }
+      const id = Date.now() + Math.random()
+      setToasts((prev) => [...prev.slice(-3), { id, message, kind }])
+      setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 3400)
+    },
+    [],
+  )
 
   const loadSession = useCallback(async (sid: string, opts?: { preserveLive?: boolean }) => {
     const seq = ++loadSessionSeqRef.current
@@ -522,7 +540,12 @@ export default function App() {
     const completedTaskIds = new Set<string>()
     const recentToastKeys = new Map<string, number>()
     let lastTaskCompletedToastAt = 0
-    const emitDedupedToast = (key: string, msg: string, tone: 'info' | 'success' | 'error') => {
+    const emitDedupedToast = (
+      key: string,
+      msg: string,
+      tone: 'info' | 'success' | 'error',
+      category: Exclude<keyof ToastNotificationsConfig, 'enabled'>,
+    ) => {
       const now = Date.now()
       const prev = recentToastKeys.get(key)
       if (prev && now - prev < 2500) return
@@ -532,7 +555,7 @@ export default function App() {
           if (now - ts > 10_000) recentToastKeys.delete(k)
         }
       }
-      toast(msg, tone)
+      toast(msg, tone, category)
     }
 
     const handlers: Record<string, (ev: any, sid: string | null) => void> = {
@@ -643,6 +666,7 @@ export default function App() {
               `tool:${activityToast.message}`,
               activityToast.message,
               activityToast.tone,
+              activityToast.category,
             )
           }
         }
@@ -681,7 +705,7 @@ export default function App() {
         )
       },
       tool_approval_requested: (ev, sid) => {
-        toast(`Approval needed: ${ev.approval.tool_name}`, 'info')
+        toast(`Approval needed: ${ev.approval.tool_name}`, 'info', 'approvals')
         if (sid && ev.approval.session_id === sid) {
           setPendingApprovals((prev) =>
             prev.some((a) => a.id === ev.approval.id) ? prev : [...prev, ev.approval],
@@ -698,7 +722,7 @@ export default function App() {
         loadSession(sid)
         api<DaemonTelemetry>('/api/telemetry').then(setTelemetry).catch(() => {})
         if (Date.now() - lastTaskCompletedToastAt > 3000) {
-          emitDedupedToast(`turn_done:${sid}`, 'Task completed', 'success')
+          emitDedupedToast(`turn_done:${sid}`, 'Agent turn completed', 'success', 'turn_completed')
         }
       },
       turn_error: (ev, sid) => {
@@ -710,7 +734,7 @@ export default function App() {
           detail: String(ev.message || 'An unexpected error occurred during generation.'),
           retrying: false,
         })
-        toast(ev.message, 'error')
+        toast(ev.message, 'error', 'errors')
       },
       gateway_paired: (ev) => {
         toast(`Telegram paired: @${ev.peer.username || ev.peer.peer_id}`, 'success')
@@ -799,6 +823,7 @@ export default function App() {
           `clarify:${ev.clarification.id || ev.clarification.question}`,
           `Question: ${ev.clarification.title || ev.clarification.question}`,
           'info',
+          'clarifications',
         )
         if (sid && ev.clarification.session_id === sid) {
           setPendingClarifications((prev) =>
@@ -835,6 +860,7 @@ export default function App() {
               `task_done:${task.id}`,
               `Task completed: ${task.title || 'Task'}`,
               'success',
+              'task_completed',
             )
           }
         }
@@ -2296,6 +2322,10 @@ export default function App() {
             }}
             onRefreshBootstrap={() => {
               bootstrap()
+            }}
+            onNotificationsUpdated={(next) => {
+              notificationsRef.current = next
+              setConfig((prev: any) => (prev ? { ...prev, notifications: next } : prev))
             }}
             initialPageId={settingsJumpPageId}
             tabsVariant={

@@ -44,6 +44,7 @@ import {
 import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
 import {
   AgentResponseFlow,
+  LiveInterleavedHeaderRow,
   type AgentResponseFlowProps,
 } from '@/components/chat/AgentResponseFlow'
 import { Citations as BeuiCitations } from '@/components/beui-kit/components/agents/citations'
@@ -924,6 +925,10 @@ export function ChatStream({
 }) {
   const [editingEventId, setEditingEventId] = useState<string | null>(null)
   const [chatSearchQuery, setChatSearchQuery] = useState('')
+  const [liveInterleavedOpen, setLiveInterleavedOpen] = useState(true)
+  useEffect(() => {
+    setLiveInterleavedOpen(true)
+  }, [turnStartedAt])
   const blocks = useMemo(() => groupEvents(events), [events])
   const chatSlot = ui.components.chat_page
   const chatBgKey = chatSlot.background || 'clean'
@@ -974,7 +979,7 @@ export function ChatStream({
   const showChatSearch = Boolean(chatSlot.chatcn_show_chat_search)
   const useBeuiScroller = chatSlot.scroller_style === 'beui_scroller'
   const useAuiConversationMap = chatSlot.scroller_style === 'aui_conversation_map'
-  const useHeroScrollShadow = chatSlot.chat_scroll_indicator === 'heroui_scroll_shadow'
+  const useHeroScrollShadow = ui.surface.scroll_indicator === 'heroui_scroll_shadow'
   const sourcesDrawerVariant = chatSlot.chatcn_sources_variant || 'chatcn_source_document'
   const useBeuiSourcesDrawer = sourcesDrawerVariant === 'beui_kit_citations'
   const useAiElementsSources = sourcesDrawerVariant === 'ai_elements_sources'
@@ -2147,65 +2152,89 @@ export function ChatStream({
                   trailingInFlightGroup?.skillCruds ?? [],
                   chatSlot,
                 )
+                const hasInterleavedPhases = effectiveLiveTimeline.some(
+                  (e) =>
+                    e.kind === 'thinking' ||
+                    e.kind === 'tools' ||
+                    e.kind === 'compaction' ||
+                    e.kind === 'note',
+                )
+                const pinInterleavedWorkingHeader =
+                  isRunning && chatcnMode === 'interleaved' && hasInterleavedPhases
                 return (
-                  <div
-                    data-slot="live-agent-header"
-                    data-sticky={isRunning ? 'true' : 'false'}
-                    className={cn(
-                      'flex flex-col gap-1.5',
-                      isRunning &&
-                        'sticky top-0 z-20 -mx-3 -mt-1 bg-[var(--bg)] px-3 pb-2 pt-1',
-                    )}
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <ZenkoAssistantHeader
-                        model={activeModel}
-                        timestamp={turnStartedAt ? new Date(turnStartedAt).toISOString() : undefined}
-                        chatSlot={chatSlot}
-                        className="mb-0"
-                      />
-                      {showOrchestratorStrip && liveOrchestrator ? (
-                        <LiveOrchestratorPill
-                          status={liveOrchestrator}
-                          live={isRunning}
+                  <>
+                    <div
+                      data-slot="live-agent-header"
+                      data-sticky={isRunning ? 'true' : 'false'}
+                      data-pinned-working={pinInterleavedWorkingHeader ? 'true' : undefined}
+                      className={cn(
+                        'flex flex-col gap-1.5',
+                        isRunning &&
+                          'sticky top-0 z-20 -mx-3 -mt-1 bg-[var(--bg)] px-3 pb-2 pt-1',
+                      )}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <ZenkoAssistantHeader
+                          model={activeModel}
+                          timestamp={turnStartedAt ? new Date(turnStartedAt).toISOString() : undefined}
                           chatSlot={chatSlot}
+                          className="mb-0"
                         />
-                      ) : null}
-                      {activityBadgesPos === 'in_header' && liveActivityBadges.length > 0 ? (
+                        {showOrchestratorStrip && liveOrchestrator ? (
+                          <LiveOrchestratorPill
+                            status={liveOrchestrator}
+                            live={isRunning}
+                            chatSlot={chatSlot}
+                          />
+                        ) : null}
+                        {activityBadgesPos === 'in_header' && liveActivityBadges.length > 0 ? (
+                          <ZenkoActivityBadgesBar
+                            items={liveActivityBadges}
+                            chatSlot={chatSlot}
+                            compact={true}
+                            className="mt-0"
+                          />
+                        ) : null}
+                      </div>
+                      {activityBadgesPos === 'under_header' && liveActivityBadges.length > 0 ? (
                         <ZenkoActivityBadgesBar
                           items={liveActivityBadges}
                           chatSlot={chatSlot}
-                          compact={true}
                           className="mt-0"
                         />
                       ) : null}
+                      {pinInterleavedWorkingHeader ? (
+                        <LiveInterleavedHeaderRow
+                          entries={effectiveLiveTimeline}
+                          isRunning={isRunning}
+                          startedAt={turnStartedAt ?? undefined}
+                          chatSlot={chatSlot}
+                          open={liveInterleavedOpen}
+                          onToggle={() => setLiveInterleavedOpen((o) => !o)}
+                        />
+                      ) : null}
                     </div>
-                    {activityBadgesPos === 'under_header' && liveActivityBadges.length > 0 ? (
-                      <ZenkoActivityBadgesBar
-                        items={liveActivityBadges}
+                    <div className={pinInterleavedWorkingHeader ? 'mt-0.5' : 'mt-1.5'}>
+                      <AgentResponseFlow
+                        mode={chatcnMode}
+                        timeline={effectiveLiveTimeline}
+                        aggregatedThinking={effectiveLiveThinking}
+                        aggregatedTools={effectiveLiveTools}
+                        finalText={liveText}
+                        isLive={true}
+                        isRunning={isRunning}
+                        startedAt={turnStartedAt ?? undefined}
                         chatSlot={chatSlot}
-                        className="mt-0"
+                        pendingApprovals={pendingApprovals}
+                        onResolveApproval={onResolveApproval}
+                        onRetryTool={onRetryTool}
+                        externalInterleavedHeader={pinInterleavedWorkingHeader}
+                        interleavedOpen={liveInterleavedOpen}
                       />
-                    ) : null}
-                  </div>
+                    </div>
+                  </>
                 )
               })()}
-              <div className="mt-1.5">
-              <AgentResponseFlow
-                mode={chatcnMode}
-                timeline={effectiveLiveTimeline}
-                aggregatedThinking={effectiveLiveThinking}
-                aggregatedTools={effectiveLiveTools}
-                finalText={liveText}
-                isLive={true}
-                isRunning={isRunning}
-                startedAt={turnStartedAt ?? undefined}
-                chatSlot={chatSlot}
-                pendingApprovals={pendingApprovals}
-                onResolveApproval={onResolveApproval}
-                onRetryTool={onRetryTool}
-              />
-              </div>
 
               {showBrainstorms && trailingInFlightGroup && trailingInFlightGroup.brainstorms.length > 0 ? (
                 <div className="mt-3 flex flex-col gap-2">

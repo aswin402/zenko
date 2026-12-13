@@ -51,10 +51,13 @@ export default function CopyCommand({
     timer.current = setTimeout(() => setCopied(false), 1800)
   }
 
+  const isMultiLine = command.includes('\n')
+
   return (
     <div
       className={cn(
-        'flex w-full min-w-0 items-center gap-2.5 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--card)] py-1.5 pl-4 pr-1.5 font-mono text-[13px] text-[var(--fg)] shadow-[0_1px_2px_rgba(0,0,0,0.06),0_8px_24px_rgba(0,0,0,0.14)]',
+        'flex w-full min-w-0 gap-2.5 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--card)] pl-4 pr-1.5 font-mono text-[13px] text-[var(--fg)] shadow-[0_1px_2px_rgba(0,0,0,0.06),0_8px_24px_rgba(0,0,0,0.14)]',
+        isMultiLine ? 'items-start py-2.5' : 'items-center py-1.5',
         !fullWidth && 'max-w-[19rem]',
         className,
       )}
@@ -62,7 +65,7 @@ export default function CopyCommand({
       <span className="shrink-0 select-none text-[var(--muted)]" aria-hidden="true">
         {prefix}
       </span>
-      <span className="relative min-w-0 flex-1 overflow-hidden">
+      <span className="relative min-w-0 flex-1 overflow-x-auto">
         {sweep > 0 && !reduce && (
           <motion.span
             key={sweep}
@@ -77,7 +80,13 @@ export default function CopyCommand({
             }}
           />
         )}
-        <span className="relative block truncate" title={command}>
+        <span
+          className={cn(
+            'relative block',
+            isMultiLine ? 'whitespace-pre leading-relaxed' : 'truncate',
+          )}
+          title={command}
+        >
           {command}
         </span>
       </span>

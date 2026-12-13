@@ -27,6 +27,7 @@ import ArrowUpRaw from 'lucide-react/dist/esm/icons/arrow-up.js'
 import ArrowUpRightRaw from 'lucide-react/dist/esm/icons/arrow-up-right.js'
 import BanRaw from 'lucide-react/dist/esm/icons/ban.js'
 import BellRaw from 'lucide-react/dist/esm/icons/bell.js'
+import BellOffRaw from 'lucide-react/dist/esm/icons/bell-off.js'
 import BookOpenRaw from 'lucide-react/dist/esm/icons/book-open.js'
 import BookOpenTextRaw from 'lucide-react/dist/esm/icons/book-open-text.js'
 import BookmarkRaw from 'lucide-react/dist/esm/icons/bookmark.js'
@@ -239,6 +240,7 @@ export const ArrowUp = createThemedIcon('arrowUp', ArrowUpRaw)
 export const ArrowUpRight = createThemedIcon('arrowUpRight', ArrowUpRightRaw)
 export const Ban = createThemedIcon('ban', BanRaw)
 export const Bell = createThemedIcon('bell', BellRaw)
+export const BellOff = createThemedIcon('bell', BellOffRaw)
 export const BookOpen = createThemedIcon('memory', BookOpenRaw)
 export const BookOpenText = createThemedIcon('memory', BookOpenTextRaw)
 export const Bookmark = createThemedIcon('fileText', BookmarkRaw)

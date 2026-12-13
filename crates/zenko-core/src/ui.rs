@@ -304,6 +304,12 @@ pub struct SurfaceCustomization {
     pub scrollbar_style: String,
     #[serde(default = "default_scrollbar_width_px")]
     pub scrollbar_width_px: u8,
+    #[serde(default = "default_scrollbar_thumb_height_px")]
+    pub scrollbar_thumb_height_px: u8,
+    #[serde(default = "default_scrollbar_color")]
+    pub scrollbar_color: String,
+    #[serde(default)]
+    pub scrollbar_custom_color: String,
     #[serde(default = "default_scroll_indicator")]
     pub scroll_indicator: String,
     #[serde(default = "default_input_caret_style")]
@@ -355,6 +361,9 @@ impl Default for SurfaceCustomization {
             card_bg_style: default_card_bg_style(),
             scrollbar_style: default_scrollbar_style(),
             scrollbar_width_px: default_scrollbar_width_px(),
+            scrollbar_thumb_height_px: default_scrollbar_thumb_height_px(),
+            scrollbar_color: default_scrollbar_color(),
+            scrollbar_custom_color: String::new(),
             scroll_indicator: default_scroll_indicator(),
             input_caret_style: default_input_caret_style(),
             tabs_variant: default_tabs_variant(),
@@ -395,6 +404,12 @@ fn default_scrollbar_style() -> String {
 }
 fn default_scrollbar_width_px() -> u8 {
     4
+}
+fn default_scrollbar_thumb_height_px() -> u8 {
+    20
+}
+fn default_scrollbar_color() -> String {
+    "theme_accent".to_string()
 }
 fn default_scroll_indicator() -> String {
     "none".to_string()

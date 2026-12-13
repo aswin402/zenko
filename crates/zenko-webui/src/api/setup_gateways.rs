@@ -607,3 +607,70 @@ pub async fn api_delete_vault_key(
     }
 }
 
+
+// ─── Toast Notifications Settings API ─────────────────────────────────────────
+
+#[derive(Deserialize, Default)]
+pub struct ToastNotificationsPatch {
+    pub enabled: Option<bool>,
+    pub turn_completed: Option<bool>,
+    pub task_completed: Option<bool>,
+    pub clarifications: Option<bool>,
+    pub approvals: Option<bool>,
+    pub skills_workflows: Option<bool>,
+    pub memory_graph: Option<bool>,
+    pub research_vault: Option<bool>,
+    pub system_actions: Option<bool>,
+    pub errors: Option<bool>,
+}
+
+pub async fn api_get_notifications_config(State(state): State<WebState>) -> Response {
+    let cfg = state.runtime.config();
+    Json(json!({ "config": cfg.notifications })).into_response()
+}
+
+pub async fn api_update_notifications_config(
+    State(state): State<WebState>,
+    Json(patch): Json<ToastNotificationsPatch>,
+) -> Response {
+    let updated = state.runtime.update_config(|c| {
+        if let Some(v) = patch.enabled {
+            c.notifications.enabled = v;
+        }
+        if let Some(v) = patch.turn_completed {
+            c.notifications.turn_completed = v;
+        }
+        if let Some(v) = patch.task_completed {
+            c.notifications.task_completed = v;
+        }
+        if let Some(v) = patch.clarifications {
+            c.notifications.clarifications = v;
+        }
+        if let Some(v) = patch.approvals {
+            c.notifications.approvals = v;
+        }
+        if let Some(v) = patch.skills_workflows {
+            c.notifications.skills_workflows = v;
+        }
+        if let Some(v) = patch.memory_graph {
+            c.notifications.memory_graph = v;
+        }
+        if let Some(v) = patch.research_vault {
+            c.notifications.research_vault = v;
+        }
+        if let Some(v) = patch.system_actions {
+            c.notifications.system_actions = v;
+        }
+        if let Some(v) = patch.errors {
+            c.notifications.errors = v;
+        }
+    });
+    match updated {
+        Ok(cfg) => Json(json!({ "ok": true, "config": cfg.notifications })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}

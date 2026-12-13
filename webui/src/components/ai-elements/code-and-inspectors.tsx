@@ -298,16 +298,25 @@ export const AiElementsSnippet = memo(function AiElementsSnippet({
   className?: string
 }) {
   const [copied, setCopied] = useState(false)
+  const isMultiLine = code.includes('\n')
   return (
     <div
       data-slot="ai-elements-snippet"
       className={cn(
-        'flex w-full items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]/85 px-3 py-2 font-mono text-[12px]',
+        'flex w-full gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]/85 px-3 py-2 font-mono text-[12px]',
+        isMultiLine ? 'items-start' : 'items-center',
         className,
       )}
     >
       <span className="select-none text-[var(--accent)]">{prefix}</span>
-      <code className="min-w-0 flex-1 truncate text-[var(--fg)]">{code}</code>
+      <code
+        className={cn(
+          'min-w-0 flex-1 text-[var(--fg)]',
+          isMultiLine ? 'overflow-x-auto whitespace-pre leading-relaxed' : 'truncate',
+        )}
+      >
+        {code}
+      </code>
       <button
         type="button"
         aria-label="Copy snippet"

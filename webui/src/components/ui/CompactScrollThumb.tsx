@@ -19,18 +19,33 @@ interface CompactScrollOverlayProps {
   className?: string
 }
 
+function readGlobalThumbHeightPx(el: HTMLElement | null, fallbackMax: number): number {
+  if (typeof window === 'undefined') return fallbackMax
+  try {
+    const raw = getComputedStyle(el || document.documentElement)
+      .getPropertyValue('--scrollbar-thumb-height')
+      .trim()
+    const parsed = Number.parseFloat(raw)
+    if (Number.isFinite(parsed) && parsed >= 8) {
+      return Math.max(10, Math.min(64, Math.round(parsed)))
+    }
+  } catch {
+    // SSR / detached node fallback
+  }
+  return fallbackMax
+}
+
 /**
  * Reusable zero-idle-CPU compact vertical scrollbar pill overlay.
- * Pair with `scrollbar-hide` on the scroll viewport so native browser scrollbars never stretch
- * across 70-85% of the viewport height on modest overflow.
+ * Obeys global `--scrollbar-size`, `--scrollbar-thumb-height`, and `--scrollbar-thumb` tokens
+ * everywhere across the website (while `[data-scrollbar-scope="right-dock"]` overrides them locally).
  */
 export function CompactScrollOverlay({
   targetRef,
-  minThumbPx = 26,
-  maxThumbPx = 42,
+  minThumbPx = 12,
+  maxThumbPx = 20,
   insetPx = 8,
   topOffsetPx = 0,
-  chatScoped = true,
   className,
 }: CompactScrollOverlayProps) {
   const [metrics, setMetrics] = useState({
@@ -64,8 +79,11 @@ export function CompactScrollOverlay({
       return
     }
     const trackHeight = Math.max(20, usableHeight - insetPx * 2)
+    const globalHeight = readGlobalThumbHeightPx(el, maxThumbPx)
+    const effectiveMax = Math.min(trackHeight, globalHeight)
+    const effectiveMin = Math.max(8, Math.min(effectiveMax, Math.min(minThumbPx, Math.round(globalHeight * 0.65))))
     const proportional = Math.round((clientHeight / scrollHeight) * trackHeight)
-    const thumbHeight = Math.max(minThumbPx, Math.min(maxThumbPx, Math.min(trackHeight, proportional)))
+    const thumbHeight = Math.max(effectiveMin, Math.min(effectiveMax, proportional))
     const travel = Math.max(1, trackHeight - thumbHeight)
     const progress = Math.max(0, Math.min(1, scrollTop / maxScroll))
     const thumbTop = insetPx + progress * travel
@@ -101,6 +119,7 @@ export function CompactScrollOverlay({
     }
 
     el.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('zenko-scrollbar-updated', schedule)
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null
     ro?.observe(el)
     if (el.firstElementChild) ro?.observe(el.firstElementChild)
@@ -109,6 +128,7 @@ export function CompactScrollOverlay({
 
     return () => {
       el.removeEventListener('scroll', onScroll)
+      window.removeEventListener('zenko-scrollbar-updated', schedule)
       if (pendingRaf) cancelAnimationFrame(pendingRaf)
       ro?.disconnect()
       mo?.disconnect()
@@ -125,16 +145,10 @@ export function CompactScrollOverlay({
   if (!metrics.overflow) return null
 
   const thumbColor = dragging
-    ? chatScoped
-      ? 'var(--chat-scrollbar-thumb-hover, var(--accent))'
-      : 'var(--scrollbar-thumb-hover, var(--accent))'
-    : chatScoped
-      ? 'var(--chat-scrollbar-thumb, color-mix(in srgb, var(--accent) 55%, transparent))'
-      : 'var(--scrollbar-thumb, color-mix(in srgb, var(--accent) 55%, transparent))'
+    ? 'var(--scrollbar-thumb-hover, var(--accent))'
+    : 'var(--scrollbar-thumb, color-mix(in srgb, var(--accent) 55%, transparent))'
 
-  const thumbWidthVar = chatScoped
-    ? 'max(4px, var(--chat-scrollbar-size, 5px))'
-    : 'max(4px, var(--scrollbar-size, 5px))'
+  const thumbWidthVar = 'max(2px, var(--scrollbar-size, 4px))'
 
   return (
     <div
