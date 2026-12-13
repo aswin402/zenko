@@ -1395,6 +1395,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Default 15/24 scale or Comfortable 16/26 reading scale.",
                         OPT_CHATCN_MARKDOWN_DENSITY,
                     ),
+                    cards_ctrl(
+                        "components.chat_page.chat_checkbox_style",
+                        "Markdown Checklist Checkboxes",
+                        "BeUI spring stroke-draw checkbox, crisp square, or soft circle for `- [x]` Markdown checklists.",
+                        OPT_CHECKBOX_STYLE,
+                    ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_markdown"),
                 ],
             },
@@ -1903,13 +1909,13 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_todo_list",
                 group: "Planning, Agents & Git",
                 label: "Todo Drawer (Composer-Docked)",
-                description: "Sticky 4-line sliding task drawer attached flush above the chat input box — completed items glide up & hide while upcoming todos stack into view.",
+                description: "Minimal sticky 4-line sliding task drawer attached flush above the chat input box — completed items glide up & hide while upcoming todos stack into view.",
                 preview: "chatcn_todo_list",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.task_list_style",
-                        "Todo Drawer Style",
-                        "ChatCN TodoList, BeUI Todo, Assistant-UI Todo, SmoothUI, RareUI, KokonutUI, UIStacks Checks, Interior, Dissolve, or Kobra.",
+                        "Minimal Drawer Style",
+                        "Minimal Rings (Default), Accent Ring, Numbered Steps, Minimal Checklist, or Compact Mono.",
                         OPT_TODO_STYLE_CHATCN,
                     ),
                     StudioControl {
@@ -1927,12 +1933,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "components.chat_page.todo_drawer_auto_hide_done",
                         "Slide Up & Hide Completed Todos",
                         "As each todo completes, smoothly move it up out of the visible stack so upcoming items rise into view (click the done counter pill anytime to peek).",
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.chat_checkbox_style",
-                        "Markdown Checklist Checkboxes",
-                        "BeUI spring stroke-draw checkbox, crisp square, or soft circle for `- [x]` checklists.",
-                        OPT_CHECKBOX_STYLE,
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_todo_list",

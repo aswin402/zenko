@@ -30,7 +30,6 @@ import { Citations as BeuiCitations } from '@/components/beui-kit/components/age
 import { CodeBlock as BeuiCodeBlock } from '@/components/beui-kit/components/agents/code-block'
 import { FileDiff as BeuiFileDiff } from '@/components/beui-kit/components/agents/file-diff'
 import { StreamingResponse as BeuiStreamingResponse } from '@/components/beui-kit/components/agents/streaming-response'
-import { TodoList as BeuiTodoList } from '@/components/beui-kit/components/agents/todo-list'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import { StreamingText } from '@/components/ui/chatcn/streaming-text'
 import { CodeBlock } from '@/components/ui/chatcn/code-block'
@@ -62,7 +61,6 @@ import { ChangedFiles } from '@/components/ui/chatcn/changed-files'
 import { TestResults } from '@/components/ui/chatcn/test-results'
 import { StackTrace } from '@/components/ui/chatcn/stack-trace'
 import { Plan } from '@/components/ui/chatcn/plan'
-import { TodoList } from '@/components/ui/chatcn/todo-list'
 import { Task } from '@/components/ui/chatcn/task'
 import { Subagent } from '@/components/ui/chatcn/subagent'
 import { Handoff } from '@/components/ui/chatcn/handoff'
@@ -99,7 +97,6 @@ import { ShadcnCodeBlock, ShadcnQuestionnaire, ShadcnTrace } from '@/components/
 import {
   UiStacksApprovalRequest,
   UiStacksAttachment,
-  UiStacksChecksList,
   UiStacksCitation,
   UiStacksCitationRow,
   UiStacksClarifyingQuestion,
@@ -118,16 +115,15 @@ import {
 } from '@/components/halaska/halaska-kit'
 import { TransitionsStreamingText } from '@/components/transitions/TransitionsPack'
 import { CopyCommand } from '@/components/aimran/copy-command'
-import { SmoothUiResponse, SmoothUiSources, SmoothUiTaskList } from '@/components/smoothui/ai-extras'
+import { SmoothUiResponse, SmoothUiSources } from '@/components/smoothui/ai-extras'
 import { CodeBlock as RareUiCodeBlock } from '@/components/rareui/code-block'
 import { StreamingResponse as RareUiStreamingResponse } from '@/components/rareui/streaming-response'
 import { WebSearch as RareUiWebSearch } from '@/components/rareui/web-search'
-import { RareUiTaskList } from '@/components/rareui/task-list-and-toast'
 import KokonutAICitations from '@/components/kokonutui/ai-citations'
 import KokonutAIDiffReview, { unifiedDiffToKokonutFiles } from '@/components/kokonutui/ai-diff-review'
 import KokonutAIToolApproval from '@/components/kokonutui/ai-tool-approval'
 import KokonutAIToolCalls from '@/components/kokonutui/ai-tool-calls'
-import { KokonutPlan, KokonutTerminal, KokonutTodo } from '@/components/kokonutui/ai-extended'
+import { KokonutPlan, KokonutTerminal } from '@/components/kokonutui/ai-extended'
 import { AiCssInlineCitations, AiCssStreamingText } from '@/components/aicss/AiCssKit'
 import {
   LiveOrchestratorPill,
@@ -151,7 +147,6 @@ import { ReviewableDiff as AuiReviewableDiff } from '@/components/assistant-ui/e
 import { TerminalBlock as AuiTerminalBlock } from '@/components/assistant-ui/elements/terminal-block'
 import { CodeRunner as AuiCodeRunner } from '@/components/assistant-ui/elements/code-runner'
 import { FileTree as AuiFileTree } from '@/components/assistant-ui/elements/file-tree'
-import { TodoList as AuiTodoList } from '@/components/assistant-ui/elements/todo-list'
 import { OptionList as AuiOptionList } from '@/components/assistant-ui/elements/option-list'
 import { QuestionFlow as AuiQuestionFlow } from '@/components/assistant-ui/elements/question-flow'
 import { MemoryChips as AuiMemoryChips } from '@/components/assistant-ui/elements/memory-chips'
@@ -162,11 +157,8 @@ import {
   KobraPlanCard,
   KobraQuestionCard,
   KobraStreamingText,
-  KobraTaskList,
 } from '@/components/kobra'
 import { InteriorStreamingText } from '@/components/interior/streaming-text'
-import { InteriorTaskSteps } from '@/components/interior/task-steps'
-import { DissolveTaskList } from '@/components/dissolve/task-check'
 import { BeuiProDiffReviewFiles, BeuiProQuestionnaire } from '@/components/beui-pro'
 import { CodeBlock as EaseCodeBlock } from '@/components/easeui/code-block'
 import {
@@ -538,7 +530,10 @@ Removed the eager \`logs\` join from \`getRuns()\` and capped the listing query 
 > Strict 60/30/10 theme tokens preserve contrast across headings, bold emphasis, inline code, and links.
 
 - Reduced P95 latency from **4.1 s** down to **140 ms**
-- Preserved index scan on \`created_at DESC\``
+- Preserved index scan on \`created_at DESC\`
+
+- [x] Verify theme tokens & inline links
+- [ ] Run full workspace test suite`
 
   return (
     <ChatCnPreviewStage ui={ui} key={`md-${replayTick}`}>
@@ -660,7 +655,6 @@ export function renderChatCnRichStudioPreview(
   const toolChrome = resolveComponentChrome(chatSlot, 'tool_call')
   const fileDiffChrome = resolveComponentChrome(chatSlot, 'file_diff')
   const approvalChrome = resolveComponentChrome(chatSlot, 'approval')
-  const todoChrome = resolveComponentChrome(chatSlot, 'todo_list')
 
   const MAP: Record<string, () => ReactNode> = {
     // ── Markdown & Rich Content ──────────────────────────────────────────────
@@ -2157,167 +2151,11 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_todo_list: () => {
-      const cbStyle = chatSlot.chat_checkbox_style || 'beui_checkbox'
-      return (
-        <ChatCnPreviewStage ui={ui}>
-          <div className="flex flex-col gap-3">
-            <DockedTodoDrawerPreview chatSlot={chatSlot} />
-            {chatSlot.task_list_style === 'chatcn_task' ? (
-              <div className={cn('flex flex-col gap-2', todoChrome)}>
-                <Task status="done" title="Index workspace symbols" durationMs={840} detail="184 files" />
-                <Task
-                  status="in-progress"
-                  title="Verify Rust & WebUI build"
-                  activeTitle="Verifying Rust & WebUI build"
-                  detail="Running cargo test --workspace"
-                />
-              </div>
-            ) : chatSlot.task_list_style === 'ai_elements_task' ? (
-              <AiElementsTask
-                title="Found 3 matching workspace files"
-                className={todoChrome}
-                items={[
-                  { id: '1', text: 'Read thinking animation kit', file: 'ThinkingActivityKit.tsx' },
-                  { id: '2', text: 'Updated studio schema options', file: 'studio_schema/tree.rs' },
-                  { id: '3', text: 'Verified live preview registry', file: 'ChatCnRichPreviews.tsx' },
-                ]}
-              />
-            ) : chatSlot.task_list_style === 'aui_todo_list' ? (
-              <AuiTodoList
-                title="Session Tasks"
-                className={todoChrome}
-                items={[
-                  { id: '1', text: 'Audit per-component chrome keys', status: 'done' },
-                  { id: '2', text: 'Wire AICSS & Assistant-UI elements', status: 'active' },
-                  { id: '3', text: 'Run full workspace verification', status: 'pending' },
-                ]}
-              />
-            ) : chatSlot.task_list_style === 'interior_task_steps' ? (
-              <InteriorTaskSteps
-                title="Session Tasks"
-                current={1}
-                className={todoChrome}
-                steps={[
-                  { id: '1', label: 'Audit per-component chrome keys' },
-                  { id: '2', label: 'Wire AICSS & Assistant-UI elements' },
-                  { id: '3', label: 'Run full workspace verification' },
-                ]}
-              />
-            ) : chatSlot.task_list_style === 'dissolve_task_check' ? (
-              <DissolveTaskList
-                title="Session Tasks"
-                interactive
-                className={todoChrome}
-                items={[
-                  { id: '1', text: 'Audit per-component chrome keys', status: 'done' },
-                  { id: '2', text: 'Wire AICSS & Assistant-UI elements', status: 'active' },
-                  { id: '3', text: 'Run full workspace verification', status: 'pending' },
-                ]}
-              />
-            ) : chatSlot.task_list_style === 'kobra_task_list' ? (
-              <KobraTaskList
-                title="Session Tasks"
-                className={todoChrome}
-                items={[
-                  { id: '1', text: 'Audit per-component chrome keys', status: 'done' },
-                  { id: '2', text: 'Wire AICSS & Assistant-UI elements', status: 'active' },
-                  { id: '3', text: 'Run full workspace verification', status: 'pending' },
-                ]}
-              />
-            ) : chatSlot.task_list_style === 'smoothui_task_list' ? (
-              <SmoothUiTaskList
-                title="Session Tasks"
-                className={todoChrome}
-                items={[
-                  { id: '1', title: 'Audit agent execution rail tokens', status: 'done' },
-                  { id: '2', title: 'Wire SmoothUI & KokonutUI options', status: 'in_progress' },
-                  { id: '3', title: 'Run full workspace verification', status: 'pending' },
-                ]}
-              />
-            ) : chatSlot.task_list_style === 'rareui_task_list' ? (
-              <RareUiTaskList
-                title="Session Tasks"
-                className={todoChrome}
-                items={[
-                  { id: '1', title: 'Audit agent execution rail tokens', status: 'done', meta: '0.4s' },
-                  { id: '2', title: 'Wire RareUI & KokonutUI components', status: 'in_progress', meta: 'live' },
-                  { id: '3', title: 'Run full workspace verification', status: 'pending' },
-                ]}
-              />
-            ) : chatSlot.task_list_style === 'kokonut_todo' ? (
-              <KokonutTodo
-                title="Session Tasks"
-                className={todoChrome}
-                items={[
-                  { id: '1', label: 'Audit agent execution rail tokens', status: 'done' },
-                  { id: '2', label: 'Wire KokonutUI primitives', status: 'running' },
-                  { id: '3', label: 'Run full workspace verification', status: 'pending' },
-                ]}
-              />
-            ) : chatSlot.task_list_style === 'uistacks_checks_list' ? (
-              <UiStacksChecksList
-                title="Verification Checks"
-                className={todoChrome}
-                tasks={[
-                  { id: '1', session_id: 'demo', title: 'cargo test -p zenko-core', description: '108 tests passed', status: 'done', depends_on: [], priority: 1, created_at: '', updated_at: '' },
-                  { id: '2', session_id: 'demo', title: 'npm --prefix webui run build', description: 'Bundling dist/', status: 'in_progress', depends_on: [], priority: 2, created_at: '', updated_at: '' },
-                  { id: '3', session_id: 'demo', title: 'just verify', description: 'Full workspace verification', status: 'pending', depends_on: [], priority: 3, created_at: '', updated_at: '' },
-                ]}
-              />
-            ) : chatSlot.task_list_style === 'ai_elements_queue' ? (
-              <AiElementsQueue
-                title="Session Queue"
-                className={todoChrome}
-                items={[
-                  { id: '1', title: 'Fix duplicate loading dots animation', completed: true },
-                  { id: '2', title: 'Wire shadcn/ui AI Elements options', description: 'Live in Studio & Chat', completed: false },
-                  { id: '3', title: 'Run full workspace verification', completed: false },
-                ]}
-              />
-            ) : chatSlot.task_list_style === 'beui_todo' ? (
-              <BeuiTodoList
-                title="Session Tasks"
-                defaultOpen
-                className={todoChrome}
-                items={[
-                  { id: '1', title: 'Fix duplicate thinking animation', status: 'completed' },
-                  { id: '2', title: 'Wire BeUI & ChatCN components', status: 'in-progress' },
-                  { id: '3', title: 'Run full workspace verification', status: 'pending' },
-                ]}
-              />
-            ) : (
-              <TodoList
-                title="Session Tasks"
-                className={todoChrome}
-                items={[
-                  { id: '1', title: 'Fix duplicate thinking animation', status: 'done' },
-                  {
-                    id: '2',
-                    title: 'Wire specialized ChatCN tool renderers',
-                    activeTitle: 'Wiring specialized ChatCN tool renderers',
-                    status: 'in-progress',
-                  },
-                  { id: '3', title: 'Run full workspace verification', status: 'pending' },
-                ]}
-              />
-            )}
-            <div
-              data-slot="todo-markdown-checkboxes"
-              data-checkbox-style={cbStyle}
-              className="rounded-lg border border-[var(--border)]/60 bg-[var(--surface)]/45 px-3 py-2"
-            >
-              <div className="mb-1 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
-                Markdown checkboxes ({cbStyle})
-              </div>
-              <Markdown checkboxStyle={cbStyle}>
-                {`- [x] Stream thinking & latest tool calls vertically\n- [ ] Verify workspace build & tests`}
-              </Markdown>
-            </div>
-          </div>
-        </ChatCnPreviewStage>
-      )
-    },
+    chatcn_todo_list: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <DockedTodoDrawerPreview chatSlot={chatSlot} />
+      </ChatCnPreviewStage>
+    ),
     chatcn_task: () => {
       const tkVar = chatSlot.chatcn_task_variant || 'chatcn'
       const tkChrome = resolveComponentChrome(chatSlot, 'chatcn_task')

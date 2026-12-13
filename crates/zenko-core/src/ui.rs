@@ -2011,7 +2011,7 @@ fn default_web_search_style() -> String { "aui_web_search".into() }
 fn default_token_format() -> String { "compact_whole".into() }
 fn default_skill_badge_style() -> String { "aui_memory_chips".into() }
 fn default_skill_badge_placement() -> String { "header_inline".into() }
-fn default_task_list_style() -> String { "aui_todo_list".into() }
+fn default_task_list_style() -> String { "minimal_rings".into() }
 fn default_question_style() -> String { "aui_question_flow".into() }
 fn default_restore_points_style() -> String { "uistacks_restore_points".into() }
 fn default_agent_avatar_frame() -> String { "squircle".into() }
@@ -2787,7 +2787,7 @@ mod tests {
         assert_eq!(parsed.components.composer.concise_button_shape, "pill");
         assert_eq!(parsed.components.composer.concise_button_chrome, "bordered_filled");
         assert_eq!(parsed.components.composer.concise_button_accent, "");
-        assert_eq!(parsed.components.chat_page.task_list_style, "aui_todo_list");
+        assert_eq!(parsed.components.chat_page.task_list_style, "minimal_rings");
         assert_eq!(parsed.components.chat_page.question_style, "aui_question_flow");
         assert_eq!(parsed.components.chat_page.error_state_style, "aui_error_card");
         assert_eq!(parsed.components.chat_page.stopped_run_style, "aui_stopped_run");

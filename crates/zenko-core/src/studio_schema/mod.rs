@@ -690,19 +690,11 @@ pub(crate) const OPT_STREAMING_STYLE_CHATCN: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_TODO_STYLE_CHATCN: &[StudioOption] = &[
-    StudioOption { value: "chatcn_todo_list", label: "ChatCN Todo List", hint: "Collapsible session task checklist (Default)" },
-    StudioOption { value: "chatcn_task", label: "ChatCN Task Rows", hint: "Expandable individual task rows with elapsed duration badges" },
-    StudioOption { value: "ai_elements_task", label: "AI Elements Task", hint: "shadcn/ui AI Elements collapsible task trace with inline file badges" },
-    StudioOption { value: "aui_todo_list", label: "Assistant-UI Todo List", hint: "Assistant-UI elements/todo-list collapsible task tracker with live counts" },
-    StudioOption { value: "smoothui_task_list", label: "SmoothUI AI Task List", hint: "SmoothUI spring checklist with animated progress meter & check badges" },
-    StudioOption { value: "rareui_task_list", label: "RareUI Task List", hint: "RareUI spring-collapsing task checklist with live counter pill" },
-    StudioOption { value: "kokonut_todo", label: "KokonutUI AI Todo", hint: "KokonutUI compact session todo card with live done tally" },
-    StudioOption { value: "uistacks_checks_list", label: "UIStacks Checks List", hint: "UIStacks verification checklist with drawn SVG pass/fail checks & live spinner" },
-    StudioOption { value: "ai_elements_queue", label: "AI Elements Queue", hint: "shadcn/ui AI Elements collapsible task queue with status dots" },
-    StudioOption { value: "beui_todo", label: "BeUI Todo List", hint: "BeUI animated clip-resize task checklist with rolling progress counter" },
-    StudioOption { value: "interior_task_steps", label: "Interior Task Steps", hint: "Interior chronological step tracker with subtle status dots" },
-    StudioOption { value: "dissolve_task_check", label: "Dissolve Task Check", hint: "Dissolve spring-animated strike & settle checklist items" },
-    StudioOption { value: "kobra_task_list", label: "Kobra Task List", hint: "Kobra structured milestone list with completion progress rail" },
+    StudioOption { value: "minimal_rings", label: "Minimal Rings", hint: "Calm monochrome ring spinner & dashed pending circles with uniform 1px border (Default)" },
+    StudioOption { value: "minimal_accent_arc", label: "Accent Ring", hint: "Same calm minimal drawer with active theme-accent spinning arc & whisper left notch" },
+    StudioOption { value: "minimal_numbered", label: "Numbered Steps", hint: "Clean tabular 01/02/03 mono step numbers with spinning active ring" },
+    StudioOption { value: "minimal_checklist", label: "Minimal Checklist", hint: "Crisp hairline square checkboxes with clean check marks & spinning active ring" },
+    StudioOption { value: "minimal_compact_mono", label: "Compact Mono", hint: "Ultra-slim monospace drawer rows with subtle › active caret" },
 ];
 
 pub(crate) const OPT_BADGE_STYLE: &[StudioOption] = &[

@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.179] - 2026-12-13
+
+Refined the composer-docked **Todo Drawer** (`ComposerTodoDrawer`) into a calm, ultra-minimal aesthetic with a uniform 1px top/side hairline border (removing the thick top progress bar and noisy row highlights), curated 5 dedicated minimal drawer styles (`Minimal Rings`, `Accent Ring`, `Numbered Steps`, `Minimal Checklist`, `Compact Mono`), stripped all duplicate kit cards and checkbox cards out of the Todo Drawer Studio preview so it renders only the docked drawer itself, and moved Markdown Checklist Checkboxes cleanly into the **Markdown** customization card.
+
+### Changed & Fixed
+- **Uniform 1px Top Border & Calm Minimal Aesthetics (`webui/src/components/chat/ComposerTodoDrawer.tsx`):**
+  - Removed the `2px` top progress track bar that distorted the rounded top corners, leaving a single uniform `1px` top/left/right hairline border seamlessly attached to the composer shell.
+  - Replaced loud row background fills and `• active` pills with a crisp 14px partial-arc spinning ring (`MinimalSpinningRing`), dashed pending circles, and clean muted check-circles with strikethrough for done items — defaulting to **Minimal Rings**.
+  - Added 5 dedicated minimal styles (`minimal_rings`, `minimal_accent_arc`, `minimal_numbered`, `minimal_checklist`, `minimal_compact_mono`) with transparent fallback mapping for legacy saved values.
+- **Single-Component Todo Drawer Studio Preview & Curated Options (`crates/zenko-core/src/{ui,studio_schema/mod,studio_schema/tree}.rs`, `webui/src/lib/{types,api}.ts`, `webui/src/components/views/ChatCnRichPreviews.tsx`):**
+  - Replaced the 13 mismatched third-party todo presets with the 5 curated minimal drawer styles and set `minimal_rings` as default.
+  - Removed the duplicate second `Session Tasks` kit card and `Markdown Checkboxes` card from `chatcn_todo_list` preview so it shows strictly the interactive docked Todo Drawer (`Complete Next` / `Reset`).
+  - Moved **Markdown Checklist Checkboxes** (`chat_checkbox_style`) into **Markdown** (`chatcn_markdown`) with live `- [x]` / `- [ ]` sample lines in `MarkdownPreview`.
+
 ## [0.1.178] - 2026-12-13
 
 Upgraded all chatbox and workspace menus to Framer Motion–driven opening animations (eliminating Radix Popper's `animation: none` positioning race so `Transitions.dev Dropdown` and all 6 other global menu animations play reliably on every open), rebuilt Chat Input Box focus animations as a dedicated cross-browser DOM overlay (`ComposerFocusFrame`) separated into its own standalone **Composer Focus Effect** customization card, and replaced the old detached chat-page Todo list with a sticky, composer-attached 4-line sliding **Todo Drawer** (`ComposerTodoDrawer`) where completed todos glide upward and hide while upcoming items rise cleanly into view.

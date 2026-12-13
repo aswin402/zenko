@@ -1005,6 +1005,11 @@ export interface ComponentSlots {
     memory_badge_placement?: 'inherit' | 'header_inline' | 'below_header' | 'steps_row'
     timestamp_format?: TimestampFormat
     task_list_style?:
+      | 'minimal_rings'
+      | 'minimal_accent_arc'
+      | 'minimal_numbered'
+      | 'minimal_checklist'
+      | 'minimal_compact_mono'
       | 'aui_todo_list'
       | 'chatcn_plan'
       | 'chatcn_todo_list'

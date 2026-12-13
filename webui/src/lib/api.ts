@@ -121,7 +121,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     memory_badge_style: 'inherit',
     memory_badge_placement: 'inherit',
     timestamp_format: 'time_12h',
-    task_list_style: 'aui_todo_list',
+    task_list_style: 'minimal_rings',
     question_style: 'aui_question_flow',
     restore_points_style: 'uistacks_restore_points',
     execution_flow_mode: 'interleaved_chain',
