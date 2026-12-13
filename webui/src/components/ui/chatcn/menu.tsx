@@ -64,7 +64,12 @@ function MenuContent({
   className,
   ...props
 }: MenuContentProps) {
-  const hasCustomMenuAnim = Boolean((props as Record<string, unknown>)["data-composer-menu-anim"])
+  const explicitMenuAnim = (props as Record<string, unknown>)["data-composer-menu-anim"] as
+    | string
+    | undefined
+  const globalMenuAnim =
+    typeof document !== "undefined" ? document.documentElement.dataset.menuOpenAnim : undefined
+  const resolvedMenuAnim = explicitMenuAnim || globalMenuAnim || "transitions_dropdown"
   return (
     <MenuPrimitive.Portal container={container}>
       <MenuPrimitive.Content
@@ -78,11 +83,11 @@ function MenuContent({
         className={cn(
           "z-[90] outline-none",
           popupSurface,
-          !hasCustomMenuAnim && popupMotion,
           "min-w-[max(11rem,var(--radix-dropdown-menu-trigger-width))] overflow-y-auto p-1",
           className,
         )}
         {...props}
+        data-composer-menu-anim={resolvedMenuAnim}
       />
     </MenuPrimitive.Portal>
   )
@@ -280,6 +285,12 @@ function MenuSubContent({
   className,
   ...props
 }: MenuContentProps) {
+  const explicitMenuAnim = (props as Record<string, unknown>)["data-composer-menu-anim"] as
+    | string
+    | undefined
+  const globalMenuAnim =
+    typeof document !== "undefined" ? document.documentElement.dataset.menuOpenAnim : undefined
+  const resolvedMenuAnim = explicitMenuAnim || globalMenuAnim || "transitions_dropdown"
   // Radix places submenus at the inline end of their trigger (left in RTL) and aligns them to
   // its start, which is what the Base UI version asks for.
   return (
@@ -291,13 +302,13 @@ function MenuSubContent({
         alignOffset={alignOffset}
         data-slot="menu-content"
         className={cn(
-          "z-50 outline-none",
+          "z-[90] outline-none",
           popupSurface,
-          popupMotion,
           "min-w-[max(11rem,var(--radix-dropdown-menu-trigger-width))] overflow-y-auto p-1",
           className,
         )}
         {...props}
+        data-composer-menu-anim={resolvedMenuAnim}
       />
     </MenuPrimitive.Portal>
   )

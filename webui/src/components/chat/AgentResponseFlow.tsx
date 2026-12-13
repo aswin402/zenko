@@ -57,6 +57,7 @@ import { useChatcnElapsed } from '@/hooks/use-chatcn-elapsed'
 import {
   LiveStateStatusRow,
   ThinkingAnimationRow,
+  ThinkingLoaderGlyph,
   type AgentLivePhase,
 } from '@/components/chat/ThinkingActivityKit'
 import {
@@ -241,14 +242,15 @@ function parseArgsObject(rawArgs?: unknown, argsPreview?: string): Record<string
   return {}
 }
 
-function getToolDescriptor(name: string): ToolDescriptor {
-  const low = name.trim().toLowerCase()
+function getToolDescriptor(name?: string): ToolDescriptor {
+  const safeName = typeof name === 'string' ? name : ''
+  const low = safeName.trim().toLowerCase()
   const known = TOOL_DESCRIPTOR_TABLE[low]
   if (known) return known
   if (low.includes('__') || low.startsWith('mcp')) {
     return { verb: 'MCP', bucket: 'other', icon: Plug }
   }
-  const words = name.replace(/^tool[-_]/i, '').replace(/[_-]+/g, ' ').trim()
+  const words = safeName.replace(/^tool[-_]/i, '').replace(/[_-]+/g, ' ').trim()
   const verb = words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Tool'
   return { verb, bucket: 'other', icon: Wrench }
 }
@@ -621,6 +623,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   showIcons = true,
   showDurations = true,
   chromeClass,
+  suppressActiveTitle = false,
 }: {
   entry: Extract<ExecutionTimelineEntry, { kind: 'thinking' }>
   startedAt?: number
@@ -629,8 +632,10 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   showIcons?: boolean
   showDurations?: boolean
   chromeClass?: string
+  suppressActiveTitle?: boolean
 }) {
   const isStreaming = Boolean(entry.active)
+  const showActiveThinkingTitle = isStreaming && !suppressActiveTitle
   // Interleaved & phase tree rows honor the user's chosen Reasoning Stream style while live
   // (or whenever Thinking Style is left on default `minimal`), so Transitions.dev / BeUI / AICSS
   // Reasoning Stream selections immediately render in Interleaved mode as well as Vertical Stream!
@@ -665,7 +670,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   if (effectiveVariant === 'aicss_thinking_reasoning') {
     return (
       <AiCssThinkingReasoning
-        title={isStreaming ? 'Thinking' : 'Thought process'}
+        title={showActiveThinkingTitle ? 'Thinking' : 'Thought process'}
         content={entry.text}
         durationLabel={durLabel || undefined}
         streaming={isStreaming}
@@ -691,7 +696,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
         <TransitionsReasoningStream
           text={entry.text}
           streaming={isStreaming}
-          title={isStreaming ? 'Thinking' : 'Thought process'}
+          title={showActiveThinkingTitle ? 'Thinking' : 'Thought process'}
           durationLabel={durLabel || undefined}
           defaultOpen={isStreaming}
           height={104}
@@ -709,7 +714,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
     return (
       <BeautifulUiThinkingState
         mode="reasoning"
-        label={isStreaming ? 'Thinking' : 'Thought process'}
+        label={showActiveThinkingTitle ? 'Thinking' : 'Thought process'}
         durationLabel={durLabel || undefined}
         streaming={isStreaming}
         defaultOpen={isStreaming}
@@ -756,7 +761,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
       .filter(Boolean)
     return (
       <AiElementsChainOfThought
-        title={isStreaming ? 'Thinking' : 'Chain of Thought'}
+        title={showActiveThinkingTitle ? 'Thinking' : 'Chain of Thought'}
         durationLabel={durLabel || undefined}
         defaultOpen={isStreaming}
         className={chromeClass}
@@ -801,7 +806,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
             )}
           />
         ) : null}
-        {isStreaming ? (
+        {showActiveThinkingTitle ? (
           isBeuiReasoning ? (
             <BeuiReasoningText
               phrases={['Thinking…', 'Analyzing context…', 'Planning next step…']}
@@ -1365,6 +1370,7 @@ function buildFlatRailItems({
   findApprovalForTool,
   onResolveApproval,
   onRetryTool,
+  suppressActiveThinkingTitle = false,
 }: {
   entries: readonly ExecutionTimelineEntry[]
   startedAt?: number
@@ -1372,6 +1378,7 @@ function buildFlatRailItems({
   findApprovalForTool: (tool: NormalizedToolStep) => ApprovalRecord | undefined
   onResolveApproval?: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
   onRetryTool?: (toolName: string, argsPreview?: string) => void
+  suppressActiveThinkingTitle?: boolean
 }): FlatRailItem[] {
   const reasoningVariant = chatSlot.chatcn_reasoning_variant || 'minimal'
   const reasoningStreamStyle = chatSlot.chatcn_reasoning_stream_style || 'transitions_reasoning'
@@ -1399,6 +1406,7 @@ function buildFlatRailItems({
             showIcons={showIcons}
             showDurations={showDurations}
             chromeClass={combinedReasoningChrome}
+            suppressActiveTitle={suppressActiveThinkingTitle}
           />
         ),
       })
@@ -1476,6 +1484,8 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
   startedAt,
   durationLabel,
   chatSlot,
+  externalHeader = false,
+  controlledOpen,
 }: {
   content: string
   thinkingActive: boolean
@@ -1483,8 +1493,11 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
   startedAt?: number
   durationLabel?: string
   chatSlot: ComponentSlots['chat_page']
+  externalHeader?: boolean
+  controlledOpen?: boolean
 }) {
-  const [open, setOpen] = useState(true)
+  const [localOpen, setLocalOpen] = useState(true)
+  const open = externalHeader ? (controlledOpen ?? true) : localOpen
   const scrollRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
 
@@ -1502,8 +1515,8 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
   const railColor = resolveTreeRailColor(chatSlot)
 
   useEffect(() => {
-    if (thinkingActive) setOpen(true)
-  }, [thinkingActive])
+    if (!externalHeader && thinkingActive) setLocalOpen(true)
+  }, [thinkingActive, externalHeader])
 
   useEffect(() => {
     if (!open) return
@@ -1552,6 +1565,10 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
         ? 'beui_agent_activity'
         : configuredStream
 
+  if (externalHeader && !open) {
+    return null
+  }
+
   if (resolvedStreamStyle === 'transitions_reasoning') {
     return (
       <div
@@ -1560,6 +1577,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
         data-reasoning-variant={reasoningVariant}
         data-thinking-variant={chatSlot.chatcn_thinking_variant || 'label'}
         data-streaming={thinkingActive ? 'true' : undefined}
+        data-external-header={externalHeader ? 'true' : undefined}
         data-scrollable="true"
         data-visible-lines="5"
         className="min-w-0"
@@ -1572,6 +1590,8 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
           headerNode={renderThinkingHeader()}
           height={VERTICAL_THOUGHT_VIEWPORT_PX}
           defaultOpen={true}
+          open={externalHeader ? open : undefined}
+          hideHeader={externalHeader}
           className={reasoningStreamChrome}
         />
       </div>
@@ -1581,6 +1601,56 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
   if (resolvedStreamStyle === 'beui_agent_activity') {
     const beuiFrameCls =
       VERTICAL_THINKING_FRAME_CLASS[reasoningVariant] || VERTICAL_THINKING_FRAME_CLASS.minimal
+    if (externalHeader) {
+      const activityItems = splitReasoningToActivityItems(content)
+      return (
+        <div
+          data-slot="vertical-thinking-stream"
+          data-stream-style="beui_agent_activity"
+          data-reasoning-variant={reasoningVariant}
+          data-thinking-variant={chatSlot.chatcn_thinking_variant || 'label'}
+          data-streaming={thinkingActive ? 'true' : undefined}
+          data-external-header="true"
+          data-scrollable="true"
+          data-visible-lines="5"
+          className={cn('relative min-w-0', beuiFrameCls, isFramed && 'px-3 py-2', reasoningStreamChrome)}
+        >
+          <div
+            ref={scrollRef}
+            onScroll={() => {
+              const el = scrollRef.current
+              if (!el) return
+              pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+            }}
+            data-slot="beui-thinking-scroll"
+            data-visible-lines="5"
+            className="scrollbar-hide flex flex-col gap-1 overflow-y-auto border-l border-[var(--accent)]/45 pl-3 pr-3 py-1 text-[12px] leading-[1.6] text-[var(--muted)]"
+            style={{
+              maxHeight: VERTICAL_THOUGHT_VIEWPORT_PX,
+              maskImage:
+                'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
+              WebkitMaskImage:
+                'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
+            }}
+          >
+            {activityItems.map((it) =>
+              it.type === 'text' ? (
+                <div key={it.id} className="min-w-0 whitespace-pre-wrap">
+                  {it.content}
+                </div>
+              ) : null,
+            )}
+          </div>
+          <CompactScrollOverlay
+            targetRef={scrollRef}
+            minThumbPx={10}
+            maxThumbPx={18}
+            insetPx={6}
+            chatScoped={true}
+          />
+        </div>
+      )
+    }
     return (
       <div
         data-slot="vertical-thinking-stream"
@@ -1618,6 +1688,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
         data-reasoning-variant={reasoningVariant}
         data-thinking-variant={chatSlot.chatcn_thinking_variant || 'label'}
         data-streaming={thinkingActive ? 'true' : undefined}
+        data-external-header={externalHeader ? 'true' : undefined}
         data-scrollable="true"
         data-visible-lines="5"
         className="min-w-0"
@@ -1630,6 +1701,8 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
           scrollable={true}
           maxHeightPx={VERTICAL_THOUGHT_VIEWPORT_PX}
           defaultOpen={true}
+          open={externalHeader ? open : undefined}
+          hideHeader={externalHeader}
           headerNode={renderThinkingHeader()}
           className={reasoningStreamChrome}
         />
@@ -1652,30 +1725,33 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
       data-reasoning-variant={reasoningVariant}
       data-thinking-variant={chatSlot.chatcn_thinking_variant || 'label'}
       data-streaming={thinkingActive ? 'true' : undefined}
+      data-external-header={externalHeader ? 'true' : undefined}
       data-scrollable="true"
       data-visible-lines="5"
-      className={cn('min-w-0', frameCls, reasoningStreamChrome)}
+      className={cn('min-w-0', !externalHeader && frameCls, reasoningStreamChrome)}
     >
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className={cn(
-          'flex w-full cursor-pointer items-center justify-between gap-2 text-left transition-colors',
-          isFramed || isTerminalMonologue
-            ? 'px-3 py-1.5 hover:bg-[var(--card)]/70'
-            : 'py-0.5 hover:text-[var(--fg)]',
-        )}
-      >
-        <span className="min-w-0 flex-1">{renderThinkingHeader()}</span>
-        <ChevronDown
-          aria-hidden="true"
+      {!externalHeader ? (
+        <button
+          type="button"
+          onClick={() => setLocalOpen((o) => !o)}
+          aria-expanded={open}
           className={cn(
-            'size-3.5 shrink-0 text-[var(--muted)]/75 transition-transform duration-200',
-            open && 'rotate-180',
+            'flex w-full cursor-pointer items-center justify-between gap-2 text-left transition-colors',
+            isFramed || isTerminalMonologue
+              ? 'px-3 py-1.5 hover:bg-[var(--card)]/70'
+              : 'py-0.5 hover:text-[var(--fg)]',
           )}
-        />
-      </button>
+        >
+          <span className="min-w-0 flex-1">{renderThinkingHeader()}</span>
+          <ChevronDown
+            aria-hidden="true"
+            className={cn(
+              'size-3.5 shrink-0 text-[var(--muted)]/75 transition-transform duration-200',
+              open && 'rotate-180',
+            )}
+          />
+        </button>
+      ) : null}
 
       {open ? (
         <div
@@ -2399,8 +2475,88 @@ function InterleavedAutoScrollViewport({
   )
 }
 
+const LIVE_VERB_PROGRESSIVE: Readonly<Record<string, string>> = {
+  Read: 'Reading',
+  Edit: 'Editing',
+  Write: 'Writing',
+  Create: 'Creating',
+  Open: 'Opening',
+  Run: 'Running',
+  Execute: 'Executing',
+  Search: 'Searching',
+  Find: 'Finding',
+  List: 'Listing',
+  Fetch: 'Fetching',
+  Browse: 'Browsing',
+  Crawl: 'Crawling',
+  Audit: 'Auditing',
+  Map: 'Mapping',
+  Vault: 'Checking vault',
+  Recall: 'Recalling',
+  Catalog: 'Checking catalog',
+  History: 'Searching history',
+  Memory: 'Updating memory',
+  Skill: 'Using skill',
+  Graph: 'Querying graph',
+  Inspect: 'Inspecting',
+  Brain: 'Checking brain',
+  Discover: 'Discovering tools',
+  Batch: 'Running tools',
+  Git: 'Running git',
+  Subagent: 'Running subagent',
+  Orchestrate: 'Orchestrating',
+}
+
+function resolveRunningToolFromState(
+  entries: readonly ExecutionTimelineEntry[],
+  aggregatedTools?: readonly NormalizedToolStep[],
+): NormalizedToolStep | undefined {
+  if (aggregatedTools && aggregatedTools.length > 0) {
+    for (let i = aggregatedTools.length - 1; i >= 0; i--) {
+      if (aggregatedTools[i]?.status === 'running') return aggregatedTools[i]
+    }
+  }
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]
+    if (e?.kind === 'tools') {
+      for (let j = e.tools.length - 1; j >= 0; j--) {
+        if (e.tools[j]?.status === 'running') return e.tools[j]
+      }
+    }
+  }
+  return undefined
+}
+
+function deriveLivePhaseLabel(
+  entries: readonly ExecutionTimelineEntry[],
+  aggregatedTools?: readonly NormalizedToolStep[],
+  finalText?: string,
+): { label: string; phase: 'thinking' | 'tool' | 'writing' } {
+  const runningTool = resolveRunningToolFromState(entries, aggregatedTools)
+  if (runningTool) {
+    const desc = getToolDescriptor(unwrapNormalizedTool(runningTool).name)
+    const progressive = LIVE_VERB_PROGRESSIVE[desc.verb] || `${desc.verb}…`
+    return {
+      label: progressive.endsWith('…') ? progressive : `${progressive}…`,
+      phase: 'tool',
+    }
+  }
+  if (finalText && finalText.trim().length > 0) {
+    return { label: 'Writing…', phase: 'writing' }
+  }
+  return { label: 'Thinking', phase: 'thinking' }
+}
+
+/**
+ * Unified pinned live header row for Interleaved Trace mode.
+ * Replaces plain "Working for …" with the user's configured ThinkingLoaderGlyph +
+ * dynamic animated phase label ("Thinking" / "Fetching…" / "Running…" / "Writing…") +
+ * elapsed clock + step summary + collapse chevron — zero detached bottom thinking row.
+ */
 export function LiveInterleavedHeaderRow({
   entries,
+  aggregatedTools,
+  finalText,
   isRunning,
   startedAt,
   chatSlot,
@@ -2408,6 +2564,8 @@ export function LiveInterleavedHeaderRow({
   onToggle,
 }: {
   entries: readonly ExecutionTimelineEntry[]
+  aggregatedTools?: readonly NormalizedToolStep[]
+  finalText?: string
   isRunning: boolean
   startedAt?: number
   chatSlot: ComponentSlots['chat_page']
@@ -2422,53 +2580,176 @@ export function LiveInterleavedHeaderRow({
   const workedForChrome = resolveComponentChrome(chatSlot, 'worked_for', {
     padIfStyled: 'px-3 py-1.5',
   })
-  const headerText = useMemo(
+  const hasSteps = entries.some(
+    (e) => e.kind === 'thinking' || e.kind === 'tools' || e.kind === 'compaction' || e.kind === 'note',
+  )
+  const livePhase = useMemo(
+    () => deriveLivePhaseLabel(entries, aggregatedTools, finalText),
+    [entries, aggregatedTools, finalText],
+  )
+  const durLabel =
+    chatSlot.worked_for_show_duration !== false ? formatCompactDuration(elapsedMs) : ''
+  const stepSummary = useMemo(
     () =>
-      summarizeWorkEntries(entries, {
-        totalDurationMs: elapsedMs,
-        includeWorkedPrefix: true,
-        prefixWord: 'Working',
-        showDuration: chatSlot.worked_for_show_duration !== false,
-        showSummary: chatSlot.worked_for_show_summary !== false,
-      }),
-    [entries, elapsedMs, chatSlot.worked_for_show_duration, chatSlot.worked_for_show_summary],
+      hasSteps && chatSlot.worked_for_show_summary !== false
+        ? summarizeWorkEntries(entries, {
+            includeWorkedPrefix: false,
+            showDuration: false,
+            showSummary: true,
+          })
+        : '',
+    [entries, hasSteps, chatSlot.worked_for_show_summary],
   )
   const isCardShell = workedStyle === 'card'
   const isRightChevron = workedStyle === 'bar' || workedStyle === 'card'
+  const chevron = hasSteps ? (
+    open ? (
+      <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+    ) : (
+      <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+    )
+  ) : null
 
   return (
     <button
       type="button"
       data-slot="live-interleaved-header"
+      data-live-phase={livePhase.phase}
       data-open={open ? 'true' : 'false'}
-      onClick={onToggle}
+      onClick={hasSteps ? onToggle : undefined}
       className={cn(
         WORKED_FOR_BUTTON_CLASSES[workedStyle] || WORKED_FOR_BUTTON_CLASSES.minimal,
+        !hasSteps && 'cursor-default',
         isCardShell
           ? 'rounded-xl border border-[var(--border)] bg-[var(--surface)]/65'
           : workedForChrome,
       )}
     >
-      {!isRightChevron ? (
-        open ? (
-          <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+      {!isRightChevron ? chevron : null}
+      <span className="inline-flex min-w-0 items-center gap-2">
+        {isRunning ? (
+          <ThinkingAnimationRow
+            label={livePhase.label}
+            startedAt={undefined}
+            chatSlot={chatSlot}
+            className="shrink-0"
+          />
         ) : (
-          <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
-        )
-      ) : null}
-      {isRunning ? (
-        <ShimmerText active={true} className="truncate">
-          {headerText}
-        </ShimmerText>
-      ) : (
-        <span className="truncate">{headerText}</span>
+          <span className="truncate font-medium text-[var(--fg)]/88">{livePhase.label}</span>
+        )}
+        {durLabel ? (
+          <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-[var(--muted)]/75">
+            {durLabel}
+          </span>
+        ) : null}
+        {stepSummary && stepSummary !== 'working' ? (
+          <span className="min-w-0 truncate text-[12px] text-[var(--muted)]/80">
+            · {stepSummary}
+          </span>
+        ) : null}
+      </span>
+      {isRightChevron ? chevron : null}
+    </button>
+  )
+}
+
+/**
+ * Unified pinned live header row for Vertical Stream mode.
+ * Pins the live ThinkingLoaderGlyph + Thinking / Thoughts · <Tool>… + collapse chevron
+ * directly inside `live-agent-header` (matching Interleaved Trace Mode cleanly).
+ */
+export function LiveVerticalThinkingHeaderRow({
+  hasThoughts,
+  thinkingActive,
+  aggregatedTools,
+  finalText,
+  isRunning,
+  startedAt,
+  chatSlot,
+  open,
+  onToggle,
+}: {
+  hasThoughts: boolean
+  thinkingActive: boolean
+  aggregatedTools: readonly NormalizedToolStep[]
+  finalText: string
+  isRunning: boolean
+  startedAt?: number
+  chatSlot: ComponentSlots['chat_page']
+  open: boolean
+  onToggle: () => void
+}) {
+  const { ms: elapsedMs } = useChatcnElapsed({
+    running: isRunning,
+    startedAt,
+  })
+  const runningTool = aggregatedTools.find((t) => t.status === 'running')
+  const activeToolLabel = runningTool
+    ? getToolDescriptor(unwrapNormalizedTool(runningTool).name).verb
+    : undefined
+  const showDurations = chatSlot.agent_tree_show_durations !== false
+  const durLabel = showDurations ? formatCompactDuration(elapsedMs) : ''
+  const liveLabel = thinkingActive
+    ? 'Thinking'
+    : activeToolLabel
+      ? hasThoughts
+        ? `Thoughts · ${LIVE_VERB_PROGRESSIVE[activeToolLabel] || activeToolLabel}…`
+        : `${LIVE_VERB_PROGRESSIVE[activeToolLabel] || activeToolLabel}…`
+      : finalText.trim().length > 0
+        ? hasThoughts
+          ? 'Thoughts · Writing…'
+          : 'Writing…'
+        : 'Thoughts'
+
+  return (
+    <button
+      type="button"
+      data-slot="live-vertical-thinking-header"
+      data-open={open ? 'true' : 'false'}
+      onClick={hasThoughts ? onToggle : undefined}
+      aria-expanded={hasThoughts ? open : undefined}
+      className={cn(
+        'flex w-full min-w-0 items-center justify-between gap-2 py-0.5 text-left transition-colors',
+        hasThoughts ? 'cursor-pointer hover:text-[var(--fg)]' : 'cursor-default',
       )}
-      {isRightChevron ? (
-        open ? (
-          <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+    >
+      <span className="inline-flex min-w-0 items-center gap-2">
+        {thinkingActive ? (
+          <ThinkingAnimationRow
+            label={liveLabel}
+            startedAt={undefined}
+            chatSlot={chatSlot}
+          />
         ) : (
-          <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
-        )
+          <span className="inline-flex min-w-0 items-center gap-2 text-[13px] leading-5 text-[var(--muted)]">
+            {isRunning ? (
+              <ThinkingLoaderGlyph chatSlot={chatSlot} />
+            ) : (
+              <Brain aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]/85" />
+            )}
+            {isRunning ? (
+              <ShimmerText active={true} className="truncate font-normal">
+                {liveLabel}
+              </ShimmerText>
+            ) : (
+              <span className="truncate font-normal text-[var(--fg)]/88">{liveLabel}</span>
+            )}
+          </span>
+        )}
+        {durLabel ? (
+          <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-[var(--muted)]/75">
+            {durLabel}
+          </span>
+        ) : null}
+      </span>
+      {hasThoughts ? (
+        <ChevronDown
+          aria-hidden="true"
+          className={cn(
+            'size-3.5 shrink-0 text-[var(--muted)]/75 transition-transform duration-200',
+            open && 'rotate-180',
+          )}
+        />
       ) : null}
     </button>
   )
@@ -2477,6 +2758,8 @@ export function LiveInterleavedHeaderRow({
 function LiveInterleavedWorkSection({
   phases,
   allEntries,
+  aggregatedTools,
+  finalText,
   isRunning,
   isLive,
   startedAt,
@@ -2485,12 +2768,13 @@ function LiveInterleavedWorkSection({
   findApprovalForTool,
   onResolveApproval,
   onRetryTool,
-  trailingThinkingNode,
   externalHeader = false,
   controlledOpen,
 }: {
   phases: readonly WorkPhase[]
   allEntries: readonly ExecutionTimelineEntry[]
+  aggregatedTools?: readonly NormalizedToolStep[]
+  finalText?: string
   isRunning: boolean
   isLive: boolean
   startedAt?: number
@@ -2499,7 +2783,6 @@ function LiveInterleavedWorkSection({
   findApprovalForTool: (tool: NormalizedToolStep) => ApprovalRecord | undefined
   onResolveApproval?: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
   onRetryTool?: (toolName: string, argsPreview?: string) => void
-  trailingThinkingNode?: ReactNode
   externalHeader?: boolean
   controlledOpen?: boolean
 }) {
@@ -2520,7 +2803,21 @@ function LiveInterleavedWorkSection({
   })
   const isCardShell = workedStyle === 'card'
   if (phases.length === 0) {
-    return trailingThinkingNode ? <div className="min-w-0 py-0.5">{trailingThinkingNode}</div> : null
+    if (externalHeader) return null
+    return (
+      <div data-slot="live-interleaved-work" className={cn('min-w-0', workChrome)}>
+        <LiveInterleavedHeaderRow
+          entries={allEntries}
+          aggregatedTools={aggregatedTools}
+          finalText={finalText}
+          isRunning={isRunning}
+          startedAt={startedAt}
+          chatSlot={chatSlot}
+          open={open}
+          onToggle={() => setLocalOpen((o) => !o)}
+        />
+      </div>
+    )
   }
 
   return (
@@ -2538,6 +2835,8 @@ function LiveInterleavedWorkSection({
       {!externalHeader ? (
         <LiveInterleavedHeaderRow
           entries={allEntries}
+          aggregatedTools={aggregatedTools}
+          finalText={finalText}
           isRunning={isRunning}
           startedAt={startedAt}
           chatSlot={chatSlot}
@@ -2558,7 +2857,7 @@ function LiveInterleavedWorkSection({
           >
             <div className={cn(!externalHeader && isCardShell ? 'px-3 pb-2.5 pt-1' : externalHeader ? '' : 'mt-1.5')}>
               <InterleavedAutoScrollViewport
-                watchKey={`${phases.length}-${allEntries.length}-${trailingThinkingNode ? 1 : 0}`}
+                watchKey={`${phases.length}-${allEntries.length}`}
                 maxHeightPx={228}
                 autoScroll={open}
               >
@@ -2570,6 +2869,7 @@ function LiveInterleavedWorkSection({
                     findApprovalForTool,
                     onResolveApproval,
                     onRetryTool,
+                    suppressActiveThinkingTitle: isRunning,
                   })
                   return (
                     <div key={phase.id} className="flex flex-col gap-2">
@@ -2602,9 +2902,6 @@ function LiveInterleavedWorkSection({
                     </div>
                   )
                 })}
-                {trailingThinkingNode ? (
-                  <div className="pt-0.5">{trailingThinkingNode}</div>
-                ) : null}
               </InterleavedAutoScrollViewport>
             </div>
           </motion.div>
@@ -2921,6 +3218,10 @@ export interface AgentResponseFlowProps {
   externalInterleavedHeader?: boolean
   /** Controlled open state when `externalInterleavedHeader` is true. */
   interleavedOpen?: boolean
+  /** When true, the caller renders `LiveVerticalThinkingHeaderRow` inside the sticky turn header. */
+  externalVerticalHeader?: boolean
+  /** Controlled open state for vertical thinking stream when `externalVerticalHeader` is true. */
+  verticalThoughtsOpen?: boolean
 }
 
 export const AgentResponseFlow = memo(function AgentResponseFlow({
@@ -2940,6 +3241,8 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   onRetryTool,
   externalInterleavedHeader = false,
   interleavedOpen,
+  externalVerticalHeader = false,
+  verticalThoughtsOpen,
 }: AgentResponseFlowProps) {
   const markdownDensity = (chatSlot.chatcn_markdown_density || 'default') as 'default' | 'comfortable'
   const cadence = chatSlot.chatcn_streaming_cadence !== false
@@ -3329,16 +3632,6 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
     turnDurationMs && turnDurationMs > 0 ? turnDurationMs : thoughtDurationMs
   const isTurnComplete = !isRunning && (!isLive || pendingApprovals.length === 0)
 
-  const hasActiveThinking = timeline.some((e) => e.kind === 'thinking' && e.active)
-  const showTrailingInterleavedThinking =
-    !isTurnComplete &&
-    mode === 'interleaved' &&
-    isLive &&
-    isRunning &&
-    finalText.trim().length === 0 &&
-    !hasActiveThinking &&
-    !runningTool
-
   // Live Active Work Region Renderers (Declarative 3-mode dispatch — zero if/else ladders)
   // Separating the work section from the stable final-answer Markdown node guarantees ZERO
   // "eye-close" unmount/remount blink across all 3 Agent Working Modes when tools finish or complete!
@@ -3347,6 +3640,8 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       <LiveInterleavedWorkSection
         phases={phases}
         allEntries={timeline}
+        aggregatedTools={aggregatedTools}
+        finalText={finalText}
         isRunning={isRunning}
         isLive={isLive}
         startedAt={startedAt}
@@ -3355,9 +3650,6 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         findApprovalForTool={findApprovalForTool}
         onResolveApproval={onResolveApproval}
         onRetryTool={onRetryTool}
-        trailingThinkingNode={
-          showTrailingInterleavedThinking ? renderThinkingIndicatorNode('Thinking') : null
-        }
         externalHeader={externalInterleavedHeader}
         controlledOpen={interleavedOpen}
       />
@@ -3398,10 +3690,16 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       })
       const hasLiveFinalText = finalText.trim().length > 0
       const thinkDurLabel = thoughtDurationMs ? formatCompactDuration(thoughtDurationMs) : undefined
+      const hasThoughtBody = aggregatedThinking.trim().length > 0
+      const showThoughtSection = hasThoughtBody && (!externalVerticalHeader || verticalThoughtsOpen !== false)
+
+      if (externalVerticalHeader && !showThoughtSection && flatToolItems.length === 0) {
+        return null
+      }
 
       return (
         <div className={cn('flex min-w-0 flex-col gap-2.5', workChrome)}>
-          {aggregatedThinking.trim().length > 0 ? (
+          {hasThoughtBody ? (
             <VerticalScrollableThinkingStream
               content={aggregatedThinking}
               thinkingActive={thinkingActive}
@@ -3409,8 +3707,10 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
               startedAt={startedAt}
               durationLabel={thinkDurLabel}
               chatSlot={chatSlot}
+              externalHeader={externalVerticalHeader}
+              controlledOpen={verticalThoughtsOpen}
             />
-          ) : (
+          ) : !externalVerticalHeader ? (
             renderThinkingIndicatorNode(
               activeToolLabel
                 ? `${activeToolLabel}…`
@@ -3418,7 +3718,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
                   ? 'Writing'
                   : 'Thinking',
             )
-          )}
+          ) : null}
 
           <VerticalScrollableToolsFeed
             items={flatToolItems}

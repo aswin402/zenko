@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   Brain,
@@ -10,6 +10,7 @@ import {
   ListChecks,
   WrapText,
 } from "lucide-react";
+import { CompactHorizontalScrollOverlay, CompactScrollOverlay } from "@/components/ui/CompactScrollThumb";
 import { cn } from "@/lib/utils";
 
 /**
@@ -61,6 +62,7 @@ export function KobraCodeBlock({
 }) {
   const [copied, setCopied] = useState(false);
   const [wrap, setWrap] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const lines = useMemo(() => code.replace(/\n$/, "").split("\n"), [code]);
 
   const handleCopy = () => {
@@ -117,24 +119,31 @@ export function KobraCodeBlock({
           </button>
         </div>
       </div>
-      <div className="zenko-thin-scroll max-h-[420px] overflow-auto bg-[var(--bg)]/75 px-3 py-2.5 font-mono text-[12px] leading-[1.6]">
-        {lines.map((line, i) => (
-          <div key={i} className="flex gap-3">
-            {showLineNumbers ? (
-              <span className="w-6 shrink-0 select-none text-right tabular-nums text-[var(--muted)]/45">
-                {i + 1}
-              </span>
-            ) : null}
-            <code
-              className={cn(
-                "min-w-0 flex-1 text-[var(--fg)]/92",
-                wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre",
-              )}
-            >
-              {line || " "}
-            </code>
-          </div>
-        ))}
+      <div className="relative">
+        <div
+          ref={scrollRef}
+          className="scrollbar-hide max-h-[420px] overflow-auto bg-[var(--bg)]/75 px-3 py-2.5 pb-4 font-mono text-[12px] leading-[1.6]"
+        >
+          {lines.map((line, i) => (
+            <div key={i} className="flex gap-3">
+              {showLineNumbers ? (
+                <span className="w-6 shrink-0 select-none text-right tabular-nums text-[var(--muted)]/45">
+                  {i + 1}
+                </span>
+              ) : null}
+              <code
+                className={cn(
+                  "min-w-0 flex-1 text-[var(--fg)]/92",
+                  wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre",
+                )}
+              >
+                {line || " "}
+              </code>
+            </div>
+          ))}
+        </div>
+        <CompactScrollOverlay targetRef={scrollRef} insetPx={8} />
+        <CompactHorizontalScrollOverlay targetRef={scrollRef} insetPx={10} />
       </div>
     </div>
   );

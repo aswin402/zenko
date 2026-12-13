@@ -554,6 +554,7 @@ export function ModelPicker({
             onSelectProviderModel(browsingProvider || activeProvider, nextModelId)
           }
           searchable
+          menuAnimation={menuAnimation}
           triggerClassName={cn('h-7 rounded-full px-2.5 text-[12px]', effectiveTriggerClass)}
           headerSlot={providerSwitcher}
         />

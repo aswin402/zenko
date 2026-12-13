@@ -170,6 +170,8 @@ export function TransitionsReasoningStream({
   durationLabel,
   headerNode,
   defaultOpen,
+  open: controlledOpen,
+  hideHeader = false,
   height = 104,
   className,
 }: {
@@ -179,17 +181,21 @@ export function TransitionsReasoningStream({
   durationLabel?: string;
   headerNode?: React.ReactNode;
   defaultOpen?: boolean;
+  open?: boolean;
+  hideHeader?: boolean;
   height?: number;
   className?: string;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
-  const [open, setOpen] = useState<boolean>(defaultOpen ?? streaming);
+  const [localOpen, setLocalOpen] = useState<boolean>(defaultOpen ?? streaming);
+  const open = controlledOpen !== undefined ? controlledOpen : localOpen;
 
   useEffect(() => {
-    if (streaming) setOpen(true);
-    else if (defaultOpen === undefined) setOpen(false);
-  }, [streaming, defaultOpen]);
+    if (controlledOpen !== undefined) return;
+    if (streaming) setLocalOpen(true);
+    else if (defaultOpen === undefined) setLocalOpen(false);
+  }, [streaming, defaultOpen, controlledOpen]);
 
   useEffect(() => {
     if (!open || !streaming) return;
@@ -200,54 +206,63 @@ export function TransitionsReasoningStream({
 
   const heading = title ?? (streaming ? "Thinking" : "Thought process");
 
+  if (hideHeader && (!open || text.trim().length === 0)) {
+    return null;
+  }
+
   return (
     <div
       data-slot="transitions-reasoning-stream"
       data-streaming={streaming ? "true" : undefined}
       data-scrollable="true"
+      data-external-header={hideHeader ? "true" : undefined}
       className={cn(
-        "w-full min-w-0 overflow-hidden rounded-[var(--radius)] border border-[var(--border)]/75 bg-[var(--surface)]/65",
+        hideHeader
+          ? "w-full min-w-0 overflow-hidden"
+          : "w-full min-w-0 overflow-hidden rounded-[var(--radius)] border border-[var(--border)]/75 bg-[var(--surface)]/65",
         className,
       )}
     >
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]/65"
-      >
-        {headerNode ? (
-          <span className="min-w-0 flex-1">{headerNode}</span>
-        ) : (
-          <span className="inline-flex min-w-0 items-center gap-2">
-            <Brain
-              aria-hidden="true"
-              className={cn(
-                "size-3.5 shrink-0",
-                streaming ? "animate-pulse text-[var(--accent)]" : "text-[var(--muted)]",
-              )}
-            />
-            <span className={cn("truncate font-medium", streaming ? "text-[var(--fg)]" : "text-[var(--muted)]")}>
-              {heading}
-            </span>
-            {durationLabel ? (
-              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
-                {durationLabel}
+      {!hideHeader ? (
+        <button
+          type="button"
+          onClick={() => setLocalOpen((o) => !o)}
+          aria-expanded={open}
+          className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]/65"
+        >
+          {headerNode ? (
+            <span className="min-w-0 flex-1">{headerNode}</span>
+          ) : (
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <Brain
+                aria-hidden="true"
+                className={cn(
+                  "size-3.5 shrink-0",
+                  streaming ? "animate-pulse text-[var(--accent)]" : "text-[var(--muted)]",
+                )}
+              />
+              <span className={cn("truncate font-medium", streaming ? "text-[var(--fg)]" : "text-[var(--muted)]")}>
+                {heading}
               </span>
-            ) : null}
-          </span>
-        )}
-        <ChevronDown
-          aria-hidden="true"
-          className={cn(
-            "size-3.5 shrink-0 text-[var(--muted)]/75 transition-transform duration-200",
-            open && "rotate-180",
+              {durationLabel ? (
+                <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+                  {durationLabel}
+                </span>
+              ) : null}
+            </span>
           )}
-        />
-      </button>
+          <ChevronDown
+            aria-hidden="true"
+            className={cn(
+              "size-3.5 shrink-0 text-[var(--muted)]/75 transition-transform duration-200",
+              open && "rotate-180",
+            )}
+          />
+        </button>
+      ) : null}
 
       {open && text.trim().length > 0 ? (
-        <div className="relative px-3 pb-2 pt-0.5">
+        <div className={cn("relative", hideHeader ? "py-0.5 pl-1" : "px-3 pb-2 pt-0.5")}>
           <div
             ref={scrollRef}
             onScroll={() => {

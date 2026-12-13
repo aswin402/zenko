@@ -1,7 +1,9 @@
 "use client";
 // easeui.dev/components/agents/code-block
 
+import { useRef } from "react";
 import { FileCode } from "lucide-react";
+import { CompactHorizontalScrollOverlay, CompactScrollOverlay } from "@/components/ui/CompactScrollThumb";
 import { CopyButton } from "./copy-button";
 import { cn } from "@/lib/utils";
 
@@ -63,6 +65,7 @@ const TOKEN_CLASS: Record<TokenType, string> = {
 /** A code block with a label, a copy button, and light syntax coloring. No highlighter dependency. */
 export function CodeBlock({ code, label = "code", className }: CodeBlockProps) {
   const lines = code.replace(/\n$/, "").split("\n");
+  const preRef = useRef<HTMLPreElement>(null);
 
   return (
     <figure
@@ -78,23 +81,27 @@ export function CodeBlock({ code, label = "code", className }: CodeBlockProps) {
         </span>
         <CopyButton value={code} />
       </figcaption>
-      <pre className="zenko-thin-scroll max-h-96 overflow-x-auto overflow-y-auto py-4">
-        <code>
-          {lines.map((line, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: lines only append or grow in place while streaming.
-            <div key={index} className="px-4">
-              {line.length === 0
-                ? " "
-                : tokenize(line).map((token, tokenIndex) => (
-                    // biome-ignore lint/suspicious/noArrayIndexKey: tokens are recomputed fresh from the line on every render.
-                    <span key={tokenIndex} className={TOKEN_CLASS[token.type]}>
-                      {token.text}
-                    </span>
-                  ))}
-            </div>
-          ))}
-        </code>
-      </pre>
+      <div className="relative">
+        <pre ref={preRef} className="scrollbar-hide max-h-96 overflow-x-auto overflow-y-auto py-4 pb-5">
+          <code>
+            {lines.map((line, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: lines only append or grow in place while streaming.
+              <div key={index} className="px-4">
+                {line.length === 0
+                  ? " "
+                  : tokenize(line).map((token, tokenIndex) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: tokens are recomputed fresh from the line on every render.
+                      <span key={tokenIndex} className={TOKEN_CLASS[token.type]}>
+                        {token.text}
+                      </span>
+                    ))}
+              </div>
+            ))}
+          </code>
+        </pre>
+        <CompactScrollOverlay targetRef={preRef} insetPx={8} />
+        <CompactHorizontalScrollOverlay targetRef={preRef} insetPx={10} />
+      </div>
     </figure>
   );
 }

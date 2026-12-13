@@ -234,3 +234,227 @@ export function CompactScrollOverlay({
     </div>
   )
 }
+
+interface CompactHorizontalScrollOverlayProps {
+  /** Scrollable element whose horizontal scroll progress drives the compact pill thumb. */
+  targetRef: RefObject<HTMLElement | null>
+  /** Minimum pill thumb width in px. */
+  minThumbPx?: number
+  /** Fallback maximum pill thumb width in px when `--scrollbar-h-thumb-width` is unset. */
+  maxThumbPx?: number
+  /** Left/right inset along the horizontal track in px. */
+  insetPx?: number
+  className?: string
+}
+
+function readGlobalHorizontalThumbWidthPx(el: HTMLElement | null, fallbackMax: number): number {
+  if (typeof window === 'undefined') return fallbackMax
+  try {
+    const raw = getComputedStyle(el || document.documentElement)
+      .getPropertyValue('--scrollbar-h-thumb-width')
+      .trim()
+    const parsed = Number.parseFloat(raw)
+    if (Number.isFinite(parsed) && parsed >= 14) {
+      return Math.max(16, Math.min(120, Math.round(parsed)))
+    }
+  } catch {
+    // SSR / detached node fallback
+  }
+  return fallbackMax
+}
+
+/**
+ * Reusable zero-idle-CPU compact horizontal scrollbar pill overlay for Code Blocks, Tables,
+ * and Command Snippets. Obeys global `--scrollbar-size`, `--scrollbar-h-thumb-width`, and
+ * `--scrollbar-thumb` tokens cleanly with click-to-jump and pointer drag scrubbing.
+ */
+export function CompactHorizontalScrollOverlay({
+  targetRef,
+  minThumbPx = 16,
+  maxThumbPx = 36,
+  insetPx = 10,
+  className,
+}: CompactHorizontalScrollOverlayProps) {
+  const [metrics, setMetrics] = useState({
+    overflow: false,
+    thumbWidth: maxThumbPx,
+    thumbLeft: insetPx,
+  })
+  const [dragging, setDragging] = useState(false)
+  const [scrolling, setScrolling] = useState(false)
+  const hideTimerRef = useRef<number | undefined>(undefined)
+  const dragStateRef = useRef<{
+    pointerId: number
+    startX: number
+    startScrollLeft: number
+    maxScroll: number
+    travel: number
+  } | null>(null)
+
+  const syncMetrics = useCallback(() => {
+    const el = targetRef.current
+    if (!el) return
+    const { scrollLeft, scrollWidth, clientWidth } = el
+    const maxScroll = Math.max(0, scrollWidth - clientWidth)
+    if (maxScroll <= 1 || clientWidth <= insetPx * 2 + 20) {
+      setMetrics((prev) =>
+        prev.overflow
+          ? { overflow: false, thumbWidth: maxThumbPx, thumbLeft: insetPx }
+          : prev,
+      )
+      return
+    }
+    const trackWidth = Math.max(24, clientWidth - insetPx * 2)
+    const globalWidth = readGlobalHorizontalThumbWidthPx(el, maxThumbPx)
+    const effectiveMax = Math.min(trackWidth, globalWidth)
+    const effectiveMin = Math.max(14, Math.min(effectiveMax, Math.min(minThumbPx, Math.round(globalWidth * 0.7))))
+    const proportional = Math.round((clientWidth / scrollWidth) * trackWidth)
+    const thumbWidth = Math.max(effectiveMin, Math.min(effectiveMax, proportional))
+    const travel = Math.max(1, trackWidth - thumbWidth)
+    const progress = Math.max(0, Math.min(1, Math.abs(scrollLeft) / maxScroll))
+    const thumbLeft = insetPx + progress * travel
+    setMetrics((prev) =>
+      prev.overflow &&
+      prev.thumbWidth === thumbWidth &&
+      Math.abs(prev.thumbLeft - thumbLeft) < 0.5
+        ? prev
+        : { overflow: true, thumbWidth, thumbLeft },
+    )
+  }, [targetRef, minThumbPx, maxThumbPx, insetPx])
+
+  useLayoutEffect(() => {
+    const el = targetRef.current
+    if (!el) return
+    syncMetrics()
+
+    let pendingRaf = 0
+    const schedule = () => {
+      if (!pendingRaf) {
+        pendingRaf = requestAnimationFrame(() => {
+          pendingRaf = 0
+          syncMetrics()
+        })
+      }
+    }
+
+    const onScroll = () => {
+      syncMetrics()
+      setScrolling(true)
+      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current)
+      hideTimerRef.current = window.setTimeout(() => setScrolling(false), 900)
+    }
+
+    el.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('zenko-scrollbar-updated', schedule)
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null
+    ro?.observe(el)
+    if (el.firstElementChild) ro?.observe(el.firstElementChild)
+    const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null
+    mo?.observe(el, { childList: true, subtree: true })
+
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      window.removeEventListener('zenko-scrollbar-updated', schedule)
+      if (pendingRaf) cancelAnimationFrame(pendingRaf)
+      ro?.disconnect()
+      mo?.disconnect()
+    }
+  }, [targetRef, syncMetrics])
+
+  useEffect(
+    () => () => {
+      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current)
+    },
+    [],
+  )
+
+  if (!metrics.overflow) return null
+
+  const thumbColor = dragging
+    ? 'var(--scrollbar-thumb-hover, var(--accent))'
+    : 'var(--scrollbar-thumb, color-mix(in srgb, var(--accent) 55%, transparent))'
+
+  const thumbHeightVar = 'max(2px, var(--scrollbar-size, 4px))'
+
+  return (
+    <div
+      aria-hidden="true"
+      data-slot="compact-h-scroll-overlay"
+      onPointerDown={(e) => {
+        if (e.target !== e.currentTarget) return
+        const el = targetRef.current
+        if (!el) return
+        const rect = e.currentTarget.getBoundingClientRect()
+        const clickX = e.clientX - rect.left - insetPx - metrics.thumbWidth / 2
+        const trackWidth = Math.max(24, rect.width - insetPx * 2)
+        const travel = Math.max(1, trackWidth - metrics.thumbWidth)
+        const ratio = Math.max(0, Math.min(1, clickX / travel))
+        el.scrollTo({
+          left: ratio * Math.max(0, el.scrollWidth - el.clientWidth),
+          behavior: 'smooth',
+        })
+      }}
+      className={cn(
+        'pointer-events-auto absolute inset-x-0 bottom-1 z-20 flex h-3 items-center select-none',
+        className,
+      )}
+    >
+      <div
+        role="presentation"
+        data-slot="compact-h-scroll-thumb"
+        onPointerDown={(e) => {
+          e.stopPropagation()
+          const el = targetRef.current
+          if (!el) return
+          const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth)
+          const trackWidth = Math.max(24, el.clientWidth - insetPx * 2)
+          const travel = Math.max(1, trackWidth - metrics.thumbWidth)
+          dragStateRef.current = {
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startScrollLeft: el.scrollLeft,
+            maxScroll,
+            travel,
+          }
+          setDragging(true)
+          e.currentTarget.setPointerCapture(e.pointerId)
+        }}
+        onPointerMove={(e) => {
+          const st = dragStateRef.current
+          const el = targetRef.current
+          if (!st || !el || st.pointerId !== e.pointerId) return
+          const dx = e.clientX - st.startX
+          const next = st.startScrollLeft + (dx / st.travel) * st.maxScroll
+          el.scrollLeft = Math.max(0, Math.min(st.maxScroll, next))
+        }}
+        onPointerUp={(e) => {
+          if (dragStateRef.current?.pointerId === e.pointerId) {
+            dragStateRef.current = null
+            setDragging(false)
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId)
+            }
+          }
+        }}
+        onPointerCancel={(e) => {
+          if (dragStateRef.current?.pointerId === e.pointerId) {
+            dragStateRef.current = null
+            setDragging(false)
+          }
+        }}
+        style={{
+          width: `${metrics.thumbWidth}px`,
+          height: thumbHeightVar,
+          transform: `translate3d(${metrics.thumbLeft}px, 0, 0)`,
+          backgroundColor: thumbColor,
+        }}
+        className={cn(
+          'cursor-grab rounded-full transition-[opacity,background-color] duration-200 active:cursor-grabbing',
+          dragging || scrolling
+            ? 'opacity-95'
+            : 'opacity-45 hover:opacity-90',
+        )}
+      />
+    </div>
+  )
+}

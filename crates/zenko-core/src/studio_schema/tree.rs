@@ -760,7 +760,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.composer_focus_style",
                         "Focus Animation & Border Effect",
-                        "Choose how the chat input box border and shadow respond when focused (Crisp Border, Soft Glow Halo, Breathing Ring, Elevation Lift, Sweep Pulse, or Static).",
+                        "Choose how the chat input box responds when focused (Crisp Border, Soft Glow Halo, Breathing Ring, Elevation Lift, Sweep Pulse, Orbiting Beam, Top Accent Line, Corner Brackets, or Static).",
                         OPT_COMPOSER_FOCUS_STYLE,
                     ),
                     cards_ctrl(
@@ -768,6 +768,23 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Focus Border Color",
                         "Theme Accent, Strong Neutral, High-Contrast Ink, or Custom Hex color applied when the chat input is focused.",
                         OPT_COMPOSER_FOCUS_COLOR,
+                    ),
+                    StudioControl {
+                        path: "components.chat_page.composer_focus_width_px",
+                        label: "Focus Border Thickness",
+                        description: "Exact pixel thickness (1px–3px) of the focused chat input border & bracket lines.",
+                        kind: ControlKind::Range,
+                        options: &[],
+                        min: Some(1.0),
+                        max: Some(3.0),
+                        step: Some(0.5),
+                        unit: "px",
+                    },
+                    cards_ctrl(
+                        "components.chat_page.composer_focus_intensity",
+                        "Focus Glow Intensity",
+                        "Control how subtle, balanced, or vivid the focus border & ambient glow appear.",
+                        OPT_COMPOSER_FOCUS_INTENSITY,
                     ),
                     surface_chrome("components.chat_page.component_chrome.prompt_input"),
                 ],
@@ -1016,9 +1033,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 preview: "prompt_menu_panel",
                 controls: &[
                     cards_ctrl(
-                        "components.chat_page.composer_menu_animation",
-                        "Menu Open Animation",
-                        "Transition choreography when opening Model Picker, @Context, Permission, or ZMode popovers.",
+                        "surface.menu_open_animation",
+                        "Global Menu Open Animation",
+                        "Shared opening choreography applied globally across Model Picker, @Context, Permission, ZMode, Context Meter, and all workspace popovers.",
                         OPT_COMPOSER_MENU_ANIMATION,
                     ),
                     cards_ctrl(
@@ -1129,9 +1146,9 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_CONTEXT_METER_MENU_STYLE,
                     ),
                     cards_ctrl(
-                        "components.chat_page.composer_menu_animation",
-                        "Global Composer Menu Animation",
-                        "Shared opening choreography applied uniformly across Context Meter, Model Picker, ZMode, Permission, and Attachments menus.",
+                        "surface.menu_open_animation",
+                        "Global Menu Open Animation",
+                        "Shared opening choreography applied uniformly across Context Meter, Model Picker, ZMode, Permission, Attachments, and all workspace popovers.",
                         OPT_COMPOSER_MENU_ANIMATION,
                     ),
                     surface_chrome("components.chat_page.component_chrome.context_meter_menu"),
@@ -2361,26 +2378,26 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "scrollbars_style",
                 group: "Scrollbars & Motion",
-                label: "Global Vertical Scrollbar",
-                description: "Unified vertical scrollbar style, color, thickness, and pill thumb height applied across the entire website (chat, sidebar, settings, studio, menus, tables, and feeds — excluding Right Dock).",
+                label: "Global Scrollbars (Vertical & Horizontal)",
+                description: "Unified vertical & horizontal scrollbar style, color, thickness, vertical thumb height, and horizontal pill width applied across the entire website (code blocks, tables, chat, sidebar, settings, studio, menus — excluding Right Dock).",
                 preview: "scrollbars_progress",
                 controls: &[
                     cards_ctrl(
                         "surface.scrollbar_style",
                         "Scrollbar Style",
-                        "Global vertical scrollbar opacity and hairline treatment across the entire website.",
+                        "Global scrollbar opacity and hairline treatment across the entire website.",
                         OPT_SCROLLBAR_STYLE,
                     ),
                     cards_ctrl(
                         "surface.scrollbar_color",
                         "Scrollbar Color",
-                        "Choose Theme Accent, Muted Neutral, Foreground, Border Strong, or Custom Hex tint for every global vertical scrollbar.",
+                        "Choose Theme Accent, Muted Neutral, Foreground, Border Strong, or Custom Hex tint for every global scrollbar.",
                         OPT_SCROLLBAR_COLOR,
                     ),
                     StudioControl {
                         path: "surface.scrollbar_width_px",
-                        label: "Scrollbar Width",
-                        description: "Exact pixel thickness for global vertical scrollbars (2px ultra-thin to 12px tactile).",
+                        label: "Scrollbar Thickness",
+                        description: "Exact pixel thickness for global vertical & horizontal scrollbars (2px ultra-thin to 12px tactile).",
                         kind: ControlKind::Range,
                         options: &[],
                         min: Some(2.0),
@@ -2390,13 +2407,24 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     },
                     StudioControl {
                         path: "surface.scrollbar_thumb_height_px",
-                        label: "Scrollbar Thumb Height",
+                        label: "Vertical Scrollbar Thumb Height",
                         description: "Exact vertical pill thumb height across the entire website (10px ultra-compact to 64px classic).",
                         kind: ControlKind::Range,
                         options: &[],
                         min: Some(10.0),
                         max: Some(64.0),
                         step: Some(2.0),
+                        unit: "px",
+                    },
+                    StudioControl {
+                        path: "surface.scrollbar_horizontal_thumb_width_px",
+                        label: "Horizontal Scrollbar Thumb Width",
+                        description: "Exact compact horizontal pill thumb width for code blocks, tables, and command strips (16px compact to 120px wide).",
+                        kind: ControlKind::Range,
+                        options: &[],
+                        min: Some(16.0),
+                        max: Some(120.0),
+                        step: Some(4.0),
                         unit: "px",
                     },
                     toggle_ctrl(
@@ -2724,10 +2752,16 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "popovers_style",
                 group: "Overlays & Feedback",
-                label: "Popovers & Morph Popover",
-                description: "Gooey liquid, BeUI Popover, BeUI Morph Popover, or crisp floating popover cards.",
+                label: "Popovers & Menu Animations",
+                description: "Global menu & popover opening choreography (applied across Model Picker, ZMode, Permission Mode, Context Meter, Attachments & workspace menus) plus popover surface styling.",
                 preview: "modals_popovers_only",
                 controls: &[
+                    cards_ctrl(
+                        "surface.menu_open_animation",
+                        "Global Menu & Popover Open Animation",
+                        "Opening animation applied globally to Model Picker, ZMode, Permission Mode, Context Meter, Attachments, and all popovers.",
+                        OPT_COMPOSER_MENU_ANIMATION,
+                    ),
                     StudioControl {
                         path: "surface.popover_style",
                         label: "Popover Style",

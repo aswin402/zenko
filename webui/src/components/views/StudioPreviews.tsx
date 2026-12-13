@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { motion } from 'motion/react'
 import {
   Activity,
@@ -81,6 +81,7 @@ import { KnownsAlert, SpectrumToastStack } from '@/components/ui/extra-registry-
 import { KryptoniteAlert, KryptoniteToast } from '@/components/kryptonite/KryptoniteKit'
 import { RareUiToast } from '@/components/rareui/task-list-and-toast'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
+import { CompactHorizontalScrollOverlay } from '@/components/ui/CompactScrollThumb'
 import { HeroScrollShadow } from '@/components/ui/HeroScrollShadow'
 import { FloatingModeMenu } from '@/components/chat/FloatingModeMenu'
 import { ZModeControl } from '@/components/chat/ZModeControl'
@@ -1705,6 +1706,43 @@ const ACTION_PILL_PREVIEW_CLASS: Record<
   solid_chip: 'border border-[var(--border)] bg-[var(--bg)] shadow-xs',
 }
 
+function GlobalHorizontalScrollbarPreviewBox({
+  thumbWidthPx,
+  chromeClass,
+}: {
+  thumbWidthPx: number
+  chromeClass?: string
+}) {
+  const preRef = useRef<HTMLPreElement>(null)
+  return (
+    <div
+      data-slot="global-h-scrollbar-preview"
+      className={cn(
+        'relative overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]/75',
+        chromeClass,
+      )}
+    >
+      <div className="flex items-center justify-between border-b border-[var(--border)]/60 px-3 py-1.5 font-mono text-[10.5px] text-[var(--muted)]">
+        <span>Bash · Horizontal Scrollbar Preview</span>
+        <span style={{ color: 'var(--accent)' }}>{thumbWidthPx}px thumb</span>
+      </div>
+      <pre
+        ref={preRef}
+        className="scrollbar-hide m-0 overflow-x-auto px-3.5 py-2.5 pb-4 font-mono text-[11.5px] leading-relaxed whitespace-pre text-[var(--fg)]/88"
+      >
+        <code>
+          {`uv venv --python 3.12 .venv-tts && source .venv-tts/bin/activate && python -c "from kokoro import KPipeline; p=KPipeline(lang_code='a'); print([seg for seg in p('Zenko compact horizontal scrollbar preview')])"`}
+        </code>
+      </pre>
+      <CompactHorizontalScrollOverlay
+        targetRef={preRef}
+        maxThumbPx={thumbWidthPx}
+        insetPx={10}
+      />
+    </div>
+  )
+}
+
 function OverlaysPreview({
   ctx,
   section = 'all',
@@ -1714,7 +1752,12 @@ function OverlaysPreview({
 }) {
   const { ui } = ctx
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [menuReplayTick, setMenuReplayTick] = useState(0)
   const paletteStyle = ui.surface.command_palette_style || 'default'
+  const menuOpenAnim =
+    ui.surface.menu_open_animation ||
+    ui.components.chat_page.composer_menu_animation ||
+    'transitions_dropdown'
   const showAlerts = section === 'all' || section === 'alerts'
   const showPalette = section === 'all' || section === 'palette'
   const showModals = section === 'all' || section === 'modals'
@@ -1775,6 +1818,48 @@ function OverlaysPreview({
               Open ⌘K Palette ({paletteStyle === 'easeui_palette' ? 'EaseUI' : 'CenterMorph'})
             </button>
           )}
+        </div>
+      )}
+
+      {showModals && (
+        <div className="mx-auto flex w-full max-w-[380px] flex-col gap-2">
+          <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
+            <span>
+              Global menu animation:{' '}
+              <strong style={{ color: 'var(--accent)' }}>{menuOpenAnim}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => setMenuReplayTick((n) => n + 1)}
+              className="cursor-pointer rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10.5px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]"
+            >
+              Replay
+            </button>
+          </div>
+          <div
+            key={`global-menu-preview-${menuOpenAnim}-${menuReplayTick}`}
+            data-slot="global-menu-anim-preview"
+            data-side="top"
+            data-composer-menu-anim={menuOpenAnim}
+            className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-xl"
+          >
+            {[
+              { label: 'Model Selector', hint: 'MiniMax-M3.1-Flash · OpenRouter · Local' },
+              { label: 'Permission Mode', hint: 'Autonomous · Balanced · Strict · Plan' },
+              { label: 'ZMode Profile', hint: 'Lite · Balanced · High · Ultra' },
+            ].map((row, idx) => (
+              <div
+                key={row.label}
+                className={cn(
+                  'flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]',
+                  idx === 0 ? 'bg-[var(--card)] text-[var(--fg)]' : 'text-[var(--fg)]/85',
+                )}
+              >
+                <span className="font-medium">{row.label}</span>
+                <span className="truncate font-mono text-[10px] text-[var(--muted)]">{row.hint}</span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -3535,18 +3620,20 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
           data-slot="global-scrollbar-preview"
           data-scrollbar-width={sb.widthPx}
           data-scrollbar-thumb-height={sb.thumbHeightPx}
+          data-scrollbar-h-thumb-width={sb.horizontalThumbWidthPx}
           data-scrollbar-color={sb.colorKey}
           className="flex w-full max-w-[580px] flex-col gap-2.5"
           style={{
             ['--scrollbar-size' as string]: `${sb.widthPx}px`,
             ['--scrollbar-thumb-height' as string]: `${sb.thumbHeightPx}px`,
+            ['--scrollbar-h-thumb-width' as string]: `${sb.horizontalThumbWidthPx}px`,
             ['--scrollbar-thumb' as string]: sb.thumb,
             ['--scrollbar-thumb-hover' as string]: sb.thumbHover,
           }}
         >
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
             <span>
-              {sb.styleKey} · {sb.widthPx}px wide · {sb.thumbHeightPx}px tall · {sb.colorKey}
+              {sb.styleKey} · {sb.widthPx}px · V:{sb.thumbHeightPx}px · H:{sb.horizontalThumbWidthPx}px · {sb.colorKey}
             </span>
             <span>
               indicator: {ind} · smooth: {ui.motion.smooth_scroll !== false ? 'on' : 'off'}
@@ -3583,17 +3670,16 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
                 'rounded-xl border border-[var(--border)] bg-[var(--surface)]/75',
                 scrollChrome,
               )}
-              viewportClassName="max-h-36 p-4 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88"
+              viewportClassName="max-h-32 p-3.5 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88"
             >
-              <p className="mb-2.5">
-                Scroll inside this box to preview your <strong>Global Vertical Scrollbar</strong>{' '}
-                (width, pill height, color, and scroll indicator) applied across the entire website
-                except Right Dock.
+              <p className="mb-2">
+                Scroll vertically here to preview your <strong>Global Vertical Scrollbar</strong>{' '}
+                (applied across the whole website except Right Dock).
               </p>
-              <p className="mb-2.5 text-[var(--muted)]">
+              <p className="mb-2 text-[var(--muted)]">
                 Native Rust 24/7 daemon with SQLite WAL storage, mimalloc, rustls, and bounded Tokio workers.
               </p>
-              <p className="mb-2.5 text-[var(--muted)]">
+              <p className="mb-2 text-[var(--muted)]">
                 Zero Node.js at runtime — the entire React + Tailwind WebUI is compiled and embedded directly via rust-embed.
               </p>
               <p className="font-mono text-[11.5px]" style={{ color: 'var(--accent)' }}>
@@ -3601,6 +3687,10 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
               </p>
             </CompactScrollArea>
           )}
+          <GlobalHorizontalScrollbarPreviewBox
+            thumbWidthPx={sb.horizontalThumbWidthPx}
+            chromeClass={scrollChrome}
+          />
         </div>
       )
     },

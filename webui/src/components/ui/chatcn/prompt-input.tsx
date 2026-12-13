@@ -96,6 +96,8 @@ interface PromptInputProps
   dropHint?: React.ReactNode
   /** Omit default ChatCN surface classes when a custom kit variant supplies its own full shell styling. */
   suppressDefaultSurface?: boolean
+  /** Omit default ChatCN static focusRing when caller supplies customizable focus animations. */
+  suppressDefaultFocusRing?: boolean
 }
 
 const surface: Record<PromptInputVariant, string> = {
@@ -140,6 +142,7 @@ function PromptInput({
   dropLabel,
   dropHint,
   suppressDefaultSurface = false,
+  suppressDefaultFocusRing = false,
   className,
   children,
   onKeyDown,
@@ -252,7 +255,7 @@ function PromptInput({
           "group/prompt-input @container/prompt-input relative flex w-full min-w-0 cursor-text flex-col",
           "forced-colors:border forced-colors:border-[CanvasText]",
           !suppressDefaultSurface && surface[variant],
-          !disabled && focusRing,
+          !disabled && !suppressDefaultFocusRing && focusRing,
           disabled && "bg-chatcn-bg-subtle shadow-chatcn-border cursor-not-allowed",
           className,
         )}

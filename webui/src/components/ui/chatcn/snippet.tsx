@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { CopyButton } from "@/components/ui/chatcn/copy-button"
+import { CompactHorizontalScrollOverlay } from "@/components/ui/CompactScrollThumb"
 import { cn } from "@/lib/utils"
 
 /* -------------------------------------------------------------------------------------------------
@@ -63,6 +64,7 @@ function Snippet({
   const first = tabs?.[0]?.label ?? ""
   const [tab, setTab] = React.useState(first)
   const groupId = React.useId()
+  const scrollRef = React.useRef<HTMLDivElement>(null)
 
   // Read the remembered tab after mount, and follow choices made in other snippets.
   React.useEffect(() => {
@@ -168,16 +170,17 @@ function Snippet({
             }
           : {})}
         className={cn(
-          "flex min-w-0 gap-1 ps-3.5 pe-1.5",
-          isMultiLine ? "min-h-11 items-start py-2.5" : "h-11 items-center",
+          "relative flex min-w-0 gap-1 ps-3.5 pe-1.5",
+          isMultiLine ? "min-h-11 items-start py-2.5 pb-3.5" : "h-11 items-center",
         )}
       >
         {/* A long command scrolls sideways, so the keyboard has to reach it. */}
         <div
+          ref={scrollRef}
           // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable regions must be reachable by keyboard
           tabIndex={0}
           className={cn(
-            "chatcn-scroll rounded-chatcn-sm focus-visible:outline-chatcn-accent relative min-w-0 flex-1 [scrollbar-width:none] overflow-x-auto outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid [&::-webkit-scrollbar]:hidden",
+            "scrollbar-hide rounded-chatcn-sm focus-visible:outline-chatcn-accent relative min-w-0 flex-1 overflow-x-auto outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid",
             !isMultiLine &&
               "[mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] rtl:[mask-image:linear-gradient(to_left,#000_calc(100%-1.5rem),transparent)]",
           )}
@@ -210,6 +213,7 @@ function Snippet({
           )}
         </div>
         <CopyButton value={line} label={copyLabel} onCopy={onCopyCode} />
+        <CompactHorizontalScrollOverlay targetRef={scrollRef} insetPx={10} />
       </div>
     </div>
   )

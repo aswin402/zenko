@@ -176,6 +176,11 @@ const DEFAULT_UI_BASELINE: Record<string, any> = {
     radius_px: 10,
     border_contrast: 'normal',
     scrollbar_style: 'accent_thin',
+    scrollbar_width_px: 4,
+    scrollbar_thumb_height_px: 20,
+    scrollbar_horizontal_thumb_width_px: 36,
+    scrollbar_color: 'theme_accent',
+    scrollbar_custom_color: '',
     scroll_indicator: 'none',
     input_caret_style: 'skiper106_smooth',
     tabs_variant: 'pill',
@@ -187,6 +192,7 @@ const DEFAULT_UI_BASELINE: Record<string, any> = {
     link_hover_style: 'zenko_underline',
     modal_style: 'center_morph',
     popover_style: 'gooey',
+    menu_open_animation: 'transitions_dropdown',
     element_chrome: 'minimal',
     table_style: 'borderless',
     tooltip_style: 'accent_edge',
@@ -838,6 +844,12 @@ export function AppearanceStudio({
         draft.components.dashboard.show_recap_card = true
         draft.components.dashboard.show_quota_gauges = true
       }
+      if (ctrlPath === 'surface.menu_open_animation') {
+        draft.components.chat_page.composer_menu_animation = optValue as any
+      }
+      if (ctrlPath === 'components.chat_page.composer_menu_animation') {
+        draft.surface.menu_open_animation = optValue as any
+      }
       if (ctrlPath === 'components.browser.beam_style' && draft.components.browser) {
         draft.components.browser.beam_enabled = optValue !== 'none'
       }
@@ -845,7 +857,14 @@ export function AppearanceStudio({
         draft.components.browser.cursor_enabled = true
       }
     })
-    if (shouldReplay) setReplayTick((t) => t + 1)
+    if (
+      shouldReplay ||
+      ctrlPath === 'surface.menu_open_animation' ||
+      ctrlPath === 'components.chat_page.composer_menu_animation' ||
+      ctrlPath === 'components.chat_page.composer_focus_style'
+    ) {
+      setReplayTick((t) => t + 1)
+    }
   }
 
   /** Renders a calm, flat Linear/Apple-Settings style row inside the Customize inspector. */

@@ -45,6 +45,7 @@ import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
 import {
   AgentResponseFlow,
   LiveInterleavedHeaderRow,
+  LiveVerticalThinkingHeaderRow,
   type AgentResponseFlowProps,
 } from '@/components/chat/AgentResponseFlow'
 import { Citations as BeuiCitations } from '@/components/beui-kit/components/agents/citations'
@@ -926,8 +927,10 @@ export function ChatStream({
   const [editingEventId, setEditingEventId] = useState<string | null>(null)
   const [chatSearchQuery, setChatSearchQuery] = useState('')
   const [liveInterleavedOpen, setLiveInterleavedOpen] = useState(true)
+  const [liveVerticalThoughtsOpen, setLiveVerticalThoughtsOpen] = useState(true)
   useEffect(() => {
     setLiveInterleavedOpen(true)
+    setLiveVerticalThoughtsOpen(true)
   }, [turnStartedAt])
   const blocks = useMemo(() => groupEvents(events), [events])
   const chatSlot = ui.components.chat_page
@@ -2152,21 +2155,22 @@ export function ChatStream({
                   trailingInFlightGroup?.skillCruds ?? [],
                   chatSlot,
                 )
-                const hasInterleavedPhases = effectiveLiveTimeline.some(
-                  (e) =>
-                    e.kind === 'thinking' ||
-                    e.kind === 'tools' ||
-                    e.kind === 'compaction' ||
-                    e.kind === 'note',
-                )
                 const pinInterleavedWorkingHeader =
-                  isRunning && chatcnMode === 'interleaved' && hasInterleavedPhases
+                  isRunning && chatcnMode === 'interleaved'
+                const pinVerticalThinkingHeader =
+                  isRunning && chatcnMode === 'vertical_stream'
+                const hasRunningLiveTool = effectiveLiveTools.some((t) => t.status === 'running')
+                const verticalThinkingActive =
+                  isRunning && liveText.trim().length === 0 && !hasRunningLiveTool
+                const hasPinnedStatusRow =
+                  pinInterleavedWorkingHeader || pinVerticalThinkingHeader
                 return (
                   <>
                     <div
                       data-slot="live-agent-header"
                       data-sticky={isRunning ? 'true' : 'false'}
                       data-pinned-working={pinInterleavedWorkingHeader ? 'true' : undefined}
+                      data-pinned-vertical-thinking={pinVerticalThinkingHeader ? 'true' : undefined}
                       className={cn(
                         'flex flex-col gap-1.5',
                         isRunning &&
@@ -2206,6 +2210,8 @@ export function ChatStream({
                       {pinInterleavedWorkingHeader ? (
                         <LiveInterleavedHeaderRow
                           entries={effectiveLiveTimeline}
+                          aggregatedTools={effectiveLiveTools}
+                          finalText={liveText}
                           isRunning={isRunning}
                           startedAt={turnStartedAt ?? undefined}
                           chatSlot={chatSlot}
@@ -2213,8 +2219,21 @@ export function ChatStream({
                           onToggle={() => setLiveInterleavedOpen((o) => !o)}
                         />
                       ) : null}
+                      {pinVerticalThinkingHeader ? (
+                        <LiveVerticalThinkingHeaderRow
+                          hasThoughts={effectiveLiveThinking.trim().length > 0}
+                          thinkingActive={verticalThinkingActive}
+                          aggregatedTools={effectiveLiveTools}
+                          finalText={liveText}
+                          isRunning={isRunning}
+                          startedAt={turnStartedAt ?? undefined}
+                          chatSlot={chatSlot}
+                          open={liveVerticalThoughtsOpen}
+                          onToggle={() => setLiveVerticalThoughtsOpen((o) => !o)}
+                        />
+                      ) : null}
                     </div>
-                    <div className={pinInterleavedWorkingHeader ? 'mt-0.5' : 'mt-1.5'}>
+                    <div className={hasPinnedStatusRow ? 'mt-0.5' : 'mt-1.5'}>
                       <AgentResponseFlow
                         mode={chatcnMode}
                         timeline={effectiveLiveTimeline}
@@ -2230,6 +2249,8 @@ export function ChatStream({
                         onRetryTool={onRetryTool}
                         externalInterleavedHeader={pinInterleavedWorkingHeader}
                         interleavedOpen={liveInterleavedOpen}
+                        externalVerticalHeader={pinVerticalThinkingHeader}
+                        verticalThoughtsOpen={liveVerticalThoughtsOpen}
                       />
                     </div>
                   </>

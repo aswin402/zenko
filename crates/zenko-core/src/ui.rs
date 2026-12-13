@@ -306,6 +306,8 @@ pub struct SurfaceCustomization {
     pub scrollbar_width_px: u8,
     #[serde(default = "default_scrollbar_thumb_height_px")]
     pub scrollbar_thumb_height_px: u8,
+    #[serde(default = "default_scrollbar_horizontal_thumb_width_px")]
+    pub scrollbar_horizontal_thumb_width_px: u8,
     #[serde(default = "default_scrollbar_color")]
     pub scrollbar_color: String,
     #[serde(default)]
@@ -332,6 +334,8 @@ pub struct SurfaceCustomization {
     pub modal_style: String,
     #[serde(default = "default_popover_style")]
     pub popover_style: String,
+    #[serde(default = "default_menu_open_animation")]
+    pub menu_open_animation: String,
     #[serde(default = "default_element_chrome")]
     pub element_chrome: String,
     #[serde(default = "default_table_style")]
@@ -362,6 +366,7 @@ impl Default for SurfaceCustomization {
             scrollbar_style: default_scrollbar_style(),
             scrollbar_width_px: default_scrollbar_width_px(),
             scrollbar_thumb_height_px: default_scrollbar_thumb_height_px(),
+            scrollbar_horizontal_thumb_width_px: default_scrollbar_horizontal_thumb_width_px(),
             scrollbar_color: default_scrollbar_color(),
             scrollbar_custom_color: String::new(),
             scroll_indicator: default_scroll_indicator(),
@@ -375,6 +380,7 @@ impl Default for SurfaceCustomization {
             link_hover_style: default_link_hover_style(),
             modal_style: default_modal_style(),
             popover_style: default_popover_style(),
+            menu_open_animation: default_menu_open_animation(),
             element_chrome: default_element_chrome(),
             table_style: default_table_style(),
             tooltip_style: default_tooltip_style(),
@@ -407,6 +413,12 @@ fn default_scrollbar_width_px() -> u8 {
 }
 fn default_scrollbar_thumb_height_px() -> u8 {
     20
+}
+fn default_scrollbar_horizontal_thumb_width_px() -> u8 {
+    36
+}
+fn default_menu_open_animation() -> String {
+    "transitions_dropdown".to_string()
 }
 fn default_scrollbar_color() -> String {
     "theme_accent".to_string()
@@ -1483,6 +1495,10 @@ pub struct ChatPageSlotConfig {
     pub composer_focus_color: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composer_focus_custom_color: Option<String>,
+    #[serde(default = "default_composer_focus_width_px")]
+    pub composer_focus_width_px: f32,
+    #[serde(default = "default_composer_focus_intensity")]
+    pub composer_focus_intensity: String,
     #[serde(default = "default_true_ui")]
     pub composer_loader_gradient: bool,
     #[serde(default = "default_true_ui")]
@@ -1800,6 +1816,8 @@ impl Default for ChatPageSlotConfig {
             composer_focus_style: default_composer_focus_style(),
             composer_focus_color: default_composer_focus_color(),
             composer_focus_custom_color: None,
+            composer_focus_width_px: default_composer_focus_width_px(),
+            composer_focus_intensity: default_composer_focus_intensity(),
             composer_loader_gradient: true,
             composer_loader_glow: true,
             chatcn_sources_variant: default_chatcn_sources_variant(),
@@ -1856,6 +1874,8 @@ fn default_composer_cursor_speed() -> String { "smooth".into() }
 fn default_composer_input_animation() -> String { "skiper106_focus".into() }
 fn default_composer_focus_style() -> String { "accent_border".into() }
 fn default_composer_focus_color() -> String { "theme_accent".into() }
+fn default_composer_focus_width_px() -> f32 { 1.5 }
+fn default_composer_focus_intensity() -> String { "balanced".into() }
 fn default_chatcn_sources_variant() -> String { "chatcn_source_document".into() }
 fn default_composer_backdrop_style() -> String { "soft_blur_shadow".into() }
 fn default_composer_backdrop_blur_px() -> u8 { 12 }

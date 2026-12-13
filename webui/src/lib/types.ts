@@ -1313,6 +1313,8 @@ export interface ComponentSlots {
       | 'spring_pop'
       | 'blur_rise'
       | 'gooey_morph'
+      | 'slide_glide'
+      | 'unfold_clip'
       | 'instant'
     composer_menu_density?: 'compact' | 'comfortable'
     chatcn_mode_switcher_variant?: 'menu_chips' | 'exclusive' | 'pills'
@@ -1519,9 +1521,14 @@ export interface ComponentSlots {
       | 'breathe_ring'
       | 'lift_elevate'
       | 'sweep_border'
+      | 'conic_orbit'
+      | 'top_accent_bar'
+      | 'corner_brackets'
       | 'none'
     composer_focus_color?: 'theme_accent' | 'border_strong' | 'foreground' | 'custom'
     composer_focus_custom_color?: string
+    composer_focus_width_px?: number
+    composer_focus_intensity?: 'subtle' | 'balanced' | 'vivid'
     composer_loader_gradient?: boolean
     composer_loader_glow?: boolean
     chatcn_sources_variant?:
@@ -1779,6 +1786,7 @@ export interface UiCustomization {
     scrollbar_style?: 'accent_thin' | 'muted_thin' | 'minimal'
     scrollbar_width_px?: number
     scrollbar_thumb_height_px?: number
+    scrollbar_horizontal_thumb_width_px?: number
     scrollbar_color?: 'theme_accent' | 'muted_neutral' | 'foreground' | 'border_strong' | 'custom'
     scrollbar_custom_color?: string
     scroll_indicator?:
@@ -1849,6 +1857,14 @@ export interface UiCustomization {
       | 'scribble'
     modal_style?: 'center_morph' | 'scale'
     popover_style?: 'gooey' | 'crisp' | 'beui_popover' | 'beui_popover_morph'
+    menu_open_animation?:
+      | 'transitions_dropdown'
+      | 'spring_pop'
+      | 'blur_rise'
+      | 'gooey_morph'
+      | 'slide_glide'
+      | 'unfold_clip'
+      | 'instant'
     element_chrome?: 'borderless' | 'minimal' | 'bordered'
     table_style?:
       | 'borderless'

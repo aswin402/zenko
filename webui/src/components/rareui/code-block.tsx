@@ -5,6 +5,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Highlight, type PrismTheme } from 'prism-react-renderer'
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
+import { CompactHorizontalScrollOverlay, CompactScrollOverlay } from '@/components/ui/CompactScrollThumb'
 import { cn } from '@/lib/utils'
 
 const TAP_SPRING = { type: 'spring', stiffness: 500, damping: 30 } as const
@@ -292,6 +293,7 @@ export function CodeBlock({
 }: CodeBlockProps) {
     // don't crash on bad props
     const safeLanguage = typeof language === 'string' ? language : 'tsx'
+    const viewportRef = useRef<HTMLDivElement>(null)
     const pageMode = useSyncExternalStore(subscribeToPageMode, resolvePageMode, serverMode)
     const pageAccent = useSyncExternalStore(subscribeToPageAccent, resolvePageAccent, serverAccent)
     const resolvedAccent = accent || pageAccent
@@ -345,16 +347,18 @@ export function CodeBlock({
 
             {!(showFrame && showHeader) && showCopyButton && <CopyButton code={trimmed} floating />}
 
-            <div
-                data-slot='code-block-viewport'
-                role='region'
-                aria-label={filename ?? `${safeLanguage} code`}
-                tabIndex={0}
-                className={cn(
-                    'zenko-thin-scroll min-h-0 flex-1 overflow-auto outline-none selection:bg-(--cb-selection) focus-visible:ring-2 focus-visible:ring-(--cb-accent)/40',
-                    showFrame && 'py-3',
-                )}
-            >
+            <div className='relative min-h-0 flex-1'>
+                <div
+                    ref={viewportRef}
+                    data-slot='code-block-viewport'
+                    role='region'
+                    aria-label={filename ?? `${safeLanguage} code`}
+                    tabIndex={0}
+                    className={cn(
+                        'scrollbar-hide h-full min-h-0 overflow-auto outline-none selection:bg-(--cb-selection) focus-visible:ring-2 focus-visible:ring-(--cb-accent)/40',
+                        showFrame && 'py-3 pb-4',
+                    )}
+                >
                 <Highlight code={trimmed} language={safeLanguage} theme={theme}>
                     {({ tokens, getLineProps, getTokenProps }) => {
                         const gutterWidth = `${String(tokens.length).length}ch`
@@ -397,6 +401,9 @@ export function CodeBlock({
                         )
                     }}
                 </Highlight>
+                </div>
+                <CompactScrollOverlay targetRef={viewportRef} insetPx={8} />
+                <CompactHorizontalScrollOverlay targetRef={viewportRef} insetPx={10} />
             </div>
         </div>
     )

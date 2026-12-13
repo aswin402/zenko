@@ -9,6 +9,7 @@ import { Tooltip } from "@/components/ui/chatcn/tooltip"
 import { useChatcnHighlight } from "@/hooks/use-chatcn-highlight"
 import { type ChatcnTokenLine, chatcnTokenClass, languageLabel } from "@/lib/chatcn-highlighter"
 import { ChevronDownIcon, ChevronUpIcon, WrapTextIcon } from "@/lib/chatcn-icons"
+import { CompactHorizontalScrollOverlay } from "@/components/ui/CompactScrollThumb"
 import { cn } from "@/lib/utils"
 
 /* -------------------------------------------------------------------------------------------------
@@ -319,7 +320,7 @@ function CodeBlockBody({
           tabIndex={0}
           data-wrap={wrap ? "" : undefined}
           className={cn(
-            "chatcn-scroll overflow-x-auto overscroll-x-contain bg-inherit pt-0.5 pb-3.5 font-mono outline-none",
+            "scrollbar-hide overflow-x-auto overscroll-x-contain bg-inherit pt-0.5 pb-4 font-mono outline-none",
             "focus-visible:shadow-[inset_0_0_0_2px_var(--chatcn-accent)]",
             wrap ? "[overflow-wrap:anywhere] break-words whitespace-pre-wrap" : "whitespace-pre",
             // Side fades start after the line-number gutter, so numbers never fade.
@@ -355,6 +356,7 @@ function CodeBlockBody({
             ))}
           </code>
         </pre>
+        <CompactHorizontalScrollOverlay targetRef={preRef} insetPx={10} />
       </section>
       {collapsible ? (
         <div

@@ -105,6 +105,7 @@ export type ModelPickerProps = Omit<React.ComponentProps<'div'>, 'onChange' | 'd
     searchable?: boolean
     triggerClassName?: string
     headerSlot?: React.ReactNode
+    menuAnimation?: string
 }
 
 function ModelPicker({
@@ -115,10 +116,15 @@ function ModelPicker({
     searchable = true,
     triggerClassName,
     headerSlot,
+    menuAnimation,
     className,
     ...props
 }: ModelPickerProps) {
-    const reduced = !!useReducedMotion()
+    const resolvedAnim =
+        menuAnimation ||
+        (typeof document !== 'undefined' ? document.documentElement.dataset.menuOpenAnim : undefined) ||
+        'transitions_dropdown'
+    const reduced = !!useReducedMotion() || resolvedAnim === 'instant'
     const id = useId()
     const listId = `${id}-list`
     const [inner, setInner] = useState(defaultValue ?? models[0]?.id)
@@ -261,9 +267,23 @@ function ModelPicker({
                 })
                 return
             }
+            const openSpring: Transition =
+                resolvedAnim === 'spring_pop'
+                    ? { type: 'spring', duration: 0.44, bounce: 0.34 }
+                    : resolvedAnim === 'slide_glide'
+                        ? { duration: 0.2, ease: [0.22, 1, 0.36, 1] }
+                        : resolvedAnim === 'gooey_morph'
+                            ? { type: 'spring', duration: 0.46, bounce: 0.24 }
+                            : OPEN
             content.style.clipPath = pillWindow(place)
             runningRef.current = [
-                animate(content, { clipPath: fullWindow }, OPEN),
+                animate(
+                    content,
+                    resolvedAnim === 'blur_rise' || resolvedAnim === 'gooey_morph'
+                        ? { clipPath: fullWindow, filter: ['blur(6px)', 'blur(0px)'] }
+                        : { clipPath: fullWindow },
+                    openSpring,
+                ),
                 animate(
                     surface,
                     {
@@ -273,9 +293,9 @@ function ModelPicker({
                         height: [pillHeight, height],
                         borderRadius: [pillHeight / 2, PANEL_RADIUS],
                     },
-                    OPEN,
+                    openSpring,
                 ),
-                animate(surface, { opacity: [0, 1] }, { duration: 0.12 }),
+                animate(surface, { opacity: [0, 1] }, { duration: 0.14 }),
             ]
             return
         }

@@ -299,11 +299,13 @@ export const PromptComposer = memo(function PromptComposer({
   chatSlot,
   contentWidth = 'balanced',
   popoverStyle = 'gooey',
+  menuOpenAnimation,
   themeMode = 'dark',
   extraTools,
   compactWrapper = false,
   previewActiveLoader = false,
   previewBackdrop = false,
+  previewFocused = false,
   attachments,
   onAttachmentsChange,
   onNotify,
@@ -345,11 +347,13 @@ export const PromptComposer = memo(function PromptComposer({
   chatSlot?: ComponentSlots['chat_page']
   contentWidth?: ComponentSlots['chat_page']['content_width']
   popoverStyle?: 'gooey' | 'crisp'
+  menuOpenAnimation?: string
   themeMode?: 'dark' | 'light'
   extraTools?: ReactNode
   compactWrapper?: boolean
   previewActiveLoader?: boolean
   previewBackdrop?: boolean
+  previewFocused?: boolean
   attachments?: ComposerAttachmentItem[]
   onAttachmentsChange?: (next: ComposerAttachmentItem[]) => void
   onNotify?: (msg: string, tone?: 'info' | 'success' | 'error') => void
@@ -558,6 +562,16 @@ export const PromptComposer = memo(function PromptComposer({
   const composerInputAnimation = chatSlot?.composer_input_animation || 'skiper106_focus'
   const composerFocusStyle = chatSlot?.composer_focus_style || 'accent_border'
   const composerFocusColorCss = resolveComposerFocusColor(chatSlot)
+  const composerFocusWidthPx = Math.max(
+    1,
+    Math.min(3, Number(chatSlot?.composer_focus_width_px ?? 1.5)),
+  )
+  const composerFocusIntensity = (chatSlot?.composer_focus_intensity || 'balanced') as
+    | 'subtle'
+    | 'balanced'
+    | 'vivid'
+  const composerFocusGlowScale =
+    composerFocusIntensity === 'subtle' ? 0.6 : composerFocusIntensity === 'vivid' ? 1.55 : 1
   const autocompleteEnabled = chatSlot?.composer_autocomplete_enabled !== false
   const autocompleteStyle = (chatSlot?.composer_autocomplete_style || 'muted_ghost') as
     | 'muted_ghost'
@@ -694,7 +708,11 @@ export const PromptComposer = memo(function PromptComposer({
     (!compactWrapper || previewBackdrop) &&
     chatSlot?.composer_backdrop_shadow !== false &&
     backdropSpec.shadowVariant !== 'none'
-  const menuAnim = chatSlot?.composer_menu_animation || 'transitions_dropdown'
+  const menuAnim =
+    menuOpenAnimation ||
+    (typeof document !== 'undefined' ? document.documentElement.dataset.menuOpenAnim : undefined) ||
+    chatSlot?.composer_menu_animation ||
+    'transitions_dropdown'
   const menuDensity = (chatSlot?.composer_menu_density || 'compact') as 'compact' | 'comfortable'
   const showAttach = chatSlot?.chatcn_show_attach_button !== false
   const attachVariant = chatSlot?.prompt_attach_variant || 'ghost_icon'
@@ -953,11 +971,10 @@ export const PromptComposer = memo(function PromptComposer({
           status={promptStatus}
           variant={composerVariant}
           suppressDefaultSurface={Boolean(customShellClass)}
+          suppressDefaultFocusRing={true}
           clearOnSubmit={false}
           className={cn(
             customShellClass,
-            composerInputAnimation === 'skiper106_focus' && 'zenko-composer-skiper-focus',
-            composerInputAnimation === 'none' && composerFocusStyle === 'none' && 'focus-within:shadow-none',
             showBackdropShadow && 'zenko-composer-float-shadow',
             loaderActive && composerLoaderStyle === 'boardui_composer_loader' && 'bg-transparent shadow-none',
             promptInputChrome,
@@ -965,6 +982,8 @@ export const PromptComposer = memo(function PromptComposer({
           style={
             {
               '--zenko-composer-focus-color': composerFocusColorCss,
+              '--zenko-composer-focus-w': `${composerFocusWidthPx}px`,
+              '--zenko-composer-focus-glow-scale': String(composerFocusGlowScale),
             } as CSSProperties
           }
           data-composer-variant={rawComposerVariant}
@@ -972,6 +991,8 @@ export const PromptComposer = memo(function PromptComposer({
           data-composer-focus={composerInputAnimation}
           data-composer-focus-style={composerFocusStyle}
           data-composer-focus-color={chatSlot?.composer_focus_color || 'theme_accent'}
+          data-composer-focus-intensity={composerFocusIntensity}
+          data-preview-focused={previewFocused ? 'true' : undefined}
         >
           <input
             ref={filePickerRef}

@@ -428,10 +428,12 @@ pub(crate) const OPT_CHATCN_HANDOFF_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_COMPOSER_MENU_ANIMATION: &[StudioOption] = &[
-    StudioOption { value: "transitions_dropdown", label: "Transitions.dev Dropdown", hint: "Origin-aware scale + fade growing smoothly from the trigger (Default)" },
-    StudioOption { value: "spring_pop", label: "Spring Pop", hint: "Crisp physical spring pop-in with subtle lift" },
-    StudioOption { value: "blur_rise", label: "Cross-Blur Rise", hint: "Soft optical cross-blur sliding cleanly upward" },
-    StudioOption { value: "gooey_morph", label: "Gooey Morph", hint: "Liquid gooey popover reveal from the trigger" },
+    StudioOption { value: "transitions_dropdown", label: "Transitions.dev Dropdown", hint: "Origin-aware directional glide + scale growing smoothly from the trigger (Default)" },
+    StudioOption { value: "spring_pop", label: "Spring Pop", hint: "Energetic physical spring pop-in rising with tactile overshoot" },
+    StudioOption { value: "blur_rise", label: "Cross-Blur Rise", hint: "Optical 8px cross-blur dissolving smoothly while sliding into view" },
+    StudioOption { value: "gooey_morph", label: "Gooey Morph", hint: "Elastic liquid stretch & blur morph unfolding out of the trigger" },
+    StudioOption { value: "slide_glide", label: "Directional Slide", hint: "Crisp 14px directional slide glide with zero scale distortion" },
+    StudioOption { value: "unfold_clip", label: "Clip-Path Unfold", hint: "Architectural curtain unfold revealing menu rows cleanly from the trigger edge" },
     StudioOption { value: "instant", label: "Instant (No Motion)", hint: "Zero transition delay for immediate keyboard workflows" },
 ];
 
@@ -606,12 +608,21 @@ pub(crate) const OPT_COMPOSER_INPUT_ANIMATION: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_COMPOSER_FOCUS_STYLE: &[StudioOption] = &[
-    StudioOption { value: "accent_border", label: "Crisp Focus Border", hint: "Clean 1px colored border lighting up around the chat input box on focus (Default)" },
-    StudioOption { value: "glow_halo", label: "Soft Glow Halo", hint: "Colored focus border paired with a soft 3px ambient focus halo" },
-    StudioOption { value: "breathe_ring", label: "Breathing Focus Ring", hint: "Calm animated breathing pulse along the focused composer border & halo" },
-    StudioOption { value: "lift_elevate", label: "Elevation Lift", hint: "Subtle upward lift with colored focus border and deeper grounding shadow" },
-    StudioOption { value: "sweep_border", label: "Focus Sweep Pulse", hint: "Quick luminous border highlight pulse sweeping around the composer on focus" },
+    StudioOption { value: "accent_border", label: "Crisp Focus Border", hint: "Clean colored border lighting up cleanly around the full chat input box on focus (Default)" },
+    StudioOption { value: "glow_halo", label: "Soft Glow Halo", hint: "Colored focus border paired with a soft diffused outer halo" },
+    StudioOption { value: "breathe_ring", label: "Breathing Focus Ring", hint: "Calm continuous breathing corona pulsing gently along the focused composer border" },
+    StudioOption { value: "lift_elevate", label: "Elevation Lift", hint: "Tactile upward lift with colored focus edge and deeper floating elevation shadow" },
+    StudioOption { value: "sweep_border", label: "Focus Sweep Pulse", hint: "Kinetic luminous highlight ripple expanding & settling around the composer on focus" },
+    StudioOption { value: "conic_orbit", label: "Orbiting Focus Beam", hint: "Continuous luminous conic beam gliding smoothly along the focused composer rim" },
+    StudioOption { value: "top_accent_bar", label: "Top Accent Line", hint: "Center-expanding glowing accent hairline gliding across the top composer edge" },
+    StudioOption { value: "corner_brackets", label: "Precision Corner Brackets", hint: "Architectural glowing accent corner ticks illuminating all 4 corners on focus" },
     StudioOption { value: "none", label: "None (Static)", hint: "Keep the chat input box border static when focused" },
+];
+
+pub(crate) const OPT_COMPOSER_FOCUS_INTENSITY: &[StudioOption] = &[
+    StudioOption { value: "subtle", label: "Subtle", hint: "Quiet refined focus highlight with restrained halo" },
+    StudioOption { value: "balanced", label: "Balanced (Default)", hint: "Crisp legible focus edge and balanced ambient glow" },
+    StudioOption { value: "vivid", label: "Vivid", hint: "High-visibility luminous focus ring & stronger glow spread" },
 ];
 
 pub(crate) const OPT_COMPOSER_FOCUS_COLOR: &[StudioOption] = &[

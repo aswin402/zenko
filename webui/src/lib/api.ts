@@ -313,6 +313,8 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     composer_input_animation: 'skiper106_focus',
     composer_focus_style: 'accent_border',
     composer_focus_color: 'theme_accent',
+    composer_focus_width_px: 1.5,
+    composer_focus_intensity: 'balanced',
     composer_loader_gradient: true,
     composer_loader_glow: true,
     chatcn_sources_variant: 'chatcn_source_document',
@@ -403,6 +405,7 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
       scrollbar_style: 'accent_thin',
       scrollbar_width_px: 4,
       scrollbar_thumb_height_px: 20,
+      scrollbar_horizontal_thumb_width_px: 36,
       scrollbar_color: 'theme_accent',
       scrollbar_custom_color: '',
       scroll_indicator: 'none',
@@ -416,6 +419,10 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
       link_hover_style: 'zenko_underline',
       modal_style: 'center_morph',
       popover_style: 'gooey',
+      menu_open_animation:
+        (cfg.surface?.menu_open_animation as any) ||
+        (c?.chat_page?.composer_menu_animation as any) ||
+        'transitions_dropdown',
       element_chrome: 'minimal',
       table_style: 'borderless',
       tooltip_style: 'accent_edge',
@@ -528,14 +535,36 @@ export function resolveGlobalScrollbarTokens(surface: UiCustomization['surface']
     10,
     Math.min(64, Math.round(Number(surface.scrollbar_thumb_height_px ?? 20))),
   )
+  const horizontalThumbWidthPx = Math.max(
+    16,
+    Math.min(120, Math.round(Number(surface.scrollbar_horizontal_thumb_width_px ?? 36))),
+  )
   return {
     styleKey,
     colorKey,
     widthPx,
     thumbHeightPx,
+    horizontalThumbWidthPx,
     thumb: `color-mix(in srgb, ${baseColor} ${idlePct}%, transparent)`,
     thumbHover: `color-mix(in srgb, ${baseColor} ${hoverPct}%, transparent)`,
   }
+}
+
+export function resolveGlobalMenuOpenAnimation(
+  surface?: UiCustomization['surface'],
+  chatSlot?: UiCustomization['components']['chat_page'],
+): NonNullable<UiCustomization['surface']['menu_open_animation']> {
+  const globalAnim = surface?.menu_open_animation
+  const legacyComposerAnim = chatSlot?.composer_menu_animation
+  if (globalAnim && globalAnim !== 'transitions_dropdown') {
+    return globalAnim
+  }
+  if (legacyComposerAnim) {
+    return legacyComposerAnim as NonNullable<UiCustomization['surface']['menu_open_animation']>
+  }
+  return (globalAnim || 'transitions_dropdown') as NonNullable<
+    UiCustomization['surface']['menu_open_animation']
+  >
 }
 
 export function applyUiCustomization(cfg: UiCustomization) {
@@ -599,12 +628,15 @@ export function applyUiCustomization(cfg: UiCustomization) {
   root.dataset.chatScrollbar = sb.styleKey
   set('--scrollbar-size', `${sb.widthPx}px`)
   set('--scrollbar-thumb-height', `${sb.thumbHeightPx}px`)
+  set('--scrollbar-h-thumb-width', `${sb.horizontalThumbWidthPx}px`)
   set('--scrollbar-thumb', sb.thumb)
   set('--scrollbar-thumb-hover', sb.thumbHover)
-  // Unify entire website (including Chat Page) onto the single global vertical scrollbar tokens
+  // Unify entire website (including Chat Page) onto the single global scrollbar tokens
   set('--chat-scrollbar-size', `${sb.widthPx}px`)
   set('--chat-scrollbar-thumb', sb.thumb)
   set('--chat-scrollbar-thumb-hover', sb.thumbHover)
+  root.dataset.menuOpenAnim = resolveGlobalMenuOpenAnimation(cfg.surface, cfg.components?.chat_page)
+  root.dataset.popoverStyle = cfg.surface.popover_style || 'gooey'
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('zenko-scrollbar-updated'))
   }

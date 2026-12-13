@@ -1834,6 +1834,11 @@ export default function App() {
               onSelectConnector={() => setActiveView('setup')}
               composerStyle={ui.components.composer}
               chatSlot={ui.components.chat_page}
+              menuOpenAnimation={
+                ui.surface.menu_open_animation ||
+                ui.components.chat_page.composer_menu_animation ||
+                'transitions_dropdown'
+              }
               popoverStyle={
                 (ui.components.chat_page.chat_popover_style || ui.surface.popover_style) === 'crisp'
                   ? 'crisp'

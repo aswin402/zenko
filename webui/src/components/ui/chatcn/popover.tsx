@@ -200,7 +200,12 @@ function PopoverContent({
         : undefined,
     [anchor],
   )
-  const hasCustomMenuAnim = Boolean((props as Record<string, unknown>)["data-composer-menu-anim"])
+  const explicitMenuAnim = (props as Record<string, unknown>)["data-composer-menu-anim"] as
+    | string
+    | undefined
+  const globalMenuAnim =
+    typeof document !== "undefined" ? document.documentElement.dataset.menuOpenAnim : undefined
+  const resolvedMenuAnim = explicitMenuAnim || globalMenuAnim || "transitions_dropdown"
   return (
     <>
       {virtualRef ? <PopoverPrimitive.Anchor virtualRef={virtualRef} /> : null}
@@ -228,11 +233,11 @@ function PopoverContent({
           className={cn(
             "z-[90]",
             popupSurface,
-            !hasCustomMenuAnim && popupMotion,
             "chatcn-text-14 overflow-auto p-1",
             className,
           )}
           {...props}
+          data-composer-menu-anim={resolvedMenuAnim}
         >
           <LabelContext.Provider value={labels}>{children}</LabelContext.Provider>
         </PopoverPrimitive.Content>

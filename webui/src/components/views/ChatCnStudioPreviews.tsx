@@ -28,7 +28,7 @@ import {
   WorkedForThoughtsStreamBody,
   type WorkedForGroupStyle,
 } from '@/components/chat/AgentResponseFlow'
-import { formatTokenCount } from '@/lib/api'
+import { formatTokenCount, resolveGlobalMenuOpenAnimation } from '@/lib/api'
 import {
   ContextMeterControl,
   ContextMeterMenuContent,
@@ -655,7 +655,7 @@ function PromptModelPickerPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
   const chrome = resolveComponentChrome(chatSlot, 'prompt_model_picker')
   const menuPanelChrome = resolveComponentChrome(chatSlot, 'prompt_menu_panel')
   const reasoningEffortChrome = resolveComponentChrome(chatSlot, 'chatcn_reasoning_effort')
-  const menuAnim = chatSlot.composer_menu_animation || 'transitions_dropdown'
+  const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
   const menuDensity = (chatSlot.composer_menu_density || 'compact') as 'compact' | 'comfortable'
   const pickerStyle = ui.components.composer.model_picker_style || 'chatcn_model_picker'
   const visible = chatSlot.chatcn_show_model_picker !== false
@@ -703,7 +703,7 @@ function PromptPermissionPreview({ ui }: { ui: UiCustomization }) {
   const [perm, setPerm] = useState<ZenkoPermissionMode>('autonomous')
   const chrome = resolveComponentChrome(chatSlot, 'prompt_permission')
   const menuPanelChrome = resolveComponentChrome(chatSlot, 'prompt_menu_panel')
-  const menuAnim = chatSlot.composer_menu_animation || 'transitions_dropdown'
+  const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
   const menuDensity = (chatSlot.composer_menu_density || 'compact') as 'compact' | 'comfortable'
   const visible = chatSlot.chatcn_show_permission_mode !== false
   const permVar = chatSlot.prompt_permission_variant || 'chatcn_dropdown'
@@ -743,7 +743,7 @@ function PromptZModePreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
   const [open, setOpen] = useState(false)
   const chrome = resolveComponentChrome(chatSlot, 'prompt_zmode')
   const menuPanelChrome = resolveComponentChrome(chatSlot, 'prompt_menu_panel')
-  const menuAnim = chatSlot.composer_menu_animation || 'transitions_dropdown'
+  const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
   const menuDensity = (chatSlot.composer_menu_density || 'compact') as 'compact' | 'comfortable'
   const styleKey = ui.components.composer.concise_button_style || 'minimal_ghost'
   const visible = chatSlot.chatcn_show_zmode !== false
@@ -935,7 +935,7 @@ function ComposerAutocompletePreview({ ui }: { ui: UiCustomization }) {
 function PromptMenuPanelPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
   const chatSlot = ui.components.chat_page
   const [animSeq, setAnimSeq] = useState(0)
-  const menuAnim = chatSlot.composer_menu_animation || 'transitions_dropdown'
+  const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
   const menuDensity = (chatSlot.composer_menu_density || 'compact') as 'compact' | 'comfortable'
   const panelChrome = resolveComponentChrome(chatSlot, 'prompt_menu_panel')
   const rowPad = menuDensity === 'comfortable' ? 'py-2.5' : 'py-1.5'
@@ -1342,21 +1342,47 @@ function ChatCnTurnMetaPreview({ ui }: { ui: UiCustomization }) {
 function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
   const [draft, setDraft] = useState('@workspace Audit startup memory usage')
   const [perm, setPerm] = useState<'autonomous' | 'balanced' | 'strict' | 'plan'>('autonomous')
+  const [previewFocused, setPreviewFocused] = useState(true)
+  const [focusReplaySeq, setFocusReplaySeq] = useState(0)
   const chatSlot = ctx.ui.components.chat_page
   const variantLabel = chatSlot.chatcn_composer_variant || 'default'
   const backdropLabel = chatSlot.composer_backdrop_style || 'soft_blur_shadow'
+  const focusStyleLabel = chatSlot.composer_focus_style || 'accent_border'
+  const focusWidthPx = Number(chatSlot.composer_focus_width_px ?? 1.5)
   const blurPx = Number(chatSlot.composer_backdrop_blur_px ?? 12)
   const shadowOn = chatSlot.composer_backdrop_shadow !== false
+
+  useEffect(() => {
+    setFocusReplaySeq((n) => n + 1)
+  }, [focusStyleLabel, chatSlot.composer_focus_color, chatSlot.composer_focus_custom_color, focusWidthPx, chatSlot.composer_focus_intensity])
 
   return (
     <ChatCnPreviewStage ui={ctx.ui} maxWidth="max-w-full">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
         <span>
-          shell: <strong style={{ color: 'var(--accent)' }}>{variantLabel}</strong>
+          shell: <strong style={{ color: 'var(--accent)' }}>{variantLabel}</strong> · focus:{' '}
+          <strong style={{ color: 'var(--accent)' }}>{focusStyleLabel}</strong> ({focusWidthPx}px)
         </span>
-        <span>
-          backdrop: {backdropLabel} · blur: {blurPx}px · shadow: {shadowOn ? 'on' : 'off'}
-        </span>
+        <div className="flex items-center gap-2">
+          <span>
+            backdrop: {backdropLabel} · blur: {blurPx}px · shadow: {shadowOn ? 'on' : 'off'}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setPreviewFocused((f) => !f)
+              setFocusReplaySeq((n) => n + 1)
+            }}
+            className={cn(
+              'cursor-pointer rounded-md border px-2 py-0.5 text-[10px] transition-colors',
+              previewFocused
+                ? 'border-[var(--accent)]/60 bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
+            )}
+          >
+            {previewFocused ? 'Focus preview: ON' : 'Focus preview: OFF'}
+          </button>
+        </div>
       </div>
       <div className="relative w-full min-w-0 overflow-hidden rounded-[var(--radius)] border border-[var(--border)]/60 bg-[var(--bg)]">
         {/* Sample background chat transcript lines behind the sticky composer so top & bottom blur + shadow is unmistakably visible */}
@@ -1384,7 +1410,7 @@ function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
             </p>
             <div className="flex items-center gap-2 font-mono text-[11px] text-[var(--fg)]/70">
               <span className="rounded bg-[var(--accent)]/18 px-1.5 py-0.5 text-[var(--accent)]">
-                v0.1.159
+                v0.1.177
               </span>
               <span className="truncate">
                 Bottom edge content feathers smoothly under the floating bottom shadow gap.
@@ -1392,10 +1418,12 @@ function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
             </div>
           </div>
         </div>
-        <div className="relative z-10">
+        <div key={`prompt-focus-${focusReplaySeq}`} className="relative z-10">
           <PromptComposer
             compactWrapper
             previewBackdrop
+            previewFocused={previewFocused}
+            menuOpenAnimation={resolveGlobalMenuOpenAnimation(ctx.ui.surface, chatSlot)}
             value={draft}
             onChange={setDraft}
             onSend={() => setDraft('')}
@@ -2337,7 +2365,7 @@ export function renderChatCnStudioPreview(
       const menuChrome = resolveComponentChrome(chatSlot, 'context_meter_menu')
       const menuStyle = (chatSlot.context_meter_menu_style ||
         'detailed_breakdown') as ContextMeterMenuStyleKey
-      const menuAnim = chatSlot.composer_menu_animation || 'transitions_dropdown'
+      const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
       const variant = chatSlot.chatcn_context_meter_variant || 'ring'
       const sampleSegments = [
         { key: 'system', label: 'System (KV frozen)', tokens: 14_200 },
@@ -2371,7 +2399,7 @@ export function renderChatCnStudioPreview(
       const menuChrome = resolveComponentChrome(chatSlot, 'context_meter_menu')
       const menuStyle = (chatSlot.context_meter_menu_style ||
         'detailed_breakdown') as ContextMeterMenuStyleKey
-      const menuAnim = chatSlot.composer_menu_animation || 'transitions_dropdown'
+      const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
       return (
         <ChatCnPreviewStage ui={ui} key={`cmm-${menuStyle}-${menuAnim}-${replayTick}`}>
           <div className="flex justify-center">

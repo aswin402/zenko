@@ -15,6 +15,7 @@ import { Tooltip } from "@/components/beui-kit/components/motion/tooltip";
 import { SPRING_PRESS } from "@/components/beui-kit/lib/ease";
 import { useCopy } from "@/components/beui-kit/lib/hooks/use-copy";
 import { useMessages } from "@/components/beui-kit/lib/i18n";
+import { CompactHorizontalScrollOverlay, CompactScrollOverlay } from "@/components/ui/CompactScrollThumb";
 import { cn } from "@/lib/utils";
 
 export const codeBlockMessages = {
@@ -170,11 +171,12 @@ export function CodeBlock({
         ) : null}
       </div>
 
+      <div className="relative">
       <div
         ref={viewportRef}
         role={streaming ? "log" : undefined}
         aria-live={streaming ? "polite" : undefined}
-        className="scrollbar-hide overflow-auto border-t border-foreground/[0.06] py-2"
+        className="scrollbar-hide overflow-auto border-t border-foreground/[0.06] py-2 pb-3.5"
         style={{ maxHeight }}
       >
         <pre className="m-0 min-w-max font-mono text-xs leading-5 text-foreground/85">
@@ -214,6 +216,9 @@ export function CodeBlock({
             })}
           </code>
         </pre>
+      </div>
+      <CompactScrollOverlay targetRef={viewportRef} insetPx={6} />
+      <CompactHorizontalScrollOverlay targetRef={viewportRef} insetPx={10} />
       </div>
     </div>
   );

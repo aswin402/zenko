@@ -1,7 +1,8 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, CircleCheck, CircleX, Copy, Loader2, Terminal } from 'lucide-react'
+import { CompactHorizontalScrollOverlay } from '@/components/ui/CompactScrollThumb'
 import { cn } from '@/lib/utils'
 
 /**
@@ -26,6 +27,7 @@ export function ShadcnCodeBlock({
 }) {
   const [copied, setCopied] = useState(false)
   const [wrap, setWrap] = useState(defaultWrap)
+  const scrollRef = useRef<HTMLDivElement>(null)
   const lines = code.replace(/\n$/, '').split('\n')
 
   const handleCopy = () => {
@@ -73,19 +75,25 @@ export function ShadcnCodeBlock({
           </button>
         </div>
       </div>
-      <div className="overflow-x-auto p-3 font-mono text-[12px] leading-relaxed">
-        <pre className={cn('m-0', wrap && 'whitespace-pre-wrap break-words')}>
-          {lines.map((line, i) => (
-            <div key={i} className="flex gap-3">
-              {showLineNumbers ? (
-                <span className="w-6 shrink-0 select-none text-right text-[11px] tabular-nums text-[var(--muted)]/55">
-                  {i + 1}
-                </span>
-              ) : null}
-              <code className="min-w-0 flex-1">{line || ' '}</code>
-            </div>
-          ))}
-        </pre>
+      <div className="relative">
+        <div
+          ref={scrollRef}
+          className="scrollbar-hide overflow-x-auto p-3 pb-4 font-mono text-[12px] leading-relaxed"
+        >
+          <pre className={cn('m-0', wrap && 'whitespace-pre-wrap break-words')}>
+            {lines.map((line, i) => (
+              <div key={i} className="flex gap-3">
+                {showLineNumbers ? (
+                  <span className="w-6 shrink-0 select-none text-right text-[11px] tabular-nums text-[var(--muted)]/55">
+                    {i + 1}
+                  </span>
+                ) : null}
+                <code className="min-w-0 flex-1">{line || ' '}</code>
+              </div>
+            ))}
+          </pre>
+        </div>
+        <CompactHorizontalScrollOverlay targetRef={scrollRef} insetPx={10} />
       </div>
     </div>
   )

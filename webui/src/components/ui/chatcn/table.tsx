@@ -11,7 +11,10 @@ import {
   DialogTitle,
 } from "@/components/ui/chatcn/dialog"
 import { CheckIcon, ChevronDownIcon, CopyIcon, Maximize2Icon } from "@/lib/chatcn-icons"
-import { CompactScrollOverlay } from "@/components/ui/CompactScrollThumb"
+import {
+  CompactHorizontalScrollOverlay,
+  CompactScrollOverlay,
+} from "@/components/ui/CompactScrollThumb"
 import { cn } from "@/lib/utils"
 
 /* -------------------------------------------------------------------------------------------------
@@ -378,6 +381,7 @@ function Table({
           topOffsetPx={36}
           chatScoped={true}
         />
+        <CompactHorizontalScrollOverlay targetRef={scrollRef} insetPx={10} />
       </div>
       {hideActions ? null : (
         <div
