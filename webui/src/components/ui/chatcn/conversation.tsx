@@ -105,6 +105,8 @@ interface ConversationContentProps extends React.ComponentProps<"div"> {
   label?: string
   /** Enable HeroUI v3 dynamic ScrollShadow masks on the transcript viewport. */
   useHeroScrollShadow?: boolean
+  /** Disable the top edge fade mask while a sticky live turn header is pinned flush at `top-0`. */
+  disableTopFade?: boolean
 }
 
 /**
@@ -115,6 +117,7 @@ function ConversationContent({
   viewportClassName,
   label = "Conversation",
   useHeroScrollShadow = false,
+  disableTopFade = false,
   className,
   children,
   ...props
@@ -161,7 +164,9 @@ function ConversationContent({
           aria-live="off"
           tabIndex={0}
           size={44}
+          visibility={disableTopFade ? "bottom" : "auto"}
           data-slot="conversation-viewport"
+          data-top-fade-disabled={disableTopFade ? "true" : undefined}
           className={cn(
             "scrollbar-hide min-h-0 flex-1 overflow-y-auto outline-none [overflow-anchor:auto]",
             "focus-visible:outline-chatcn-accent focus-visible:outline-2 focus-visible:-outline-offset-2",
@@ -193,8 +198,10 @@ function ConversationContent({
         // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable regions must be focusable
         tabIndex={0}
         data-slot="conversation-viewport"
+        data-top-fade-disabled={disableTopFade ? "true" : undefined}
         className={cn(
-          "scrollbar-hide chatcn-scroll-fade min-h-0 flex-1 overflow-y-auto outline-none [overflow-anchor:auto]",
+          "scrollbar-hide min-h-0 flex-1 overflow-y-auto outline-none [overflow-anchor:auto]",
+          !disableTopFade && "chatcn-scroll-fade",
           "focus-visible:outline-chatcn-accent focus-visible:outline-2 focus-visible:-outline-offset-2",
           viewportClassName,
         )}

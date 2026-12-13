@@ -2141,52 +2141,55 @@ export function ChatStream({
               />
             ) : null}
             <MessageContent className={cn(agentSurfaceClass, agentMessageChrome)}>
-              <div
-                data-slot="live-agent-header"
-                data-sticky={isRunning ? 'true' : 'false'}
-                className={cn(
-                  'flex flex-wrap items-center gap-2',
-                  isRunning &&
-                    'sticky top-0 z-20 -mx-2 bg-[var(--bg)] px-2 pb-2 pt-1.5',
-                )}
-              >
-                <ZenkoAssistantHeader
-                  model={activeModel}
-                  timestamp={turnStartedAt ? new Date(turnStartedAt).toISOString() : undefined}
-                  chatSlot={chatSlot}
-                  className="mb-0"
-                />
-                {showOrchestratorStrip && liveOrchestrator ? (
-                  <LiveOrchestratorPill
-                    status={liveOrchestrator}
-                    live={isRunning}
-                    chatSlot={chatSlot}
-                  />
-                ) : null}
-                {activityBadgesPos === 'in_header' ? (
-                  <ZenkoActivityBadgesBar
-                    items={buildTurnActivityBadges(
-                      effectiveLiveTools,
-                      trailingInFlightGroup?.skillCruds ?? [],
-                      chatSlot,
+              {(() => {
+                const liveActivityBadges = buildTurnActivityBadges(
+                  effectiveLiveTools,
+                  trailingInFlightGroup?.skillCruds ?? [],
+                  chatSlot,
+                )
+                return (
+                  <div
+                    data-slot="live-agent-header"
+                    data-sticky={isRunning ? 'true' : 'false'}
+                    className={cn(
+                      'flex flex-col gap-1.5',
+                      isRunning &&
+                        'sticky top-0 z-20 -mx-3 -mt-1 bg-[var(--bg)] px-3 pb-2 pt-1',
                     )}
-                    chatSlot={chatSlot}
-                    compact={true}
-                    className="mt-0"
-                  />
-                ) : null}
-              </div>
-              {activityBadgesPos === 'under_header' ? (
-                <ZenkoActivityBadgesBar
-                  items={buildTurnActivityBadges(
-                    effectiveLiveTools,
-                    trailingInFlightGroup?.skillCruds ?? [],
-                    chatSlot,
-                  )}
-                  chatSlot={chatSlot}
-                  className="mt-1 mb-1.5"
-                />
-              ) : null}
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <ZenkoAssistantHeader
+                        model={activeModel}
+                        timestamp={turnStartedAt ? new Date(turnStartedAt).toISOString() : undefined}
+                        chatSlot={chatSlot}
+                        className="mb-0"
+                      />
+                      {showOrchestratorStrip && liveOrchestrator ? (
+                        <LiveOrchestratorPill
+                          status={liveOrchestrator}
+                          live={isRunning}
+                          chatSlot={chatSlot}
+                        />
+                      ) : null}
+                      {activityBadgesPos === 'in_header' && liveActivityBadges.length > 0 ? (
+                        <ZenkoActivityBadgesBar
+                          items={liveActivityBadges}
+                          chatSlot={chatSlot}
+                          compact={true}
+                          className="mt-0"
+                        />
+                      ) : null}
+                    </div>
+                    {activityBadgesPos === 'under_header' && liveActivityBadges.length > 0 ? (
+                      <ZenkoActivityBadgesBar
+                        items={liveActivityBadges}
+                        chatSlot={chatSlot}
+                        className="mt-0"
+                      />
+                    ) : null}
+                  </div>
+                )
+              })()}
               <div className="mt-1.5">
               <AgentResponseFlow
                 mode={chatcnMode}
@@ -2349,8 +2352,9 @@ export function ChatStream({
       ) : (
         <ConversationContent
           useHeroScrollShadow={useHeroScrollShadow}
-          viewportClassName={cn('zenko-chat-scroll px-5 pb-48 pt-6 sm:px-14 md:px-16', scrollbarChrome)}
-          className={cn(columnWidthClass, turnGapClass)}
+          disableTopFade={isRunning}
+          viewportClassName={cn('zenko-chat-scroll px-5 pb-48 sm:px-14 md:px-16', scrollbarChrome)}
+          className={cn('pt-6', columnWidthClass, turnGapClass)}
           style={columnMaxWidthStyle}
         >
           {transcriptBody}

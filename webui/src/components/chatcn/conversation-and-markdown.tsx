@@ -22,6 +22,7 @@ import {
 } from 'lucide-react'
 import { motion } from 'motion/react'
 import { cn } from '@/lib/utils'
+import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { formatCompactTokens } from '@/lib/api'
 import type {
   ModelInfo,
@@ -554,7 +555,14 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
         })}
       </div>
 
-      <div className="flex max-h-[210px] flex-col gap-0.5 overflow-y-auto pr-0.5">
+      <CompactScrollArea
+        autoHeight
+        minThumbPx={10}
+        maxThumbPx={18}
+        insetPx={6}
+        viewportClassName="max-h-[210px] pr-2.5"
+      >
+        <div className="flex flex-col gap-0.5">
         {loading ? (
           <div className="px-2 py-6 text-center font-mono text-[11px] text-[var(--muted)]">
             Loading live models…
@@ -612,7 +620,8 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
             )
           })
         )}
-      </div>
+        </div>
+      </CompactScrollArea>
 
       {footer}
     </div>

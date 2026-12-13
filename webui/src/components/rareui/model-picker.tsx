@@ -12,6 +12,7 @@ import {
 } from 'motion/react'
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
+import { CompactScrollOverlay } from '@/components/ui/CompactScrollThumb'
 import { cn } from '@/lib/utils'
 
 export type PickerModel = {
@@ -508,6 +509,7 @@ function ModelPicker({
                             </div>
                         )}
 
+                        <div className="relative">
                         <div
                             ref={listRef}
                             id={listId}
@@ -515,7 +517,7 @@ function ModelPicker({
                             tabIndex={searchable ? undefined : -1}
                             aria-label="Models"
                             aria-activedescendant={!searchable && current ? `${id}-option-${active}` : undefined}
-                            className="zenko-thin-scroll relative overflow-y-auto p-1.5 outline-none"
+                            className="scrollbar-hide relative overflow-y-auto p-1.5 pr-3 outline-none"
                             style={{ maxHeight: LIST_MAX_HEIGHT }}
                         >
                             <div
@@ -575,6 +577,14 @@ function ModelPicker({
                                     No models match
                                 </div>
                             )}
+                        </div>
+                        <CompactScrollOverlay
+                            targetRef={listRef}
+                            minThumbPx={10}
+                            maxThumbPx={18}
+                            insetPx={6}
+                            chatScoped={false}
+                        />
                         </div>
 
                         {detailed && current && (

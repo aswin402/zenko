@@ -2676,7 +2676,7 @@ export function renderChatCnRichStudioPreview(
                   ]
                 : []),
             ]
-      const showOrch = chatSlot.chatcn_show_orchestrator_strip !== false
+      const showOrch = chatSlot.chatcn_show_orchestrator_strip === true
       const badgesNode =
         sampleItems.length > 0 ? (
           <ZenkoActivityBadgesBar items={sampleItems} chatSlot={chatSlot} className="mt-0" />

@@ -25,6 +25,7 @@ import {
   ThinkingDepthInlineSection,
 } from '@/components/chat/ThinkingControl'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
+import { CompactScrollOverlay } from '@/components/ui/CompactScrollThumb'
 import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ModelPicker as RareModelPicker, type PickerModel } from '@/components/rareui/model-picker'
@@ -136,6 +137,7 @@ export function ModelPicker({
   const [query, setQuery] = useState('')
   const [freeOnly, setFreeOnly] = useState(false)
   const reqSeq = useRef(0)
+  const portalScrollRef = useRef<HTMLDivElement>(null)
 
   // Seed cache with active provider models already bootstrapped
   useEffect(() => {
@@ -380,7 +382,13 @@ export function ModelPicker({
           )}
         </div>
 
-        <CompactScrollArea autoHeight viewportClassName="max-h-60 pr-2.5">
+        <CompactScrollArea
+          autoHeight
+          minThumbPx={10}
+          maxThumbPx={18}
+          insetPx={6}
+          viewportClassName="max-h-60 pr-2.5"
+        >
           {loading ? (
             <div className="py-6 text-center font-mono text-[11px] text-[var(--muted)]">
               Loading live models...
@@ -804,9 +812,24 @@ export function ModelPicker({
         initialFocus={false}
         data-slot="model-picker-portal"
         data-composer-menu-anim={menuAnimation || 'transitions_dropdown'}
-        className="w-auto max-h-[min(460px,calc(var(--radix-popover-content-available-height)-8px))] overflow-y-auto border-0 bg-transparent p-0 shadow-none"
+        className="w-auto overflow-hidden border-0 bg-transparent p-0 shadow-none"
       >
-        {popoverBody}
+        <div className="relative">
+          <div
+            ref={portalScrollRef}
+            data-slot="model-picker-scroll"
+            className="scrollbar-hide max-h-[min(460px,calc(var(--radix-popover-content-available-height)-8px))] overflow-y-auto overscroll-contain rounded-2xl"
+          >
+            {popoverBody}
+          </div>
+          <CompactScrollOverlay
+            targetRef={portalScrollRef}
+            minThumbPx={10}
+            maxThumbPx={18}
+            insetPx={8}
+            chatScoped={false}
+          />
+        </div>
       </PopoverContent>
     </Popover>
   )

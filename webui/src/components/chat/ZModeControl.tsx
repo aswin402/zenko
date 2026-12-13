@@ -1,4 +1,4 @@
-import { memo, type CSSProperties } from 'react'
+import { memo, useRef, type CSSProperties } from 'react'
 import { ChevronDown, Flame, Gauge, RotateCcw, Sparkles, Zap, type LucideIcon } from 'lucide-react'
 import type {
   ComponentSlots,
@@ -8,6 +8,7 @@ import type {
   ZModeDescriptor,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { CompactScrollOverlay } from '@/components/ui/CompactScrollThumb'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 
@@ -454,6 +455,7 @@ export const ZModeControl = memo(function ZModeControl({
 
   const nextIdx = (ZMODE_CYCLE_ORDER.indexOf(zmode) + 1) % ZMODE_CYCLE_ORDER.length
   const nextLabel = modes.find((m) => m.id === ZMODE_CYCLE_ORDER[nextIdx])?.label || 'Balanced'
+  const zmodeScrollRef = useRef<HTMLDivElement>(null)
 
   return (
     <div
@@ -534,11 +536,17 @@ export const ZModeControl = memo(function ZModeControl({
             data-slot="zmode-popover"
             data-composer-menu-anim={menuAnimation || 'transitions_dropdown'}
             className={cn(
-              'w-76 max-h-[min(420px,var(--radix-popover-content-available-height))] overflow-y-auto rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl',
+              'w-76 overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-0 shadow-2xl',
               menuPanelClassName,
             )}
           >
-            <div className="mb-1 flex items-center justify-between px-2 py-1">
+            <div className="relative">
+              <div
+                ref={zmodeScrollRef}
+                data-slot="zmode-popover-scroll"
+                className="scrollbar-hide max-h-[min(420px,calc(var(--radix-popover-content-available-height)-8px))] overflow-y-auto overscroll-contain p-1.5"
+              >
+                <div className="mb-1 flex items-center justify-between px-2 py-1">
               <div className="flex items-center gap-1.5">
                 <Gauge size={12} style={{ color: 'var(--zmode-accent)' }} />
                 <span className="text-[11.5px] font-semibold text-[var(--fg)]">ZMode</span>
@@ -595,18 +603,27 @@ export const ZModeControl = memo(function ZModeControl({
               })}
             </div>
 
-            {zmodeCustomized && onSelectZMode && (
-              <div className="mt-1.5 border-t border-[var(--border)]/70 px-1.5 pt-1.5">
-                <button
-                  type="button"
-                  onClick={() => handleSelectMode(zmode)}
-                  className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 font-mono text-[10px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
-                >
-                  <RotateCcw size={10} />
-                  <span>Reset custom knobs to {activeDesc.label}</span>
-                </button>
+                {zmodeCustomized && onSelectZMode && (
+                  <div className="mt-1.5 border-t border-[var(--border)]/70 px-1.5 pt-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMode(zmode)}
+                      className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 font-mono text-[10px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
+                    >
+                      <RotateCcw size={10} />
+                      <span>Reset custom knobs to {activeDesc.label}</span>
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
+              <CompactScrollOverlay
+                targetRef={zmodeScrollRef}
+                minThumbPx={10}
+                maxThumbPx={18}
+                insetPx={8}
+                chatScoped={false}
+              />
+            </div>
           </PopoverContent>
         </Popover>
       </ZenkoTooltip>

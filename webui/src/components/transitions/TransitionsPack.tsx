@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Brain, ChevronDown } from "lucide-react";
 import { useReducedMotion } from "motion/react";
+import { CompactScrollOverlay } from "@/components/ui/CompactScrollThumb";
 import { cn } from "@/lib/utils";
 
 /**
@@ -246,7 +247,7 @@ export function TransitionsReasoningStream({
       </button>
 
       {open && text.trim().length > 0 ? (
-        <div className="px-3 pb-2 pt-0.5">
+        <div className="relative px-3 pb-2 pt-0.5">
           <div
             ref={scrollRef}
             onScroll={() => {
@@ -256,7 +257,7 @@ export function TransitionsReasoningStream({
             }}
             data-slot="transitions-reasoning-scroll"
             data-visible-lines="5"
-            className="zenko-chat-scroll overflow-y-auto border-l border-[var(--accent)]/45 pl-2.5 pr-1 font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap text-[var(--muted)]"
+            className="scrollbar-hide overflow-y-auto border-l border-[var(--accent)]/45 pl-2.5 pr-3 font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap text-[var(--muted)]"
             style={{
               maxHeight: height,
               maskImage:
@@ -267,6 +268,13 @@ export function TransitionsReasoningStream({
           >
             {text}
           </div>
+          <CompactScrollOverlay
+            targetRef={scrollRef}
+            minThumbPx={10}
+            maxThumbPx={18}
+            insetPx={6}
+            chatScoped={true}
+          />
         </div>
       ) : null}
     </div>

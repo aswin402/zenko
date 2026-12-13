@@ -334,6 +334,7 @@ export function summarizeWorkEntries(
   opts?: {
     totalDurationMs?: number
     includeWorkedPrefix?: boolean
+    prefixWord?: 'Worked' | 'Working'
     showDuration?: boolean
     showSummary?: boolean
   },
@@ -391,10 +392,11 @@ export function summarizeWorkEntries(
     return summary || 'working'
   }
   const dur = showDur ? formatCompactDuration(estimatedMs) : ''
-  if (dur && summary) return `Worked for ${dur} · ${summary}`
-  if (dur) return `Worked for ${dur}`
-  if (summary) return `Worked · ${summary}`
-  return 'Completed steps'
+  const prefix = opts?.prefixWord ?? 'Worked'
+  if (dur && summary) return `${prefix} for ${dur} · ${summary}`
+  if (dur) return `${prefix} for ${dur}`
+  if (summary) return `${prefix} · ${summary}`
+  return prefix === 'Working' ? 'Working' : 'Completed steps'
 }
 
 /* ============================================================================
@@ -1428,98 +1430,6 @@ function buildFlatRailItems({
   return items
 }
 
-function PhaseWorkBlock({
-  entries,
-  defaultOpen,
-  isLiveActive,
-  startedAt,
-  chatSlot,
-  findApprovalForTool,
-  onResolveApproval,
-  onRetryTool,
-}: {
-  entries: readonly ExecutionTimelineEntry[]
-  defaultOpen: boolean
-  isLiveActive: boolean
-  startedAt?: number
-  chatSlot: ComponentSlots['chat_page']
-  findApprovalForTool: (tool: NormalizedToolStep) => ApprovalRecord | undefined
-  onResolveApproval?: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
-  onRetryTool?: (toolName: string, argsPreview?: string) => void
-}) {
-  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
-  const open = manualOpen ?? (isLiveActive || defaultOpen)
-  const summary = useMemo(() => summarizeWorkEntries(entries), [entries])
-  const items = buildFlatRailItems({
-    entries,
-    startedAt,
-    chatSlot,
-    findApprovalForTool,
-    onResolveApproval,
-    onRetryTool,
-  })
-
-  const railStyle = (chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle
-  const railDensity = (chatSlot.agent_tree_density || 'balanced') as TreeRailDensity
-  const railColor = resolveTreeRailColor(chatSlot)
-  const treeRailChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', {
-    padIfStyled: 'px-2.5 py-2',
-  })
-
-  if (items.length === 0) return null
-
-  return (
-    <div data-slot="agent-work-phase" className="min-w-0">
-      <button
-        type="button"
-        onClick={() => setManualOpen(!open)}
-        className="flex min-w-0 cursor-pointer items-center gap-1.5 py-0.5 text-left text-[13px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
-      >
-        {open ? (
-          <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/75" />
-        ) : (
-          <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/75" />
-        )}
-        {isLiveActive ? (
-          <ShimmerText active={true}>{summary}</ShimmerText>
-        ) : (
-          <span className="truncate">{summary}</span>
-        )}
-      </button>
-
-      <AnimatePresence initial={false}>
-        {open ? (
-          <motion.div
-            key="phase-rail-open"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            className="overflow-hidden"
-          >
-            <div
-              data-slot="agent-tree-rail"
-              className={cn('mt-1 flex flex-col', treeRailChrome)}
-            >
-              {items.map((item, idx) => (
-                <TreeRailRow
-                  key={item.key}
-                  isLast={idx === items.length - 1}
-                  railStyle={railStyle}
-                  density={railDensity}
-                  railColor={railColor}
-                >
-                  {item.node}
-                </TreeRailRow>
-              ))}
-            </div>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
-    </div>
-  )
-}
-
 const VERTICAL_THINKING_FRAME_CLASS: Readonly<Record<string, string>> = {
   minimal: 'w-full',
   inline: 'w-full border-l-2 border-[var(--accent)]/55 pl-3',
@@ -1770,6 +1680,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
       {open ? (
         <div
           className={cn(
+            'relative',
             isFramed || isTerminalMonologue
               ? 'px-3 pb-2 pt-0.5'
               : 'mt-1 ml-1',
@@ -1785,7 +1696,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
             data-slot="aicss-thinking-scroll"
             data-visible-lines="5"
             className={cn(
-              'zenko-chat-scroll overflow-y-auto pl-3 pr-1.5 py-1 whitespace-pre-wrap text-[var(--muted)]',
+              'scrollbar-hide overflow-y-auto pl-3 pr-3 py-1 whitespace-pre-wrap text-[var(--muted)]',
               isTerminalMonologue
                 ? 'border-l border-[var(--accent)]/55 font-mono text-[11.5px] leading-[1.6]'
                 : isAccentRail
@@ -1803,6 +1714,13 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
           >
             {content}
           </div>
+          <CompactScrollOverlay
+            targetRef={scrollRef}
+            minThumbPx={10}
+            maxThumbPx={18}
+            insetPx={6}
+            chatScoped={true}
+          />
         </div>
       ) : null}
     </div>
@@ -1961,40 +1879,49 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
           {items.length} {items.length === 1 ? 'call' : 'calls'}
         </span>
       </div>
-      <div
-        ref={scrollRef}
-        onScroll={() => {
-          const el = scrollRef.current
-          if (!el) return
-          pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
-        }}
-        data-slot="vertical-tools-scroll"
-        data-visible-tools="5"
-        data-rail-style={(chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle}
-        className="zenko-chat-scroll flex flex-col overflow-y-auto overflow-x-hidden px-3 py-1.5"
-        style={{
-          maxHeight: VERTICAL_TOOLS_VIEWPORT_PX,
-          maskImage:
-            items.length > 5
-              ? 'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)'
-              : undefined,
-          WebkitMaskImage:
-            items.length > 5
-              ? 'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)'
-              : undefined,
-        }}
-      >
-        {items.map((item, idx) => (
-          <TreeRailRow
-            key={item.key}
-            isLast={idx === items.length - 1}
-            railStyle={(chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle}
-            density={(chatSlot.agent_tree_density || 'balanced') as TreeRailDensity}
-            railColor={resolveTreeRailColor(chatSlot)}
-          >
-            {item.node}
-          </TreeRailRow>
-        ))}
+      <div className="relative min-w-0">
+        <div
+          ref={scrollRef}
+          onScroll={() => {
+            const el = scrollRef.current
+            if (!el) return
+            pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+          }}
+          data-slot="vertical-tools-scroll"
+          data-visible-tools="5"
+          data-rail-style={(chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle}
+          className="scrollbar-hide flex flex-col overflow-y-auto overflow-x-hidden pl-3 pr-3.5 py-1.5"
+          style={{
+            maxHeight: VERTICAL_TOOLS_VIEWPORT_PX,
+            maskImage:
+              items.length > 5
+                ? 'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)'
+                : undefined,
+            WebkitMaskImage:
+              items.length > 5
+                ? 'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)'
+                : undefined,
+          }}
+        >
+          {items.map((item, idx) => (
+            <TreeRailRow
+              key={item.key}
+              isLast={idx === items.length - 1}
+              railStyle={(chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle}
+              density={(chatSlot.agent_tree_density || 'balanced') as TreeRailDensity}
+              railColor={resolveTreeRailColor(chatSlot)}
+            >
+              {item.node}
+            </TreeRailRow>
+          ))}
+        </div>
+        <CompactScrollOverlay
+          targetRef={scrollRef}
+          minThumbPx={10}
+          maxThumbPx={18}
+          insetPx={6}
+          chatScoped={true}
+        />
       </div>
     </div>
   )
@@ -2207,29 +2134,41 @@ export function WorkedForThoughtsStreamBody({
   streamStyle?: string
   maxHeightPx?: number
 }) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+
   if (streamStyle === 'beui_agent_activity') {
     const activityItems = splitReasoningToActivityItems(text)
     return (
-      <div
-        data-slot="worked-for-thoughts-scroll"
-        data-stream-style="beui_agent_activity"
-        data-scrollable="true"
-        className="zenko-chat-scroll flex flex-col gap-1.5 overflow-y-auto overflow-x-hidden pr-1.5 py-1 text-[12px] leading-[1.6] text-[var(--muted)]"
-        style={{
-          maxHeight: maxHeightPx,
-          maskImage:
-            'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 10px), transparent 100%)',
-          WebkitMaskImage:
-            'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 10px), transparent 100%)',
-        }}
-      >
-        {activityItems.map((item) =>
-          item.type === 'text' ? (
-            <div key={item.id} className="min-w-0 whitespace-pre-wrap">
-              {item.content}
-            </div>
-          ) : null,
-        )}
+      <div className="relative min-w-0">
+        <div
+          ref={scrollRef}
+          data-slot="worked-for-thoughts-scroll"
+          data-stream-style="beui_agent_activity"
+          data-scrollable="true"
+          className="scrollbar-hide flex flex-col gap-1.5 overflow-y-auto overflow-x-hidden pr-3 py-1 text-[12px] leading-[1.6] text-[var(--muted)]"
+          style={{
+            maxHeight: maxHeightPx,
+            maskImage:
+              'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 10px), transparent 100%)',
+            WebkitMaskImage:
+              'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 10px), transparent 100%)',
+          }}
+        >
+          {activityItems.map((item) =>
+            item.type === 'text' ? (
+              <div key={item.id} className="min-w-0 whitespace-pre-wrap">
+                {item.content}
+              </div>
+            ) : null,
+          )}
+        </div>
+        <CompactScrollOverlay
+          targetRef={scrollRef}
+          minThumbPx={10}
+          maxThumbPx={18}
+          insetPx={6}
+          chatScoped={true}
+        />
       </div>
     )
   }
@@ -2239,34 +2178,44 @@ export function WorkedForThoughtsStreamBody({
   const isAicss = streamStyle === 'aicss_thinking_reasoning'
 
   return (
-    <div
-      data-slot="worked-for-thoughts-scroll"
-      data-stream-style={streamStyle}
-      data-scrollable="true"
-      className={cn(
-        'zenko-chat-scroll overflow-y-auto overflow-x-hidden break-words pr-1.5 py-1 whitespace-pre-wrap text-[var(--muted)]',
-        isTerminal
-          ? 'rounded-[var(--radius-sm)] bg-[var(--bg)]/70 px-2.5 py-1.5 font-mono text-[11.5px] leading-[1.6]'
-          : isAccentRail
-            ? 'border-l-2 border-[var(--accent)]/70 pl-3 text-[12px] leading-[1.6]'
-            : isAicss
-              ? 'border-l border-[var(--accent)]/50 pl-3 text-[12px] leading-[1.6]'
-              : 'border-l border-[var(--accent)]/45 pl-2.5 font-mono text-[11.5px] leading-[1.6]',
-      )}
-      style={{
-        maxHeight: maxHeightPx,
-        maskImage:
-          'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 10px), transparent 100%)',
-        WebkitMaskImage:
-          'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 10px), transparent 100%)',
-      }}
-    >
-      {isTerminal ? (
-        <div className="mb-1 text-[10px] uppercase tracking-wider text-[var(--accent)]">
-          $ thought stream
-        </div>
-      ) : null}
-      {text}
+    <div className="relative min-w-0">
+      <div
+        ref={scrollRef}
+        data-slot="worked-for-thoughts-scroll"
+        data-stream-style={streamStyle}
+        data-scrollable="true"
+        className={cn(
+          'scrollbar-hide overflow-y-auto overflow-x-hidden break-words pr-3 py-1 whitespace-pre-wrap text-[var(--muted)]',
+          isTerminal
+            ? 'rounded-[var(--radius-sm)] bg-[var(--bg)]/70 px-2.5 pr-3 py-1.5 font-mono text-[11.5px] leading-[1.6]'
+            : isAccentRail
+              ? 'border-l-2 border-[var(--accent)]/70 pl-3 text-[12px] leading-[1.6]'
+              : isAicss
+                ? 'border-l border-[var(--accent)]/50 pl-3 text-[12px] leading-[1.6]'
+                : 'border-l border-[var(--accent)]/45 pl-2.5 font-mono text-[11.5px] leading-[1.6]',
+        )}
+        style={{
+          maxHeight: maxHeightPx,
+          maskImage:
+            'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 10px), transparent 100%)',
+          WebkitMaskImage:
+            'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 10px), transparent 100%)',
+        }}
+      >
+        {isTerminal ? (
+          <div className="mb-1 text-[10px] uppercase tracking-wider text-[var(--accent)]">
+            $ thought stream
+          </div>
+        ) : null}
+        {text}
+      </div>
+      <CompactScrollOverlay
+        targetRef={scrollRef}
+        minThumbPx={10}
+        maxThumbPx={18}
+        insetPx={6}
+        chatScoped={true}
+      />
     </div>
   )
 }
@@ -2332,8 +2281,8 @@ export function WorkedForActivityScrollBody({
       </div>
       <CompactScrollOverlay
         targetRef={scrollRef}
-        minThumbPx={18}
-        maxThumbPx={30}
+        minThumbPx={10}
+        maxThumbPx={18}
         insetPx={6}
         chatScoped={true}
       />
@@ -2441,11 +2390,186 @@ function InterleavedAutoScrollViewport({
       </div>
       <CompactScrollOverlay
         targetRef={scrollRef}
-        minThumbPx={18}
-        maxThumbPx={30}
+        minThumbPx={10}
+        maxThumbPx={18}
         insetPx={6}
         chatScoped={true}
       />
+    </div>
+  )
+}
+
+function LiveInterleavedWorkSection({
+  phases,
+  allEntries,
+  isRunning,
+  isLive,
+  startedAt,
+  chatSlot,
+  renderMarkdown,
+  findApprovalForTool,
+  onResolveApproval,
+  onRetryTool,
+  trailingThinkingNode,
+}: {
+  phases: readonly WorkPhase[]
+  allEntries: readonly ExecutionTimelineEntry[]
+  isRunning: boolean
+  isLive: boolean
+  startedAt?: number
+  chatSlot: ComponentSlots['chat_page']
+  renderMarkdown: (text: string, streaming: boolean) => ReactNode
+  findApprovalForTool: (tool: NormalizedToolStep) => ApprovalRecord | undefined
+  onResolveApproval?: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
+  onRetryTool?: (toolName: string, argsPreview?: string) => void
+  trailingThinkingNode?: ReactNode
+}) {
+  const [open, setOpen] = useState(true)
+  const { ms: elapsedMs } = useChatcnElapsed({
+    running: isRunning,
+    startedAt,
+  })
+  const workedStyle = (chatSlot.worked_for_style || 'minimal') as WorkedForStyle
+  const railStyle = (chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle
+  const railDensity = (chatSlot.agent_tree_density || 'balanced') as TreeRailDensity
+  const railColor = resolveTreeRailColor(chatSlot)
+  const workChrome = resolveComponentChrome(chatSlot, 'agent_work', {
+    padIfStyled: 'px-3 py-2',
+  })
+  const workedForChrome = resolveComponentChrome(chatSlot, 'worked_for', {
+    padIfStyled: 'px-3 py-1.5',
+  })
+  const treeRailChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', {
+    padIfStyled: 'px-2.5 py-2',
+  })
+  const headerText = useMemo(
+    () =>
+      summarizeWorkEntries(allEntries, {
+        totalDurationMs: elapsedMs,
+        includeWorkedPrefix: true,
+        prefixWord: 'Working',
+        showDuration: chatSlot.worked_for_show_duration !== false,
+        showSummary: chatSlot.worked_for_show_summary !== false,
+      }),
+    [
+      allEntries,
+      elapsedMs,
+      chatSlot.worked_for_show_duration,
+      chatSlot.worked_for_show_summary,
+    ],
+  )
+  const isCardShell = workedStyle === 'card'
+  const isRightChevron = workedStyle === 'bar' || workedStyle === 'card'
+  if (phases.length === 0) {
+    return trailingThinkingNode ? <div className="min-w-0 py-0.5">{trailingThinkingNode}</div> : null
+  }
+
+  return (
+    <div
+      data-slot="live-interleaved-work"
+      data-worked-style={workedStyle}
+      data-open={open ? 'true' : 'false'}
+      className={cn(
+        'min-w-0',
+        isCardShell && 'rounded-xl border border-[var(--border)] bg-[var(--surface)]/65',
+        isCardShell ? workedForChrome : workChrome,
+      )}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className={cn(
+          WORKED_FOR_BUTTON_CLASSES[workedStyle] || WORKED_FOR_BUTTON_CLASSES.minimal,
+          !isCardShell && workedForChrome,
+        )}
+      >
+        {!isRightChevron ? (
+          open ? (
+            <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+          ) : (
+            <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+          )
+        ) : null}
+        {isRunning ? (
+          <ShimmerText active={true} className="truncate">
+            {headerText}
+          </ShimmerText>
+        ) : (
+          <span className="truncate">{headerText}</span>
+        )}
+        {isRightChevron ? (
+          open ? (
+            <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+          ) : (
+            <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
+          )
+        ) : null}
+      </button>
+
+      <AnimatePresence initial={false}>
+        {open ? (
+          <motion.div
+            key="live-interleaved-body"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            <div className={cn(isCardShell ? 'px-3 pb-2.5 pt-1' : 'mt-1.5')}>
+              <InterleavedAutoScrollViewport
+                watchKey={`${phases.length}-${allEntries.length}-${trailingThinkingNode ? 1 : 0}`}
+                maxHeightPx={228}
+                autoScroll={open}
+              >
+                {phases.map((phase) => {
+                  const items = buildFlatRailItems({
+                    entries: phase.workEntries,
+                    startedAt,
+                    chatSlot,
+                    findApprovalForTool,
+                    onResolveApproval,
+                    onRetryTool,
+                  })
+                  return (
+                    <div key={phase.id} className="flex flex-col gap-2">
+                      {items.length > 0 ? (
+                        <div
+                          data-slot="agent-tree-rail"
+                          className={cn('flex flex-col', treeRailChrome)}
+                        >
+                          {items.map((item, idx) => (
+                            <TreeRailRow
+                              key={item.key}
+                              isLast={idx === items.length - 1}
+                              railStyle={railStyle}
+                              density={railDensity}
+                              railColor={railColor}
+                            >
+                              {item.node}
+                            </TreeRailRow>
+                          ))}
+                        </div>
+                      ) : null}
+                      {phase.interimNote?.text.trim() ? (
+                        <div className="py-0.5 pl-6 text-[13.5px] text-[var(--fg)]/85">
+                          {renderMarkdown(
+                            phase.interimNote.text,
+                            Boolean(phase.interimNote.active && isLive && isRunning),
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+                  )
+                })}
+                {trailingThinkingNode ? (
+                  <div className="pt-0.5">{trailingThinkingNode}</div>
+                ) : null}
+              </InterleavedAutoScrollViewport>
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   )
 }
@@ -3159,47 +3283,36 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
     turnDurationMs && turnDurationMs > 0 ? turnDurationMs : thoughtDurationMs
   const isTurnComplete = !isRunning && (!isLive || pendingApprovals.length === 0)
 
+  const hasActiveThinking = timeline.some((e) => e.kind === 'thinking' && e.active)
+  const showTrailingInterleavedThinking =
+    !isTurnComplete &&
+    mode === 'interleaved' &&
+    isLive &&
+    isRunning &&
+    finalText.trim().length === 0 &&
+    !hasActiveThinking &&
+    !runningTool
+
   // Live Active Work Region Renderers (Declarative 3-mode dispatch — zero if/else ladders)
   // Separating the work section from the stable final-answer Markdown node guarantees ZERO
   // "eye-close" unmount/remount blink across all 3 Agent Working Modes when tools finish or complete!
   const LIVE_WORK_RENDERERS: Record<AgentResponseFlowProps['mode'], () => ReactNode> = {
     interleaved: () => (
-      <InterleavedAutoScrollViewport
-        watchKey={`${phases.length}-${timeline.length}-${aggregatedTools.length}`}
-        maxHeightPx={228}
-        autoScroll={true}
-      >
-        {phases.map((phase, idx) => {
-          const isLastPhase = idx === phases.length - 1
-          const phaseActive = isLastPhase && finalText.trim().length === 0
-          return (
-            <div key={phase.id} className="flex flex-col gap-2">
-              {phase.workEntries.length > 0 ? (
-                <div className={cn('min-w-0', workChrome)}>
-                  <PhaseWorkBlock
-                    entries={phase.workEntries}
-                    defaultOpen={phaseActive}
-                    isLiveActive={phaseActive}
-                    startedAt={startedAt}
-                    chatSlot={chatSlot}
-                    findApprovalForTool={findApprovalForTool}
-                    onResolveApproval={onResolveApproval}
-                    onRetryTool={onRetryTool}
-                  />
-                </div>
-              ) : null}
-              {phase.interimNote?.text.trim() ? (
-                <div className="py-0.5">
-                  {renderMarkdown(
-                    phase.interimNote.text,
-                    Boolean(phase.interimNote.active && isLive && isRunning),
-                  )}
-                </div>
-              ) : null}
-            </div>
-          )
-        })}
-      </InterleavedAutoScrollViewport>
+      <LiveInterleavedWorkSection
+        phases={phases}
+        allEntries={timeline}
+        isRunning={isRunning}
+        isLive={isLive}
+        startedAt={startedAt}
+        chatSlot={chatSlot}
+        renderMarkdown={renderMarkdown}
+        findApprovalForTool={findApprovalForTool}
+        onResolveApproval={onResolveApproval}
+        onRetryTool={onRetryTool}
+        trailingThinkingNode={
+          showTrailingInterleavedThinking ? renderThinkingIndicatorNode('Thinking') : null
+        }
+      />
     ),
 
     calm_status: () => (
@@ -3269,16 +3382,6 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       )
     },
   }
-
-  const hasActiveThinking = timeline.some((e) => e.kind === 'thinking' && e.active)
-  const showTrailingInterleavedThinking =
-    !isTurnComplete &&
-    mode === 'interleaved' &&
-    isLive &&
-    isRunning &&
-    finalText.trim().length === 0 &&
-    !hasActiveThinking &&
-    !runningTool
 
   const verticalInterimNotes =
     !isTurnComplete && mode === 'vertical_stream' && finalText.trim().length === 0
@@ -3363,8 +3466,6 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
           )}
         </div>
       ) : null}
-
-      {showTrailingInterleavedThinking ? renderThinkingIndicatorNode('Thinking') : null}
     </div>
   )
 })

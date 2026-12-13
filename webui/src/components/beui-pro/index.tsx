@@ -5,6 +5,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Check, ChevronDown, FileCode2, Sparkles } from "lucide-react";
 import { formatCompactTokens } from "@/lib/api";
 import { parseUnifiedDiff } from "@/lib/elements";
+import { CompactScrollArea } from "@/components/ui/CompactScrollArea";
 import { cn } from "@/lib/utils";
 import {
   CONTEXT_METER_CHROME_CLASS,
@@ -548,7 +549,14 @@ export function BeuiProModelPicker({
           className="h-7 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 font-mono text-[11.5px] text-[var(--fg)] placeholder:text-[var(--muted)]/60 focus:border-[var(--accent)] focus:outline-none"
         />
       </div>
-      <div className="flex max-h-[210px] flex-col gap-0.5 overflow-y-auto p-1.5">
+      <CompactScrollArea
+        autoHeight
+        minThumbPx={10}
+        maxThumbPx={18}
+        insetPx={6}
+        viewportClassName="max-h-[210px] p-1.5 pr-3"
+      >
+        <div className="flex flex-col gap-0.5">
         {filtered.map((m) => {
           const active = m.id === selectedId;
           return (
@@ -581,7 +589,8 @@ export function BeuiProModelPicker({
             </button>
           );
         })}
-      </div>
+        </div>
+      </CompactScrollArea>
     </div>
   );
 }

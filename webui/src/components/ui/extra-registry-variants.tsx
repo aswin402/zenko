@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react'
 import type { ModelInfo, ProviderDescriptor } from '@/lib/types'
+import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { cn } from '@/lib/utils'
 
 /* ----------------------------------------------------------------------------
@@ -290,7 +291,14 @@ export function EasyUiModelPickerPanel({
         </div>
       ) : null}
 
-      <div className="flex max-h-56 flex-col gap-0.5 overflow-y-auto p-1.5">
+      <CompactScrollArea
+        autoHeight
+        minThumbPx={10}
+        maxThumbPx={18}
+        insetPx={6}
+        viewportClassName="max-h-56 p-1.5 pr-3"
+      >
+        <div className="flex flex-col gap-0.5">
         {filtered.slice(0, 12).map((m) => {
           const isSelected = m.id === activeModel
           return (
@@ -325,7 +333,8 @@ export function EasyUiModelPickerPanel({
             </button>
           )
         })}
-      </div>
+        </div>
+      </CompactScrollArea>
     </div>
   )
 }

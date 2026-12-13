@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.175] - 2026-12-13
+
+Shrunk vertical scrollbar thumb heights across the Model Picker, ZMode Menu, and Vertical Stream Agent Activity / Thoughts panels to ultra-compact `10px–18px` pill thumbs, fixed the flush top-pinned sticky live agent header (eliminating top gap and fade overlap), and unified live Interleaved Trace around a clean `Working` header above an auto-scrolling Agent Tree Rail.
+
+### Improved & Fixed
+- **Ultra-Compact Vertical Scrollbars for Model Picker, ZMode Menu & Vertical Stream Tools (`webui/src/components/ui/CompactScrollArea.tsx`, `webui/src/components/chat/ModelPicker.tsx`, `webui/src/components/chat/ZModeControl.tsx`, `webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/components/transitions/TransitionsPack.tsx`, `webui/src/components/chatcn/conversation-and-markdown.tsx`, `webui/src/components/kokonutui/ai-extended.tsx`, `webui/src/components/beui-pro/index.tsx`, `webui/src/components/rareui/model-picker.tsx`, `webui/src/components/ui/extra-registry-variants.tsx`):**
+  - Added configurable `minThumbPx`, `maxThumbPx`, and `insetPx` props to `CompactScrollArea`.
+  - Replaced tall native `overflow-y-auto` scrollbars in the Model Picker popover (and all 7 model picker panel variants), ZMode popover, Vertical Stream `Agent Activity` tools box (`VerticalScrollableToolsFeed`), `WorkedForActivityScrollBody`, `InterleavedAutoScrollViewport`, `TransitionsReasoningStream`, and `WorkedForThoughtsStreamBody` with `scrollbar-hide` + `CompactScrollOverlay` (`minThumbPx={10}`, `maxThumbPx={18}`).
+- **Flush Zero-Gap Sticky Live Agent Header (`webui/src/components/chat/ChatStream.tsx`, `webui/src/components/ui/chatcn/conversation.tsx`):**
+  - Moved `pt-6` from `ConversationContent`'s scrolling viewport onto the inner content column and added `disableTopFade={isRunning}` so neither `chatcn-scroll-fade` nor `HeroScrollShadow` masks or leaves blank space above the `sticky top-0` live agent header while working.
+  - Grouped under-header activity badges (`ZenkoActivityBadgesBar`) inside the single opaque `bg-[var(--bg)]` `live-agent-header` block (`-mt-1 pt-1 pb-2`) so the full header pins cleanly at `y = 0` across Interleaved, Vertical Stream, and Calm Status modes.
+- **Unified Interleaved Live Working Header + Auto-Scroll Rail (`webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/components/views/ChatCnRichPreviews.tsx`):**
+  - Replaced nested per-phase accordions inside live Interleaved auto-scroll with `LiveInterleavedWorkSection`: a single collapsible `Working for <elapsed> · <summary>` disclosure header outside and directly above `InterleavedAutoScrollViewport`, matching the clean visual layout of completed `Worked for` drawers.
+  - Synced `ChatCnRichPreviews` orchestrator strip preview default (`=== true`) with the live chat default (`false`).
+
 ## [0.1.174] - 2026-12-13
 
 Polished the sticky live agent header and `Worked for` scroll fade/thumb sizing, strictly decoupled Context Meter Trigger from Context Meter Menu with portaled viewport-safe rendering, removed the redundant `Standard · Cached` orchestrator badge from the header by default, assigned distinct semantic icons to Permission Mode and ZMode, added full Chat Input Box focus animation & color customization, unified all 5 composer dropdown/popover menus under Zenko's global menu animation system, and fixed New Chat Model Picker top clipping and close-reopen flicker.

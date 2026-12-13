@@ -29,6 +29,9 @@ export function CompactScrollArea({
   smooth = false,
   autoHeight = false,
   stickToBottom = false,
+  minThumbPx = MIN_THUMB_PX,
+  maxThumbPx = MAX_THUMB_PX,
+  insetPx = TRACK_INSET_PX,
 }: {
   children: ReactNode
   className?: string
@@ -36,6 +39,9 @@ export function CompactScrollArea({
   smooth?: boolean
   autoHeight?: boolean
   stickToBottom?: boolean
+  minThumbPx?: number
+  maxThumbPx?: number
+  insetPx?: number
 }) {
   const reduceMotion = useReducedMotion() ?? false
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -45,8 +51,8 @@ export function CompactScrollArea({
   const pinnedBottomRef = useRef(true)
   const [metrics, setMetrics] = useState({
     overflow: false,
-    thumbHeight: 36,
-    thumbTop: TRACK_INSET_PX,
+    thumbHeight: maxThumbPx,
+    thumbTop: insetPx,
     progress: 0,
     atTop: true,
     atBottom: true,
@@ -70,13 +76,13 @@ export function CompactScrollArea({
     if (stickToBottom && !dragStateRef.current) {
       pinnedBottomRef.current = maxScroll - scrollTop < 28
     }
-    if (maxScroll <= 1 || clientHeight <= TRACK_INSET_PX * 2) {
+    if (maxScroll <= 1 || clientHeight <= insetPx * 2) {
       setMetrics((prev) =>
         prev.overflow
           ? {
               overflow: false,
-              thumbHeight: 36,
-              thumbTop: TRACK_INSET_PX,
+              thumbHeight: maxThumbPx,
+              thumbTop: insetPx,
               progress: 0,
               atTop: true,
               atBottom: true,
@@ -85,12 +91,12 @@ export function CompactScrollArea({
       )
       return
     }
-    const trackHeight = Math.max(24, clientHeight - TRACK_INSET_PX * 2)
+    const trackHeight = Math.max(20, clientHeight - insetPx * 2)
     const proportional = Math.round((clientHeight / scrollHeight) * trackHeight)
-    const thumbHeight = Math.max(MIN_THUMB_PX, Math.min(MAX_THUMB_PX, proportional))
+    const thumbHeight = Math.max(minThumbPx, Math.min(maxThumbPx, Math.min(trackHeight, proportional)))
     const travel = Math.max(1, trackHeight - thumbHeight)
     const progress = Math.max(0, Math.min(1, scrollTop / maxScroll))
-    const thumbTop = TRACK_INSET_PX + progress * travel
+    const thumbTop = insetPx + progress * travel
     const atTop = scrollTop <= 4
     const atBottom = maxScroll - scrollTop <= 4
     setMetrics((prev) =>
@@ -102,7 +108,7 @@ export function CompactScrollArea({
         ? prev
         : { overflow: true, thumbHeight, thumbTop, progress, atTop, atBottom },
     )
-  }, [stickToBottom])
+  }, [stickToBottom, minThumbPx, maxThumbPx, insetPx])
 
   // Optional Lenis smooth wheel scrolling bound directly to viewportRef with on-demand rAF
   // (0% idle CPU — stops automatically once smooth scroll velocity settles).
@@ -257,8 +263,8 @@ export function CompactScrollArea({
             const el = viewportRef.current
             if (!el) return
             const rect = e.currentTarget.getBoundingClientRect()
-            const clickY = e.clientY - rect.top - TRACK_INSET_PX - metrics.thumbHeight / 2
-            const trackHeight = Math.max(24, el.clientHeight - TRACK_INSET_PX * 2)
+            const clickY = e.clientY - rect.top - insetPx - metrics.thumbHeight / 2
+            const trackHeight = Math.max(20, el.clientHeight - insetPx * 2)
             const travel = Math.max(1, trackHeight - metrics.thumbHeight)
             const ratio = Math.max(0, Math.min(1, clickY / travel))
             scrollToOffset(ratio * (el.scrollHeight - el.clientHeight), false)
@@ -271,7 +277,7 @@ export function CompactScrollArea({
               e.stopPropagation()
               const el = viewportRef.current
               if (!el) return
-              const trackHeight = Math.max(24, el.clientHeight - TRACK_INSET_PX * 2)
+              const trackHeight = Math.max(20, el.clientHeight - insetPx * 2)
               const travel = Math.max(1, trackHeight - metrics.thumbHeight)
               dragStateRef.current = {
                 pointerId: e.pointerId,

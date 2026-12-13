@@ -15,6 +15,7 @@ import {
   Terminal,
 } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { cn } from '@/lib/utils'
 
 /**
@@ -472,7 +473,14 @@ export function KokonutModelSelector({
         </div>
       ) : null}
 
-      <div className="zenko-thin-scroll flex max-h-56 flex-col gap-0.5 overflow-y-auto">
+      <CompactScrollArea
+        autoHeight
+        minThumbPx={10}
+        maxThumbPx={18}
+        insetPx={6}
+        viewportClassName="max-h-56 pr-2.5"
+      >
+        <div className="flex flex-col gap-0.5">
         {filtered.length === 0 ? (
           <div className="px-2 py-4 text-center text-[11.5px] text-[var(--muted)]">
             No matching models
@@ -511,7 +519,8 @@ export function KokonutModelSelector({
             )
           })
         )}
-      </div>
+        </div>
+      </CompactScrollArea>
 
       {footer ? <div>{footer}</div> : null}
     </div>
