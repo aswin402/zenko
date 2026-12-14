@@ -84,16 +84,17 @@ function MenuContent({
   return (
     <MenuPrimitive.Portal container={container}>
       <MenuPrimitive.Content
-        asChild
         loop
         collisionPadding={12}
         side={resolvedSide}
         align={align}
         sideOffset={sideOffset}
         alignOffset={alignOffset}
+        className="z-[90] outline-none"
         {...restProps}
       >
         <motion.div
+          key={resolvedMenuAnim}
           data-slot="menu-content"
           data-composer-menu-anim={resolvedMenuAnim}
           data-motion-driven="true"
@@ -106,7 +107,7 @@ function MenuContent({
             ...style,
           }}
           className={cn(
-            "z-[90] outline-none",
+            "outline-none",
             popupSurface,
             "min-w-[max(11rem,var(--radix-dropdown-menu-trigger-width))] overflow-y-auto p-1",
             className,

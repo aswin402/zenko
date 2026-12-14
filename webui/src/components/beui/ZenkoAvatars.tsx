@@ -3,9 +3,6 @@ import type { AvatarFrameStyle, UiCustomization } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { ZenkoFoxLogo } from './ZenkoFoxLogo'
 import { ZenkoIcon } from './ZenkoIcon'
-import { HalaskaOrb } from '@/components/halaska/halaska-kit'
-import { LibrariesThinkingOrb } from '@/components/libraries/LibrariesDevKit'
-import { AiCssOrb } from '@/components/aicss/AiCssKit'
 
 /** Handcrafted pure-SVG Fox Emblems inspired by diverse Flaticon fox icon styles (32x32 viewBox). */
 const FOX_AVATAR_RENDERERS: Readonly<
@@ -65,19 +62,6 @@ const FOX_AVATAR_RENDERERS: Readonly<
         fill="var(--bg)"
         fillOpacity="0.3"
       />
-    </svg>
-  ),
-
-  // Folded angular origami paper-craft fox
-  fox_origami: (size, color) => (
-    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true">
-      <polygon points="6,3.2 14,11 7.2,14.4" fill={color} />
-      <polygon points="26,3.2 18,11 24.8,14.4" fill={color} fillOpacity="0.88" />
-      <polygon points="14,11 16,9.2 18,11 16,19.4" fill={color} />
-      <polygon points="7.2,14.4 14,11 16,19.4 3.8,18.4" fill={color} fillOpacity="0.72" />
-      <polygon points="24.8,14.4 18,11 16,19.4 28.2,18.4" fill={color} fillOpacity="0.62" />
-      <polygon points="3.8,18.4 16,19.4 16,28.8" fill={color} fillOpacity="0.52" />
-      <polygon points="28.2,18.4 16,19.4 16,28.8" fill={color} fillOpacity="0.84" />
     </svg>
   ),
 
@@ -144,48 +128,6 @@ const FOX_AVATAR_RENDERERS: Readonly<
       />
     </svg>
   ),
-
-  // Futuristic hexagonal angular cyber-fox mark
-  fox_cyber: (size, color) => (
-    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true">
-      <path
-        d="M6 4.5L12.5 9.5H19.5L26 4.5L27.5 16L22.5 23.5L16 28.5L9.5 23.5L4.5 16L6 4.5Z"
-        stroke={color}
-        strokeWidth="2"
-        strokeLinejoin="round"
-        fill={color}
-        fillOpacity="0.16"
-      />
-      <polygon points="9.5,14.5 14.5,16.5 12,18.2" fill={color} />
-      <polygon points="22.5,14.5 17.5,16.5 20,18.2" fill={color} />
-      <polygon points="16,21 18.2,23.2 16,25.4 13.8,23.2" fill={color} />
-    </svg>
-  ),
-
-  // Minimal ChatCN square motif mark
-  chatcn_motif: (size, color) => (
-    <span
-      aria-hidden="true"
-      style={{
-        width: Math.max(8, Math.round(size * 0.48)),
-        height: Math.max(8, Math.round(size * 0.48)),
-        borderRadius: 3,
-        backgroundColor: color,
-        display: 'inline-block',
-      }}
-    />
-  ),
-
-  // Halaska Orbit Orb emblem
-  halaska_orb: (size, color) => <HalaskaOrb size={size} variant="orbit" color={color} />,
-
-  // Libraries.dev ThinkingOrb emblem
-  libraries_thinking_orb: (size, color) => (
-    <LibrariesThinkingOrb state="working" size={size} color={color} />
-  ),
-
-  // AICSS Plasma Orb emblem
-  aicss_orb: (size, color) => <AiCssOrb size={size} color={color} />,
 }
 
 /** Authentic User / Human / Profile vector avatars (24x24 viewBox, inheriting icon stroke & color). */

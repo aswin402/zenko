@@ -15,6 +15,7 @@ const BORDER_PRESET_SPECS: Readonly<
   Record<string, { width: string; style: string; color: string; sides?: 'left' | 'top' | 'all' }>
 > = {
   none: { width: '0px', style: 'none', color: 'transparent', sides: 'all' },
+  ultra_thin: { width: '0.5px', style: 'solid', color: 'var(--border)', sides: 'all' },
   hairline: { width: '1px', style: 'solid', color: 'var(--border)', sides: 'all' },
   crisp: { width: '1.5px', style: 'solid', color: 'var(--border-strong)', sides: 'all' },
   bold: { width: '2px', style: 'solid', color: 'var(--border-strong)', sides: 'all' },

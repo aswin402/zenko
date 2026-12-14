@@ -439,7 +439,7 @@ export const SmoothCaretTextarea = forwardRef<HTMLTextAreaElement, SmoothCaretTe
                 'pointer-events-none absolute top-0 left-0 z-20',
                 cursorStyle === 'skiper106_smooth' && 'w-[2px] rounded-full bg-[var(--accent)]',
                 cursorStyle === 'block_glide' &&
-                  'w-[0.58em] rounded-[3px] bg-[color-mix(in_srgb,var(--accent)_36%,transparent)] ring-1 ring-[var(--accent)]/75',
+                  'w-[0.34em] rounded-[2px] bg-[color-mix(in_srgb,var(--accent)_38%,transparent)] ring-1 ring-[var(--accent)]/75',
                 cursorStyle === 'underline_glide' && 'h-[2px] w-[0.68em] rounded-full bg-[var(--accent)]',
                 cursorStyle === 'beam_pulse' &&
                   'w-[2.5px] rounded-full bg-[var(--accent)] zenko-caret-pulse',

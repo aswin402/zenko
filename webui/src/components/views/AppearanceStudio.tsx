@@ -1351,6 +1351,50 @@ export function AppearanceStudio({
       )
     }
 
+    if (ctrl.kind === 'text') {
+      const textVal = String(currentVal ?? '')
+      return (
+        <div
+          key={ctrl.path}
+          data-studio-control={ctrl.path}
+          className={cn(
+            'flex flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4',
+            isHighlighted && 'bg-[color-mix(in_srgb,var(--accent)_7%,transparent)]',
+          )}
+        >
+          <div className="min-w-0 sm:max-w-[46%]">
+            <div className="text-[13px] font-medium text-[var(--fg)]">{ctrl.label}</div>
+            <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--muted)]">
+              {ctrl.description}
+            </p>
+          </div>
+          <div className="relative flex w-full shrink-0 items-center sm:w-64">
+            <input
+              type="text"
+              aria-label={ctrl.label}
+              value={textVal}
+              placeholder={ctrl.unit || 'Enter custom text…'}
+              onChange={(e) => {
+                const next = e.target.value
+                onPatchUi((draft) => setByPath(draft, ctrl.path, next))
+              }}
+              className="w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 pr-7 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)]/60 transition-colors outline-none focus:border-[var(--accent)]"
+            />
+            {textVal.length > 0 ? (
+              <button
+                type="button"
+                aria-label={`Clear ${ctrl.label}`}
+                onClick={() => onPatchUi((draft) => setByPath(draft, ctrl.path, ''))}
+                className="absolute right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+              >
+                <X className="size-3" />
+              </button>
+            ) : null}
+          </div>
+        </div>
+      )
+    }
+
     if (ctrl.kind === 'icon_overrides') {
       const iconOptions = CUSTOMIZABLE_ICON_OPTIONS.map((opt) => ({
         value: opt,

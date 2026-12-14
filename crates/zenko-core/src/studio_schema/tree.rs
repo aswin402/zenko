@@ -37,6 +37,25 @@ const fn toggle_ctrl(
     }
 }
 
+const fn text_ctrl(
+    path: &'static str,
+    label: &'static str,
+    description: &'static str,
+    placeholder: &'static str,
+) -> StudioControl {
+    StudioControl {
+        path,
+        label,
+        description,
+        kind: ControlKind::Text,
+        options: &[],
+        min: None,
+        max: None,
+        step: None,
+        unit: placeholder,
+    }
+}
+
 const fn surface_chrome(path: &'static str) -> StudioControl {
     StudioControl {
         path,
@@ -266,14 +285,26 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_worked_for",
                 group: "Agent Work Flow & Canvas",
                 label: "Worked For Summary",
-                description: "Customize the collapsible 'Worked for 14s · ran 3 commands' disclosure shown above completed agent replies.",
+                description: "Customize the collapsible 'Worked for 14s · ran 3 commands' disclosure shown above completed agent replies, including animated icon styles and custom prefix wording.",
                 preview: "chatcn_worked_for",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.worked_for_style",
                         "Summary Style",
-                        "Minimal inline row, compact pill badge, hairline bar, or collapsible card.",
+                        "Minimal inline line or animated icon & motion styles.",
                         OPT_WORKED_FOR_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.worked_for_label_preset",
+                        "Summary Wording",
+                        "Choose the lead-in phrase replacing 'Worked for' (or pick Custom Word below).",
+                        OPT_WORKED_FOR_LABEL_PRESET,
+                    ),
+                    text_ctrl(
+                        "components.chat_page.worked_for_custom_label",
+                        "Custom Worked-For Phrase",
+                        "Used when Summary Wording is set to Custom Word (e.g. 'Synthesized in', 'Built in').",
+                        "e.g. Synthesized in",
                     ),
                     toggle_ctrl(
                         "components.chat_page.worked_for_show_duration",
@@ -319,7 +350,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_worked_for_activity",
                 group: "Agent Work Flow & Canvas",
                 label: "Worked For: Agent Activity Box",
-                description: "Customize the nested collapsible 'Agent Activity' box header (Structured Box, BeUI Ran Tools, KokonutUI Used Tools, ChatCN Trace Group, shadcn Trace, Assistant-UI Tool Timeline / Run Activity) and expanded tool header rows.",
+                description: "Customize the nested collapsible 'Agent Activity' box header, custom label wording, and expanded tool header rows.",
                 preview: "chatcn_worked_for_activity",
                 controls: &[
                     cards_ctrl(
@@ -327,6 +358,18 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Agent Activity Box Header",
                         "Structured box, BeUI \"Ran N tools\", KokonutUI \"Used N tools\", ChatCN Trace Group, shadcn Trace, Assistant-UI Tool Timeline / Run Activity, minimal line, pill, accent rail, or glass.",
                         OPT_WORKED_FOR_ACTIVITY_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.agent_activity_label_preset",
+                        "Activity Box Wording",
+                        "Choose the title phrase replacing 'Agent Activity' (or set a Custom Word below).",
+                        OPT_AGENT_ACTIVITY_LABEL_PRESET,
+                    ),
+                    text_ctrl(
+                        "components.chat_page.agent_activity_custom_label",
+                        "Custom Activity Label",
+                        "Used when Activity Box Wording is set to Custom Word (e.g. 'Toolbelt', 'Run Log').",
+                        "e.g. Toolbelt",
                     ),
                     cards_ctrl(
                         "components.chat_page.chatcn_tool_variant",
@@ -381,7 +424,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.user_bubble",
                         "User Bubble Style",
-                        "Choose soft card, EaseUI bubble, Kryptonite bubble, accent tint, solid accent, or rounded pill (use Border/Radius/Background below for custom chrome).",
+                        "Choose Soft Card, EaseUI Bubble, Rounded Pill, Directional Corner Tail, Offset Architectural Frame, or Chamfered Cut Corner.",
                         OPT_USER_BUBBLE,
                     ),
                     cards_ctrl(
@@ -613,20 +656,32 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_scroll_to_bottom",
                 group: "Messages & Conversation",
-                label: "Scroll To Bottom & Scroller",
-                description: "ChatCN jump-to-latest pill or BeUI follow-output Message Scroller with border, radius, and background controls.",
+                label: "Scroll To Bottom",
+                description: "Floating jump-to-latest button with customizable button style, icon, horizontal placement (Left / Center / Right), border, radius & background.",
                 preview: "chatcn_scroll_to_bottom",
                 controls: &[
-                    cards_ctrl(
-                        "components.chat_page.scroller_style",
-                        "Scroller Variant",
-                        "ChatCN floating ScrollToBottom pill or BeUI Message Scroller with spring follow-output.",
-                        OPT_SCROLLER_STYLE_CHATCN,
-                    ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_scroll_to_bottom",
                         "Show Scroll To Bottom",
-                        "Display the floating scroll-to-bottom control when reading older messages.",
+                        "Display the floating scroll-to-bottom button when reading older messages.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.scroll_to_bottom_style",
+                        "Button Style",
+                        "Floating Circle, Pill with Label, Frosted Glass, Accent Ring, Compact Square, or Elevated Drop.",
+                        OPT_SCROLL_TO_BOTTOM_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.scroll_to_bottom_icon",
+                        "Button Icon",
+                        "Choose the directional icon rendered inside the scroll-to-bottom trigger.",
+                        OPT_SCROLL_TO_BOTTOM_ICON,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.scroll_to_bottom_position",
+                        "Horizontal Placement",
+                        "Anchor the jump-to-latest button in the Center, Left Side, or Right Side above the composer.",
+                        OPT_SCROLL_TO_BOTTOM_POSITION,
                     ),
                     surface_chrome("components.chat_page.component_chrome.scroller"),
                 ],
@@ -677,9 +732,38 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_empty_state",
                 group: "Messages & Conversation",
                 label: "Empty State Greeting",
-                description: "New chat greeting placement, ambient glow, and container framing.",
+                description: "New chat greeting text, time-of-day awareness, personal name greeting, alignment, and ambient glow (editable by you or Zenko).",
                 preview: "chatcn_empty_state",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.empty_greeting_mode",
+                        "Greeting Style",
+                        "Default headline, automatic time-of-day greetings (Good morning / evening), Welcome back, Minimal focus, or Custom text.",
+                        OPT_EMPTY_GREETING_MODE,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.empty_greeting_show_name",
+                        "Include Your Name",
+                        "Append your display name to time-aware and welcome greetings (e.g. 'Good evening, Aswin').",
+                    ),
+                    text_ctrl(
+                        "components.chat_page.empty_greeting_name",
+                        "Your Display Name",
+                        "Name inserted into personalized greetings and `{name}` placeholders.",
+                        "e.g. Aswin",
+                    ),
+                    text_ctrl(
+                        "components.chat_page.empty_greeting_title",
+                        "Custom Greeting Headline",
+                        "Used in Custom Text mode (supports `{name}` and `{time_greeting}` placeholders).",
+                        "e.g. {time_greeting}, {name}",
+                    ),
+                    text_ctrl(
+                        "components.chat_page.empty_greeting_subtitle",
+                        "Custom Greeting Subtitle",
+                        "Optional custom subheading shown beneath the greeting (leave empty for default).",
+                        "Ask Zenko anything — code, debug, research, or orchestrate tasks.",
+                    ),
                     cards_ctrl(
                         "components.chat_page.chatcn_empty_state_align",
                         "Empty Screen Alignment",
@@ -698,9 +782,15 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_suggestions",
                 group: "Messages & Conversation",
                 label: "Starter Suggestions",
-                description: "Starter prompt chips, rows, cards, or AI Elements suggestions shown on new chats.",
+                description: "Context-aware resume starters (continue last chat, project, or research) and starter chip styles shown on new chats.",
                 preview: "chatcn_suggestions",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.starter_suggestions_mode",
+                        "Suggestion Source",
+                        "Smart Resume dynamically surfaces your last chat, recent project & last research; Workspace Actions shows fixed starters.",
+                        OPT_STARTER_SUGGESTIONS_MODE,
+                    ),
                     cards_ctrl(
                         "components.chat_page.chatcn_suggestions_variant",
                         "Suggestions Style",
@@ -708,27 +798,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_CHATCN_SUGGESTIONS_VARIANT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_suggestions"),
-                ],
-            },
-            StudioSubComponent {
-                id: "uistacks_chat_search",
-                group: "Messages & Conversation",
-                label: "In-Chat Search Bar",
-                description: "UIStacks conversation search bar with live hit counter and previous/next match navigation.",
-                preview: "uistacks_chat_search",
-                controls: &[
-                    toggle_ctrl(
-                        "components.chat_page.chatcn_show_chat_search",
-                        "Show In-Chat Search Bar",
-                        "Pin a quick find-in-conversation search bar above the active chat transcript.",
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.uistacks_chat_search_variant",
-                        "Search Bar Style",
-                        "Floating rounded capsule or docked full-width inline bar.",
-                        OPT_UISTACKS_CHAT_SEARCH_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.uistacks_chat_search"),
                 ],
             },
 
@@ -935,7 +1004,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "prompt_attach_btn",
                 group: "Composer & Controls",
                 label: "Attach / Context Trigger",
-                description: "Paperclip @context reference trigger button inside the composer toolbar.",
+                description: "File, image & @context attachment trigger button inside the composer toolbar.",
                 preview: "prompt_attach_btn",
                 controls: &[
                     toggle_ctrl(
@@ -944,9 +1013,15 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Display the context attachment popover trigger inside the prompt bar.",
                     ),
                     cards_ctrl(
+                        "components.chat_page.prompt_attach_icon",
+                        "Trigger Icon",
+                        "Pick Paperclip, Plus (+), Folder Plus, Upload Arrow, @ Context, or File Plus.",
+                        OPT_PROMPT_ATTACH_ICON,
+                    ),
+                    cards_ctrl(
                         "components.chat_page.prompt_attach_variant",
-                        "Attach Trigger Style",
-                        "Ghost icon, labeled context pill, dashed outline chip, or soft accent circular trigger.",
+                        "Attach Button Frame",
+                        "Ghost icon, Accent soft circle, Soft surface square, or Hairline circle.",
                         OPT_PROMPT_ATTACH_VARIANT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.prompt_attach"),
@@ -976,8 +1051,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "prompt_model_picker",
                 group: "Composer & Controls",
-                label: "Model Picker & Menu",
-                description: "Model selector trigger button style, provider/icon visibility, dropdown menu layout, and independent border, radius & background.",
+                label: "Model Picker Trigger",
+                description: "Model selector trigger button inside the composer toolbar — style, provider/icon visibility, effort badge mode, and independent border, radius & background.",
                 preview: "prompt_model_picker",
                 controls: &[
                     toggle_ctrl(
@@ -991,6 +1066,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Trigger pill chrome inside the composer toolbar: bordered fill, border only, soft fill, accent tint, or bare minimal.",
                         OPT_MODEL_TRIGGER_CHROME,
                     ),
+                    cards_ctrl(
+                        "components.composer.model_picker_effort_display",
+                        "Reasoning Effort Badge",
+                        "Hidden by default, Icon Only (compact signal glyph), or Icon & Label (e.g. Fast / High).",
+                        OPT_MODEL_EFFORT_DISPLAY,
+                    ),
                     toggle_ctrl(
                         "components.composer.model_picker_show_provider",
                         "Show Provider Name",
@@ -1001,20 +1082,36 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Show Model Icon",
                         "Display the processor icon on the model picker trigger button.",
                     ),
+                    surface_chrome("components.chat_page.component_chrome.prompt_model_picker"),
+                ],
+            },
+            StudioSubComponent {
+                id: "prompt_model_menu",
+                group: "Composer & Controls",
+                label: "Model Picker Menu",
+                description: "Independent dropdown menu layout, row density, border, corner radius & background when selecting models.",
+                preview: "prompt_model_menu",
+                controls: &[
                     cards_ctrl(
                         "components.composer.model_picker_style",
-                        "Model Menu Style",
+                        "Model Menu Layout",
                         "ChatCN grouped picker, Provider Drilldown, Split Pane, Compact Tabs, or RareUI Morph Picker.",
                         OPT_MODEL_PICKER,
                     ),
-                    surface_chrome("components.chat_page.component_chrome.prompt_model_picker"),
+                    cards_ctrl(
+                        "components.chat_page.composer_menu_density",
+                        "Menu Row Density",
+                        "Compact dense rows or comfortable padded menu options.",
+                        OPT_COMPOSER_MENU_DENSITY,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.prompt_model_menu"),
                 ],
             },
             StudioSubComponent {
                 id: "prompt_permission_mode",
                 group: "Composer & Controls",
-                label: "Permission Mode Selector",
-                description: "Autonomous / Balanced / Strict / Plan execution mode control inside the composer toolbar.",
+                label: "Permission Mode Trigger",
+                description: "Autonomous / Balanced / Strict / Plan trigger button inside the composer toolbar — styled independently from its dropdown menu.",
                 preview: "prompt_permission_mode",
                 controls: &[
                     toggle_ctrl(
@@ -1024,7 +1121,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     ),
                     cards_ctrl(
                         "components.chat_page.prompt_permission_variant",
-                        "Permission Selector Style",
+                        "Permission Trigger Style",
                         "ChatCN ghost trigger, hairline pill, mono outline chip, or accent status badge.",
                         OPT_PROMPT_PERMISSION_VARIANT,
                     ),
@@ -1032,10 +1129,26 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
+                id: "prompt_permission_menu",
+                group: "Composer & Controls",
+                label: "Permission Mode Menu",
+                description: "Independent border, corner radius, background & density for the Permission Mode dropdown menu.",
+                preview: "prompt_permission_menu",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.composer_menu_density",
+                        "Menu Row Density",
+                        "Compact dense rows or comfortable padded menu options.",
+                        OPT_COMPOSER_MENU_DENSITY,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.prompt_permission_menu"),
+                ],
+            },
+            StudioSubComponent {
                 id: "prompt_zmode",
                 group: "Composer & Controls",
-                label: "ZMode Switcher",
-                description: "Lite / Balanced / High / Ultra ZMode efficiency control and popover inside the composer toolbar.",
+                label: "ZMode Trigger",
+                description: "Lite / Balanced / High / Ultra ZMode efficiency button inside the composer toolbar — styled independently from its popover menu.",
                 preview: "prompt_zmode",
                 controls: &[
                     toggle_ctrl(
@@ -1050,6 +1163,22 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_CONCISE_BUTTON_STYLE,
                     ),
                     surface_chrome("components.chat_page.component_chrome.prompt_zmode"),
+                ],
+            },
+            StudioSubComponent {
+                id: "prompt_zmode_menu",
+                group: "Composer & Controls",
+                label: "ZMode Menu",
+                description: "Independent border, corner radius, background & row density for the ZMode efficiency popover menu.",
+                preview: "prompt_zmode_menu",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.composer_menu_density",
+                        "Menu Row Density",
+                        "Compact dense rows or comfortable padded menu options.",
+                        OPT_COMPOSER_MENU_DENSITY,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.prompt_zmode_menu"),
                 ],
             },
             StudioSubComponent {
@@ -1084,14 +1213,14 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_send_button",
                 group: "Composer & Controls",
                 label: "Send Button",
-                description: "Morphing Send / Submitting / Stop button with optional Libraries.dev MetalFx liquid-metal rim and independent border, radius & background controls.",
+                description: "Morphing Send / Submitting / Stop button — choose submit icon, optional Libraries.dev MetalFx liquid-metal rim, and independent border, corner radius & background.",
                 preview: "chatcn_send_button",
                 controls: &[
                     cards_ctrl(
-                        "components.chat_page.chatcn_send_button_shape",
-                        "Button Shape",
-                        "Circular orb or rounded square Send / Stop button.",
-                        OPT_CHATCN_SEND_SHAPE,
+                        "components.chat_page.chatcn_send_button_icon",
+                        "Send Icon",
+                        "Choose the submit glyph rendered inside the Send button (customize shape via Corner Radius below).",
+                        OPT_CHATCN_SEND_ICON,
                     ),
                     cards_ctrl(
                         "components.chat_page.send_button_effect",
@@ -1163,13 +1292,13 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_context_meter_menu",
                 group: "Composer & Controls",
                 label: "Context Meter Menu",
-                description: "Independent portaled breakdown popover opened by any Context Meter Trigger — choose ChatCN, KokonutUI Bayer Dither, Assistant-UI, AI Elements, BeUI Segmented, or UIArc Arc with custom border, radius & background.",
+                description: "Independent portaled breakdown popover opened by any Context Meter Trigger — choose ChatCN, KokonutUI Bayer Dither, Assistant-UI, AI Elements, or BeUI Segmented with custom border, radius & background.",
                 preview: "chatcn_context_meter_menu",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.context_meter_menu_style",
                         "Breakdown Menu Style",
-                        "Detailed Breakdown, Compact Tier Bars, Minimal Readout, KokonutUI Bayer Dither, Assistant-UI, AI Elements, BeUI Segmented, or UIArc Arc.",
+                        "Detailed Breakdown, Compact Tier Bars, Minimal Readout, KokonutUI Bayer Dither, Assistant-UI, AI Elements, or BeUI Segmented.",
                         OPT_CONTEXT_METER_MENU_STYLE,
                     ),
                     cards_ctrl(

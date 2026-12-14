@@ -1926,6 +1926,13 @@ export default function App() {
               activeModel={activeModel}
               ui={ui}
               isTemporaryChat={isTemporaryChat}
+              recentSessions={sessions}
+              projects={projects}
+              onSelectSession={(id) => {
+                setIsTemporaryChat(false)
+                void loadSession(id)
+              }}
+              onNewChatInProject={(projectId) => void handleNewChatInProject(projectId)}
               setupCompleted={Boolean(config?.general?.setup_completed || hasProviderKey)}
               centeredComposer={useCenteredEmptyComposer ? promptComposerNode : undefined}
               onRewindCheckpoint={async (checkpointId, mode, overwriteManual) => {

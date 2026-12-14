@@ -16,6 +16,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     model_trigger_chrome: 'bordered_filled',
     model_picker_show_provider: true,
     model_picker_show_icon: true,
+    model_picker_effort_display: 'hidden',
     send_button_shape: 'rounded_square',
     send_button_icon: 'arrow_up',
     context_meter: 'progress_ring',
@@ -344,6 +345,21 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     prompt_voice_mic_variant: 'ghost_icon',
     agent_phase_vocabulary: 'zenko_default',
     agent_phase_custom_words: {},
+    worked_for_label_preset: 'worked_for',
+    worked_for_custom_label: '',
+    agent_activity_label_preset: 'agent_activity',
+    agent_activity_custom_label: '',
+    scroll_to_bottom_style: 'floating_circle',
+    scroll_to_bottom_icon: 'arrow_down',
+    scroll_to_bottom_position: 'center',
+    empty_greeting_mode: 'default',
+    empty_greeting_show_name: false,
+    empty_greeting_name: '',
+    empty_greeting_title: '',
+    empty_greeting_subtitle: '',
+    starter_suggestions_mode: 'smart_resume',
+    prompt_attach_icon: 'paperclip',
+    chatcn_send_button_icon: 'arrow_up',
   },
   dashboard: {
     layout: 'bento_grid',
@@ -414,6 +430,18 @@ const ACTIVE_REASONING_STREAM_STYLES = new Set([
   'accent_rail_scroll',
   'terminal_monologue',
 ] as const)
+
+const REMOVED_USER_BUBBLES = new Set(['kryptonite_bubble', 'accent_tint', 'solid_accent'])
+const REMOVED_ORB_STYLES = new Set([
+  'fox_origami',
+  'fox_cyber',
+  'halaska_orb',
+  'libraries_thinking_orb',
+  'aicss_orb',
+  'chatcn_motif',
+])
+const REMOVED_WORKED_FOR_STYLES = new Set(['pill', 'bar', 'card'])
+const REMOVED_ATTACH_VARIANTS = new Set(['labeled_pill', 'dashed_chip'])
 
 export type ActiveReasoningVariant =
   | 'minimal'
@@ -495,6 +523,10 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
       theme_toggle_icon: 'default',
       smooth_scroll: true,
       ...(cfg.motion || {}),
+      orb_style:
+        cfg.motion?.orb_style && REMOVED_ORB_STYLES.has(cfg.motion.orb_style)
+          ? 'liquid_halo'
+          : (cfg.motion?.orb_style ?? 'liquid_halo'),
     },
     components: {
       composer: { ...DEFAULT_COMPONENT_SLOTS.composer, ...(c?.composer || {}) },
@@ -505,6 +537,30 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
         ...(rawChat || {}),
         chatcn_reasoning_variant: normalizedReasoningVar,
         chatcn_reasoning_stream_style: normalizedStreamStyle,
+        user_bubble:
+          rawChat?.user_bubble && REMOVED_USER_BUBBLES.has(rawChat.user_bubble)
+            ? 'soft_card'
+            : (rawChat?.user_bubble ?? DEFAULT_COMPONENT_SLOTS.chat_page.user_bubble),
+        worked_for_style:
+          rawChat?.worked_for_style && REMOVED_WORKED_FOR_STYLES.has(rawChat.worked_for_style)
+            ? 'minimal'
+            : (rawChat?.worked_for_style ?? 'minimal'),
+        context_meter_menu_style:
+          rawChat?.context_meter_menu_style === 'uiarc_arc_panel'
+            ? 'detailed_breakdown'
+            : (rawChat?.context_meter_menu_style ?? 'detailed_breakdown'),
+        chatcn_checkpoint_variant:
+          rawChat?.chatcn_checkpoint_variant === 'uistacks_restore_points'
+            ? 'chatcn'
+            : (rawChat?.chatcn_checkpoint_variant ?? 'chatcn'),
+        prompt_attach_variant:
+          rawChat?.prompt_attach_variant && REMOVED_ATTACH_VARIANTS.has(rawChat.prompt_attach_variant)
+            ? 'ghost_icon'
+            : (rawChat?.prompt_attach_variant ?? 'ghost_icon'),
+        scroller_style:
+          rawChat?.scroller_style === 'aui_conversation_map' || rawChat?.scroller_style === 'beui_scroller'
+            ? 'chatcn_scroll'
+            : (rawChat?.scroller_style ?? DEFAULT_COMPONENT_SLOTS.chat_page.scroller_style),
         artifact_styles: { ...(rawChat?.artifact_styles || {}) },
         component_chrome: { ...(rawChat?.component_chrome || {}) },
       },
@@ -616,16 +672,14 @@ export function resolveGlobalMenuOpenAnimation(
   chatSlot?: UiCustomization['components']['chat_page'],
 ): NonNullable<UiCustomization['surface']['menu_open_animation']> {
   const globalAnim = surface?.menu_open_animation
-  const legacyComposerAnim = chatSlot?.composer_menu_animation
-  if (globalAnim && globalAnim !== 'transitions_dropdown') {
-    return globalAnim
+  if (globalAnim) {
+    return globalAnim as NonNullable<UiCustomization['surface']['menu_open_animation']>
   }
+  const legacyComposerAnim = chatSlot?.composer_menu_animation
   if (legacyComposerAnim) {
     return legacyComposerAnim as NonNullable<UiCustomization['surface']['menu_open_animation']>
   }
-  return (globalAnim || 'transitions_dropdown') as NonNullable<
-    UiCustomization['surface']['menu_open_animation']
-  >
+  return 'transitions_dropdown'
 }
 
 export function applyUiCustomization(cfg: UiCustomization) {

@@ -15,12 +15,12 @@ export const READ_ALOUD_VARIANT_CLASS: Readonly<Record<string, string>> = {
 
 export const PROMPT_ATTACH_VARIANT_CLASS: Readonly<Record<string, string>> = {
   ghost_icon: '',
-  labeled_pill:
-    'w-auto! rounded-full border border-[var(--border)] bg-[var(--surface)]/85 px-2.5! gap-1.5 text-[12px] text-[var(--fg)]/85',
-  dashed_chip:
-    'w-auto! rounded-lg border border-dashed border-[var(--border-strong)] bg-transparent px-2.5! gap-1.5 text-[12px] text-[var(--muted)] hover:border-[var(--accent)]/60 hover:text-[var(--fg)]',
   accent_soft:
     'rounded-full border border-[color-mix(in_srgb,var(--accent)_35%,var(--border))] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)] hover:bg-[color-mix(in_srgb,var(--accent)_20%,transparent)]',
+  soft_square:
+    'rounded-chatcn-sm border border-[var(--border)] bg-[var(--surface)]/85 text-[var(--fg)]/85 hover:bg-[var(--card)]',
+  outline_circle:
+    'rounded-full border border-[var(--border-strong)] bg-transparent text-[var(--fg)]/85 hover:border-[var(--accent)]/60 hover:text-[var(--fg)]',
 }
 
 export const PROMPT_PERMISSION_VARIANT_CLASS: Readonly<Record<string, string>> = {

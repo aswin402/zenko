@@ -334,12 +334,49 @@ function formatCompactDuration(ms?: number): string {
   return rem > 0 ? `${m}m ${rem}s` : `${m}m`
 }
 
+const WORKED_FOR_LABEL_PRESETS: Readonly<Record<string, string>> = {
+  worked_for: 'Worked for',
+  completed_in: 'Completed in',
+  crafted_in: 'Crafted in',
+  solved_in: 'Solved in',
+  engineered_in: 'Engineered in',
+  processed_in: 'Processed in',
+}
+
+export function resolveWorkedForPrefix(chatSlot?: ComponentSlots['chat_page']): string {
+  const preset = chatSlot?.worked_for_label_preset || 'worked_for'
+  if (preset === 'custom') {
+    const custom = chatSlot?.worked_for_custom_label?.trim()
+    if (custom) return custom
+  }
+  return WORKED_FOR_LABEL_PRESETS[preset] || 'Worked for'
+}
+
+const AGENT_ACTIVITY_LABEL_PRESETS: Readonly<Record<string, string>> = {
+  agent_activity: 'Agent Activity',
+  tool_trace: 'Tool Trace',
+  execution_log: 'Execution Log',
+  actions_taken: 'Actions Taken',
+  steps_run: 'Steps Run',
+  workbench: 'Workbench',
+}
+
+export function resolveAgentActivityLabel(chatSlot?: ComponentSlots['chat_page']): string {
+  const preset = chatSlot?.agent_activity_label_preset || 'agent_activity'
+  if (preset === 'custom') {
+    const custom = chatSlot?.agent_activity_custom_label?.trim()
+    if (custom) return custom
+  }
+  return AGENT_ACTIVITY_LABEL_PRESETS[preset] || 'Agent Activity'
+}
+
 export function summarizeWorkEntries(
   entries: readonly ExecutionTimelineEntry[],
   opts?: {
     totalDurationMs?: number
     includeWorkedPrefix?: boolean
     prefixWord?: 'Worked' | 'Working'
+    prefixPhrase?: string
     showDuration?: boolean
     showSummary?: boolean
   },
@@ -397,10 +434,13 @@ export function summarizeWorkEntries(
     return summary || 'working'
   }
   const dur = showDur ? formatCompactDuration(estimatedMs) : ''
+  const customPhrase = opts?.prefixPhrase?.trim()
   const prefix = opts?.prefixWord ?? 'Worked'
-  if (dur && summary) return `${prefix} for ${dur} · ${summary}`
-  if (dur) return `${prefix} for ${dur}`
-  if (summary) return `${prefix} · ${summary}`
+  const leadPhrase = customPhrase || `${prefix} for`
+  const shortLead = customPhrase || prefix
+  if (dur && summary) return `${leadPhrase} ${dur} · ${summary}`
+  if (dur) return `${leadPhrase} ${dur}`
+  if (summary) return `${shortLead} · ${summary}`
   return prefix === 'Working' ? 'Working' : 'Completed steps'
 }
 
@@ -486,17 +526,25 @@ function TreeRailRow({
   railStyle = 'curved',
   density = 'balanced',
   railColor = TREE_RAIL_COLOR_PALETTE.theme_border,
+  stepIcon,
   children,
 }: {
   isLast: boolean
   railStyle?: TreeRailStyle
   density?: TreeRailDensity
   railColor?: string
+  stepIcon?: ReactNode
   children: ReactNode
 }) {
   const padCls = TREE_DENSITY_PAD[density] || TREE_DENSITY_PAD.balanced
   const indentCls =
-    railStyle === 'minimal' ? 'pl-2' : railStyle === 'hierarchy_line' ? 'pl-3' : 'pl-6'
+    railStyle === 'minimal'
+      ? 'pl-2'
+      : railStyle === 'hierarchy_line'
+        ? 'pl-3'
+        : railStyle === 'ai_elements_cot' || railStyle === 'step_nodes'
+          ? 'pl-7'
+          : 'pl-6'
   return (
     <div
       data-slot="agent-tree-row"
@@ -563,15 +611,18 @@ function TreeRailRow({
           {!isLast ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute left-[7px] top-[14px] bottom-0 w-px"
+              className="pointer-events-none absolute left-[8.5px] top-[21px] bottom-0 w-px"
               style={{ backgroundColor: railColor }}
             />
           ) : null}
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute left-[4.5px] top-[11px] size-[6px] rounded-full border bg-[var(--bg)]"
+            data-slot="tree-rail-node-icon"
+            className="pointer-events-none absolute left-0 top-[3.5px] flex size-[18px] items-center justify-center rounded-full border bg-[var(--bg)] text-[var(--muted)]"
             style={{ borderColor: railColor }}
-          />
+          >
+            {stepIcon ?? <Sparkles className="size-[10px]" />}
+          </span>
         </>
       ) : null}
 
@@ -580,19 +631,17 @@ function TreeRailRow({
           {!isLast ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute left-[8.5px] top-[18px] bottom-0 w-px"
+              className="pointer-events-none absolute left-[8.5px] top-[21px] bottom-0 w-px"
               style={{ backgroundColor: railColor }}
             />
           ) : null}
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute left-[1.5px] top-[5px] flex size-[15px] items-center justify-center rounded-full border bg-[var(--surface)]"
+            data-slot="tree-rail-node-icon"
+            className="pointer-events-none absolute left-0 top-[3.5px] flex size-[18px] items-center justify-center rounded-full border bg-[var(--surface)] text-[var(--fg)]/80"
             style={{ borderColor: railColor }}
           >
-            <span
-              className="size-[5px] rounded-full"
-              style={{ backgroundColor: 'var(--accent)' }}
-            />
+            {stepIcon ?? <Sparkles className="size-[10px]" />}
           </span>
         </>
       ) : null}
@@ -656,6 +705,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   showDurations = true,
   chromeClass,
   suppressActiveTitle = false,
+  flushInRail = false,
 }: {
   entry: Extract<ExecutionTimelineEntry, { kind: 'thinking' }>
   startedAt?: number
@@ -665,6 +715,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   showDurations?: boolean
   chromeClass?: string
   suppressActiveTitle?: boolean
+  flushInRail?: boolean
 }) {
   const isStreaming = Boolean(entry.active)
   const showActiveThinkingTitle = isStreaming && !suppressActiveTitle
@@ -789,6 +840,8 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
             durationLabel={durLabel || undefined}
             streaming={isStreaming}
             scrollable={true}
+            flush={flushInRail}
+            hideIcon={!showIcons}
             maxHeightPx={isStreaming ? 104 : 180}
             className={chromeClass}
           />
@@ -810,6 +863,8 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
             title={showActiveThinkingTitle ? 'Thinking' : 'Thought process'}
             durationLabel={durLabel || undefined}
             defaultOpen={isStreaming}
+            flush={flushInRail}
+            hideIcon={!showIcons}
             height={104}
             className={chromeClass}
           />
@@ -895,19 +950,21 @@ const ToolTreeRow = memo(function ToolTreeRow({
   approval,
   onResolveApproval,
   onRetryTool,
+  hideRowIcon = false,
 }: {
   tool: NormalizedToolStep
   chatSlot: ComponentSlots['chat_page']
   approval?: ApprovalRecord
   onResolveApproval?: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
   onRetryTool?: (toolName: string, argsPreview?: string) => void
+  hideRowIcon?: boolean
 }) {
   const tool = unwrapNormalizedTool(rawTool)
   const desc = getToolDescriptor(tool.name)
   const Icon = desc.icon
   const target = extractTargetLabel(tool)
   const [expanded, setExpanded] = useState(Boolean(approval))
-  const showIcons = chatSlot.agent_tree_show_icons !== false
+  const showIcons = chatSlot.agent_tree_show_icons !== false && !hideRowIcon
   const showDurations = chatSlot.agent_tree_show_durations !== false
   const durLabel = showDurations ? formatCompactDuration(tool.duration_ms) : ''
   const rawToolVariant = chatSlot.chatcn_tool_variant || 'inline'
@@ -1462,8 +1519,10 @@ const ToolTreeRow = memo(function ToolTreeRow({
 
 const CompactionTreeRow = memo(function CompactionTreeRow({
   entry,
+  hideIcon = false,
 }: {
   entry: Extract<ExecutionTimelineEntry, { kind: 'compaction' }>
+  hideIcon?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const freed = Math.max(0, entry.estimatedTokensBefore - entry.estimatedTokensAfter)
@@ -1490,7 +1549,9 @@ const CompactionTreeRow = memo(function CompactionTreeRow({
           detailText ? 'cursor-pointer hover:text-[var(--fg)]' : 'cursor-default',
         )}
       >
-        <Gauge aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]/85" />
+        {!hideIcon ? (
+          <Gauge aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]/85" />
+        ) : null}
         <span className="shrink-0">Context compacted</span>
         <span className="inline-flex min-w-0 items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--fg)]/80">
           <span className="truncate">{tokLabel}</span>
@@ -1516,6 +1577,7 @@ const CompactionTreeRow = memo(function CompactionTreeRow({
 
 interface FlatRailItem {
   key: string
+  stepIcon?: ReactNode
   node: ReactNode
 }
 
@@ -1538,6 +1600,8 @@ function buildFlatRailItems({
 }): FlatRailItem[] {
   const reasoningVariant = normalizeReasoningVariant(chatSlot.chatcn_reasoning_variant)
   const reasoningStreamStyle = normalizeReasoningStreamStyle(chatSlot.chatcn_reasoning_stream_style)
+  const railStyle = (chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle
+  const usesRailNodeIcon = railStyle === 'ai_elements_cot' || railStyle === 'step_nodes'
   const showIcons = chatSlot.agent_tree_show_icons !== false
   const showDurations = chatSlot.agent_tree_show_durations !== false
   const reasoningStreamChrome = resolveComponentChrome(chatSlot, 'reasoning_stream', {
@@ -1553,30 +1617,49 @@ function buildFlatRailItems({
     if (entry.kind === 'thinking') {
       items.push({
         key: entry.id,
+        stepIcon: (
+          <Brain
+            aria-hidden="true"
+            className={cn('size-[11px]', entry.active ? 'animate-pulse text-[var(--accent)]' : 'text-[var(--muted)]')}
+          />
+        ),
         node: (
           <ThoughtTreeRow
             entry={entry}
             startedAt={startedAt}
             variant={reasoningVariant}
             streamStyle={reasoningStreamStyle}
-            showIcons={showIcons}
+            showIcons={showIcons && !usesRailNodeIcon}
             showDurations={showDurations}
             chromeClass={combinedReasoningChrome}
             suppressActiveTitle={suppressActiveThinkingTitle}
+            flushInRail={true}
           />
         ),
       })
     } else if (entry.kind === 'compaction') {
       items.push({
         key: entry.id,
-        node: <CompactionTreeRow entry={entry} />,
+        stepIcon: <Gauge aria-hidden="true" className="size-[11px] text-[var(--accent)]" />,
+        node: <CompactionTreeRow entry={entry} hideIcon={usesRailNodeIcon} />,
       })
     } else if (entry.kind === 'tools') {
       // Every individual tool call gets its own TreeRailRow so ALL tool call variants
       // preserve crisp Agent Tree Rail connector lines without nested "Ran/Used N tools" gates.
       for (const t of entry.tools) {
+        const unwrapped = unwrapNormalizedTool(t)
+        const TIcon = getToolDescriptor(unwrapped.name).icon
+        const railToolIcon =
+          unwrapped.status === 'running' ? (
+            <Loader2 aria-hidden="true" className="size-[11px] animate-spin text-[var(--accent)]" />
+          ) : unwrapped.status === 'error' ? (
+            <CircleX aria-hidden="true" className="size-[11px] text-[var(--destructive)]" />
+          ) : (
+            <TIcon aria-hidden="true" className="size-[11px] text-[var(--fg)]/80" />
+          )
         items.push({
           key: t.id,
+          stepIcon: railToolIcon,
           node: (
             <ToolTreeRow
               tool={t}
@@ -1584,6 +1667,7 @@ function buildFlatRailItems({
               approval={findApprovalForTool(t)}
               onResolveApproval={onResolveApproval}
               onRetryTool={onRetryTool}
+              hideRowIcon={usesRailNodeIcon}
             />
           ),
         })
@@ -1958,7 +2042,7 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
   chatSlot,
   activeToolLabel,
 }: {
-  items: readonly { key: string; node: ReactNode }[]
+  items: readonly FlatRailItem[]
   tools: readonly NormalizedToolStep[]
   chatSlot: ComponentSlots['chat_page']
   activeToolLabel?: string
@@ -1979,6 +2063,7 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
   const reasoningStreamStyle = chatSlot.chatcn_reasoning_stream_style || 'transitions_reasoning'
   const isFramed = FRAMED_TOOL_VARIANTS.has(toolVariant)
   const showIcons = chatSlot.agent_tree_show_icons !== false
+  const activityBoxLabel = resolveAgentActivityLabel(chatSlot)
   const railChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', {
     padIfStyled: isFramed ? undefined : 'px-3 py-2',
   })
@@ -2030,7 +2115,7 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
           renderCompletedStatus={() => (
             <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--muted)]">
               {showIcons ? <Wrench className="size-3 shrink-0 text-[var(--accent)]" /> : null}
-              <span className="text-[var(--fg)]/85">Agent Activity</span>
+              <span className="text-[var(--fg)]/85">{activityBoxLabel}</span>
               <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
                 · {tools.length} {tools.length === 1 ? 'step' : 'steps'}
               </span>
@@ -2119,7 +2204,7 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
           <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--muted)]">
             {showIcons ? <Wrench className="size-3 shrink-0 text-[var(--accent)]" /> : null}
             <span className="truncate text-[var(--fg)]/85">
-              {activeToolLabel ? `${activeToolLabel}…` : 'Agent Activity'}
+              {activeToolLabel ? `${activeToolLabel}…` : activityBoxLabel}
             </span>
           </span>
         )}
@@ -2158,6 +2243,7 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
               railStyle={(chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle}
               density={(chatSlot.agent_tree_density || 'balanced') as TreeRailDensity}
               railColor={resolveTreeRailColor(chatSlot)}
+              stepIcon={item.stepIcon}
             >
               {item.node}
             </TreeRailRow>
@@ -2180,17 +2266,85 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
  * Completed Turn Collapsible "Worked for" Disclosure
  * ========================================================================== */
 
-type WorkedForStyle = 'minimal' | 'pill' | 'bar' | 'card'
+type WorkedForStyle =
+  | 'minimal'
+  | 'icon_shimmer'
+  | 'pulse_chevron'
+  | 'timeline_spark'
+  | 'sliding_badge'
+
+function normalizeWorkedForStyle(raw?: string): WorkedForStyle {
+  if (
+    raw === 'icon_shimmer' ||
+    raw === 'pulse_chevron' ||
+    raw === 'timeline_spark' ||
+    raw === 'sliding_badge'
+  ) {
+    return raw
+  }
+  return 'minimal'
+}
 
 const WORKED_FOR_BUTTON_CLASSES: Readonly<Record<WorkedForStyle, string>> = {
   minimal:
-    'inline-flex min-w-0 cursor-pointer items-center gap-1.5 py-0.5 text-left text-[13px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
-  pill:
-    'inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 px-3 py-1 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
-  bar:
-    'flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border)]/80 bg-[var(--surface)]/55 px-3 py-1.5 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
-  card:
-    'flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] font-medium text-[var(--fg)]/85 transition-colors hover:text-[var(--fg)]',
+    'group/wf inline-flex min-w-0 cursor-pointer items-center gap-1.5 py-0.5 text-left text-[13px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+  icon_shimmer:
+    'group/wf inline-flex min-w-0 cursor-pointer items-center gap-2 py-0.5 text-left text-[13px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+  pulse_chevron:
+    'group/wf inline-flex min-w-0 cursor-pointer items-center gap-2 py-0.5 text-left text-[13px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+  timeline_spark:
+    'group/wf inline-flex min-w-0 cursor-pointer items-center gap-2 py-0.5 text-left text-[13px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+  sliding_badge:
+    'group/wf inline-flex min-w-0 cursor-pointer items-center gap-2 py-0.5 text-left text-[13px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+}
+
+function renderWorkedForLeadIcon(style: WorkedForStyle, open: boolean): ReactNode {
+  switch (style) {
+    case 'icon_shimmer':
+      return (
+        <motion.span
+          aria-hidden="true"
+          animate={{ rotate: open ? 90 : 0, scale: open ? 1.08 : 1 }}
+          transition={{ type: 'spring', stiffness: 420, damping: 26 }}
+          className="inline-flex size-4 shrink-0 items-center justify-center text-[var(--accent)]"
+        >
+          <Sparkles className="size-3.5" />
+        </motion.span>
+      )
+    case 'pulse_chevron':
+      return (
+        <span
+          aria-hidden="true"
+          className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-[color-mix(in_srgb,var(--accent)_45%,var(--border))] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)] transition-transform duration-200 group-hover/wf:scale-110"
+        >
+          <Check className="size-2.5" strokeWidth={2.5} />
+        </span>
+      )
+    case 'timeline_spark':
+      return (
+        <motion.span
+          aria-hidden="true"
+          animate={{ y: open ? 1 : 0 }}
+          transition={{ type: 'spring', stiffness: 440, damping: 24 }}
+          className="inline-flex size-4 shrink-0 items-center justify-center rounded-[5px] border border-[var(--border)] bg-[var(--surface)] text-[var(--accent)] transition-colors group-hover/wf:border-[var(--accent)]/55"
+        >
+          <Layers className="size-3" />
+        </motion.span>
+      )
+    case 'sliding_badge':
+      return (
+        <motion.span
+          aria-hidden="true"
+          animate={{ x: open ? 2 : 0 }}
+          transition={{ type: 'spring', stiffness: 480, damping: 24 }}
+          className="inline-flex size-4 shrink-0 items-center justify-center text-[var(--accent)] transition-transform duration-200 group-hover/wf:translate-x-0.5"
+        >
+          <Activity className="size-3.5" />
+        </motion.span>
+      )
+    default:
+      return null
+  }
 }
 
 export type WorkedForGroupStyle =
@@ -2605,6 +2759,7 @@ export function WorkedForActivityScrollBody({
               railStyle={railStyle}
               density={railDensity}
               railColor={railColor}
+              stepIcon={item.stepIcon}
             >
               {item.node}
             </TreeRailRow>
@@ -2651,10 +2806,11 @@ export function WorkedForActivityDrawer({
     findApprovalForTool: () => undefined,
   })
   const totalToolMs = tools.reduce((acc, t) => acc + (t.duration_ms ?? 0), 0)
+  const activityLabel = resolveAgentActivityLabel(chatSlot)
   return (
     <WorkedForSubgroup
       slot="worked-for-agent-activity"
-      label="Agent Activity"
+      label={activityLabel}
       meta={`${tools.length} ${tools.length === 1 ? 'step' : 'steps'}`}
       icon={Wrench}
       groupStyle={activityGroupStyle}
@@ -2849,7 +3005,7 @@ export function LiveInterleavedHeaderRow({
     running: isRunning,
     startedAt,
   })
-  const workedStyle = (chatSlot.worked_for_style || 'minimal') as WorkedForStyle
+  const workedStyle = normalizeWorkedForStyle(chatSlot.worked_for_style)
   const workedForChrome = resolveComponentChrome(chatSlot, 'worked_for', {
     padIfStyled: 'px-3 py-1.5',
   })
@@ -2873,14 +3029,15 @@ export function LiveInterleavedHeaderRow({
         : '',
     [entries, hasSteps, chatSlot.worked_for_show_summary],
   )
-  const isCardShell = workedStyle === 'card'
-  const isRightChevron = workedStyle === 'bar' || workedStyle === 'card'
   const chevron = hasSteps ? (
-    open ? (
-      <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
-    ) : (
-      <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
-    )
+    <motion.span
+      aria-hidden="true"
+      animate={{ rotate: open ? 90 : 0 }}
+      transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+      className="inline-flex shrink-0 text-[var(--muted)]/80"
+    >
+      <ChevronRight className="size-3.5" />
+    </motion.span>
   ) : null
 
   return (
@@ -2891,14 +3048,12 @@ export function LiveInterleavedHeaderRow({
       data-open={open ? 'true' : 'false'}
       onClick={hasSteps ? onToggle : undefined}
       className={cn(
-        WORKED_FOR_BUTTON_CLASSES[workedStyle] || WORKED_FOR_BUTTON_CLASSES.minimal,
+        WORKED_FOR_BUTTON_CLASSES[workedStyle],
         !hasSteps && 'cursor-default',
-        isCardShell
-          ? 'rounded-xl border border-[var(--border)] bg-[var(--surface)]/65'
-          : workedForChrome,
+        workedForChrome,
       )}
     >
-      {!isRightChevron ? chevron : null}
+      {chevron}
       <span className="inline-flex min-w-0 items-center gap-2">
         {isRunning ? (
           <ThinkingAnimationRow
@@ -2922,7 +3077,6 @@ export function LiveInterleavedHeaderRow({
           </span>
         ) : null}
       </span>
-      {isRightChevron ? chevron : null}
     </button>
   )
 }
@@ -3062,20 +3216,16 @@ function LiveInterleavedWorkSection({
 }) {
   const [localOpen, setLocalOpen] = useState(true)
   const open = externalHeader ? (controlledOpen ?? true) : localOpen
-  const workedStyle = (chatSlot.worked_for_style || 'minimal') as WorkedForStyle
+  const workedStyle = normalizeWorkedForStyle(chatSlot.worked_for_style)
   const railStyle = (chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle
   const railDensity = (chatSlot.agent_tree_density || 'balanced') as TreeRailDensity
   const railColor = resolveTreeRailColor(chatSlot)
   const workChrome = resolveComponentChrome(chatSlot, 'agent_work', {
     padIfStyled: 'px-3 py-2',
   })
-  const workedForChrome = resolveComponentChrome(chatSlot, 'worked_for', {
-    padIfStyled: 'px-3 py-1.5',
-  })
   const treeRailChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', {
     padIfStyled: 'px-2.5 py-2',
   })
-  const isCardShell = workedStyle === 'card'
   if (phases.length === 0) {
     if (externalHeader) return null
     return (
@@ -3100,11 +3250,7 @@ function LiveInterleavedWorkSection({
       data-worked-style={workedStyle}
       data-open={open ? 'true' : 'false'}
       data-external-header={externalHeader ? 'true' : undefined}
-      className={cn(
-        'min-w-0',
-        !externalHeader && isCardShell && 'rounded-xl border border-[var(--border)] bg-[var(--surface)]/65',
-        !externalHeader && isCardShell ? workedForChrome : workChrome,
-      )}
+      className={cn('min-w-0', workChrome)}
     >
       {!externalHeader ? (
         <LiveInterleavedHeaderRow
@@ -3129,7 +3275,7 @@ function LiveInterleavedWorkSection({
             transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
             className="overflow-hidden"
           >
-            <div className={cn(!externalHeader && isCardShell ? 'px-3 pb-2.5 pt-1' : externalHeader ? '' : 'mt-1.5')}>
+            <div className={cn(externalHeader ? '' : 'mt-1.5')}>
               <InterleavedAutoScrollViewport
                 watchKey={`${phases.length}-${allEntries.length}`}
                 maxHeightPx={228}
@@ -3159,6 +3305,7 @@ function LiveInterleavedWorkSection({
                               railStyle={railStyle}
                               density={railDensity}
                               railColor={railColor}
+                              stepIcon={item.stepIcon}
                             >
                               {item.node}
                             </TreeRailRow>
@@ -3212,7 +3359,7 @@ function CompletedWorkedForDrawer({
     setOpen(defaultOpenPref)
   }, [defaultOpenPref])
 
-  const workedStyle = (chatSlot.worked_for_style || 'minimal') as WorkedForStyle
+  const workedStyle = normalizeWorkedForStyle(chatSlot.worked_for_style)
   const railStyle = (chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle
   const railDensity = (chatSlot.agent_tree_density || 'balanced') as TreeRailDensity
   const railColor = resolveTreeRailColor(chatSlot)
@@ -3225,59 +3372,56 @@ function CompletedWorkedForDrawer({
   const treeRailChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', {
     padIfStyled: 'px-2.5 py-2',
   })
+  const workedPrefixPhrase = resolveWorkedForPrefix(chatSlot)
+  const activityLabel = resolveAgentActivityLabel(chatSlot)
   const headerText = useMemo(
     () =>
       summarizeWorkEntries(allEntries, {
         totalDurationMs,
         includeWorkedPrefix: true,
+        prefixPhrase: workedPrefixPhrase,
         showDuration: chatSlot.worked_for_show_duration !== false,
         showSummary: chatSlot.worked_for_show_summary !== false,
       }),
     [
       allEntries,
       totalDurationMs,
+      workedPrefixPhrase,
       chatSlot.worked_for_show_duration,
       chatSlot.worked_for_show_summary,
     ],
   )
-
-  const isCardShell = workedStyle === 'card'
-  const isRightChevron = workedStyle === 'bar' || workedStyle === 'card'
+  const leadIcon = renderWorkedForLeadIcon(workedStyle, open)
 
   return (
     <div
       data-slot="worked-for-disclosure"
       data-worked-style={workedStyle}
       data-open={open ? 'true' : 'false'}
-      className={cn(
-        'min-w-0',
-        isCardShell && 'rounded-xl border border-[var(--border)] bg-[var(--surface)]/65',
-        isCardShell ? workedForChrome : workChrome,
-      )}
+      className={cn('min-w-0', workChrome)}
     >
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className={cn(
-          WORKED_FOR_BUTTON_CLASSES[workedStyle] || WORKED_FOR_BUTTON_CLASSES.minimal,
-          !isCardShell && workedForChrome,
-        )}
+        className={cn(WORKED_FOR_BUTTON_CLASSES[workedStyle], workedForChrome)}
       >
-        {!isRightChevron ? (
-          open ? (
-            <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
-          ) : (
-            <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
-          )
-        ) : null}
-        <span className="truncate">{headerText}</span>
-        {isRightChevron ? (
-          open ? (
-            <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
-          ) : (
-            <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/80" />
-          )
-        ) : null}
+        {leadIcon}
+        <span
+          className={cn(
+            'truncate',
+            workedStyle === 'icon_shimmer' && 'group-hover/wf:text-[var(--fg)]',
+          )}
+        >
+          {headerText}
+        </span>
+        <motion.span
+          aria-hidden="true"
+          animate={{ rotate: open ? 90 : 0 }}
+          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+          className="inline-flex shrink-0 text-[var(--muted)]/80"
+        >
+          <ChevronRight className="size-3.5" />
+        </motion.span>
       </button>
 
       <AnimatePresence initial={false}>
@@ -3290,12 +3434,7 @@ function CompletedWorkedForDrawer({
             transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             className="overflow-hidden"
           >
-            <div
-              className={cn(
-                'flex flex-col gap-2.5',
-                isCardShell ? 'px-3 pb-2.5 pt-1' : 'mt-2',
-              )}
-            >
+            <div className="mt-2 flex flex-col gap-2.5">
           {mode === 'vertical_stream' ? (
             (() => {
               const thoughtEntries = allEntries.filter(
@@ -3359,7 +3498,7 @@ function CompletedWorkedForDrawer({
                   {activityItems.length > 0 ? (
                     <WorkedForSubgroup
                       slot="worked-for-agent-activity"
-                      label="Agent Activity"
+                      label={activityLabel}
                       meta={`${toolCount} ${toolCount === 1 ? 'step' : 'steps'}`}
                       icon={Wrench}
                       groupStyle={activityGroupStyle}
@@ -3424,6 +3563,7 @@ function CompletedWorkedForDrawer({
                             railStyle={railStyle}
                             density={railDensity}
                             railColor={railColor}
+                            stepIcon={item.stepIcon}
                           >
                             {item.node}
                           </TreeRailRow>

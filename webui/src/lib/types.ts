@@ -630,6 +630,7 @@ export interface ComponentSlots {
       | 'minimal_bare'
     model_picker_show_provider?: boolean
     model_picker_show_icon?: boolean
+    model_picker_effort_display?: 'hidden' | 'icon_only' | 'icon_and_label'
     send_button_shape: 'rounded_square' | 'chatcn_send' | 'circle' | 'pill_label'
     send_button_icon: 'arrow_up' | 'send' | 'sparkles' | 'corner_up'
     context_meter:
@@ -774,6 +775,9 @@ export interface ComponentSlots {
       | 'soft_card'
       | 'chatcn_message'
       | 'easeui_bubble'
+      | 'notched_tail'
+      | 'offset_editorial'
+      | 'beveled_corner'
       | 'kryptonite_bubble'
       | 'accent_tint'
       | 'solid_accent'
@@ -1277,7 +1281,55 @@ export interface ComponentSlots {
     agent_tree_show_icons?: boolean
     agent_tree_show_durations?: boolean
     agent_tree_density?: 'compact' | 'balanced' | 'spacious'
-    worked_for_style?: 'minimal' | 'pill' | 'bar' | 'card'
+    worked_for_style?:
+      | 'minimal'
+      | 'icon_shimmer'
+      | 'pulse_chevron'
+      | 'timeline_spark'
+      | 'sliding_badge'
+      | 'pill'
+      | 'bar'
+      | 'card'
+    worked_for_label_preset?:
+      | 'worked_for'
+      | 'completed_in'
+      | 'crafted_in'
+      | 'solved_in'
+      | 'engineered_in'
+      | 'processed_in'
+      | 'custom'
+    worked_for_custom_label?: string
+    agent_activity_label_preset?:
+      | 'agent_activity'
+      | 'tool_trace'
+      | 'execution_log'
+      | 'actions_taken'
+      | 'steps_run'
+      | 'workbench'
+      | 'custom'
+    agent_activity_custom_label?: string
+    scroll_to_bottom_style?:
+      | 'floating_circle'
+      | 'pill_label'
+      | 'minimal_glass'
+      | 'accent_ring'
+      | 'compact_square'
+      | 'shadow_drop'
+    scroll_to_bottom_icon?:
+      | 'arrow_down'
+      | 'chevron_down'
+      | 'chevrons_down'
+      | 'corner_down'
+      | 'move_down'
+    scroll_to_bottom_position?: 'center' | 'left' | 'right'
+    empty_greeting_mode?: 'default' | 'time_of_day' | 'personal_welcome' | 'minimal_focus' | 'custom'
+    empty_greeting_show_name?: boolean
+    empty_greeting_name?: string
+    empty_greeting_title?: string
+    empty_greeting_subtitle?: string
+    starter_suggestions_mode?: 'smart_resume' | 'workspace_defaults'
+    prompt_attach_icon?: 'paperclip' | 'plus' | 'folder_plus' | 'upload' | 'at_sign' | 'file_plus'
+    chatcn_send_button_icon?: 'arrow_up' | 'send_plane' | 'corner_return' | 'chevron_up' | 'sparkles' | 'bolt'
     worked_for_thoughts_style?: 'card' | 'minimal' | 'pill' | 'accent_rail' | 'glass'
     worked_for_activity_style?:
       | 'card'
@@ -1589,7 +1641,13 @@ export interface ComponentSlots {
       | 'underscore_blink'
       | 'gradient_pill'
     chatcn_read_aloud_variant?: 'icon_button' | 'pill_player' | 'waveform_mini' | 'minimal_label'
-    prompt_attach_variant?: 'ghost_icon' | 'labeled_pill' | 'dashed_chip' | 'accent_soft'
+    prompt_attach_variant?:
+      | 'ghost_icon'
+      | 'accent_soft'
+      | 'soft_square'
+      | 'outline_circle'
+      | 'labeled_pill'
+      | 'dashed_chip'
     prompt_permission_variant?: 'chatcn_dropdown' | 'compact_pill' | 'outline_chip' | 'accent_badge'
     chatcn_math_variant?: 'clean_block' | 'card_framed' | 'accent_rail' | 'centered_paper'
     chatcn_mermaid_variant?: 'card_toolbar' | 'clean_canvas' | 'blueprint_grid' | 'compact_frame'
@@ -1706,7 +1764,7 @@ export interface StudioControl {
   path: string
   label: string
   description: string
-  kind: 'cards' | 'toggle' | 'range' | 'icon_overrides' | 'color' | 'surface_chrome'
+  kind: 'cards' | 'toggle' | 'range' | 'text' | 'icon_overrides' | 'color' | 'surface_chrome'
   options: StudioOption[]
   min?: number | null
   max?: number | null

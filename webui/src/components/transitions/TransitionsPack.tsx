@@ -176,6 +176,8 @@ export function TransitionsReasoningStream({
   defaultOpen,
   open: controlledOpen,
   hideHeader = false,
+  flush = false,
+  hideIcon = false,
   height = 104,
   className,
 }: {
@@ -187,6 +189,8 @@ export function TransitionsReasoningStream({
   defaultOpen?: boolean;
   open?: boolean;
   hideHeader?: boolean;
+  flush?: boolean;
+  hideIcon?: boolean;
   height?: number;
   className?: string;
 }) {
@@ -219,9 +223,10 @@ export function TransitionsReasoningStream({
       data-slot="transitions-reasoning-stream"
       data-streaming={streaming ? "true" : undefined}
       data-scrollable="true"
+      data-flush={flush ? "true" : undefined}
       data-external-header={hideHeader ? "true" : undefined}
       className={cn(
-        hideHeader
+        hideHeader || flush
           ? "w-full min-w-0 overflow-hidden"
           : "w-full min-w-0 overflow-hidden rounded-[var(--radius)] border border-[var(--border)]/75 bg-[var(--surface)]/65",
         className,
@@ -232,20 +237,27 @@ export function TransitionsReasoningStream({
           type="button"
           onClick={() => setLocalOpen((o) => !o)}
           aria-expanded={open}
-          className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]/65"
+          className={cn(
+            "flex w-full cursor-pointer items-center justify-between gap-2 text-left transition-colors",
+            flush
+              ? "px-0 py-0.5 text-[13px] leading-5 text-[var(--muted)] hover:text-[var(--fg)]"
+              : "px-3 py-1.5 text-[12.5px] hover:bg-[var(--card)]/65",
+          )}
         >
           {headerNode ? (
             <span className="min-w-0 flex-1">{headerNode}</span>
           ) : (
             <span className="inline-flex min-w-0 items-center gap-2">
-              <Brain
-                aria-hidden="true"
-                className={cn(
-                  "size-3.5 shrink-0",
-                  streaming ? "animate-pulse text-[var(--accent)]" : "text-[var(--muted)]",
-                )}
-              />
-              <span className={cn("truncate font-medium", streaming ? "text-[var(--fg)]" : "text-[var(--muted)]")}>
+              {!hideIcon ? (
+                <Brain
+                  aria-hidden="true"
+                  className={cn(
+                    "size-3.5 shrink-0",
+                    streaming ? "animate-pulse text-[var(--accent)]" : "text-[var(--muted)]",
+                  )}
+                />
+              ) : null}
+              <span className={cn("truncate", flush ? "font-normal" : "font-medium", streaming ? "text-[var(--fg)]" : "text-[var(--muted)]")}>
                 {heading}
               </span>
               {durationLabel ? (
@@ -266,7 +278,7 @@ export function TransitionsReasoningStream({
       ) : null}
 
       {open && text.trim().length > 0 ? (
-        <div className={cn("relative", hideHeader ? "py-0.5 pl-1" : "px-3 pb-2 pt-0.5")}>
+        <div className={cn("relative", hideHeader || flush ? "py-1 pl-1" : "px-3 pb-2 pt-0.5")}>
           <div
             ref={scrollRef}
             onScroll={() => {

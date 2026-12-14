@@ -4,7 +4,29 @@
  * Specialized Tools, Planning, Agents, and Notices).
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import { Brain, FolderSearch, ListChecks, Paperclip, Pencil, RotateCcw, ShieldAlert, ShieldCheck, SlidersHorizontal, Terminal } from 'lucide-react'
+import {
+  AtSign,
+  Brain,
+  Check,
+  FilePlus,
+  Flame,
+  FolderPlus,
+  FolderSearch,
+  Gauge,
+  ListChecks,
+  Paperclip,
+  Pencil,
+  Plus,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Terminal,
+  Upload,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react'
 import type {
   ModelInfo,
   PermissionMode as ZenkoPermissionMode,
@@ -21,11 +43,14 @@ import {
   ZenkoAssistantHeader,
   ZenkoChatGutterAvatar,
   ZenkoConversationDivider,
+  buildEmptyStateStarters,
+  resolveEmptyGreeting,
 } from '@/components/chat/ChatStream'
 import {
   WorkedForActivityDrawer,
   WorkedForSubgroup,
   WorkedForThoughtsStreamBody,
+  resolveAgentActivityLabel,
   type WorkedForGroupStyle,
 } from '@/components/chat/AgentResponseFlow'
 import {
@@ -60,12 +85,10 @@ import { ModelPicker } from '@/components/chat/ModelPicker'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { HeroScrollShadow } from '@/components/ui/HeroScrollShadow'
 import { ScrollEffectsOverlay } from '@/components/skiperui/scroll-effects'
-import { ZenkoTooltip } from '@/components/ui/Tooltip'
-import { ZModeControl } from '@/components/chat/ZModeControl'
+import { FALLBACK_ZMODES, ZModeControl, formatZModeSpecChips } from '@/components/chat/ZModeControl'
 import { AssistantMessageFooter } from '@/components/chat/ChatElements'
 import { ThinkingDepthInlineSection } from '@/components/chat/ThinkingControl'
 import {
-  AGENT_PHASE_META,
   EDITABLE_AGENT_PHASES,
   LiveStateStatusRow,
   ThinkingAnimationRow,
@@ -80,42 +103,26 @@ import { Markdown } from '@/components/ui/chatcn/markdown'
 import {
   AiElementsChainOfThought,
   AiElementsCheckpoint,
-  AiElementsContext,
   AiElementsSuggestions,
 } from '@/components/ai-elements'
 import { BoardUiChip } from '@/components/boardui/BoardUiKit'
 import { LibrariesMetalFx } from '@/components/libraries/LibrariesDevKit'
-import SmoothUiContextMeter from '@/components/smoothui/ai-context-meter'
-import KokonutContextMeter from '@/components/kokonutui/ai-context-meter'
 import { KokonutReasoning } from '@/components/kokonutui/ai-extended'
 import KokonutAIToolCalls from '@/components/kokonutui/ai-tool-calls'
 import { AiCssThinkingReasoning } from '@/components/aicss/AiCssKit'
-import {
-  AuiContextDisplay,
-  AuiConversationMap,
-} from '@/components/assistant-ui/elements/extended-elements'
 import {
   ComposerAttachmentsStrip,
   type ComposerAttachmentItem,
 } from '@/components/assistant-ui/elements/composer-attachments'
 import { RunActivity as AuiRunActivity } from '@/components/assistant-ui/elements/run-activity'
 import { ToolTimeline as AuiToolTimeline } from '@/components/assistant-ui/elements/tool-timeline'
-import { BeuiProContextMeter } from '@/components/beui-pro'
-import { UiArcUsageMeter } from '@/components/uiarc/usage-meter'
 import { TransitionsReasoningStream } from '@/components/transitions/TransitionsPack'
 import { AgentActivity as BeuiAgentActivity } from '@/components/beui-kit/components/agents/agent-activity'
-import {
-  ToolResult as BeuiToolResult,
-  ToolResultOutput as BeuiToolResultOutput,
-} from '@/components/beui-kit/components/agents/tool-result'
 import { ShadcnTrace } from '@/components/ui/shadcn-variants'
 import {
   UiStacksChatFeedbackForm,
-  UiStacksChatSearch,
   UiStacksConnectorsStrip,
-  UiStacksContextMeter,
   UiStacksFeedback,
-  UiStacksRestorePoints,
 } from '@/components/uistacks'
 import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
 import { resolveComponentChrome } from '@/lib/chrome'
@@ -126,8 +133,6 @@ import {
 import { cn } from '@/lib/utils'
 import { Message as BeuiMessage, MessageContent as BeuiMessageContent } from '@/components/beui-kit/components/agents/message'
 import { MessageBubble as BeuiMessageBubble, MessageBubbleContent as BeuiMessageBubbleContent } from '@/components/beui-kit/components/agents/message-bubble'
-import { MessageScroller as BeuiMessageScroller } from '@/components/beui-kit/components/agents/message-scroller'
-import { ContextMeter as BeuiContextMeter } from '@/components/beui-kit/components/agents/context-meter'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import type { NormalizedToolStep } from '@/components/chat/ChatElements'
 import {
@@ -148,16 +153,17 @@ import {
 } from '@/components/ui/chatcn/message-actions'
 import { MessageFeedback } from '@/components/ui/chatcn/message-feedback'
 import { ReadAloud, ReadAloudPlayer } from '@/components/ui/chatcn/read-aloud'
-import { Conversation } from '@/components/ui/chatcn/conversation'
-import { ScrollToBottom } from '@/components/ui/chatcn/scroll-to-bottom'
+import {
+  ScrollToBottomButton,
+  type ScrollToBottomIconKey,
+  type ScrollToBottomPosition,
+  type ScrollToBottomStyle,
+} from '@/components/ui/chatcn/scroll-to-bottom'
 import { Checkpoint } from '@/components/ui/chatcn/checkpoint'
 import { BranchNavigator } from '@/components/ui/chatcn/branch-navigator'
-import { SendButton } from '@/components/ui/chatcn/send-button'
-import { ContextMeter, ContextMeterMenuBody } from '@/components/ui/chatcn/context-meter'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
+import { SendButton, type SendButtonIconKey } from '@/components/ui/chatcn/send-button'
 import { InlineChip } from '@/components/ui/chatcn/inline-chip'
 import { Reasoning } from '@/components/ui/chatcn/reasoning'
-import { StreamingCaret } from '@/components/ui/chatcn/streaming-caret'
 import { Trace, TraceStep } from '@/components/ui/chatcn/trace'
 import { TraceGroup } from '@/components/ui/chatcn/trace-group'
 import { EmptyState } from '@/components/ui/chatcn/empty-state'
@@ -731,30 +737,39 @@ function ChatCnCanvasLayoutPreview({ ui }: { ui: UiCustomization }) {
   )
 }
 
+const ATTACH_PREVIEW_ICONS: Readonly<Record<string, LucideIcon>> = {
+  paperclip: Paperclip,
+  plus: Plus,
+  folder_plus: FolderPlus,
+  upload: Upload,
+  at_sign: AtSign,
+  file_plus: FilePlus,
+}
+
 function PromptAttachPreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
   const chrome = resolveComponentChrome(chatSlot, 'prompt_attach')
   const visible = chatSlot.chatcn_show_attach_button !== false
   const variant = chatSlot.prompt_attach_variant || 'ghost_icon'
+  const iconKey = chatSlot.prompt_attach_icon || 'paperclip'
+  const AttachIcon = ATTACH_PREVIEW_ICONS[iconKey] || Paperclip
   const variantCls = PROMPT_ATTACH_VARIANT_CLASS[variant] || ''
   return (
     <ChatCnPreviewStage ui={ui}>
       <div className="flex items-center justify-between gap-4">
         <span className="chatcn-text-13 text-chatcn-fg-muted">
           {visible
-            ? `Context reference trigger (${variant})`
+            ? `Attach trigger · style: ${variant} · icon: ${iconKey}`
             : 'Attach button hidden in prompt toolbar'}
         </span>
         {visible ? (
           <PromptInputButton
-            aria-label="Insert context reference"
+            aria-label="Attach files or insert context"
             data-attach-variant={variant}
+            data-attach-icon={iconKey}
             className={cn(variantCls, chrome)}
           >
-            <Paperclip className="size-4" />
-            {variant === 'labeled_pill' || variant === 'dashed_chip' ? (
-              <span className="text-[11.5px] font-medium">Context</span>
-            ) : null}
+            <AttachIcon className="size-4" />
           </PromptInputButton>
         ) : null}
       </div>
@@ -765,21 +780,16 @@ function PromptAttachPreview({ ui }: { ui: UiCustomization }) {
 function PromptModelPickerPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
   const { ui } = ctx
   const chatSlot = ui.components.chat_page
-  const [open, setOpen] = useState(true)
   const chrome = resolveComponentChrome(chatSlot, 'prompt_model_picker')
-  const menuPanelChrome = resolveComponentChrome(chatSlot, 'prompt_menu_panel')
-  const reasoningEffortChrome = resolveComponentChrome(chatSlot, 'chatcn_reasoning_effort')
-  const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
-  const menuDensity = (chatSlot.composer_menu_density || 'compact') as 'compact' | 'comfortable'
-  const pickerStyle = ui.components.composer.model_picker_style || 'chatcn_model_picker'
+  const effortDisplay = ui.components.composer.model_picker_effort_display || 'hidden'
   const visible = chatSlot.chatcn_show_model_picker !== false
   return (
     <ChatCnPreviewStage ui={ui}>
       <div className="flex flex-col gap-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="chatcn-text-12 text-chatcn-fg-subtle font-mono">
             {visible
-              ? `menu style: ${pickerStyle} · motion: ${menuAnim}`
+              ? `trigger chrome: ${ui.components.composer.model_trigger_chrome || 'bordered_filled'} · effort badge: ${effortDisplay}`
               : 'Model picker hidden in prompt toolbar'}
           </span>
         </div>
@@ -791,20 +801,17 @@ function PromptModelPickerPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
             configuredProviders={ctx.configuredProviders}
             activeModels={ctx.models}
             onSelectProviderModel={() => {}}
-            open={open}
-            onOpenChange={setOpen}
+            open={false}
+            onOpenChange={() => {}}
             inlinePreview
-            pickerStyle={pickerStyle}
+            previewScope="trigger"
+            pickerStyle={ui.components.composer.model_picker_style || 'chatcn_model_picker'}
             triggerChrome={ui.components.composer.model_trigger_chrome || 'bordered_filled'}
             showProvider={ui.components.composer.model_picker_show_provider !== false}
             showIcon={ui.components.composer.model_picker_show_icon !== false}
+            effortDisplay={effortDisplay}
+            thinkingEffort="low"
             pillClass={chrome}
-            menuPanelClassName={menuPanelChrome}
-            menuAnimation={menuAnim}
-            menuDensity={menuDensity}
-            reasoningEffortChrome={reasoningEffortChrome}
-            showThinkingControl={true}
-            thinkingSelectorStyle={ui.components.composer.thinking_selector_style || 'chatcn_reasoning_effort'}
           />
         ) : null}
       </div>
@@ -812,11 +819,90 @@ function PromptModelPickerPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
   )
 }
 
+function PromptModelMenuPreview({ ctx, replayTick = 0 }: { ctx: ChatCnPreviewCtx; replayTick?: number }) {
+  const { ui } = ctx
+  const chatSlot = ui.components.chat_page
+  const modelMenuChrome =
+    resolveComponentChrome(chatSlot, 'prompt_model_menu') ||
+    resolveComponentChrome(chatSlot, 'prompt_menu_panel')
+  const reasoningEffortChrome = resolveComponentChrome(chatSlot, 'chatcn_reasoning_effort')
+  const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
+  const menuDensity = (chatSlot.composer_menu_density || 'compact') as 'compact' | 'comfortable'
+  const pickerStyle = ui.components.composer.model_picker_style || 'chatcn_model_picker'
+  return (
+    <ChatCnPreviewStage ui={ui} key={`pmm-${pickerStyle}-${menuAnim}-${replayTick}`}>
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="chatcn-text-12 text-chatcn-fg-subtle font-mono">
+            menu style: <strong style={{ color: 'var(--accent)' }}>{pickerStyle}</strong> · motion:{' '}
+            {menuAnim} · density: {menuDensity}
+          </span>
+        </div>
+        <ModelPicker
+          activeProvider={ctx.providers[0]?.id || 'anthropic'}
+          activeModel={ctx.activeModel || 'claude-sonnet-4-6'}
+          providers={ctx.providers}
+          configuredProviders={ctx.configuredProviders}
+          activeModels={ctx.models}
+          onSelectProviderModel={() => {}}
+          open={true}
+          onOpenChange={() => {}}
+          inlinePreview
+          previewScope="menu"
+          pickerStyle={pickerStyle}
+          pillClass=""
+          menuPanelClassName={modelMenuChrome}
+          menuAnimation={menuAnim}
+          menuDensity={menuDensity}
+          reasoningEffortChrome={reasoningEffortChrome}
+          showThinkingControl={true}
+          thinkingEffort="medium"
+          thinkingSelectorStyle={ui.components.composer.thinking_selector_style || 'chatcn_reasoning_effort'}
+        />
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+const PREVIEW_PERMISSION_MODES: ReadonlyArray<{
+  id: ZenkoPermissionMode
+  label: string
+  description: string
+  icon: ReactNode
+}> = [
+  {
+    id: 'autonomous',
+    label: 'Autonomous',
+    description: 'Reads, edits, and runs verified tools end-to-end.',
+    icon: <ShieldCheck className="size-3.5" />,
+  },
+  {
+    id: 'balanced',
+    label: 'Balanced',
+    description: 'Edits freely; asks before destructive or network commands.',
+    icon: <SlidersHorizontal className="size-3.5" />,
+  },
+  {
+    id: 'strict',
+    label: 'Strict',
+    description: 'Requires approval before modifying files or running shell tools.',
+    icon: <ShieldAlert className="size-3.5" />,
+  },
+  {
+    id: 'plan',
+    label: 'Plan',
+    description: 'Read-only analysis and step-by-step plan drafting.',
+    icon: <ListChecks className="size-3.5" />,
+  },
+]
+
 function PromptPermissionPreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
   const [perm, setPerm] = useState<ZenkoPermissionMode>('autonomous')
   const chrome = resolveComponentChrome(chatSlot, 'prompt_permission')
-  const menuPanelChrome = resolveComponentChrome(chatSlot, 'prompt_menu_panel')
+  const menuPanelChrome =
+    resolveComponentChrome(chatSlot, 'prompt_permission_menu') ||
+    resolveComponentChrome(chatSlot, 'prompt_menu_panel')
   const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
   const menuDensity = (chatSlot.composer_menu_density || 'compact') as 'compact' | 'comfortable'
   const visible = chatSlot.chatcn_show_permission_mode !== false
@@ -826,16 +912,16 @@ function PromptPermissionPreview({ ui }: { ui: UiCustomization }) {
     <ChatCnPreviewStage ui={ui}>
       <div className="flex items-center justify-between gap-4">
         <span className="chatcn-text-13 text-chatcn-fg-muted">
-          {visible ? `Permission selector (${permVar})` : 'Permission mode hidden in toolbar'}
+          {visible ? `Permission trigger (${permVar})` : 'Permission mode hidden in toolbar'}
         </span>
         {visible ? (
           <PermissionMode
-            modes={[
-              { id: 'autonomous', label: 'Autonomous', icon: <ShieldCheck className="size-3.5" /> },
-              { id: 'balanced', label: 'Balanced', icon: <SlidersHorizontal className="size-3.5" /> },
-              { id: 'strict', label: 'Strict', icon: <ShieldAlert className="size-3.5" /> },
-              { id: 'plan', label: 'Plan', icon: <ListChecks className="size-3.5" /> },
-            ]}
+            modes={PREVIEW_PERMISSION_MODES.map((m) => ({
+              id: m.id,
+              label: m.label,
+              description: m.description,
+              icon: m.icon,
+            }))}
             value={perm}
             onValueChange={(v) => setPerm(v as ZenkoPermissionMode)}
             side="bottom"
@@ -850,13 +936,85 @@ function PromptPermissionPreview({ ui }: { ui: UiCustomization }) {
   )
 }
 
+function PromptPermissionMenuPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
+  const chatSlot = ui.components.chat_page
+  const [perm, setPerm] = useState<ZenkoPermissionMode>('autonomous')
+  const menuChrome =
+    resolveComponentChrome(chatSlot, 'prompt_permission_menu') ||
+    resolveComponentChrome(chatSlot, 'prompt_menu_panel')
+  const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
+  const menuDensity = (chatSlot.composer_menu_density || 'compact') as 'compact' | 'comfortable'
+  const rowPad = menuDensity === 'comfortable' ? 'py-2' : 'py-1.5'
+
+  return (
+    <ChatCnPreviewStage ui={ui} key={`ppm-${menuAnim}-${menuDensity}-${replayTick}`}>
+      <div className="flex flex-col items-center gap-2.5">
+        <div className="flex w-full items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+          <span>
+            motion: <strong style={{ color: 'var(--accent)' }}>{menuAnim}</strong> · density:{' '}
+            {menuDensity}
+          </span>
+          <span>independent permission menu chrome</span>
+        </div>
+        <div
+          data-slot="permission-menu-preview"
+          data-composer-menu-anim={menuAnim}
+          className={cn(
+            'w-full max-w-[300px] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-xl',
+            menuChrome,
+          )}
+        >
+          <div className="px-2.5 py-1 text-[10.5px] font-semibold tracking-wider text-[var(--muted)] uppercase">
+            Permission mode
+          </div>
+          {PREVIEW_PERMISSION_MODES.map((m) => {
+            const active = perm === m.id
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setPerm(m.id)}
+                className={cn(
+                  'flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-2.5 text-left transition-colors',
+                  rowPad,
+                  active
+                    ? 'bg-[color-mix(in_srgb,var(--accent)_11%,var(--card))] text-[var(--fg)]'
+                    : 'text-[var(--fg)]/85 hover:bg-[var(--card)]/75',
+                )}
+              >
+                <span className="mt-0.5 shrink-0 text-[var(--accent)]">{m.icon}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[12.5px] font-medium">{m.label}</span>
+                  <span className="block text-[11px] leading-snug text-[var(--muted)]">
+                    {m.description}
+                  </span>
+                </span>
+                {active ? <Check className="mt-0.5 size-3.5 shrink-0 text-[var(--accent)]" /> : null}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+const PREVIEW_ZMODE_ICONS: Readonly<Record<ZMode, LucideIcon>> = {
+  lite: Sparkles,
+  balanced: Gauge,
+  high: Flame,
+  ultra: Zap,
+}
+
 function PromptZModePreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
   const { ui } = ctx
   const chatSlot = ui.components.chat_page
   const [mode, setMode] = useState<ZMode>('balanced')
   const [open, setOpen] = useState(false)
   const chrome = resolveComponentChrome(chatSlot, 'prompt_zmode')
-  const menuPanelChrome = resolveComponentChrome(chatSlot, 'prompt_menu_panel')
+  const menuPanelChrome =
+    resolveComponentChrome(chatSlot, 'prompt_zmode_menu') ||
+    resolveComponentChrome(chatSlot, 'prompt_menu_panel')
   const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
   const menuDensity = (chatSlot.composer_menu_density || 'compact') as 'compact' | 'comfortable'
   const styleKey = ui.components.composer.concise_button_style || 'minimal_ghost'
@@ -865,7 +1023,7 @@ function PromptZModePreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
     <ChatCnPreviewStage ui={ui}>
       <div className="flex items-center justify-between gap-4">
         <span className="chatcn-text-13 text-chatcn-fg-muted">
-          {visible ? `ZMode switcher (${styleKey})` : 'ZMode switcher hidden in toolbar'}
+          {visible ? `ZMode trigger (${styleKey})` : 'ZMode switcher hidden in toolbar'}
         </span>
         {visible ? (
           <ZModeControl
@@ -888,6 +1046,87 @@ function PromptZModePreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
             onOpenChange={setOpen}
           />
         ) : null}
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function PromptZModeMenuPreview({ ctx, replayTick = 0 }: { ctx: ChatCnPreviewCtx; replayTick?: number }) {
+  const { ui } = ctx
+  const chatSlot = ui.components.chat_page
+  const [mode, setMode] = useState<ZMode>('balanced')
+  const menuChrome =
+    resolveComponentChrome(chatSlot, 'prompt_zmode_menu') ||
+    resolveComponentChrome(chatSlot, 'prompt_menu_panel')
+  const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
+  const menuDensity = (chatSlot.composer_menu_density || 'compact') as 'compact' | 'comfortable'
+  const modes = ctx.zmodes && ctx.zmodes.length > 0 ? ctx.zmodes : FALLBACK_ZMODES
+  const rowPad = menuDensity === 'comfortable' ? 'py-2.5' : 'py-1.5'
+
+  return (
+    <ChatCnPreviewStage ui={ui} key={`pzm-${menuAnim}-${menuDensity}-${replayTick}`}>
+      <div className="flex flex-col items-center gap-2.5">
+        <div className="flex w-full items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+          <span>
+            motion: <strong style={{ color: 'var(--accent)' }}>{menuAnim}</strong> · density:{' '}
+            {menuDensity}
+          </span>
+          <span>independent ZMode menu chrome</span>
+        </div>
+        <div
+          data-slot="zmode-menu-preview"
+          data-composer-menu-anim={menuAnim}
+          className={cn(
+            'w-full max-w-[330px] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-2 shadow-xl',
+            menuChrome,
+          )}
+        >
+          <div className="mb-1.5 flex items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold tracking-wider text-[var(--muted)] uppercase">
+            <span>ZMode Token Economy</span>
+            <span className="font-mono normal-case text-[var(--accent)]">{mode}</span>
+          </div>
+          <div className="flex flex-col gap-1">
+            {modes.map((item) => {
+              const Icon = PREVIEW_ZMODE_ICONS[item.mode] || Gauge
+              const active = mode === item.mode
+              const chips = formatZModeSpecChips(item).slice(0, 2)
+              return (
+                <button
+                  key={item.mode}
+                  type="button"
+                  onClick={() => setMode(item.mode)}
+                  className={cn(
+                    'flex w-full cursor-pointer flex-col gap-1 rounded-lg px-2.5 text-left transition-colors',
+                    rowPad,
+                    active
+                      ? 'bg-[color-mix(in_srgb,var(--accent)_11%,var(--card))] text-[var(--fg)]'
+                      : 'text-[var(--fg)]/85 hover:bg-[var(--card)]/75',
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium">
+                      <Icon className="size-3.5 text-[var(--accent)]" />
+                      {item.label}
+                    </span>
+                    <span className="truncate font-mono text-[10.5px] text-[var(--muted)]">
+                      {item.tagline}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {chips.map((c) => (
+                      <span
+                        key={c}
+                        className="rounded border border-[var(--border)]/75 bg-[var(--bg)]/70 px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)]"
+                      >
+                        {c}
+                      </span>
+                    ))}
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        </div>
       </div>
     </ChatCnPreviewStage>
   )
@@ -1683,16 +1922,12 @@ function ChatCnComposerCursorPreview({ ui }: { ui: UiCustomization }) {
 
 function ChatCnSendButtonPreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
-  const shape = (chatSlot.chatcn_send_button_shape || 'round') as 'round' | 'square'
+  const sendIcon = (chatSlot.chatcn_send_button_icon || 'arrow_up') as SendButtonIconKey
   const effect = chatSlot.send_button_effect || 'default'
   const chrome = resolveComponentChrome(chatSlot, 'send_button')
   const wrapFx = (node: ReactNode) =>
     effect === 'libraries_metal_fx' ? (
-      <LibrariesMetalFx
-        preset="chromatic"
-        variant={shape === 'round' ? 'circle' : 'button'}
-        strength={0.9}
-      >
+      <LibrariesMetalFx preset="chromatic" variant="circle" strength={0.9}>
         {node}
       </LibrariesMetalFx>
     ) : (
@@ -1701,22 +1936,28 @@ function ChatCnSendButtonPreview({ ui }: { ui: UiCustomization }) {
 
   return (
     <ChatCnPreviewStage ui={ui}>
-      <div className="flex flex-wrap items-center gap-6">
-        <div className="flex items-center gap-2">
-          {wrapFx(<SendButton status="idle" empty shape={shape} className={chrome} />)}
-          <span className="chatcn-text-12 text-chatcn-fg-subtle">Empty</span>
+      <div className="flex flex-col gap-3">
+        <div className="font-mono text-[11px] text-[var(--muted)]">
+          icon: <strong style={{ color: 'var(--accent)' }}>{sendIcon}</strong> · shape controlled
+          via Corner Radius below
         </div>
-        <div className="flex items-center gap-2">
-          {wrapFx(<SendButton status="idle" empty={false} shape={shape} className={chrome} />)}
-          <span className="chatcn-text-12 text-chatcn-fg-subtle">Ready</span>
-        </div>
-        <div className="flex items-center gap-2">
-          {wrapFx(<SendButton status="submitting" shape={shape} className={chrome} />)}
-          <span className="chatcn-text-12 text-chatcn-fg-subtle">Submitting</span>
-        </div>
-        <div className="flex items-center gap-2">
-          {wrapFx(<SendButton status="streaming" shape={shape} className={chrome} />)}
-          <span className="chatcn-text-12 text-chatcn-fg-subtle">Streaming / Stop</span>
+        <div className="flex flex-wrap items-center gap-6">
+          <div className="flex items-center gap-2">
+            {wrapFx(<SendButton status="idle" empty sendIcon={sendIcon} className={chrome} />)}
+            <span className="chatcn-text-12 text-chatcn-fg-subtle">Empty</span>
+          </div>
+          <div className="flex items-center gap-2">
+            {wrapFx(<SendButton status="idle" empty={false} sendIcon={sendIcon} className={chrome} />)}
+            <span className="chatcn-text-12 text-chatcn-fg-subtle">Ready</span>
+          </div>
+          <div className="flex items-center gap-2">
+            {wrapFx(<SendButton status="submitting" sendIcon={sendIcon} className={chrome} />)}
+            <span className="chatcn-text-12 text-chatcn-fg-subtle">Submitting</span>
+          </div>
+          <div className="flex items-center gap-2">
+            {wrapFx(<SendButton status="streaming" sendIcon={sendIcon} className={chrome} />)}
+            <span className="chatcn-text-12 text-chatcn-fg-subtle">Streaming / Stop</span>
+          </div>
         </div>
       </div>
     </ChatCnPreviewStage>
@@ -1888,13 +2129,14 @@ export function renderChatCnStudioPreview(
     },
     chatcn_worked_for_activity: () => {
       const groupStyle = (chatSlot.worked_for_activity_style || 'card') as WorkedForGroupStyle
+      const activityHeading = resolveAgentActivityLabel(chatSlot)
       return (
         <ChatCnPreviewStage ui={ui} maxWidth="max-w-[620px]">
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
               <span>
-                box: <strong style={{ color: 'var(--accent)' }}>{groupStyle}</strong> · tools:{' '}
-                <strong className="text-[var(--fg)]">{chatSlot.chatcn_tool_variant || 'inline'}</strong>
+                heading: <strong style={{ color: 'var(--accent)' }}>{activityHeading}</strong> · box:{' '}
+                <strong className="text-[var(--fg)]">{groupStyle}</strong>
               </span>
               <span>scrollable up/down · click header to fold</span>
             </div>
@@ -2024,49 +2266,44 @@ export function renderChatCnStudioPreview(
     },
     chatcn_scroll_to_bottom: () => {
       const scrollerChrome = resolveComponentChrome(chatSlot, 'scroller')
-      if (chatSlot.scroller_style === 'aui_conversation_map') {
-        return (
-          <ChatCnPreviewStage ui={ui}>
-            <AuiConversationMap
-              className={scrollerChrome}
-              activeId="t3"
-              nodes={[
-                { id: 't1', role: 'user', label: 'Audit per-component chrome keys', detail: '12:04' },
-                { id: 't2', role: 'tools', label: 'Read 4 files · ran studio_schema tests', detail: '3.2s' },
-                { id: 't3', role: 'assistant', label: 'Fixed table frame & sources trigger chrome', detail: 'Now' },
-              ]}
-            />
-          </ChatCnPreviewStage>
-        )
-      }
-      if (chatSlot.scroller_style === 'beui_scroller') {
-        return (
-          <ChatCnPreviewStage ui={ui}>
-            <BeuiMessageScroller
-              followOutput={true}
-              className={cn(
-                'h-36 rounded-lg border border-[var(--border)] bg-[var(--surface)]/60 p-3',
-                scrollerChrome,
-              )}
-            >
-              <div className="flex flex-col gap-3 text-xs text-[var(--muted)]">
-                <p>Turn 1 · Inspect workspace crates &amp; schema bindings.</p>
-                <p>Turn 2 · Verified zero duplicate thinking indicators across modes.</p>
-                <p>Turn 3 · Wired BeUI MessageScroller with follow-output &amp; spring jump pill.</p>
-                <p>Turn 4 · Scroll up inside this frame to preview the floating jump-to-latest control.</p>
-              </div>
-            </BeuiMessageScroller>
-          </ChatCnPreviewStage>
-        )
-      }
+      const btnStyle = (chatSlot.scroll_to_bottom_style || 'floating_circle') as ScrollToBottomStyle
+      const btnIcon = (chatSlot.scroll_to_bottom_icon || 'arrow_down') as ScrollToBottomIconKey
+      const btnPos = (chatSlot.scroll_to_bottom_position || 'center') as ScrollToBottomPosition
+      const posAlign =
+        btnPos === 'left'
+          ? 'justify-start pl-4'
+          : btnPos === 'right'
+            ? 'justify-end pr-4'
+            : 'justify-center'
       return (
-        <ChatCnPreviewStage ui={ui}>
-          <Conversation className="relative h-24 rounded-chatcn-md bg-chatcn-surface/50">
-            <div className="flex h-full items-center justify-center chatcn-text-12 text-chatcn-fg-subtle">
-              Scrolled up in conversation
+        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[580px]">
+          <div className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+              <span>
+                style: <strong style={{ color: 'var(--accent)' }}>{btnStyle}</strong> · icon:{' '}
+                {btnIcon}
+              </span>
+              <span>position: {btnPos}</span>
             </div>
-            <ScrollToBottom visible showUnread className={scrollerChrome} />
-          </Conversation>
+            <div
+              data-slot="scroll-to-bottom-preview"
+              data-position={btnPos}
+              className="relative flex h-28 flex-col justify-between rounded-[var(--radius)] border border-[var(--border)]/70 bg-[var(--surface)]/50 p-3"
+            >
+              <div className="text-center font-mono text-[11.5px] text-[var(--muted)]">
+                Scrolled up in conversation — click to jump to latest
+              </div>
+              <div className={cn('flex w-full items-center pb-0.5', posAlign)}>
+                <ScrollToBottomButton
+                  staticPreview
+                  unreadCount={2}
+                  buttonStyle={btnStyle}
+                  iconKey={btnIcon}
+                  className={scrollerChrome}
+                />
+              </div>
+            </div>
+          </div>
         </ChatCnPreviewStage>
       )
     },
@@ -2109,35 +2346,6 @@ export function renderChatCnStudioPreview(
                 <span>Rewind · 2 files</span>
               </button>
             </div>
-          ) : cpVariant === 'uistacks_restore_points' ? (
-            <UiStacksRestorePoints
-              checkpoints={[
-                {
-                  id: 'cp-1',
-                  session_id: 'demo',
-                  turn_id: 'turn-1',
-                  event_id: 'ev-1',
-                  workspace_dir: '/workspace/zenko',
-                  backend: 'shadow_git',
-                  pre_ref: 'a1b2c3d',
-                  post_ref: 'e4f5g6h',
-                  trigger_tool: 'edit_file',
-                  label: 'Before refactoring ChatStream',
-                  changed_files: [
-                    'webui/src/components/chat/ChatStream.tsx',
-                    'webui/src/components/chat/PromptComposer.tsx',
-                  ],
-                  is_safety_backup: false,
-                  created_at: new Date(Date.now() - 120_000).toISOString(),
-                },
-              ]}
-              rewindMode="code_and_conversation"
-              onRewindModeChange={() => {}}
-              overwriteManual={false}
-              onOverwriteManualChange={() => {}}
-              onRewind={() => {}}
-              className={cpChrome}
-            />
           ) : cpVariant === 'ai_elements_checkpoint' ? (
             <AiElementsCheckpoint
               label="Before refactoring ChatStream"
@@ -2163,11 +2371,12 @@ export function renderChatCnStudioPreview(
     },
     chatcn_empty_state: () => {
       const esChrome = resolveComponentChrome(chatSlot, 'chatcn_empty_state', { padIfStyled: 'p-4' })
+      const resolved = resolveEmptyGreeting(chatSlot, true)
       return (
         <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
           <EmptyState
-            title="What are we building?"
-            description="Ask Zenko anything — code, debug, research, or orchestrate tasks."
+            title={resolved.title}
+            description={resolved.description}
             align={(chatSlot.chatcn_empty_state_align || 'center') as 'center' | 'top'}
             className={cn('min-h-0 py-8', esChrome)}
           />
@@ -2177,43 +2386,67 @@ export function renderChatCnStudioPreview(
     chatcn_suggestions: () => {
       const sugVar = chatSlot.chatcn_suggestions_variant || 'chips'
       const sugChrome = resolveComponentChrome(chatSlot, 'chatcn_suggestions', { padIfStyled: 'p-2.5' })
+      const previewStarters = buildEmptyStateStarters({
+        chatSlot,
+        recentSessions: [
+          {
+            id: 'preview-chat-1',
+            title: 'Audit JWT auth middleware',
+            channel: 'webui',
+            permission_mode: 'autonomous',
+            status: 'idle',
+            total_tokens: 18400,
+            total_cost_usd: 0.012,
+            updated_at: new Date(Date.now() - 600_000).toISOString(),
+            created_at: new Date(Date.now() - 3_600_000).toISOString(),
+          },
+          {
+            id: 'preview-research-2',
+            title: 'Research local Whisper & Kokoro voice latency',
+            channel: 'webui',
+            permission_mode: 'autonomous',
+            status: 'idle',
+            total_tokens: 9200,
+            total_cost_usd: 0.006,
+            updated_at: new Date(Date.now() - 1_800_000).toISOString(),
+            created_at: new Date(Date.now() - 7_200_000).toISOString(),
+          },
+        ],
+        projects: [
+          {
+            id: 'preview-proj-1',
+            name: 'Zenko Core',
+            icon: 'folder',
+            description: 'Rust runtime & embedded WebUI',
+            sort_order: 0,
+            created_at: new Date(Date.now() - 86_400_000).toISOString(),
+            updated_at: new Date(Date.now() - 1_200_000).toISOString(),
+          },
+        ],
+      })
       return (
         <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
           <div className={sugChrome}>
             {sugVar === 'ai_elements_suggestions' ? (
               <AiElementsSuggestions
                 className="justify-center"
-                items={[
-                  'Inspect this workspace',
-                  'Check git status & diff',
-                  'Audit startup RAM usage',
-                ]}
+                items={previewStarters.map((s) => s.label)}
               />
             ) : (
               <Suggestions
-                variant={(sugVar === 'rows' || sugVar === 'cards' ? sugVar : 'chips')}
+                variant={sugVar === 'rows' || sugVar === 'cards' ? sugVar : 'chips'}
               >
-                <Suggestion icon={<FolderSearch className="size-3.5" />} value="Inspect workspace">
-                  Inspect this workspace
-                </Suggestion>
-                <Suggestion icon={<Terminal className="size-3.5" />} value="Check git diff">
-                  Check git status &amp; diff
-                </Suggestion>
+                {previewStarters.map((s) => (
+                  <Suggestion key={s.id} icon={s.icon} value={s.prompt}>
+                    {s.label}
+                  </Suggestion>
+                ))}
               </Suggestions>
             )}
           </div>
         </ChatCnPreviewStage>
       )
     },
-    uistacks_chat_search: () => (
-      <ChatCnPreviewStage ui={ui}>
-        <UiStacksChatSearch
-          totalMatches={5}
-          variant={(chatSlot.uistacks_chat_search_variant || 'floating') as 'floating' | 'inline_bar'}
-          className={resolveComponentChrome(chatSlot, 'uistacks_chat_search')}
-        />
-      </ChatCnPreviewStage>
-    ),
     chatcn_scrollbar: () => {
       const sbStyle = chatSlot.chat_scrollbar_style || 'accent_thin'
       const sbWidth = Math.max(2, Math.min(12, Math.round(Number(chatSlot.chat_scrollbar_width_px ?? 4))))
@@ -2415,8 +2648,11 @@ export function renderChatCnStudioPreview(
     prompt_attach_btn: () => <PromptAttachPreview ui={ui} />,
     composer_attachments: () => <ComposerAttachmentsPreview ui={ui} />,
     prompt_model_picker: () => <PromptModelPickerPreview ctx={ctx} />,
+    prompt_model_menu: () => <PromptModelMenuPreview ctx={ctx} replayTick={replayTick} />,
     prompt_permission_mode: () => <PromptPermissionPreview ui={ui} />,
+    prompt_permission_menu: () => <PromptPermissionMenuPreview ui={ui} replayTick={replayTick} />,
     prompt_zmode: () => <PromptZModePreview ctx={ctx} />,
+    prompt_zmode_menu: () => <PromptZModeMenuPreview ctx={ctx} replayTick={replayTick} />,
     prompt_menu_panel: () => <PromptMenuPanelPreview ui={ui} replayTick={replayTick} />,
     chatcn_send_button: () => <ChatCnSendButtonPreview ui={ui} />,
     prompt_voice_mic: () => {
@@ -2612,8 +2848,7 @@ export function renderChatCnStudioPreview(
             <div
               data-composer-menu-anim={menuAnim}
               className={cn(
-                menuStyle === 'uiarc_arc_panel' ? 'w-full max-w-[330px]' : 'w-full max-w-[300px]',
-                'overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-xl',
+                'w-full max-w-[300px] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-xl',
                 menuChrome,
               )}
             >
@@ -3018,7 +3253,6 @@ export function renderChatCnStudioPreview(
     'chatcn_message_feedback',
     'chatcn_empty_state',
     'chatcn_suggestions',
-    'uistacks_chat_search',
     'composer_rim_loader',
     'chatcn_link_hover',
     'chatcn_checkbox',
@@ -3034,8 +3268,11 @@ export function renderChatCnStudioPreview(
     'prompt_attach_btn',
     'composer_attachments',
     'prompt_model_picker',
+    'prompt_model_menu',
     'prompt_permission_mode',
+    'prompt_permission_menu',
     'prompt_zmode',
+    'prompt_zmode_menu',
     'prompt_menu_panel',
     'chatcn_mention_menu',
     'chatcn_slash_menu',

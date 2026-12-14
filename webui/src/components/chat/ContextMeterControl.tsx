@@ -16,7 +16,6 @@ import SmoothUiContextMeter from '@/components/smoothui/ai-context-meter'
 import { KokonutContextBreakdownPanel } from '@/components/kokonutui/ai-context-meter'
 import { UiStacksContextMeter } from '@/components/uistacks'
 import { BeuiProContextMeter } from '@/components/beui-pro'
-import { UiArcUsageMeter } from '@/components/uiarc/usage-meter'
 
 export interface ContextMeterSegmentItem {
   key: string
@@ -32,7 +31,6 @@ export type ContextMeterMenuStyleKey =
   | 'aui_breakdown'
   | 'ai_elements_panel'
   | 'beui_segmented'
-  | 'uiarc_arc_panel'
 
 function formatCompactTok(n: number): string {
   const v = Math.max(0, n)
@@ -418,21 +416,6 @@ const CONTEXT_METER_MENU_RENDERERS: Readonly<
       </div>
     )
   },
-  uiarc_arc_panel: ({ limit, pct, segments, model }) => (
-    <UiArcUsageMeter
-      compact
-      title="Context Window"
-      primaryValue={`${pct}%`}
-      primaryCaption={model || 'Context'}
-      primaryPct={pct}
-      segments={segments.map((s) => ({
-        id: s.key,
-        label: s.label,
-        valueLabel: formatCompactTok(s.tokens),
-        pct: Math.min(100, Math.round((s.tokens / Math.max(1, limit)) * 100)),
-      }))}
-    />
-  ),
 }
 
 export function ContextMeterMenuContent({
@@ -515,8 +498,7 @@ export const ContextMeterControl = memo(function ContextMeterControl({
         data-slot="context-meter-popover"
         data-composer-menu-anim={menuAnimation}
         className={cn(
-          menuStyle === 'uiarc_arc_panel' ? 'w-80' : 'w-72',
-          'max-h-[min(420px,var(--radix-popover-content-available-height))] overflow-y-auto p-0',
+          'w-72 max-h-[min(420px,var(--radix-popover-content-available-height))] overflow-y-auto p-0',
           menuClassName,
         )}
       >

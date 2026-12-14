@@ -1,11 +1,21 @@
 "use client"
 
 import * as React from "react"
+import { ArrowUp, ChevronUp, CornerDownLeft, Send, Sparkles, Zap, type LucideIcon } from "lucide-react"
 import { Spinner } from "@/components/ui/chatcn/spinner"
-import { ArrowUpIcon } from "@/lib/chatcn-icons"
 import { cn } from "@/lib/utils"
 
 type SendButtonStatus = "idle" | "submitting" | "streaming"
+type SendButtonIconKey = "arrow_up" | "send_plane" | "corner_return" | "chevron_up" | "sparkles" | "bolt"
+
+const SEND_ICON_MAP: Readonly<Record<SendButtonIconKey, LucideIcon>> = {
+  arrow_up: ArrowUp,
+  send_plane: Send,
+  corner_return: CornerDownLeft,
+  chevron_up: ChevronUp,
+  sparkles: Sparkles,
+  bolt: Zap,
+}
 
 interface SendButtonProps extends Omit<React.ComponentProps<"button">, "children"> {
   /**
@@ -18,6 +28,8 @@ interface SendButtonProps extends Omit<React.ComponentProps<"button">, "children
   empty?: boolean
   onStop?: () => void
   shape?: "round" | "square"
+  /** Icon rendered inside the idle Send button. */
+  sendIcon?: SendButtonIconKey
   /** 28, 32 or 36 px. Touch screens get a 44 px hit area either way. */
   size?: "sm" | "md" | "lg"
   /** Accessible names. Defaults: Send message, Stop generating, Sending. */
@@ -51,6 +63,7 @@ function SendButton({
   empty = false,
   onStop,
   shape = "round",
+  sendIcon = "arrow_up",
   size = "md",
   labels,
   type = "submit",
@@ -60,6 +73,7 @@ function SendButton({
   ...props
 }: SendButtonProps) {
   const s = sizes[size]
+  const IdleIcon = SEND_ICON_MAP[sendIcon] || ArrowUp
   const streaming = status === "streaming"
   const submitting = status === "submitting"
   const inactive = !streaming && !submitting && empty
@@ -90,6 +104,7 @@ function SendButton({
       disabled={disabled}
       data-slot="send-button"
       data-send-state={status}
+      data-send-icon={sendIcon}
       data-empty={inactive ? "" : undefined}
       onClick={(event) => {
         if (submitting || inactive) {
@@ -129,7 +144,7 @@ function SendButton({
             "starting:translate-y-1 starting:scale-90 starting:opacity-0 starting:blur-[2px]",
         )}
       >
-        <ArrowUpIcon strokeWidth={2} className={s.icon} />
+        <IdleIcon strokeWidth={2} className={s.icon} />
       </span>
       <span
         aria-hidden="true"
@@ -148,5 +163,5 @@ function SendButton({
   )
 }
 
-export type { SendButtonProps, SendButtonStatus }
+export type { SendButtonIconKey, SendButtonProps, SendButtonStatus }
 export { SendButton }

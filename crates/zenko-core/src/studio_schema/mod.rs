@@ -18,6 +18,7 @@ pub enum ControlKind {
     Cards,
     Toggle,
     Range,
+    Text,
     IconOverrides,
     Color,
     SurfaceChrome,
@@ -238,9 +239,30 @@ pub(crate) const OPT_AGENT_TREE_DENSITY: &[StudioOption] = &[
 
 pub(crate) const OPT_WORKED_FOR_STYLE: &[StudioOption] = &[
     StudioOption { value: "minimal", label: "Minimal Line", hint: "Quiet chevron + 'Worked for 14s · summary' inline row (Default)" },
-    StudioOption { value: "pill", label: "Compact Pill", hint: "Rounded capsule summary badge that expands the work tree below" },
-    StudioOption { value: "bar", label: "Hairline Bar", hint: "Full-width subtle summary strip with right-aligned chevron" },
-    StudioOption { value: "card", label: "Collapsible Card", hint: "Structured card container framing both the summary header and expanded tree" },
+    StudioOption { value: "icon_shimmer", label: "Sparkle Icon + Shimmer", hint: "Subtle animated sparkle icon with gentle kinetic hover sheen across the summary line" },
+    StudioOption { value: "pulse_chevron", label: "Live Beacon & Glide", hint: "Animated soft accent check ring with gliding chevron reveal" },
+    StudioOption { value: "timeline_spark", label: "Timeline Trace Node", hint: "Animated branching trace icon anchored beside the completed duration summary" },
+    StudioOption { value: "sliding_badge", label: "Kinetic Icon Slide", hint: "Spring-animated layered badge icon sliding crisply on hover and expand" },
+];
+
+pub(crate) const OPT_WORKED_FOR_LABEL_PRESET: &[StudioOption] = &[
+    StudioOption { value: "worked_for", label: "Worked for", hint: "Classic 'Worked for 14s' disclosure wording (Default)" },
+    StudioOption { value: "completed_in", label: "Completed in", hint: "Clean outcome-oriented 'Completed in 14s'" },
+    StudioOption { value: "crafted_in", label: "Crafted in", hint: "Atelier editorial 'Crafted in 14s'" },
+    StudioOption { value: "solved_in", label: "Solved in", hint: "Direct problem-solving 'Solved in 14s'" },
+    StudioOption { value: "engineered_in", label: "Engineered in", hint: "Technical builder 'Engineered in 14s'" },
+    StudioOption { value: "processed_in", label: "Processed in", hint: "Systems telemetry 'Processed in 14s'" },
+    StudioOption { value: "custom", label: "Custom Word", hint: "Write your own custom prefix phrase below" },
+];
+
+pub(crate) const OPT_AGENT_ACTIVITY_LABEL_PRESET: &[StudioOption] = &[
+    StudioOption { value: "agent_activity", label: "Agent Activity", hint: "Default 'Agent Activity' drawer header label (Default)" },
+    StudioOption { value: "tool_trace", label: "Tool Trace", hint: "Concise developer 'Tool Trace' label" },
+    StudioOption { value: "execution_log", label: "Execution Log", hint: "Structured 'Execution Log' label" },
+    StudioOption { value: "actions_taken", label: "Actions Taken", hint: "Human-friendly 'Actions Taken' label" },
+    StudioOption { value: "steps_run", label: "Steps Run", hint: "Minimal 'Steps Run' label" },
+    StudioOption { value: "workbench", label: "Workbench", hint: "Studio craft 'Workbench' label" },
+    StudioOption { value: "custom", label: "Custom Word", hint: "Write your own custom Agent Activity label below" },
 ];
 
 pub(crate) const OPT_WORKED_FOR_GROUP_STYLE: &[StudioOption] = &[
@@ -386,10 +408,38 @@ pub(crate) const OPT_READ_ALOUD_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_PROMPT_ATTACH_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "ghost_icon", label: "Ghost Icon", hint: "Minimal borderless paperclip icon button (Default)" },
-    StudioOption { value: "labeled_pill", label: "Labeled Pill", hint: "Compact capsule pill showing paperclip icon + `Context` label" },
-    StudioOption { value: "dashed_chip", label: "Dashed Outline Chip", hint: "Technical dashed hairline trigger chip inviting attachments" },
-    StudioOption { value: "accent_soft", label: "Accent Soft Button", hint: "Subtle theme-accent tinted circular trigger button" },
+    StudioOption { value: "ghost_icon", label: "Ghost Icon", hint: "Minimal borderless icon trigger blending cleanly into the toolbar (Default)" },
+    StudioOption { value: "accent_soft", label: "Accent Soft Circle", hint: "Subtle theme-accent tinted circular icon trigger" },
+    StudioOption { value: "soft_square", label: "Soft Surface Square", hint: "Compact rounded square icon trigger with quiet surface fill" },
+    StudioOption { value: "outline_circle", label: "Hairline Circle", hint: "Crisp hairline-outlined circular icon button" },
+];
+
+pub(crate) const OPT_PROMPT_ATTACH_ICON: &[StudioOption] = &[
+    StudioOption { value: "paperclip", label: "Paperclip", hint: "Classic attachment paperclip icon (Default)" },
+    StudioOption { value: "plus", label: "Plus (+)", hint: "Clean minimalist plus button to add files or context" },
+    StudioOption { value: "folder_plus", label: "Folder Plus", hint: "Workspace folder + add icon for browsing project files" },
+    StudioOption { value: "upload", label: "Upload Arrow", hint: "Direct upload arrow icon for images and documents" },
+    StudioOption { value: "at_sign", label: "@ Context", hint: "Direct @ mention glyph for skills, memories & files" },
+    StudioOption { value: "file_plus", label: "File Plus", hint: "Document + add icon for staging files & screenshots" },
+];
+
+pub(crate) const OPT_MODEL_EFFORT_DISPLAY: &[StudioOption] = &[
+    StudioOption { value: "hidden", label: "Hidden (Default)", hint: "Show only the model name on the button — hide Fast / Auto / High badge completely" },
+    StudioOption { value: "icon_only", label: "Icon Only", hint: "Show only the compact effort signal icon without text labels" },
+    StudioOption { value: "icon_and_label", label: "Icon & Label", hint: "Show both effort signal bars and the mode text (e.g. Fast, High)" },
+];
+
+pub(crate) const OPT_EMPTY_GREETING_MODE: &[StudioOption] = &[
+    StudioOption { value: "default", label: "Default Greeting", hint: "Classic Zenko 'What are we building?' welcome prompt (Default)" },
+    StudioOption { value: "time_of_day", label: "Time-Aware Greeting", hint: "Automatically adapts: Good morning / Good afternoon / Good evening / Working late" },
+    StudioOption { value: "personal_welcome", label: "Welcome Back", hint: "Warm 'Welcome back' workspace greeting (pairs cleanly with your name)" },
+    StudioOption { value: "minimal_focus", label: "Minimal Focus", hint: "Quiet understated 'Where should we start?' heading" },
+    StudioOption { value: "custom", label: "Custom Text", hint: "Write your own greeting headline & subtitle (supports {name} & {time_greeting})" },
+];
+
+pub(crate) const OPT_STARTER_SUGGESTIONS_MODE: &[StudioOption] = &[
+    StudioOption { value: "smart_resume", label: "Smart Resume (Default)", hint: "Automatically surfaces Continue last chat, recent project, and last research starters" },
+    StudioOption { value: "workspace_defaults", label: "Workspace Actions", hint: "Classic fixed workspace starters (Inspect workspace, git status, memories, plan)" },
 ];
 
 pub(crate) const OPT_PROMPT_PERMISSION_VARIANT: &[StudioOption] = &[
@@ -498,7 +548,6 @@ pub(crate) const OPT_CONTEXT_METER_MENU_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_breakdown", label: "Assistant-UI Context Display", hint: "Assistant-UI elements/context-display progress header & structured tier rows" },
     StudioOption { value: "ai_elements_panel", label: "AI Elements Context Panel", hint: "shadcn/ui AI Elements compact percentage header, thin bar & token list" },
     StudioOption { value: "beui_segmented", label: "BeUI Segmented Breakdown", hint: "BeUI multi-segment progress bar with System / Memory / Tools / History / Free rows" },
-    StudioOption { value: "uiarc_arc_panel", label: "UIArc Usage Arc Telemetry", hint: "UIArc radial arc gauge & segmented breakdown card" },
 ];
 
 pub(crate) const OPT_COMPOSER_LOADER_STYLE: &[StudioOption] = &[
@@ -552,9 +601,13 @@ pub(crate) const OPT_CHATCN_COMPOSER_VARIANT: &[StudioOption] = &[
     StudioOption { value: "beui_pro_input", label: "BeUI Pro Input", hint: "BeUI Pro command-deck prompt input with elevated hairline frame" },
 ];
 
-pub(crate) const OPT_CHATCN_SEND_SHAPE: &[StudioOption] = &[
-    StudioOption { value: "round", label: "Round", hint: "Circular Send / Stop morphing button (Default)" },
-    StudioOption { value: "square", label: "Rounded Square", hint: "Softly rounded square Send / Stop button" },
+pub(crate) const OPT_CHATCN_SEND_ICON: &[StudioOption] = &[
+    StudioOption { value: "arrow_up", label: "Arrow Up", hint: "Crisp upward arrow submit glyph (Default)" },
+    StudioOption { value: "send_plane", label: "Paper Plane", hint: "Classic message paper-plane send icon" },
+    StudioOption { value: "corner_return", label: "Enter Return", hint: "Technical keyboard return arrow icon" },
+    StudioOption { value: "chevron_up", label: "Chevron Up", hint: "Minimal upward chevron glyph" },
+    StudioOption { value: "sparkles", label: "Sparkle Dispatch", hint: "Expressive AI sparkle submit icon" },
+    StudioOption { value: "bolt", label: "Quick Bolt", hint: "High-speed lightning dispatch glyph" },
 ];
 
 pub(crate) const OPT_CHATCN_CONTEXT_METER: &[StudioOption] = &[
@@ -683,10 +736,27 @@ pub(crate) const OPT_DIFF_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "beui_pro_diff", label: "BeUI Pro Diff Review", hint: "BeUI Pro multi-file diff summary with change counters & collapsible patches" },
 ];
 
-pub(crate) const OPT_SCROLLER_STYLE_CHATCN: &[StudioOption] = &[
-    StudioOption { value: "chatcn_scroll", label: "ChatCN Scroll To Bottom", hint: "Floating jump-to-latest pill anchored over the stream (Default)" },
-    StudioOption { value: "aui_conversation_map", label: "Assistant-UI Conversation Map", hint: "@assistant-ui/conversation-map interactive turn mini-map rail for quick jumping" },
-    StudioOption { value: "beui_scroller", label: "BeUI Message Scroller", hint: "BeUI follow-output scroller with spring jump button and turn preview rail" },
+pub(crate) const OPT_SCROLL_TO_BOTTOM_STYLE: &[StudioOption] = &[
+    StudioOption { value: "floating_circle", label: "Floating Circle", hint: "Clean circular floating jump-to-latest button (Default)" },
+    StudioOption { value: "pill_label", label: "Pill with Label", hint: "Compact rounded capsule displaying icon + 'Jump to latest' label" },
+    StudioOption { value: "minimal_glass", label: "Frosted Glass", hint: "Translucent blurred glass floating jump button" },
+    StudioOption { value: "accent_ring", label: "Accent Ring", hint: "Subtle theme-accent ring highlight around the jump button" },
+    StudioOption { value: "compact_square", label: "Compact Square", hint: "Architectural softly-rounded square jump button" },
+    StudioOption { value: "shadow_drop", label: "Elevated Drop", hint: "Crisp sculpted floating button with deeper elevation shadow" },
+];
+
+pub(crate) const OPT_SCROLL_TO_BOTTOM_ICON: &[StudioOption] = &[
+    StudioOption { value: "arrow_down", label: "Arrow Down", hint: "Clean downward arrow glyph (Default)" },
+    StudioOption { value: "chevron_down", label: "Chevron Down", hint: "Minimal single chevron down icon" },
+    StudioOption { value: "chevrons_down", label: "Double Chevron", hint: "Expressive double-chevron fast-jump icon" },
+    StudioOption { value: "corner_down", label: "Corner Return", hint: "Directional jump-to-bottom corner arrow" },
+    StudioOption { value: "move_down", label: "Long Arrow", hint: "Slender elongated downward pointer" },
+];
+
+pub(crate) const OPT_SCROLL_TO_BOTTOM_POSITION: &[StudioOption] = &[
+    StudioOption { value: "center", label: "Center", hint: "Centered directly above the composer (Default)" },
+    StudioOption { value: "left", label: "Left Side", hint: "Anchored cleanly along the left edge of the chat column" },
+    StudioOption { value: "right", label: "Right Side", hint: "Anchored cleanly along the right edge of the chat column" },
 ];
 
 pub(crate) const OPT_STREAMING_STYLE_CHATCN: &[StudioOption] = &[
@@ -737,6 +807,7 @@ pub(crate) const OPT_CHATCN_COMPOSER_WIDTH: &[StudioOption] = &[
 pub(crate) const OPT_CHATCN_BORDER_STYLE: &[StudioOption] = &[
     StudioOption { value: "default", label: "Default", hint: "ChatCN subtle shadow-ring border inheriting active theme tokens" },
     StudioOption { value: "none", label: "Borderless", hint: "Zero borders — pure surface elevation separation" },
+    StudioOption { value: "ultra_thin", label: "Very Thin (0.5px)", hint: "Ultra-delicate 0.5px razor hairline border" },
     StudioOption { value: "hairline", label: "Hairline", hint: "Crisp 1px neutral border derived from your theme border token" },
     StudioOption { value: "crisp", label: "Strong Edge", hint: "Higher-contrast 1px border using border-strong" },
     StudioOption { value: "accent_tint", label: "Accent Tint", hint: "Subtle theme accent tinted edge across composer & cards" },
@@ -763,6 +834,7 @@ pub(crate) const OPT_CHATCN_SURFACE_BG: &[StudioOption] = &[
 pub(crate) const OPT_CHATCN_COMPOSER_CHROME_BORDER: &[StudioOption] = &[
     StudioOption { value: "inherit", label: "Inherit Chat Page", hint: "Follows Chat Page border style (Default)" },
     StudioOption { value: "none", label: "Borderless", hint: "Remove composer outer border completely" },
+    StudioOption { value: "ultra_thin", label: "Very Thin (0.5px)", hint: "Ultra-delicate 0.5px razor hairline border" },
     StudioOption { value: "hairline", label: "Hairline", hint: "Crisp 1px neutral border" },
     StudioOption { value: "crisp", label: "Strong Edge", hint: "Higher-contrast border ring" },
     StudioOption { value: "accent_tint", label: "Accent Tint", hint: "Subtle theme accent border" },
@@ -920,7 +992,6 @@ pub(crate) const OPT_CHATCN_TASK_VARIANT: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_CHECKPOINT_VARIANT: &[StudioOption] = &[
     StudioOption { value: "chatcn", label: "ChatCN Checkpoint", hint: "Restore marker with changed-file diff counts (Default)" },
-    StudioOption { value: "uistacks_restore_points", label: "UIStacks Restore Points", hint: "UIStacks checkpoint timeline with scope selector & one-click Rewind" },
     StudioOption { value: "ai_elements_checkpoint", label: "AI Elements Checkpoint", hint: "shadcn/ui AI Elements inline bookmark divider with Restore button" },
     StudioOption { value: "compact_button", label: "Compact Action Popover", hint: "Quiet rewind icon button inside the turn action bar" },
 ];
@@ -1173,10 +1244,10 @@ pub(crate) const OPT_CONTENT_WIDTH: &[StudioOption] = &[
 pub(crate) const OPT_USER_BUBBLE: &[StudioOption] = &[
     StudioOption { value: "soft_card", label: "Soft Card", hint: "Matte card with crisp hairline border (Default)" },
     StudioOption { value: "easeui_bubble", label: "EaseUI Message Bubble", hint: "Speech-tail bubble with directional spring pop-in" },
-    StudioOption { value: "kryptonite_bubble", label: "Kryptonite Bubble", hint: "Crystalline rim-lit bubble with top specular sheen & subtle accent glow" },
-    StudioOption { value: "accent_tint", label: "Accent Tint", hint: "Subtle global accent wash + hairline border" },
-    StudioOption { value: "solid_accent", label: "Solid Accent", hint: "High-contrast filled primary accent bubble" },
     StudioOption { value: "pill", label: "Rounded Pill", hint: "Soft capsule pill bubble silhouette" },
+    StudioOption { value: "notched_tail", label: "Directional Corner Tail", hint: "Asymmetric bubble with crisp anchored bottom-right speech corner" },
+    StudioOption { value: "offset_editorial", label: "Offset Architectural Frame", hint: "Layered offset hard-edge shadow card with crisp editorial geometry" },
+    StudioOption { value: "beveled_corner", label: "Chamfered Cut Corner", hint: "Precision 45° top-right beveled corner silhouette" },
 ];
 
 pub(crate) const OPT_MODEL_BADGE_STYLE: &[StudioOption] = &[
@@ -1726,16 +1797,10 @@ pub(crate) const OPT_ORB: &[StudioOption] = &[
     StudioOption { value: "fox_geometric", label: "Geometric Fox", hint: "Sharp faceted low-poly fox emblem" },
     StudioOption { value: "fox_line", label: "Minimal Line Fox", hint: "Crisp clean vector outline fox face" },
     StudioOption { value: "fox_cute", label: "Cute Fox", hint: "Friendly rounded fox portrait with soft cheeks" },
-    StudioOption { value: "fox_origami", label: "Origami Fox", hint: "Folded angular paper-craft fox emblem" },
     StudioOption { value: "fox_kitsune", label: "Kitsune Mask", hint: "Sleek ceremonial Japanese fox mask silhouette" },
     StudioOption { value: "fox_side", label: "Fox Profile", hint: "Alert sleek side-profile fox head mark" },
     StudioOption { value: "fox_sleeping", label: "Curled Fox", hint: "Cozy minimalist sleeping curled fox emblem" },
     StudioOption { value: "fox_crest", label: "Fox Crest", hint: "Bold symmetrical heraldic shield fox" },
-    StudioOption { value: "fox_cyber", label: "Cyber Fox", hint: "Sharp hexagonal angular tech-fox mark" },
-    StudioOption { value: "halaska_orb", label: "Halaska Orbit Orb", hint: "Concentric orbital SVG ring with rotating accent node" },
-    StudioOption { value: "libraries_thinking_orb", label: "Libraries.dev Thinking Orb", hint: "9-state hand-tuned kinetic orb emblem" },
-    StudioOption { value: "aicss_orb", label: "AICSS Plasma Orb", hint: "aicss.dev pure-CSS swirling plasma orb avatar inheriting global theme accent" },
-    StudioOption { value: "chatcn_motif", label: "Minimal Square Motif", hint: "Quiet ChatCN rounded square mark" },
     StudioOption { value: "hidden", label: "Hidden", hint: "Hide agent avatar next to replies" },
 ];
 
@@ -2232,7 +2297,7 @@ pub(crate) const OPT_DIVIDER_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_day_separator", label: "Assistant-UI Day Divider", hint: "Assistant-UI architectural day-boundary separator with crisp uppercase tag" },
     StudioOption { value: "pill_badge", label: "Pill Badge", hint: "Centered rounded capsule sitting cleanly across a faint hairline" },
     StudioOption { value: "dotted_label", label: "Dotted Editorial", hint: "Subtle dotted rule with monospace uppercase separator tag" },
-    StudioOption { value: "accent_hairline", label: "Accent Hairline", hint: "Theme-accent faded gradient rule with crisp accent dot" },
+    StudioOption { value: "accent_hairline", label: "Accent Hairline", hint: "Theme-accent faded gradient rule framing the centered divider label" },
 ];
 
 pub(crate) const OPT_MARKDOWN_STYLE: &[StudioOption] = &[

@@ -1,7 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
+  AtSign,
   Brain,
   FileCode2,
+  FilePlus,
   FileText,
   FolderOpen,
   FolderPlus,
@@ -11,6 +13,7 @@ import {
   Loader2,
   Network,
   Paperclip,
+  Plus,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -138,25 +141,25 @@ const COMPOSER_BACKDROP_PRESETS: Readonly<Record<ComposerBackdropStyle, Composer
   soft_blur_shadow: {
     hasVeil: true,
     blurScale: 1,
-    topFadePct: 0,
+    topFadePct: 54,
     midFadePct: 0,
-    botFadePct: 0,
+    botFadePct: 72,
     shadowVariant: 'soft',
   },
   deep_frosted_veil: {
     hasVeil: true,
-    blurScale: 1.35,
-    topFadePct: 0,
+    blurScale: 1.4,
+    topFadePct: 72,
     midFadePct: 0,
-    botFadePct: 0,
+    botFadePct: 86,
     shadowVariant: 'deep',
   },
   top_bottom_vignette: {
     hasVeil: true,
     blurScale: 0.75,
-    topFadePct: 36,
+    topFadePct: 82,
     midFadePct: 0,
-    botFadePct: 48,
+    botFadePct: 92,
     shadowVariant: 'subtle',
   },
   crisp_shadow: {
@@ -175,6 +178,15 @@ const COMPOSER_BACKDROP_PRESETS: Readonly<Record<ComposerBackdropStyle, Composer
     botFadePct: 0,
     shadowVariant: 'none',
   },
+}
+
+const ATTACH_TRIGGER_ICONS: Readonly<Record<string, LucideIcon>> = {
+  paperclip: Paperclip,
+  plus: Plus,
+  folder_plus: FolderPlus,
+  upload: Upload,
+  at_sign: AtSign,
+  file_plus: FilePlus,
 }
 
 const CONTEXT_MENTION_ITEMS: ReadonlyArray<{
@@ -543,13 +555,19 @@ export const PromptComposer = memo(function PromptComposer({
   const attachmentsVariant = chatSlot?.composer_attachments_variant || 'aui_composer_attachments'
   const attachmentsShowSize = chatSlot?.composer_attachments_show_size !== false
   const modelPickerChrome = resolveComponentChrome(chatSlot, 'prompt_model_picker')
+  const modelMenuChrome = resolveComponentChrome(chatSlot, 'prompt_model_menu')
   const permissionChrome = resolveComponentChrome(chatSlot, 'prompt_permission')
+  const permissionMenuChrome = resolveComponentChrome(chatSlot, 'prompt_permission_menu')
   const zmodeChrome = resolveComponentChrome(chatSlot, 'prompt_zmode')
+  const zmodeMenuChrome = resolveComponentChrome(chatSlot, 'prompt_zmode_menu')
   const contextMeterChrome = resolveComponentChrome(chatSlot, 'context_meter')
   const contextMeterMenuChrome = resolveComponentChrome(chatSlot, 'context_meter_menu')
   const sendButtonChrome = resolveComponentChrome(chatSlot, 'send_button')
   const inlineChipChrome = resolveComponentChrome(chatSlot, 'inline_chip')
   const menuPanelChrome = resolveComponentChrome(chatSlot, 'prompt_menu_panel')
+  const effectiveModelMenuChrome = modelMenuChrome || menuPanelChrome
+  const effectivePermissionMenuChrome = permissionMenuChrome || menuPanelChrome
+  const effectiveZmodeMenuChrome = zmodeMenuChrome || menuPanelChrome
   const reasoningEffortChrome = resolveComponentChrome(chatSlot, 'chatcn_reasoning_effort')
   const composerCursorChrome = resolveComponentChrome(chatSlot, 'composer_cursor')
   const composerCursorStyle = chatSlot?.composer_cursor_style || 'skiper106_smooth'
@@ -712,6 +730,19 @@ export const PromptComposer = memo(function PromptComposer({
   const showAttach = chatSlot?.chatcn_show_attach_button !== false
   const attachVariant = chatSlot?.prompt_attach_variant || 'ghost_icon'
   const attachVariantCls = PROMPT_ATTACH_VARIANT_CLASS[attachVariant] || ''
+  const attachIconKey = chatSlot?.prompt_attach_icon || 'paperclip'
+  const AttachIcon = ATTACH_TRIGGER_ICONS[attachIconKey] || Paperclip
+  const sendButtonIcon = (chatSlot?.chatcn_send_button_icon || 'arrow_up') as
+    | 'arrow_up'
+    | 'send_plane'
+    | 'corner_return'
+    | 'chevron_up'
+    | 'sparkles'
+    | 'bolt'
+  const modelEffortDisplay = (composerStyle.model_picker_effort_display || 'hidden') as
+    | 'hidden'
+    | 'icon_only'
+    | 'icon_and_label'
   const permissionVariant = chatSlot?.prompt_permission_variant || 'chatcn_dropdown'
   const permissionVariantCls = PROMPT_PERMISSION_VARIANT_CLASS[permissionVariant] || ''
   const showModelPicker = chatSlot?.chatcn_show_model_picker !== false
@@ -793,7 +824,7 @@ export const PromptComposer = memo(function PromptComposer({
       data-slot="composer-dock-shell"
       data-backdrop-style={rawBackdropStyle}
       className={cn(
-        'pointer-events-none w-full bg-transparent relative isolate',
+        'pointer-events-none w-full bg-transparent relative',
         compactWrapper
           ? previewBackdrop
             ? 'px-3 pb-7 pt-9'
@@ -881,10 +912,10 @@ export const PromptComposer = memo(function PromptComposer({
                 variant={sendShape === 'round' ? 'circle' : 'button'}
                 strength={0.85}
               >
-                <PromptInputSubmit shape={sendShape} className={sendButtonChrome} />
+                <PromptInputSubmit shape={sendShape} sendIcon={sendButtonIcon} className={sendButtonChrome} />
               </LibrariesMetalFx>
             ) : (
-              <PromptInputSubmit shape={sendShape} className={sendButtonChrome} />
+              <PromptInputSubmit shape={sendShape} sendIcon={sendButtonIcon} className={sendButtonChrome} />
             )
 
           const meterSegmentsList =
@@ -1025,12 +1056,10 @@ export const PromptComposer = memo(function PromptComposer({
                         <PromptInputButton
                           aria-label="Attach files or search workspace folders"
                           data-attach-variant={attachVariant}
+                          data-attach-icon={attachIconKey}
                           className={cn(attachVariantCls, attachChrome)}
                         >
-                          <Paperclip className="size-4" />
-                          {attachVariant === 'labeled_pill' || attachVariant === 'dashed_chip' ? (
-                            <span className="text-[11.5px] font-medium">Attach</span>
-                          ) : null}
+                          <AttachIcon className="size-4" />
                         </PromptInputButton>
                       </PopoverTrigger>
                     </Tooltip>
@@ -1161,23 +1190,23 @@ export const PromptComposer = memo(function PromptComposer({
                           {CONTEXT_MENTION_ITEMS.map((item) => {
                             const Icon = item.icon
                             return (
-                              <button
-                                key={item.id}
-                                type="button"
-                                onClick={() => {
-                                  onChange(
-                                    value && !value.endsWith(' ')
-                                      ? `${value} ${item.insert}`
-                                      : `${value}${item.insert}`,
-                                  )
-                                  setAttachOpen(false)
-                                }}
-                                title={item.hint}
-                                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--accent)]"
-                              >
-                                <Icon className="size-3 text-[var(--muted)]" />
-                                <span>{item.label}</span>
-                              </button>
+                              <Tooltip key={item.id} content={item.hint}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onChange(
+                                      value && !value.endsWith(' ')
+                                        ? `${value} ${item.insert}`
+                                        : `${value}${item.insert}`,
+                                    )
+                                    setAttachOpen(false)
+                                  }}
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--accent)]"
+                                >
+                                  <Icon className="size-3 text-[var(--muted)]" />
+                                  <span>{item.label}</span>
+                                </button>
+                              </Tooltip>
                             )
                           })}
                         </div>
@@ -1206,11 +1235,12 @@ export const PromptComposer = memo(function PromptComposer({
                     triggerChrome={composerStyle.model_trigger_chrome || 'bordered_filled'}
                     showProvider={composerStyle.model_picker_show_provider !== false}
                     showIcon={composerStyle.model_picker_show_icon !== false}
+                    effortDisplay={modelEffortDisplay}
                     pillClass={modelPickerChrome}
                     showThinkingControl={true}
                     thinkingSelectorStyle={thinkingSelectorStyle}
                     reasoningEffortChrome={reasoningEffortChrome}
-                    menuPanelClassName={menuPanelChrome}
+                    menuPanelClassName={effectiveModelMenuChrome}
                     menuAnimation={menuAnim}
                     menuDensity={menuDensity}
                     thinkingLevels={thinkingLevels}
@@ -1226,7 +1256,7 @@ export const PromptComposer = memo(function PromptComposer({
                     onValueChange={(next) => onChangePermission(next as ZenkoPermissionMode)}
                     side="top"
                     className={cn(permissionVariantCls, permissionChrome)}
-                    menuPanelClassName={menuPanelChrome}
+                    menuPanelClassName={effectivePermissionMenuChrome}
                     menuAnimation={menuAnim}
                     menuDensity={menuDensity}
                   />
@@ -1248,7 +1278,7 @@ export const PromptComposer = memo(function PromptComposer({
                     }}
                     popoverStyle={popoverStyle}
                     triggerClassName={zmodeChrome}
-                    menuPanelClassName={menuPanelChrome}
+                    menuPanelClassName={effectiveZmodeMenuChrome}
                     menuAnimation={menuAnim}
                     menuDensity={menuDensity}
                     open={conciseOpen}
@@ -1302,8 +1332,8 @@ export const PromptComposer = memo(function PromptComposer({
           )
           return (
             <div className="relative flex w-full min-w-0 flex-col">
-              {/* Scoped top & bottom feathered blur + ambient shadow strips — strictly along top & bottom edges of the composer with ZERO surrounding full-width background box */}
-              {showBackdropVeil ? (
+              {/* Scoped top & bottom feathered blur + ambient shadow strips — directly sampling scrolling chat text with zero ancestor mask/isolation backdrop-roots */}
+              {showBackdropVeil || showBackdropShadow ? (
                 <div
                   aria-hidden="true"
                   data-slot="composer-floating-backdrop"
@@ -1311,84 +1341,65 @@ export const PromptComposer = memo(function PromptComposer({
                   data-blur-px={backdropBlurPx}
                   className="pointer-events-none absolute inset-0 z-0"
                 >
-                  {/* Top feathered blur + ambient shadow band */}
-                  <div
-                    data-slot="composer-edge-blur-top"
-                    className="pointer-events-none absolute inset-x-0 -top-8 h-9"
-                    style={{
-                      maskImage:
-                        'linear-gradient(to right, transparent 0%, black 7%, black 93%, transparent 100%)',
-                      WebkitMaskImage:
-                        'linear-gradient(to right, transparent 0%, black 7%, black 93%, transparent 100%)',
-                    }}
-                  >
-                    {backdropBlurPx > 0 ? (
-                      <div
-                        className="absolute inset-0"
-                        style={{
-                          backdropFilter: `blur(${backdropBlurPx}px)`,
-                          WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
-                          maskImage:
-                            'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.55) 45%, #000 92%, transparent 100%)',
-                          WebkitMaskImage:
-                            'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.55) 45%, #000 92%, transparent 100%)',
-                        }}
-                      />
-                    ) : null}
-                    {backdropSpec.topFadePct > 0 ? (
-                      <div
-                        className="absolute inset-0"
-                        style={{
-                          background: `linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--bg) ${backdropSpec.topFadePct}%, transparent) 100%)`,
-                        }}
-                      />
-                    ) : null}
-                    {showBackdropShadow ? (
-                      <div
-                        className="zenko-composer-edge-top absolute inset-x-2 bottom-0 h-7"
-                        data-shadow-variant={backdropSpec.shadowVariant}
-                      />
-                    ) : null}
-                  </div>
-                  {/* Bottom feathered blur + ambient grounding shadow band */}
-                  <div
-                    data-slot="composer-edge-blur-bottom"
-                    className="pointer-events-none absolute inset-x-0 -bottom-5 h-6"
-                    style={{
-                      maskImage:
-                        'linear-gradient(to right, transparent 0%, black 7%, black 93%, transparent 100%)',
-                      WebkitMaskImage:
-                        'linear-gradient(to right, transparent 0%, black 7%, black 93%, transparent 100%)',
-                    }}
-                  >
-                    {backdropBlurPx > 0 ? (
-                      <div
-                        className="absolute inset-0"
-                        style={{
-                          backdropFilter: `blur(${backdropBlurPx}px)`,
-                          WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
-                          maskImage:
-                            'linear-gradient(to top, transparent 0%, rgba(0,0,0,0.6) 45%, #000 92%, transparent 100%)',
-                          WebkitMaskImage:
-                            'linear-gradient(to top, transparent 0%, rgba(0,0,0,0.6) 45%, #000 92%, transparent 100%)',
-                        }}
-                      />
-                    ) : null}
-                    {backdropSpec.botFadePct > 0 ? (
-                      <div
-                        className="absolute inset-0"
-                        style={{
-                          background: `linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--bg) ${backdropSpec.botFadePct}%, transparent) 100%)`,
-                        }}
-                      />
-                    ) : null}
-                    {showBackdropShadow ? (
-                      <div
-                        className="zenko-composer-edge-bottom absolute inset-x-2 top-0 h-5"
-                        data-shadow-variant={backdropSpec.shadowVariant}
-                      />
-                    ) : null}
-                  </div>
+                  {/* Top feathered backdrop-blur strip directly over scrolling messages */}
+                  {showBackdropVeil && backdropBlurPx > 0 ? (
+                    <div
+                      data-slot="composer-edge-blur-top"
+                      className="pointer-events-none absolute inset-x-1 -top-11 h-12 rounded-t-[20px]"
+                      style={{
+                        backdropFilter: `blur(${backdropBlurPx}px)`,
+                        WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
+                        maskImage:
+                          'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 35%, #000 84%, transparent 100%)',
+                        WebkitMaskImage:
+                          'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 35%, #000 84%, transparent 100%)',
+                      }}
+                    />
+                  ) : null}
+                  {showBackdropVeil && backdropSpec.topFadePct > 0 ? (
+                    <div
+                      className="pointer-events-none absolute inset-x-0 -top-11 h-12 rounded-t-[20px]"
+                      style={{
+                        background: `linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--bg) ${backdropSpec.topFadePct}%, transparent) 82%, transparent 100%)`,
+                      }}
+                    />
+                  ) : null}
+                  {showBackdropShadow ? (
+                    <div
+                      className="zenko-composer-edge-top pointer-events-none absolute inset-x-3 -top-7 h-8 rounded-t-[18px]"
+                      data-shadow-variant={backdropSpec.shadowVariant}
+                    />
+                  ) : null}
+
+                  {/* Bottom feathered backdrop-blur + grounding strip */}
+                  {showBackdropVeil && backdropBlurPx > 0 ? (
+                    <div
+                      data-slot="composer-edge-blur-bottom"
+                      className="pointer-events-none absolute inset-x-1 -bottom-6 h-7 rounded-b-[20px]"
+                      style={{
+                        backdropFilter: `blur(${backdropBlurPx}px)`,
+                        WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
+                        maskImage:
+                          'linear-gradient(to top, transparent 0%, rgba(0,0,0,0.5) 35%, #000 84%, transparent 100%)',
+                        WebkitMaskImage:
+                          'linear-gradient(to top, transparent 0%, rgba(0,0,0,0.5) 35%, #000 84%, transparent 100%)',
+                      }}
+                    />
+                  ) : null}
+                  {showBackdropVeil && backdropSpec.botFadePct > 0 ? (
+                    <div
+                      className="pointer-events-none absolute inset-x-0 -bottom-6 h-7 rounded-b-[20px]"
+                      style={{
+                        background: `linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--bg) ${backdropSpec.botFadePct}%, transparent) 82%, transparent 100%)`,
+                      }}
+                    />
+                  ) : null}
+                  {showBackdropShadow ? (
+                    <div
+                      className="zenko-composer-edge-bottom pointer-events-none absolute inset-x-3 -bottom-5 h-6 rounded-b-[18px]"
+                      data-shadow-variant={backdropSpec.shadowVariant}
+                    />
+                  ) : null}
                 </div>
               ) : null}
               <div className="relative z-10 flex w-full min-w-0 flex-col">

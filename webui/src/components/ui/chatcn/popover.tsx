@@ -220,8 +220,7 @@ function PopoverContent({
       {virtualRef ? <PopoverPrimitive.Anchor virtualRef={virtualRef} /> : null}
       <PopoverPrimitive.Portal container={container}>
         <PopoverPrimitive.Content
-          asChild
-          data-slot="popover-content"
+          data-slot="popover-positioner"
           data-instant={instant ? "" : undefined}
           side={side}
           align={align}
@@ -240,9 +239,11 @@ function PopoverContent({
             markClose()
             onPointerDownOutside?.(event)
           }}
+          className="z-[90] outline-none"
           {...restProps}
         >
           <motion.div
+            key={resolvedMenuAnim}
             data-slot="popover-content"
             data-composer-menu-anim={resolvedMenuAnim}
             data-motion-driven="true"
@@ -255,7 +256,6 @@ function PopoverContent({
               ...style,
             }}
             className={cn(
-              "z-[90]",
               popupSurface,
               "chatcn-text-14 overflow-auto p-1",
               className,

@@ -101,6 +101,8 @@ export interface AiCssThinkingReasoningProps {
   defaultOpen?: boolean
   open?: boolean
   hideHeader?: boolean
+  flush?: boolean
+  hideIcon?: boolean
   /** Enable bounded auto-scrolling viewport with vertical fade mask (`aicss.dev/r/thinking-reasoning.json`). */
   scrollable?: boolean
   maxHeightPx?: number
@@ -117,6 +119,8 @@ export function AiCssThinkingReasoning({
   defaultOpen = false,
   open: controlledOpen,
   hideHeader = false,
+  flush = false,
+  hideIcon = false,
   scrollable = false,
   maxHeightPx = 168,
   headerNode,
@@ -157,9 +161,10 @@ export function AiCssThinkingReasoning({
       data-slot="aicss-thinking-reasoning"
       data-streaming={streaming ? 'true' : undefined}
       data-scrollable={useScrollViewport ? 'true' : undefined}
+      data-flush={flush ? 'true' : undefined}
       data-external-header={hideHeader ? 'true' : undefined}
       className={cn(
-        hideHeader
+        hideHeader || flush
           ? 'w-full overflow-hidden'
           : 'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
         className,
@@ -170,20 +175,27 @@ export function AiCssThinkingReasoning({
           type="button"
           onClick={() => setLocalOpen((o) => !o)}
           aria-expanded={open}
-          className="flex w-full cursor-pointer items-center justify-between gap-2.5 px-3 py-2 text-left transition-colors hover:bg-[var(--card)]/70"
+          className={cn(
+            'flex w-full cursor-pointer items-center justify-between gap-2.5 text-left transition-colors',
+            flush
+              ? 'px-0 py-0.5 text-[13px] leading-5 text-[var(--muted)] hover:text-[var(--fg)]'
+              : 'px-3 py-2 hover:bg-[var(--card)]/70',
+          )}
         >
           <span className="inline-flex min-w-0 items-center gap-2">
             {headerNode ? (
               headerNode
             ) : (
               <>
-                <Brain
-                  aria-hidden="true"
-                  className={cn(
-                    'size-3.5 shrink-0 text-[var(--accent)]',
-                    streaming && 'animate-pulse',
-                  )}
-                />
+                {!hideIcon ? (
+                  <Brain
+                    aria-hidden="true"
+                    className={cn(
+                      'size-3.5 shrink-0 text-[var(--accent)]',
+                      streaming && 'animate-pulse',
+                    )}
+                  />
+                ) : null}
                 <span
                   className={cn(
                     'truncate text-[12.5px] font-medium',

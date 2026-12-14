@@ -751,6 +751,8 @@ pub struct ComposerSlotConfig {
     pub model_picker_show_provider: bool,
     #[serde(default = "default_true_ui")]
     pub model_picker_show_icon: bool,
+    #[serde(default = "default_model_picker_effort_display")]
+    pub model_picker_effort_display: String,
     #[serde(default = "default_send_shape")]
     pub send_button_shape: String,
     #[serde(default = "default_send_icon")]
@@ -811,6 +813,7 @@ impl Default for ComposerSlotConfig {
             model_trigger_chrome: default_model_trigger_chrome(),
             model_picker_show_provider: true,
             model_picker_show_icon: true,
+            model_picker_effort_display: default_model_picker_effort_display(),
             send_button_shape: default_send_shape(),
             send_button_icon: default_send_icon(),
             context_meter: default_context_meter(),
@@ -845,6 +848,7 @@ fn default_inherit_str() -> String { "inherit".into() }
 fn default_composer_shell() -> String { "floating_card".into() }
 fn default_model_picker_style() -> String { "drilldown".into() }
 fn default_model_trigger_chrome() -> String { "bordered_filled".into() }
+fn default_model_picker_effort_display() -> String { "hidden".into() }
 fn default_send_shape() -> String { "rounded_square".into() }
 fn default_send_icon() -> String { "arrow_up".into() }
 fn default_context_meter() -> String { "progress_ring".into() }
@@ -1573,6 +1577,37 @@ pub struct ChatPageSlotConfig {
     pub agent_phase_vocabulary: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_phase_custom_words: BTreeMap<String, String>,
+    // ─── v0.1.182 Custom Labels, Scroller, Greeting, Attach & Send Icons ─────
+    #[serde(default = "default_worked_for_label_preset")]
+    pub worked_for_label_preset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worked_for_custom_label: Option<String>,
+    #[serde(default = "default_agent_activity_label_preset")]
+    pub agent_activity_label_preset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_activity_custom_label: Option<String>,
+    #[serde(default = "default_scroll_to_bottom_style")]
+    pub scroll_to_bottom_style: String,
+    #[serde(default = "default_scroll_to_bottom_icon")]
+    pub scroll_to_bottom_icon: String,
+    #[serde(default = "default_scroll_to_bottom_position")]
+    pub scroll_to_bottom_position: String,
+    #[serde(default = "default_empty_greeting_mode")]
+    pub empty_greeting_mode: String,
+    #[serde(default)]
+    pub empty_greeting_show_name: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty_greeting_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty_greeting_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty_greeting_subtitle: Option<String>,
+    #[serde(default = "default_starter_suggestions_mode")]
+    pub starter_suggestions_mode: String,
+    #[serde(default = "default_prompt_attach_icon")]
+    pub prompt_attach_icon: String,
+    #[serde(default = "default_chatcn_send_button_icon")]
+    pub chatcn_send_button_icon: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1863,6 +1898,21 @@ impl Default for ChatPageSlotConfig {
             prompt_voice_mic_variant: default_prompt_voice_mic_variant(),
             agent_phase_vocabulary: default_agent_phase_vocabulary(),
             agent_phase_custom_words: BTreeMap::new(),
+            worked_for_label_preset: default_worked_for_label_preset(),
+            worked_for_custom_label: None,
+            agent_activity_label_preset: default_agent_activity_label_preset(),
+            agent_activity_custom_label: None,
+            scroll_to_bottom_style: default_scroll_to_bottom_style(),
+            scroll_to_bottom_icon: default_scroll_to_bottom_icon(),
+            scroll_to_bottom_position: default_scroll_to_bottom_position(),
+            empty_greeting_mode: default_empty_greeting_mode(),
+            empty_greeting_show_name: false,
+            empty_greeting_name: None,
+            empty_greeting_title: None,
+            empty_greeting_subtitle: None,
+            starter_suggestions_mode: default_starter_suggestions_mode(),
+            prompt_attach_icon: default_prompt_attach_icon(),
+            chatcn_send_button_icon: default_chatcn_send_button_icon(),
         }
     }
 }
@@ -2039,6 +2089,15 @@ fn default_composer_autocomplete_style() -> String { "muted_ghost".into() }
 fn default_composer_autocomplete_opacity() -> u8 { 48 }
 fn default_composer_autocomplete_hint() -> String { "tab_pill".into() }
 fn default_prompt_voice_mic_variant() -> String { "ghost_icon".into() }
+fn default_worked_for_label_preset() -> String { "worked_for".into() }
+fn default_agent_activity_label_preset() -> String { "agent_activity".into() }
+fn default_scroll_to_bottom_style() -> String { "floating_circle".into() }
+fn default_scroll_to_bottom_icon() -> String { "arrow_down".into() }
+fn default_scroll_to_bottom_position() -> String { "center".into() }
+fn default_empty_greeting_mode() -> String { "default".into() }
+fn default_starter_suggestions_mode() -> String { "smart_resume".into() }
+fn default_prompt_attach_icon() -> String { "paperclip".into() }
+fn default_chatcn_send_button_icon() -> String { "arrow_up".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardSlotConfig {

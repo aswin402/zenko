@@ -4,8 +4,11 @@ import {
   Compass,
   EyeOff,
   FileText,
+  FolderOpen,
   FolderSearch,
+  History,
   Pencil,
+  Sparkles,
   Terminal,
 } from 'lucide-react'
 import { formatTokenCount } from '@/lib/api'
@@ -24,12 +27,14 @@ import type {
   ApprovalRecord,
   AskUserResolution,
   BrainstormSpec,
+  ChatProject,
   ClarificationDecisionNote,
   ClarificationRecord,
   ComponentSlots,
   ExecutionPlan,
   OrchestratorStatus,
   RewindMode,
+  Session,
   SessionEvent,
   SessionTask,
   SkillCrudOperation,
@@ -52,7 +57,6 @@ import {
 import { Citations as BeuiCitations } from '@/components/beui-kit/components/agents/citations'
 import { Message as BeuiMessage, MessageContent as BeuiMessageContent } from '@/components/beui-kit/components/agents/message'
 import { MessageBubble as BeuiMessageBubble, MessageBubbleContent as BeuiMessageBubbleContent } from '@/components/beui-kit/components/agents/message-bubble'
-import { MessageScroller as BeuiMessageScroller } from '@/components/beui-kit/components/agents/message-scroller'
 import { SmoothUiSources } from '@/components/smoothui/ai-extras'
 import KokonutAICitations from '@/components/kokonutui/ai-citations'
 import { KokonutPlan } from '@/components/kokonutui/ai-extended'
@@ -65,7 +69,12 @@ import {
   Conversation,
   ConversationContent,
 } from '@/components/ui/chatcn/conversation'
-import { ScrollToBottom } from '@/components/ui/chatcn/scroll-to-bottom'
+import {
+  ScrollToBottom,
+  type ScrollToBottomIconKey,
+  type ScrollToBottomPosition,
+  type ScrollToBottomStyle,
+} from '@/components/ui/chatcn/scroll-to-bottom'
 import {
   Message,
   MessageAvatar,
@@ -99,7 +108,7 @@ import {
   TurnErrorRenderer,
   ZenkoActivityBadgesBar,
 } from '@/components/chat/ZenkoActivityBadges'
-import { AuiAgentPlan, AuiConversationMap } from '@/components/assistant-ui/elements/extended-elements'
+import { AuiAgentPlan } from '@/components/assistant-ui/elements/extended-elements'
 import { KobraPlanCard } from '@/components/kobra'
 import { Subagent } from '@/components/ui/chatcn/subagent'
 import { ContextCompactionDivider } from '@/components/ui/chatcn/context-meter'
@@ -116,11 +125,9 @@ import {
 } from '@/components/ai-elements'
 import {
   UiStacksChatFeedbackForm,
-  UiStacksChatSearch,
   UiStacksCitationRow,
   UiStacksFeedback,
   UiStacksPlanCard,
-  UiStacksRestorePoints,
 } from '@/components/uistacks'
 import { SystemNotice } from '@/components/ui/chatcn/system-notice'
 import { RateLimitBanner } from '@/components/ui/chatcn/rate-limit-banner'
@@ -166,12 +173,12 @@ export const USER_BUBBLE_STYLE_CLASS: Readonly<Record<string, string>> = {
     'rounded-chatcn-xl bg-chatcn-fill px-4 py-2.5 text-chatcn-fg shadow-chatcn-border',
   easeui_bubble:
     'rounded-2xl rounded-br-sm border border-[var(--border)] bg-[var(--card)] px-4 py-2.5 text-[var(--fg)] shadow-xs',
-  kryptonite_bubble:
-    'rounded-[18px] rounded-br-[6px] border border-[color-mix(in_srgb,var(--accent)_30%,var(--border))] bg-[linear-gradient(155deg,color-mix(in_srgb,var(--accent)_11%,var(--card))_0%,var(--surface)_100%)] px-4 py-2.5 text-[var(--fg)] shadow-[0_8px_24px_-12px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.08)]',
-  accent_tint:
-    'rounded-chatcn-xl border border-[var(--accent)]/38 bg-[color-mix(in_srgb,var(--accent)_11%,var(--card))] px-4 py-2.5 text-[var(--fg)]',
-  solid_accent:
-    'rounded-chatcn-xl border border-transparent bg-[var(--accent)] px-4 py-2.5 text-[var(--primary-fg)]',
+  notched_tail:
+    'zenko-bubble-notched-tail relative rounded-[20px] rounded-br-[4px] border border-[var(--border)] bg-[var(--card)] px-4 py-2.5 text-[var(--fg)]',
+  offset_editorial:
+    'zenko-bubble-offset-editorial rounded-[6px] border border-[var(--border-strong)] bg-[var(--card)] px-4 py-2.5 text-[var(--fg)]',
+  beveled_corner:
+    'zenko-bubble-beveled-corner relative border border-[var(--border)] bg-[var(--card)] px-4.5 py-2.5 text-[var(--fg)]',
   minimal_border:
     'rounded-chatcn-xl border border-[var(--border-strong)] bg-transparent px-4 py-2.5 text-[var(--fg)]',
   background_only:
@@ -266,8 +273,7 @@ export function ZenkoConversationDivider({
               'linear-gradient(to right, transparent, color-mix(in srgb, var(--accent) 45%, var(--border)))',
           }}
         />
-        <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-[var(--fg)]/80">
-          <span className="size-1.5 rounded-full bg-[var(--accent)]" />
+        <span className="inline-flex items-center font-mono text-[11px] font-medium text-[var(--fg)]/80">
           <span>{label}</span>
         </span>
         <span
@@ -793,26 +799,180 @@ export function ZenkoChatGutterAvatar({
 
 const DEFAULT_STARTERS = [
   {
+    id: 'inspect_workspace',
     label: 'Inspect this workspace',
     prompt: 'Map this repository architecture and highlight the key modules and any issues.',
     icon: <FolderSearch className="size-3.5" />,
   },
   {
+    id: 'git_status',
     label: 'Check git status & diff',
     prompt: 'Review my current git status and summarize any uncommitted changes.',
     icon: <Terminal className="size-3.5" />,
   },
   {
+    id: 'project_memories',
     label: 'Search project memories',
     prompt: 'Recall what we know about this project from memory and the knowledge graph.',
     icon: <Compass className="size-3.5" />,
   },
   {
+    id: 'draft_plan',
     label: 'Draft an implementation plan',
     prompt: 'Help me design a clean, minimal implementation plan before editing code.',
     icon: <FileText className="size-3.5" />,
   },
 ]
+
+export interface ResolvedStarterItem {
+  id: string
+  label: string
+  prompt: string
+  icon: ReactNode
+  actionKind?: 'prompt' | 'resume_session' | 'open_project'
+  targetId?: string
+}
+
+export function resolveTimeOfDayGreeting(now: Date = new Date()): string {
+  const hour = now.getHours()
+  if (hour >= 5 && hour < 12) return 'Good morning'
+  if (hour >= 12 && hour < 17) return 'Good afternoon'
+  if (hour >= 17 && hour < 22) return 'Good evening'
+  return 'Working late'
+}
+
+export function resolveEmptyGreeting(
+  chatSlot: ComponentSlots['chat_page'] | undefined,
+  setupCompleted: boolean,
+  now: Date = new Date(),
+): { title: string; description: string } {
+  const mode = chatSlot?.empty_greeting_mode || 'default'
+  const showName = Boolean(chatSlot?.empty_greeting_show_name)
+  const cleanName = (chatSlot?.empty_greeting_name || '').trim()
+  const timeGreeting = resolveTimeOfDayGreeting(now)
+  const customSub = (chatSlot?.empty_greeting_subtitle || '').trim()
+  const defaultDesc = setupCompleted
+    ? 'Ask Zenko anything — code, debug, research, or orchestrate tasks.'
+    : 'Configure an AI provider in Settings to start chatting with Zenko.'
+
+  const interpolate = (template: string) =>
+    template
+      .split('{time_greeting}')
+      .join(timeGreeting)
+      .split('{name}')
+      .join(cleanName || 'there')
+
+  let title = 'What are we building?'
+  if (mode === 'time_of_day') {
+    title = showName && cleanName ? `${timeGreeting}, ${cleanName}` : timeGreeting
+  } else if (mode === 'personal_welcome') {
+    title = showName && cleanName ? `Welcome back, ${cleanName}` : 'Welcome back'
+  } else if (mode === 'minimal_focus') {
+    title = showName && cleanName ? `Ready when you are, ${cleanName}` : 'Where should we start?'
+  } else if (mode === 'custom') {
+    const rawCustom = (chatSlot?.empty_greeting_title || '').trim()
+    title = rawCustom ? interpolate(rawCustom) : showName && cleanName ? `${timeGreeting}, ${cleanName}` : 'What are we building?'
+  } else if (showName && cleanName) {
+    title = `What are we building, ${cleanName}?`
+  }
+
+  return {
+    title,
+    description: customSub ? interpolate(customSub) : defaultDesc,
+  }
+}
+
+const RESEARCH_TITLE_KEYWORDS = ['research', 'search', 'crawl', 'audit', 'study', 'compare', 'investigat', 'analys']
+
+function truncateStarterTitle(raw: string, maxLen = 28): string {
+  const clean = raw.trim().replace(/\s+/g, ' ')
+  if (clean.length <= maxLen) return clean
+  return `${clean.slice(0, maxLen - 1).trimEnd()}…`
+}
+
+export function buildEmptyStateStarters({
+  chatSlot,
+  activeSessionId,
+  recentSessions = [],
+  projects = [],
+}: {
+  chatSlot?: ComponentSlots['chat_page']
+  activeSessionId?: string | null
+  recentSessions?: readonly Session[]
+  projects?: readonly ChatProject[]
+}): ResolvedStarterItem[] {
+  const mode = chatSlot?.starter_suggestions_mode || 'smart_resume'
+  if (mode === 'workspace_defaults') {
+    return DEFAULT_STARTERS
+  }
+
+  const starters: ResolvedStarterItem[] = []
+  const candidates = recentSessions.filter(
+    (s) => s.id !== activeSessionId && s.title && s.title.trim().toLowerCase() !== 'new chat',
+  )
+
+  const latestChat = candidates[0]
+  if (latestChat) {
+    starters.push({
+      id: `resume-chat-${latestChat.id}`,
+      label: `Continue: ${truncateStarterTitle(latestChat.title)}`,
+      prompt: `Continue where we left off on "${latestChat.title}".`,
+      icon: <History className="size-3.5" />,
+      actionKind: 'resume_session',
+      targetId: latestChat.id,
+    })
+  } else {
+    starters.push({
+      id: 'resume-last-chat-fallback',
+      label: 'Continue last chat',
+      prompt: 'Recall our most recent work from session memory and suggest the best next step.',
+      icon: <History className="size-3.5" />,
+      actionKind: 'prompt',
+    })
+  }
+
+  const latestProject = projects[0]
+  if (latestProject) {
+    starters.push({
+      id: `resume-project-${latestProject.id}`,
+      label: `Continue project: ${truncateStarterTitle(latestProject.name, 22)}`,
+      prompt: `Let's continue working on project "${latestProject.name}". Review current progress and open tasks.`,
+      icon: <FolderOpen className="size-3.5" />,
+      actionKind: 'open_project',
+      targetId: latestProject.id,
+    })
+  }
+
+  const latestResearch = candidates.find((s) => {
+    const lower = s.title.toLowerCase()
+    return s.id !== latestChat?.id && RESEARCH_TITLE_KEYWORDS.some((kw) => lower.includes(kw))
+  })
+  if (latestResearch) {
+    starters.push({
+      id: `resume-research-${latestResearch.id}`,
+      label: `Continue research: ${truncateStarterTitle(latestResearch.title, 22)}`,
+      prompt: `Resume research on "${latestResearch.title}" and summarize open findings.`,
+      icon: <Sparkles className="size-3.5" />,
+      actionKind: 'resume_session',
+      targetId: latestResearch.id,
+    })
+  } else {
+    starters.push({
+      id: 'continue-last-research',
+      label: 'Continue last research',
+      prompt: 'Recall our latest research findings from memory & knowledge graph and continue investigating open questions.',
+      icon: <Sparkles className="size-3.5" />,
+      actionKind: 'prompt',
+    })
+  }
+
+  for (const fallback of DEFAULT_STARTERS) {
+    if (starters.length >= 4) break
+    starters.push(fallback)
+  }
+
+  return starters.slice(0, 4)
+}
 
 /* ============================================================================
  * Main ChatStream Component (100% Built on Official ChatCN Primitives)
@@ -877,6 +1037,10 @@ export function ChatStream({
   onResolveClarification,
   centeredComposer,
   isTemporaryChat = false,
+  recentSessions = [],
+  projects = [],
+  onSelectSession,
+  onNewChatInProject,
 }: {
   sessionId?: string | null
   events: SessionEvent[]
@@ -919,9 +1083,12 @@ export function ChatStream({
   onResolveClarification?: (id: string, resolution: AskUserResolution) => void | Promise<void>
   centeredComposer?: ReactNode
   isTemporaryChat?: boolean
+  recentSessions?: readonly Session[]
+  projects?: readonly ChatProject[]
+  onSelectSession?: (sessionId: string) => void
+  onNewChatInProject?: (projectId: string) => void
 }) {
   const [editingEventId, setEditingEventId] = useState<string | null>(null)
-  const [chatSearchQuery, setChatSearchQuery] = useState('')
   const [liveInterleavedOpen, setLiveInterleavedOpen] = useState(true)
   const [liveVerticalThoughtsOpen, setLiveVerticalThoughtsOpen] = useState(true)
   useEffect(() => {
@@ -974,9 +1141,9 @@ export function ChatStream({
   const systemNoticeVariant = chatSlot.chatcn_system_notice_variant || 'chatcn'
   const safetyNoticeVariant = chatSlot.chatcn_safety_notice_variant || 'chatcn'
   const rawRateLimitVariant = chatSlot.chatcn_rate_limit_variant || 'inline'
-  const showChatSearch = Boolean(chatSlot.chatcn_show_chat_search)
-  const useBeuiScroller = chatSlot.scroller_style === 'beui_scroller'
-  const useAuiConversationMap = chatSlot.scroller_style === 'aui_conversation_map'
+  const scrollToBottomStyle = (chatSlot.scroll_to_bottom_style || 'floating_circle') as ScrollToBottomStyle
+  const scrollToBottomIcon = (chatSlot.scroll_to_bottom_icon || 'arrow_down') as ScrollToBottomIconKey
+  const scrollToBottomPosition = (chatSlot.scroll_to_bottom_position || 'center') as ScrollToBottomPosition
   const useHeroScrollShadow = ui.surface.scroll_indicator === 'heroui_scroll_shadow'
   const sourcesDrawerVariant = chatSlot.chatcn_sources_variant || 'chatcn_source_document'
   const useBeuiSourcesDrawer = sourcesDrawerVariant === 'beui_kit_citations'
@@ -1028,7 +1195,6 @@ export function ChatStream({
   const actionsChrome = resolveComponentChrome(chatSlot, 'chatcn_message_actions', {
     padIfStyled: 'px-2 py-1',
   })
-  const chatSearchChrome = resolveComponentChrome(chatSlot, 'uistacks_chat_search')
   const rateLimitVariant: 'inline' | 'docked' =
     chatSlot.chatcn_rate_limit_variant === 'docked' ? 'docked' : 'inline'
   const emptyAlign = (chatSlot.chatcn_empty_state_align || 'center') as 'center' | 'top'
@@ -1175,19 +1341,50 @@ export function ChatStream({
     return [...priorTools, ...normalizedLiveTools.filter((t) => !seen.has(t.id))]
   }, [trailingInFlightGroup, normalizedLiveTools])
 
-  const searchMatchCount = useMemo(() => {
-    const q = chatSearchQuery.trim().toLowerCase()
-    if (!q) return 0
-    return visibleBlocks.reduce((acc, b) => {
-      if (b.kind === 'user') {
-        return acc + (String(b.event.content_json?.text || '').toLowerCase().includes(q) ? 1 : 0)
+  const emptyGreeting = useMemo(
+    () => resolveEmptyGreeting(chatSlot, setupCompleted),
+    [
+      chatSlot.empty_greeting_mode,
+      chatSlot.empty_greeting_show_name,
+      chatSlot.empty_greeting_name,
+      chatSlot.empty_greeting_title,
+      chatSlot.empty_greeting_subtitle,
+      setupCompleted,
+    ],
+  )
+
+  const emptyStarters = useMemo(
+    () =>
+      buildEmptyStateStarters({
+        chatSlot,
+        activeSessionId: sessionId,
+        recentSessions,
+        projects,
+      }),
+    [chatSlot.starter_suggestions_mode, sessionId, recentSessions, projects],
+  )
+
+  const handleSelectStarter = useCallback(
+    (item: ResolvedStarterItem) => {
+      if (item.actionKind === 'resume_session' && item.targetId && onSelectSession) {
+        onSelectSession(item.targetId)
+        return
       }
-      if (b.kind === 'assistant') {
-        return acc + ((b.group.finalText || b.group.text).toLowerCase().includes(q) ? 1 : 0)
+      if (item.actionKind === 'open_project' && item.targetId) {
+        const latestInProject = recentSessions.find((s) => s.project_id === item.targetId)
+        if (latestInProject && onSelectSession) {
+          onSelectSession(latestInProject.id)
+          return
+        }
+        if (onNewChatInProject) {
+          onNewChatInProject(item.targetId)
+          return
+        }
       }
-      return acc
-    }, 0)
-  }, [chatSearchQuery, visibleBlocks])
+      onQuickPrompt(item.prompt)
+    },
+    [onNewChatInProject, onQuickPrompt, onSelectSession, recentSessions],
+  )
 
   const isEmpty = visibleBlocks.length === 0 && !hasLiveTurn
 
@@ -1213,15 +1410,13 @@ export function ChatStream({
                 <span>Incognito Chat</span>
               </span>
             ) : (
-              'What are we building?'
+              emptyGreeting.title
             )
           }
           description={
             isTemporaryChat
               ? 'Private temporary session — not saved to chat history or long-term memory.'
-              : setupCompleted
-                ? 'Ask Zenko anything — code, debug, research, or orchestrate tasks.'
-                : 'Configure an AI provider in Settings to start chatting with Zenko.'
+              : emptyGreeting.description
           }
           align={emptyAlign}
           composer={centeredComposer}
@@ -1230,10 +1425,11 @@ export function ChatStream({
           {setupCompleted ? (
             rawSuggestionsVariant === 'ai_elements_suggestions' ? (
               <AiElementsSuggestions
-                items={DEFAULT_STARTERS.map((s) => s.label)}
+                items={emptyStarters.map((s) => s.label)}
                 onSelect={(label) => {
-                  const found = DEFAULT_STARTERS.find((s) => s.label === label)
-                  onQuickPrompt(found ? found.prompt : label)
+                  const found = emptyStarters.find((s) => s.label === label)
+                  if (found) handleSelectStarter(found)
+                  else onQuickPrompt(label)
                 }}
                 className={cn(
                   centeredComposer ? 'mt-4' : 'mt-8',
@@ -1252,12 +1448,12 @@ export function ChatStream({
                   suggestionsChrome,
                 )}
               >
-                {DEFAULT_STARTERS.map((s) => (
+                {emptyStarters.map((s) => (
                   <Suggestion
-                    key={s.label}
+                    key={s.id}
                     icon={s.icon}
                     value={s.prompt}
-                    onSelect={onQuickPrompt}
+                    onSelect={() => handleSelectStarter(s)}
                   >
                     {s.label}
                   </Suggestion>
@@ -1331,19 +1527,7 @@ export function ChatStream({
               matchingCheckpoint &&
               onRewindCheckpoint &&
               checkpointVariant !== 'compact_button' ? (
-                checkpointVariant === 'uistacks_restore_points' ? (
-                  <UiStacksRestorePoints
-                    checkpoints={[matchingCheckpoint]}
-                    rewindMode="code_and_conversation"
-                    onRewindModeChange={() => {}}
-                    overwriteManual={false}
-                    onOverwriteManualChange={() => {}}
-                    onRewind={() => {
-                      void onRewindCheckpoint(matchingCheckpoint.id, 'code_and_conversation', false)
-                    }}
-                    className={checkpointChrome}
-                  />
-                ) : checkpointVariant === 'ai_elements_checkpoint' ? (
+                checkpointVariant === 'ai_elements_checkpoint' ? (
                   <AiElementsCheckpoint
                     label={matchingCheckpoint.label || 'Workspace checkpoint'}
                     time={formatTurnTimestamp(matchingCheckpoint.created_at, 'relative')}
@@ -2239,79 +2423,28 @@ export function ChatStream({
       data-chat-bg={chatBgKey}
       className="zenko-chat-bg min-h-0 flex-1"
     >
-      {showChatSearch ? (
-        <div className="mx-auto w-full px-5 pt-3 sm:px-14 md:px-16">
-          <div className={cn('mx-auto w-full', columnWidthClass)} style={columnMaxWidthStyle}>
-            <UiStacksChatSearch
-              query={chatSearchQuery}
-              onQueryChange={setChatSearchQuery}
-              totalMatches={searchMatchCount}
-              variant={(chatSlot.uistacks_chat_search_variant || 'floating') as 'floating' | 'inline_bar'}
-              className={chatSearchChrome}
-            />
-          </div>
-        </div>
-      ) : null}
-      {useBeuiScroller ? (
-        <BeuiMessageScroller
-          followOutput={true}
-          className={cn('zenko-chat-scroll min-h-0 flex-1', scrollerChrome, scrollbarChrome)}
-        >
-          <div
-            style={columnMaxWidthStyle}
-            className={cn(
-              'mx-auto flex w-full flex-col px-5 pt-6 sm:px-14 md:px-16',
-              composerClearanceClass,
-              turnGapClass,
-              columnWidthClass,
-            )}
-          >
-            {transcriptBody}
-          </div>
-        </BeuiMessageScroller>
-      ) : (
-        <ConversationContent
-          useHeroScrollShadow={useHeroScrollShadow}
-          disableTopFade={isRunning}
-          viewportClassName={cn(
-            'zenko-chat-scroll px-5 sm:px-14 md:px-16',
-            composerClearanceClass,
-            scrollbarChrome,
-          )}
-          className={cn('pt-6', columnWidthClass, turnGapClass)}
-          style={columnMaxWidthStyle}
-        >
-          {transcriptBody}
-        </ConversationContent>
-      )}
+      <ConversationContent
+        useHeroScrollShadow={useHeroScrollShadow}
+        disableTopFade={isRunning}
+        viewportClassName={cn(
+          'zenko-chat-scroll px-5 sm:px-14 md:px-16',
+          composerClearanceClass,
+          scrollbarChrome,
+        )}
+        className={cn('pt-6', columnWidthClass, turnGapClass)}
+        style={columnMaxWidthStyle}
+      >
+        {transcriptBody}
+      </ConversationContent>
 
-      {showScrollToBottom && !useBeuiScroller ? (
+      {showScrollToBottom ? (
         <ScrollToBottom
+          buttonStyle={scrollToBottomStyle}
+          iconKey={scrollToBottomIcon}
+          position={scrollToBottomPosition}
           className={cn(hasDockedTodoDrawer ? 'bottom-56 z-30' : 'bottom-36 z-30', scrollerChrome)}
         />
       ) : null}
-      {useAuiConversationMap && visibleBlocks.length > 2 ? (() => {
-        const mapNodes = visibleBlocks
-          .filter((b) => b.kind === 'user' || b.kind === 'assistant')
-          .slice(-10)
-          .map((b, idx) => ({
-            id: b.kind === 'user' ? b.event.id : b.group.key,
-            role: b.kind === 'user' ? ('user' as const) : ('assistant' as const),
-            label:
-              b.kind === 'user'
-                ? String(b.event.content_json?.text || `User #${idx + 1}`).slice(0, 42)
-                : (b.group.finalText || b.group.text || `Reply #${idx + 1}`).slice(0, 42),
-          }))
-        return (
-          <div className="pointer-events-auto absolute right-4 top-1/2 z-20 hidden -translate-y-1/2 xl:block">
-            <AuiConversationMap
-              activeId={mapNodes[mapNodes.length - 1]?.id}
-              className={scrollerChrome}
-              nodes={mapNodes}
-            />
-          </div>
-        )
-      })() : null}
       {showAgentNotifications ? (
         <AgentNotifications
           position="bottom-right"

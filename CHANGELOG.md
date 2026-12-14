@@ -4,6 +4,35 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.182] - 2026-12-14
+
+Fixed composer top/bottom backdrop blur & elevation shadows (removing CSS `isolate` and nested-mask backdrop roots), replaced dots in Agent Tree Rail with real step/tool icons and aligned `Thought process` flush with tool rows, fixed global chatbox menu opening animations by separating Radix positioning from Framer Motion transforms, split Model Picker/Permission/ZMode triggers from their menus for independent customization, streamlined Read Aloud, added Very Thin (`0.5px`) borders across all components, added customizable Empty State greetings & smart resume Starter Suggestions, and curated component variants across Appearance Studio.
+
+### Fixed, Added & Changed
+- **Real Composer Top & Bottom Blur + Elevation Shadows (`webui/src/components/chat/PromptComposer.tsx`, `webui/src/index.css`):**
+  - Removed `isolate` on `composer-dock-shell` and nested parent mask wrappers so `backdrop-filter: blur(...)` renders directly over scrolling conversation messages above and below the chat input box with feathered edge fades and theme-aware top/bottom elevation shadows (visible on pure `#000000` OLED dark and light themes) while keeping sides transparent.
+- **Agent Tree Rail Step Icons & Flush Thought Alignment (`webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/components/transitions/TransitionsPack.tsx`, `webui/src/components/aicss/AiCssKit.tsx`):**
+  - Replaced accent/hollow dots in `ai_elements_cot` and `step_nodes` tree rails with the real per-step icon (`Brain`, `FileText`, `Search`, `Terminal`, `Gauge`, etc.) rendered directly on the rail node while suppressing duplicate inline row icons.
+  - Added `flush` mode to `TransitionsReasoningStream` and `AiCssThinkingReasoning` so `Thought process` lines up pixel-flush with `Read`, `Search`, and `Context compacted` rows.
+- **Worked For Summary & Agent Activity Styles + Custom Wording (`crates/zenko-core/src/{ui,studio_schema/{mod,tree}}.rs`, `webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/components/views/AppearanceStudio.tsx`):**
+  - Removed `Compact Pill`, `Hairline Bar`, and `Collapsible Card` summary styles and added animated icon styles (`Icon Shimmer`, `Pulse Chevron`, `Timeline Spark`, `Sliding Badge`).
+  - Added `ControlKind::Text` in Appearance Studio plus preset and custom wording controls to rename `"Worked for"` and `"Agent Activity"` freely.
+- **Global Chatbox Menu Opening Animations Fixed (`webui/src/components/ui/chatcn/{popover,menu}.tsx`, `webui/src/lib/api.ts`):**
+  - Removed `asChild` from `PopoverPrimitive.Content` and `MenuPrimitive.Content` so Radix Popper's `translate3d(...)` positioning container never collides with the inner `<motion.div>` entrance transform.
+  - Fixed `resolveGlobalMenuOpenAnimation()` so `surface.menu_open_animation` is never overridden by stale legacy composer settings when set to `transitions_dropdown`.
+- **Independent Trigger & Menu Splits + Model Effort Display (`crates/zenko-core/src/studio_schema/tree.rs`, `webui/src/components/chat/{ModelPicker,PromptComposer}.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Split **Model Picker** + **Model Picker Menu**, **Permission Mode Trigger** + **Permission Mode Menu**, and **ZMode Trigger** + **ZMode Menu** into separate Studio items with independent per-component Border, Corner Radius & Background chrome.
+  - Added `model_picker_effort_display` (`hidden` default — no text or badge on button; optional `icon_only` signal glyph or `icon_and_label`).
+- **Streamlined Read Aloud, Scroll To Bottom, Bubbles, Avatars, Send Icons, Caret & Global Tooltips:**
+  - Removed `0:06 / 0:24` elapsed timer and `1×` speed toggle from Read Aloud Speaking/Preparing states, and removed the bar equalizer during Preparing.
+  - Replaced Scroll To Bottom's removed `Assistant-UI Conversation Map` and `BeUI Message Scroller` options with customizable Button Style (6 variants), Button Icon (5 icons), and Horizontal Placement (`center`, `left`, `right`).
+  - Replaced color-only User Message Bubble variants (`kryptonite_bubble`, `accent_tint`, `solid_accent`) with 3 structurally distinct shapes (`Notched Tail`, `Offset Editorial`, `Beveled Corner`); removed 6 redundant Agent Avatars; removed `UIStacks Restore Points` from Checkpoint, `UIArc Usage Arc Telemetry` from Context Meter Menu, and the orange dot from Conversation Divider `accent_hairline`; removed `In-Chat Search Bar` completely.
+  - Replaced native browser `title=` tooltips in Left Sidebar (`SidebarChatExplorer.tsx`) and `PromptComposer.tsx` with global themed `<ZenkoTooltip>`.
+  - Narrowed `Terminal Block Glide` caret width (`0.58em` -> `0.34em`); replaced Attach Trigger text-pill styles with clean icon-only frames + 6 selectable trigger icons; replaced Send Button Shape with 6 selectable Send Icons (while keeping Corner Radius for button rounding); added `Very Thin` (`0.5px`) border preset across all components.
+- **Customizable Empty State Greetings & Smart Resume Starter Suggestions (`webui/src/components/chat/ChatStream.tsx`, `webui/src/App.tsx`, `webui/src/lib/themed-lucide.tsx`):**
+  - Added Greeting Style (`Default`, `Time of Day`, `Personal Welcome`, `Minimal Focus`, `Custom`), Show Display Name toggle, Display Name, and Custom Headline/Subtitle (`{name}` & `{time_greeting}` placeholders) editable by users or agents.
+  - Upgraded Empty State Starter Suggestions with `Smart Resume` (default) suggesting `"Continue: <last chat>"`, `"Continue project: <name>"`, and `"Continue research: <title>"` that click straight into recent sessions and projects.
+
 ## [0.1.181] - 2026-12-14
 
 Restored the floating composer's top & bottom feathered blur + elevation shadow (`soft_blur_shadow` default) while eliminating the full-width surrounding background box around the chatbox UI, fixed live Reasoning Style & Reasoning Stream updates (including auto-healing legacy removed `kobra_reasoning` saved configs), and removed accent bullet dots across reasoning components.

@@ -32,6 +32,7 @@ import { api } from '@/lib/api'
 import { fuzzyMatch, splitFuzzySegments } from '@/lib/fuzzy'
 import type { ChatProject, ComponentSlots, Session, StudioOption } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { ZenkoTooltip } from '@/components/ui/Tooltip'
 
 export const PROJECT_ICON_MAP: Record<string, LucideIcon> = {
   folder: Folder,
@@ -460,12 +461,11 @@ export function SidebarChatExplorer({
           )}
 
           {!isRenaming && subCount > 0 && (
-            <span
-              title={`${subCount} delegated subagent(s)`}
-              className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg)] px-1 py-px font-mono text-[9.5px] text-[var(--muted)] group-hover:hidden"
-            >
-              {subCount}
-            </span>
+            <ZenkoTooltip label={`${subCount} delegated subagent(s)`} side="right">
+              <span className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg)] px-1 py-px font-mono text-[9.5px] text-[var(--muted)] group-hover:hidden">
+                {subCount}
+              </span>
+            </ZenkoTooltip>
           )}
 
           {!isRenaming && s.channel === 'telegram' && (
@@ -495,21 +495,22 @@ export function SidebarChatExplorer({
                   : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100',
               )}
             >
-              <button
-                type="button"
-                aria-label={s.pinned ? `Unpin ${s.title}` : `Pin ${s.title}`}
-                title={s.pinned ? 'Unpin (P)' : 'Pin (P)'}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  handlers.onPinChat?.(s.id, !s.pinned)
-                }}
-                className={cn(
-                  'flex h-5 w-5 cursor-pointer items-center justify-center rounded transition-colors hover:bg-[var(--bg)]/80',
-                  s.pinned ? 'text-[var(--accent)]' : 'text-[var(--muted)] hover:text-[var(--fg)]',
-                )}
-              >
-                {s.pinned ? <PinOff size={11.5} /> : <Pin size={11.5} />}
-              </button>
+              <ZenkoTooltip label={s.pinned ? 'Unpin' : 'Pin'} shortcut="P" side="top">
+                <button
+                  type="button"
+                  aria-label={s.pinned ? `Unpin ${s.title}` : `Pin ${s.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    handlers.onPinChat?.(s.id, !s.pinned)
+                  }}
+                  className={cn(
+                    'flex h-5 w-5 cursor-pointer items-center justify-center rounded transition-colors hover:bg-[var(--bg)]/80',
+                    s.pinned ? 'text-[var(--accent)]' : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                  )}
+                >
+                  {s.pinned ? <PinOff size={11.5} /> : <Pin size={11.5} />}
+                </button>
+              </ZenkoTooltip>
               <button
                 type="button"
                 aria-label={`Chat options for ${s.title}`}
@@ -577,18 +578,19 @@ export function SidebarChatExplorer({
               Projects
             </span>
             {!inlinePreview && (
-              <button
-                type="button"
-                aria-label="New project"
-                title="New project folder"
-                onClick={() => {
-                  setCreatingForChatId(null)
-                  setCreatingProject((v) => !v)
-                }}
-                className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
-              >
-                <FolderPlus size={12.5} />
-              </button>
+              <ZenkoTooltip label="New project folder" side="right">
+                <button
+                  type="button"
+                  aria-label="New project"
+                  onClick={() => {
+                    setCreatingForChatId(null)
+                    setCreatingProject((v) => !v)
+                  }}
+                  className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+                >
+                  <FolderPlus size={12.5} />
+                </button>
+              </ZenkoTooltip>
             )}
           </div>
 
@@ -651,27 +653,30 @@ export function SidebarChatExplorer({
                         )}
                         {!inlinePreview && (
                           <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
-                            <button
-                              type="button"
-                              aria-label={`New chat in ${proj.name}`}
-                              title="New chat in project"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setExpandedProjects((prev) => ({ ...prev, [proj.id]: true }))
-                                handlers.onNewChatInProject?.(proj.id)
-                              }}
-                              className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--muted)] hover:bg-[var(--bg)]/80 hover:text-[var(--fg)]"
-                            >
-                              <Plus size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Project options for ${proj.name}`}
-                              onClick={(e) => openProjectActionMenu(e, proj)}
-                              className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--muted)] hover:bg-[var(--bg)]/80 hover:text-[var(--fg)]"
-                            >
-                              <MoreHorizontal size={12.5} />
-                            </button>
+                            <ZenkoTooltip label="New chat in project" side="right">
+                              <button
+                                type="button"
+                                aria-label={`New chat in ${proj.name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setExpandedProjects((prev) => ({ ...prev, [proj.id]: true }))
+                                  handlers.onNewChatInProject?.(proj.id)
+                                }}
+                                className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--muted)] hover:bg-[var(--bg)]/80 hover:text-[var(--fg)]"
+                              >
+                                <Plus size={12} />
+                              </button>
+                            </ZenkoTooltip>
+                            <ZenkoTooltip label="Project options" side="right">
+                              <button
+                                type="button"
+                                aria-label={`Project options for ${proj.name}`}
+                                onClick={(e) => openProjectActionMenu(e, proj)}
+                                className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--muted)] hover:bg-[var(--bg)]/80 hover:text-[var(--fg)]"
+                              >
+                                <MoreHorizontal size={12.5} />
+                              </button>
+                            </ZenkoTooltip>
                           </div>
                         )}
                       </div>
@@ -847,7 +852,6 @@ export function SidebarChatExplorer({
             <button
               type="button"
               role="menuitem"
-              title="Delete chat"
               onClick={() => {
                 handlers.onDeleteChat?.(chatMenu.session.id)
                 setChatMenu(null)
@@ -1025,26 +1029,26 @@ export function SidebarChatExplorer({
                           {iconOptions.map((opt) => {
                             const selected = activeIcon === opt.value
                             return (
-                              <button
-                                key={opt.value}
-                                type="button"
-                                title={opt.label}
-                                aria-label={`Project icon ${opt.label}`}
-                                onClick={() =>
-                                  isEdit
-                                    ? setEditProjectIcon(opt.value)
-                                    : setDraftProjectIcon(opt.value)
-                                }
-                                className={cn(
-                                  'flex cursor-pointer items-center gap-2 rounded-[9px] border px-2.5 py-2 text-[11.5px] transition-all',
-                                  selected
-                                    ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_13%,var(--surface))] font-medium text-[var(--accent)]'
-                                    : 'border-[var(--border)]/65 bg-[var(--surface)]/70 text-[var(--muted)] hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
-                                )}
-                              >
-                                <ProjectIconGlyph icon={opt.value} size={13.5} className="shrink-0" />
-                                <span className="truncate">{opt.label}</span>
-                              </button>
+                              <ZenkoTooltip key={opt.value} label={opt.label} side="top">
+                                <button
+                                  type="button"
+                                  aria-label={`Project icon ${opt.label}`}
+                                  onClick={() =>
+                                    isEdit
+                                      ? setEditProjectIcon(opt.value)
+                                      : setDraftProjectIcon(opt.value)
+                                  }
+                                  className={cn(
+                                    'flex cursor-pointer items-center gap-2 rounded-[9px] border px-2.5 py-2 text-[11.5px] transition-all',
+                                    selected
+                                      ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_13%,var(--surface))] font-medium text-[var(--accent)]'
+                                      : 'border-[var(--border)]/65 bg-[var(--surface)]/70 text-[var(--muted)] hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
+                                  )}
+                                >
+                                  <ProjectIconGlyph icon={opt.value} size={13.5} className="shrink-0" />
+                                  <span className="truncate">{opt.label}</span>
+                                </button>
+                              </ZenkoTooltip>
                             )
                           })}
                         </div>

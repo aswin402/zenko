@@ -78,6 +78,7 @@ interface ModelPickerProps {
   triggerChrome?: ModelTriggerChrome
   showProvider?: boolean
   showIcon?: boolean
+  effortDisplay?: 'hidden' | 'icon_only' | 'icon_and_label'
   pillClass: string
   open: boolean
   onOpenChange: (next: boolean) => void
@@ -93,6 +94,7 @@ interface ModelPickerProps {
   menuAnimation?: string
   menuDensity?: 'compact' | 'comfortable'
   inlinePreview?: boolean
+  previewScope?: 'both' | 'trigger' | 'menu'
 }
 
 /**
@@ -110,6 +112,7 @@ export function ModelPicker({
   triggerChrome = 'bordered_filled',
   showProvider = true,
   showIcon = true,
+  effortDisplay = 'hidden',
   pillClass,
   open,
   onOpenChange,
@@ -125,6 +128,7 @@ export function ModelPicker({
   menuAnimation,
   menuDensity = 'compact',
   inlinePreview = false,
+  previewScope = 'both',
 }: ModelPickerProps) {
   const effectiveTriggerClass = cn(
     MODEL_TRIGGER_CHROME_CLASS[triggerChrome] || MODEL_TRIGGER_CHROME_CLASS.bordered_filled,
@@ -774,15 +778,20 @@ export function ModelPicker({
           FREE
         </span>
       )}
-      {showThinkingControl && pinnedThinkingMeta && (
+      {showThinkingControl && pinnedThinkingMeta && effortDisplay !== 'hidden' && (
         <span
-          className="inline-flex items-center gap-1 rounded-full px-1.5 py-px font-mono text-[9.5px] font-medium text-[var(--accent)]"
+          data-slot="model-effort-badge"
+          data-effort-display={effortDisplay}
+          className={cn(
+            'inline-flex items-center gap-1 rounded-full font-mono text-[9.5px] font-medium text-[var(--accent)]',
+            effortDisplay === 'icon_only' ? 'px-1 py-0.5' : 'px-1.5 py-px',
+          )}
           style={{
             backgroundColor: 'color-mix(in srgb, var(--accent) 12%, transparent)',
           }}
         >
           <DepthSignalBars levelId={pinnedThinkingMeta.id} active={true} />
-          <span>{pinnedThinkingMeta.short_label}</span>
+          {effortDisplay === 'icon_and_label' ? <span>{pinnedThinkingMeta.short_label}</span> : null}
         </span>
       )}
       <ChevronDown
@@ -793,6 +802,16 @@ export function ModelPicker({
   )
 
   if (inlinePreview) {
+    if (previewScope === 'trigger') {
+      return <div className="inline-flex items-center">{triggerPillButton}</div>
+    }
+    if (previewScope === 'menu') {
+      return (
+        <div className="inline-flex flex-col items-start" data-composer-menu-anim={menuAnimation || undefined}>
+          {popoverBody}
+        </div>
+      )
+    }
     return (
       <div className="inline-flex flex-col items-start gap-2.5">
         {triggerPillButton}

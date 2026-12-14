@@ -2720,34 +2720,92 @@ html, body, #root {
 /* Floating Composer Top & Bottom Blur + Elevation Shadow + Whole-Shell Focus Ring */
 :root {
   --composer-float-shadow: 0 0 0 0 transparent;
-  --composer-shadow-color-top: color-mix(in srgb, #000000 54%, transparent);
-  --composer-shadow-color-bot: color-mix(in srgb, #000000 68%, transparent);
+  --composer-shadow-color-top: rgba(0, 0, 0, 0.72);
+  --composer-shadow-color-bot: rgba(0, 0, 0, 0.86);
+  --composer-rim-lift: color-mix(in srgb, var(--fg) 8%, transparent);
 }
 [data-mode="light"] {
-  --composer-shadow-color-top: color-mix(in srgb, var(--fg) 11%, transparent);
-  --composer-shadow-color-bot: color-mix(in srgb, var(--fg) 17%, transparent);
+  --composer-shadow-color-top: color-mix(in srgb, var(--fg) 13%, transparent);
+  --composer-shadow-color-bot: color-mix(in srgb, var(--fg) 20%, transparent);
+  --composer-rim-lift: color-mix(in srgb, var(--fg) 6%, transparent);
 }
 .zenko-composer-float-shadow[data-composer-shadow="soft"] {
-  --composer-float-shadow: 0 -14px 28px -14px var(--composer-shadow-color-top), 0 18px 34px -12px var(--composer-shadow-color-bot), 0 4px 12px -4px var(--composer-shadow-color-top);
+  --composer-float-shadow:
+    0 -18px 34px -10px var(--composer-shadow-color-top),
+    0 20px 38px -10px var(--composer-shadow-color-bot),
+    0 -1px 16px -4px var(--composer-rim-lift),
+    0 2px 14px -4px var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
 }
 .zenko-composer-float-shadow[data-composer-shadow="deep"] {
-  --composer-float-shadow: 0 -20px 38px -12px var(--composer-shadow-color-top), 0 24px 46px -10px var(--composer-shadow-color-bot), 0 6px 16px -4px var(--composer-shadow-color-bot);
+  --composer-float-shadow:
+    0 -24px 44px -8px var(--composer-shadow-color-top),
+    0 26px 50px -8px var(--composer-shadow-color-bot),
+    0 -2px 22px -4px var(--composer-rim-lift),
+    0 3px 18px -4px var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
 }
 .zenko-composer-float-shadow[data-composer-shadow="subtle"] {
-  --composer-float-shadow: 0 -10px 22px -14px var(--composer-shadow-color-top), 0 12px 24px -12px var(--composer-shadow-color-bot);
+  --composer-float-shadow:
+    0 -12px 24px -10px var(--composer-shadow-color-top),
+    0 14px 28px -10px var(--composer-shadow-color-bot),
+    0 0 12px -4px var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
 }
 .zenko-composer-float-shadow[data-composer-shadow="crisp"] {
-  --composer-float-shadow: 0 -12px 26px -12px var(--composer-shadow-color-top), 0 16px 32px -10px var(--composer-shadow-color-bot), 0 2px 8px -2px var(--composer-shadow-color-top);
+  --composer-float-shadow:
+    0 -16px 32px -10px var(--composer-shadow-color-top),
+    0 18px 36px -8px var(--composer-shadow-color-bot),
+    0 -1px 12px -3px var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
 }
 .zenko-composer-edge-top {
-  background: linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--composer-shadow-color-top) 34%, transparent) 100%);
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--bg) 52%, transparent) 62%,
+    color-mix(in srgb, var(--composer-shadow-color-top) 62%, transparent) 100%
+  );
 }
 .zenko-composer-edge-bottom {
-  background: linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--composer-shadow-color-bot) 38%, transparent) 100%);
+  background: linear-gradient(
+    to top,
+    transparent 0%,
+    color-mix(in srgb, var(--bg) 58%, transparent) 60%,
+    color-mix(in srgb, var(--composer-shadow-color-bot) 68%, transparent) 100%
+  );
+}
+
+/* Distinct Structural User Message Bubble Silhouettes (v0.1.182) */
+.zenko-bubble-notched-tail::after {
+  content: "";
+  position: absolute;
+  right: -5px;
+  bottom: 0;
+  width: 11px;
+  height: 11px;
+  background: inherit;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  clip-path: polygon(0 100%, 100% 100%, 0 0);
+  pointer-events: none;
+}
+.zenko-bubble-offset-editorial {
+  box-shadow: 4px 4px 0 0 color-mix(in srgb, var(--border-strong) 85%, transparent);
+}
+.zenko-bubble-beveled-corner {
+  border-radius: 14px 2px 14px 14px;
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+}
+.zenko-bubble-beveled-corner::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 14px;
+  height: 14px;
+  background: linear-gradient(225deg, transparent 46%, var(--border-strong) 48%, var(--border-strong) 54%, transparent 56%);
+  pointer-events: none;
 }
 @property --zenko-focus-angle {
   syntax: "<angle>";

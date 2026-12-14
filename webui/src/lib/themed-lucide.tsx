@@ -25,6 +25,7 @@ import ArrowRightRaw from 'lucide-react/dist/esm/icons/arrow-right.js'
 import ArrowRightLeftRaw from 'lucide-react/dist/esm/icons/arrow-right-left.js'
 import ArrowUpRaw from 'lucide-react/dist/esm/icons/arrow-up.js'
 import ArrowUpRightRaw from 'lucide-react/dist/esm/icons/arrow-up-right.js'
+import AtSignRaw from 'lucide-react/dist/esm/icons/at-sign.js'
 import BanRaw from 'lucide-react/dist/esm/icons/ban.js'
 import BellRaw from 'lucide-react/dist/esm/icons/bell.js'
 import BellOffRaw from 'lucide-react/dist/esm/icons/bell-off.js'
@@ -41,6 +42,7 @@ import ChevronDownRaw from 'lucide-react/dist/esm/icons/chevron-down.js'
 import ChevronLeftRaw from 'lucide-react/dist/esm/icons/chevron-left.js'
 import ChevronRightRaw from 'lucide-react/dist/esm/icons/chevron-right.js'
 import ChevronUpRaw from 'lucide-react/dist/esm/icons/chevron-up.js'
+import ChevronsDownRaw from 'lucide-react/dist/esm/icons/chevrons-down.js'
 import ChevronsUpDownRaw from 'lucide-react/dist/esm/icons/chevrons-up-down.js'
 import CircleAlertRaw from 'lucide-react/dist/esm/icons/circle-alert.js'
 import CircleCheckRaw from 'lucide-react/dist/esm/icons/circle-check.js'
@@ -52,6 +54,7 @@ import Columns2Raw from 'lucide-react/dist/esm/icons/columns-2.js'
 import CompassRaw from 'lucide-react/dist/esm/icons/compass.js'
 import CopyRaw from 'lucide-react/dist/esm/icons/copy.js'
 import CornerDownLeftRaw from 'lucide-react/dist/esm/icons/corner-down-left.js'
+import CornerRightDownRaw from 'lucide-react/dist/esm/icons/corner-right-down.js'
 import CpuRaw from 'lucide-react/dist/esm/icons/cpu.js'
 import DatabaseRaw from 'lucide-react/dist/esm/icons/database.js'
 import DownloadRaw from 'lucide-react/dist/esm/icons/download.js'
@@ -63,6 +66,7 @@ import EyeOffRaw from 'lucide-react/dist/esm/icons/eye-off.js'
 import FileCodeRaw from 'lucide-react/dist/esm/icons/file-code.js'
 import FileCode2Raw from 'lucide-react/dist/esm/icons/file-code-2.js'
 import FilePenRaw from 'lucide-react/dist/esm/icons/file-pen.js'
+import FilePlusRaw from 'lucide-react/dist/esm/icons/file-plus.js'
 import FileRaw from 'lucide-react/dist/esm/icons/file.js'
 import FileTextRaw from 'lucide-react/dist/esm/icons/file-text.js'
 import FlameRaw from 'lucide-react/dist/esm/icons/flame.js'
@@ -98,6 +102,7 @@ import ShrinkRaw from 'lucide-react/dist/esm/icons/shrink.js'
 import MinusRaw from 'lucide-react/dist/esm/icons/minus.js'
 import MonitorRaw from 'lucide-react/dist/esm/icons/monitor.js'
 import MoonRaw from 'lucide-react/dist/esm/icons/moon.js'
+import MoveDownRaw from 'lucide-react/dist/esm/icons/move-down.js'
 import NetworkRaw from 'lucide-react/dist/esm/icons/network.js'
 import PackageRaw from 'lucide-react/dist/esm/icons/package.js'
 import PaletteRaw from 'lucide-react/dist/esm/icons/palette.js'
@@ -238,6 +243,7 @@ export const ArrowRightIcon = ArrowRight
 export const ArrowRightLeft = createThemedIcon('arrowRightLeft', ArrowRightLeftRaw)
 export const ArrowUp = createThemedIcon('arrowUp', ArrowUpRaw)
 export const ArrowUpRight = createThemedIcon('arrowUpRight', ArrowUpRightRaw)
+export const AtSign = createThemedIcon('search', AtSignRaw)
 export const Ban = createThemedIcon('ban', BanRaw)
 export const Bell = createThemedIcon('bell', BellRaw)
 export const BellOff = createThemedIcon('bell', BellOffRaw)
@@ -261,6 +267,7 @@ export const ChevronRight = createThemedIcon('chevronRight', ChevronRightRaw)
 export const ChevronRightIcon = ChevronRight
 export const ChevronUp = createThemedIcon('chevronUp', ChevronUpRaw)
 export const ChevronUpIcon = ChevronUp
+export const ChevronsDown = createThemedIcon('chevronDown', ChevronsDownRaw)
 export const ChevronsUpDown = createThemedIcon('chevronDown', ChevronsUpDownRaw)
 export const Circle = createThemedIcon('circle', CircleRaw)
 export const CircleX = createThemedIcon('circleX', CircleXRaw)
@@ -271,6 +278,7 @@ export const Compass = createThemedIcon('globe', CompassRaw)
 export const Copy = createThemedIcon('copy', CopyRaw)
 export const CopyIcon = Copy
 export const CornerDownLeft = createThemedIcon('cornerDownLeft', CornerDownLeftRaw)
+export const CornerRightDown = createThemedIcon('arrowDown', CornerRightDownRaw)
 export const Cpu = createThemedIcon('cpu', CpuRaw)
 export const Database = createThemedIcon('grid', DatabaseRaw)
 export const Download = createThemedIcon('download', DownloadRaw)
@@ -284,6 +292,7 @@ export const EyeOff = createThemedIcon('eyeOff', EyeOffRaw)
 export const FileCode = createThemedIcon('fileCode', FileCodeRaw)
 export const FileCode2 = createThemedIcon('fileCode', FileCode2Raw)
 export const FilePen = createThemedIcon('edit', FilePenRaw)
+export const FilePlus = createThemedIcon('file', FilePlusRaw)
 export const FileIcon = createThemedIcon('file', FileRaw)
 export const FileText = createThemedIcon('fileText', FileTextRaw)
 export const Flame = createThemedIcon('zap', FlameRaw)
@@ -325,6 +334,7 @@ export const Minus = createThemedIcon('minus', MinusRaw)
 export const MinusIcon = Minus
 export const Monitor = createThemedIcon('grid', MonitorRaw)
 export const Moon = createThemedIcon('moon', MoonRaw)
+export const MoveDown = createThemedIcon('arrowDown', MoveDownRaw)
 export const Network = createThemedIcon('graph', NetworkRaw)
 export const Package = createThemedIcon('package', PackageRaw)
 export const Palette = createThemedIcon('palette', PaletteRaw)

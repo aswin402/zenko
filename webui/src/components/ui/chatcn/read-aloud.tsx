@@ -26,7 +26,6 @@ import { cn } from "@/lib/utils"
  * -----------------------------------------------------------------------------------------------*/
 
 const DEFAULT_RATES = [1, 1.25, 1.5, 2]
-const TIMES = "×"
 
 export type ReadAloudVariant = "icon_button" | "pill_player" | "waveform_mini" | "minimal_label"
 
@@ -76,12 +75,6 @@ function normalizeReadAloudVariant(variant?: string): ReadAloudVariant {
     return variant as ReadAloudVariant
   }
   return "icon_button"
-}
-
-function formatTime(seconds: number) {
-  const total = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0))
-  const m = Math.floor(total / 60)
-  return `${m}:${String(total % 60).padStart(2, "0")}`
 }
 
 const iconButton = cn(
@@ -162,13 +155,14 @@ interface ReadAloudPlayerProps
  */
 function ReadAloudPlayer({
   status,
-  elapsed = 0,
-  duration,
+  progress: _progress,
+  elapsed: _elapsed,
+  duration: _duration,
   sentenceIndex = -1,
   sentenceCount = 0,
-  rate = 1,
-  rates = DEFAULT_RATES,
-  onRateChange,
+  rate: _rate,
+  rates: _rates,
+  onRateChange: _onRateChange,
   onToggle,
   onStop,
   onRetry,
@@ -179,8 +173,6 @@ function ReadAloudPlayer({
 }: ReadAloudPlayerProps) {
   const playing = status === "playing"
   const loading = status === "loading"
-  const nextRate = rates[(rates.indexOf(rate) + 1) % rates.length] ?? rates[0] ?? 1
-  const rateChars = Math.max(...[...rates, rate].map((r) => `${r}${TIMES}`.length)) - 0.5
   const showSentenceCounter = sentenceCount > 1 && sentenceIndex >= 0
 
   const surface = cn(
@@ -264,51 +256,13 @@ function ReadAloudPlayer({
         </button>
       </Tooltip>
 
-      <ReadAloudWave status={status} />
-
       {loading ? (
-        <ShimmerText active className="chatcn-text-12 ms-1 shrink-0 whitespace-nowrap">
+        <ShimmerText active className="chatcn-text-12 ms-1.5 me-0.5 shrink-0 whitespace-nowrap">
           {showSentenceCounter ? `Preparing ${sentenceIndex + 1}/${sentenceCount}` : "Preparing…"}
         </ShimmerText>
       ) : (
-        <span
-          data-slot="read-aloud-time"
-          className="chatcn-text-12 ms-1 inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-[11px] tabular-nums text-[var(--muted)]"
-        >
-          {showSentenceCounter ? (
-            <span data-slot="read-aloud-sentence-counter" className="text-[var(--fg)]/85">
-              {`${sentenceIndex + 1}/${sentenceCount}`}
-            </span>
-          ) : null}
-          <span>
-            {formatTime(elapsed)}
-            {duration ? (
-              <span className="opacity-65">
-                <span aria-hidden="true"> / </span>
-                <span className="sr-only"> of </span>
-                {formatTime(duration)}
-              </span>
-            ) : null}
-          </span>
-        </span>
+        <ReadAloudWave status={status} />
       )}
-
-      <Tooltip content={`Playback speed ${rate}${TIMES} (click for ${nextRate}${TIMES})`}>
-        <button
-          type="button"
-          aria-label={`Speed ${rate}${TIMES}. Change to ${nextRate}${TIMES}`}
-          onClick={() => onRateChange?.(nextRate)}
-          disabled={!onRateChange}
-          style={{ minWidth: `calc(${rateChars}ch + 0.5rem)` }}
-          className={cn(
-            iconButton,
-            "chatcn-text-12 h-6 px-1 font-mono text-[11px] font-medium tabular-nums text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]",
-            "disabled:pointer-events-none disabled:opacity-50",
-          )}
-        >
-          <span dir="ltr">{`${rate}${TIMES}`}</span>
-        </button>
-      </Tooltip>
 
       <Tooltip content="Stop reading">
         <button

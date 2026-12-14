@@ -24,6 +24,7 @@ import {
 const BORDER_STOPS: readonly MagneticSliderStop[] = [
   { value: 'inherit', label: 'Default' },
   { value: 'none', label: 'None' },
+  { value: 'ultra_thin', label: 'Very Thin' },
   { value: 'hairline', label: 'Hairline' },
   { value: 'crisp', label: 'Crisp' },
   { value: 'bold', label: 'Bold' },
@@ -34,6 +35,7 @@ const BORDER_STOPS: readonly MagneticSliderStop[] = [
 const BORDER_PRESET_DEFAULT_WIDTH: Readonly<Record<string, number>> = {
   inherit: 1,
   none: 0,
+  ultra_thin: 0.5,
   hairline: 1,
   crisp: 1.5,
   bold: 2,

@@ -9,10 +9,16 @@ import type { NormalizedToolStep } from '@/components/chat/ChatElements'
  */
 export const REPLAYABLE_PREVIEW_KEYS: ReadonlySet<string> = new Set([
   'chatcn_mode_overview',
+  'chatcn_worked_for',
   'chatcn_thinking_indicator',
   'chatcn_reasoning',
   'chatcn_run_status',
   'chatcn_markdown',
+  'prompt_model_menu',
+  'prompt_permission_menu',
+  'prompt_zmode_menu',
+  'prompt_menu_panel',
+  'chatcn_context_meter_menu',
   'execution_chain',
   'chat_style_presets',
   'chat_layout',
